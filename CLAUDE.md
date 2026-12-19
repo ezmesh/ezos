@@ -365,8 +365,12 @@ normal) so a USB plug is treated as "full" without flapping. When
 current tier.
 
 On a tier transition the service:
-- `ez.mesh.set_announce_interval(...)` -- 120 s (normal), 240 s
-  (frugal), 480 s (survival).
+- `ez.mesh.set_announce_interval(...)` -- the user's Settings > Radio
+  interval (`adv_interval_ms`) x1 (normal), x2 (frugal), x4 (survival).
+  Unset or 0 means auto-advert off in every tier: these are FLOOD
+  adverts every repeater re-broadcasts, so they are opt-in. Also applied
+  once at `power.start()` (`power.apply_announce()`), since boot starts
+  in normal without a transition.
 - `ez.radio.set_tx_power(dbm)` -- 22 dBm (normal/frugal), 17 dBm
   (survival).
 - `services.ntp.stop()` on entry to survival; `start_if_enabled()` on
