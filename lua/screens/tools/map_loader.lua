@@ -13,7 +13,7 @@ local ui         = require("ezui")
 local screen_mod = require("ezui.screen")
 
 local MAPS_DIR     = "/sd/maps/"
-local DEFAULT_PREF = "map_default_archive"
+local DEFAULT_PREF = require("util.map_prefs").DEFAULT_KEY
 
 local Loader = { title = "Maps" }
 

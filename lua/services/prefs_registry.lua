@@ -86,8 +86,8 @@ local ENTRIES = {
     -- ---- Services / state -------------------------------------------
     { key = "theme",           type = "string", default = "",
       description = "Last selected map theme" },
-    { key = "map_last_view",   type = "string", default = "",
-      description = "Last map viewport (packed zoom/lat/lon/theme)" },
+    { key = "map_default",     type = "string", default = "",
+      description = "Default map archive path (per-archive views: map_v_<hash>)" },
     { key = "map_peer_inf",    type = "string", default = "1",
       options = { "0", "1" },
       description = "Map: show repeaters and room servers as pins" },
