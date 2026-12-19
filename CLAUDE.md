@@ -940,9 +940,12 @@ Source-of-truth split:
 - Percent, pipe, semicolon and NUL bytes in names/notes use `%XX` escapes.
   The snapshot starts with `2;` so an empty list is a nonempty NVS value.
 - Without a v2 pointer, read legacy `contacts_v1` four/five-field records.
-  The first successful mutation migrates the list; legacy data is retained.
+  The first successful mutation migrates the list, then deletes the legacy
+  `contacts_v1` key (NVS is only 20 KiB), so downgrading to older firmware
+  shows no contacts.
 - Failed persistence returns false, restores service state, emits no change
-  event and posts a notification. Two banks require space for two snapshots.
+  event and posts a notification. A save needs room for a second snapshot
+  while it runs; the previous bank is deleted once the pointer moves.
 
 ### Channels
 - Default `#Public`, joined automatically at startup.
