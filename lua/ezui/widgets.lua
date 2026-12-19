@@ -24,20 +24,23 @@ local function invalidate()
     _screen.invalidate()
 end
 
--- Draw a small N-dot rotating spinner at (cx, cy) with radius r.
--- Uses the same phase math as the full spinner widget so anywhere the
--- effect appears it stays in sync.
-local function draw_mini_spinner(d, cx, cy, r, color, dim_color)
-    local num_dots = 4
-    local dot_r = math.max(1, math.floor(r / 3))
-    local phase = math.floor(ez.system.millis() / 150) % num_dots
-    for i = 0, num_dots - 1 do
-        local angle = (i / num_dots) * 2 * math.pi - math.pi / 2
-        local dx = cx + math.floor(r * math.cos(angle))
-        local dy = cy + math.floor(r * math.sin(angle))
-        local c = (i == phase) and color or dim_color
-        d.fill_circle(dx, dy, dot_r, c)
+-- Design kit (stepped boxes, focus ring, icons, indicators). Loaded
+-- lazily: ezui.dl requires ezui.node and ezui.theme only.
+local _dl
+local function DL()
+    if not _dl then _dl = require("ezui.dl") end
+    return _dl
+end
+
+-- Row heights and control sizes follow the active text size.
+local function M() return theme.M end
+
+local function touch_floor(h)
+    local touch_input = require("ezui.touch_input")
+    if touch_input.touch_enabled() and h < touch_input.MIN_TARGET_H then
+        return touch_input.MIN_TARGET_H
     end
+    return h
 end
 
 local W = {}
@@ -46,8 +49,20 @@ local W = {}
 -- Text: static text display with optional wrapping
 -- ---------------------------------------------------------------------------
 
+-- A single-line text node coloured ACCENT is how screens write section
+-- headers ("Theme", "Backlights"); it renders as a design section label:
+-- mono capitals in the accent.
+local function is_section(n)
+    return n.color == "ACCENT" and not n.wrap and not n.plain
+end
+
 node.register("text", {
     measure = function(n, max_w, max_h)
+        if is_section(n) then
+            theme.set_font("mono")
+            return math.min(theme.text_width((n.value or ""):upper()), max_w),
+                theme.font_height()
+        end
         local font = n.font or "medium_aa"
         theme.set_font(font, n.style or "regular")
         local fh = theme.font_height()
@@ -68,6 +83,11 @@ node.register("text", {
     end,
 
     draw = function(n, d, x, y, w, h)
+        if is_section(n) then
+            theme.set_font("mono")
+            d.draw_text(x, y, (n.value or ""):upper(), theme.color("ACCENT"))
+            return
+        end
         local font = n.font or "medium_aa"
         theme.set_font(font, n.style or "regular")
         local color = theme.color(n.color or "TEXT")
@@ -301,36 +321,41 @@ node.register("rich_text", {
 node.register("button", {
     focusable = true,
 
+    -- Variants: "secondary" (default), "primary" (one filled action per
+    -- screen; also n.primary = true) and "destructive" (red label, the
+    -- caller confirms). 28 px tall, 34 px in Large text.
     measure = function(n, max_w, max_h)
-        theme.set_font(n.font or "medium_aa")
+        theme.set_font(n.font or "medium_aa", "bold")
         local tw = theme.text_width(n.label or "")
-        local pad_x = 16
-        local pad_y = 6
-        local h = theme.font_height() + pad_y * 2
-        -- Touch-mode height floor: a 21 px button is fine for the
-        -- trackball + ENTER but easy to miss with a fingertip.
-        local touch_input = require("ezui.touch_input")
-        if touch_input.touch_enabled() and h < touch_input.MIN_TARGET_H then
-            h = touch_input.MIN_TARGET_H
-        end
-        return math.min(tw + pad_x * 2, max_w), h
+        return math.min(tw + 32, max_w), touch_floor(M().BTN_H)
     end,
 
     draw = function(n, d, x, y, w, h)
+        local dl = DL()
         local focused = n._focused
-        local bg = focused and theme.color("ACCENT") or theme.color("SURFACE")
-        local fg = focused and theme.color("BG") or theme.color("TEXT")
-        local border = focused and theme.color("ACCENT") or theme.color("BORDER")
-
-        d.fill_round_rect(x, y, w, h, 4, bg)
-        d.draw_round_rect(x, y, w, h, 4, border)
-
-        theme.set_font(n.font or "medium_aa")
+        local variant = n.variant or (n.primary and "primary") or "secondary"
+        local fg
+        if variant == "primary" and not n.disabled then
+            dl.box(d, x, y, w, h, 2, dl.c("ACCENT"))
+            if focused then
+                -- Ink ring inside the filled button.
+                dl.ring(d, x + 2, y + 2, w - 4, h - 4, 1, dl.c("ACCENT_INK"), dl.c("ACCENT"), 2)
+            end
+            fg = dl.c("ACCENT_INK")
+        else
+            if focused then
+                dl.focus_box(d, x, y, w, h, 2)
+            else
+                dl.ring(d, x, y, w, h, 2, dl.c("LINE"), dl.c("S1"), 1)
+            end
+            if n.disabled then fg = dl.c("MUTED")
+            elseif variant == "destructive" then fg = dl.c("RED")
+            else fg = dl.c("TEXT") end
+        end
+        theme.set_font(n.font or "medium_aa", "bold")
         local label = n.label or ""
         local tw = theme.text_width(label)
-        local tx = x + math.floor((w - tw) / 2)
-        local ty = y + math.floor((h - theme.font_height()) / 2)
-        d.draw_text(tx, ty, label, fg)
+        d.draw_text(x + (w - tw) // 2, y + (h - theme.font_height()) // 2, label, fg)
     end,
 
     on_activate = function(n, key)
@@ -347,45 +372,32 @@ node.register("button", {
 node.register("toggle", {
     focusable = true,
 
+    -- A list row with a switch on the right: 26 x 14 track, 10 px square
+    -- knob with a 2 px gap all round. Focus is the row's S2 fill + ring.
     measure = function(n, max_w, max_h)
         theme.set_font("medium_aa")
-        local label_w = 0
-        if n.label then label_w = theme.text_width(n.label) + 8 end
-        local switch_w = 32
-        local h = math.max(theme.font_height(), 16)
-        local touch_input = require("ezui.touch_input")
-        if touch_input.touch_enabled() and h < touch_input.MIN_TARGET_H then
-            h = touch_input.MIN_TARGET_H
-        end
-        return math.min(label_w + switch_w, max_w), h
+        local label_w = n.label and (theme.text_width(n.label) + 16) or 0
+        return math.min(math.max(label_w + 26 + 16, max_w), max_w), touch_floor(M().ROW_H)
     end,
 
     draw = function(n, d, x, y, w, h)
+        local dl = DL()
         local focused = n._focused
         local on = n.value or false
+        if focused then dl.focus_box(d, x, y, w, h, 2) end
         theme.set_font("medium_aa")
-
-        -- Label
         if n.label then
-            local fg = focused and theme.color("ACCENT") or theme.color("TEXT")
-            d.draw_text(x, y + math.floor((h - theme.font_height()) / 2), n.label, fg)
+            local fg = n.disabled and dl.c("MUTED") or dl.c("TEXT")
+            d.draw_text(x + 8, y + (h - theme.font_height()) // 2, n.label, fg)
         end
-
-        -- Switch track
-        local sw, sh = 28, 14
-        local sx = x + w - sw
-        local sy = y + math.floor((h - sh) / 2)
-        local track_color = on and theme.color("SUCCESS") or theme.color("SURFACE_ALT")
-        d.fill_round_rect(sx, sy, sw, sh, 7, track_color)
-        if focused then
-            d.draw_round_rect(sx, sy, sw, sh, 7, theme.color("ACCENT"))
-        end
-
-        -- Switch knob
-        local knob_r = 5
-        local knob_x = on and (sx + sw - knob_r - 3) or (sx + knob_r + 3)
-        local knob_y = sy + math.floor(sh / 2)
-        d.fill_circle(knob_x, knob_y, knob_r, theme.color("TEXT"))
+        local sw, sh = 26, 14
+        local sx = x + w - sw - 8
+        local sy = y + (h - sh) // 2
+        local track = on and dl.c("ACCENT") or dl.c("LINE")
+        if n.disabled then track = on and dl.c("ACCENT_DEEP") or dl.c("S2") end
+        dl.box(d, sx, sy, sw, sh, 2, track)
+        local kx = on and (sx + sw - 12) or (sx + 2)
+        dl.box(d, kx, sy + 2, 10, 10, 1, on and dl.c("ACCENT_INK") or dl.c("MUTED"))
     end,
 
     on_activate = function(n, key)
@@ -403,26 +415,26 @@ node.register("toggle", {
 node.register("text_input", {
     focusable = true,
 
+    -- 26 px field (32 in Large text): S1 with a 1 px LINE ring; focused
+    -- or editing: S2 with the 2 px accent ring.
     measure = function(n, max_w, max_h)
-        theme.set_font("medium_aa")
-        return max_w, theme.font_height() + 8
+        return max_w, touch_floor(M().FIELD_H)
     end,
 
     draw = function(n, d, x, y, w, h)
+        local dl = DL()
         local focused = n._focused
         local editing = focused and focus_mod.editing
-        local bg = theme.color("SURFACE")
-        local border = editing and theme.color("ACCENT")
-                       or focused and theme.color("ACCENT_DIM")
-                       or theme.color("BORDER")
-
-        d.fill_round_rect(x, y, w, h, 3, bg)
-        d.draw_round_rect(x, y, w, h, 3, border)
+        if focused then
+            dl.focus_box(d, x, y, w, h, 2)
+        else
+            dl.ring(d, x, y, w, h, 2, dl.c("LINE"), dl.c("S1"), 1)
+        end
 
         theme.set_font("medium_aa")
         local fh = theme.font_height()
-        local tx = x + 4
-        local ty = y + math.floor((h - fh) / 2)
+        local tx = x + 6
+        local ty = y + (h - fh) // 2
         local val = n.value or ""
         local cursor_pos = n._cursor or #val
 
@@ -431,7 +443,7 @@ node.register("text_input", {
         else
             local display_val = n.password and string.rep("*", #val) or val
             -- Scroll text if wider than field
-            local avail = w - 8
+            local avail = w - 12
             local full_w = theme.text_width(display_val)
             local scroll = 0
             if full_w > avail then
@@ -441,7 +453,7 @@ node.register("text_input", {
                 scroll = math.max(0, cw - avail + 8)
             end
 
-            d.set_clip_rect(x + 2, y, w - 4, h)
+            d.set_clip_rect(x + 3, y, w - 6, h)
             d.draw_text(tx - scroll, ty, display_val, theme.color("TEXT"))
             d.clear_clip_rect()
 
@@ -539,17 +551,16 @@ node.register("dropdown", {
 
     measure = function(n, max_w, max_h)
         theme.set_font("medium_aa")
-        local h = theme.font_height() + 8
         local touch_input = require("ezui.touch_input")
         local touch_floor = touch_input.touch_enabled()
             and touch_input.MIN_TARGET_H or 0
-        if h < touch_floor then h = touch_floor end
+        local h = math.max(M().FIELD_H, touch_floor)
         if n._open then
             local items = n.options or {}
             local visible = math.min(#items, n.max_visible or 5)
-            local row_h = theme.font_height() + 4
+            local row_h = M().ROW_H - 6
             if row_h < touch_floor then row_h = touch_floor end
-            h = h + visible * row_h
+            h = h + visible * row_h + 6
         end
         return max_w, h
     end,
@@ -563,32 +574,36 @@ node.register("dropdown", {
         local touch_input = require("ezui.touch_input")
         local touch_floor = touch_input.touch_enabled()
             and touch_input.MIN_TARGET_H or 0
-        local row_h = math.max(fh + 8, touch_floor)
+        local row_h = math.max(M().FIELD_H, touch_floor)
         -- Vertical text offset inside a row, used both for the header
         -- and each option in the expanded list. Recomputed from row_h
         -- so a touch-enlarged row centres its label instead of
         -- pinning it to y+4.
         local text_dy = math.floor((row_h - fh) / 2)
 
-        -- Header
-        local bg = theme.color("SURFACE")
-        local border = focused and theme.color("ACCENT") or theme.color("BORDER")
-        d.fill_round_rect(x, y, w, row_h, 3, bg)
-        d.draw_round_rect(x, y, w, row_h, 3, border)
-
+        -- Header: same field style as text_input, chevron on the right.
+        local dl = DL()
+        if focused then
+            dl.focus_box(d, x, y, w, row_h, 2)
+        else
+            dl.ring(d, x, y, w, row_h, 2, dl.c("LINE"), dl.c("S1"), 1)
+        end
         local label = (options[selected] or "")
         if type(label) == "table" then label = label.label or "" end
-        d.draw_text(x + 4, y + text_dy, label, theme.color("TEXT"))
-
-        -- Arrow
-        local arrow = n._open and "^" or "v"
-        d.draw_text(x + w - 12, y + text_dy, arrow, theme.color("TEXT_MUTED"))
+        d.draw_text(x + 6, y + text_dy, label, dl.c("TEXT"))
+        -- Down (closed) or up (open) chevron, 2 px stroke.
+        local cx, cy = x + w - 16, y + row_h // 2 - 2
+        for i = 0, 2 do
+            local yy = n._open and (cy + 2 - i) or (cy + i)
+            d.fill_rect(cx + i, yy, 2, 1, dl.c("MUTED"))
+            d.fill_rect(cx + 6 - i, yy, 2, 1, dl.c("MUTED"))
+        end
 
         -- Expanded list
         if n._open then
             local ly = y + row_h
             local visible = math.min(#options, n.max_visible or 5)
-            local item_h = math.max(fh + 4, touch_floor)
+            local item_h = math.max(M().ROW_H - 6, touch_floor)
             local item_dy = math.floor((item_h - fh) / 2)
             local cursor = n._cursor or selected
             local scroll = n._scroll or 0
@@ -598,8 +613,11 @@ node.register("dropdown", {
             n._item_h = item_h
             n._visible = visible
 
-            d.fill_rect(x, ly, w, visible * item_h, theme.color("SURFACE"))
-            d.draw_rect(x, ly, w, visible * item_h, theme.color("BORDER"))
+            -- Option sheet: S2 with a 1 px LINE outline, current option
+            -- marked with an accent check, cursor row as the focus box.
+            dl.ring(d, x, ly + 2, w, visible * item_h + 2, 2, dl.c("LINE"), dl.c("S2"), 1)
+            ly = ly + 3
+            n._list_y = ly
 
             for i = 1, visible do
                 local idx = i + scroll
@@ -609,9 +627,12 @@ node.register("dropdown", {
                 local iy = ly + (i - 1) * item_h
 
                 if idx == cursor then
-                    d.fill_rect(x + 1, iy, w - 2, item_h, theme.color("SELECTION"))
+                    dl.focus_box(d, x + 2, iy, w - 4, item_h, 2)
                 end
-                d.draw_text(x + 4, iy + item_dy, lbl, theme.color("TEXT"))
+                d.draw_text(x + 8, iy + item_dy, lbl, dl.c("TEXT"))
+                if idx == selected then
+                    dl.icon(d, "check", x + w - 24, iy + (item_h - 16) // 2, dl.c("ACCENT"))
+                end
             end
         end
     end,
@@ -734,129 +755,91 @@ node.register("dropdown", {
 node.register("list_item", {
     focusable = true,
 
+    -- One row type: 28 px (one line) or 34 px (two lines), 34/46 in Large
+    -- text. Optional icon tile, title (Ark 12), subtitle (Ark 10, muted),
+    -- trailing value (muted) and a chevron when the row navigates. Focus
+    -- is the S2 fill + 2 px accent ring. `destructive = true` colours the
+    -- title red.
     measure = function(n, max_w, max_h)
-        theme.set_font("medium_aa")
-        local fh = theme.font_height()
         local h
-        -- Compact: title only, minimal padding (about half the default height).
         if n.compact then
-            h = fh + 4
+            h = M().ROW_H - 6
+        elseif n.subtitle then
+            h = M().ROW2_H
         else
-            h = fh + 6  -- single line with padding
-            if n.subtitle then
-                theme.set_font("small_aa")
-                h = h + theme.font_height()
-            end
+            h = M().ROW_H
         end
-
-        -- Touch-mode floor: when the GT911 came up, every row is a
-        -- hit target, so grow under-tall rows up to MIN_TARGET_H so
-        -- a finger has somewhere to land. Compact rows still grow
-        -- (a 14 px compact item is unreachable on touch) but the
-        -- caller can opt out by setting `n.touch_compact = true` --
-        -- useful for inside-a-card grids where we already know the
-        -- input is going through a different gesture.
-        local touch_input = require("ezui.touch_input")
-        if touch_input.touch_enabled() and not n.touch_compact then
-            local floor = touch_input.MIN_TARGET_H
-            if h < floor then h = floor end
-        end
+        if not n.touch_compact then h = touch_floor(h) end
         return max_w, h
     end,
 
     draw = function(n, d, x, y, w, h)
+        local dl = DL()
         local focused = n._focused
         local disabled = n.disabled
         local compact = n.compact
 
-        -- Selection highlight (skip for disabled items)
         if focused and not disabled then
-            d.fill_rect(x, y, w, h, theme.color("SELECTION"))
+            dl.focus_box(d, x, y, w, h, 2)
         end
 
-        -- Color scheme: disabled items use muted colors
-        local title_color, sub_color, icon_color
-        if disabled then
-            title_color = theme.color("TEXT_MUTED")
-            sub_color = theme.color("TEXT_MUTED")
-            icon_color = theme.color("TEXT_MUTED")
-        elseif focused then
-            title_color = theme.color("TEXT")
-            sub_color = theme.color("TEXT_SEC")
-            icon_color = theme.color("TEXT")
-        else
-            title_color = theme.color("TEXT")
-            sub_color = theme.color("TEXT_SEC")
-            icon_color = theme.color("TEXT_SEC")
+        local title_color = disabled and dl.c("MUTED")
+            or (n.destructive and dl.c("RED")) or dl.c("TEXT")
+        local sub_color = dl.c("MUTED")
+
+        local lx = x + 8
+        if not compact and n.icon then
+            local ts = M().TILE
+            if dl.has_icon(n.icon) then
+                dl.icon_tile(d, n.icon, lx, y + (h - ts) // 2, false, ts)
+                lx = lx + ts + 8
+            elseif type(n.icon) == "table" and n.icon.sm then
+                d.draw_png(lx + (ts - 16) // 2, y + (h - 16) // 2, n.icon.sm)
+                lx = lx + ts + 8
+            end
         end
 
-        -- Icon (optional PNG with sm/lg variants). Skipped in compact mode.
-        local icon_space = 0
-        if not compact and n.icon and n.icon.sm then
-            local icon_w = 16
-            local icon_x = x + 6
-            local icon_y = y + math.floor((h - icon_w) / 2)
-            d.draw_png(icon_x, icon_y, n.icon.sm)
-            icon_space = icon_w + 10
+        local rx = x + w - 8
+        if n.on_press and not n.no_chevron and not disabled then
+            dl.chevron(d, rx - 4, y + h // 2 - 2, focused and dl.c("ACCENT") or dl.c("MUTED"))
+            rx = rx - 12
         end
 
-        local tx = x + 4 + icon_space
-        local right_margin = 4
-
-        -- Title
         theme.set_font("medium_aa")
         local fh = theme.font_height()
-
-        -- Compute the vertical content block (title + optional
-        -- subtitle) and centre it inside the row. Touch mode bumps
-        -- rows past their natural height; without re-centring the
-        -- text would sit at the top with whitespace below, which
-        -- looks broken next to the focus highlight.
         local sub_fh = 0
         if n.subtitle and not compact then
-            theme.set_font("small_aa")
-            sub_fh = theme.font_height()
+            theme.set_font("tiny_aa")
+            sub_fh = theme.font_height() + 2
             theme.set_font("medium_aa")
         end
-        local content_h = fh + sub_fh
-        local ty
-        if compact then
-            ty = y + math.max(2, math.floor((h - fh) / 2))
-        else
-            ty = y + math.max(3, math.floor((h - content_h) / 2))
-        end
-        local title = n.title or ""
-        local avail = w - 8 - right_margin - icon_space
+        local ty = y + (h - fh - sub_fh) // 2
+
         if n.trailing then
-            theme.set_font("small_aa")
-            avail = avail - theme.text_width(n.trailing) - 4
             theme.set_font("medium_aa")
+            local tr = n.trailing
+            local tw = theme.text_width(tr)
+            d.draw_text(rx - tw, y + (h - fh) // 2, tr, dl.c("MUTED"))
+            rx = rx - tw - 8
         end
+
+        theme.set_font("medium_aa")
+        local title = n.title or ""
+        local avail = rx - lx
         if theme.text_width(title) > avail then
             title = text_util.truncate(title, avail)
         end
-        d.draw_text(tx, ty, title, title_color)
+        d.draw_text(lx, ty, title, title_color)
 
-        -- Trailing text (right-aligned)
-        if n.trailing then
-            theme.set_font("small_aa")
-            local tw = theme.text_width(n.trailing)
-            d.draw_text(x + w - tw - right_margin, ty + 2, n.trailing, theme.color("TEXT_MUTED"))
-        end
-
-        -- Subtitle (suppressed in compact mode)
         if n.subtitle and not compact then
-            theme.set_font("small_aa")
+            theme.set_font("tiny_aa")
             local sub = n.subtitle
-            local sub_avail = w - 8 - icon_space
+            local sub_avail = x + w - 8 - lx
             if theme.text_width(sub) > sub_avail then
                 sub = text_util.truncate(sub, sub_avail)
             end
-            d.draw_text(tx, ty + fh, sub, sub_color)
+            d.draw_text(lx, ty + fh + 2, sub, sub_color)
         end
-
-        -- Bottom border
-        d.draw_hline(x, y + h - 1, w, theme.color("BORDER"))
     end,
 
     on_activate = function(n, key)
@@ -876,17 +859,18 @@ node.register("list_item", {
 
 node.register("progress", {
     measure = function(n, max_w, max_h)
-        return max_w, n.height or 8
+        return max_w, n.height or 6
     end,
 
     draw = function(n, d, x, y, w, h)
+        local dl = DL()
         local pct = math.max(0, math.min(1, n.value or 0))
-        local bg = theme.color(n.bg_color or "SURFACE_ALT")
+        local bg = theme.color(n.bg_color or "S2")
         local fg = theme.color(n.fg_color or "ACCENT")
-        d.fill_round_rect(x, y, w, h, 3, bg)
+        dl.box(d, x, y, w, h, 1, bg)
         local fill_w = math.floor(w * pct)
         if fill_w > 0 then
-            d.fill_round_rect(x, y, fill_w, h, 3, fg)
+            dl.box(d, x, y, fill_w, h, 1, fg)
         end
     end,
 })
@@ -924,85 +908,59 @@ end
 node.register("slider", {
     focusable = true,
 
+    -- A list row: label left, 4 px track with an accent fill, a 6 x 14
+    -- knob with a 2 px ink gap, value in mono on the right.
     measure = function(n, max_w, max_h)
-        theme.set_font("small_aa")
-        local label_w = 0
-        if n.label then
-            theme.set_font("medium_aa")
-            label_w = theme.text_width(n.label) + 8
-        end
-        -- Value text width (e.g. "255")
-        theme.set_font("small_aa")
-        local val_w = theme.text_width("255") + 8
-        local h = math.max(theme.font_height() + 8, 20)
-        -- A 20 px slider is fine with arrow keys but the 6 px track
-        -- and 5 px thumb are a tiny target on a finger. Bump under
-        -- touch so the whole row is grabbable -- the track stays the
-        -- same width but the surrounding hit area gets generous
-        -- vertical slack.
-        local touch_input = require("ezui.touch_input")
-        if touch_input.touch_enabled() and h < touch_input.MIN_TARGET_H then
-            h = touch_input.MIN_TARGET_H
-        end
-        return max_w, h
+        return max_w, touch_floor(M().ROW_H)
     end,
 
     draw = function(n, d, x, y, w, h)
+        local dl = DL()
         local focused = n._focused
         local min_val = n.min or 0
         local max_val = n.max or 255
         local value = math.max(min_val, math.min(max_val, n.value or min_val))
         local pct = (value - min_val) / math.max(1, max_val - min_val)
-
-        -- Label on the left
-        local track_x = x
-        if n.label then
-            theme.set_font("medium_aa")
-            local label_color = focused and theme.color("ACCENT") or theme.color("TEXT")
-            d.draw_text(x + 2, y + math.floor((h - theme.font_height()) / 2), n.label, label_color)
-            track_x = x + theme.text_width(n.label) + 10
+        local bg = dl.c("INK")
+        if focused then
+            dl.focus_box(d, x, y, w, h, 2)
+            bg = dl.c("S2")
         end
 
-        -- Value text on the right
-        theme.set_font("small_aa")
-        local val_str = tostring(math.floor(value))
-        local val_w = theme.text_width(val_str)
-        local val_x = x + w - val_w - 2
-        local val_y = y + math.floor((h - theme.font_height()) / 2)
-        d.draw_text(val_x, val_y, val_str, theme.color("TEXT_SEC"))
+        local track_x = x + 8
+        if n.label then
+            theme.set_font("medium_aa")
+            d.draw_text(x + 8, y + (h - theme.font_height()) // 2, n.label, dl.c("TEXT"))
+            track_x = x + 8 + theme.text_width(n.label) + 10
+        end
 
-        -- Track
-        local track_r = x + w - val_w - 10
+        dl.font("mono")
+        local val_str = tostring(math.floor(value))
+        local val_w = math.max(theme.text_width(val_str), theme.text_width("255"))
+        d.draw_text(x + w - 8 - theme.text_width(val_str),
+            y + (h - theme.font_height()) // 2, val_str, dl.c("MUTED"))
+
+        local track_r = x + w - 8 - val_w - 10
         local track_w = track_r - track_x
         if track_w < 20 then return end
-        local track_h = 6
-        local track_y = y + math.floor((h - track_h) / 2)
-        local track_bg = theme.color("SURFACE_ALT")
-        local track_fg = focused and theme.color("ACCENT") or theme.color("ACCENT_DIM")
-
-        -- Stash the track rect for the touch handlers. They run after
-        -- a draw has populated layout, so reading these in
-        -- on_touch_down is safe.
+        local track_h = 4
+        local track_y = y + (h - track_h) // 2
         n._track_x = track_x
         n._track_w = track_w
         n._track_y = track_y
         n._track_h = track_h
 
-        d.fill_round_rect(track_x, track_y, track_w, track_h, 3, track_bg)
+        d.fill_rect(track_x, track_y, track_w, track_h, dl.c("LINE"))
         local fill_w = math.floor(track_w * pct)
         if fill_w > 0 then
-            d.fill_round_rect(track_x, track_y, fill_w, track_h, 3, track_fg)
+            d.fill_rect(track_x, track_y, fill_w, track_h,
+                focused and dl.c("ACCENT") or dl.c("ACCENT_DEEP"))
         end
-
-        -- Thumb
-        local thumb_r = 5
-        local thumb_x = track_x + fill_w
-        local thumb_y = y + math.floor(h / 2)
-        local thumb_color = focused and theme.color("TEXT") or theme.color("TEXT_SEC")
-        d.fill_circle(thumb_x, thumb_y, thumb_r, thumb_color)
-        if focused then
-            d.draw_circle(thumb_x, thumb_y, thumb_r + 1, theme.color("ACCENT"))
-        end
+        -- Knob with a 2 px gap in the row background.
+        local kx = track_x + fill_w - 3
+        local ky = y + (h - 14) // 2
+        d.fill_rect(kx - 2, ky - 2, 10, 18, bg)
+        dl.box(d, kx, ky, 6, 14, 1, focused and dl.c("ACCENT") or dl.c("TEXT"))
     end,
 
     on_key = function(n, key)
@@ -1041,227 +999,39 @@ node.register("slider", {
 -- StatusBar: battery + radio + time + node ID
 -- ---------------------------------------------------------------------------
 
--- Cached translucent background sprite. The bar geometry never changes
--- during a session, so we allocate a solid-colour sprite once and push
--- it with alpha — real per-pixel blending gives a much cleaner look
--- than a dithered stipple when the status text sits on a busy wallpaper.
-local _status_bg_sprite = nil
-local _status_bg_key    = nil  -- "<w>x<h>x<color>" so palette/theme changes rebuild
-
-local function ensure_status_bg_sprite(w, h, color)
-    local key = w .. "x" .. h .. "x" .. color
-    if _status_bg_sprite and _status_bg_key == key then
-        return _status_bg_sprite
-    end
-    if _status_bg_sprite and _status_bg_sprite.destroy then
-        _status_bg_sprite:destroy()
-    end
-    local s = ez.display.create_sprite(w, h)
-    if not s then
-        _status_bg_sprite = nil
-        _status_bg_key = nil
-        return nil
-    end
-    s:clear(color)
-    _status_bg_sprite = s
-    _status_bg_key = key
-    return s
-end
-
+-- The global top bar (20 px, 26 px in Large text): back chevron and
+-- title or the node name on the left, mesh count, Wi-Fi bars, battery and
+-- clock on the right. Drawn by ezui.dl so screens that build their own
+-- dl_top_bar look identical. Always opaque: no blending over wallpaper.
 node.register("status_bar", {
     measure = function(n, max_w, max_h)
         return max_w, theme.STATUS_H
     end,
 
     draw = function(n, d, x, y, w, h)
-        if n.transparent then
-            -- Per-pixel alpha sprite push: the background reads as a
-            -- uniform dark veil over the wallpaper, with the bar's text
-            -- and icons drawn fully opaque on top.
-            local bg = theme.color("STATUS_BG")
-            local sp = ensure_status_bg_sprite(w, h, bg)
-            if sp then
-                sp:push(x, y, 210)
-            else
-                -- Sprite allocation failed (OOM): fall back to a solid fill
-                -- so the bar still renders rather than leaving a hole in
-                -- the UI where the wallpaper would show through the text.
-                d.fill_rect(x, y, w, h, bg)
-            end
-        else
-            d.fill_rect(x, y, w, h, theme.color("STATUS_BG"))
-        end
-        theme.set_font("small_aa")
-        local fh = theme.font_height()
-        local ty = y + math.floor((h - fh) / 2)
-        local muted = theme.color("TEXT_MUTED")
-        local sec = theme.color("TEXT_SEC")
-
-        -- Right cluster: clock | battery | gps | wifi | spinner
-        -- Items are placed right-to-left so whichever are present pack
-        -- neatly against the right edge.
-        local rx = x + w - 4
-
-        if n.time then
-            local tw = theme.text_width(n.time)
-            rx = rx - tw
-            d.draw_text(rx, ty, n.time, sec)
-            rx = rx - 6
-        end
-
-        if n.battery then
-            if n.charging then
-                -- Lightning bolt indicator for charging/USB power
-                theme.set_font("tiny_aa")
-                local bolt = "+"
-                local bw = theme.text_width(bolt)
-                rx = rx - bw
-                d.draw_text(rx, ty, bolt, theme.color("ACCENT"))
-                rx = rx - 1
-                theme.set_font("small_aa")
-            end
-            rx = rx - 20
-            d.draw_battery(rx, y + 5, n.battery)
-            rx = rx - 4
-        end
-
-        -- Power-mode tag ("lp" frugal / "LP" survival). Sits left of
-        -- the battery so the user reads it as "this battery is in
-        -- low-power mode" rather than as part of the clock cluster.
-        if n.power_tag then
-            local pw = theme.text_width(n.power_tag)
-            rx = rx - pw
-            d.draw_text(rx, ty, n.power_tag, theme.color("ACCENT"))
-            rx = rx - 4
-        end
-
-        -- LoRa link bars from the last heard packet (screens opt in via
-        -- status_extras). Three 2px columns of rising height.
-        if n.mesh_bars then
-            rx = rx - 10
-            local on  = theme.color("TEXT_SEC")
-            local off = theme.color("BORDER")
-            for i = 1, 3 do
-                local bh = 2 + i * 2
-                d.fill_rect(rx + (i - 1) * 3, y + 12 - bh, 2, bh,
-                    i <= n.mesh_bars and on or off)
-            end
-            rx = rx - 4
-        end
-
-        -- Heard-node count: mint dot followed by the number.
-        if n.mesh_nodes then
-            local label = tostring(n.mesh_nodes)
-            local cw = theme.text_width(label)
-            rx = rx - cw
-            d.draw_text(rx, ty, label, sec)
-            rx = rx - 6
-            d.fill_circle(rx + 2, y + math.floor(h / 2), 2,
-                theme.color("MINT"))
-            rx = rx - 4
-        end
-
-        -- Accessibility tag: "nav" while letter-key navigation is
-        -- active and "+A" / "+S" / "+Y" for latched modifiers.
-        if n.input_tag then
-            local iw = theme.text_width(n.input_tag)
-            rx = rx - iw
-            d.draw_text(rx, ty, n.input_tag, theme.color("TEXT"))
-            rx = rx - 4
-        end
-
-        if n.gps_bars then
-            rx = rx - 11
-            d.draw_gps(rx, y + 5, n.gps_bars)
-            rx = rx - 4
-        end
-
-        if n.wifi_bars then
-            rx = rx - 11
-            d.draw_wifi(rx, y + 5, n.wifi_bars)
-            rx = rx - 4
-        end
-
-        if async.is_busy() then
-            rx = rx - 12
-            draw_mini_spinner(d, rx + 6, y + math.floor(h / 2), 5,
-                theme.color("ACCENT"), theme.color("SURFACE_ALT"))
-            rx = rx - 4
-            invalidate()
-        end
-
-        -- Left: radio status (!RF if radio failed, otherwise the node ID)
-        local lx = x + 4
-        if n.radio_ok == false then
-            d.draw_text(lx, ty, "!RF", theme.color("ERROR"))
-            lx = lx + theme.text_width("!RF") + 6
-        elseif n.left_label or n.node_id then
-            local lbl = n.left_label or n.node_id
-            d.draw_text(lx, ty, lbl, muted)
-            lx = lx + theme.text_width(lbl) + 6
-        end
-
-        -- Center: screen title. Only draw if it actually fits between the
-        -- left cluster and the right cluster without overlap.
-        if n.title and n.title ~= "" then
-            local tw = theme.text_width(n.title)
-            local cx = x + math.floor((w - tw) / 2)
-            if cx >= lx and cx + tw <= rx then
-                d.draw_text(cx, ty, n.title, sec)
-            end
-        end
-
-        -- Bottom border
-        d.draw_hline(x, y + h - 1, w, theme.color("BORDER"))
+        require("ezui.dl").draw_top_bar(d, x, y, w, h, n, n)
     end,
 })
 
 -- ---------------------------------------------------------------------------
--- TitleBar: screen title with optional back hint
+-- TitleBar: the title and back chevron now live in the global top bar, so
+-- this collapses to nothing unless a right-hand action string is given,
+-- in which case it is a thin row with that text right-aligned in mono.
 -- ---------------------------------------------------------------------------
 
--- Title bar: compact sub-bar under the global status bar. Hosts a
--- backspace-key glyph (mirroring the symbol on the T-Deck's physical back
--- key) followed by "Back", plus an optional right-aligned action string.
--- The glyph is drawn as primitives since the AA font charset is ASCII.
 node.register("title_bar", {
     measure = function(n, max_w, max_h)
-        return max_w, theme.TITLE_H
+        if not n.right then return max_w, 0 end
+        theme.set_font("mono")
+        return max_w, theme.font_height() + 3
     end,
 
     draw = function(n, d, x, y, w, h)
-        d.fill_rect(x, y, w, h, theme.color("SURFACE"))
-        theme.set_font("small_aa")
-        local fh = theme.font_height()
-        local ty = y + math.floor((h - fh) / 2)
-        local muted = theme.color("TEXT_MUTED")
-
-        if n.back then
-            -- "Back" label first so it lines up with the node ID in the
-            -- status bar (both start at x + 4). The backspace glyph that
-            -- follows mirrors the symbol on the T-Deck's physical key
-            -- (U+232B ⌫), drawn as an outlined pentagon with a small X.
-            d.draw_text(x + 4, ty, "Back", muted)
-            local bw  = theme.text_width("Back")
-            local cy  = y + math.floor(h / 2)
-            local ax  = x + 4 + bw + 6
-            local top = cy - 3
-            local bot = cy + 3
-            d.draw_line(ax + 3, top, ax + 10, top, muted)  -- top edge
-            d.draw_line(ax + 10, top, ax + 10, bot, muted) -- right edge
-            d.draw_line(ax + 10, bot, ax + 3, bot, muted)  -- bottom edge
-            d.draw_line(ax + 3, top, ax, cy, muted)        -- upper diagonal
-            d.draw_line(ax, cy, ax + 3, bot, muted)        -- lower diagonal
-            d.draw_line(ax + 5, cy - 1, ax + 8, cy + 2, muted)  -- \ of X
-            d.draw_line(ax + 8, cy - 1, ax + 5, cy + 2, muted)  -- / of X
-        end
-
-        if n.right then
-            local rw = theme.text_width(n.right)
-            d.draw_text(x + w - rw - 4, ty, n.right, theme.color("TEXT_SEC"))
-        end
-
-        d.draw_hline(x, y + h - 1, w, theme.color("BORDER"))
+        if not n.right or h <= 0 then return end
+        theme.set_font("mono")
+        local rw = theme.text_width(n.right)
+        d.draw_text(x + w - rw - 8, y + 1, n.right, theme.color("MUTED"))
+        d.fill_rect(x, y + h - 1, w, 1, theme.color("LINE"))
     end,
 })
 
@@ -1275,29 +1045,183 @@ node.register("spinner", {
         return size, size
     end,
 
+    -- Four squares in a 2 x 2 block, one lit at a time (no circles: the
+    -- design draws nothing antialiased).
     draw = function(n, d, x, y, w, h)
         local color = theme.color(n.color or "ACCENT")
-        local dim_color = theme.color(n.dim_color or "SURFACE_ALT")
-        local num_dots = n.dots or 4
-        local r = math.floor(math.min(w, h) / 2) - 1
-        local dot_r = math.max(1, math.floor(r / 3))
-        local cx = x + math.floor(w / 2)
-        local cy = y + math.floor(h / 2)
-        local speed = n.speed or 150  -- ms per step
-        local phase = math.floor(ez.system.millis() / speed) % num_dots
-
-        for i = 0, num_dots - 1 do
-            local angle = (i / num_dots) * 2 * math.pi - math.pi / 2
-            local dx = cx + math.floor(r * math.cos(angle))
-            local dy = cy + math.floor(r * math.sin(angle))
-            local c = (i == phase) and color or dim_color
-            d.fill_circle(dx, dy, dot_r, c)
+        local dim_color = theme.color(n.dim_color or "S2")
+        local speed = n.speed or 150
+        local phase = math.floor(ez.system.millis() / speed) % 4
+        local s = math.max(2, (math.min(w, h) - 2) // 2)
+        local ox = x + (w - s * 2 - 2) // 2
+        local oy = y + (h - s * 2 - 2) // 2
+        local order = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } }
+        for i = 1, 4 do
+            local p = order[i]
+            d.fill_rect(ox + p[1] * (s + 2), oy + p[2] * (s + 2), s, s,
+                (i - 1) == phase and color or dim_color)
         end
 
         -- Keep the screen dirty so the animation actually advances.
         -- screen.render() is throttled by frame_interval so this doesn't
         -- redraw faster than the configured FPS.
         invalidate()
+    end,
+})
+
+-- ---------------------------------------------------------------------------
+-- SectionLabel: mono capitals in the accent with an optional count, the
+-- header above a group of rows ("REPEATERS 1").
+-- ---------------------------------------------------------------------------
+
+node.register("section_label", {
+    measure = function(n, max_w, max_h)
+        theme.set_font("mono")
+        return max_w, theme.font_height() + 8
+    end,
+    draw = function(n, d, x, y, w, h)
+        theme.set_font("mono")
+        DL().section_label(d, x + 8, y + h - theme.font_height() - 2, n.text or "", n.count)
+    end,
+})
+
+-- ---------------------------------------------------------------------------
+-- Tabs: segmented control for 2-3 views (or a strip for more). `items`
+-- is a list of { label, count?, quiet? }; `value` is the active index.
+-- LEFT/RIGHT switch while focused; on_change(index) fires on a switch.
+-- ---------------------------------------------------------------------------
+
+node.register("tabs", {
+    focusable = true,
+    measure = function(n, max_w, max_h)
+        return max_w, touch_floor(M().FIELD_H)
+    end,
+    draw = function(n, d, x, y, w, h)
+        local dl = DL()
+        local items = n.items or {}
+        local cnt = math.max(1, #items)
+        local cur = n.value or 1
+        local strip = n.strip or cnt > 3
+        if not strip then
+            dl.box(d, x + 4, y, w - 8, h, 2, dl.c("S1"))
+        end
+        local seg_w = (w - 8) // cnt
+        for i, it in ipairs(items) do
+            local sx = x + 4 + (i - 1) * seg_w
+            local active = i == cur
+            local label = type(it) == "table" and it.label or tostring(it)
+            if strip then
+                theme.set_font("mono")
+                label = label:upper()
+            else
+                theme.set_font("medium_aa", active and "bold" or "regular")
+            end
+            local fh = theme.font_height()
+            if active and not strip then
+                if n._focused then
+                    dl.focus_box(d, sx + 2, y + 2, seg_w - 4, h - 4, 2)
+                else
+                    dl.box(d, sx + 2, y + 2, seg_w - 4, h - 4, 2, dl.c("S2"))
+                end
+            end
+            local tw = theme.text_width(label)
+            local cw = 0
+            if type(it) == "table" and it.count and it.count > 0 then
+                cw = dl.counter_width(it.count) + 4
+            end
+            if strip then theme.set_font("mono") else
+                theme.set_font("medium_aa", active and "bold" or "regular") end
+            local tx = sx + (seg_w - tw - cw) // 2
+            local col = active and dl.c("TEXT") or dl.c("MUTED")
+            if strip and active then col = dl.c("ACCENT") end
+            d.draw_text(tx, y + (h - fh) // 2, label, col)
+            if strip and active then
+                d.fill_rect(tx, y + h - 2, tw, 2,
+                    n._focused and dl.c("ACCENT") or dl.c("ACCENT_DEEP"))
+            end
+            if cw > 0 then
+                dl.counter(d, tx + tw + 4, y + (h - M().COUNTER_H) // 2, it.count,
+                    { quiet = it.quiet })
+            end
+        end
+    end,
+    on_key = function(n, key)
+        if not n._focused then return nil end
+        local cnt = #(n.items or {})
+        local cur = n.value or 1
+        local nxt = cur
+        if key.special == "RIGHT" then nxt = math.min(cnt, cur + 1)
+        elseif key.special == "LEFT" then nxt = math.max(1, cur - 1)
+        else return nil end
+        if nxt ~= cur then
+            n.value = nxt
+            play_sound("select")
+            if n.on_change then n.on_change(nxt) end
+        end
+        return "handled"
+    end,
+    on_activate = function(n, key)
+        return "handled"
+    end,
+})
+
+-- ---------------------------------------------------------------------------
+-- Counter and Badge: inline indicators (numbers only / short words).
+-- ---------------------------------------------------------------------------
+
+node.register("counter", {
+    measure = function(n, max_w, max_h)
+        if not n.value or n.value <= 0 then return 0, 0 end
+        return DL().counter_width(n.value), M().COUNTER_H
+    end,
+    draw = function(n, d, x, y, w, h)
+        if not n.value or n.value <= 0 then return end
+        DL().counter(d, x, y, n.value, { quiet = n.quiet })
+    end,
+})
+
+node.register("badge", {
+    measure = function(n, max_w, max_h)
+        theme.set_font("mono")
+        return theme.text_width((n.text or ""):upper()) + 6, theme.font_height() + 1
+    end,
+    draw = function(n, d, x, y, w, h)
+        DL().badge(d, x, y, n.text or "", n.tone)
+    end,
+})
+
+-- ---------------------------------------------------------------------------
+-- EmptyState: centred icon tile, title (Ark 10 doubled) and one line of
+-- muted body text.
+-- ---------------------------------------------------------------------------
+
+node.register("empty_state", {
+    measure = function(n, max_w, max_h)
+        return max_w, math.max(max_h or 0, 90)
+    end,
+    draw = function(n, d, x, y, w, h)
+        local dl = DL()
+        local ts = 36
+        theme.set_font("tiny_aa", "bold")
+        local tfh = theme.font_height()
+        theme.set_font("tiny_aa")
+        local bfh = theme.font_height()
+        local total = ts + 10 + tfh + (n.body and (4 + bfh) or 0)
+        local cy = y + math.max(0, (h - total) // 2)
+        local tx = x + (w - ts) // 2
+        dl.box(d, tx, cy, ts, ts, 5, dl.c("S2"))
+        dl.icon(d, n.icon or "search", tx + 10, cy + 10, dl.c("ACCENT"))
+        cy = cy + ts + 10
+        theme.set_font("tiny_aa", "bold")
+        local t = n.title or ""
+        d.draw_text(x + (w - theme.text_width(t)) // 2, cy, t, dl.c("TEXT"))
+        if n.body then
+            cy = cy + tfh + 4
+            theme.set_font("tiny_aa")
+            local b = n.body
+            if theme.text_width(b) > w - 16 then b = text_util.truncate(b, w - 16) end
+            d.draw_text(x + (w - theme.text_width(b)) // 2, cy, b, dl.c("MUTED"))
+        end
     end,
 })
 
@@ -1377,6 +1301,49 @@ end
 function W.slider(props)
     props = props or {}
     props.type = "slider"
+    return props
+end
+
+function W.section_label(text, props)
+    props = props or {}
+    props.type = "section_label"
+    props.text = text
+    return props
+end
+
+function W.tabs(items, props)
+    props = props or {}
+    props.type = "tabs"
+    props.items = items
+    props.value = props.value or 1
+    return props
+end
+
+function W.counter(value, props)
+    props = props or {}
+    props.type = "counter"
+    props.value = value
+    return props
+end
+
+function W.badge(text, props)
+    props = props or {}
+    props.type = "badge"
+    props.text = text
+    return props
+end
+
+function W.empty_state(props)
+    props = props or {}
+    props.type = "empty_state"
+    return props
+end
+
+-- Key-hint bar: { { "enter", "open" }, { "back", "back" }, { "M", "menu" } }.
+function W.hint_bar(hints, props)
+    props = props or {}
+    props.type = "dl_hint_bar"
+    props.hints = hints
     return props
 end
 
