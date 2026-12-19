@@ -41,7 +41,6 @@ local TIERS = {
     frugal   = { enter = 30, exit = 35 },
 }
 
-local NORMAL_ANNOUNCE_MS   = 120 * 1000   -- 2 min, matches default
 local NORMAL_TX_POWER_DBM  = 22           -- max
 local FRUGAL_TX_POWER_DBM  = 22           -- unchanged in frugal
 local SURVIVAL_TX_POWER_DBM = 17          -- one notch down from max
@@ -68,6 +67,20 @@ local function safe_set_announce(ms)
     if ez and ez.mesh and ez.mesh.set_announce_interval then
         pcall(ez.mesh.set_announce_interval, ms)
     end
+end
+
+-- Auto-advert interval for `mode`. The base is the user's Settings > Radio
+-- choice (`adv_interval_ms`); unset or 0 means off, because these are
+-- FLOOD adverts that every repeater re-broadcasts, so ezOS doesn't spend
+-- shared airtime on them unless the user opts in. Frugal and survival
+-- stretch the chosen interval 2x / 4x; off stays off in every tier.
+local ANNOUNCE_FACTOR = { normal = 1, frugal = 2, survival = 4 }
+
+local function announce_ms_for(mode)
+    local raw = ez and ez.storage and ez.storage.get_pref
+        and ez.storage.get_pref("adv_interval_ms", "") or ""
+    local base = tonumber(raw) or 0
+    return math.floor(base * (ANNOUNCE_FACTOR[mode] or 1))
 end
 
 local function safe_set_tx_power(dbm)
@@ -151,7 +164,7 @@ end
 -- transition; idempotent within a tier so re-applying is harmless.
 local function apply(mode)
     if mode == "survival" then
-        safe_set_announce(NORMAL_ANNOUNCE_MS * 4)
+        safe_set_announce(announce_ms_for("survival"))
         safe_set_tx_power(SURVIVAL_TX_POWER_DBM)
         safe_ntp_stop()
         local cur = user_brightness()
@@ -160,7 +173,7 @@ local function apply(mode)
             safe_set_brightness(SURVIVAL_BRIGHT_CAP)
         end
     elseif mode == "frugal" then
-        safe_set_announce(NORMAL_ANNOUNCE_MS * 2)
+        safe_set_announce(announce_ms_for("frugal"))
         safe_set_tx_power(FRUGAL_TX_POWER_DBM)
         safe_ntp_start()      -- in case we just left survival
         if _normal_brightness then
@@ -168,7 +181,7 @@ local function apply(mode)
             _normal_brightness = nil
         end
     else  -- normal
-        safe_set_announce(NORMAL_ANNOUNCE_MS)
+        safe_set_announce(announce_ms_for("normal"))
         safe_set_tx_power(NORMAL_TX_POWER_DBM)
         safe_ntp_start()
         if _normal_brightness then
@@ -295,9 +308,17 @@ function power.always_normal_on() return pref_bool("pwr_always_norm", false) end
 function power.force_survival_on() return pref_bool("pwr_force_surv",  false) end
 
 -- Spawn the polling loop. Idempotent.
+-- Re-apply the advert interval for the current tier. Called at start
+-- (the tier begins as "normal", so no transition fires to set it); also
+-- usable after the user changes the interval in Settings > Radio.
+function power.apply_announce()
+    safe_set_announce(announce_ms_for(_mode or "normal"))
+end
+
 function power.start()
     if _started then return end
     _started = true
+    power.apply_announce()
 
     -- Initial evaluation right away so the very first reading applies
     -- the policy. Subsequent ticks are quick (one ADC + one bool).

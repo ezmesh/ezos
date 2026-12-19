@@ -914,7 +914,6 @@ namespace {
 struct PullParams {
     String url;
     uint8_t expectedSha[32];
-    bool hasExpectedSha = false;
 };
 
 volatile bool g_pullRunning = false;
@@ -1375,7 +1374,7 @@ void pullFullTask(void* arg) {
     state.sha.finish(digest);
     state.sha_inited = false;
 
-    if (p->hasExpectedSha && memcmp(digest, p->expectedSha, 32) != 0) {
+    if (memcmp(digest, p->expectedSha, 32) != 0) {
         fail("sha256 mismatch");
         return;
     }
@@ -1428,7 +1427,7 @@ void pullFullTask(void* arg) {
 
 }  // anonymous
 
-// @lua ez.ota.apply_full_url(url, expected_sha256_hex?) -> table
+// @lua ez.ota.apply_full_url(url, expected_sha256_hex) -> table
 // @brief Download a full firmware image (bootloader + partitions + app) and apply it
 // @description
 // Like apply_url but streams firmware-full.bin which includes the bootloader
@@ -1438,10 +1437,20 @@ void pullFullTask(void* arg) {
 // even when the bootloader changes between versions. Only writes flash
 // regions that actually differ to minimize brick risk and flash wear.
 // @param url  HTTPS URL to the firmware-full.bin
-// @param expected_sha256_hex  Optional 64-char hex SHA-256 the download must match
+// @param expected_sha256_hex  Required 64-char hex SHA-256 the download must match
 // @return Table { ok = boolean, error?: string }
 // @end
 LUA_FUNCTION(l_ota_apply_full_url) {
+    uint8_t expectedSha[32];
+    size_t hexLen = 0;
+    const char* hex = lua_type(L, 2) == LUA_TSTRING ? lua_tolstring(L, 2, &hexLen) : nullptr;
+    if (!hex || !parseHexSha(hex, hexLen, expectedSha)) {
+        lua_newtable(L);
+        lua_pushboolean(L, false); lua_setfield(L, -2, "ok");
+        lua_pushstring(L, "sha required: expected 64 hex characters");
+        lua_setfield(L, -2, "error");
+        return 1;
+    }
     if (!ota_signing_configured()) {
         lua_newtable(L);
         lua_pushboolean(L, false); lua_setfield(L, -2, "ok");
@@ -1473,19 +1482,7 @@ LUA_FUNCTION(l_ota_apply_full_url) {
     PullParams* p = new PullParams();
     p->url = url;
 
-    if (lua_gettop(L) >= 2 && !lua_isnil(L, 2)) {
-        size_t hexLen = 0;
-        const char* hex = luaL_checklstring(L, 2, &hexLen);
-        if (!parseHexSha(hex, hexLen, p->expectedSha)) {
-            delete p;
-            lua_newtable(L);
-            lua_pushboolean(L, false); lua_setfield(L, -2, "ok");
-            lua_pushstring(L, "bad expected_sha256_hex");
-            lua_setfield(L, -2, "error");
-            return 1;
-        }
-        p->hasExpectedSha = true;
-    }
+    memcpy(p->expectedSha, expectedSha, sizeof(expectedSha));
 
     g_pullRunning = true;
     BaseType_t ok = xTaskCreatePinnedToCore(

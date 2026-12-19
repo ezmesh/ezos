@@ -1,0 +1,183 @@
+-- Settings -> Accessibility: hardware-defect input fallbacks (touch off,
+-- trackball off, letter-key navigation, key remapping, sticky modifiers)
+-- and visual / timing options (high contrast, strong focus, toast time).
+--
+-- Reachable from the Settings menu, from Search, and from anywhere via
+-- the global Shift+Alt+A chord, so it can be opened without the input
+-- that is broken. All prefs are owned by services.accessibility.
+
+local ui    = require("ezui")
+local theme = require("ezui.theme")
+local acc   = require("services.accessibility")
+
+local Acc = { title = "Accessibility" }
+
+local NAV_LABELS = {
+    "Auto (WASD when trackball off)",
+    "Off",
+    "W A S D  (E next, Q prev)",
+    "I J K L  (O next, U prev)",
+}
+
+local TOAST_OPTIONS = {
+    { label = "Default (4 s / 8 s)", value = -1 },
+    { label = "10 seconds",          value = 10 },
+    { label = "30 seconds",          value = 30 },
+    { label = "Until dismissed",     value = 0 },
+}
+
+local function index_of_nav(v)
+    for i, opt in ipairs(acc.NAV_OPTIONS) do
+        if opt == v then return i end
+    end
+    return 1
+end
+
+local function index_of_toast(v)
+    for i, opt in ipairs(TOAST_OPTIONS) do
+        if opt.value == v then return i end
+    end
+    return 1
+end
+
+local function pref_on(key)
+    local v = ez.storage.get_pref(key, 0)
+    return v == true or tonumber(v) == 1
+end
+
+function Acc.initial_state()
+    return {
+        touch_off   = acc.touch_off(),
+        tb_off      = acc.trackball_off(),
+        nav         = index_of_nav(acc.nav_setting()),
+        sticky      = acc.sticky(),
+        key_map     = ez.storage.get_pref(acc.PREF_KEY_MAP, "") or "",
+        map_msg     = nil,
+        hi_contrast = pref_on(acc.PREF_CONTRAST),
+        focus       = pref_on(acc.PREF_FOCUS),
+        toast       = index_of_toast(acc.toast_secs()),
+    }
+end
+
+local function section(content, label, top)
+    content[#content + 1] = ui.padding({ top or 12, 8, 4, 8 },
+        ui.text_widget(label, { color = "ACCENT", font = "small_aa" }))
+end
+
+local function hint(content, text)
+    content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
+        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+end
+
+local function toggle(content, label, value, on_change)
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.toggle(label, value, { on_change = on_change }))
+end
+
+function Acc:build(state)
+    local content = {}
+    local has_touch = ez.touch and ez.touch.is_initialized
+                      and ez.touch.is_initialized()
+
+    section(content, "Broken hardware", 8)
+    toggle(content, "Ignore touchscreen", state.touch_off, function(val)
+        state.touch_off = val
+        acc.set(acc.PREF_TOUCH_OFF, val)
+    end)
+    if not has_touch then
+        hint(content, "No touch controller was detected at boot.")
+    end
+    toggle(content, "Ignore trackball", state.tb_off, function(val)
+        state.tb_off = val
+        acc.set(acc.PREF_TB_OFF, val)
+    end)
+    hint(content, "Ignored inputs produce no events and don't wake the "
+        .. "screen. Shift+Alt+A reopens this page from anywhere.")
+
+    section(content, "Keyboard navigation")
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.dropdown(NAV_LABELS, {
+            value = state.nav,
+            on_change = function(idx)
+                state.nav = idx
+                acc.set(acc.PREF_NAV_KEYS, acc.NAV_OPTIONS[idx])
+            end,
+        }))
+    hint(content, "Letter keys act as the trackball outside text fields. "
+        .. "Enter edits a text field; Enter again leaves it. The status "
+        .. "bar shows 'nav' while active.")
+    toggle(content, "Sticky Shift / Alt / Sym", state.sticky, function(val)
+        state.sticky = val
+        acc.set(acc.PREF_STICKY, val)
+    end)
+    hint(content, "Tap a modifier, then the key, instead of holding both. "
+        .. "Tap the modifier again to cancel.")
+
+    section(content, "Remap keys")
+    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
+        ui.text_input({
+            value = state.key_map,
+            placeholder = "e.g. $=ENTER 0=BACK",
+            max_length = acc.KEY_MAP_MAX_LEN,
+            on_change = function(v) state.key_map = v end,
+            on_submit = function(v)
+                local map, err = acc.parse_key_map(v)
+                if not map then
+                    state.map_msg = "Not saved: " .. err
+                else
+                    acc.set(acc.PREF_KEY_MAP, v)
+                    state.map_msg = (v == "") and "Remapping cleared" or "Saved"
+                end
+                self:set_state({})
+            end,
+        }))
+    if state.map_msg then
+        content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
+            ui.text_widget(state.map_msg, { color = "TEXT", font = "small_aa" }))
+    end
+    hint(content, "Space-separated key=target pairs. Target is a character "
+        .. "or one of: " .. table.concat(acc.KEY_MAP_TARGETS, " ")
+        .. ". ALT / SHIFT latch for the next key. Press Enter to save.")
+
+    section(content, "Visibility")
+    toggle(content, "High contrast", state.hi_contrast, function(val)
+        state.hi_contrast = val
+        acc.set(acc.PREF_CONTRAST, val)
+        theme.init(theme.name)
+    end)
+    toggle(content, "Strong focus outline", state.focus, function(val)
+        state.focus = val
+        acc.set(acc.PREF_FOCUS, val)
+        theme.init(theme.name)
+    end)
+
+    section(content, "Timing")
+    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
+        ui.text_widget("Notification popups", { color = "TEXT_SEC", font = "small_aa" }))
+    content[#content + 1] = ui.padding({ 2, 6, 8, 6 },
+        ui.dropdown((function()
+            local labels = {}
+            for i, o in ipairs(TOAST_OPTIONS) do labels[i] = o.label end
+            return labels
+        end)(), {
+            value = state.toast,
+            on_change = function(idx)
+                state.toast = idx
+                acc.set(acc.PREF_TOAST, TOAST_OPTIONS[idx].value)
+            end,
+        }))
+
+    return ui.vbox({ gap = 0, bg = "BG" }, {
+        ui.title_bar("Accessibility", { back = true }),
+        ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+    })
+end
+
+function Acc:handle_key(key)
+    if key.special == "BACKSPACE" or key.special == "ESCAPE" then
+        return "pop"
+    end
+    return nil
+end
+
+return Acc
