@@ -969,7 +969,8 @@ Source-of-truth split:
 - `!RF` indicator = LoRa init failed. Check module wiring.
 
 ### Node Store (persisted ADVERT cache)
-- Storage path: `/sd/nodes.bin` when SD is mounted, otherwise NVS blob
+- Storage path: native SD `/nodes.bin` (Lua `/sd/nodes.bin`) when mounted,
+  otherwise NVS blob
   `nodes` in the existing `meshcore` namespace (factory reset wipes the
   blob alongside the identity keys).
 - Header: `[magic:4 'EZNS' / 0x534E5A45][version:2 LE][count:2 LE]`.
@@ -1000,9 +1001,12 @@ Source-of-truth split:
   the last *packet*, not the node, and would be stale and misleading
   after a reboot. They are zeroed on restore and refilled by the next
   ADVERT.
-- SD writes are atomic: written to `/sd/nodes.bin.tmp`, then renamed
-  over `/sd/nodes.bin`. A power loss mid-save loses the *previous*
-  save, never corrupts the active blob.
+- Native SD writes use `/nodes.bin.tmp`, then remove `/nodes.bin` and
+  rename the temporary file into place. Power loss during the write keeps
+  the previous cache; the remove/rename gap can lose it.
+- If the root cache is absent, load the legacy native `/sd/nodes.bin`
+  cache and rename it to `/nodes.bin` after validation. A failed rename
+  leaves the legacy file available for another boot. The format is unchanged.
 - Names are sanitized to printable ASCII at the deserialise boundary
   (`?` substituted for any byte outside `0x20..0x7E`) so hand-edited
   blobs or older-firmware saves can't poison `draw_text` callers.
