@@ -749,8 +749,12 @@ function screen.handle_input()
     -- let it be typed one key at a time.
     if key.alt and key.shift and key.character
            and (key.character == "a" or key.character == "A") then
+        -- Never open it over a locked session: the lockscreen must stay
+        -- the only thing reachable until it is unlocked.
+        local lk_ok, lk = pcall(require, "services.lockscreen")
+        local locked = lk_ok and lk and lk.is_locked()
         local def = require("screens.settings.accessibility_settings")
-        if inst._def ~= def then
+        if not locked and inst._def ~= def then
             screen.push(screen.create(def, def.initial_state and def.initial_state() or {}))
         end
         return true
