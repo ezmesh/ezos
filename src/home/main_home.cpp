@@ -1,0 +1,151 @@
+// ezOS home node (issue #185, phase 1): headless repeater firmware for the
+// Heltec WiFi LoRa 32 V3. Reuses the C++ MeshCore stack in src/mesh/ with
+// repeater mode enabled and shows a status page on the 128x64 SSD1306 OLED.
+// No Lua, ezui, display driver or T-Deck peripherals are linked; the
+// heltec_v3_home env selects this file via build_src_filter.
+
+#include <Arduino.h>
+#include <SPI.h>
+#include <Wire.h>
+#include <U8g2lib.h>
+
+#include "../hardware/radio.h"
+#include "../mesh/meshcore.h"
+
+namespace {
+
+// Heltec V3 board pins (upstream MeshCore variants/heltec_v3).
+constexpr int PIN_OLED_SDA = 17;
+constexpr int PIN_OLED_SCL = 18;
+constexpr int PIN_OLED_RST = 21;
+constexpr int PIN_VEXT     = 36;   // Drive LOW to power the OLED rail
+
+// Matches the T-Deck "normal" power tier announce cadence (services/power).
+constexpr uint32_t kAnnounceIntervalMs = 120 * 1000;
+// First ADVERT shortly after boot so neighbours learn about us quickly.
+constexpr uint32_t kFirstAnnounceDelayMs = 5 * 1000;
+constexpr uint32_t kOledRefreshMs = 1000;
+
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, PIN_OLED_RST, PIN_OLED_SCL, PIN_OLED_SDA);
+
+Radio radio;
+MeshCore* mesh = nullptr;
+bool radioOk = false;
+bool firstAnnounceSent = false;
+uint32_t lastOledRefresh = 0;
+
+void formatUptime(char* out, size_t len, uint32_t secs) {
+    uint32_t d = secs / 86400;
+    uint32_t h = (secs / 3600) % 24;
+    uint32_t m = (secs / 60) % 60;
+    uint32_t s = secs % 60;
+    if (d > 0) {
+        snprintf(out, len, "%lud %02lu:%02lu:%02lu", (unsigned long)d,
+                 (unsigned long)h, (unsigned long)m, (unsigned long)s);
+    } else {
+        snprintf(out, len, "%02lu:%02lu:%02lu", (unsigned long)h,
+                 (unsigned long)m, (unsigned long)s);
+    }
+}
+
+// Node names come from NVS and may contain any byte; the u8g2 font only
+// covers ASCII, so replace everything else with '?'.
+void asciiSafe(char* dst, size_t len, const char* src) {
+    size_t i = 0;
+    for (; src[i] && i + 1 < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        dst[i] = (c >= 0x20 && c <= 0x7E) ? (char)c : '?';
+    }
+    dst[i] = '\0';
+}
+
+void drawStatus() {
+    char line[32];
+    oled.clearBuffer();
+    oled.setFont(u8g2_font_6x10_tf);
+
+    if (!radioOk || !mesh) {
+        oled.drawStr(0, 10, "ezOS home node");
+        oled.drawStr(0, 26, radioOk ? "Mesh init FAILED" : "!RF radio FAILED");
+        oled.sendBuffer();
+        return;
+    }
+
+    char name[22];
+    asciiSafe(name, sizeof(name), mesh->getIdentity().getNodeName());
+    oled.drawStr(0, 10, name);
+    oled.drawHLine(0, 13, 128);
+
+    if (mesh->getRxCount() > 0) {
+        snprintf(line, sizeof(line), "RSSI %.0f dBm  SNR %.1f",
+                 radio.getLastRSSI(), radio.getLastSNR());
+    } else {
+        snprintf(line, sizeof(line), "RSSI --");
+    }
+    oled.drawStr(0, 26, line);
+
+    snprintf(line, sizeof(line), "RX %lu  TX %lu",
+             (unsigned long)mesh->getRxCount(), (unsigned long)mesh->getTxCount());
+    oled.drawStr(0, 38, line);
+
+    snprintf(line, sizeof(line), "Nodes %u  Repeater",
+             (unsigned)mesh->getNodes().size());
+    oled.drawStr(0, 50, line);
+
+    char up[20];
+    formatUptime(up, sizeof(up), millis() / 1000);
+    snprintf(line, sizeof(line), "Up %s", up);
+    oled.drawStr(0, 62, line);
+
+    oled.sendBuffer();
+}
+
+}  // namespace
+
+void setup() {
+    Serial.begin(115200);
+    delay(200);
+    Serial.println("ezOS home node (Heltec V3) booting");
+
+    pinMode(PIN_VEXT, OUTPUT);
+    digitalWrite(PIN_VEXT, LOW);
+    delay(50);
+    oled.begin();
+    drawStatus();
+
+    // The SX1262 has its own SPI bus on the Heltec V3; Radio uses the
+    // default SPI instance, so route it to the LoRa pins first.
+    SPI.begin(LORA_SCLK, LORA_MISO, LORA_MOSI, LORA_CS);
+
+    // Same defaults as the T-Deck (config.h): MeshCore profile, EU868
+    // 869.618 MHz, BW 62.5, SF8, CR 4/8, sync 0x12, 22 dBm.
+    radioOk = radio.init();
+    if (radioOk) {
+        mesh = new MeshCore(radio);
+        if (mesh->init()) {
+            mesh->setRepeaterMode(true);
+            mesh->setAnnounceInterval(kAnnounceIntervalMs);
+        } else {
+            delete mesh;
+            mesh = nullptr;
+        }
+    }
+    drawStatus();
+}
+
+void loop() {
+    if (mesh) {
+        mesh->update();
+        if (!firstAnnounceSent && millis() >= kFirstAnnounceDelayMs) {
+            firstAnnounceSent = true;
+            mesh->sendAnnounce();
+        }
+    }
+
+    uint32_t now = millis();
+    if (now - lastOledRefresh >= kOledRefreshMs) {
+        lastOledRefresh = now;
+        drawStatus();
+    }
+    delay(1);
+}

@@ -65,3 +65,6 @@ Nederland-schoolkaart-461-scaled.jpg
 .worktrees/
 src/generated/contour_tables.cpp
 src/generated/contour_tables.h
+
+# .ezpkg archives produced by tools/pkg/build_pkg.py
+build/packages/

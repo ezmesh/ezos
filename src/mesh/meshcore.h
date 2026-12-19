@@ -7,38 +7,7 @@
 #include "identity.h"
 #include "node_store.h"
 
-// Node role constants (matches MeshCore ADV_TYPE values)
-enum NodeRole : uint8_t {
-    ROLE_UNKNOWN = 0,
-    ROLE_CLIENT = 1,    // ADV_TYPE_CHAT (0x81)
-    ROLE_REPEATER = 2,  // ADV_TYPE_REPEATER (0x82)
-    ROLE_ROUTER = 3,    // ADV_TYPE_ROOM (0x83)
-    ROLE_SENSOR = 4,    // ADV_TYPE_SENSOR (0x84)
-    ROLE_GATEWAY = 5
-};
-
-// MeshCore ADV_TYPE values in app_data first byte
-constexpr uint8_t ADV_TYPE_CHAT = 0x81;
-constexpr uint8_t ADV_TYPE_REPEATER = 0x82;
-constexpr uint8_t ADV_TYPE_ROOM = 0x83;
-constexpr uint8_t ADV_TYPE_SENSOR = 0x84;
-
-// Known node information
-struct NodeInfo {
-    uint8_t pathHash;                            // 1-byte path hash (first byte of pubkey)
-    char name[MAX_NODE_NAME + 1];
-    uint8_t publicKey[ED25519_PUBLIC_KEY_SIZE];  // Node's public key
-    bool hasPublicKey;                           // True if we've received their public key
-    uint32_t lastSeen;                           // millis() timestamp
-    uint32_t advertTimestamp;                    // Unix timestamp from ADVERT packet
-    float lastRssi;
-    float lastSnr;
-    uint8_t hopCount;                            // Hops to reach this node
-    uint8_t role;                                // Node role (client, repeater, etc.)
-    bool hasLocation;                            // True if node has GPS location
-    float latitude;                              // GPS latitude (degrees)
-    float longitude;                             // GPS longitude (degrees)
-};
+#include "node_info.h"
 
 // Received direct message
 struct Message {
@@ -82,6 +51,9 @@ using PacketCallback = std::function<std::pair<bool, bool>(const ParsedPacket& p
 // Main MeshCore protocol handler
 class MeshCore {
 public:
+    static constexpr size_t kInMemoryCap = 128;
+    static constexpr size_t kMaxPendingRebroadcasts = 32;
+    size_t getRebroadcastDepth() const { return _pendingRebroadcasts.size(); }
     MeshCore(Radio& radio);
     ~MeshCore() = default;
 
@@ -130,8 +102,24 @@ public:
     void setAnnounceInterval(uint32_t ms) { _announceInterval = ms; }
     uint32_t getAnnounceInterval() const { return _announceInterval; }
 
+    // Repeater mode: advertise with the repeater role (0x02), suppress
+    // duplicate packets via a seen-table, and relay DIRECT packets whose
+    // next hop is this node. Off on the T-Deck (Lua handles routing).
+    void setRepeaterMode(bool enabled) { _repeaterMode = enabled; }
+    bool isRepeaterMode() const { return _repeaterMode; }
+
 private:
     Radio& _radio;
+
+    bool _repeaterMode = false;
+    static constexpr size_t kSeenTableSize = 128;
+    static constexpr size_t kSeenHashLen = 8;
+    uint8_t _seen[kSeenTableSize][kSeenHashLen] = {};
+    size_t _seenNext = 0;
+
+    // Returns true if the packet was already in the seen-table; records it otherwise.
+    bool checkAndMarkSeen(const MeshPacket& packet);
+    void forwardDirect(const MeshPacket& packet);
     Identity _identity;
 
     std::vector<NodeInfo> _nodes;

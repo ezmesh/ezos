@@ -159,6 +159,8 @@ local CATEGORIES = {
               icon = icons.wifi, mod = "screens.settings.wifi_settings" },
             { title = "Keyboard", solid = "keyboard", subtitle = "Repeat, trackball",
               icon = icons.keyboard, mod = "screens.settings.keyboard_settings" },
+            { title = "Accessibility", subtitle = "Broken touch / trackball, remap keys, contrast",
+              icon = icons.keyboard, mod = "screens.settings.accessibility_settings" },
             { title = "GPS", solid = "gps", subtitle = "Power, clock sync",
               icon = icons.navigation, mod = "screens.settings.gps_settings" },
             { title = "Map", solid = "pin", subtitle = "Peer pins, staleness",
@@ -183,6 +185,8 @@ local CATEGORIES = {
             { title = "Power", subtitle = "Battery-aware tier policy",
               icon = icons.sliders or icons.signal or icons.info,
               mod = "screens.settings.power_settings" },
+            { title = "Apps", subtitle = "Installed packages, install from SD",
+              icon = icons.grid, mod = "screens.settings.apps" },
             { title = "Firmware", subtitle = "Check rolling-main update + install OTA",
               icon = icons.cloud_upload, mod = "screens.settings.firmware_update" },
             { title = "What's New", subtitle = "Changelog for this firmware",
@@ -426,6 +430,31 @@ local function build_tab_strip(menu_self, active_idx)
     return menu_self._tab_strip_node
 end
 
+-- Installed packages (services.packages) are appended to the tab
+-- named by their manifest `category`; anything that doesn't match a
+-- tab id lands under Apps. A broken registry must never take the menu
+-- down, so the lookup is wrapped in pcall.
+local function package_entries(cat_id)
+    local ok, list = pcall(function()
+        return require("services.packages").list_launchable()
+    end)
+    if not ok or type(list) ~= "table" then return {} end
+    local known = {}
+    for _, c in ipairs(CATEGORIES) do known[c.id] = true end
+    local out = {}
+    for _, e in ipairs(list) do
+        local cat = known[e.category] and e.category or "apps"
+        if cat == cat_id then
+            out[#out + 1] = {
+                title = e.title, subtitle = e.subtitle,
+                icon = icons[e.icon or ""] or icons.grid,
+                mod = e.mod,
+            }
+        end
+    end
+    return out
+end
+
 -- ---------------------------------------------------------------------------
 -- "new" style (desk_style pref, shared with the Desktop): the Menu board
 -- of the design proposal. 20 px top bar with back + title, a Cozette tab
@@ -650,6 +679,9 @@ function Menu:build(state)
     -- against the tab bar's bottom border.
     local content_items = {}
     for _, entry in ipairs(active_cat.entries) do
+        content_items[#content_items + 1] = self:_make_item(entry)
+    end
+    for _, entry in ipairs(package_entries(active_cat.id)) do
         content_items[#content_items + 1] = self:_make_item(entry)
     end
 
@@ -923,6 +955,20 @@ function Menu:_make_item(entry)
         on_press = function()
             local u = require("ezui")
             u.push_screen(entry.screen)
+        end
+    elseif entry.mod and entry.mod:sub(1, 4) == "pkg:" then
+        -- Installed package: resolve through services.packages so a
+        -- missing SD card, API mismatch or Lua error shows a message
+        -- instead of crashing the launcher.
+        on_press = function()
+            local ok, err = require("services.packages").launch(entry.mod:sub(5))
+            if not ok then
+                require("ezui.dialog").confirm({
+                    title = "Cannot open " .. entry.title,
+                    message = (tostring(err):gsub("[^\32-\126]", "?")),
+                    ok_label = "OK",
+                })
+            end
         end
     elseif entry.mod then
         on_press = function()

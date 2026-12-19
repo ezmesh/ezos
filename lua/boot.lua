@@ -150,6 +150,19 @@ local function boot_sequence()
         ez.mesh.set_tx_throttle(tx_throttle)
     end
 
+    -- Hardware-defect fallbacks and input accessibility (touch off,
+    -- trackball off, key remapping, sticky modifiers). Applied before
+    -- the touch bridge subscribes and before any screen is pushed, so a
+    -- device pre-seeded by the flasher never acts on a ghost touch or a
+    -- noisy trackball, onboarding and the passphrase screen included.
+    local acc_ok, acc = pcall(require, "services.accessibility")
+    if acc_ok then
+        local ok, err = pcall(acc.apply)
+        if not ok then ez.log("[Boot] accessibility apply failed: " .. tostring(err)) end
+    else
+        ez.log("[Boot] accessibility load failed: " .. tostring(acc))
+    end
+
     local ui = require("ezui")
 
     -- Touch -> widget bridge. Subscribes to the touch/down/move/up
@@ -571,6 +584,21 @@ local function boot_sequence()
         open  = function(path)
             local ed = require("screens.tools.text_editor")
             ed.open(path)
+        end,
+    })
+
+    -- Installed packages (.ezpkg, issue #206): register the pkg.*
+    -- require searcher and repair any install interrupted mid-swap.
+    -- Opening an .ezpkg in the file manager goes to the same install
+    -- confirmation as Settings -> Apps.
+    local pk_ok, pk_err = pcall(function() require("services.packages").init() end)
+    if not pk_ok then ez.log("[boot] packages init failed: " .. tostring(pk_err)) end
+    apps.register({
+        id    = "pkg_install",
+        label = "Install package",
+        exts  = { "ezpkg" },
+        open  = function(path)
+            require("screens.settings.apps").confirm_install(path)
         end,
     })
 

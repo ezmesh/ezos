@@ -1,3 +1,5 @@
+// Temporary buffers are Lua-owned userdata: Lua OOM longjmp skips C++ destructors.
+// They remain rooted on the stack until return and are reclaimed by GC on errors.
 // ez.crypto module bindings
 // Provides cryptographic primitives for Lua
 
@@ -139,22 +141,22 @@ LUA_FUNCTION(l_crypto_aes128_ecb_encrypt) {
     if (paddedLen == 0) paddedLen = AES_BLOCK_SIZE;
 
     // Allocate padded buffer
-    uint8_t* padded = new uint8_t[paddedLen];
-    uint8_t* output = new uint8_t[paddedLen];
+    uint8_t* padded = static_cast<uint8_t*>(lua_newuserdata(L, paddedLen));
+    uint8_t* output = static_cast<uint8_t*>(lua_newuserdata(L, paddedLen));
     memset(padded, 0, paddedLen);
     memcpy(padded, plaintext, plaintextLen);
 
     bool ok = ezcrypto::aes128EcbEncrypt(reinterpret_cast<const uint8_t*>(key), padded, output, paddedLen);
-    delete[] padded;
+
     if (!ok) {
-        delete[] output;
+
         lua_pushnil(L);
         lua_pushstring(L, "AES encrypt failed");
         return 2;
     }
 
     lua_pushlstring(L, reinterpret_cast<char*>(output), paddedLen);
-    delete[] output;
+
     return 1;
 }
 
@@ -191,16 +193,16 @@ LUA_FUNCTION(l_crypto_aes128_ecb_decrypt) {
         return 2;
     }
 
-    uint8_t* output = new uint8_t[ciphertextLen];
+    uint8_t* output = static_cast<uint8_t*>(lua_newuserdata(L, ciphertextLen));
 
     if (!ezcrypto::aes128EcbDecrypt(reinterpret_cast<const uint8_t*>(key), reinterpret_cast<const uint8_t*>(ciphertext), output, ciphertextLen)) {
-        delete[] output;
+
         lua_pushnil(L);
         lua_pushstring(L, "AES decrypt failed");
         return 2;
     }
     lua_pushlstring(L, reinterpret_cast<char*>(output), ciphertextLen);
-    delete[] output;
+
     return 1;
 }
 
@@ -226,11 +228,11 @@ LUA_FUNCTION(l_crypto_random_bytes) {
         return 2;
     }
 
-    uint8_t* buffer = new uint8_t[count];
+    uint8_t* buffer = static_cast<uint8_t*>(lua_newuserdata(L, count));
     esp_fill_random(buffer, count);
 
     lua_pushlstring(L, reinterpret_cast<char*>(buffer), count);
-    delete[] buffer;
+
     return 1;
 }
 
@@ -374,14 +376,14 @@ LUA_FUNCTION(l_crypto_bytes_to_hex) {
     size_t dataLen;
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
-    char* hex = new char[dataLen * 2 + 1];
+    char* hex = static_cast<char*>(lua_newuserdata(L, dataLen * 2 + 1));
     for (size_t i = 0; i < dataLen; i++) {
         sprintf(hex + i * 2, "%02x", (uint8_t)data[i]);
     }
     hex[dataLen * 2] = '\0';
 
     lua_pushstring(L, hex);
-    delete[] hex;
+
     return 1;
 }
 
@@ -409,7 +411,7 @@ LUA_FUNCTION(l_crypto_hex_to_bytes) {
     }
 
     size_t byteLen = hexLen / 2;
-    uint8_t* bytes = new uint8_t[byteLen];
+    uint8_t* bytes = static_cast<uint8_t*>(lua_newuserdata(L, byteLen));
 
     for (size_t i = 0; i < byteLen; i++) {
         char high = hex[i * 2];
@@ -423,7 +425,7 @@ LUA_FUNCTION(l_crypto_hex_to_bytes) {
                      (low >= 'A' && low <= 'F') ? low - 'A' + 10 : -1;
 
         if (highVal < 0 || lowVal < 0) {
-            delete[] bytes;
+
             lua_pushnil(L);
             lua_pushstring(L, "Invalid hex character");
             return 2;
@@ -433,7 +435,7 @@ LUA_FUNCTION(l_crypto_hex_to_bytes) {
     }
 
     lua_pushlstring(L, reinterpret_cast<char*>(bytes), byteLen);
-    delete[] bytes;
+
     return 1;
 }
 
@@ -456,7 +458,7 @@ LUA_FUNCTION(l_crypto_base64_encode) {
 
     // Calculate output size (4 bytes per 3 input bytes, rounded up)
     size_t outLen = ((dataLen + 2) / 3) * 4 + 1;
-    char* output = new char[outLen];
+    char* output = static_cast<char*>(lua_newuserdata(L, outLen));
     size_t writtenLen = 0;
 
     int ret = mbedtls_base64_encode(
@@ -465,14 +467,14 @@ LUA_FUNCTION(l_crypto_base64_encode) {
         reinterpret_cast<const unsigned char*>(data), dataLen);
 
     if (ret != 0) {
-        delete[] output;
+
         lua_pushnil(L);
         lua_pushstring(L, "Base64 encode failed");
         return 2;
     }
 
     lua_pushlstring(L, output, writtenLen);
-    delete[] output;
+
     return 1;
 }
 
@@ -495,7 +497,7 @@ LUA_FUNCTION(l_crypto_base64_decode) {
 
     // Output is at most 3/4 the size of input
     size_t outLen = (encodedLen * 3) / 4 + 1;
-    unsigned char* output = new unsigned char[outLen];
+    unsigned char* output = static_cast<unsigned char*>(lua_newuserdata(L, outLen));
     size_t writtenLen = 0;
 
     int ret = mbedtls_base64_decode(
@@ -503,14 +505,14 @@ LUA_FUNCTION(l_crypto_base64_decode) {
         reinterpret_cast<const unsigned char*>(encoded), encodedLen);
 
     if (ret != 0) {
-        delete[] output;
+
         lua_pushnil(L);
         lua_pushstring(L, "Base64 decode failed");
         return 2;
     }
 
     lua_pushlstring(L, reinterpret_cast<char*>(output), writtenLen);
-    delete[] output;
+
     return 1;
 }
 
@@ -584,13 +586,13 @@ LUA_FUNCTION(l_crypto_pbkdf2_sha256) {
         return 2;
     }
 
-    uint8_t* out = new uint8_t[length];
+    uint8_t* out = static_cast<uint8_t*>(lua_newuserdata(L, length));
 
     bool ok = ezcrypto::pbkdf2Sha256(reinterpret_cast<const uint8_t*>(password), pwLen, reinterpret_cast<const uint8_t*>(salt), saltLen,
                                      static_cast<uint32_t>(iterations), out, length);
 
     if (!ok) {
-        delete[] out;
+
         lua_pushnil(L);
         lua_pushstring(L, "pbkdf2 failed");
         return 2;
@@ -600,7 +602,7 @@ LUA_FUNCTION(l_crypto_pbkdf2_sha256) {
     // Best-effort scrub of the derived key from this transient buffer
     // so a heap snapshot taken right after the call doesn't expose it.
     memset(out, 0, length);
-    delete[] out;
+
     return 1;
 }
 
@@ -651,14 +653,14 @@ LUA_FUNCTION(l_crypto_aes_gcm_encrypt) {
     }
 
     size_t outLen = ptLen + 16;   // ciphertext || tag
-    uint8_t* out = new uint8_t[outLen];
+    uint8_t* out = static_cast<uint8_t*>(lua_newuserdata(L, outLen));
 
     bool ok = ezcrypto::aesGcmEncrypt(reinterpret_cast<const uint8_t*>(key), keyLen, reinterpret_cast<const uint8_t*>(nonce), nonceLen,
                                       reinterpret_cast<const uint8_t*>(aad), aadLen, reinterpret_cast<const uint8_t*>(pt), ptLen, out);
 
     if (!ok) {
         memset(out, 0, outLen);
-        delete[] out;
+
         lua_pushnil(L);
         lua_pushstring(L, "gcm encrypt failed");
         return 2;
@@ -666,7 +668,7 @@ LUA_FUNCTION(l_crypto_aes_gcm_encrypt) {
 
     lua_pushlstring(L, reinterpret_cast<char*>(out), outLen);
     memset(out, 0, outLen);
-    delete[] out;
+
     return 1;
 }
 
@@ -717,20 +719,20 @@ LUA_FUNCTION(l_crypto_aes_gcm_decrypt) {
 
     size_t ptLen = ctLen - 16;
 
-    uint8_t* out = new uint8_t[ptLen ? ptLen : 1];
+    uint8_t* out = static_cast<uint8_t*>(lua_newuserdata(L, ptLen ? ptLen : 1));
     bool ok = ezcrypto::aesGcmDecrypt(reinterpret_cast<const uint8_t*>(key), keyLen, reinterpret_cast<const uint8_t*>(nonce), nonceLen,
                                       reinterpret_cast<const uint8_t*>(aad), aadLen, reinterpret_cast<const uint8_t*>(ct), ctLen, out);
 
     if (!ok) {
         memset(out, 0, ptLen ? ptLen : 1);
-        delete[] out;
+
         lua_pushnil(L);
         return 1;
     }
 
     lua_pushlstring(L, reinterpret_cast<char*>(out), ptLen);
     memset(out, 0, ptLen ? ptLen : 1);
-    delete[] out;
+
     return 1;
 }
 

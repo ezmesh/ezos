@@ -53,6 +53,16 @@ function node.draw(n, d, x, y, w, h)
     if handler and handler.draw then
         handler.draw(n, d, x, y, w, h)
     end
+    -- Strong focus (pref `focus_strong`): a 2 px TEXT-coloured outline
+    -- around the focused widget, so focus stays visible whatever the
+    -- accent colour is.
+    if n._focused and handler and handler.focusable and w > 4 and h > 4 then
+        if theme.focus_strong then
+            local c = theme.color("TEXT")
+            d.draw_rect(x, y, w, h, c)
+            d.draw_rect(x + 1, y + 1, w - 2, h - 2, c)
+        end
+    end
 end
 
 -- ---------------------------------------------------------------------------

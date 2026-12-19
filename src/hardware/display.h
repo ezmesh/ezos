@@ -4,6 +4,26 @@
 #include <LovyanGFX.hpp>
 #include "../config.h"
 
+// Default SPI write clock for the ST7789, in MHz. Overridden at boot by
+// the NVS pref `disp_spi_mhz` (namespace lua_storage). The ESP32-S3 SPI
+// clock is APB (80 MHz) divided by an integer, so only 80, 40, 26.67,
+// 20, ... MHz are reachable; LovyanGFX rounds any request down to the
+// next reachable value (60 -> 40).
+// Default for dirty-region flushing (pref `disp_dirty`, "0"/"1").
+#ifndef EZ_DISP_DIRTY
+#define EZ_DISP_DIRTY 0
+#endif
+
+// Default for DMA flushing through internal-RAM bounce buffers
+// (pref `disp_dma`, "0"/"1").
+#ifndef EZ_DISP_DMA
+#define EZ_DISP_DMA 0
+#endif
+
+#ifndef EZ_DISP_SPI_MHZ
+#define EZ_DISP_SPI_MHZ 40
+#endif
+
 // LovyanGFX display configuration for T-Deck Plus (ST7789)
 class LGFX : public lgfx::LGFX_Device {
     lgfx::Panel_ST7789 _panel_instance;
@@ -65,6 +85,14 @@ public:
         }
 
         setPanel(&_panel_instance);
+    }
+
+    // Change the SPI write clock. Must be called before init(): Bus_SPI
+    // computes its clock divider in init() from this config value.
+    void setWriteFreq(uint32_t hz) {
+        auto cfg = _bus_instance.config();
+        cfg.freq_write = hz;
+        _bus_instance.config(cfg);
     }
 };
 
@@ -247,6 +275,38 @@ public:
     void flush();
     void setBrightness(uint8_t level);  // 0-255
 
+    // SPI write clock: the MHz value requested (pref/build flag) and the
+    // clock actually produced by the APB/n divider.
+    uint32_t spiRequestedMhz() const { return _spiRequestedMhz; }
+    uint32_t spiEffectiveHz() const { return _spiEffectiveHz; }
+
+    // Flush statistics since the last reset (ez.display.flush_stats).
+    struct FlushStats {
+        uint32_t frames;
+        uint64_t totalUs;
+        uint32_t maxUs;
+        uint64_t totalBytes;
+        uint32_t totalRects;
+        uint32_t fullPushes;    // frames pushed whole (any reason)
+        uint32_t fallbacks;     // full pushes because the dirty area was too big
+        uint32_t skipped;       // frames with no changed pixels
+    };
+    const FlushStats& flushStats() const { return _flushStats; }
+    void resetFlushStats() { _flushStats = FlushStats{}; }
+
+    // Dirty-region flushing: on, off, and forcing the next flush to push
+    // the whole frame (call after anything writes to the panel without
+    // going through the sprite buffer).
+    bool dirtyFlushEnabled() const { return _dirtyEnabled; }
+    void setDirtyFlush(bool on);
+    void invalidateFlush() { _shadowValid = false; }
+
+    // DMA flushing: rows are copied from the PSRAM sprite into two
+    // internal DMA-capable bounce buffers; while one is on the wire the
+    // CPU fills the other.
+    bool dmaFlushEnabled() const { return _dmaEnabled; }
+    void setDmaFlush(bool on);
+
     // Text rendering
     void drawText(int x, int y, const char* text, uint16_t color = Colors::TEXT);
     void drawTextCentered(int y, const char* text, uint16_t color = Colors::TEXT);
@@ -362,6 +422,7 @@ public:
     size_t getCapturedTextJSON(char* buffer, size_t maxSize);
 
 private:
+    static int readLuaPrefInt(const char* key, int def);
     LGFX _lcd;
     LGFX_Sprite _buffer;
     bool _initialized = false;
@@ -413,6 +474,26 @@ private:
             struct { int16_t x, y; } pixel;                         // DRAW_PIXEL
         };
     };
+
+    // Dirty-region flush state. _shadow holds the frame as last sent to
+    // the panel (PSRAM, allocated when dirty flushing is turned on).
+    struct Band { int16_t x0, y0, x1, y1; };  // inclusive bounds
+    static constexpr int MAX_BANDS = 16;
+    static constexpr int BAND_MERGE_GAP = 8;        // rows
+    static constexpr uint32_t FULL_REFRESH_MS = 10000;
+    bool _dirtyEnabled = false;
+    bool _shadowValid = false;
+    uint16_t* _shadow = nullptr;
+    uint32_t _lastFullMs = 0;
+    FlushStats _flushStats = {};
+    void pushBands(const Band* bands, int n);
+    void pushBandsDMA(const Band* bands, int n);
+    static constexpr int BOUNCE_PIXELS = TFT_WIDTH * 6;  // 3840 bytes each
+    bool _dmaEnabled = false;
+    uint16_t* _bounce[2] = {nullptr, nullptr};
+
+    uint32_t _spiRequestedMhz = EZ_DISP_SPI_MHZ;
+    uint32_t _spiEffectiveHz = 0;
 
     // Text capture state
     bool _textCaptureEnabled = false;
