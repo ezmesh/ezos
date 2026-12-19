@@ -244,7 +244,7 @@ function Voice:build(state)
                 ui.text_widget(string.format("Recording... %d s", secs),
                     { color = "ERROR" }),
                 ui.text_widget("Press MIC or Enter to stop",
-                    { color = "TEXT_MUTED", font = "small_aa" }),
+                    { color = "TEXT_MUTED", font = "ark12" }),
             })
         )
     else
@@ -261,7 +261,7 @@ function Voice:build(state)
         items[#items + 1] = ui.padding({ 16, 12, 12, 12 },
             ui.text_widget(
                 "No recordings yet. Press Record (or the MIC side key) to capture.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )
         -- Fill the rest so the hint bar stays pinned to the bottom edge.
         items[#items + 1] = ui.spacer({ grow = 1 })

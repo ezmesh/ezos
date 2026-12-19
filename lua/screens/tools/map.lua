@@ -638,7 +638,7 @@ local function make_peers_overlay()
                     -- labels from crowding the pin at typical zooms.
                     local label = peer.name
                     if #label > 10 then label = label:sub(1, 10) end
-                    theme.set_font("tiny_aa")
+                    theme.set_font("ark10")
                     local tw = theme.text_width(label)
                     local lx = math.floor(px - tw / 2)
                     local ly = math.floor(py + 6)

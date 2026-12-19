@@ -28,11 +28,11 @@ function Timezone:build(state)
             ui.padding({ 10, 12, 10, 12 },
                 ui.vbox({ gap = 6 }, {
                     ui.text_widget("Which timezone are you in?",
-                        { color = "TEXT", font = "small_aa", wrap = true }),
+                        { color = "TEXT", font = "ark12", wrap = true }),
                     ui.text_widget(
                         "DST transitions happen automatically. The GPS " ..
                         "service can refine the clock once it has a fix.",
-                        { color = "TEXT_MUTED", font = "tiny_aa", wrap = true }),
+                        { color = "TEXT_MUTED", font = "ark10", wrap = true }),
                     ui.padding({ 6, 0, 0, 0 },
                         ui.dropdown(tzs.LABELS, {
                             value = state.idx,

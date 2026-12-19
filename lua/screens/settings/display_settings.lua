@@ -184,7 +184,7 @@ function Display:build(state)
         ui.text_widget(
             "Cycles animated patterns to exercise all subpixels and "
             .. "prevent LCD image persistence.",
-            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" })
     )
 
     content[#content + 1] = ui.padding({ 8, 6, 2, 6 },
@@ -210,7 +210,7 @@ function Display:build(state)
 
     content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
         ui.text_widget("Turn off screen after",
-            { color = "TEXT", font = "tiny_aa" })
+            { color = "TEXT", font = "ark10" })
     )
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
         ui.dropdown(DISPLAY_OFF_OPTIONS, {
@@ -227,7 +227,7 @@ function Display:build(state)
             "Added on top of the screensaver timeout. The backlight "
             .. "turns fully off and the display stops rendering until "
             .. "input or a notification wakes it.",
-            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" })
     )
 
     add(ui.section_label("Wallpaper"))
@@ -254,7 +254,7 @@ function Display:build(state)
         ui.text_widget(
             "Moving contour lines behind the Desktop and the "
             .. "boot logo. Off draws the wallpaper image instead.",
-            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" })
     )
 
     -- Mouse-mode toggle. Lives here rather than in its own Touch
@@ -278,7 +278,7 @@ function Display:build(state)
                 .. "directly; tap to click at the crosshair. Useful for "
                 .. "small targets but disables drag gestures (slider "
                 .. "scrub, paint freehand, drag-scroll).",
-                { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" })
+                { wrap = true, color = "TEXT_MUTED", font = "ark10" })
         )
     end
 

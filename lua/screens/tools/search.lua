@@ -350,7 +350,7 @@ function Search:build(state)
         for _, group in ipairs(state.groups) do
             body[#body + 1] = ui.padding({ 8, 8, 2, 8 },
                 ui.text_widget(group.label,
-                    { color = "ACCENT", font = "small_aa" }))
+                    { color = "ACCENT", font = "ark12" }))
             for _, row in ipairs(group.rows) do
                 body[#body + 1] = row
             end

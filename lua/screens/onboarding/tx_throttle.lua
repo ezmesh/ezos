@@ -61,13 +61,13 @@ function TxThrottle:build(state)
             ui.padding({ 10, 12, 10, 12 },
                 ui.vbox({ gap = 6 }, {
                     ui.text_widget("How fast should the radio drain its send queue?",
-                        { color = "TEXT", font = "small_aa", wrap = true }),
+                        { color = "TEXT", font = "ark12", wrap = true }),
                     ui.text_widget(
                         "This is the minimum gap between queued " ..
                         "transmissions. Faster = more responsive but " ..
                         "heavier on the channel. You can change this " ..
                         "later under Settings > Radio.",
-                        { color = "TEXT_MUTED", font = "tiny_aa", wrap = true }),
+                        { color = "TEXT_MUTED", font = "ark10", wrap = true }),
                     ui.padding({ 6, 0, 0, 0 },
                         ui.dropdown(LABELS, {
                             value = state.idx,

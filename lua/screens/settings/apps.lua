@@ -30,17 +30,17 @@ local ascii = require("util.charset").ascii
 
 local function body(text)
     return ui.padding({ 4, 10, 4, 10 },
-        ui.text_widget(text, { wrap = true, color = "TEXT", font = "small_aa" }))
+        ui.text_widget(text, { wrap = true, color = "TEXT", font = "ark12" }))
 end
 
 local function muted(text)
     return ui.padding({ 0, 10, 6, 10 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 end
 
 local function heading(text)
     return ui.padding({ 10, 10, 2, 10 },
-        ui.text_widget(text, { color = "ACCENT", font = "small_aa" }))
+        ui.text_widget(text, { color = "ACCENT", font = "ark12" }))
 end
 
 local function push(def, state)

@@ -144,7 +144,7 @@ function EventCompose:build(state)
 
     if state.error then
         form[#form + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.text_widget(state.error, { font = "tiny_aa", color = "ERROR" }))
+            ui.text_widget(state.error, { font = "ark10", color = "ERROR" }))
     end
 
     form[#form + 1] = ui.padding({ 8, 8, 8, 8 },
@@ -154,7 +154,7 @@ function EventCompose:build(state)
 
     form[#form + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget("All fields use UTC. Title is sanitized to ASCII.", {
-            font = "tiny_aa",
+            font = "ark10",
             color = "TEXT_MUTED",
             wrap = true,
         }))

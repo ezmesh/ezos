@@ -51,14 +51,14 @@ function FileTransfer:build(state)
     local rows = {
         ui.padding({ 10, 10, 4, 10 },
             ui.text_widget(state.file_name, {
-                font = "medium_aa", style = "bold", color = "TEXT",
+                font = "ark12", style = "bold", color = "TEXT",
             })
         ),
         ui.padding({ 0, 10, 6, 10 },
             ui.text_widget(
                 (state.role == "tx" and "to " or "from ")
                     .. tostring(state.peer_name),
-                { font = "small_aa", color = "TEXT_SEC" }
+                { font = "ark12", color = "TEXT_SEC" }
             )
         ),
         ui.padding({ 4, 10, 8, 10 }, ui.progress(pct, { height = 6 })),
@@ -67,14 +67,14 @@ function FileTransfer:build(state)
                 fmt_size(state.bytes) .. " / " .. fmt_size(state.size)
                 .. "   " .. state.chunks_done .. " / "
                 .. state.chunks_total .. " chunks",
-                { font = "tiny_aa", color = "TEXT_MUTED" }
+                { font = "ark10", color = "TEXT_MUTED" }
             )
         ),
         ui.padding({ 8, 10, 4, 10 },
             ui.text_widget(
                 state.error and ("Error: " .. state.error) or state.status,
                 {
-                    font  = "small_aa",
+                    font  = "ark12",
                     color = state.error and "ERROR"
                             or state.finished and "SUCCESS"
                             or "TEXT_SEC",

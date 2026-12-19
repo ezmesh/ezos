@@ -138,7 +138,7 @@ function Viewer:build(state)
             ui.text_widget(
                 "Open Map, press Alt+M, and pick \"Start recording route\""
                 .. " to capture one.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa",
+                { wrap = true, color = "TEXT_MUTED", font = "ark12",
                   text_align = "center" }))
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end

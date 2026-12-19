@@ -99,7 +99,7 @@ function NTP:build(state)
 
     -- Section: enable
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Time sync over WiFi", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Time sync over WiFi", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -113,12 +113,12 @@ function NTP:build(state)
     )
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(status_line(),
-            { font = "tiny_aa", color = "TEXT_MUTED", wrap = true })
+            { font = "ark10", color = "TEXT_MUTED", wrap = true })
     )
 
     -- Section: presets
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Source", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Source", { color = "ACCENT", font = "ark12" })
     )
 
     for _, p in ipairs(ntp.PRESETS) do
@@ -143,7 +143,7 @@ function NTP:build(state)
             "All servers run SNTP on UDP/123. The device polls them " ..
             "in the background; the system clock updates the moment " ..
             "the first response lands.",
-            { font = "tiny_aa", color = "TEXT_MUTED", wrap = true })
+            { font = "ark10", color = "TEXT_MUTED", wrap = true })
     )
 
     -- Section: manual sync

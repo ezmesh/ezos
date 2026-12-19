@@ -52,7 +52,7 @@ function WhatsNew.build_version_list(versions, current_sha)
     if not versions or #versions == 0 then
         return { ui.padding({ 12, 12, 12, 12 },
             ui.text_widget("No changelog available.",
-                { color = "TEXT_MUTED", font = "small_aa" })) }
+                { color = "TEXT_MUTED", font = "ark12" })) }
     end
 
     local items = {}
@@ -85,7 +85,7 @@ function WhatsNew.build_version_list(versions, current_sha)
                            or "Other"
                 items[#items + 1] = ui.padding({ 2, 16, 0, 8 },
                     ui.text_widget(label, {
-                        font = "small_aa", color = "TEXT_SEC",
+                        font = "ark12", color = "TEXT_SEC",
                     }))
                 for _, entry in ipairs(group) do
                     local desc = ascii_safe(entry.description) or "?"
@@ -95,7 +95,7 @@ function WhatsNew.build_version_list(versions, current_sha)
                     local sha_short = entry.commit and entry.commit:sub(1, 7) or ""
                     items[#items + 1] = ui.padding({ 0, 24, 1, 8 },
                         ui.text_widget("- " .. desc .. "  " .. sha_short, {
-                            font = "small_aa", color = "TEXT_MUTED",
+                            font = "ark12", color = "TEXT_MUTED",
                             wrap = true,
                         }))
                 end

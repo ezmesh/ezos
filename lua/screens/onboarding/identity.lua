@@ -37,28 +37,28 @@ end
 function Identity:build(state)
     local rows = {
         ui.text_widget("Your identity on the mesh",
-            { color = "TEXT", font = "small_aa", wrap = true }),
+            { color = "TEXT", font = "ark12", wrap = true }),
         ui.text_widget(
             "Other nodes recognise this device by the short ID below. " ..
             "It's safe to share. The matching private key stays in NVS " ..
             "and survives a reflash unless explicitly cleared.",
-            { color = "TEXT_MUTED", font = "tiny_aa", wrap = true }),
+            { color = "TEXT_MUTED", font = "ark10", wrap = true }),
         ui.padding({ 8, 0, 0, 0 },
             ui.text_widget("Short ID",
-                { color = "ACCENT", font = "small_aa" })
+                { color = "ACCENT", font = "ark12" })
         ),
         ui.text_widget(get_node_id(),
-            { color = "TEXT", font = "medium_aa" }),
+            { color = "TEXT", font = "ark12" }),
     }
 
     local pub = get_pub_key_hex()
     if pub then
         rows[#rows + 1] = ui.padding({ 8, 0, 0, 0 },
             ui.text_widget("Public key",
-                { color = "ACCENT", font = "small_aa" })
+                { color = "ACCENT", font = "ark12" })
         )
         rows[#rows + 1] = ui.text_widget(pub,
-            { color = "TEXT_SEC", font = "tiny_aa", wrap = true })
+            { color = "TEXT_SEC", font = "ark10", wrap = true })
     end
 
     rows[#rows + 1] = ui.padding({ 12, 0, 0, 0 },

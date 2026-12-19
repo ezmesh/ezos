@@ -486,27 +486,27 @@ local function draw_next_preview(d, x, y)
 end
 
 local function draw_hud(d)
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     d.draw_text(HUD_X, 10, "SCORE", TEXT_DIM)
-    theme.set_font("medium_aa", "bold")
+    theme.set_font("ark12", "bold")
     d.draw_text(HUD_X, 22, tostring(score), TEXT_MAIN)
 
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     d.draw_text(HUD_X, 46, "LEVEL", TEXT_DIM)
-    theme.set_font("medium_aa", "bold")
+    theme.set_font("ark12", "bold")
     d.draw_text(HUD_X, 58, tostring(level + 1), TEXT_MAIN)
 
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     d.draw_text(HUD_X, 82, "LINES", TEXT_DIM)
-    theme.set_font("medium_aa", "bold")
+    theme.set_font("ark12", "bold")
     d.draw_text(HUD_X, 94, tostring(lines), TEXT_MAIN)
 
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     d.draw_text(HUD_X, 118, "NEXT", TEXT_DIM)
     draw_next_preview(d, HUD_X, 130)
 
     if status_text and status_text ~= "" then
-        theme.set_font("tiny_aa")
+        theme.set_font("ark10")
         d.draw_text(HUD_X, 182, status_text, TEXT_DIM)
     end
 end
@@ -518,17 +518,17 @@ local function draw_over(d)
     d.fill_rect(panel_x, panel_y, panel_w, panel_h, rgb(10, 10, 20))
     d.draw_rect(panel_x, panel_y, panel_w, panel_h, FRAME)
 
-    theme.set_font("medium_aa", "bold")
+    theme.set_font("ark12", "bold")
     local title = "GAME OVER"
     local tw = theme.text_width(title)
     d.draw_text(floor((SW - tw) / 2), panel_y + 8, title, rgb(240, 120, 120))
 
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     local sub = string.format("%d pts  ·  %d lines", score, lines)
     local sw = theme.text_width(sub)
     d.draw_text(floor((SW - sw) / 2), panel_y + 28, sub, TEXT_MAIN)
 
-    theme.set_font("tiny_aa")
+    theme.set_font("ark10")
     local board_label = (difficulty == "easy")
         and "HIGH SCORES (EASY)" or "HIGH SCORES (HARD)"
     d.draw_text(panel_x + 12, panel_y + 50, board_label, TEXT_DIM)
@@ -539,7 +539,7 @@ local function draw_over(d)
         d.draw_text(panel_x + 12, panel_y + 62 + (i - 1) * 12, line, TEXT_MAIN)
     end
 
-    theme.set_font("tiny_aa")
+    theme.set_font("ark10")
     local hint = "R: retry | Q: menu"
     local hw = theme.text_width(hint)
     d.draw_text(floor((SW - hw) / 2), panel_y + panel_h - 14, hint, TEXT_DIM)
@@ -608,7 +608,7 @@ function Game:build(_state)
             ui.title_bar("Tetris", { back = true }),
             ui.padding({ 18, 20, 6, 20 },
                 ui.text_widget("Classic tetris with top-5 high scores.",
-                    { font = "small_aa", color = "TEXT_SEC",
+                    { font = "ark12", color = "TEXT_SEC",
                       text_align = "center", wrap = true })
             ),
             ui.padding({ 4, 40, 4, 40 },
@@ -618,7 +618,7 @@ function Game:build(_state)
             ui.padding({ 0, 20, 6, 20 },
                 ui.text_widget(
                     "Drop preview + lane highlight. Slower start.",
-                    { font = "tiny_aa", color = "TEXT_MUTED",
+                    { font = "ark10", color = "TEXT_MUTED",
                       text_align = "center", wrap = true })
             ),
             ui.padding({ 4, 40, 4, 40 },
@@ -628,7 +628,7 @@ function Game:build(_state)
             ui.padding({ 0, 20, 6, 20 },
                 ui.text_widget(
                     "No drop preview. Starts a few levels in.",
-                    { font = "tiny_aa", color = "TEXT_MUTED",
+                    { font = "ark10", color = "TEXT_MUTED",
                       text_align = "center", wrap = true })
             ),
             ui.padding({ 2, 40, 2, 40 },
@@ -639,7 +639,7 @@ function Game:build(_state)
             ui.padding({ 6, 20, 0, 20 },
                 ui.text_widget(
                     "LEFT/RIGHT move | UP rotate | DOWN soft drop | SPACE hard drop | Q back",
-                    { font = "tiny_aa", color = "TEXT_MUTED",
+                    { font = "ark10", color = "TEXT_MUTED",
                       text_align = "center", wrap = true })
             ),
         })

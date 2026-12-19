@@ -50,11 +50,11 @@ function About:build(state)
         body = ui.markdown(state.md)
     elseif state.error then
         body = ui.text_widget(state.error, {
-            font = "small_aa", color = "ERROR", wrap = true,
+            font = "ark12", color = "ERROR", wrap = true,
         })
     else
         body = ui.text_widget("Loading...", {
-            font = "small_aa", color = "TEXT_MUTED",
+            font = "ark12", color = "TEXT_MUTED",
         })
     end
 

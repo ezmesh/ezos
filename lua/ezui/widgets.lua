@@ -63,7 +63,7 @@ node.register("text", {
             return math.min(theme.text_width((n.value or ""):upper()), max_w),
                 theme.font_height()
         end
-        local font = n.font or "medium_aa"
+        local font = n.font or "ark12"
         theme.set_font(font, n.style or "regular")
         local fh = theme.font_height()
         local str = n.value or ""
@@ -88,7 +88,7 @@ node.register("text", {
             d.draw_text(x, y, (n.value or ""):upper(), theme.color("ACCENT"))
             return
         end
-        local font = n.font or "medium_aa"
+        local font = n.font or "ark12"
         theme.set_font(font, n.style or "regular")
         local color = theme.color(n.color or "TEXT")
         local fh = theme.font_height()
@@ -127,7 +127,7 @@ node.register("text", {
 --
 -- A `run` is a table with these fields (all optional except `t`):
 --   t       -- the text string for this run
---   font    -- size name (default: n.font or "small_aa")
+--   font    -- size name (default: n.font or "ark12")
 --   style   -- "regular" | "bold" | "italic" | "bold_italic"
 --   color   -- theme token name, resolved via theme.color()
 --   mono    -- if true, render in the Spleen bitmap family at the same
@@ -138,17 +138,16 @@ node.register("text", {
 --   Words and the spaces between them are the wrap units. We never break a
 --   single run mid-word unless the word itself is wider than the line.
 --   Line height is the max y_advance of runs that contributed to the line,
---   so a line with a LargeAA heading run will give the whole line room.
+--   so a line with an ark16 heading run will give the whole line room.
 -- ---------------------------------------------------------------------------
 
--- Resolve the font size a run should render in. Code runs prefer a bitmap
--- mono size that roughly matches the surrounding AA size so the baselines
--- don't look wildly offset.
+-- Resolve the font size a run should render in. Code runs use the mono
+-- font whose height is closest to the surrounding Ark size so baselines
+-- stay aligned.
 local MONO_FOR_AA = {
-    tiny_aa   = "tiny",
-    small_aa  = "tiny",
-    medium_aa = "small",
-    large_aa  = "small",
+    ark10 = "tiny",
+    ark12 = "mono",
+    ark16 = "small",
 }
 
 local function run_font(run, base_font)
@@ -164,7 +163,7 @@ end
 -- without re-measuring every frame.
 local function layout_rich_text(n, max_w)
     local runs = n.runs or {}
-    local base_font = n.font or "small_aa"
+    local base_font = n.font or "ark12"
     local lines = {}
     local cur_line = { pieces = {}, h = 0, w = 0 }
 
@@ -289,7 +288,7 @@ node.register("rich_text", {
         end
 
         local runs = n.runs or {}
-        local base_font = n.font or "small_aa"
+        local base_font = n.font or "ark12"
         local default_color = theme.color(n.color or "TEXT")
         local cy = y
 
@@ -325,7 +324,7 @@ node.register("button", {
     -- screen; also n.primary = true) and "destructive" (red label, the
     -- caller confirms). 28 px tall, 34 px in Large text.
     measure = function(n, max_w, max_h)
-        theme.set_font(n.font or "medium_aa", "bold")
+        theme.set_font(n.font or "ark12", "bold")
         local tw = theme.text_width(n.label or "")
         return math.min(tw + 32, max_w), touch_floor(M().BTN_H)
     end,
@@ -352,7 +351,7 @@ node.register("button", {
             elseif variant == "destructive" then fg = dl.c("RED")
             else fg = dl.c("TEXT") end
         end
-        theme.set_font(n.font or "medium_aa", "bold")
+        theme.set_font(n.font or "ark12", "bold")
         local label = n.label or ""
         local tw = theme.text_width(label)
         d.draw_text(x + (w - tw) // 2, y + (h - theme.font_height()) // 2, label, fg)
@@ -375,7 +374,7 @@ node.register("toggle", {
     -- A list row with a switch on the right: 26 x 14 track, 10 px square
     -- knob with a 2 px gap all round. Focus is the row's S2 fill + ring.
     measure = function(n, max_w, max_h)
-        theme.set_font("medium_aa")
+        theme.set_font("ark12")
         local label_w = n.label and (theme.text_width(n.label) + 16) or 0
         return math.min(math.max(label_w + 26 + 16, max_w), max_w), touch_floor(M().ROW_H)
     end,
@@ -385,7 +384,7 @@ node.register("toggle", {
         local focused = n._focused
         local on = n.value or false
         if focused then dl.focus_box(d, x, y, w, h, 2) end
-        theme.set_font("medium_aa")
+        theme.set_font("ark12")
         if n.label then
             local fg = n.disabled and dl.c("MUTED") or dl.c("TEXT")
             d.draw_text(x + 8, y + (h - theme.font_height()) // 2, n.label, fg)
@@ -431,7 +430,7 @@ node.register("text_input", {
             dl.ring(d, x, y, w, h, 2, dl.c("LINE"), dl.c("S1"), 1)
         end
 
-        theme.set_font("medium_aa")
+        theme.set_font("ark12")
         local fh = theme.font_height()
         local tx = x + 6
         local ty = y + (h - fh) // 2
@@ -550,7 +549,7 @@ node.register("dropdown", {
     focusable = true,
 
     measure = function(n, max_w, max_h)
-        theme.set_font("medium_aa")
+        theme.set_font("ark12")
         local touch_input = require("ezui.touch_input")
         local touch_floor = touch_input.touch_enabled()
             and touch_input.MIN_TARGET_H or 0
@@ -569,7 +568,7 @@ node.register("dropdown", {
         local focused = n._focused
         local options = n.options or {}
         local selected = n.value or 1
-        theme.set_font("medium_aa")
+        theme.set_font("ark12")
         local fh = theme.font_height()
         local touch_input = require("ezui.touch_input")
         local touch_floor = touch_input.touch_enabled()
@@ -805,25 +804,25 @@ node.register("list_item", {
             rx = rx - 12
         end
 
-        theme.set_font("medium_aa")
+        theme.set_font("ark12")
         local fh = theme.font_height()
         local sub_fh = 0
         if n.subtitle and not compact then
-            theme.set_font("tiny_aa")
+            theme.set_font("ark10")
             sub_fh = theme.font_height() + 2
-            theme.set_font("medium_aa")
+            theme.set_font("ark12")
         end
         local ty = y + (h - fh - sub_fh) // 2
 
         if n.trailing then
-            theme.set_font("medium_aa")
+            theme.set_font("ark12")
             local tr = n.trailing
             local tw = theme.text_width(tr)
             d.draw_text(rx - tw, y + (h - fh) // 2, tr, dl.c("MUTED"))
             rx = rx - tw - 8
         end
 
-        theme.set_font("medium_aa")
+        theme.set_font("ark12")
         local title = n.title or ""
         local avail = rx - lx
         if theme.text_width(title) > avail then
@@ -832,7 +831,7 @@ node.register("list_item", {
         d.draw_text(lx, ty, title, title_color)
 
         if n.subtitle and not compact then
-            theme.set_font("tiny_aa")
+            theme.set_font("ark10")
             local sub = n.subtitle
             local sub_avail = x + w - 8 - lx
             if theme.text_width(sub) > sub_avail then
@@ -929,7 +928,7 @@ node.register("slider", {
 
         local track_x = x + 8
         if n.label then
-            theme.set_font("medium_aa")
+            theme.set_font("ark12")
             d.draw_text(x + 8, y + (h - theme.font_height()) // 2, n.label, dl.c("TEXT"))
             track_x = x + 8 + theme.text_width(n.label) + 10
         end
@@ -1114,7 +1113,7 @@ node.register("tabs", {
                 theme.set_font("mono")
                 label = label:upper()
             else
-                theme.set_font("medium_aa", active and "bold" or "regular")
+                theme.set_font("ark12", active and "bold" or "regular")
             end
             local fh = theme.font_height()
             if active and not strip then
@@ -1130,7 +1129,7 @@ node.register("tabs", {
                 cw = dl.counter_width(it.count) + 4
             end
             if strip then theme.set_font("mono") else
-                theme.set_font("medium_aa", active and "bold" or "regular") end
+                theme.set_font("ark12", active and "bold" or "regular") end
             local tx = sx + (seg_w - tw - cw) // 2
             local col = active and dl.c("TEXT") or dl.c("MUTED")
             if strip and active then col = dl.c("ACCENT") end
@@ -1205,9 +1204,9 @@ node.register("empty_state", {
     draw = function(n, d, x, y, w, h)
         local dl = DL()
         local ts = 36
-        theme.set_font("tiny_aa", "bold")
+        theme.set_font("ark10", "bold")
         local tfh = theme.font_height()
-        theme.set_font("tiny_aa")
+        theme.set_font("ark10")
         local bfh = theme.font_height()
         local total = ts + 10 + tfh + (n.body and (4 + bfh) or 0)
         local cy = y + math.max(0, (h - total) // 2)
@@ -1215,12 +1214,12 @@ node.register("empty_state", {
         dl.box(d, tx, cy, ts, ts, 5, dl.c("S2"))
         dl.icon(d, n.icon or "search", tx + 10, cy + 10, dl.c("ACCENT"))
         cy = cy + ts + 10
-        theme.set_font("tiny_aa", "bold")
+        theme.set_font("ark10", "bold")
         local t = n.title or ""
         d.draw_text(x + (w - theme.text_width(t)) // 2, cy, t, dl.c("TEXT"))
         if n.body then
             cy = cy + tfh + 4
-            theme.set_font("tiny_aa")
+            theme.set_font("ark10")
             local b = n.body
             if theme.text_width(b) > w - 16 then b = text_util.truncate(b, w - 16) end
             d.draw_text(x + (w - theme.text_width(b)) // 2, cy, b, dl.c("MUTED"))

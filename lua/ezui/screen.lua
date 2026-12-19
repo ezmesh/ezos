@@ -213,7 +213,7 @@ function screen._draw_toast(d)
 
     -- Geometry: full width, just below status bar. Body wraps to a
     -- second line if there's room.
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     local fh = theme.font_height()
     local pad = 4
     local has_body = t.body and t.body ~= ""
@@ -262,7 +262,7 @@ function screen._draw_lock_overlay(d)
     local ok, lock_svc = pcall(require, "services.input_lock")
     if not ok or not lock_svc.is_locked() then return end
 
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     local fh = theme.font_height()
     local pad = 4
     local h = fh + pad * 2

@@ -55,7 +55,7 @@ function Security:build(state)
 
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
         ui.text_widget("Identity key",
-            { color = "ACCENT", font = "small_aa" }))
+            { color = "ACCENT", font = "ark12" }))
 
     content[#content + 1] = ui.padding({ 4, 8, 8, 8 },
         ui.text_widget(
@@ -63,7 +63,7 @@ function Security:build(state)
             "ADVERT and decrypts every DM. By default it is stored " ..
             "in plaintext -- anyone with USB / serial access (or a " ..
             "reflash) can read it and impersonate you on the mesh.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
     if not state.wrapped then
         content[#content + 1] = ui.list_item({
@@ -76,20 +76,20 @@ function Security:build(state)
                 "After setting, the device will require the passphrase " ..
                 "at every boot before mesh starts. There is NO recovery " ..
                 "if you forget it.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
     else
         if state.locked then
             content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
                 ui.text_widget("Identity is locked.",
-                    { color = "ACCENT", font = "small_aa" }))
+                    { color = "ACCENT", font = "ark12" }))
             content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
                 ui.text_widget(
                     "Unlock at boot to access these controls.",
-                    { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+                    { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
         else
             content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
                 ui.text_widget("Identity is encrypted.",
-                    { color = "ACCENT", font = "small_aa" }))
+                    { color = "ACCENT", font = "ark12" }))
             content[#content + 1] = ui.list_item({
                 title    = "Change passphrase",
                 subtitle = "Re-wrap with a new passphrase",

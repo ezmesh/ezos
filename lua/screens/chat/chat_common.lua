@@ -171,7 +171,7 @@ if not node_mod.handler("chat_bubble") then
             if msg.rssi and not msg.is_self then meta_h = theme.font_height() + 1 end
             if msg.is_self then meta_h = 6 end   -- room for the status squares
 
-            -- Reactions footer height. Painted in tiny_aa under the
+            -- Reactions footer height. Painted in ark10 under the
             -- meta line when n.reactions is non-empty. One row of pills
             -- is always enough on a 320-wide screen given the cap at
             -- 8 distinct emoji in the palette.

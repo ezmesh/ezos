@@ -58,7 +58,7 @@ if not node_mod.handler("image_canvas") then
         draw = function(n, d, x, y, w, h)
             d.fill_rect(x, y, w, h, 0)
             if not active_data then
-                theme.set_font("medium_aa")
+                theme.set_font("ark12")
                 local msg = active_state and active_state.error or "Loading..."
                 local tw = theme.text_width(msg)
                 d.draw_text(x + math.floor((w - tw) / 2),
@@ -95,7 +95,7 @@ if not node_mod.handler("image_canvas") then
             d.clear_clip_rect()
 
             -- HUD: zoom % and pan hint
-            theme.set_font("small_aa")
+            theme.set_font("ark12")
             local hud = string.format("%d%%", math.floor(scale * 100))
             local pad = 3
             local tw = theme.text_width(hud)

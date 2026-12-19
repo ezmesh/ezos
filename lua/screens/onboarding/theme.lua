@@ -88,7 +88,7 @@ function Theme:build(state)
             ui.padding({ 10, 12, 10, 12 },
                 ui.vbox({ gap = 8 }, {
                     ui.text_widget("Pick a colour scheme",
-                        { color = "TEXT", font = "medium_aa", wrap = true }),
+                        { color = "TEXT", font = "ark12", wrap = true }),
                     ui.toggle("Dark mode", theme.name == "dark", {
                         on_change = function(on)
                             local name = on and "dark" or "light"

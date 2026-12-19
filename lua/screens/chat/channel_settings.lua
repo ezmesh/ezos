@@ -56,7 +56,7 @@ function ChannelSettings:build(state)
         ui.text_widget(
             "Number of messages to keep in memory for this channel. "
             .. "Older messages are dropped.",
-            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" }))
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
 
     -- ---- Notifications ----
     content[#content + 1] = ui.section_label("Notifications")
@@ -74,7 +74,7 @@ function ChannelSettings:build(state)
             "Mentions match your node name (or any trigger word "
             .. "from Settings -> Notifications) as a substring of "
             .. "the message text.",
-            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" }))
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
 
     -- ---- Hide ----
     content[#content + 1] = ui.padding({ 8, 6, 2, 6 },

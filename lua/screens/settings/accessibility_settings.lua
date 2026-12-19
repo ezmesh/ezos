@@ -65,7 +65,7 @@ end
 
 local function hint(content, text)
     content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" }))
+        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
 end
 
 local function toggle(content, label, value, on_change)
@@ -132,7 +132,7 @@ function Acc:build(state)
         }))
     if state.map_msg then
         content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-            ui.text_widget(state.map_msg, { color = "TEXT", font = "tiny_aa" }))
+            ui.text_widget(state.map_msg, { color = "TEXT", font = "ark10" }))
     end
     hint(content, "Space-separated key=target pairs. Target is a character "
         .. "or one of: " .. table.concat(acc.KEY_MAP_TARGETS, " ")
@@ -152,7 +152,7 @@ function Acc:build(state)
 
     section(content, "Timing")
     content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.text_widget("Notification popups", { color = "TEXT_SEC", font = "tiny_aa" }))
+        ui.text_widget("Notification popups", { color = "TEXT_SEC", font = "ark10" }))
     content[#content + 1] = ui.padding({ 0, 0, 4, 0 },
         ui.dropdown((function()
             local labels = {}

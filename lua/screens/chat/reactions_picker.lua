@@ -30,7 +30,7 @@ function Picker:build(state)
         if #snippet > 40 then snippet = snippet:sub(1, 37) .. "..." end
         items[#items + 1] = ui.padding({ 6, 8, 8, 8 },
             ui.text_widget("Re: " .. snippet, {
-                color = "TEXT_MUTED", font = "tiny_aa", wrap = true,
+                color = "TEXT_MUTED", font = "ark10", wrap = true,
             }))
     end
 

@@ -271,7 +271,7 @@ function Logs:on_exit()
 end
 
 -- Compute the maximum legal scroll given the current viewport. The
--- 240 pixels of usable height + small_aa's row height work out to
+-- 240 pixels of usable height + ark12's row height work out to
 -- roughly 24 visible lines, but we don't have the rendered viewport
 -- size here -- approximate and let the draw clamp on the actual
 -- size each frame.

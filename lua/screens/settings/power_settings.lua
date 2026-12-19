@@ -49,11 +49,11 @@ function PowerSettings:build(state)
 
     content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
         ui.text_widget("Current tier: " .. tier_label(),
-            { color = "ACCENT", font = "small_aa" })
+            { color = "ACCENT", font = "ark12" })
     )
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_widget(tier_description(power.current_mode()),
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     -- ---- Always Normal ----
@@ -78,7 +78,7 @@ function PowerSettings:build(state)
             "Pin to Normal even when battery drops. Useful when the " ..
             "device is on a powered desk and you don't want Frugal " ..
             "to start backing off at 30 %.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     -- ---- Force Survival ----
@@ -98,7 +98,7 @@ function PowerSettings:build(state)
             "Pin to Survival regardless of battery. Useful when you " ..
             "need the device to last another few hours and are OK " ..
             "with GPS / NTP / non-DM packets being suppressed.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 12, 8, 8, 8 },
@@ -106,7 +106,7 @@ function PowerSettings:build(state)
             "Default thresholds: Frugal kicks in at <= 30 %, " ..
             "Survival at <= 10 %. Hysteresis: leave Frugal at >= 35 %, " ..
             "leave Survival at >= 15 %.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     return ui.vbox({ gap = 0, bg = "BG" }, {

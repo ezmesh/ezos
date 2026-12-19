@@ -40,7 +40,7 @@ function ChannelAdd:build(state)
 
     form_items[#form_items + 1] = ui.padding({ 4, 8, 4, 8 },
         ui.text_widget("All members must use the same name and password.", {
-            font = "tiny_aa",
+            font = "ark10",
             color = "TEXT_MUTED",
             wrap = true,
         })
@@ -49,7 +49,7 @@ function ChannelAdd:build(state)
     -- Error message
     if state.error then
         form_items[#form_items + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.text_widget(state.error, { font = "small_aa", color = "ERROR" })
+            ui.text_widget(state.error, { font = "ark12", color = "ERROR" })
         )
     end
 

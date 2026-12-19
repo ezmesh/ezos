@@ -160,7 +160,7 @@ function Loader:build(state)
         items[#items + 1] = ui.padding({ 8, 12, 12, 12 },
             ui.text_widget(
                 "Insert an SD card with .tdmap archives under " .. MAPS_DIR .. ".",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end
@@ -174,7 +174,7 @@ function Loader:build(state)
             ui.text_widget(
                 "Generate one with tools/maps/pmtiles_to_tdmap.py and copy it to "
                 .. MAPS_DIR .. ".",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end

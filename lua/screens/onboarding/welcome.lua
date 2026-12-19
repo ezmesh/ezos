@@ -28,9 +28,9 @@ function Welcome:build(state)
             ui.padding({ 12, 10, 10, 10 },
                 ui.vbox({ gap = 6 }, {
                     ui.text_widget("Welcome to ezOS",
-                        { color = "ACCENT", font = "medium_aa" }),
+                        { color = "ACCENT", font = "ark12" }),
                     ui.text_widget(body,
-                        { color = "TEXT", font = "small_aa", wrap = true }),
+                        { color = "TEXT", font = "ark12", wrap = true }),
                 })
             )
         ),

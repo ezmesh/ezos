@@ -30,7 +30,7 @@ function Privacy:build(state)
 
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
         ui.text_widget("Outbound signals",
-            { color = "ACCENT", font = "small_aa" }))
+            { color = "ACCENT", font = "ark12" }))
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
         ui.toggle("Send DM read receipts", state.read_receipts, {
@@ -46,11 +46,11 @@ function Privacy:build(state)
             .. "their message was read. Default off -- some people "
             .. "don't want their reading habits broadcast. "
             .. "Per-contact overrides aren't here yet.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
         ui.text_widget("Delivery acks",
-            { color = "ACCENT", font = "small_aa" }))
+            { color = "ACCENT", font = "ark12" }))
 
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(
@@ -58,7 +58,7 @@ function Privacy:build(state)
             .. "delivery -- that path is always on and isn't user-"
             .. "tunable. The status dot on your sent bubble flips to "
             .. "green once the ACK lands.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Privacy", { back = true }),

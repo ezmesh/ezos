@@ -35,12 +35,12 @@ function Callsign:build(state)
             ui.padding({ 10, 12, 10, 12 },
                 ui.vbox({ gap = 6 }, {
                     ui.text_widget("Optional: pick a callsign",
-                        { color = "TEXT", font = "small_aa", wrap = true }),
+                        { color = "TEXT", font = "ark12", wrap = true }),
                     ui.text_widget(
                         "Some chat and DM screens show this next to your " ..
                         "name. Leave blank to skip; you can set it later " ..
                         "from Settings.",
-                        { color = "TEXT_MUTED", font = "tiny_aa", wrap = true }),
+                        { color = "TEXT_MUTED", font = "ark10", wrap = true }),
                     ui.padding({ 4, 0, 0, 0 },
                         ui.text_input({
                             value = state.value or "",

@@ -37,7 +37,7 @@ function Map:build(state)
     local content = {}
 
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Show on map", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Show on map", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
@@ -51,7 +51,7 @@ function Map:build(state)
     content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
         ui.text_widget(
             "Infrastructure peers with a known location.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
@@ -65,7 +65,7 @@ function Map:build(state)
     content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
         ui.text_widget(
             "Chat nodes you have added as contacts.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
@@ -79,11 +79,11 @@ function Map:build(state)
     content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
         ui.text_widget(
             "Every chat node we have heard from. Off by default for privacy.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Staleness", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Staleness", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
@@ -97,7 +97,7 @@ function Map:build(state)
     content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
         ui.text_widget(
             "Peers last heard 1-7 days ago render dimmer. Older than 7 days are always hidden.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     return ui.vbox({ gap = 0, bg = "BG" }, {

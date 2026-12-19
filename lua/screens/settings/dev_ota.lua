@@ -96,7 +96,7 @@ function DevOTA:build(state)
     local can_run = state.wifi_connected
 
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Push firmware over WiFi", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Push firmware over WiFi", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
@@ -125,12 +125,12 @@ function DevOTA:build(state)
 
     content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
         ui.text_widget(status_line(state),
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     if state.running then
         content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
-            ui.text_widget("Token", { color = "ACCENT", font = "small_aa" })
+            ui.text_widget("Token", { color = "ACCENT", font = "ark12" })
         )
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_widget(state.token or "?", { font = "default" })
@@ -149,20 +149,20 @@ function DevOTA:build(state)
         )
 
         content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget("Push from host", { color = "ACCENT", font = "small_aa" })
+            ui.text_widget("Push from host", { color = "ACCENT", font = "ark12" })
         )
         local cmd = "python tools/dev/push_ota.py " ..
                     (state.ip or "?") .. " " ..
                     (state.token or "?") ..
                     " .pio/build/t-deck-plus/firmware.bin"
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_widget(cmd, { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            ui.text_widget(cmd, { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )
 
         if state.in_progress then
             content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
                 ui.text_widget("Receiving: " .. format_bytes(state.progress_bytes),
-                    { color = "ACCENT", font = "small_aa" })
+                    { color = "ACCENT", font = "ark12" })
             )
         end
     end
@@ -170,7 +170,7 @@ function DevOTA:build(state)
     local last = last_result_line(state)
     if last then
         content[#content + 1] = ui.padding({ 6, 8, 4, 8 },
-            ui.text_widget(last, { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            ui.text_widget(last, { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )
     end
 
@@ -181,7 +181,7 @@ function DevOTA:build(state)
     if pending then
         content[#content + 1] = ui.padding({ 10, 8, 4, 8 },
             ui.text_widget("New firmware staged (" .. pending .. "). Reboot to apply.",
-                { wrap = true, color = "ACCENT", font = "small_aa" })
+                { wrap = true, color = "ACCENT", font = "ark12" })
         )
         content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
             ui.button("Reboot now", {

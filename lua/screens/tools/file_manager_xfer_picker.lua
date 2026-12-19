@@ -27,14 +27,14 @@ function M.show(source_path, source_size)
             rows[#rows + 1] = ui.padding({ 4, 10, 10, 10 },
                 ui.text_widget(
                     "Add a contact from the Contacts screen before sending files.",
-                    { color = "TEXT_MUTED", font = "small_aa",
+                    { color = "TEXT_MUTED", font = "ark12",
                       text_align = "center", wrap = true }
                 )
             )
         else
             rows[#rows + 1] = ui.padding({ 8, 10, 4, 10 },
                 ui.text_widget("Send to...", {
-                    color = "TEXT_MUTED", font = "tiny_aa",
+                    color = "TEXT_MUTED", font = "ark10",
                 })
             )
             for _, c in ipairs(contacts) do
@@ -69,7 +69,7 @@ function M.show(source_path, source_size)
             ui.title_bar("Send file", { back = true }),
             ui.padding({ 4, 10, 6, 10 },
                 ui.text_widget(source_path, {
-                    color = "TEXT_SEC", font = "tiny_aa",
+                    color = "TEXT_SEC", font = "ark10",
                 })
             ),
             ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows)),

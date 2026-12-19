@@ -49,7 +49,7 @@ function Wallpaper:build(state)
             "Pick when the desktop should swap to the next built-in " ..
             "wallpaper. The list is fixed (lua/screens/desktop.lua); to " ..
             "set a specific image use Files -> Set as wallpaper.",
-            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" })
     )
 
     return ui.vbox({ gap = 0, bg = "BG" }, {

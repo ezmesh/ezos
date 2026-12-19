@@ -385,7 +385,7 @@ function Editor:build(state)
     else
         body = ui.padding({ 16, 10, 10, 10 },
             ui.text_widget("Loading...", {
-                font = "small_aa", color = "TEXT_MUTED",
+                font = "ark12", color = "TEXT_MUTED",
             })
         )
         body.grow = 1
