@@ -237,6 +237,19 @@ local icon_defs = {
 -- Contour wallpaper frame rate. The lines drift slowly, so a few frames a
 -- second looks nearly as smooth as 12 fps at a fraction of the CPU cost.
 -- Pref `wall_fps` (1..12), default 4.
+-- Contour clock. The field moves by the elapsed time between frames, so at
+-- a low frame rate each frame would jump further. Slow the clock in
+-- proportion (12 fps is the design's reference speed) so every frame moves
+-- the same small step; the drift is slower but stays smooth. The clock is
+-- anchored at the first Desktop frame so it continues from the boot splash.
+local contour_anchor = nil
+local function contour_time()
+    local now = ez.system.millis()
+    local fps = tonumber(ez.storage.get_pref("wall_fps", "4")) or 4
+    if not contour_anchor then contour_anchor = now end
+    return math.floor(contour_anchor + (now - contour_anchor) * math.min(fps, 12) / 12)
+end
+
 local function anim_ms()
     local fps = tonumber(ez.storage.get_pref("wall_fps", "4")) or 4
     if fps < 1 then fps = 1 elseif fps > 12 then fps = 12 end
@@ -262,7 +275,7 @@ node.register("wallpaper", {
         -- The contour field replaces both the image and the dark band
         -- behind the dock (its "desk" row floor dims the dock rows).
         if n.plain and anim_on then
-            d.draw_contours("desk")
+            d.draw_contours("desk", contour_time())
             return
         end
         if wallpaper_raw then
