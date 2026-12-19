@@ -435,6 +435,7 @@ void RemoteControl::handleWaitFramePrimitives() {
 static size_t serializeLuaValue(lua_State* L, int index, char* buf, size_t maxSize, int depth);
 
 static size_t serializeLuaTable(lua_State* L, int index, char* buf, size_t maxSize, int depth) {
+    index = lua_absindex(L, index);
     if (depth > 5) {
         return snprintf(buf, maxSize, "\"<nested>\"");
     }
@@ -476,7 +477,11 @@ static size_t serializeLuaTable(lua_State* L, int index, char* buf, size_t maxSi
         bool first = true;
 
         lua_pushnil(L);
-        while (lua_next(L, index) != 0 && pos < maxSize - 100) {
+        while (lua_next(L, index) != 0) {
+            if (pos >= maxSize - 100) {
+                lua_pop(L, 2);  // Discard both iterator key and value on truncation.
+                break;
+            }
             if (!first) buf[pos++] = ',';
             first = false;
 
@@ -575,12 +580,14 @@ void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
         return;
     }
 
+    lua_State* L = lua.getState();
+    // Requests run from loop(), outside any active Lua call.
+    lua_settop(L, 0);
+
     if (len == 0) {
         sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Empty code", 10);
         return;
     }
-
-    lua_State* L = lua.getState();
 
     // Load the code as a chunk with "return " prefix to capture expression results
     // First try as expression (return <code>), then as statement
@@ -627,7 +634,7 @@ void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
     if (!resultBuf) {
         sendResponse(RemoteStatus::ERROR,
                      (const uint8_t*)"PSRAM alloc failed", 18);
-        lua_pop(L, nresults);
+        lua_settop(L, 0);
         return;
     }
     size_t pos = 0;
@@ -647,7 +654,7 @@ void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
         resultBuf[pos++] = ']';
     }
 
-    lua_pop(L, nresults);
+    lua_settop(L, 0);
     sendResponse(RemoteStatus::OK, (const uint8_t*)resultBuf, pos);
 }
 
