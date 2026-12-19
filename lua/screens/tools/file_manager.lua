@@ -104,6 +104,11 @@ local THUMB_CAP = 12
 local thumb_cache = {}    -- path -> { sprite, w, h, last_used }
 local thumb_loading = {}  -- path -> true while async_read is in flight
 local thumb_failed = {}   -- path -> true if decode failed (don't retry every frame)
+-- Bumped by clear_thumb_cache(). A decode started under an older
+-- generation drops its result instead of caching it, so a sprite that
+-- finishes after the cache was cleared (e.g. after leaving the screen)
+-- is freed immediately rather than parked in PSRAM until the next clear.
+local thumb_gen = 0
 
 local function thumb_evict_oldest()
     local oldest_path, oldest_t
@@ -140,6 +145,7 @@ local function request_thumb(path)
     if thumb_loading[path] or thumb_failed[path] then return nil end
     thumb_loading[path] = true
 
+    local gen = thumb_gen
     local async = require("ezui.async")
     async.task(function()
         local data = async_read(path)
@@ -176,6 +182,12 @@ local function request_thumb(path)
             thumb_failed[path] = true
             return
         end
+        if gen ~= thumb_gen then
+            -- Cache was cleared while this decode ran; the loading/failed
+            -- tables were reset too, so only the sprite needs freeing.
+            sp:destroy()
+            return
+        end
         while thumb_cache_count() >= THUMB_CAP do
             thumb_evict_oldest()
         end
@@ -198,6 +210,7 @@ local function clear_thumb_cache()
     thumb_cache = {}
     thumb_loading = {}
     thumb_failed = {}
+    thumb_gen = thumb_gen + 1
 end
 
 -- Extension-badge colors so the tile gives a hint about the file type
