@@ -31,12 +31,15 @@ jobs:
   # release commit + tag locally and hands them to `publish` as a git
   # bundle together with the firmware artifacts.
   build:
+    # workflow_dispatch lets the caller pick any ref, but this job always
+    # publishes to the fixed rolling-main channel. Refuse other refs.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.changelog.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           # xtr-changelog reads the latest `v*` tag locally to pick
@@ -49,24 +52,33 @@ jobs:
           fetch-tags: true
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
+      # Key on platformio.ini minus the `custom_version` line, which the
+      # release workflows rewrite on every build. Hashing the whole file
+      # made every release a cache miss without any dependency change.
+      # No restore-keys: a partial match would restore packages from a
+      # different dependency set.
+      - name: Compute PlatformIO cache key
+        id: pio_key
+        run: echo "hash=$(grep -v '^custom_version' platformio.ini | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
       - name: Cache PlatformIO
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.platformio
             ~/.cache/pip
-          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
-          restore-keys: |
-            ${{ runner.os }}-pio-
+          key: ${{ runner.os }}-pio-py3.11-${{ steps.pio_key.outputs.hash }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
+          # Caches ~/.npm keyed on the root package-lock.json.
+          cache: npm
 
       - name: Install PlatformIO and esptool
         run: |
@@ -200,14 +212,14 @@ jobs:
           EOF
 
       - name: Upload release commit bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-meta-${{ github.sha }}
           path: release-meta/release.bundle
           retention-days: 7
 
       - name: Upload unsigned build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsigned-main-${{ github.sha }}
           path: artifacts/*
@@ -240,7 +252,7 @@ jobs:
       # protected branch on a free org plan. See CLAUDE.md "Rolling OTA
       # updates" and scripts/branch-protection.sh.
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ssh-key: ${{ secrets.RELEASE_PUSH_KEY }}
           persist-credentials: true
@@ -248,7 +260,7 @@ jobs:
           fetch-tags: true
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
@@ -256,13 +268,13 @@ jobs:
         run: python -m pip install 'pynacl==1.5.0'
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: unsigned-main-${{ github.sha }}
           path: artifacts
 
       - name: Download release commit bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-meta-${{ github.sha }}
           path: release-meta
@@ -276,7 +288,7 @@ jobs:
           python tools/ota/verify_release.py artifacts rolling-main
 
       - name: Upload signed build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: firmware-main-${{ github.sha }}
           path: artifacts/*
@@ -366,10 +378,12 @@ jobs:
       actions: write
     steps:
       - name: Keep only the 3 most recent main builds
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const KEEP = 3;
+            // Channel-specific prefix: plain 'firmware-' also matched the
+            // test channel's firmware-test-* artifacts and pruned them.
             const PREFIX = 'firmware-main-';
 
             const artifacts = await github.paginate(
