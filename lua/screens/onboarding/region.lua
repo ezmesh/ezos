@@ -63,11 +63,11 @@ function Region:build(state)
             ui.padding({ 10, 12, 10, 12 },
                 ui.vbox({ gap = 6 }, {
                     ui.text_widget("Which radio band are you using?",
-                        { color = "TEXT", font = "small_aa", wrap = true }),
+                        { color = "TEXT", font = "ark12", wrap = true }),
                     ui.text_widget(
                         "Pick the legal band for your country. All nodes " ..
                         "in your mesh must use the same band.",
-                        { color = "TEXT_MUTED", font = "tiny_aa", wrap = true }),
+                        { color = "TEXT_MUTED", font = "ark10", wrap = true }),
                     ui.padding({ 6, 0, 0, 0 },
                         ui.dropdown(LABELS, {
                             value = state.idx,
@@ -82,6 +82,7 @@ function Region:build(state)
                 })
             )
         ),
+        ui.hint_bar({ { "enter", "next" }, { "back", "back" } }),
     })
 end
 

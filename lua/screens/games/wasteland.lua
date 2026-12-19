@@ -2666,7 +2666,7 @@ local function draw_end_screen(d)
     theme.set_font("small")
     d.draw_text(floor((SW - theme.text_width("HIGH SCORES")) / 2), 100,
         "HIGH SCORES", rgb(170, 170, 170))
-    theme.set_font("tiny_aa")
+    theme.set_font("ark10")
     local rows = highscores.format(HS_KEY, function(i, h)
         return string.format("%d.  %6d   wave %d", i, h.score, h.extra)
     end)

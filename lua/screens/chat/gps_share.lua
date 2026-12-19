@@ -15,7 +15,7 @@ local gps_share = {}
 -- set"); anything else paints as a `[]` box.
 local function ascii_safe(s)
     if type(s) ~= "string" then return "" end
-    return (s:gsub("[^\32-\126]", "?"))
+    return require("util.charset").ascii(s)
 end
 
 local function format_coords(lat, lon)

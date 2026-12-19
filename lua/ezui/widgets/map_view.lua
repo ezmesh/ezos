@@ -32,8 +32,8 @@ local LABEL_FONT = {
     [0] = "medium",   -- City
     [1] = "small",    -- Town
     [2] = "small",    -- Village
-    [3] = "tiny_aa",  -- Suburb
-    [4] = "tiny_aa",  -- Road
+    [3] = "ark10",  -- Suburb
+    [4] = "ark10",  -- Road
     [5] = "small",    -- Water body
 }
 local DEFAULT_FONT = "small"

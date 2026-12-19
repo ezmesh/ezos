@@ -12,43 +12,43 @@
 local ui       = require("ezui")
 local theme    = require("ezui.theme")
 local node_mod = require("ezui.node")
+local dl       = require("ezui.dl")
+local sheet    = require("screens.dialog.sheet")
 
-local Prompt = { title = "Prompt", text_entry = true }
+-- Drawn as a sheet over the caller (screens.dialog.sheet).
+local Prompt = { title = "Prompt", text_entry = true, fullscreen = true }
 
-local INPUT_FONT = "small_aa"
+local INPUT_FONT = "ark12"
 
+-- Field in the focused style: S2 fill with a 2 px accent ring, stepped
+-- corners, FIELD_H tall (26 px, 32 px in Large text).
 if not node_mod.handler("prompt_input") then
     node_mod.register("prompt_input", {
         measure = function(n, max_w, max_h)
-            theme.set_font(INPUT_FONT)
-            return max_w, theme.font_height() + 10
+            return max_w, theme.M.FIELD_H
         end,
         draw = function(n, d, x, y, w, h)
+            dl.focus_box(d, x, y, w, h, 2)
             theme.set_font(INPUT_FONT)
             local fh = theme.font_height()
-            local pad = 4
-
-            d.fill_round_rect(x + 2, y + 1, w - 4, h - 2, 4,
-                theme.color("SURFACE"))
-            d.draw_round_rect(x + 2, y + 1, w - 4, h - 2, 4,
-                theme.color("ACCENT"))
-
+            local tx = x + 6
+            local ty = y + (h - fh) // 2
+            local avail = w - 14
             local value = n.value or ""
-            local placeholder = n.placeholder
-            local tx = x + 2 + pad
-            local ty = y + 1 + math.floor((h - 2 - fh) / 2)
-
-            if value == "" and placeholder and placeholder ~= "" then
-                d.draw_text(tx, ty, placeholder, theme.color("TEXT_MUTED"))
-            else
-                d.draw_text(tx, ty, value, theme.color("TEXT"))
+            -- Show the tail of long values so the caret stays visible.
+            local shown = value
+            while #shown > 0 and theme.text_width(shown) > avail do
+                shown = shown:sub(2)
             end
-
-            -- Blinking caret at end of value. Invalidate unconditionally
-            -- so the blink keeps ticking while the dialog is idle.
+            if value == "" and n.placeholder and n.placeholder ~= "" then
+                d.draw_text(tx, ty, dl.ascii(n.placeholder), dl.c("MUTED"))
+            else
+                d.draw_text(tx, ty, shown, dl.c("TEXT"))
+            end
+            -- Blinking 2 px caret; invalidate so the blink keeps ticking.
             if (ez.system.millis() // 500) % 2 == 0 then
-                local cx = tx + theme.text_width(value)
-                d.fill_rect(cx, ty, 2, fh, theme.color("ACCENT"))
+                local cx = tx + theme.text_width(shown)
+                d.fill_rect(cx, ty, 2, fh, dl.c("ACCENT"))
             end
             require("ezui.screen").invalidate()
         end,
@@ -57,24 +57,22 @@ end
 
 function Prompt:build(state)
     local items = {
-        ui.title_bar(state.title or "Prompt", { back = true }),
+        ui.text_widget(state.title or "Prompt", { font = "ark12",
+            style = "bold", color = "TEXT", wrap = true }),
     }
     if state.message and state.message ~= "" then
-        items[#items + 1] = ui.padding({ 8, 10, 2, 10 },
+        items[#items + 1] = ui.padding({ 4, 0, 0, 0 },
             ui.text_widget(state.message, {
-                font = INPUT_FONT, color = "TEXT_MUTED", wrap = true,
+                font = "ark10", color = "TEXT_MUTED", wrap = true,
             }))
     end
-    items[#items + 1] = ui.padding({ 4, 10, 4, 10 }, {
+    items[#items + 1] = ui.padding({ 8, 0, 0, 0 }, {
         type        = "prompt_input",
         value       = state.value or "",
         placeholder = state.placeholder,
     })
-    items[#items + 1] = ui.padding({ 2, 10, 8, 10 },
-        ui.text_widget("ENTER to confirm, BACKSPACE to cancel", {
-            font = INPUT_FONT, color = "TEXT_MUTED",
-        }))
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    return sheet.wrap(ui.vbox({ gap = 0 }, items),
+        { { "enter", "confirm" }, { "back", "delete / cancel" } })
 end
 
 function Prompt:handle_key(key)

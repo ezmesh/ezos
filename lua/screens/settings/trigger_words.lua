@@ -35,12 +35,10 @@ function TriggerWords:build(state)
             "'Mentions only' channel that contains any of these " ..
             "words (case-insensitive) rings through as if it " ..
             "mentioned you.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "MUTED", font = "ark10" })
     )
 
-    content[#content + 1] = ui.padding({ 6, 8, 4, 8 },
-        ui.text_widget("Words", { font = "small_aa", color = "TEXT_SEC" })
-    )
+    content[#content + 1] = ui.section_label("Words")
     content[#content + 1] = ui.padding({ 0, 8, 6, 8 },
         ui.text_input({
             value = state.text or "",
@@ -53,6 +51,7 @@ function TriggerWords:build(state)
 
     content[#content + 1] = ui.padding({ 6, 8, 4, 8 },
         ui.button("Save", {
+            primary = true,
             on_press = function()
                 notifications.set_trigger_words(state.text or "")
                 local screen = require("ezui.screen")
@@ -65,10 +64,11 @@ function TriggerWords:build(state)
         ui.text_widget(
             "Leave empty to disable. Your node name is always a " ..
             "trigger and doesn't need to be listed here.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "MUTED", font = "ark10" })
     )
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content))
+    items[#items + 1] = ui.hint_bar({ { "enter", "edit" }, { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end

@@ -1,4 +1,4 @@
--- Onboarding step 5 of 5 — theme + accent.
+-- Onboarding step 5 of 5 -- theme + accent.
 --
 -- Mirrors the controls in Settings → Display so the user gets the same
 -- palette they'd choose later. Toggle flips dark/light immediately so
@@ -13,10 +13,8 @@ local M         = require("screens.onboarding")
 
 local PATH = "screens.onboarding.theme"
 
--- Reuse the swatch node registered by display_settings.lua. If the user
--- hasn't visited that screen yet this run, register it here too —
--- node.register is idempotent on second registration via the guard
--- below, matching the same pattern used in display_settings.lua.
+-- Accent swatch: a stepped colour square. The saved accent carries a
+-- check mark in its ink; focus is a 2 px TEXT ring with a 2 px gap.
 if not node_mod.handler("color_swatch") then
     node_mod.register("color_swatch", {
         focusable = true,
@@ -25,13 +23,13 @@ if not node_mod.handler("color_swatch") then
             return size, size
         end,
         draw = function(n, d, x, y, w, h)
-            local color = n.color or 0xFFFF
-            d.fill_round_rect(x + 2, y + 2, w - 4, h - 4, 3, color)
+            local dl = require("ezui.dl")
             if n._focused then
-                d.draw_round_rect(x, y, w, h, 4, theme.color("TEXT"))
-            elseif n.selected then
-                d.draw_round_rect(x + 1, y + 1, w - 2, h - 2, 3,
-                    theme.color("TEXT_SEC"))
+                dl.ring(d, x, y, w, h, 2, dl.c("TEXT"), dl.c("INK"), 2)
+            end
+            dl.box(d, x + 4, y + 4, w - 8, h - 8, 2, n.color or 0xFFFF)
+            if n.selected and n.ink then
+                dl.icon(d, "check", x + (w - 16) // 2, y + (h - 16) // 2, n.ink)
             end
         end,
         on_activate = function(n, key)
@@ -74,6 +72,8 @@ function Theme:build(state)
         swatches[#swatches + 1] = {
             type = "color_swatch",
             color = preset.color,
+            ink = theme.hex565(preset.ink),
+            size = 30,
             selected = (preset.color == current_accent),
             on_press = function()
                 theme.save_accent(preset.color)
@@ -88,7 +88,7 @@ function Theme:build(state)
             ui.padding({ 10, 12, 10, 12 },
                 ui.vbox({ gap = 8 }, {
                     ui.text_widget("Pick a colour scheme",
-                        { color = "TEXT", font = "small_aa", wrap = true }),
+                        { color = "TEXT", font = "ark12", wrap = true }),
                     ui.toggle("Dark mode", theme.name == "dark", {
                         on_change = function(on)
                             local name = on and "dark" or "light"
@@ -97,11 +97,8 @@ function Theme:build(state)
                             self:set_state({})
                         end,
                     }),
-                    ui.padding({ 8, 0, 0, 0 },
-                        ui.text_widget("Accent colour",
-                            { color = "ACCENT", font = "small_aa" })
-                    ),
-                    ui.hbox({ gap = 4 }, swatches),
+                    ui.section_label("Accent"),
+                    ui.hbox({ gap = 6 }, swatches),
                     ui.padding({ 12, 0, 0, 0 },
                         ui.button("Continue", {
                             on_press = function() self:_commit() end,

@@ -60,7 +60,7 @@ if not node.handler("touch_diag") then
             d.fill_rect(x, y, w, HEADER_H, theme.color("SURFACE"))
             d.fill_rect(x, y + HEADER_H - 1, w, 1, theme.color("BORDER"))
 
-            theme.set_font("small_aa")
+            theme.set_font("ark12")
             local fh = theme.font_height()
             local pid = ez.touch.product_id() or ""
             local fwv = ez.touch.firmware_version() or 0
@@ -70,7 +70,7 @@ if not node.handler("touch_diag") then
             d.draw_text(x + 6, y + 4, hdr, theme.color("TEXT"))
 
             local hint = "Tap, drag, multi-touch -- BACK to exit"
-            theme.set_font("tiny_aa")
+            theme.set_font("ark10")
             d.draw_text(x + 6, y + 4 + fh + 1, hint,
                 theme.color("TEXT_MUTED"))
 
@@ -124,7 +124,7 @@ if not node.handler("touch_diag") then
 
             -- Coordinate readout, bottom-left, even when nothing is
             -- pressed (so an offline panel is still obvious).
-            theme.set_font("tiny_aa")
+            theme.set_font("ark10")
             if not ez.touch.is_initialized() then
                 d.draw_text(x + 6, y + h - 16,
                     "Touch hardware not initialised",

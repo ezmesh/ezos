@@ -66,37 +66,37 @@ function Detail:build(state)
     local rows = {}
 
     rows[#rows + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget(entry.key, { color = "TEXT", font = "medium_aa" })
+        ui.text_widget(entry.key, { color = "TEXT", font = "ark12" })
     )
 
     local meta = string.format("[%s] %s", is_system and "SYS" or "USR", entry.type)
     rows[#rows + 1] = ui.padding({ 0, 8, 4, 8 },
-        ui.text_widget(meta, { color = "TEXT_MUTED", font = "small_aa" })
+        ui.text_widget(meta, { color = "TEXT_MUTED", font = "ark12" })
     )
 
     if is_system and entry.description then
         rows[#rows + 1] = ui.padding({ 2, 8, 6, 8 },
             ui.text_widget(entry.description,
-                { color = "TEXT_MUTED", font = "small_aa", wrap = true })
+                { color = "TEXT_MUTED", font = "ark12", wrap = true })
         )
     end
 
     rows[#rows + 1] = ui.padding({ 4, 8, 2, 8 },
-        ui.text_widget("Current value", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Current value", { color = "ACCENT", font = "ark12" })
     )
 
     local current = read_display_value(entry.key)
     rows[#rows + 1] = ui.padding({ 0, 8, 6, 8 },
-        ui.text_widget(current, { color = "TEXT", font = "medium_aa" })
+        ui.text_widget(current, { color = "TEXT", font = "ark12" })
     )
 
     if is_system and entry.options then
         rows[#rows + 1] = ui.padding({ 4, 8, 2, 8 },
-            ui.text_widget("Allowed values", { color = "ACCENT", font = "small_aa" })
+            ui.text_widget("Allowed values", { color = "ACCENT", font = "ark12" })
         )
         rows[#rows + 1] = ui.padding({ 0, 8, 6, 8 },
             ui.text_widget(table.concat(entry.options, ", "),
-                { color = "TEXT_MUTED", font = "small_aa", wrap = true })
+                { color = "TEXT_MUTED", font = "ark12", wrap = true })
         )
     end
 
@@ -104,7 +104,7 @@ function Detail:build(state)
         local r = string.format("min = %s, max = %s",
             tostring(entry.min or "-"), tostring(entry.max or "-"))
         rows[#rows + 1] = ui.padding({ 0, 8, 6, 8 },
-            ui.text_widget(r, { color = "TEXT_MUTED", font = "small_aa" })
+            ui.text_widget(r, { color = "TEXT_MUTED", font = "ark12" })
         )
     end
 
@@ -221,7 +221,7 @@ function Editor:build(state)
     })
 
     items[#items + 1] = ui.padding({ 10, 8, 2, 8 },
-        ui.text_widget("System", { color = "TEXT_MUTED", font = "tiny_aa" })
+        ui.text_widget("System", { color = "TEXT_MUTED", font = "ark10" })
     )
 
     for _, entry in ipairs(registry.all()) do
@@ -229,14 +229,14 @@ function Editor:build(state)
     end
 
     items[#items + 1] = ui.padding({ 10, 8, 2, 8 },
-        ui.text_widget("User (ad-hoc)", { color = "TEXT_MUTED", font = "tiny_aa" })
+        ui.text_widget("User (ad-hoc)", { color = "TEXT_MUTED", font = "ark10" })
     )
 
     local user_prefs = registry.list_user_prefs()
     if #user_prefs == 0 then
         items[#items + 1] = ui.padding({ 2, 8, 6, 8 },
             ui.text_widget("(no unregistered prefs in NVS)",
-                { color = "TEXT_MUTED", font = "small_aa" })
+                { color = "TEXT_MUTED", font = "ark12" })
         )
     else
         for _, entry in ipairs(user_prefs) do

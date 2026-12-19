@@ -51,8 +51,8 @@ node.register("rtt_chart", {
     end,
 
     draw = function(n, d, x, y, w, h)
-        d.fill_rect(x, y, w, h, theme.color("SURFACE"))
-        d.draw_rect(x, y, w, h, theme.color("BORDER"))
+        d.fill_rect(x, y, w, h, theme.color("S1"))
+        d.draw_rect(x, y, w, h, theme.color("LINE"))
 
         local plot_x = x + CHART_LEFT_PAD
         local plot_y = y + CHART_TOP_PAD
@@ -83,17 +83,17 @@ node.register("rtt_chart", {
         end
 
         -- 3 reference lines: 25%, 50%, 75% of current Y max, labelled.
-        theme.set_font("tiny_aa")
+        theme.set_font("mono")
         for _, frac in ipairs({0.25, 0.5, 0.75}) do
             local ref_ms = math.floor(y_max * frac)
             local ry = y_for(ref_ms)
             local seg_x = plot_x
             while seg_x < plot_x + plot_w do
                 local seg_end = math.min(seg_x + 4, plot_x + plot_w)
-                d.draw_hline(seg_x, ry, seg_end - seg_x, theme.color("BORDER"))
+                d.draw_hline(seg_x, ry, seg_end - seg_x, theme.color("LINE"))
                 seg_x = seg_x + 7
             end
-            d.draw_text(x + 2, ry - 4, tostring(ref_ms), theme.color("TEXT_MUTED"))
+            d.draw_text(x + 2, ry - 4, tostring(ref_ms), theme.color("MUTED"))
         end
 
         local function x_for(t_ms)
@@ -125,7 +125,7 @@ node.register("rtt_chart", {
         end
 
         d.fill_rect(plot_x + plot_w - 1, plot_y, 1, plot_h,
-            theme.color("TEXT_MUTED"))
+            theme.color("MUTED"))
     end,
 })
 
@@ -347,7 +347,7 @@ function Screen:build(state)
 
         ui.padding({ 0, 8, 0, 8 },
             ui.text_widget(info_line, {
-                color = "TEXT_SEC", font = "tiny_aa",
+                color = "MUTED", font = "mono",
             })
         ),
 
@@ -360,7 +360,7 @@ function Screen:build(state)
         }),
 
         ui.padding({ 0, 8, 0, 8 },
-            ui.text_widget(stats, { color = "TEXT_SEC", font = "tiny_aa" })
+            ui.text_widget(stats, { color = "MUTED", font = "mono" })
         ),
 
         ui.padding({ 2, 8, 4, 8 },
@@ -372,6 +372,8 @@ function Screen:build(state)
             })
         ),
     }
+    rows[#rows + 1] = ui.spacer({ grow = 1 })
+    rows[#rows + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, rows)
 end

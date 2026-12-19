@@ -1,4 +1,6 @@
--- HSV spectrum colour picker, RGB565-limited.
+-- HSV spectrum colour picker, RGB565-limited. Also the custom accent
+-- picker for Display > Accent (opts.accent shows the derived deep and
+-- ink shades next to the swatch).
 --
 -- Layout:
 --   Title bar
@@ -41,7 +43,7 @@ local M = { title = "Pick colour" }
 -- Constants
 -- ---------------------------------------------------------------------------
 
-local SPEC_W = 320
+local SPEC_W = 304
 local SPEC_H = 96
 -- Cell size for the brightness-tinted re-render. The spectrum is
 -- painted as cell_w x cell_h tiles; smaller tiles look smoother but
@@ -226,14 +228,20 @@ if not node.handler("color_spectrum") then
                 d.fill_rect(x, y, w, h, theme.color("SURFACE"))
             end
 
-            -- Crosshair at the current (h, s) sample point.
+            -- Marker at the current (h, s) sample point: a 10 x 10
+            -- square, 2 px TEXT ring inside a 1 px INK ring, so it
+            -- reads on any colour underneath. Clipped to the strip.
             local cx = x + math.floor((n.h or 0) / 360 * (w - 1))
             local cy = y + math.floor((1 - (n.s or 0)) * (h - 1))
-            -- Two-tone halo so the indicator reads on any colour
-            -- underneath.
-            d.draw_circle(cx, cy, 6, theme.color("BG"))
-            d.draw_circle(cx, cy, 5, theme.color("TEXT"))
-            d.draw_circle(cx, cy, 4, theme.color("BG"))
+            d.set_clip_rect(x, y, w, h)
+            d.draw_rect(cx - 6, cy - 6, 13, 13, theme.color("INK"))
+            d.draw_rect(cx - 5, cy - 5, 11, 11, theme.color("TEXT"))
+            d.draw_rect(cx - 4, cy - 4, 9, 9, theme.color("TEXT"))
+            d.draw_rect(cx - 3, cy - 3, 7, 7, theme.color("INK"))
+            if n._focused then
+                d.fill_rect(cx - 1, cy - 1, 3, 3, theme.color("ACCENT"))
+            end
+            d.clear_clip_rect()
         end,
         on_touch_down = function(n, sx, sy)
             if n.on_sample then n.on_sample(n, sx, sy) end
@@ -249,25 +257,31 @@ end
 -- ---------------------------------------------------------------------------
 
 if not node.handler("color_preview") then
+    -- Stepped swatch, then "#RRGGBB" in mono. In accent mode the derived
+    -- deep shade and ink are shown as two small chips, with the ink
+    -- drawn on the accent as a sample ("Aa").
     node.register("color_preview", {
         focusable = false,
         measure = function(n, max_w, max_h) return max_w, 30 end,
         draw = function(n, d, x, y, w, h)
-            d.fill_rect(x, y, w, h, theme.color("BG"))
+            local dl = require("ezui.dl")
+            local c = ez.display.rgb(n.r or 0, n.g or 0, n.b or 0)
             local sw = 56
-            local sx = x + 8
-            local sy = y + 2
-            d.fill_rect(sx, sy, sw, h - 4,
-                ez.display.rgb(n.r or 0, n.g or 0, n.b or 0))
-            d.draw_rect(sx, sy, sw, h - 4, theme.color("BORDER"))
-
-            theme.set_font("medium_aa")
+            dl.ring(d, x, y, sw, h, 2, dl.c("LINE"), c, 1)
+            dl.font("mono")
             local fh = theme.font_height()
-            local label = string.format("#%02X%02X%02X  RGB565 %04X",
-                n.r or 0, n.g or 0, n.b or 0, n.rgb565 or 0)
-            d.draw_text(sx + sw + 12,
-                sy + math.floor(((h - 4) - fh) / 2),
-                label, theme.color("TEXT"))
+            local label = string.format("#%02X%02X%02X", n.r or 0, n.g or 0, n.b or 0)
+            local tx = x + sw + 10
+            d.draw_text(tx, y + (h - fh) // 2, label, dl.c("TEXT"))
+            if n.accent then
+                local acc, deep, ink = theme.accent_triple(c)
+                local cx = tx + theme.text_width(label) + 12
+                dl.box(d, cx, y + 2, 34, h - 4, 2, acc)
+                dl.font("title")
+                d.draw_text(cx + 8, y + (h - theme.font_height()) // 2, "Aa", ink)
+                dl.box(d, cx + 40, y + 2, 16, h - 4, 2, deep)
+                dl.box(d, cx + 60, y + 2, 16, h - 4, 2, ink)
+            end
         end,
     })
 end
@@ -284,6 +298,8 @@ function M.initial_state(opts)
         s        = s,
         v        = math.floor(v * 255 + 0.5),
         on_pick  = opts.on_pick,
+        title    = opts.title,
+        accent   = opts.accent,
     }
 end
 
@@ -344,22 +360,22 @@ function M:build(state)
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Pick colour", { back = true }),
+        ui.title_bar(state.title or "Pick colour", { back = true }),
         ui.padding({ 4, 8, 2, 8 },
-            { type = "color_preview", r = r, g = g, b = b, rgb565 = rgb565 }),
+            { type = "color_preview", r = r, g = g, b = b, rgb565 = rgb565,
+              accent = state.accent }),
         ui.padding({ 2, 8, 2, 8 }, self._spec_node),
-        ui.padding({ 4, 12, 4, 12 },
-            ui.slider({
-                label = "Brightness",
-                value = state.v,
-                min = 0, max = 255,
-                on_change = function(v)
-                    state.v = v
-                    self:set_state({})
-                end,
-            })),
-        ui.padding({ 4, 12, 4, 12 },
-            ui.button("Use colour", {
+        ui.slider({
+            label = "Brightness",
+            value = math.floor((state.v or 0) * 100 / 255 + 0.5),
+            min = 0, max = 100, step = 5,
+            on_change = function(pct)
+                state.v = math.floor(pct * 255 / 100 + 0.5)
+                self:set_state({})
+            end,
+        }),
+        ui.padding({ 2, 8, 2, 8 },
+            ui.button(state.accent and "Use as accent" or "Use colour", {
                 on_press = function()
                     if state.on_pick then
                         local r2, g2, b2 = current_rgb(state)
@@ -368,6 +384,9 @@ function M:build(state)
                     screen_mod.pop()
                 end,
             })),
+        ui.spacer({ grow = 1 }),
+        { type = "dl_hint_bar", hints = {
+            { "lr", "hue" }, { "ud", "sat" }, { "Alt", "fine" }, { "back", "back" } } },
     })
 end
 

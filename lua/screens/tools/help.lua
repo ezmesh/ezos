@@ -69,16 +69,17 @@ function Reader:build(state)
         body = ui.markdown(state.md)
     elseif state.error then
         body = ui.text_widget(state.error, {
-            font = "small_aa", color = "ERROR", wrap = true,
+            font = "ark12", color = "ERROR", wrap = true,
         })
     else
         body = ui.text_widget("Loading...", {
-            font = "small_aa", color = "TEXT_MUTED",
+            font = "ark12", color = "TEXT_MUTED",
         })
     end
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar(state.label or "Help", { back = true }),
         ui.scroll({ grow = 1 }, ui.padding({ 4, 10, 8, 10 }, body)),
+        ui.hint_bar({ { "ud", "scroll" }, { "back", "back" } }),
     })
 end
 
@@ -179,7 +180,7 @@ end
 
 local function section_header(title)
     return ui.padding({ 8, 8, 2, 8 },
-        ui.text_widget(title, { color = "ACCENT", font = "small_aa" })
+        ui.text_widget(title, { color = "ACCENT", font = "ark12" })
     )
 end
 
@@ -241,7 +242,7 @@ function Help:build(state)
                 "Generate with `python tools/generate_lua_docs.py` and copy "
                 .. "to /sd/docs/, or rebuild firmware after adding files "
                 .. "under lua/docs/manual/.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )
     end
 

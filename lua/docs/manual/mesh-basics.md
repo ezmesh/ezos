@@ -17,10 +17,32 @@ Two kinds of message exist:
 
 ## Adding a contact
 
-When another node sends an ADVERT in range, it shows up under
-Contacts -> Known nodes. Open the entry and pick "Add as contact" to
-keep it. The first DM you send to a brand-new contact triggers an
-auto-ADVERT so they can answer back.
+When another node sends an ADVERT in range, it shows up on the
+Nearby tab of Contacts, with the first three characters of its node ID
+and its signal in dBm. Press Enter on the row to add it; it then
+appears on the Added tab. The first DM you send to a brand-new contact
+triggers an auto-ADVERT so they can answer back.
+
+## Messages
+
+Messages has two tabs: Private (direct messages) and Channels. Switch
+with Left / Right. The accent number on the Private tab counts unread
+direct messages; the grey number on Channels counts unread channel
+messages.
+
+Each conversation row shows the first three characters of the
+sender's node ID, their name, the last message, the time since it
+arrived (22m, 1h, 3h, 1d) and an unread count. Enter opens the
+conversation, N starts a new one (Private: pick a contact; Channels:
+join a channel) and M opens the actions menu. "Known contacts only"
+hides DMs from nodes you have not added.
+
+In a conversation, received messages sit on the left and your own on
+the right. A small square in the corner of your message shows its
+state: grey sent, blinking amber waiting for delivery, accent
+delivered, two accent squares read, red failed. Enter on a message
+opens its actions (react, retry, delete, and for shared contacts,
+channels, times, places and events the matching action).
 
 ## Range and coverage
 
@@ -32,8 +54,13 @@ Repeaters relay packets and extend coverage.
 
 Open Menu -> Communication -> Network to see every node we've heard,
 grouped by role: repeaters, room servers, and unsaved chat clients.
-Each row shows when the last ADVERT arrived, hop count, and signal
-strength. Tap a row to open an info pane with the node's pubkey,
+The number after each section label counts its entries. Each row
+shows the first three characters of the node ID, the name, time since
+the last ADVERT (33s, 33m, 3h, 1d) and the signal in dBm (more
+negative is weaker). The three squares on the right are hops: each
+accent square is one relay between you and the node; all grey means
+heard directly. Press P to send your own ADVERT now so nearby nodes
+answer sooner. Tap a row to open an info pane with the node's pubkey,
 last advert time, distance, and (where applicable) an action:
 
 - Chat clients -- "Add as contact" saves the node so you can DM them.

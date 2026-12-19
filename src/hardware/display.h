@@ -199,31 +199,38 @@ private:
     bool _hasTransparent = false;
 };
 
-// Font size options. Bare names are bitmap monospace (FreeMono in four
-// sizes); the `_AA` suffix denotes the anti-aliased Inter family.
-// Values 0-3 index directly into FONT_METRICS (see display.cpp); AA
-// values are dispatched separately via a lookup in setFontSize.
+// Font size options. Bare names are Spleen bitmap monospace; values 0-3
+// index directly into FONT_METRICS (see display.cpp). Every other size is
+// a 1-bit proportional or mono face chosen in Display::setFont, which also
+// applies the Large text table. The "_AA" and "NEXT" names are legacy
+// aliases from the antialiased packs and now resolve to Ark Pixel.
 enum class FontSize : uint8_t {
     TINY      = 0,   // Spleen 6x12   - pixel-native mono
     SMALL     = 1,   // Spleen 8x16   - pixel-native mono
     MEDIUM    = 2,   // Spleen 12x24  - pixel-native mono
     LARGE     = 3,   // Spleen 16x32  - pixel-native mono
-    // Anti-aliased Inter — proportional, 8-bit alpha per glyph.
-    TINY_AA   = 4,   // Inter 9px
-    SMALL_AA  = 5,   // Inter 11px
-    MEDIUM_AA = 6,   // Inter 13px
-    LARGE_AA  = 7,   // Inter 17px
+    TINY_AA   = 4,   // alias: Ark 10
+    SMALL_AA  = 5,   // alias: Ark 12
+    MEDIUM_AA = 6,   // alias: Ark 12
+    LARGE_AA  = 7,   // alias: Ark 16
+    NEXT11    = 8,   // alias: Ark 10
+    NEXT13    = 9,   // alias: Ark 12
+    NEXT17    = 10,  // alias: Ark 16
+    MONO      = 11,  // Cozette 6x13 (Spleen 8x16 in Large text)
+    ARK10     = 12,  // Ark Pixel 10px proportional (secondary text)
+    ARK12     = 13,  // Ark Pixel 12px proportional (labels, body, titles)
+    ARK16     = 14,  // Ark Pixel 16px proportional (large text, dialogs)
 };
 
-// Style axis for AA fonts. Bitmap mono fonts ignore this — Spleen only
-// ships in one weight, and synthesising bold/italic for pixel-native fonts
-// looks wrong. For AA fonts, each (size, style) pair maps to its own
-// generated header (see tools/gen_aa_font.py).
+// Style axis. Bold is synthesised for the Ark word fonts by drawing the
+// string twice, 1 px apart; italic and medium render as regular. The
+// Spleen and Cozette mono faces ignore style.
 enum class FontStyle : uint8_t {
     REGULAR     = 0,
     BOLD        = 1,
     ITALIC      = 2,
     BOLD_ITALIC = 3,
+    MEDIUM      = 4,
 };
 
 // Font metrics for each size
@@ -367,6 +374,9 @@ public:
 
     // Bitmap drawing (RGB565 format)
     void drawBitmap(int x, int y, int w, int h, const uint16_t* data);
+    // 1-bit MSB-first bitmap, rows padded to whole bytes; set bits in
+    // `color`, clear bits untouched. One LovyanGFX blit, no blending.
+    void drawBitmap1(int x, int y, int w, int h, const uint8_t* data, uint16_t color);
     void drawBitmapTransparent(int x, int y, int w, int h, const uint16_t* data, uint16_t transparentColor);
 
     // Dimensions
@@ -384,6 +394,9 @@ public:
     FontSize getFontSize() const { return _fontSize; }
     FontStyle getFontStyle() const { return _fontStyle; }
     static const char* getFontSizeName(FontSize size);
+    // Switch the word/mono font table between Normal and Large text.
+    void setTextLarge(bool large);
+    bool isTextLarge() const { return _textLarge; }
 
     // Text measurement (UTF-8 aware)
     int textWidth(const char* text);
@@ -423,8 +436,11 @@ private:
     FontStyle _fontStyle = FontStyle::REGULAR;
     int _fontWidth = 8;
     int _fontHeight = 16;
-    // Set when an AA font is active; drawText/textWidth route through it.
-    const void* _aaFont = nullptr;
+    // Proportional word font active (Ark Pixel); bold is then drawn twice.
+    bool _proportional = false;
+    bool _fakeBold = false;
+    // Display > Text size = Large: word fonts one step up, Spleen 8x16 mono.
+    bool _textLarge = false;
 
     void drawBoxChar(int x, int y, char boxChar, uint16_t color);
 

@@ -138,7 +138,7 @@ function Viewer:build(state)
             ui.text_widget(
                 "Open Map, press Alt+M, and pick \"Start recording route\""
                 .. " to capture one.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa",
+                { wrap = true, color = "TEXT_MUTED", font = "ark12",
                   text_align = "center" }))
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end
@@ -161,9 +161,8 @@ function Viewer:build(state)
     end
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows))
 
-    items[#items + 1] = ui.padding({ 4, 8, 2, 8 },
-        ui.text_widget("ENTER: open  |  Alt+M: actions",
-            { color = "TEXT_MUTED", font = "tiny_aa" }))
+    items[#items + 1] = ui.hint_bar({ { "enter", "open" }, { "Alt+M", "actions" },
+        { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end

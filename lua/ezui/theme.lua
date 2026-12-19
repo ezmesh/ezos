@@ -6,47 +6,56 @@ local theme = {}
 -- Active palette (mutable, swapped by set_theme)
 local palette = {}
 
--- Built-in palettes
-local palettes = {
-    dark = {
-        BG          = 0x0000,   -- Black
-        SURFACE     = 0x18E3,   -- Dark gray
-        SURFACE_ALT = 0x2945,   -- Slightly lighter
-        BORDER      = 0x4208,   -- Mid gray
-        TEXT        = 0xFFFF,   -- White
-        TEXT_SEC    = 0xB5B6,   -- Light gray
-        TEXT_MUTED  = 0x7BCF,   -- Medium gray
-        ACCENT      = 0x2C9F,   -- Bright blue
-        ACCENT_DIM  = 0x1A4B,   -- Darker blue
-        SUCCESS     = 0x07E0,   -- Green
-        WARNING     = 0xFE60,   -- Orange
-        ERROR       = 0xF800,   -- Red
-        INFO        = 0x067F,   -- Cyan
-        SELECTION   = 0x1A4B,   -- Selection highlight bg
-        SCROLLBAR   = 0x4208,   -- Scrollbar track
-        SCROLLBAR_T = 0x7BCF,   -- Scrollbar thumb
-        STATUS_BG   = 0x0000,   -- Status bar background
-    },
-    light = {
-        BG          = 0xEF7D,   -- Off-white
-        SURFACE     = 0xFFFF,   -- White
-        SURFACE_ALT = 0xE73C,   -- Light gray
-        BORDER      = 0xC618,   -- Medium gray
-        TEXT        = 0x2104,   -- Near-black
-        TEXT_SEC    = 0x4A49,   -- Dark gray
-        TEXT_MUTED  = 0x8410,   -- Medium gray
-        ACCENT      = 0x2C9F,   -- Bright blue
-        ACCENT_DIM  = 0xB5DF,   -- Light blue
-        SUCCESS     = 0x2E85,   -- Dark green
-        WARNING     = 0xE480,   -- Dark orange
-        ERROR       = 0xC000,   -- Dark red
-        INFO        = 0x04BF,   -- Teal
-        SELECTION   = 0xB5DF,   -- Light blue selection
-        SCROLLBAR   = 0xC618,   -- Scrollbar track
-        SCROLLBAR_T = 0x8410,   -- Scrollbar thumb
-        STATUS_BG   = 0xFFFF,   -- Status bar background
-    },
-}
+-- 24-bit hex -> RGB565, computed once at load. The design boards give
+-- colours as 24-bit hex; the panel shows RGB565.
+local function c565(hex)
+    local r, g, b = (hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF
+    return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+end
+theme.hex565 = c565
+
+-- Built-in palettes. The design language is dark-first ("accent on ink"):
+-- INK background, S1/S2 surfaces, LINE dividers, TEXT/MUTED text, AMBER
+-- warnings, RED destructive. ACCENT, ACCENT_DEEP and ACCENT_INK (text drawn
+-- on the accent) are filled in by theme.apply_accent. The older token names
+-- (BG, SURFACE, BORDER, ...) are aliases so every existing screen follows
+-- the new colours without per-screen edits.
+local function dark_palette()
+    local INK, S1, S2, LINE = c565(0x0A0E10), c565(0x11181B), c565(0x1A2428), c565(0x2B383E)
+    local TEXT, MUTED = c565(0xE6F0EC), c565(0x97AAA4)
+    local AMBER, RED = c565(0xFFB454), c565(0xFF7A6B)
+    return {
+        INK = INK, S1 = S1, S2 = S2, LINE = LINE, MUTED = MUTED,
+        AMBER = AMBER, RED = RED,
+        BG = INK, SURFACE = S1, SURFACE_ALT = S2, BORDER = LINE,
+        TEXT = TEXT, TEXT_SEC = c565(0xC3D0CB), TEXT_MUTED = MUTED,
+        WARNING = AMBER, ERROR = RED,
+        SCROLLBAR = LINE, SCROLLBAR_T = MUTED, STATUS_BG = INK,
+        DESK_PANEL = S1, DESK_BORDER = LINE, DESK_TEXT = TEXT,
+        DESK_MUTED = MUTED, DESK_HINT = INK,
+    }
+end
+
+-- Light is not part of the design boards; it keeps the same token set
+-- with inverted surfaces and uses the accent's deep shade as the accent
+-- so it reads on white.
+local function light_palette()
+    local INK, S1, S2, LINE = c565(0xF4F7F6), c565(0xFFFFFF), c565(0xE3EAE7), c565(0xC9D4D0)
+    local TEXT, MUTED = c565(0x1A2428), c565(0x4A5A56)
+    local AMBER, RED = c565(0xA8650A), c565(0xC0392B)
+    return {
+        INK = INK, S1 = S1, S2 = S2, LINE = LINE, MUTED = MUTED,
+        AMBER = AMBER, RED = RED,
+        BG = INK, SURFACE = S1, SURFACE_ALT = S2, BORDER = LINE,
+        TEXT = TEXT, TEXT_SEC = c565(0x2E3B40), TEXT_MUTED = MUTED,
+        WARNING = AMBER, ERROR = RED,
+        SCROLLBAR = LINE, SCROLLBAR_T = MUTED, STATUS_BG = INK,
+        DESK_PANEL = S1, DESK_BORDER = LINE, DESK_TEXT = TEXT,
+        DESK_MUTED = MUTED, DESK_HINT = INK,
+    }
+end
+
+local palettes = { dark = dark_palette(), light = light_palette() }
 
 -- Font size names mapped to display API values
 local FONTS = {
@@ -68,8 +77,8 @@ theme.SPACING = {
 -- Screen geometry
 theme.SCREEN_W = 320
 theme.SCREEN_H = 240
-theme.STATUS_H = 18    -- Global status bar height (always rendered at top)
-theme.TITLE_H  = 14    -- In-screen sub-bar height (back hint / right action)
+theme.STATUS_H = 20    -- Top bar height (design: 20 px; 26 px in Large text)
+theme.TITLE_H  = 0     -- Legacy sub-bar; the back chevron now lives in the top bar
 
 -- Map tile palettes. Tiles store 3-bit semantic indices (0..7 = Land, Water,
 -- Park, Building, RoadMinor, RoadMajor, Highway, Railway); the renderer maps
@@ -117,17 +126,19 @@ function theme.map_palette()
     return MAP_PALETTES[theme.name] or MAP_PALETTES.dark
 end
 
--- Predefined accent color presets
+-- Accent presets (Display > Accent): accent, deep shade and the ink drawn
+-- on top of the accent, 24-bit as on the Accents board. All are >= 8.9:1
+-- on INK and their ink >= 8.4:1 on the accent. `color` is the RGB565 value
+-- stored in the accent_color pref (0 = Mint, the default).
 theme.ACCENT_PRESETS = {
-    { name = "Blue",    color = 0x2C9F },
-    { name = "Teal",    color = 0x07F0 },
-    { name = "Green",   color = 0x07E0 },
-    { name = "Purple",  color = 0x881F },
-    { name = "Red",     color = 0xF800 },
-    { name = "Orange",  color = 0xFBE0 },
-    { name = "Pink",    color = 0xF81F },
-    { name = "Yellow",  color = 0xFFE0 },
+    { name = "Mint",   hex = 0x7FE3C4, deep = 0x1F8A7A, ink = 0x05231D },
+    { name = "Sky",    hex = 0x82C8FF, deep = 0x1F6FA8, ink = 0x04182A },
+    { name = "Iris",   hex = 0xABA6FF, deep = 0x5148C2, ink = 0x120F33 },
+    { name = "Orchid", hex = 0xE7A3F7, deep = 0x8A3FA3, ink = 0x2A0B33 },
+    { name = "Lime",   hex = 0xC2E870, deep = 0x5E8A1F, ink = 0x1A2605 },
+    { name = "Frost",  hex = 0xD3E1E8, deep = 0x5F7480, ink = 0x111A1F },
 }
+for _, p in ipairs(theme.ACCENT_PRESETS) do p.color = c565(p.hex) end
 
 -- Darken an RGB565 color by a factor (0-1)
 function theme.darken_rgb565(color, factor)
@@ -152,19 +163,82 @@ function theme.brighten_rgb565(color, factor)
     return r * 2048 + g * 32 + b
 end
 
--- Set accent color and derive related colors
-function theme.set_accent(color)
-    palette.ACCENT = color
-    palette.ACCENT_DIM = theme.darken_rgb565(color)
-    palette.SELECTION = palette.ACCENT_DIM
+-- Resolve an RGB565 accent to { accent, deep, ink } in RGB565. Presets
+-- use their exact board values; a custom colour gets a deep shade (55 %
+-- of the way from INK) and an ink (accent hue at ~12 % brightness), then
+-- the accent is lightened until it reaches 7:1 on INK and the ink is
+-- darkened until it reaches 7:1 on the accent.
+function theme.accent_triple(color)
+    color = tonumber(color) or 0
+    if color == 0 then color = theme.ACCENT_PRESETS[1].color end
+    for _, p in ipairs(theme.ACCENT_PRESETS) do
+        if p.color == color then
+            return p.color, c565(p.deep), c565(p.ink), p
+        end
+    end
+    local ink_bg = c565(0x0A0E10)
+    local acc = theme.ensure_contrast(color, ink_bg, 7)
+    local r = (acc >> 11) & 31
+    local g = (acc >> 5) & 63
+    local b = acc & 31
+    local deep = (((1 + (r - 1) * 55 // 100)) << 11)
+               | (((3 + (g - 3) * 55 // 100)) << 5)
+               | (2 + (b - 2) * 55 // 100)
+    local ink = ((r * 12 // 100) << 11) | ((g * 12 // 100) << 5) | (b * 12 // 100)
+    ink = theme.ensure_contrast(ink, acc, 7)
+    return acc, deep, ink, nil
 end
 
--- Save accent color preference and apply it
+-- Write the accent triple into the active palette, including every
+-- legacy token that used to be blue/mint.
+function theme.apply_accent(color)
+    local acc, deep, ink = theme.accent_triple(color)
+    if theme.name == "light" then
+        -- Light surfaces need the deep shade as the visible accent.
+        acc, ink = deep, 0xFFFF
+    end
+    palette.ACCENT      = acc
+    palette.ACCENT_DEEP = deep
+    palette.ACCENT_INK  = ink
+    palette.ACCENT_DIM  = deep
+    palette.MINT        = acc
+    palette.MINT_INK    = ink
+    palette.SUCCESS     = acc
+    palette.INFO        = acc
+    palette.SELECTION   = palette.S2
+    -- The keys written above are ones the high-contrast pass corrects.
+    -- Redo those corrections here so a live accent change (the Accent
+    -- screen's preview and restore) keeps high contrast intact. Only
+    -- these idempotent steps run; the full pass also shifts the text
+    -- tiers and must run once per theme.init.
+    if theme.hi_contrast then
+        local bg = palette.BG
+        palette.ACCENT     = theme.ensure_contrast(palette.ACCENT, bg, 4.5)
+        palette.ACCENT_DIM = palette.ACCENT
+        palette.SELECTION  = theme.ensure_contrast(palette.SELECTION, palette.TEXT, 4.5)
+        palette.SUCCESS    = theme.ensure_contrast(palette.SUCCESS, bg, 4.5)
+        palette.INFO       = theme.ensure_contrast(palette.INFO, bg, 4.5)
+    end
+end
+
+-- Compatibility entry point: apply an RGB565 accent without saving it.
+function theme.set_accent(color)
+    theme.apply_accent(color)
+end
+
+-- Save accent color preference and apply it everywhere: palette,
+-- high-contrast pass and the contour wallpaper / boot splash colours.
 function theme.save_accent(color)
     ez.storage.set_pref("accent_color", color)
-    -- Re-run init rather than set_accent so the high-contrast pass (if
-    -- enabled) is re-applied on top of the new accent.
     theme.init(theme.name)
+    if ez.display.contour_accent then ez.display.contour_accent() end
+    local ok, screen = pcall(require, "ezui.screen")
+    if ok and screen.invalidate then screen.invalidate() end
+end
+
+-- Pick an accent from a 24-bit hex value (e.g. 0x82C8FF) and persist it.
+function theme.set_accent_hex(hex)
+    theme.save_accent(c565(hex))
 end
 
 -- ---------------------------------------------------------------------------
@@ -260,10 +334,7 @@ function theme.init(name)
     -- Apply saved accent color. Coerce via tonumber so a garbage
     -- string pref (e.g. left over from the dev prefs editor) can't
     -- crash boot in darken_rgb565's bit math.
-    local saved = tonumber(ez.storage.get_pref("accent_color", 0))
-    if saved and saved ~= 0 then
-        theme.set_accent(saved)
-    end
+    theme.apply_accent(tonumber(ez.storage.get_pref("accent_color", 0)) or 0)
     theme.hi_contrast  = pref_on("hi_contrast")
     theme.focus_strong = pref_on("focus_strong")
     if theme.hi_contrast then apply_high_contrast() end
@@ -324,6 +395,44 @@ function theme.rgb(r, g, b)
     return ez.display.rgb(r, g, b)
 end
 
+-- ---------------------------------------------------------------------------
+-- Text size (Display > Text size). Picks the C++ font table and a metrics
+-- table; layout code reads theme.M instead of constants.
+-- ---------------------------------------------------------------------------
+
+theme.METRICS = {
+    normal = {
+        TOP_H = 20, HINT_H = 16, ROW_H = 28, ROW2_H = 34,
+        BTN_H = 28, FIELD_H = 26, COUNTER_H = 13, TILE = 20, KEYCAP_H = 12,
+    },
+    large = {
+        TOP_H = 26, HINT_H = 20, ROW_H = 34, ROW2_H = 46,
+        BTN_H = 34, FIELD_H = 32, COUNTER_H = 20, TILE = 28, KEYCAP_H = 16,
+    },
+}
+theme.M = theme.METRICS.normal
+theme.text_size = "normal"
+
+-- Apply "normal" or "large" without persisting.
+function theme.apply_text_size(size)
+    if size ~= "large" then size = "normal" end
+    theme.text_size = size
+    theme.M = theme.METRICS[size]
+    theme.STATUS_H = theme.M.TOP_H
+    if ez.display.set_text_large then
+        ez.display.set_text_large(size == "large")
+    end
+end
+
+-- Persist the text size (pref text_size) and apply it.
+function theme.set_text_size(size)
+    ez.storage.set_pref("text_size", size == "large" and "large" or "normal")
+    theme.apply_text_size(size)
+    local ok, screen = pcall(require, "ezui.screen")
+    if ok and screen.invalidate then screen.invalidate() end
+end
+
 theme.init("dark")
+theme.apply_text_size(ez.storage.get_pref("text_size", "normal"))
 
 return theme

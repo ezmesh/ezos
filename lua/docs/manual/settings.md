@@ -5,10 +5,20 @@ under `ez.storage.set_pref`, so changes survive reboots.
 
 ## Display
 
-- Theme: Dark / Light. Affects every screen including the map tiles.
-- Backlights: display brightness and keyboard backlight level.
-- Accent color: highlight color used for selection, focus, and
-  buttons. Independent from the theme.
+- Accent: the row shows a dot in the current accent and its name.
+  Enter opens the Accent screen: Left/Right walks the six presets
+  (Mint, Sky, Iris, Orchid, Lime, Frost) and repaints the screen as a
+  live preview, Enter applies, Back leaves without changing it.
+  "Custom colour" opens a colour picker; "Use as accent" saves any
+  colour, and the device derives the matching deep shade and ink.
+  The accent is used for focus, buttons, toggles, counters and the
+  wallpaper lines, independent from the theme.
+- Text size: Enter switches Normal / Large. Large uses bigger pixel
+  fonts and taller rows on every screen, so long lists scroll sooner.
+- Animated wallpaper: moving contour lines behind the Desktop.
+- Dark mode: Dark / Light. Affects every screen including the map tiles.
+- Backlight: Screen and Keyboard sliders, in percent. Left/Right
+  adjusts in 5 % steps.
 - Wallpaper: pick from the bundled set, or set any JPEG via the
   Files app's "Set as wallpaper" action. The "Rotate" dropdown
   controls when the wallpaper changes: Off, On boot, or Every time
@@ -100,6 +110,16 @@ track.
 ## Time
 
 Set the system clock. GPS supplies time when a fix is available.
+
+## Wi-Fi
+
+The top card shows the connected network, the device's IP address,
+the Wi-Fi signal in dBm and a word for it: GOOD, OK or WEAK. "Forget
+network..." opens a sheet at the bottom of the screen; Left/Right
+pick Cancel or Forget, Enter confirms and Backspace cancels.
+Forgetting disconnects and clears the saved password. "Scan for
+networks" lists nearby access points, strongest first; secured ones
+show a lock and ask for the password.
 
 ## System
 

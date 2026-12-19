@@ -22,12 +22,12 @@ local function board_section(label, key)
     local rows = highscores.format(key, format_row)
     local children = {
         ui.text_widget(label, {
-            font = "small_aa", color = "TEXT_SEC",
+            font = "ark12", color = "TEXT_SEC",
         }),
     }
     for _, line in ipairs(rows) do
         children[#children + 1] = ui.text_widget(line, {
-            font = "small_aa", color = "TEXT",
+            font = "ark12", color = "TEXT",
         })
     end
     return ui.padding({ 6, 12, 4, 12 },
