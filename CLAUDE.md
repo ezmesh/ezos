@@ -696,19 +696,37 @@ archive -- the on-device renderer maps indices to RGB565 via
 ## Rolling OTA updates
 
 Pushes to `main` / `test` trigger `.github/workflows/main-artifacts.yml`
-/ `test-artifacts.yml`. Each builds firmware, generates `manifest.json`
-(SHA, version, sha256, size, asset URL, plus `full_*` variants for the
-bootloader+partitions+app blob), signs it with the Ed25519 key from the
-`OTA_SIGNING_PRIVKEY` secret, runs `xtr-changelog release --commit --tag
---push` to advance `versions.json` and tag the release, and republishes
-the `rolling-main` / `rolling-test` GitHub Release. Older builds are
-kept as run artefacts (prune caps at 3).
+/ `test-artifacts.yml`. Each has two jobs:
+
+- **build** (no secrets, `contents: read`): installs npm/pip/PlatformIO
+  deps, builds firmware, and writes an unsigned `manifest.json` (SHA,
+  version, sha256, size, asset URL, plus `full_*` variants for the
+  bootloader+partitions+app blob). On `main` it also runs `xtr-changelog
+  release --execute --commit --tag` locally and hands the release commit
+  + `vX.Y.Z` tag to the next job as a git bundle. On `test` the changelog
+  is regenerated in the workspace only; nothing is committed.
+- **publish** (`contents: write`, the only job with `OTA_SIGNING_PRIVKEY`
+  and, on main, `RELEASE_PUSH_KEY`): fails if the signing secret is
+  missing, signs the manifest, validates the full asset set with
+  `tools/ota/verify_release.py` (sizes, hashes, URLs, signature against
+  `kOtaSigningPubkey`), then on main pushes the release commit + tag with
+  `git push --atomic` over the deploy key. Finally it moves the
+  `rolling-*` tag and updates the existing GitHub Release in place with
+  `gh release upload --clobber` (binaries first, manifest + signature
+  last) instead of deleting and recreating it.
+
+Each channel has a `concurrency` group (`rolling-main` / `rolling-test`,
+`cancel-in-progress: false`) so publishers never overlap. If `main`
+advanced during the build, the atomic push is rejected and the existing
+release is left alone; `test` skips publishing if `rolling-test` already
+points at a newer commit. Signed builds are kept as `firmware-main-*` /
+`firmware-test-*` run artefacts (prune caps at 3 per channel).
 
 `paths-ignore` excludes generated files (`changelog/versions.json`,
 `changelog/archive.json`, `lua/docs/changelog.json`, `CHANGELOG.md`,
 `platformio.ini`) so the workflow's own release commit doesn't retrigger
-itself. The release commit is also `[skip ci]`-prefixed as defense in
-depth.
+itself. The release commit also changes `package.json`, which is not
+excluded, so its `[skip ci]` prefix is what actually breaks the loop.
 
 On-device update (`lua/screens/settings/firmware_update.lua`): user
 picks `main` / `test`, screen fetches `manifest.json` and
@@ -767,15 +785,15 @@ appear in the bypass picker on the free org plan.
 
 **Workaround**: a write-enabled deploy key `auto-release-push` (private
 half in repo secret `RELEASE_PUSH_KEY`) **plus a `DeployKey` bypass
-actor on each ruleset**. The `*-artifacts.yml` workflows load the key
-via `webfactory/ssh-agent` and check out over SSH so the push flows
-through the same key. **Deploy keys do NOT bypass rulesets
+actor on each ruleset**. Only the `publish` job of
+`main-artifacts.yml` uses the key: it checks out over SSH with it so the
+release push flows through the same key. **Deploy keys do NOT bypass rulesets
 implicitly** -- the `DeployKey` bypass actor must be present (it
 covers any deploy key on the repo; the API stores it with
 `actor_id: null`).
 
-If OTA releases stop publishing, check the "Generate changelog, sync
-version, and push back" step. `GH013 / Changes must be made through a
+If OTA releases stop publishing, check the publish job's "Push release
+commit and tag" step. `GH013 / Changes must be made through a
 pull request` means the push reached GitHub but the `pull_request` rule
 fired. Two common causes:
 
@@ -789,13 +807,12 @@ fired. Two common causes:
        -f 'bypass_actors[][bypass_mode]=always' ...
    ```
    (The PUT replaces the full payload.)
-2. SSH push fell back to HTTPS+`GITHUB_TOKEN` because the deploy key
+2. SSH push failed because the deploy key
    is missing or the secret was rotated. Regenerate with
    `ssh-keygen -t ed25519`, register the public half via
    `POST /repos/ezmesh/ezos/keys` with `read_only: false`, re-upload
-   the private half to `RELEASE_PUSH_KEY`. The `webfactory/ssh-agent`
-   step's log (`Identity added: ...`, fingerprint) confirms whether
-   auth got off the ground.
+   the private half to `RELEASE_PUSH_KEY`. The publish job's checkout
+   step log shows whether the SSH key was set up.
 
 ## C++ binding safety
 
