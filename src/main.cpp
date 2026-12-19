@@ -5,6 +5,7 @@
  * UI is now fully controlled by Lua.
  */
 
+#include "util/ez_crypto.h"
 #include <Arduino.h>
 #include <LittleFS.h>
 #include "esp_heap_caps.h"
@@ -87,6 +88,10 @@ void setup() {
         // heap_caps_malloc() with explicit caps.
         heap_caps_malloc_extmem_enable(128);
     }
+
+    // Bring up the PSA crypto core before any task can use it, so the
+    // AsyncIO worker's first AES/HMAC call doesn't race the main task.
+    ezcrypto::init();
 
     // Brief delay for power stabilization
     delay(100);

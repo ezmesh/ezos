@@ -36,8 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "mbedtls/aes.h"
-#include "mbedtls/sha256.h"
+#include "../../util/ez_crypto.h"
 
 #include <Ed25519.h>
 
@@ -86,7 +85,7 @@ void ensureEd25519Fixture() {
 // AES-128-ECB fixture. 16-byte key, 256-byte ciphertext (16 blocks).
 struct AesFixture {
     bool initialized = false;
-    mbedtls_aes_context dec_ctx;
+    ezcrypto::Aes128Key* key = nullptr;  // lives for the rest of the boot
     uint8_t ciphertext[256];
     uint8_t plaintext[256];
 };
@@ -103,16 +102,8 @@ void ensureAesFixture() {
     uint8_t pt[256];
     for (size_t i = 0; i < sizeof(pt); ++i) pt[i] = (uint8_t)(i & 0xFF);
 
-    mbedtls_aes_context enc;
-    mbedtls_aes_init(&enc);
-    mbedtls_aes_setkey_enc(&enc, key, 128);
-    for (size_t i = 0; i < sizeof(pt); i += 16) {
-        mbedtls_aes_crypt_ecb(&enc, MBEDTLS_AES_ENCRYPT, pt + i, g_aes.ciphertext + i);
-    }
-    mbedtls_aes_free(&enc);
-
-    mbedtls_aes_init(&g_aes.dec_ctx);
-    mbedtls_aes_setkey_dec(&g_aes.dec_ctx, key, 128);
+    g_aes.key = new ezcrypto::Aes128Key(key);
+    g_aes.key->encrypt(pt, g_aes.ciphertext, sizeof(pt));
     g_aes.initialized = true;
 }
 
@@ -152,21 +143,13 @@ void scenario_ed25519_verify() {
 
 void scenario_aes_decrypt() {
     uint8_t out[256];
-    for (size_t i = 0; i < sizeof(g_aes.ciphertext); i += 16) {
-        mbedtls_aes_crypt_ecb(&g_aes.dec_ctx, MBEDTLS_AES_DECRYPT,
-                              g_aes.ciphertext + i, out + i);
-    }
+    g_aes.key->decrypt(g_aes.ciphertext, out, sizeof(g_aes.ciphertext));
     asm volatile("" :: "r"(out[0]));
 }
 
 void scenario_sha256_1k() {
     uint8_t hash[32];
-    mbedtls_sha256_context ctx;
-    mbedtls_sha256_init(&ctx);
-    mbedtls_sha256_starts(&ctx, 0);
-    mbedtls_sha256_update(&ctx, g_sha.buffer, sizeof(g_sha.buffer));
-    mbedtls_sha256_finish(&ctx, hash);
-    mbedtls_sha256_free(&ctx);
+    ezcrypto::sha256(g_sha.buffer, sizeof(g_sha.buffer), hash);
     asm volatile("" :: "r"(hash[0]));
 }
 
