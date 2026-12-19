@@ -21,6 +21,19 @@
 // -----------------------------------------------------------------------------
 // LoRa SX1262 (SPI, shared bus with display)
 // -----------------------------------------------------------------------------
+#if defined(EZ_BOARD_HELTEC_V3)
+// Heltec WiFi LoRa 32 V3 (home-node build, see src/home/). Pin map from
+// upstream MeshCore variants/heltec_v3. The SX1262 sits on its own SPI
+// bus and needs a 1.8 V TCXO on DIO3.
+#define LORA_CS         8
+#define LORA_IRQ        14      // DIO1
+#define LORA_RST        12
+#define LORA_BUSY       13
+#define LORA_MOSI       10
+#define LORA_MISO       11
+#define LORA_SCLK       9
+#define LORA_TCXO_VOLTAGE 1.8f
+#else
 #define LORA_CS         9
 #define LORA_IRQ        45
 #define LORA_RST        17
@@ -28,6 +41,7 @@
 #define LORA_MOSI       41      // Shared with display
 #define LORA_MISO       38
 #define LORA_SCLK       40      // Shared with display
+#endif
 
 // Default LoRa settings (EU868 band)
 #define LORA_FREQ_DEFAULT       869.618f  // MHz
