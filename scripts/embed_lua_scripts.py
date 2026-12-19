@@ -592,6 +592,13 @@ def embed_lua_scripts(project_root: Path) -> int:
     print(f"  Saved: {source_size - total_size:,} bytes ({pct_saved:.0f}%)")
     print(f"  Output: {output_cpp}")
 
+    # Largest modules by embedded bytecode size, to decide which apps
+    # are worth moving out of firmware into .ezpkg packages (#206).
+    largest = sorted(script_data, key=lambda s: len(s[1]), reverse=True)[:15]
+    print("  Largest embedded modules (bytecode):")
+    for virtual_path, bytecode in largest:
+        print(f"    {len(bytecode)/1024:7.1f} KB  {virtual_path}")
+
     # Size warnings
     if total_size > SIZE_ERROR_THRESHOLD:
         print(f"\n*** ERROR: Embedded scripts exceed {SIZE_ERROR_THRESHOLD/1024:.0f}KB limit! ***")

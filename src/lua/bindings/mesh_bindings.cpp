@@ -87,7 +87,7 @@
 
 // @bus mesh/node_discovered
 // @brief Posted on every ADVERT received from a peer node
-// @payload table {path_hash, name, rssi, snr, role, advert_timestamp, age_seconds, last_seen, pub_key_hex?, has_location, lat?, lon?}
+// @payload table {path_hash, name, rssi, snr, role, advert_timestamp, age_seconds, last_seen, pub_key_hex?, has_location, lat?, lon?, sig_valid}
 // @description
 // Fires unconditionally on every ADVERT, regardless of whether Lua
 // installed the deprecated ez.mesh.on_node_discovered callback.
@@ -97,6 +97,13 @@
 // like services.link_quality and services.contacts receive ADVERTs
 // reliably. pub_key_hex / lat / lon are present only when the ADVERT
 // carried them (see has_location for the lat/lon case).
+//
+// sig_valid is true when the node's identity fields came from an ADVERT
+// whose Ed25519 signature verified. Unsigned / forged ADVERTs still
+// surface (sig_valid = false) so old or broken peers stay visible, but
+// they cannot rewrite a node whose identity is already known. Anything
+// that changes persistent state from an ADVERT (contact renames, DM
+// retroactive decrypt) must require sig_valid == true.
 // @example
 // ez.bus.subscribe("mesh/node_discovered", function(node)
 //     print(node.name, node.rssi, node.has_location and node.lat or "?")
@@ -139,6 +146,25 @@ static bool packetQueueEnabled = false;
 static int packetCallbackRef = LUA_NOREF;
 static void pushPacketTable(lua_State* L, const ParsedPacket& pkt);
 
+// @bus mesh/packet
+// @brief Raw, UNAUTHENTICATED copy of every received mesh packet
+// @payload table {route_type, payload_type, version, path, path_hash_size, hop_count, payload, rssi, snr, timestamp, authenticated}
+// @description
+// Posted for every packet the radio decodes, before any signature or
+// MAC check. Every byte in payload / path is attacker-controlled, and
+// authenticated is always false as a reminder. Subscribers may only:
+// display or count packets (packet sniffer, diagnostics), or run their
+// own cryptographic verification before acting (DM and RAW_CUSTOM MAC
+// checks in services.direct_messages / services.custom_packets). Never
+// trust ADVERT fields from here: use mesh/node_discovered and check
+// sig_valid instead.
+// @example
+// ez.bus.subscribe("mesh/packet", function(_, pkt)
+//     -- pkt.authenticated == false: display only
+//     print(pkt.payload_type, #pkt.payload, pkt.rssi)
+// end)
+// @end
+
 // Post a packet to the "mesh/packet" message bus (always happens on receive)
 static void postPacketToBus(const ParsedPacket& pkt) {
     std::vector<uint8_t> pathCopy(pkt.path, pkt.path + pkt.pathLen);
@@ -174,6 +200,9 @@ static void postPacketToBus(const ParsedPacket& pkt) {
             lua_setfield(L, -2, "snr");
             lua_pushinteger(L, timestamp);
             lua_setfield(L, -2, "timestamp");
+            // Nothing on this topic has been verified; see @bus mesh/packet.
+            lua_pushboolean(L, false);
+            lua_setfield(L, -2, "authenticated");
         });
 }
 
@@ -350,7 +379,7 @@ LUA_FUNCTION(l_mesh_set_node_name) {
 // @description Returns an array of all nodes discovered via ADVERT packets. Each node
 // table contains routing information, signal quality, and optional location data.
 // Nodes are considered stale after ~5 minutes without a new ADVERT.
-// @return Array of node tables with path_hash, name, rssi, snr, last_seen, hops, role, age_seconds, advert_timestamp, pub_key_hex (optional), has_location, lat, lon (if has_location)
+// @return Array of node tables with path_hash, name, rssi, snr, last_seen, hops, role, age_seconds, advert_timestamp, pub_key_hex (optional), has_location, lat, lon (if has_location), sig_valid (true when the node's ADVERT signature verified)
 // @example
 // for _, node in ipairs(ez.mesh.get_nodes()) do
 //     print(node.name, node.rssi .. "dBm", node.hops .. " hops")
@@ -408,6 +437,9 @@ LUA_FUNCTION(l_mesh_get_nodes) {
         }
 
         // Location (if available)
+        lua_pushboolean(L, node.sigValid);
+        lua_setfield(L, -2, "sig_valid");
+
         lua_pushboolean(L, node.hasLocation);
         lua_setfield(L, -2, "has_location");
         if (node.hasLocation) {
@@ -455,6 +487,23 @@ LUA_FUNCTION(l_mesh_send_announce) {
 
     bool ok = mesh->sendAnnounce();
     lua_pushboolean(L, ok);
+    return 1;
+}
+
+// @lua ez.mesh.queue_depth() -> table
+// @brief Get current rebroadcast and node counts and their limits
+// @return Table with rebroadcast, nodes, rebroadcast_cap, and nodes_cap
+// @end
+LUA_FUNCTION(l_mesh_queue_depth) {
+    lua_createtable(L, 0, 4);
+    lua_pushinteger(L, mesh ? mesh->getRebroadcastDepth() : 0);
+    lua_setfield(L, -2, "rebroadcast");
+    lua_pushinteger(L, mesh ? mesh->getNodes().size() : 0);
+    lua_setfield(L, -2, "nodes");
+    lua_pushinteger(L, MeshCore::kMaxPendingRebroadcasts);
+    lua_setfield(L, -2, "rebroadcast_cap");
+    lua_pushinteger(L, MeshCore::kInMemoryCap);
+    lua_setfield(L, -2, "nodes_cap");
     return 1;
 }
 
@@ -528,6 +577,9 @@ static void pushNodeTable(lua_State* L, const NodeInfo& node) {
         lua_pushstring(L, hexKey);
         lua_setfield(L, -2, "pub_key_hex");
     }
+
+    lua_pushboolean(L, node.sigValid);
+    lua_setfield(L, -2, "sig_valid");
 
     lua_pushboolean(L, node.hasLocation);
     lua_setfield(L, -2, "has_location");
@@ -617,6 +669,9 @@ static void pushPacketTable(lua_State* L, const ParsedPacket& pkt) {
 
     lua_pushinteger(L, pkt.timestamp);
     lua_setfield(L, -2, "timestamp");
+
+    lua_pushboolean(L, false);
+    lua_setfield(L, -2, "authenticated");
 }
 
 // @lua ez.mesh.on_node_discovered(callback)
@@ -769,7 +824,7 @@ LUA_FUNCTION(l_mesh_send_group_packet) {
 // processing. The callback can return (handled, rebroadcast) to control packet handling.
 // Also posts to message bus "mesh/packet". Pass nil to remove the callback.
 // @param callback Function(packet_table) returning handled, rebroadcast booleans
-// @note packet_table contains: route_type, payload_type, version, path (binary), payload (binary), rssi, snr, timestamp
+// @note packet_table contains: route_type, payload_type, version, path (binary), payload (binary), rssi, snr, timestamp, authenticated (always false: bytes are unverified)
 // @example
 // ez.mesh.on_packet(function(pkt)
 //     if pkt.payload_type == ez.mesh.PAYLOAD.ADVERT then
@@ -1535,6 +1590,7 @@ static const luaL_Reg mesh_funcs[] = {
     {"get_nodes",            l_mesh_get_nodes},
     {"get_node_count",       l_mesh_get_node_count},
     {"send_announce",        l_mesh_send_announce},
+    {"queue_depth",          l_mesh_queue_depth},
     {"get_tx_count",         l_mesh_get_tx_count},
     {"get_rx_count",         l_mesh_get_rx_count},
     {"on_node_discovered",   l_mesh_on_node_discovered},

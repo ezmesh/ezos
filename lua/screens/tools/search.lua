@@ -31,6 +31,8 @@ local SETTINGS_PANELS = {
       mod = "screens.settings.wifi_settings" },
     { title = "Keyboard",  subtitle = "Repeat, trackball",
       mod = "screens.settings.keyboard_settings" },
+    { title = "Accessibility", subtitle = "Touch, trackball, remap keys, navigation, contrast, focus",
+      mod = "screens.settings.accessibility_settings" },
     { title = "GPS",       subtitle = "Power, clock sync, constellations",
       mod = "screens.settings.gps_settings" },
     { title = "Map",       subtitle = "Peer pins, staleness",

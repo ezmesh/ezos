@@ -92,6 +92,63 @@ LUA_FUNCTION(l_display_flush) {
     return 0;
 }
 
+// @lua ez.display.flush_stats(reset?) -> table
+// @brief Frame flush timing and dirty-region statistics
+// @description Returns averages since boot or the last reset: avg_us /
+// max_us (time spent in flush), avg_bytes (pixel bytes sent per flush),
+// avg_rects (rectangles per flush), frames, full_pushes, fallbacks
+// (full pushes because the changed area exceeded 60%), skipped (frames
+// with nothing changed), plus the current settings: dirty, dma,
+// spi_mhz (requested) and spi_hz (actual divider output).
+// @param reset Optional; when true, clear the counters after reading
+// @return Table of statistics
+// @example
+// local s = ez.display.flush_stats(true)
+// print(s.avg_us, s.avg_bytes, s.spi_hz)
+// @end
+LUA_FUNCTION(l_display_flush_stats) {
+    if (!display) { lua_pushnil(L); return 1; }
+    const Display::FlushStats& st = display->flushStats();
+    const uint32_t n = st.frames ? st.frames : 1;
+    lua_newtable(L);
+    lua_pushinteger(L, st.frames);                         lua_setfield(L, -2, "frames");
+    lua_pushinteger(L, (lua_Integer)(st.totalUs / n));     lua_setfield(L, -2, "avg_us");
+    lua_pushinteger(L, st.maxUs);                          lua_setfield(L, -2, "max_us");
+    lua_pushinteger(L, (lua_Integer)(st.totalBytes / n));  lua_setfield(L, -2, "avg_bytes");
+    lua_pushnumber(L, (double)st.totalRects / n);          lua_setfield(L, -2, "avg_rects");
+    lua_pushinteger(L, st.fullPushes);                     lua_setfield(L, -2, "full_pushes");
+    lua_pushinteger(L, st.fallbacks);                      lua_setfield(L, -2, "fallbacks");
+    lua_pushinteger(L, st.skipped);                        lua_setfield(L, -2, "skipped");
+    lua_pushboolean(L, display->dirtyFlushEnabled());      lua_setfield(L, -2, "dirty");
+    lua_pushboolean(L, display->dmaFlushEnabled());        lua_setfield(L, -2, "dma");
+    lua_pushinteger(L, display->spiRequestedMhz());        lua_setfield(L, -2, "spi_mhz");
+    lua_pushinteger(L, display->spiEffectiveHz());         lua_setfield(L, -2, "spi_hz");
+    if (lua_toboolean(L, 1)) display->resetFlushStats();
+    return 1;
+}
+
+// @lua ez.display.set_flush_mode(opts) -> nil
+// @brief Switch flush strategies at runtime (not persisted)
+// @description For A/B testing without a reboot. `opts.dirty` turns
+// dirty-region flushing on or off, `opts.dma` DMA flushing. Persist with
+// the `disp_dirty` / `disp_dma` prefs, which are read at boot. The next flush after a change is a full push.
+// @param opts Table with optional boolean fields dirty and dma
+// @example
+// ez.display.set_flush_mode({ dirty = true, dma = true })
+// @end
+LUA_FUNCTION(l_display_set_flush_mode) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    if (!display) return 0;
+    lua_getfield(L, 1, "dirty");
+    if (!lua_isnil(L, -1)) display->setDirtyFlush(lua_toboolean(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "dma");
+    if (!lua_isnil(L, -1)) display->setDmaFlush(lua_toboolean(L, -1));
+    lua_pop(L, 1);
+    display->invalidateFlush();
+    return 0;
+}
+
 // @lua ez.display.set_brightness(level)
 // @brief Set backlight brightness
 // @description Controls the LCD backlight PWM level. Lower values save battery but
@@ -3126,6 +3183,8 @@ LUA_FUNCTION(l_scene_render_z) {
 static const luaL_Reg display_funcs[] = {
     {"clear",             l_display_clear},
     {"flush",             l_display_flush},
+    {"flush_stats",       l_display_flush_stats},
+    {"set_flush_mode",    l_display_set_flush_mode},
     {"set_brightness",    l_display_set_brightness},
     {"set_font_size",     l_display_set_font_size},
     {"set_font_style",    l_display_set_font_style},

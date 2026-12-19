@@ -1,4 +1,5 @@
 #include "meshcore.h"
+#include "advert_data.h"
 #ifndef EZ_NO_LUA
 #include "../lua/bindings/bus_bindings.h"
 #endif
@@ -7,6 +8,7 @@
 #include <Preferences.h>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 
 // Debug logging - define MESH_DEBUG in platformio.ini to enable verbose mesh output
 #ifdef MESH_DEBUG
@@ -359,77 +361,12 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
 
     bool sigValid = Identity::verify(signedMessage, msgLen, signature, pubKey);
 
-    // Parse role and name from app_data
-    // Format: [flags:1][lat:4?][lon:4?][feat1:2?][feat2:2?][name:variable?]
-    // Flags byte:
-    //   bits 0-1: role (0x01=chat, 0x02=repeater, 0x03=room)
-    //   bit 2 (0x04): sensor
-    //   bit 4 (0x10): has location (8 bytes lat+lon follow)
-    //   bit 5 (0x20): has feature1 (2 bytes follow)
-    //   bit 6 (0x40): has feature2 (2 bytes follow)
-    //   bit 7 (0x80): has name (at end)
-    const uint8_t* nameData = nullptr;
-    size_t nameLen = 0;
-    uint8_t role = ROLE_UNKNOWN;
-    bool hasLocation = false;
-    float latitude = 0.0f;
-    float longitude = 0.0f;
-
-    if (appDataLen > 0) {
-        uint8_t flags = appData[0];
-        size_t dataOffset = 1;  // Skip flags byte
-
-        // Parse role from bits 0-1
-        uint8_t roleVal = flags & 0x03;
-        switch (roleVal) {
-            case 0x01: role = ROLE_CLIENT; break;
-            case 0x02: role = ROLE_REPEATER; break;
-            case 0x03: role = ROLE_ROUTER; break;
-            default: role = ROLE_UNKNOWN; break;
-        }
-        // Check sensor bit
-        if (flags & 0x04) {
-            role = ROLE_SENSOR;
-        }
-
-        // Extract location if present (8 bytes: lat + lon as int32_le * 1,000,000)
-        if ((flags & 0x10) && dataOffset + 8 <= appDataLen) {
-            int32_t latRaw, lonRaw;
-            memcpy(&latRaw, appData + dataOffset, 4);
-            memcpy(&lonRaw, appData + dataOffset + 4, 4);
-            latitude = latRaw / 1000000.0f;
-            longitude = lonRaw / 1000000.0f;
-            hasLocation = true;
-            dataOffset += 8;
-            MESH_LOG("ADVERT: location=%.6f, %.6f\n", latitude, longitude);
-        }
-        // Skip optional feature1 (2 bytes)
-        if (flags & 0x20) {
-            dataOffset += 2;
-        }
-        // Skip optional feature2 (2 bytes)
-        if (flags & 0x40) {
-            dataOffset += 2;
-        }
-
-        // Extract name if present
-        if ((flags & 0x80) && dataOffset < appDataLen) {
-            nameData = appData + dataOffset;
-            nameLen = appDataLen - dataOffset;
-        }
-
-        MESH_LOG("ADVERT: flags=%02X role=%d hasLoc=%d hasName=%d nameOffset=%d\n",
-                     flags, role, hasLocation ? 1 : 0, (flags & 0x80) ? 1 : 0, (int)dataOffset);
-    }
-
-    if (nameLen > MAX_NODE_NAME) nameLen = MAX_NODE_NAME;
-
-    // Extract name
-    char name[MAX_NODE_NAME + 1];
-    if (nameLen > 0) {
-        memcpy(name, nameData, nameLen);
-    }
-    name[nameLen] = '\0';
+    const auto advert = parseAdvertData(appData, appDataLen);
+    const auto& name = advert.name;
+    const auto role = advert.role;
+    const auto hasLocation = advert.hasLocation;
+    const auto latitude = advert.latitude;
+    const auto longitude = advert.longitude;
 
     const char* roleStr = "unknown";
     switch (role) {
@@ -441,13 +378,15 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
 
     if (!sigValid) {
         MESH_LOG("ADVERT from %02X: %s [%s] (sig INVALID)\n", pathHash, name, roleStr);
-        // Still add the node but could mark as unverified in the future
+        // Still add the node (marked sigValid=false) so unsigned peers
+        // stay visible; updateNode() refuses to let an unsigned ADVERT
+        // overwrite an entry whose identity was already established.
     } else {
         MESH_LOG("ADVERT from %02X: %s [%s] (verified)\n", pathHash, name, roleStr);
     }
 
     // Update node info with role, ADVERT timestamp, and location
-    updateNode(pathHash, name, pubKey, meta, packet.hopCount(), role, timestamp, hasLocation, latitude, longitude);
+    updateNode(pathHash, name, pubKey, meta, packet.hopCount(), role, timestamp, hasLocation, latitude, longitude, sigValid);
 }
 
 void MeshCore::handleTextPacket(const MeshPacket& packet, const RxMetadata& meta) {
@@ -502,6 +441,8 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanK
         }
         return;
     }
+    // Drop new arrivals when full; preserve already scheduled packets.
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     rb.sendAt = millis() + random(REBROADCAST_DELAY_MIN, REBROADCAST_DELAY_MAX);
     _pendingRebroadcasts.push_back(rb);
 }
@@ -576,6 +517,8 @@ void MeshCore::processRebroadcasts() {
 }
 
 void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
+    // Drop new arrivals when full; preserve already scheduled packets.
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     if (!data || len == 0 || len > MeshPacket::MAX_SIZE) {
         return;
     }
@@ -594,7 +537,7 @@ void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
 void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
                           const RxMetadata& meta, uint8_t hops, uint8_t role,
                           uint32_t advertTimestamp, bool hasLocation,
-                          float latitude, float longitude) {
+                          float latitude, float longitude, bool sigValid) {
     // Helper: stamp the dirty flag the first time a save-worthy change
     // happens, but leave _nodesDirtyAt alone if we're already dirty so
     // the 30 s debounce in update() measures from the first change.
@@ -608,6 +551,19 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     // Look for existing node
     for (auto& node : _nodes) {
         if (node.pathHash == pathHash) {
+            // An ADVERT with a bad signature must not rewrite an entry
+            // that a signed ADVERT already vouched for, nor swap in a
+            // different public key under the same path hash. Either case
+            // would let a forger rename / relocate / re-key a known peer.
+            if (!sigValid && node.hasPublicKey &&
+                (node.sigValid || !publicKey ||
+                 memcmp(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE) != 0)) {
+                MESH_LOG("ADVERT for %02X ignored: unsigned update to known identity\n", pathHash);
+                return;
+            }
+            if (sigValid && !node.sigValid) {
+                node.sigValid = true;
+            }
             if (name && strlen(name) > 0) {
                 if (strncmp(node.name, name, MAX_NODE_NAME) != 0) {
                     strncpy(node.name, name, MAX_NODE_NAME);
@@ -683,8 +639,21 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     node.hasLocation = hasLocation;
     node.latitude = latitude;
     node.longitude = longitude;
+    node.sigValid = sigValid;
 
-    _nodes.push_back(node);
+    if (_nodes.size() >= kInMemoryCap) {
+        // lastSeen is millis(), which wraps after ~49 days: compare ages
+        // (now - lastSeen, unsigned) rather than raw timestamps.
+        const uint32_t now = millis();
+        auto oldest = std::max_element(_nodes.begin(), _nodes.end(),
+            [now](const NodeInfo& a, const NodeInfo& b) {
+                return (uint32_t)(now - a.lastSeen) < (uint32_t)(now - b.lastSeen);
+            });
+        // Replace the entire record, including key validity and location.
+        *oldest = node;
+    } else {
+        _nodes.push_back(node);
+    }
     markDirty();
 
     if (_onNode) {

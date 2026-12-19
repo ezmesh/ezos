@@ -8,6 +8,7 @@
 constexpr size_t MAX_PATH_SIZE = 64;
 constexpr size_t MAX_PACKET_PAYLOAD = 184;
 constexpr size_t PATH_HASH_SIZE = 1;      // Default per-hop hash size we originate with
+constexpr size_t MAX_PATH_HOPS = 63;       // hop count is a 6-bit field in the path length byte
 constexpr size_t MAX_PATH_HASH_SIZE = 3;  // path_len size code 3 (4 bytes) is reserved upstream
 constexpr size_t PUB_KEY_SIZE = 32;       // Ed25519 public key size
 

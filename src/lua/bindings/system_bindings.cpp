@@ -1209,7 +1209,23 @@ LUA_FUNCTION(l_system_get_mac_address) {
 }
 
 // Function table for ez.system
+// @lua ez.system.stats() -> table
+// @brief Get system diagnostics including mesh counts and limits
+// @return Table whose mesh field contains ez.mesh.queue_depth()
+// @end
+LUA_FUNCTION(l_system_stats) {
+    lua_newtable(L);
+    lua_getglobal(L, "ez");
+    lua_getfield(L, -1, "mesh");
+    lua_getfield(L, -1, "queue_depth");
+    lua_call(L, 0, 1);
+    lua_setfield(L, -4, "mesh");
+    lua_pop(L, 2);
+    return 1;
+}
+
 static const luaL_Reg system_funcs[] = {
+    {"stats", l_system_stats},
     {"millis",             l_system_millis},
     {"delay",              l_system_delay},
     {"set_timer",          l_system_set_timer},

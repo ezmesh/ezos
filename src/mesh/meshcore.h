@@ -8,38 +8,7 @@
 #include "node_store.h"
 #include "relay_logic.h"
 
-// Node role constants (matches MeshCore ADV_TYPE values)
-enum NodeRole : uint8_t {
-    ROLE_UNKNOWN = 0,
-    ROLE_CLIENT = 1,    // ADV_TYPE_CHAT (0x81)
-    ROLE_REPEATER = 2,  // ADV_TYPE_REPEATER (0x82)
-    ROLE_ROUTER = 3,    // ADV_TYPE_ROOM (0x83)
-    ROLE_SENSOR = 4,    // ADV_TYPE_SENSOR (0x84)
-    ROLE_GATEWAY = 5
-};
-
-// MeshCore ADV_TYPE values in app_data first byte
-constexpr uint8_t ADV_TYPE_CHAT = 0x81;
-constexpr uint8_t ADV_TYPE_REPEATER = 0x82;
-constexpr uint8_t ADV_TYPE_ROOM = 0x83;
-constexpr uint8_t ADV_TYPE_SENSOR = 0x84;
-
-// Known node information
-struct NodeInfo {
-    uint8_t pathHash;                            // 1-byte path hash (first byte of pubkey)
-    char name[MAX_NODE_NAME + 1];
-    uint8_t publicKey[ED25519_PUBLIC_KEY_SIZE];  // Node's public key
-    bool hasPublicKey;                           // True if we've received their public key
-    uint32_t lastSeen;                           // millis() timestamp
-    uint32_t advertTimestamp;                    // Unix timestamp from ADVERT packet
-    float lastRssi;
-    float lastSnr;
-    uint8_t hopCount;                            // Hops to reach this node
-    uint8_t role;                                // Node role (client, repeater, etc.)
-    bool hasLocation;                            // True if node has GPS location
-    float latitude;                              // GPS latitude (degrees)
-    float longitude;                             // GPS longitude (degrees)
-};
+#include "node_info.h"
 
 // Received direct message
 struct Message {
@@ -96,6 +65,9 @@ using FirstSeenHook = std::function<void(const uint8_t* raw, size_t len, const M
 class MeshCore {
     bool _rfMute = false;
 public:
+    static constexpr size_t kInMemoryCap = 128;
+    static constexpr size_t kMaxPendingRebroadcasts = 32;
+    size_t getRebroadcastDepth() const { return _pendingRebroadcasts.size(); }
     MeshCore(Radio& radio);
     // Bench aid (home node): ignore every packet heard over RF while still
     // transmitting, so a test can prove delivery over the LAN link alone.
@@ -252,7 +224,8 @@ private:
     void updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
                    const RxMetadata& meta, uint8_t hops, uint8_t role = ROLE_UNKNOWN,
                    uint32_t advertTimestamp = 0, bool hasLocation = false,
-                   float latitude = 0.0f, float longitude = 0.0f);
+                   float latitude = 0.0f, float longitude = 0.0f,
+                   bool sigValid = false);
 
     // Find node by path hash
     NodeInfo* findNodeByHash(uint8_t hash);
