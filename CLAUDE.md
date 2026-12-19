@@ -269,7 +269,8 @@ Services init in order in `lua/boot.lua`:
     "Power policy" below.
 
 After services start: `migrations.run()` runs version migrations, then
-`ntp` kicks a sync. Other modules under `lua/services/` (`input_lock`,
+`ntp` kicks a sync. `packages.init()` (see "Packages" below) runs
+alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`) load on demand.
 
 ### Notifications service
@@ -1088,6 +1089,60 @@ Source-of-truth split:
   blobs or older-firmware saves can't poison `draw_text` callers.
   Live ADVERT names still flow unsanitized through `updateNode()`;
   fixing that seam is out of scope.
+
+### Packages (`.ezpkg` v1, issue #206)
+
+Optional apps ship as packages instead of being embedded. Phase 1
+(runtime + SD sideload) is in; the store index, on-device App Store,
+console install and peer sharing are later phases of #206.
+
+- Files: `lua/util/ezpkg.lua` (archive reader + manifest validator,
+  pure), `lua/services/packages.lua` (registry, installer, `pkg.*`
+  require searcher, launcher), `lua/screens/settings/apps.lua`
+  (Settings -> Apps), `tools/pkg/build_pkg.py` (host packer),
+  `packages/<id>/manifest.json` (package sources), host test
+  `tools/tests/packages.lua`.
+- Archive: `["EZPKG1"][flags:1 =0][reserved:1][count:2 LE]`, then per
+  entry `[name_len:1][name][method:1 0=stored 1=zlib][size:4 LE]
+  [stored_len:4 LE][data]`. Entry 1 is `manifest.json` (stored);
+  optional entry 2 `manifest.sig` (stored, 64-byte Ed25519 over the
+  exact manifest bytes). Every other entry must be listed in the
+  manifest `files` (path, size, sha256) and vice versa. Max 1 MiB per
+  file (`ez.compression.inflate` cap), 256 entries, paths
+  `[A-Za-z0-9_.-]` segments, max 4 deep, no `..`/hidden segments.
+- Manifest: `id` (`[a-z0-9_]`, <= 12 chars so `pk_<id>` NVS keys fit
+  15), `name` / `summary` (printable ASCII, rejected otherwise),
+  `version` (semver), `api`, optional `min_firmware`, `category`
+  (menu tab id; unknown -> Apps), `entry` (listed `.lua` returning a
+  screen def), `icon` (`ezui.icons` name), `permissions`
+  (informational only, no sandbox), `install_size`.
+- Install: `packages.install_file(path, opts)` extracts into
+  `<root>/.staging/<id>/`, checks every sha256, moves the current
+  install to `<root>/.old/<id>/`, renames staging into place, saves
+  the registry, then deletes `.old`. `init()` restores `.old` if a
+  power cut hit mid-swap. Root is `/fs/pkg` unless `install_size` >
+  512 KB (or `opts.location = "sd"`). The stored `manifest.json` /
+  `manifest.sig` are kept byte for byte for later re-export.
+- Registry: `/fs/pkg/index.json` (file, not NVS), written via
+  `.tmp` + rename. Bus `packages/changed` on install/uninstall.
+- Trust: `M.STORE_PUBKEY_HEX` in `services/packages.lua` is `nil`
+  until the store key ceremony (phase 2), so today every package is
+  unsigned. Unsigned installs need pref `pkg_sideload = "1"` AND
+  `opts.allow_unsigned`; a present-but-invalid signature is always
+  refused; replacing a signed install with an unsigned one, or a
+  downgrade, needs `opts.allow_replace`.
+- API: `packages.PKG_API = 1`. Bump it when an `ez.*` / `ezui.*` /
+  `engine.*` surface packages may use is removed or changes
+  incompatibly. Install refuses `api > PKG_API`; launch marks
+  `api < PKG_API - SUPPORT_WINDOW` as "needs update".
+- Loading: `require("pkg.<id>")` loads the manifest entry,
+  `require("pkg.<id>.a.b")` loads `<install dir>/a/b.lua` (source,
+  mode `"t"`). Menu entries use `mod = "pkg:<id>"` and go through
+  `packages.launch(id)`, which reports errors instead of crashing.
+- Wasteland: `packages/wasteland/manifest.json` pulls its `main.lua`
+  from `lua/screens/games/wasteland.lua` via the source-manifest
+  `src` field, so there is one copy. The built-in menu entry stays
+  until the store path is proven on hardware (phase 6 removes it).
 
 ### GPS track recordings (`.eztrack` v1)
 

@@ -584,6 +584,21 @@ local function boot_sequence()
         end,
     })
 
+    -- Installed packages (.ezpkg, issue #206): register the pkg.*
+    -- require searcher and repair any install interrupted mid-swap.
+    -- Opening an .ezpkg in the file manager goes to the same install
+    -- confirmation as Settings -> Apps.
+    local pk_ok, pk_err = pcall(function() require("services.packages").init() end)
+    if not pk_ok then ez.log("[boot] packages init failed: " .. tostring(pk_err)) end
+    apps.register({
+        id    = "pkg_install",
+        label = "Install package",
+        exts  = { "ezpkg" },
+        open  = function(path)
+            require("screens.settings.apps").confirm_install(path)
+        end,
+    })
+
     -- Engage raw matrix mode. The C3 keyboard controller sometimes
     -- refuses the mode-switch command during the first ~200 ms after
     -- cold boot, so we retry with a short sleep between attempts.
