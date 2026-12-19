@@ -147,7 +147,7 @@ not increment on the second send.
 
 ---
 
-### F-03 — GRP_TXT sender_name and text not ASCII-sanitized  [severity: P2] [status: open]
+### F-03 — GRP_TXT sender_name and text not ASCII-sanitized  [severity: P2] [status: fixed]
 
 **Location:** `lua/services/channels.lua:454-462` (outer parse) and
 `lua/services/channels.lua:497-512` (text + sender_name flow into
@@ -185,6 +185,14 @@ Send a `#Public` packet with `sender_name = "\x01\x02\x03BAD"` and
 assert the rendered text via `ez_remote --text` contains `?` not raw
 control bytes, and that `get_history("#Public")[end].sender_name`
 matches the sanitized form.
+
+**Resolution (#189):** `channels.lua` now runs the outer `sender_name` and
+`text` through `util.charset.sanitize()` after relay unwrapping and before
+`store_message`. The policy follows the font coverage instead of plain
+ASCII (#228): printable ASCII, Latin-1 and common punctuation are kept,
+other characters become `?`, and control characters (including NUL) and
+invalid UTF-8 are dropped rather than replaced. The inner relay sender
+check is unchanged. The DM path is not covered by this change.
 
 ---
 
@@ -599,7 +607,7 @@ Ordered by severity then by category for easy issue-creation:
 
 - [ ] F-01 — Unbounded `MeshCore::_nodes` vector (P1)
 - [ ] F-02 — DM replay accepted once the peer sends any other message (P1)
-- [ ] F-03 — GRP_TXT sender_name and text not ASCII-sanitized (P2)
+- [x] F-03 — GRP_TXT sender_name and text not ASCII-sanitized (P2)
 - [ ] F-04 — Unbounded `_pendingRebroadcasts` queue (P2)
 - [ ] F-05 — `apply_full_url` SHA-256 verification is optional at the binding (P2)
 - [ ] F-06 — `mesh/packet` bus surfaces unauthenticated ADVERTs (P2)

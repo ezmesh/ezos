@@ -3,6 +3,8 @@
 
 local channels = {}
 
+local charset = require("util.charset")
+
 -- Constants
 local PREF_KEY = "joined_channels"  -- Preferences key for persistence
 
@@ -493,6 +495,16 @@ function channels.init()
                 end
             end
         end
+
+        -- Reduce sender_name and text to what the on-device fonts can draw
+        -- (issue #189). This runs after relay unwrapping because a relay
+        -- envelope embeds raw binary (timestamp + type) that sanitizing
+        -- would corrupt. Covered characters (ASCII, Latin-1, common
+        -- punctuation) are kept; uncovered ones become '?'; control
+        -- characters and invalid UTF-8 are dropped. NUL bytes in `text`
+        -- would otherwise truncate at c_str() boundaries in display paths.
+        sender_name = charset.sanitize(sender_name)
+        text = charset.sanitize(text)
 
         if not text or text == "" then return end
 

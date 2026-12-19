@@ -1,6 +1,7 @@
 #include "node_store.h"
 #include "meshcore.h"
 #include "../hardware/sd_manager.h"
+#include "../util/font_charset.h"
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -229,22 +230,25 @@ bool NodeStore::deserialize(const uint8_t* data, size_t len,
         if (copy > MAX_NODE_NAME) copy = MAX_NODE_NAME;
         if (copy > 0) std::memcpy(node.name, p, copy);
         node.name[copy] = '\0';
-        // Names originate in peer-sent ADVERTs and may contain bytes
-        // outside printable ASCII. The on-device bitmap fonts only
-        // render 0x20..0x7E; anything else shows up as a `[]` glyph
-        // box on the Map screen / node browser. Replace at the
-        // deserialise boundary so a hand-edited blob or an older-
-        // firmware save can't poison the rendering pipeline. (The
-        // same fix at the updateNode() seam would catch live ADVERTs
-        // too -- out of scope for this change.)
-        for (size_t i = 0; i < copy; i++) {
-            uint8_t b = static_cast<uint8_t>(node.name[i]);
-            if (b < 0x20 || b > 0x7E) node.name[i] = '?';
+        // Names originate in peer-sent ADVERTs and may contain bytes the
+        // on-device fonts cannot draw. Reduce them to the covered set
+        // (ASCII, Latin-1, common punctuation; see font_charset.h) at the
+        // deserialise boundary so a hand-edited blob or an older-firmware
+        // save can't poison the rendering pipeline: uncovered characters
+        // become '?', control characters and invalid UTF-8 are dropped. A
+        // 16-byte cap can cut a multi-byte character; the cut tail is
+        // invalid UTF-8 and is dropped too. (The same fix at the
+        // updateNode() seam would catch live ADVERTs too -- out of scope
+        // for this change.)
+        {
+            char clean[MAX_NODE_NAME + 1];
+            font_charset::sanitize(node.name, copy, clean, sizeof(clean));
+            std::memcpy(node.name, clean, sizeof(clean));
         }
-        if (nameLen == 0) {
+        if (node.name[0] == '\0') {
             // Synthesise a name from the path hash, matching the
             // updateNode() fallback so downstream code doesn't trip on
-            // empty names.
+            // empty names (including names that sanitised away entirely).
             snprintf(node.name, MAX_NODE_NAME, "%02X", pathHash);
         }
         p += nameLen;

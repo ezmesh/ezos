@@ -13,7 +13,7 @@
 --     reserved             (1) always 0
 --     start_unix           (4 LE)
 --     label_len            (1)
---     label                (N, ASCII)
+--     label                (N bytes; written as an ASCII slug, read back through util.charset)
 --     records...           N * 13 bytes
 --
 -- Each record:
@@ -222,7 +222,9 @@ function M.read_header(path)
         end
         label = label_bytes or ""
     end
-    label = (label:gsub("[^\32-\126]", "?"))
+    -- Labels written by this firmware are ASCII slugs, but files from SD or
+    -- other tools may carry UTF-8; keep what the fonts can draw.
+    label = require("util.charset").sanitize(label)
 
     return {
         path       = path,

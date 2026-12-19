@@ -208,16 +208,18 @@ local function dnd_exempt(opts)
     return false
 end
 
--- The on-device bitmap fonts only cover printable ASCII 0x20..0x7E
--- (see CLAUDE.md "On-device font character set"); anything else
--- renders as `[]` boxes. Notification title/body strings often come
--- from peer-originated mesh data (contact names, DM bodies, file
--- names) where there's no upstream guarantee on character set, so
--- sanitize centrally here rather than asking every call site to
--- remember.
+-- The on-device AA fonts cover printable ASCII, Latin-1 and common
+-- punctuation (see util/charset.lua and CLAUDE.md "On-device font
+-- character set"); anything else would render as nothing or a `[]` box.
+-- Notification title/body strings often come from peer-originated mesh
+-- data (contact names, DM bodies, file names) where there's no upstream
+-- guarantee on character set, so sanitize centrally here rather than
+-- asking every call site to remember. Covered characters are kept,
+-- uncovered ones become '?', control characters and invalid UTF-8 are
+-- dropped.
+local charset = require("util.charset")
 local function ascii_safe(s)
-    if type(s) ~= "string" then return s end
-    return (s:gsub("[^\32-\126]", "?"))
+    return charset.sanitize(s)
 end
 
 function notifications.post(opts)
