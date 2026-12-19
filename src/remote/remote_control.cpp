@@ -154,55 +154,17 @@ void RemoteControl::update() {
     // byte, and a loop() frame that runs past the timeout leaves the rest of
     // a perfectly good request waiting in the RX buffer. Resetting then would
     // parse that payload as a fresh header (seen as "Payload too large").
-    if (_state != State::WAIT_CMD && !Serial.available() &&
-        millis() - _lastByteTime > CMD_TIMEOUT_MS) {
-        _state = State::WAIT_CMD;
-    }
-
-    // Process all available serial data
+    _parser.expire(millis(), Serial.available());
     while (Serial.available()) {
         uint8_t byte = Serial.read();
-        _lastByteTime = millis();
-
-        switch (_state) {
-            case State::WAIT_CMD:
-                _cmd = byte;
-                _state = State::WAIT_LEN1;
-                break;
-
-            case State::WAIT_LEN1:
-                _payloadLen = byte;
-                _state = State::WAIT_LEN2;
-                break;
-
-            case State::WAIT_LEN2:
-                _payloadLen |= (uint16_t)byte << 8;
-                if (_payloadLen == 0) {
-                    // No payload, process command immediately
-                    processCommand(_cmd, nullptr, 0);
-                    _state = State::WAIT_CMD;
-                } else if (_payloadLen > PAYLOAD_CAP) {
-                    // Payload too large, send error and reset
-                    sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Payload too large", 17);
-                    _state = State::WAIT_CMD;
-                } else if (!ensurePayload()) {
-                    // PSRAM alloc failed -- can't accept the payload.
-                    sendResponse(RemoteStatus::ERROR, (const uint8_t*)"PSRAM alloc failed", 18);
-                    _state = State::WAIT_CMD;
-                } else {
-                    _payloadPos = 0;
-                    _state = State::WAIT_PAYLOAD;
-                }
-                break;
-
-            case State::WAIT_PAYLOAD:
-                _payload[_payloadPos++] = byte;
-                if (_payloadPos >= _payloadLen) {
-                    processCommand(_cmd, _payload, _payloadLen);
-                    _state = State::WAIT_CMD;
-                }
-                break;
-        }
+        _parser.feed(byte, millis(), _payload,
+            [this]() { return ensurePayload(); },
+            [this](uint8_t cmd, const uint8_t* data, uint16_t len) {
+                processCommand(cmd, data, len);
+            },
+            [this](const char* message, uint16_t len) {
+                sendResponse(RemoteStatus::ERROR, reinterpret_cast<const uint8_t*>(message), len);
+            });
     }
 }
 
@@ -473,6 +435,7 @@ void RemoteControl::handleWaitFramePrimitives() {
 static size_t serializeLuaValue(lua_State* L, int index, char* buf, size_t maxSize, int depth);
 
 static size_t serializeLuaTable(lua_State* L, int index, char* buf, size_t maxSize, int depth) {
+    index = lua_absindex(L, index);
     if (depth > 5) {
         return snprintf(buf, maxSize, "\"<nested>\"");
     }
@@ -514,7 +477,11 @@ static size_t serializeLuaTable(lua_State* L, int index, char* buf, size_t maxSi
         bool first = true;
 
         lua_pushnil(L);
-        while (lua_next(L, index) != 0 && pos < maxSize - 100) {
+        while (lua_next(L, index) != 0) {
+            if (pos >= maxSize - 100) {
+                lua_pop(L, 2);  // Discard both iterator key and value on truncation.
+                break;
+            }
             if (!first) buf[pos++] = ',';
             first = false;
 
@@ -613,12 +580,14 @@ void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
         return;
     }
 
+    lua_State* L = lua.getState();
+    // Requests run from loop(), outside any active Lua call.
+    lua_settop(L, 0);
+
     if (len == 0) {
         sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Empty code", 10);
         return;
     }
-
-    lua_State* L = lua.getState();
 
     // Load the code as a chunk with "return " prefix to capture expression results
     // First try as expression (return <code>), then as statement
@@ -665,7 +634,7 @@ void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
     if (!resultBuf) {
         sendResponse(RemoteStatus::ERROR,
                      (const uint8_t*)"PSRAM alloc failed", 18);
-        lua_pop(L, nresults);
+        lua_settop(L, 0);
         return;
     }
     size_t pos = 0;
@@ -685,7 +654,7 @@ void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
         resultBuf[pos++] = ']';
     }
 
-    lua_pop(L, nresults);
+    lua_settop(L, 0);
     sendResponse(RemoteStatus::OK, (const uint8_t*)resultBuf, pos);
 }
 

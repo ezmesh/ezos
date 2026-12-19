@@ -7,8 +7,12 @@ import {
     TX_THROTTLES,
     TIMEZONES,
     ACCENT_PRESETS,
+    KEY_MAP_MAX_LEN,
+    KEY_MAP_TARGETS,
+    validateKeyMap,
 } from "../nvs/schema";
-import type { AppState, Variant } from "./state";
+import type { AppState, Variant, WizardValues } from "./state";
+import { describeInputRoutes } from "./state";
 import type { Release, FlashImage } from "../github/releases";
 import { pickImages, isSigned } from "../github/releases";
 
@@ -448,11 +452,84 @@ export function renderWizard(s: AppState): HTMLElement {
                 el("label", { for: "f-sounds" }, ["UI feedback sounds"]),
             ]),
         ]),
+        renderAccessibility(w),
         el("div", { class: "btn-row" }, [
             el("button", { class: "btn secondary", id: "btn-back" }, ["Back"]),
             el("span", { class: "spacer" }, []),
             el("button", { class: "btn", id: "btn-next" }, ["Connect and flash"]),
         ]),
+    ]);
+}
+
+function checkbox(id: string, checked: boolean, label: string): HTMLElement {
+    return el("div", { class: "checkbox" }, [
+        el("input", { type: "checkbox", id, checked }),
+        el("label", { for: id }, [label]),
+    ]);
+}
+
+// Accessibility & input hardware: pre-seeds the prefs read by
+// lua/services/accessibility.lua at boot, before the first screen, so a
+// device with a broken trackball or ghost-touching screen is usable from
+// its very first boot.
+function renderAccessibility(w: WizardValues): HTMLElement {
+    const nav = el(
+        "select",
+        { id: "f-nav-keys" },
+        [
+            ["auto", "Auto (W A S D when the trackball is off)"],
+            ["off", "Off"],
+            ["wasd", "W A S D (E next, Q previous)"],
+            ["ijkl", "I J K L (O next, U previous)"],
+        ].map(([v, label]) =>
+            el("option", { value: v, selected: w.nav_keys === v }, [label]),
+        ),
+    );
+    const keyMap = el("input", {
+        type: "text",
+        id: "f-key-map",
+        value: w.key_map,
+        maxlength: KEY_MAP_MAX_LEN,
+        placeholder: "e.g. $=ENTER 0=BACK",
+    });
+    const toast = el(
+        "select",
+        { id: "f-toast" },
+        [
+            [-1, "Default (4 s, 8 s for important ones)"],
+            [10, "10 seconds"],
+            [30, "30 seconds"],
+            [0, "Until dismissed"],
+        ].map(([v, label]) =>
+            el("option", { value: String(v), selected: w.toast_secs === v }, [
+                String(label),
+            ]),
+        ),
+    );
+    return section("Accessibility & input hardware", [
+        el("p", { class: "hint" }, [
+            "For devices with a broken trackball, a dead or ghost-touching screen, or dead keys. Everything here can be changed later in Settings > Accessibility.",
+        ]),
+        checkbox("f-touch-off", w.touch_off === 1, "Touchscreen is broken: ignore it"),
+        checkbox("f-tb-off", w.tb_off === 1, "Trackball is broken: ignore it"),
+        field(
+            "Keyboard navigation",
+            nav,
+            "Letter keys that move focus like the trackball, outside text fields.",
+        ),
+        field(
+            "Remap keys",
+            keyMap,
+            `Space-separated key=target pairs, for dead keys. Target is a character or one of ${KEY_MAP_TARGETS.join(" ")}. ALT / SHIFT latch for the next key.`,
+        ),
+        el("div", { class: "hint", id: "key-map-error" }, [
+            validateKeyMap(w.key_map.trim()) ?? "",
+        ]),
+        checkbox("f-sticky", w.sticky_mods === 1, "Sticky Shift / Alt / Sym (tap instead of hold)"),
+        checkbox("f-contrast", w.hi_contrast === 1, "High contrast colours"),
+        checkbox("f-focus", w.focus_strong === 1, "Strong focus outline"),
+        field("Notification popups", toast),
+        el("div", { class: "banner", id: "a11y-summary" }, [describeInputRoutes(w)]),
     ]);
 }
 

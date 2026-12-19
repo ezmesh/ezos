@@ -1135,6 +1135,15 @@ node.register("status_bar", {
             rx = rx - 4
         end
 
+        -- Accessibility tag: "nav" while letter-key navigation is
+        -- active and "+A" / "+S" / "+Y" for latched modifiers.
+        if n.input_tag then
+            local iw = theme.text_width(n.input_tag)
+            rx = rx - iw
+            d.draw_text(rx, ty, n.input_tag, theme.color("TEXT"))
+            rx = rx - 4
+        end
+
         if n.gps_bars then
             rx = rx - 11
             d.draw_gps(rx, y + 5, n.gps_bars)
