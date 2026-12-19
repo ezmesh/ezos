@@ -162,7 +162,92 @@ end
 -- Save accent color preference and apply it
 function theme.save_accent(color)
     ez.storage.set_pref("accent_color", color)
-    theme.set_accent(color)
+    -- Re-run init rather than set_accent so the high-contrast pass (if
+    -- enabled) is re-applied on top of the new accent.
+    theme.init(theme.name)
+end
+
+-- ---------------------------------------------------------------------------
+-- Accessibility: high contrast and strong focus
+-- ---------------------------------------------------------------------------
+
+-- Relative luminance (WCAG 2.x) of an RGB565 colour.
+local function luminance(c)
+    local function lin(v)
+        v = v / 255
+        if v <= 0.03928 then return v / 12.92 end
+        return ((v + 0.055) / 1.055) ^ 2.4
+    end
+    local r = math.floor(c / 2048) % 32 * 255 / 31
+    local g = math.floor(c / 32) % 64 * 255 / 63
+    local b = c % 32 * 255 / 31
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+end
+
+-- WCAG contrast ratio between two RGB565 colours (1..21).
+function theme.contrast(a, b)
+    local la, lb = luminance(a), luminance(b)
+    if la < lb then la, lb = lb, la end
+    return (la + 0.05) / (lb + 0.05)
+end
+
+-- Blend an RGB565 colour toward white (toward_white = true) or black by
+-- `t` (0..1).
+local function blend(c, toward_white, t)
+    local r = math.floor(c / 2048) % 32
+    local g = math.floor(c / 32) % 64
+    local b = c % 32
+    local tr, tg, tb = 0, 0, 0
+    if toward_white then tr, tg, tb = 31, 63, 31 end
+    r = math.floor(r + (tr - r) * t + 0.5)
+    g = math.floor(g + (tg - g) * t + 0.5)
+    b = math.floor(b + (tb - b) * t + 0.5)
+    return r * 2048 + g * 32 + b
+end
+
+-- Move `fg` away from `bg` in small steps until the pair reaches
+-- `ratio`. Keeps the hue recognisable where possible: a dark-theme
+-- purple is lightened, a light-theme yellow is darkened.
+function theme.ensure_contrast(fg, bg, ratio)
+    if theme.contrast(fg, bg) >= ratio then return fg end
+    local toward_white = luminance(bg) < 0.5
+    for i = 1, 10 do
+        local c = blend(fg, toward_white, i / 10)
+        if theme.contrast(c, bg) >= ratio then return c end
+    end
+    return toward_white and 0xFFFF or 0x0000
+end
+
+-- Set by theme.init from the `hi_contrast` and `focus_strong` prefs.
+-- focus_strong is read by ezui.node to outline the focused widget with
+-- the TEXT colour, so focus doesn't depend on the accent colour alone.
+theme.hi_contrast  = false
+theme.focus_strong = false
+
+local function pref_on(key)
+    local v = ez.storage.get_pref(key, 0)
+    return v == true or tonumber(v) == 1
+end
+
+-- Raise secondary text, borders and accent-derived colours to at least
+-- 4.5:1 against the background (3:1 for borders). Applied after the
+-- accent so it also corrects user-picked accents such as yellow on the
+-- light theme.
+local function apply_high_contrast()
+    local bg = palette.BG
+    palette.TEXT_MUTED = palette.TEXT_SEC
+    palette.TEXT_SEC   = palette.TEXT
+    palette.TEXT_MUTED = theme.ensure_contrast(palette.TEXT_MUTED, bg, 4.5)
+    palette.BORDER     = theme.ensure_contrast(palette.BORDER, bg, 3)
+    palette.ACCENT     = theme.ensure_contrast(palette.ACCENT, bg, 4.5)
+    -- Focused buttons draw BG-coloured text on ACCENT, so the same
+    -- ratio covers that pairing. Text-input focus borders use ACCENT_DIM.
+    palette.ACCENT_DIM = palette.ACCENT
+    -- Selected rows draw TEXT on SELECTION.
+    palette.SELECTION  = theme.ensure_contrast(palette.SELECTION, palette.TEXT, 4.5)
+    for _, k in ipairs({ "SUCCESS", "WARNING", "ERROR", "INFO" }) do
+        palette[k] = theme.ensure_contrast(palette[k], bg, 4.5)
+    end
 end
 
 -- Initialize with a palette name
@@ -179,6 +264,9 @@ function theme.init(name)
     if saved and saved ~= 0 then
         theme.set_accent(saved)
     end
+    theme.hi_contrast  = pref_on("hi_contrast")
+    theme.focus_strong = pref_on("focus_strong")
+    if theme.hi_contrast then apply_high_contrast() end
 end
 
 -- Get a color by semantic name

@@ -13,7 +13,7 @@ local ui       = require("ezui")
 local theme    = require("ezui.theme")
 local node_mod = require("ezui.node")
 
-local Prompt = { title = "Prompt" }
+local Prompt = { title = "Prompt", text_entry = true }
 
 local INPUT_FONT = "small_aa"
 

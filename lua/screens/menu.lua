@@ -151,6 +151,8 @@ local CATEGORIES = {
               icon = icons.wifi, mod = "screens.settings.wifi_settings" },
             { title = "Keyboard", subtitle = "Repeat, trackball",
               icon = icons.keyboard, mod = "screens.settings.keyboard_settings" },
+            { title = "Accessibility", subtitle = "Broken touch / trackball, remap keys, contrast",
+              icon = icons.keyboard, mod = "screens.settings.accessibility_settings" },
             { title = "GPS", subtitle = "Power, clock sync",
               icon = icons.navigation, mod = "screens.settings.gps_settings" },
             { title = "Map", subtitle = "Peer pins, staleness",

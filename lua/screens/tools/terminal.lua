@@ -34,7 +34,7 @@ local transient = require("ezui.transient")
 -- ezui.persist if the user ever asks for reboot survival).
 local STATE_KEY = "terminal"
 
-local Terminal = { title = "Terminal" }
+local Terminal = { title = "Terminal", text_entry = true }
 
 local MAX_LINES    = 200
 local MAX_HISTORY  = 50

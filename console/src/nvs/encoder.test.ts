@@ -10,6 +10,8 @@
 
 import { encodeNvsImage, __internal } from "./encoder";
 import { crc32 } from "./crc32";
+import { validateKeyMap } from "./schema";
+import { makeState, buildSeedValues } from "../ui/state";
 
 let failures = 0;
 function assert(cond: unknown, msg: string) {
@@ -141,6 +143,43 @@ function findEntryIn(img: Uint8Array, key: string): number {
 }
 const imgNoSsid = encodeNvsImage({ onboarded: "1", wifi_ssid: "" });
 assert(findEntryIn(imgNoSsid, "wifi_ssid") === -1, "empty wifi_ssid is omitted");
+
+// Accessibility prefs (issue #215): every key the wizard can emit must be
+// accepted, land in NVS, and bad enum / key_map values must be rejected.
+{
+    const st = makeState();
+    Object.assign(st.wizard, {
+        touch_off: 1, tb_off: 1, nav_keys: "ijkl", key_map: "v1 $=ENTER 0=back",
+        sticky_mods: 1, hi_contrast: 1, focus_strong: 1, toast_secs: 0,
+    });
+    const seed = buildSeedValues(st);
+    const a11yImg = encodeNvsImage(seed);
+    for (const k of ["touch_off", "tb_off", "nav_keys", "key_map", "sticky_mods",
+                     "hi_contrast", "focus_strong", "toast_secs"]) {
+        assert(findEntryIn(a11yImg, k) > 0, `a11y pref ${k} present`);
+    }
+    const def = buildSeedValues(makeState());
+    assert(!("touch_off" in def) && !("nav_keys" in def) && !("toast_secs" in def),
+        "default a11y values are not seeded");
+
+    let threw = false;
+    try { encodeNvsImage({ nav_keys: "arrows" }); } catch { threw = true; }
+    assert(threw, "nav_keys outside options is rejected");
+    threw = false;
+    try { encodeNvsImage({ key_map: "$=FOO" }); } catch { threw = true; }
+    assert(threw, "key_map with unknown target is rejected");
+    threw = false;
+    try { encodeNvsImage({ toast_secs: -2 }); } catch { threw = true; }
+    assert(threw, "toast_secs below -1 is rejected");
+
+    assert(validateKeyMap("") === null, "empty key_map is valid");
+    assert(validateKeyMap("v1 ==x $=next") === null, "key_map '=' source and lowercase target");
+    assert(validateKeyMap("ab") !== null, "key_map token without '=' is invalid");
+    assert(validateKeyMap("a=") !== null, "key_map token without target is invalid");
+    const many = Array.from({ length: 33 }, (_, i) =>
+        `${String.fromCharCode(0x41 + (i % 26))}=x`).join(" ");
+    assert(validateKeyMap(many) === "too many entries", "key_map entry cap");
+}
 
 // Header CRC.
 const headerCrc = u32le(img, 28);
