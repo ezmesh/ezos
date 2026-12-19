@@ -163,7 +163,7 @@ function cal_share.build_actions(msg)
             subtitle = string.format("%.4f, %.4f", share.lat, share.lon),
             on_press = function()
                 local Map = require("screens.tools.map")
-                local default_path = ez.storage.get_pref("map_default_archive", "")
+                local default_path = ez.storage.get_pref(require("util.map_prefs").DEFAULT_KEY, "")
                 if default_path == "" then default_path = "/sd/maps/world.tdmap" end
                 local s = Map.initial_state(default_path)
                 s.center_lat = share.lat

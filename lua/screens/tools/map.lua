@@ -36,7 +36,7 @@ end
 -- Last-view prefs are keyed per archive so switching between, say, a world
 -- overview and a city detail archive doesn't strand you outside the new
 -- archive's bounds.
-local PREF_PREFIX  = "map_last_view:"
+local map_prefs = require("util.map_prefs")
 -- Fallback center when no saved view exists. Roughly central Netherlands at a
 -- zoom that shows the whole country on a 320×240 viewport.
 local DEFAULT_VIEW = { lat = 52.1, lon = 5.3, zoom = 6 }
@@ -46,12 +46,6 @@ local DEFAULT_VIEW = { lat = 52.1, lon = 5.3, zoom = 6 }
 local THEMES = { "dark", "light" }
 
 local Map = { title = "Map" }
-
--- Per-archive pref key. Falls back to a generic key for callers that didn't
--- supply a path (e.g. ad-hoc ui.push_screen during dev).
-local function pref_key(path)
-    return PREF_PREFIX .. (path or "default")
-end
 
 -- Parse the last-view pref blob: "lat,lon,zoom". Returns nil on any failure so
 -- the caller falls back to DEFAULT_VIEW.
@@ -68,7 +62,7 @@ end
 -- direct ui.push_screen invocations during development still work.
 function Map.initial_state(archive_path)
     archive_path = archive_path or "/sd/maps/world.tdmap"
-    local saved = parse_saved_view(ez.storage.get_pref(pref_key(archive_path), nil))
+    local saved = parse_saved_view(map_prefs.get_view(archive_path))
     local v = saved or DEFAULT_VIEW
     return {
         archive_path    = archive_path,
@@ -140,7 +134,7 @@ end
 function Map:on_exit()
     local s = self._state
     if s.archive then
-        ez.storage.set_pref(pref_key(s.archive_path), string.format(
+        map_prefs.set_view(s.archive_path, string.format(
             "%.6f,%.6f,%d", s.center_lat or 0, s.center_lon or 0, s.zoom or DEFAULT_VIEW.zoom))
         s.archive:close()
         s.archive = nil
