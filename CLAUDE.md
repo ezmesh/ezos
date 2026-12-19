@@ -16,6 +16,16 @@ Lua scripts under `lua/` are embedded into the firmware at build time, and
 `require()` resolves embedded scripts before LittleFS -- so both Lua and
 C++ changes require a full rebuild and flash.
 
+The platform is pinned (`espressif32@8.0.0` = Arduino-ESP32 3.3 on
+ESP-IDF 5). Don't float it: 9.x moves to ESP-IDF 6 / mbedtls 4, which
+drops the `mbedtls_aes_*` / `mbedtls_sha256_*` APIs the crypto bindings
+use (needs a PSA Crypto port first).
+
+Serial is shared by the remote-control protocol and logging. Anything
+that writes to `Serial` from a task other than `loop()` must go through
+`LOG()` (which takes `serial_lock()`), or its text can land inside a
+remote-control frame and desync the host tool.
+
 **Never use `stty`, `pio device monitor`, `minicom`, or any other
 interactive serial monitor.** The user usually has one open already, and
 the second consumer steals the port. Use the remote-control tool instead
@@ -654,8 +664,21 @@ picks `main` / `test`, screen fetches `manifest.json` and
 embedded `kOtaSigningPubkey` (`src/ota_pubkey.cpp`), and only on valid
 signature passes `full_bin_url` + `full_sha256` into
 `ez.ota.apply_full_url`. The streamer writes the firmware straight into
-the inactive OTA partition (bootloader/partitions only if they differ
-from current flash) and switches the boot slot via direct otadata write.
+the inactive OTA partition and SHA-verifies it, then compares the
+image's bootloader (0x0) and partition table (0x8000) with flash. If
+both match it switches the boot slot via direct otadata write. If
+either differs it stops with an `ota/progress` `phase = "confirm"`
+event (`bootloader_differs`, `partitions_differ`) and keeps those
+regions in PSRAM; the screen then calls
+`ez.ota.confirm_system_write("keep" | "write" | "cancel")` to finish
+without downloading again. "keep" is refused when the partition table
+differs. ESP-IDF 5 aborts the app on `esp_flash_*` writes to those
+regions (`CONFIG_SPI_FLASH_DANGEROUS_WRITE_ABORTS`, baked into the
+prebuilt core), so "write" goes through a private copy of the default
+chip descriptor with the `region_protected` OS hook cleared
+(`writeProtectedRegion` in `ota_bindings.cpp`). Don't use the ROM
+`esp_rom_spiflash_*` routines for this: they erase with interrupts off
+on both cores and trip the interrupt watchdog.
 Trust flows from the signature, not TLS -- `setInsecure()` is used and
 SHA-256 is re-checked against the manifest while writing.
 

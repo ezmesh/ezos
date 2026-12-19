@@ -37,7 +37,6 @@ static int lastScanCount = 0;
 static void ensureWifiInit() {
     if (!wifiInitialized) {
         WiFi.mode(WIFI_STA);
-        WiFi.setAutoConnect(false);
         WiFi.setAutoReconnect(true);
 
         // Disable modem sleep. The Arduino-ESP32 default

@@ -20,6 +20,7 @@
 struct BootPhase {
     char name[32];     // 31 chars + NUL
     uint32_t millis;   // millis() at the time of the mark
+    uint32_t freeInternal;  // Free internal (non-PSRAM) heap at the mark
 };
 
 constexpr size_t BOOT_PROFILE_CAPACITY = 64;

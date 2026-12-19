@@ -695,32 +695,14 @@ LUA_FUNCTION(l_crypto_pbkdf2_sha256) {
 
     uint8_t* out = new uint8_t[length];
 
-    const mbedtls_md_info_t* md_info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!md_info) {
-        delete[] out;
-        lua_pushnil(L);
-        lua_pushstring(L, "SHA-256 MD info missing");
-        return 2;
-    }
-
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-    int ret = mbedtls_md_setup(&ctx, md_info, 1);
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        delete[] out;
-        lua_pushnil(L);
-        lua_pushstring(L, "md_setup failed");
-        return 2;
-    }
-
-    ret = mbedtls_pkcs5_pbkdf2_hmac(&ctx,
+    // mbedtls 3.x removed the context-taking mbedtls_pkcs5_pbkdf2_hmac;
+    // the _ext variant takes the digest type directly.
+    int ret = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
         reinterpret_cast<const unsigned char*>(password), pwLen,
         reinterpret_cast<const unsigned char*>(salt),     saltLen,
         static_cast<unsigned int>(iterations),
         static_cast<uint32_t>(length),
         out);
-    mbedtls_md_free(&ctx);
 
     if (ret != 0) {
         delete[] out;

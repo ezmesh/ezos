@@ -919,7 +919,9 @@ LUA_FUNCTION(l_system_get_last_error) {
 // @description Presents the SD card as a USB drive to the connected computer.
 // The device appears as a removable drive for file transfer. While MSC mode
 // is active, ezOS cannot access the SD card. Call stop_usb_msc() to resume
-// normal operation.
+// normal operation. Only available in firmware built with
+// ARDUINO_USB_MODE=0 (TinyUSB); the stock build uses the USB-Serial-JTAG
+// controller and always returns false.
 // @return true if MSC mode started successfully
 // @example
 // if ez.system.start_usb_msc() then

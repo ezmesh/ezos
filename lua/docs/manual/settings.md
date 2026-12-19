@@ -149,6 +149,18 @@ not match the manifest's claim.
 - "Install update" downloads the firmware straight into the
   inactive OTA partition and stages it. Progress shows the bytes
   written so far.
+- If the new firmware comes with a different bootloader or
+  partition table (this happens when the underlying ESP-IDF version
+  changes), the install pauses after the download with three
+  choices. Nothing is downloaded again whichever you pick:
+  - "Keep bootloader (safe)" installs the new firmware on the
+    bootloader you already have. Only offered when the partition
+    table is unchanged.
+  - "Write anyway (at own risk)" also replaces the bootloader and/or
+    partition table. If power is lost during this step the device
+    won't boot until it is reflashed over USB with the web flasher,
+    so keep it charged and plugged in.
+  - "Cancel update" keeps the current firmware.
 - "Reboot now" appears once the install finishes (or if a previous
   install is already staged). The device boots into the new image
   and confirms it's healthy after the UI comes up.

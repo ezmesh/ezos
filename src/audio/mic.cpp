@@ -23,12 +23,13 @@
 
 #include "mic.h"
 #include "../config.h"
+#include "../util/log.h"
 #include "../lua/bindings/bus_bindings.h"
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <SD.h>
-#include <driver/i2s.h>
+#include <driver/i2s_std.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -37,7 +38,7 @@ namespace mic {
 
 namespace {
 
-constexpr i2s_port_t kRxPort = I2S_NUM_1;
+i2s_chan_handle_t rxChan = nullptr;  // ES7210 RX channel on I2S_NUM_1
 
 // ES7210 register addresses we touch. Names and addresses follow
 // Espressif's ESP-ADF es7210 driver (the authoritative reference for
@@ -119,12 +120,12 @@ uint8_t pga_step_for_db(uint8_t db) {
 bool codec_init(uint32_t sample_rate, uint8_t gain_db) {
     auto W = [](uint8_t reg, uint8_t val) -> bool {
         if (i2c_write(reg, val)) return true;
-        Serial.printf("[Mic] codec_init: I2C write failed at reg 0x%02X\n", reg);
+        LOG("Mic", "codec_init: I2C write failed at reg 0x%02X", reg);
         return false;
     };
     auto U = [](uint8_t reg, uint8_t mask, uint8_t val) -> bool {
         if (i2c_update(reg, mask, val)) return true;
-        Serial.printf("[Mic] codec_init: I2C rmw failed at reg 0x%02X\n", reg);
+        LOG("Mic", "codec_init: I2C rmw failed at reg 0x%02X", reg);
         return false;
     };
 
@@ -222,47 +223,47 @@ bool i2s_rx_install(uint32_t sample_rate) {
     // board). The capture_task discards CH1 and writes CH0 as mono
     // PCM. This matches the I2S config in LilyGo's own T-Deck mic
     // example (examples/Microphone).
-    i2s_config_t cfg = {};
-    cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
-    cfg.sample_rate = sample_rate;
-    cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
-    cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
-    cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
-    cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
-    cfg.dma_buf_count = 8;
-    cfg.dma_buf_len = 64;
-    cfg.use_apll = false;
-    cfg.tx_desc_auto_clear = false;
-    cfg.fixed_mclk = 0;
-    cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
-    cfg.bits_per_chan = I2S_BITS_PER_CHAN_16BIT;
-    // Standard stereo I2S (not TDM) -- the codec is in non-TDM mode
-    // driving 2 channels on SDOUT2.
-    esp_err_t err = i2s_driver_install(kRxPort, &cfg, 0, nullptr);
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+    chan_cfg.dma_desc_num = 8;
+    chan_cfg.dma_frame_num = 64;
+    esp_err_t err = i2s_new_channel(&chan_cfg, nullptr, &rxChan);
     if (err != ESP_OK) {
-        Serial.printf("[Mic] I2S install failed: %d\n", err);
+        LOG("Mic", "I2S channel alloc failed: %d", err);
         return false;
     }
 
-    i2s_pin_config_t pins = {
-        .mck_io_num   = ES7210_MCLK,
-        .bck_io_num   = ES7210_SCK,
-        .ws_io_num    = ES7210_LRCK,
-        .data_out_num = I2S_PIN_NO_CHANGE,
-        .data_in_num  = ES7210_DIN,
+    // Standard stereo Philips I2S, 16-bit slots, MCLK = 256 * fs (the
+    // ES7210 clock dividers are programmed for that ratio).
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = (gpio_num_t)ES7210_MCLK,
+            .bclk = (gpio_num_t)ES7210_SCK,
+            .ws = (gpio_num_t)ES7210_LRCK,
+            .dout = I2S_GPIO_UNUSED,
+            .din = (gpio_num_t)ES7210_DIN,
+            .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+        },
     };
-    err = i2s_set_pin(kRxPort, &pins);
+    std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+
+    err = i2s_channel_init_std_mode(rxChan, &std_cfg);
+    if (err == ESP_OK) err = i2s_channel_enable(rxChan);
     if (err != ESP_OK) {
-        Serial.printf("[Mic] I2S set_pin failed: %d\n", err);
-        i2s_driver_uninstall(kRxPort);
+        LOG("Mic", "I2S init failed: %d", err);
+        i2s_del_channel(rxChan);
+        rxChan = nullptr;
         return false;
     }
-    i2s_zero_dma_buffer(kRxPort);
     return true;
 }
 
 void i2s_rx_uninstall() {
-    i2s_driver_uninstall(kRxPort);
+    if (!rxChan) return;
+    i2s_channel_disable(rxChan);
+    i2s_del_channel(rxChan);
+    rxChan = nullptr;
 }
 
 // WAV header for 16-bit PCM mono. Sizes are placeholders -- the
@@ -314,7 +315,7 @@ static void capture_task(void* arg) {
     constexpr size_t kBufBytes = 1024;
     uint8_t* buf = (uint8_t*)heap_caps_malloc(kBufBytes, MALLOC_CAP_DMA);
     if (!buf) {
-        Serial.println("[Mic] capture_task: buf alloc failed");
+        LOG("Mic", "capture_task: buf alloc failed");
         sess->task_alive = false;
         xSemaphoreGive(sess->done_sem);
         vTaskDelete(nullptr);
@@ -339,7 +340,7 @@ static void capture_task(void* arg) {
     bool auto_stopped = false;
     while (!sess->stop_requested) {
         size_t bytes_read = 0;
-        esp_err_t err = i2s_read(kRxPort, buf, kBufBytes, &bytes_read, pdMS_TO_TICKS(100));
+        esp_err_t err = i2s_channel_read(rxChan, buf, kBufBytes, &bytes_read, pdMS_TO_TICKS(100));
         if (err == ESP_OK && bytes_read >= 4) {
             if (warmup_bytes_remaining > 0) {
                 size_t drop = bytes_read < warmup_bytes_remaining ? bytes_read : warmup_bytes_remaining;
@@ -358,7 +359,7 @@ static void capture_task(void* arg) {
             size_t w = sess->file.write(reinterpret_cast<uint8_t*>(mono), mono_bytes);
             sess->data_bytes += (uint32_t)w;
             if (w != mono_bytes) {
-                Serial.printf("[Mic] short write: wrote %u of %u\n",
+                LOG("Mic", "short write: wrote %u of %u",
                               (unsigned)w, (unsigned)mono_bytes);
                 break;
             }
@@ -368,7 +369,7 @@ static void capture_task(void* arg) {
         // session from filling the card if a screen forgets to call
         // stop_recording().
         if (sess->data_bytes > 5UL * 60 * sess->sample_rate * 2) {
-            Serial.println("[Mic] hit 5-min cap, auto-stop");
+            LOG("Mic", "hit 5-min cap, auto-stop");
             auto_stopped = true;
             break;
         }
@@ -393,16 +394,16 @@ static void capture_task(void* arg) {
 
 MicSession* start_recording(const char* wav_path, const RecordOpts& opts) {
     if (g_session) {
-        Serial.println("[Mic] start_recording: already active");
+        LOG("Mic", "start_recording: already active");
         return nullptr;
     }
     if (!probe()) {
-        Serial.println("[Mic] start_recording: ES7210 not present on I2C");
+        LOG("Mic", "start_recording: ES7210 not present on I2C");
         return nullptr;
     }
 
     if (!codec_init(opts.sample_rate, opts.gain_db)) {
-        Serial.println("[Mic] codec_init failed");
+        LOG("Mic", "codec_init failed");
         return nullptr;
     }
     if (!i2s_rx_install(opts.sample_rate)) {
@@ -424,7 +425,7 @@ MicSession* start_recording(const char* wav_path, const RecordOpts& opts) {
     if (strncmp(wav_path, "/sd/", 4) == 0) fs_path = wav_path + 3;
     sess->file = SD.open(fs_path, FILE_WRITE);
     if (!sess->file) {
-        Serial.printf("[Mic] failed to open %s\n", fs_path);
+        LOG("Mic", "failed to open %s", fs_path);
         vSemaphoreDelete(sess->done_sem);
         delete sess;
         i2s_rx_uninstall();
@@ -439,7 +440,7 @@ MicSession* start_recording(const char* wav_path, const RecordOpts& opts) {
     g_session = sess;
     if (xTaskCreatePinnedToCore(capture_task, "mic_cap", 4096, sess,
                                 4, &sess->task, 1) != pdPASS) {
-        Serial.println("[Mic] failed to spawn capture_task");
+        LOG("Mic", "failed to spawn capture_task");
         sess->file.close();
         SD.remove(fs_path);
         vSemaphoreDelete(sess->done_sem);
@@ -490,7 +491,7 @@ bool stop_recording(MicSession* sess, uint32_t* out_bytes_written) {
 int16_t* capture_buffer(uint32_t duration_ms, const RecordOpts& opts,
                         size_t* out_size) {
     if (g_session) {
-        Serial.println("[Mic] capture_buffer: session already active");
+        LOG("Mic", "capture_buffer: session already active");
         return nullptr;
     }
     if (!probe()) return nullptr;
@@ -518,7 +519,7 @@ int16_t* capture_buffer(uint32_t duration_ms, const RecordOpts& opts,
     size_t mono_written = 0;
     while (mono_written < total_bytes) {
         size_t got = 0;
-        esp_err_t err = i2s_read(kRxPort, raw, 1024, &got, pdMS_TO_TICKS(200));
+        esp_err_t err = i2s_channel_read(rxChan, raw, 1024, &got, pdMS_TO_TICKS(200));
         if (err != ESP_OK || got == 0) break;
         int16_t* s16 = reinterpret_cast<int16_t*>(raw);
         size_t frames = got / 4;

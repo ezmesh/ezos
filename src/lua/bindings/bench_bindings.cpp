@@ -396,7 +396,7 @@ LUA_FUNCTION(l_bench_mark) {
     return 0;
 }
 
-// @lua ez.bench.boot_profile() -> array of { name, millis }
+// @lua ez.bench.boot_profile() -> array of { name, millis, free_internal }
 // @brief Snapshot of every recorded boot-profile marker
 // @description Entries are ordered by call time. The first entry is the
 // earliest mark (typically `setup_start` in main.cpp). millis() values
@@ -417,6 +417,8 @@ LUA_FUNCTION(l_bench_boot_profile) {
         lua_setfield(L, -2, "name");
         lua_pushinteger(L, (lua_Integer)entries[i].millis);
         lua_setfield(L, -2, "millis");
+        lua_pushinteger(L, (lua_Integer)entries[i].freeInternal);
+        lua_setfield(L, -2, "free_internal");
         lua_rawseti(L, -2, (lua_Integer)(i + 1));
     }
     return 1;

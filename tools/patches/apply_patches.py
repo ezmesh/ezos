@@ -100,8 +100,41 @@ def _patch_lgfx_alpha_null_check(env):
     print(f"[apply_patches] applied LGFX alpha-null-check to {path}")
 
 
+def _patch_esp32lua_string_include(env):
+    """
+    Esp32Lua: include <string> in Lua.h.
+
+    Lua.h uses std::string but never includes <string>; on Arduino-ESP32
+    2.x it arrived transitively through <Print.h>. Arduino-ESP32 3.x
+    trimmed those includes, so the library stops compiling.
+    """
+    path = os.path.join(_libdeps_root(env), "Esp32Lua", "include", "Lua.h")
+    if not os.path.isfile(path):
+        return
+
+    with open(path, "r", encoding="utf-8") as f:
+        src = f.read()
+
+    marker = "// ezOS patch: Lua.h needs <string>"
+    if marker in src:
+        return
+
+    needle = "#include <vector>\n"
+    if needle not in src:
+        sys.stderr.write(
+            "[apply_patches] Esp32Lua <string>: anchor not found in "
+            f"{path} -- upstream code shape changed; review the patch.\n"
+        )
+        return
+
+    src = src.replace(needle, needle + marker + "\n#include <string>\n", 1)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src)
+
+
 def apply_patches(env):
     _patch_lgfx_alpha_null_check(env)
+    _patch_esp32lua_string_include(env)
 
 
 apply_patches(env)  # noqa: F821

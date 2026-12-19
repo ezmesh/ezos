@@ -1,4 +1,5 @@
 #include "remote_control.h"
+#include "../util/log.h"
 #include "../hardware/keyboard.h"
 #include "../hardware/display.h"
 #include "../lua/lua_runtime.h"
@@ -259,24 +260,47 @@ void RemoteControl::processCommand(uint8_t cmd, const uint8_t* payload, uint16_t
     }
 }
 
-void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t len) {
-    // Response header: [STATUS:1][LEN:4] (little-endian)
-    Serial.write(status);
-    Serial.write(len & 0xFF);
-    Serial.write((len >> 8) & 0xFF);
-    Serial.write((len >> 16) & 0xFF);
-    Serial.write((len >> 24) & 0xFF);
-
-    // Send payload in chunks to avoid serial buffer overflows
-    if (len > 0 && data != nullptr) {
-        size_t sent = 0;
-        while (sent < len) {
-            size_t chunk = min((size_t)512, len - sent);
-            Serial.write(data + sent, chunk);
-            sent += chunk;
-            Serial.flush();  // Wait for chunk to transmit
+// Write all of `data`, retrying short writes. On Arduino-ESP32 3.x,
+// HWCDC::write() returns early under host backpressure; a frame with
+// missing bytes leaves the host blocked waiting for the rest. Gives up
+// after `deadlineMs` of no progress so a vanished host can't wedge the
+// main loop.
+static bool writeFully(const uint8_t* data, size_t len, uint32_t deadlineMs = 2000) {
+    size_t sent = 0;
+    uint32_t lastProgress = millis();
+    while (sent < len) {
+        size_t n = Serial.write(data + sent, len - sent);
+        if (n > 0) {
+            sent += n;
+            lastProgress = millis();
+        } else if (millis() - lastProgress > deadlineMs) {
+            return false;
+        } else {
+            delay(1);
         }
     }
+    return true;
+}
+
+void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t len) {
+    // Hold the serial lock for the whole frame so LOG() lines from other
+    // tasks can't be spliced between the header and the payload.
+    SerialLockGuard lock;
+
+    // Response header: [STATUS:1][LEN:4] (little-endian)
+    const uint8_t header[5] = {
+        status,
+        (uint8_t)(len & 0xFF),
+        (uint8_t)((len >> 8) & 0xFF),
+        (uint8_t)((len >> 16) & 0xFF),
+        (uint8_t)((len >> 24) & 0xFF),
+    };
+    if (!writeFully(header, sizeof(header))) return;
+
+    if (len > 0 && data != nullptr) {
+        writeFully(data, len);
+    }
+    Serial.flush();
 }
 
 void RemoteControl::handlePing() {
