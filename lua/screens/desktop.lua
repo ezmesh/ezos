@@ -469,8 +469,12 @@ node.register("desk_tile", {
 
         local unread = n.badge and n.badge() or 0
         if unread > 0 then
+            -- Hang the pill off the top-right corner. The Large-text
+            -- counter (Spleen 8x16, 20 px tall) is lifted so its bottom,
+            -- plus the 2 px cut-out, stays above the icon at ty + 12.
             local cw = dl.counter_width(unread)
-            dl.counter(d, tx + TILE - cw + 4, ty - 5, unread,
+            local cy = math.min(ty - 5, ty + 9 - theme.M.COUNTER_H)
+            dl.counter(d, tx + TILE - cw + 4, cy, unread,
                 { cutout = dl.c("INK") })
         end
 
