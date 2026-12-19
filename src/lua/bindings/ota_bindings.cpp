@@ -48,7 +48,7 @@
 #include <Update.h>
 #include <WiFi.h>
 #include "../../util/http_client.h"
-#include <mbedtls/sha256.h>
+#include "../../util/ez_crypto.h"
 #include <esp_ota_ops.h>
 #include <ESPAsyncWebServer.h>
 #include <AsyncTCP.h>
@@ -57,6 +57,12 @@
 #include <freertos/task.h>
 #include <esp_task_wdt.h>
 #include <esp_flash.h>
+#include <esp_idf_version.h>
+#if ESP_IDF_VERSION_MAJOR >= 6
+// IDF 6 keeps esp_flash_t opaque in esp_flash.h; the struct and its
+// OS-hook table (needed by writeProtectedRegion) moved here.
+#include <esp_flash_chips/esp_flash_types.h>
+#endif
 
 #include "../../ota_pubkey.h"
 
@@ -955,7 +961,7 @@ struct FullOtaState {
     bool ota_began = false;
 
     // SHA-256 over the full stream
-    mbedtls_sha256_context sha;
+    ezcrypto::Sha256 sha;
     bool sha_inited = false;
 
     // App bytes tracking
@@ -1001,8 +1007,7 @@ static bool fullOnHeaders(void* user, int status, long content_length,
         return false;
     }
 
-    mbedtls_sha256_init(&s->sha);
-    mbedtls_sha256_starts(&s->sha, 0);
+    s->sha.begin();
     s->sha_inited = true;
 
     postProgress("start", 0, nullptr);
@@ -1012,7 +1017,7 @@ static bool fullOnHeaders(void* user, int status, long content_length,
 static bool fullOnChunk(void* user, const uint8_t* chunk, size_t n) {
     FullOtaState* s = (FullOtaState*)user;
 
-    mbedtls_sha256_update(&s->sha, chunk, n);
+    s->sha.update(chunk, n);
 
     size_t pos = 0;
     while (pos < n) {
@@ -1321,7 +1326,7 @@ void pullFullTask(void* arg) {
 
     auto fail = [&](const char* msg) {
         LOG("OTA", "full pull failed: %s", msg);
-        if (state.sha_inited) mbedtls_sha256_free(&state.sha);
+        if (state.sha_inited) state.sha.abort();
         g_lastResult = -1;
         strncpy(g_lastError, msg, MAX_ERROR_LEN - 1);
         g_lastError[MAX_ERROR_LEN - 1] = '\0';
@@ -1367,8 +1372,7 @@ void pullFullTask(void* arg) {
 
     // Verify SHA-256
     uint8_t digest[32];
-    mbedtls_sha256_finish(&state.sha, digest);
-    mbedtls_sha256_free(&state.sha);
+    state.sha.finish(digest);
     state.sha_inited = false;
 
     if (p->hasExpectedSha && memcmp(digest, p->expectedSha, 32) != 0) {
