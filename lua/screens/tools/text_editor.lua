@@ -32,7 +32,7 @@ local theme    = require("ezui.theme")
 local node_mod = require("ezui.node")
 local async    = require("ezui.async")
 
-local Editor = { title = "Text Editor" }
+local Editor = { title = "Text Editor", text_entry = true }
 
 local EDITOR_FONT = "tiny"   -- Spleen 6x12 — dense enough for ~50 cols
 

@@ -16,6 +16,7 @@ work even with no SD card and no network.
 - Search
 - Settings
 - Input lock
+- Accessibility and broken inputs
 - Customization (advanced)
 
 Open any page from the Help app's main list. Use Backspace or Escape

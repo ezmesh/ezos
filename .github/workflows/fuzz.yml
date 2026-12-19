@@ -1,0 +1,81 @@
+name: Fuzz
+
+# Builds the libFuzzer harnesses in tools/fuzz and runs each target.
+#   - pull requests touching the fuzzed code: 60 s per target
+#   - weekly schedule and manual dispatch: 10 min per target by default
+on:
+  pull_request:
+    paths:
+      - 'src/mesh/**'
+      - 'src/remote/**'
+      - 'src/util/**'
+      - 'src/lua/**'
+      - 'tools/fuzz/**'
+      - '.github/workflows/fuzz.yml'
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Seconds to fuzz each target'
+        required: false
+        default: '600'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [packet, advert, node_store, remote, rle, lua_bindings]
+    env:
+      SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '600' }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      # The lua_bindings harness compiles the real Lua VM and ArduinoJson from
+      # the PlatformIO library versions pinned in platformio.ini. Only the two
+      # libraries are fetched, not the ESP32 toolchain.
+      - name: Fetch Lua and ArduinoJson sources
+        run: |
+          pip install platformio
+          mkdir -p "$RUNNER_TEMP/libdeps"
+          pio pkg install --storage-dir "$RUNNER_TEMP/libdeps" \
+            -l "fischer-simon/Esp32Lua@^5.4.7" -l "bblanchon/ArduinoJson@^7.0.0"
+
+      - name: Build harness
+        working-directory: tools/fuzz
+        run: make LIBDEPS="$RUNNER_TEMP/libdeps" "build/fuzz_${{ matrix.target }}"
+
+      - name: Fuzz
+        working-directory: tools/fuzz
+        run: ./run.sh "$SECONDS_PER_TARGET" "${{ matrix.target }}"
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-crashes-${{ matrix.target }}
+          path: tools/fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: warn
+          retention-days: 30

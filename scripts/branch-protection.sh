@@ -8,7 +8,13 @@
 #     from human accounts). PRs need 0 reviewers, so you can self-merge
 #     -- the gate is just "go through a PR" -- but the merge button
 #     still surfaces failed status checks for read-and-decide.
-#   - Linear history (no merge commits land on the branch).
+#   - Required status checks (REQUIRED_CHECKS below): the PR must pass
+#     the Conventional Commits and version-bump checks from
+#     .github/workflows/pr-checks.yml and the firmware builds + console
+#     tests from .github/workflows/pr-build.yml. The context strings
+#     are the job display names; keep them in sync with those files.
+#     Each check must have run on at least one PR before this script is
+#     applied, or GitHub can't match the name.
 #   - No force-push, no deletion.
 #
 # Bypass for the auto-release workflow:
@@ -58,6 +64,19 @@ set -euo pipefail
 
 REPO=ezmesh/ezos
 
+REQUIRED_CHECKS=(
+    "Conventional Commits"
+    "Version bump required"
+    "Firmware (t-deck-plus)"
+    "Firmware (t-deck-plus-sdcard)"
+    "Console tests"
+)
+
+required_checks_json() {
+    # JSON array of {"context": ...} objects for the required_status_checks rule.
+    printf '%s\n' "${REQUIRED_CHECKS[@]}" | jq -R '{context: .}' | jq -sc .
+}
+
 remove_classic_protection() {
     local branch=$1
     if gh api -X DELETE "repos/${REPO}/branches/${branch}/protection" 2>/dev/null; then
@@ -88,7 +107,8 @@ delete_ruleset_ids() {
 
 create_ruleset() {
     local branch=$1
-    local payload
+    local payload checks
+    checks=$(required_checks_json)
     payload=$(cat <<EOF
 {
   "name": "ezos-branch-${branch}",
@@ -115,6 +135,13 @@ create_ruleset() {
         "require_last_push_approval": false,
         "required_review_thread_resolution": false,
         "allowed_merge_methods": ["squash", "rebase", "merge"]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": ${checks}
       }
     }
   ]
