@@ -31,11 +31,9 @@ end
 function Wallpaper:build(state)
     local content = {}
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Auto rotate", { color = "ACCENT", font = "small_aa" })
-    )
+    content[#content + 1] = ui.section_label("Auto rotate")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.padding({ 0, 0, 0, 0 },
         ui.dropdown(ROTATE_LABELS, {
             value = index_of(ROTATE_VALUES, state.rotate, 1),
             on_change = function(idx)
@@ -51,12 +49,13 @@ function Wallpaper:build(state)
             "Pick when the desktop should swap to the next built-in " ..
             "wallpaper. The list is fixed (lua/screens/desktop.lua); to " ..
             "set a specific image use Files -> Set as wallpaper.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" })
     )
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Wallpaper", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        { type = "dl_hint_bar", hints = { { "ud", "move" }, { "enter", "select" }, { "back", "back" } } },
     })
 end
 

@@ -60,17 +60,16 @@ function Acc.initial_state()
 end
 
 local function section(content, label, top)
-    content[#content + 1] = ui.padding({ top or 12, 8, 4, 8 },
-        ui.text_widget(label, { color = "ACCENT", font = "small_aa" }))
+    content[#content + 1] = ui.section_label(label)
 end
 
 local function hint(content, text)
     content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" }))
 end
 
 local function toggle(content, label, value, on_change)
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.padding({ 0, 0, 0, 0 },
         ui.toggle(label, value, { on_change = on_change }))
 end
 
@@ -95,7 +94,7 @@ function Acc:build(state)
         .. "screen. Shift+Alt+A reopens this page from anywhere.")
 
     section(content, "Keyboard navigation")
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.padding({ 0, 0, 0, 0 },
         ui.dropdown(NAV_LABELS, {
             value = state.nav,
             on_change = function(idx)
@@ -133,7 +132,7 @@ function Acc:build(state)
         }))
     if state.map_msg then
         content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-            ui.text_widget(state.map_msg, { color = "TEXT", font = "small_aa" }))
+            ui.text_widget(state.map_msg, { color = "TEXT", font = "tiny_aa" }))
     end
     hint(content, "Space-separated key=target pairs. Target is a character "
         .. "or one of: " .. table.concat(acc.KEY_MAP_TARGETS, " ")
@@ -153,8 +152,8 @@ function Acc:build(state)
 
     section(content, "Timing")
     content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.text_widget("Notification popups", { color = "TEXT_SEC", font = "small_aa" }))
-    content[#content + 1] = ui.padding({ 2, 6, 8, 6 },
+        ui.text_widget("Notification popups", { color = "TEXT_SEC", font = "tiny_aa" }))
+    content[#content + 1] = ui.padding({ 0, 0, 4, 0 },
         ui.dropdown((function()
             local labels = {}
             for i, o in ipairs(TOAST_OPTIONS) do labels[i] = o.label end
@@ -170,6 +169,7 @@ function Acc:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Accessibility", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        { type = "dl_hint_bar", hints = { { "ud", "move" }, { "enter", "select" }, { "back", "back" } } },
     })
 end
 

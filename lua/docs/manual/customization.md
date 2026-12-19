@@ -17,8 +17,8 @@ there).
 
 ## Custom accent color
 
-Settings -> Display -> Accent colour gives you six presets. To use
-any other colour, pass its 24-bit hex value:
+Settings -> Display -> Accent gives you six presets and a "Custom
+colour" picker. From Lua, pass any 24-bit hex value:
 
     ezui.theme.set_accent_hex(0xFFC0E0)
 

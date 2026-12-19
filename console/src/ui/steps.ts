@@ -382,6 +382,14 @@ export function renderWizard(s: AppState): HTMLElement {
             ),
         ),
     );
+    const textSize = el(
+        "select",
+        { id: "f-textsize" },
+        [
+            el("option", { value: "normal", selected: w.text_size !== "large" }, ["Normal"]),
+            el("option", { value: "large", selected: w.text_size === "large" }, ["Large"]),
+        ],
+    );
     const bright = el("input", {
         type: "number",
         id: "f-bright",
@@ -443,6 +451,7 @@ export function renderWizard(s: AppState): HTMLElement {
         section("Display", [
             field("Theme", theme),
             field("Accent colour", accent),
+            field("Text size", textSize),
             field("Brightness", bright, "10 - 255"),
         ]),
         section("Audio", [
