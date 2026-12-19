@@ -6,9 +6,9 @@
 
 namespace boot_splash {
 
-// Logo is the 109x31 ezOS.png drawn at 2x scale = 218x62.
-constexpr int kLogoNativeW = 109;
-constexpr int kLogoNativeH = 31;
+// Logo is the 120x28 ezOS.png drawn at 2x scale = 240x56.
+constexpr int kLogoNativeW = 120;
+constexpr int kLogoNativeH = 28;
 constexpr float kLogoScale = 2.0f;
 constexpr int kLogoW = (int)(kLogoNativeW * kLogoScale);
 constexpr int kLogoH = (int)(kLogoNativeH * kLogoScale);
