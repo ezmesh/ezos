@@ -103,7 +103,10 @@ sample(1025)
 info, err = track.stop()
 assert(not err and info.saved_points == 1025 and #info.points == 1024)
 local loaded = assert(track.load(info.path))
-assert(#loaded.points == 1025 and loaded.header.closed)
+-- load() may thin the map preview (long-track viewer); count records via
+-- stats() when it exists, else the full decode.
+local saved = track.stats and assert(track.stats(info.path)).count or #loaded.points
+assert(saved == 1025 and loaded.header.closed)
 -- A fresh session must reset the confirmed count and previous errors.
 assert(track.start({ min_interval_s = 1, min_distance_m = 0 }))
 sample(1)
