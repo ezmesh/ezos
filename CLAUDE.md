@@ -97,7 +97,7 @@ the chord on the device, not the remote tool.
 ## On-device font character set
 
 **Scope:** this section applies ONLY to strings rendered by the on-device
-bitmap fonts -- any Lua `draw_text` call, the on-device markdown viewer
+fonts -- any Lua `draw_text` call, the on-device markdown viewer
 (`lua/ezui/markdown.lua`), and the firmware-embedded markdown under
 `lua/docs/manual/`. It does NOT apply to PR bodies / titles, issue text,
 GitHub comments, code comments, host-side tools, or anything that only
@@ -105,36 +105,61 @@ renders on github.com or in a normal terminal. Those surfaces are
 Unicode-capable; substituting `--` for em-dashes or `->` for arrows there
 just makes the text harder to read.
 
-**Commit descriptions are a partial exception.** They appear on-device in
-the What's New screen (`lua/screens/settings/whats_new.lua`), which runs
-them through `ascii_safe()`. That helper maps the common typographic
-characters (em-dash, en-dash, ellipsis, curly quotes, bullet, middle dot)
-to ASCII -- but any other non-ASCII byte (e.g. `→`, accented letters,
-emoji) is silently **stripped**, not boxed. Prefer ASCII in commit
-subjects so on-device changelog entries don't lose characters.
+**What the fonts cover.** The anti-aliased fonts (`InterAA*`, the `*_aa`
+sizes) cover, as UTF-8 input:
 
-Built-in bitmap fonts (`src/fonts/InterAA*.h`, `Spleen*.h`) only cover
-**printable ASCII 0x20..0x7E**. Any other codepoint renders as a `[]`
-missing-glyph box.
+- printable ASCII (U+0020..U+007E),
+- the Latin-1 Supplement (U+00A0..U+00FF, except the invisible soft hyphen
+  U+00AD): accented letters, `ß`, `ñ`, `ü`, `£`, `©`, `°`, `×`, `·`, ...,
+- en dash U+2013, em dash U+2014, curly quotes U+2018/2019/201C/201D,
+  bullet U+2022, ellipsis U+2026,
+- euro sign U+20AC,
+- arrows U+2190..U+2193 (left, up, right, down).
 
-Common offenders: em-dash (`U+2014`), en-dash (`U+2013`), middle dot
-(`U+00B7`), bullet (`U+2022`), ellipsis (`U+2026`), curly quotes, arrows
-(`U+2192`/`U+2190`). External-API strings (GPS names, channel names,
-contact names) are a frequent source -- sanitize before display.
+`draw_text` and `text_width` decode UTF-8 and look glyphs up by codepoint;
+both walk the text through the same loop (`aa_font::forEachGlyph`), so a
+measured width always matches what is drawn. A codepoint without a glyph
+(and any invalid UTF-8 byte) is skipped and takes no space.
 
-Safe substitutes: `--` or ` - ` (dashes), `|` (separator), `...`
-(ellipsis), `-`/`*` (bullet), `->`/`<-` (arrows), straight `"`/`'`
-(quotes).
+**The bitmap mono fonts (`tiny`/`small`/`medium`/`large`, Spleen) are still
+ASCII only.** Use an `*_aa` size for any text that can contain non-ASCII
+characters.
 
-**Applies equally to docs.** Markdown under `lua/docs/manual/` is
-embedded and rendered by `lua/ezui/markdown.lua` with the same fonts --
-non-ASCII renders as `[]` there too. The auto-generated `docs/manual/`
-and `docs/api/` trees served on GitHub Pages are tolerant either way,
-but the source the renderer reads must not be.
+**Sanitize peer-supplied strings with `util.charset`.**
+`require("util.charset").sanitize(s)` keeps covered characters, drops
+control characters (including NUL, DEL and C1) and invalid UTF-8, and
+replaces every other character with a single `?`. Pass
+`{ keep_whitespace = true }` to keep `\t` and `\n`. The C++ equivalent is
+`font_charset::sanitize()` in `src/util/font_charset.h`. Both are used at the
+receive boundary: GRP_TXT sender name and text (`services/channels.lua`),
+notification title/body, node-store names, GPS track labels and the What's
+New changelog. Don't write a new ad-hoc `[^\32-\126]` filter.
 
-If a glyph is genuinely needed, extend the bitmap font (font generator
-with wider range); otherwise stay ASCII in any string reaching
-`draw_text`.
+**Three places list the covered set and must change together:**
+`tools/gen_aa_font.py` (what gets rasterised), `lua/util/charset.lua` and
+`src/util/font_charset.h` (what the sanitizers keep). The host tests
+(`tools/tests/charset.lua`, `tools/tests/test_font_charset.cpp`) compare the
+C++ policy against the generated font tables, so a mismatch fails there.
+
+**Adding characters or sizes.** Edit `tools/gen_aa_font.py` and run
+`python tools/gen_aa_font.py` (needs Pillow and the TTFs in `tools/fonts/`,
+which are not checked in). Glyph offsets are 16-bit, so the generator aborts
+if one face grows past 64 KiB of alpha data. 15 px and 21 px ship in regular
+and bold only; list a size in `ITALIC_SIZES` to add its italics.
+
+**Font sizes (`ez.display.set_font_size`).** AA: `tiny_aa` 9 px, `small_aa`
+11, `medium_aa` 13, `medium_plus_aa` 15, `large_aa` 17, `xlarge_aa` 21.
+`set_font_style("italic")` at 15/21 px renders the upright face.
+
+**Commit descriptions** appear on-device in the What's New screen
+(`lua/screens/settings/whats_new.lua`), which runs them through
+`util.charset`, so Latin-1 and the typographic punctuation above survive.
+Anything else (`↔`, emoji, CJK) becomes `?`. ASCII is still the safest
+choice for commit subjects, and Conventional Commits tooling doesn't care.
+
+Safe substitutes for characters outside the set: `|` (separator), `-`/`*`
+(bullet), straight quotes. If a glyph is genuinely needed, add it to the
+generator's `EXTRA_CODEPOINTS` and update the other two lists.
 
 ## Project structure
 
@@ -282,8 +307,8 @@ Public API:
 - `notifications.post(opts)` -- `{ title, body?, source?, sticky?,
   action? = { label, on_press }, read?, dnd_fav?, dnd_mention? }`.
   Returns id, or nil if suppressed (muted source / missing title).
-  `title`/`body` are sanitized to printable ASCII before storage
-  (peer-originated, and the fonts can't render anything else).
+  `title`/`body` are run through `util.charset.sanitize()` before storage
+  (peer-originated; covered characters are kept, the rest become `?`).
 - `notifications.post_unless_focused(opts, predicate)` -- posts only
   when `predicate(top_screen_inst)` is false. Use for events that lead
   to a screen the user may already be on (DM → DM conversation).
@@ -1007,9 +1032,12 @@ Source-of-truth split:
 - If the root cache is absent, load the legacy native `/sd/nodes.bin`
   cache and rename it to `/nodes.bin` after validation. A failed rename
   leaves the legacy file available for another boot. The format is unchanged.
-- Names are sanitized to printable ASCII at the deserialise boundary
-  (`?` substituted for any byte outside `0x20..0x7E`) so hand-edited
-  blobs or older-firmware saves can't poison `draw_text` callers.
+- Names are sanitized at the deserialise boundary with
+  `font_charset::sanitize()` (covered characters kept, other characters
+  `?`, control bytes and invalid UTF-8 dropped; see "On-device font
+  character set") so hand-edited blobs or older-firmware saves can't
+  poison `draw_text` callers. An empty result falls back to the hex path
+  hash.
   Live ADVERT names still flow unsanitized through `updateNode()`;
   fixing that seam is out of scope.
 
@@ -1053,8 +1081,10 @@ fixed records. All multi-byte integers are little-endian.
   bound by `read_file`'s 1 MB cap. A read-rewrite fallback is kept
   for firmware predating the binding. Reaper on boot retries
   failed closes either way.
-- ASCII boundary: header label is sanitized at read time (`?` for
-  any byte outside `0x20..0x7E`), same policy as the Node Store.
+- Charset boundary: header label is sanitized at read time with
+  `util.charset.sanitize()`, same policy as the Node Store. Labels this
+  firmware writes are ASCII slugs; the policy only matters for files from
+  elsewhere.
 
 `MAGIC` / `FLAG_CLOSED` / the in-memory cap are defined at the top
 of `lua/services/gps_track.lua`. Bump the magic suffix (e.g.
