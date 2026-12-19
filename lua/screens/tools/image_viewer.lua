@@ -58,7 +58,7 @@ if not node_mod.handler("image_canvas") then
         draw = function(n, d, x, y, w, h)
             d.fill_rect(x, y, w, h, 0)
             if not active_data then
-                theme.set_font("medium_aa")
+                theme.set_font("ark12")
                 local msg = active_state and active_state.error or "Loading..."
                 local tw = theme.text_width(msg)
                 d.draw_text(x + math.floor((w - tw) / 2),
@@ -95,7 +95,7 @@ if not node_mod.handler("image_canvas") then
             d.clear_clip_rect()
 
             -- HUD: zoom % and pan hint
-            theme.set_font("small_aa")
+            theme.set_font("ark12")
             local hud = string.format("%d%%", math.floor(scale * 100))
             local pad = 3
             local tw = theme.text_width(hud)
@@ -145,12 +145,14 @@ function Viewer:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar(state.path or "", { back = true, right = right }),
         { type = "image_canvas", grow = 1 },
+        ui.hint_bar({ { "lr", "next" }, { "Z", "zoom" }, { "X", "out" },
+            { "R", "fit" } }),
     })
 end
 
 -- Fit the image so it's fully visible on first load. Called once after decode.
 local function fit_to_screen(state)
-    local vw, vh = SW, SH - VIEW_TOP
+    local vw, vh = SW, SH - VIEW_TOP - theme.M.HINT_H
     if state.img_w <= 0 or state.img_h <= 0 then return end
     local sx = vw / state.img_w
     local sy = vh / state.img_h
@@ -257,7 +259,7 @@ local PAN_STEP = 24
 local ZOOM_STEP = 1.25
 
 local function clamp_pan(state)
-    local vw, vh = SW, SH - VIEW_TOP
+    local vw, vh = SW, SH - VIEW_TOP - theme.M.HINT_H
     local img_sw = math.floor(state.img_w * state.scale)
     local img_sh = math.floor(state.img_h * state.scale)
     if img_sw > vw then
@@ -284,7 +286,7 @@ local function can_pan_x(state)
     return math.floor((state.img_w or 0) * state.scale) > vw
 end
 local function can_pan_y(state)
-    local vh = SH - VIEW_TOP
+    local vh = SH - VIEW_TOP - theme.M.HINT_H
     return math.floor((state.img_h or 0) * state.scale) > vh
 end
 

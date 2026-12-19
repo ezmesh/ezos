@@ -1,11 +1,11 @@
 -- ezui.dialog: helpers for pushing modal-style dialog screens.
 --
--- Currently exposes one function — dialog.prompt — which pushes a
--- single-line text prompt and invokes `on_submit(value)` or
--- `on_cancel()` when the user dismisses it. The prompt is a full
--- screen (not a floating popup); on a 320x240 panel full-screen is
--- lighter to build and still reads as modal because the global back
--- key returns control to the caller.
+-- dialog.prompt pushes a single-line text prompt and invokes
+-- `on_submit(value)` or `on_cancel()`; dialog.confirm pushes a two-button
+-- confirm. Both are full screens in the stack (so the back key and focus
+-- work as usual) but draw as a sheet over the caller: the caller's last
+-- frame is redrawn under a 1-pixel checker dim and the dialog sits in a
+-- stepped-corner panel above the hint bar (screens.dialog.sheet).
 --
 -- Example:
 --
@@ -44,7 +44,8 @@ function dialog.prompt(opts, on_submit, on_cancel)
 end
 
 -- Push a yes/no confirm screen. opts shape:
---   { title, message, ok_label = "OK", cancel_label = "Cancel" }
+--   { title, message, ok_label = "OK", cancel_label = "Cancel",
+--     ok_variant = "destructive" | "primary" }
 -- on_ok runs after the dialog pops; on_cancel runs after a cancel
 -- press OR a Back/ESC key. Either is optional. Used by the editor
 -- and paint apps for "leave without saving?" prompts.

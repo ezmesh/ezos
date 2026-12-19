@@ -101,10 +101,7 @@ end
 function Sniffer:build(state)
     local content = {}
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Live channel hashes",
-            { color = "ACCENT", font = "small_aa" })
-    )
+    content[#content + 1] = ui.section_label("Live channel hashes")
 
     content[#content + 1] = ui.padding({ 0, 8, 6, 8 },
         ui.text_widget(
@@ -112,14 +109,14 @@ function Sniffer:build(state)
             "GRP_TXT packets. Decoding the body still needs the " ..
             "matching PSK; this screen just tells you which channels " ..
             "are alive in radio range.",
-            { color = "TEXT_MUTED", font = "tiny_aa", wrap = true })
+            { color = "MUTED", font = "mono", wrap = true })
     )
 
     local rows = rows_sorted_by_recent()
     if #rows == 0 then
         content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
             ui.text_widget("Listening...  (no GRP_TXT seen yet)",
-                { color = "TEXT_MUTED", font = "small_aa" })
+                { color = "MUTED", font = "ark10" })
         )
     else
         for _, r in ipairs(rows) do
@@ -141,6 +138,7 @@ function Sniffer:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Channel Sniffer", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "back", "back" } }),
     })
 end
 

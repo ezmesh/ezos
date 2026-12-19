@@ -63,8 +63,7 @@ end
 function LockSettings:build(state)
     local content = {}
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Mode", { color = "ACCENT", font = "small_aa" }))
+    content[#content + 1] = ui.section_label("Mode")
 
     local mode_labels = { "Off", "PIN", "Passphrase" }
     local mode_values = { "off", "pin", "passphrase" }
@@ -84,7 +83,7 @@ function LockSettings:build(state)
     if state.mode ~= "off" then
         content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
             ui.text_widget(state.mode == "pin" and "PIN" or "Passphrase",
-                { font = "small_aa", color = "TEXT_SEC" }))
+                { font = "ark10", color = "TEXT_SEC" }))
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_input({
                 value = state.secret or "",
@@ -93,7 +92,7 @@ function LockSettings:build(state)
             }))
         content[#content + 1] = ui.padding({ 4, 8, 2, 8 },
             ui.text_widget("Confirm",
-                { font = "small_aa", color = "TEXT_SEC" }))
+                { font = "ark10", color = "TEXT_SEC" }))
         content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
             ui.text_input({
                 value = state.confirm or "",
@@ -105,7 +104,7 @@ function LockSettings:build(state)
     if state.message then
         content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
             ui.text_widget(state.message,
-                { wrap = true, font = "small_aa",
+                { wrap = true, font = "ark10",
                   color = state.is_error and "ERROR" or "ACCENT" }))
     end
 
@@ -117,11 +116,12 @@ function LockSettings:build(state)
             "PIN matches numbers entered as alt+letter. Once enabled, " ..
             "the device will lock after the screensaver activates and " ..
             "on every boot. Shift+Alt+K from any screen locks immediately.",
-            { wrap = true, font = "small_aa", color = "TEXT_MUTED" }))
+            { wrap = true, font = "ark10", color = "TEXT_MUTED" }))
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Lockscreen", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        { type = "dl_hint_bar", hints = { { "ud", "move" }, { "enter", "select" }, { "back", "back" } } },
     })
 end
 

@@ -56,6 +56,15 @@ local ENTRIES = {
     { key = "wp_rotate",      type = "string", default = "boot",
       options = { "off", "boot", "shown" },
       description = "Auto-rotate trigger: off, once per boot, or every time shown" },
+    { key = "text_size",      type = "string", default = "normal",
+      options = { "normal", "large" },
+      description = "Text size: normal or large (bigger bitmap fonts and rows)" },
+    { key = "wall_anim",      type = "string", default = "1",
+      options = { "0", "1" },
+      description = "Animated contour wallpaper on the new-style Desktop" },
+    { key = "boot_anim",      type = "string", default = "1",
+      options = { "0", "1" },
+      description = "Animated contour boot splash (read by C++ before Lua)" },
 
     -- ---- Keyboard ---------------------------------------------------
     { key = "kb_rep_enable", type = "string", default = "1",

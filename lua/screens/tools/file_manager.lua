@@ -1,6 +1,7 @@
 -- File Manager: Browse and manage files on LittleFS and SD card
--- TAB: switch storage, ENTER: open/actions (images: view),
--- M: actions menu for current item, BACKSPACE: go up, Q: quit
+-- S (or TAB from the remote tool): switch storage, ENTER: open
+-- (images: view), M: actions menu for the focused item, BACKSPACE: up
+-- one level, or back out of the screen at a storage root.
 -- Two layouts: list (default, hover-preview the image bottom-right) and
 -- grid (icons + inline image thumbnails). The active layout is persisted
 -- in the `fm_view` NVS pref and toggled via the Alt+M global menu.
@@ -10,7 +11,7 @@ local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 local focus_mod = require("ezui.focus")
-local icons = require("ezui.icons")
+local dl = require("ezui.dl")
 local apps = require("services.apps")
 
 local FileMgr = { title = "Files" }
@@ -46,16 +47,16 @@ if not node_mod.handler("thumb_overlay") then
             local by = y + h - box_h - 4
 
             -- Frame (drawn even while loading so the user sees the intent)
-            d.fill_rect(bx, by, box_w, box_h, theme.color("SURFACE"))
-            d.draw_rect(bx, by, box_w, box_h, theme.color("ACCENT"))
+            dl.ring(d, bx - 2, by - 2, box_w + 4, box_h + 4, 2,
+                dl.c("ACCENT"), dl.c("S1"), 2)
 
             if not preview_data then
-                theme.set_font("tiny_aa")
+                dl.font("mono")
                 local msg = "..."
                 local tw = theme.text_width(msg)
                 d.draw_text(bx + math.floor((box_w - tw) / 2),
                             by + math.floor(box_h / 2) - 4,
-                            msg, theme.color("TEXT_MUTED"))
+                            msg, dl.c("MUTED"))
                 return
             end
 
@@ -213,23 +214,24 @@ local function clear_thumb_cache()
     thumb_gen = thumb_gen + 1
 end
 
--- Extension-badge colors so the tile gives a hint about the file type
--- without needing a full icon set. Falls back to a neutral grey for the
--- long tail of less-common extensions.
-local EXT_COLORS = {
-    -- text-like
-    TXT = 0x7BCF, MD = 0x7BCF, LOG = 0x7BCF, JSON = 0x7BCF, CSV = 0x7BCF,
-    -- code
-    LUA = 0x4ED4, C = 0x4ED4, H = 0x4ED4, CPP = 0x4ED4, PY = 0x4ED4, SH = 0x4ED4,
-    -- audio
-    WAV = 0xFBE0, MP3 = 0xFBE0, OGG = 0xFBE0,
-    -- archive
-    ZIP = 0xC618, GZ = 0xC618, TAR = 0xC618,
-    -- binary / firmware
-    BIN = 0x4208, ELF = 0x4208, FW = 0x4208,
-    -- maps / app-specific
-    TDMAP = 0x07E0, EZTRACK = 0x07E0,
+-- Pixel icon per file kind, shared by the list rows and grid tiles.
+-- Unknown extensions use the plain page.
+local EXT_ICONS = {
+    TXT = "file_text", MD = "file_text", LOG = "log", JSON = "code",
+    CSV = "file_text", CFG = "file_text", INI = "file_text",
+    LUA = "code", C = "code", H = "code", CPP = "code", PY = "code",
+    SH = "terminal", HTML = "code", JS = "code",
+    WAV = "audio", MP3 = "audio", OGG = "audio", RAW = "audio",
+    JPG = "image", JPEG = "image", PNG = "image", BMP = "image",
+    ZIP = "package", GZ = "package", TAR = "package", EZPKG = "package",
+    BIN = "file", ELF = "file", FW = "file",
+    TDMAP = "map", EZTRACK = "nav",
 }
+
+local function icon_for(name, is_dir)
+    if is_dir then return "folder" end
+    return EXT_ICONS[get_ext(name)] or "file"
+end
 
 -- `file_tile` is the focusable grid cell. It carries enough metadata in
 -- its node table for on_press / on_long_press / draw to dispatch without
@@ -241,105 +243,65 @@ if not node_mod.handler("file_tile") then
 
         measure = function(n, mw, mh) return TILE_W, TILE_H end,
 
+        -- Tile: 48 px icon box with 5 px stepped corners, then the
+        -- name in Ark 10. Resting: S1 with a 1 px LINE ring and an accent
+        -- pixel icon; focused: accent fill with the accent-ink icon (the
+        -- desktop dock style). Images show their thumbnail in the box.
         draw = function(n, d, x, y, w, h)
             local focused = n._focused
-            local accent = theme.color("ACCENT")
-
-            -- Selection plate behind the whole tile. SURFACE_ALT keeps
-            -- the focus mark readable on both dark and light themes
-            -- without painting an opaque block.
-            if focused then
-                d.fill_round_rect(x, y, w, h, 6, theme.color("SURFACE_ALT"))
-                d.draw_round_rect(x, y, w, h, 6, accent)
-            end
-
-            -- Icon area: TILE_ICON x TILE_ICON, centered horizontally
-            -- near the top of the tile.
-            local icon_x = x + math.floor((w - TILE_ICON) / 2)
-            local icon_y = y + 4
+            local icon_x = x + (w - TILE_ICON) // 2
+            local icon_y = y + 2
             local kind = n._kind
 
-            if kind == "dir" then
-                local icon = icons.folder
-                if icon and icon.lg then
-                    local plate = icon.color or theme.color("ACCENT_DIM")
-                    local inset = icons._plate_inset or 4
-                    local pw = icons._plate_size or (TILE_ICON - 2 * inset)
-                    d.fill_round_rect(icon_x + inset - 1, icon_y + inset - 1,
-                                      pw + 2, pw + 2,
-                                      icons._plate_radius or 8, plate)
-                    d.draw_png(icon_x, icon_y, icon.lg)
-                    if icons._shim then
-                        d.draw_png(icon_x, icon_y, icons._shim)
-                    end
-                end
-            elseif kind == "image" then
+            if kind == "image" then
+                dl.ring(d, icon_x, icon_y, TILE_ICON, TILE_ICON, 5,
+                    focused and dl.c("ACCENT") or dl.c("LINE"), dl.c("S1"),
+                    focused and 2 or 1)
                 local thumb = request_thumb(n._file_path)
-                -- Background plate behind the thumbnail so transparent /
-                -- letterboxed images don't blend into the screen bg.
-                d.fill_round_rect(icon_x, icon_y, TILE_ICON, TILE_ICON,
-                                  4, theme.color("SURFACE"))
-                d.draw_round_rect(icon_x, icon_y, TILE_ICON, TILE_ICON,
-                                  4, theme.color("BORDER"))
                 if thumb and thumb.sprite then
-                    local tx = icon_x + math.floor((TILE_ICON - thumb.w) / 2)
-                    local ty = icon_y + math.floor((TILE_ICON - thumb.h) / 2)
-                    thumb.sprite:push(tx, ty)
+                    d.set_clip_rect(icon_x + 2, icon_y + 2, TILE_ICON - 4, TILE_ICON - 4)
+                    thumb.sprite:push(icon_x + (TILE_ICON - thumb.w) // 2,
+                        icon_y + (TILE_ICON - thumb.h) // 2)
+                    d.clear_clip_rect()
                 else
-                    -- Loading or failed placeholder: dotted dashes
-                    -- centered so the user knows a thumb is coming.
-                    theme.set_font("tiny_aa")
-                    local msg = thumb_failed[n._file_path] and "?" or "..."
-                    local tw = theme.text_width(msg)
-                    d.draw_text(icon_x + math.floor((TILE_ICON - tw) / 2),
-                                icon_y + math.floor(TILE_ICON / 2) - 4,
-                                msg, theme.color("TEXT_MUTED"))
+                    dl.icon(d, thumb_failed[n._file_path] and "file" or "image",
+                        icon_x + 16, icon_y + 16, dl.c("MUTED"))
                 end
             else
-                -- Extension badge: rounded rect with the upper-case
-                -- extension. Long extensions are truncated to 4 chars
-                -- so the label still fits horizontally inside the plate.
-                local ext = n._ext or ""
-                if #ext > 4 then ext = ext:sub(1, 4) end
-                local plate = EXT_COLORS[ext] or theme.color("BORDER")
-                local inset = icons._plate_inset or 4
-                local pw = icons._plate_size or (TILE_ICON - 2 * inset)
-                d.fill_round_rect(icon_x + inset, icon_y + inset,
-                                  pw, pw,
-                                  icons._plate_radius or 8, plate)
-                if ext ~= "" then
-                    theme.set_font("tiny_aa", "bold")
-                    local tw = theme.text_width(ext)
-                    local fh = theme.font_height()
-                    d.draw_text(
-                        icon_x + math.floor((TILE_ICON - tw) / 2),
-                        icon_y + math.floor((TILE_ICON - fh) / 2),
-                        ext, theme.color("TEXT"))
+                if focused then
+                    dl.box(d, icon_x, icon_y, TILE_ICON, TILE_ICON, 5, dl.c("ACCENT"))
+                else
+                    dl.ring(d, icon_x, icon_y, TILE_ICON, TILE_ICON, 5,
+                        dl.c("LINE"), dl.c("S1"), 1)
+                end
+                local ic = kind == "dir" and (n._label == ".." and "back" or "folder")
+                    or (n._icon or "file")
+                dl.icon(d, ic, icon_x + 16, icon_y + 16,
+                    focused and dl.c("ACCENT_INK") or dl.c("ACCENT"))
+                -- Extension under the glyph in mono, so CSV vs TXT still
+                -- reads at a glance.
+                if kind == "file" and n._ext and n._ext ~= "" then
+                    dl.font("mono")
+                    local ext = n._ext:sub(1, 5)
+                    local ew = theme.text_width(ext)
+                    if ew < TILE_ICON - 6 then
+                        d.draw_text(icon_x + (TILE_ICON - ew) // 2,
+                            icon_y + TILE_ICON - theme.font_height() - 1, ext,
+                            focused and dl.c("ACCENT_INK") or dl.c("MUTED"))
+                    end
                 end
             end
 
-            -- Label below the icon. Two-line max via wrap-then-truncate
-            -- so file extensions don't get hidden when names are long.
-            theme.set_font("tiny_aa", focused and "bold" or "regular")
-            local label = n._label or ""
-            local fh = theme.font_height()
-            local label_y = y + 4 + TILE_ICON + 2
-            local max_w = w - 4
-            -- Truncate with ellipsis if the name doesn't fit a single
-            -- line at the tiny font size. The tile is too narrow to
-            -- justify a second line + the focused state already widens
-            -- the label slightly via the bold weight.
-            local lw = theme.text_width(label)
-            if lw > max_w then
-                local trimmed = label
-                while #trimmed > 1 and theme.text_width(trimmed .. "...") > max_w do
-                    trimmed = trimmed:sub(1, #trimmed - 1)
-                end
-                label = trimmed .. "..."
-                lw = theme.text_width(label)
+            -- Name below the box, truncated to one line.
+            dl.font(focused and "sec_b" or "sec")
+            local label = dl.ascii(n._label or "")
+            local max_w = w - 2
+            if theme.text_width(label) > max_w then
+                label = require("ezui.text").truncate(label, max_w)
             end
-            local lx = x + math.floor((w - lw) / 2)
-            d.draw_text(lx, label_y, label, theme.color("TEXT"))
+            local lw = theme.text_width(label)
+            d.draw_text(x + (w - lw) // 2, icon_y + TILE_ICON + 3, label,
+                focused and dl.c("TEXT") or dl.c("MUTED"))
         end,
 
         on_activate = function(n, key)
@@ -650,7 +612,7 @@ local function build_list_content(self, path, files)
     if path ~= "/fs/" and path ~= "/sd/" then
         content_items[#content_items + 1] = ui.list_item({
             title = "..",
-            compact = true,
+            icon = "back",
             on_press = function()
                 self:set_state({ path = get_parent(path) })
             end,
@@ -659,8 +621,8 @@ local function build_list_content(self, path, files)
 
     -- New folder action
     content_items[#content_items + 1] = ui.list_item({
-        title = "+ New Folder",
-        compact = true,
+        title = "New folder",
+        icon = "folder",
         on_press = function()
             prompt_name("New Folder", "", function(name)
                 ez.storage.mkdir(path .. name)
@@ -673,8 +635,8 @@ local function build_list_content(self, path, files)
         for _, f in ipairs(files) do
             if f.is_dir then
                 content_items[#content_items + 1] = ui.list_item({
-                    title = f.name .. "/",
-                    compact = true,
+                    title = f.name,
+                    icon = "folder",
                     on_press = function()
                         self:set_state({ path = path .. f.name .. "/" })
                     end,
@@ -688,7 +650,8 @@ local function build_list_content(self, path, files)
                 content_items[#content_items + 1] = ui.list_item({
                     title = f.name,
                     trailing = format_size(f.size),
-                    compact = true,
+                    icon = icon_for(f.name, false),
+                    no_chevron = true,
                     -- Extra fields read by FileMgr:update() to drive the hover preview
                     _file_path = full,
                     _is_image  = image,
@@ -700,12 +663,10 @@ local function build_list_content(self, path, files)
     end
 
     if not files or #files == 0 then
-        content_items[#content_items + 1] = ui.padding({ 20, 10, 10, 10 },
-            ui.text_widget("Empty directory", {
-                color = "TEXT_MUTED",
-                text_align = "center",
-            })
-        )
+        content_items[#content_items + 1] = ui.empty_state({
+            icon = "folder", title = "Empty folder",
+            body = "Alt+M for actions",
+        })
     end
 
     return ui.vbox({ gap = 0 }, content_items)
@@ -774,6 +735,7 @@ local function build_grid_content(self, path, files)
                     _label      = f.name,
                     _kind       = image and "image" or "file",
                     _ext        = get_ext(f.name),
+                    _icon       = icon_for(f.name, false),
                     _file_path  = full,
                     _is_image   = image,
                     on_press    = function() activate_file(self, path, f) end,
@@ -784,12 +746,10 @@ local function build_grid_content(self, path, files)
     end
 
     if #tiles == 0 then
-        return ui.padding({ 20, 10, 10, 10 },
-            ui.text_widget("Empty directory", {
-                color = "TEXT_MUTED",
-                text_align = "center",
-            })
-        )
+        return ui.empty_state({
+            icon = "folder", title = "Empty folder",
+            body = "Alt+M for actions",
+        })
     end
 
     local rows = {}
@@ -820,20 +780,20 @@ function FileMgr:build(state)
     end
     items[#items + 1] = ui.title_bar(display_path, { back = true })
 
-    -- Storage info bar
+    -- Storage line: FLASH / SD section label, then used / total in mono.
     local is_fs = path:sub(1, 4) == "/fs/"
     local info = is_fs and ez.storage.get_flash_info() or ez.storage.get_sd_info()
     local info_text
     if info then
         info_text = format_size(info.used_bytes) .. " / " .. format_size(info.total_bytes)
-            .. "  [TAB: " .. (is_fs and "SD" or "Flash") .. "]"
     else
-        info_text = (is_fs and "Flash" or "SD not available")
-            .. "  [TAB: " .. (is_fs and "SD" or "Flash") .. "]"
+        info_text = is_fs and "" or "not available"
     end
-    items[#items + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.text_widget(info_text, { color = "TEXT_MUTED", font = "tiny_aa" })
-    )
+    items[#items + 1] = ui.padding({ 4, 8, 2, 8 },
+        ui.hbox({ gap = 8 }, {
+            ui.section_label(is_fs and "Flash" or "SD card"),
+            ui.text_widget(info_text, { color = "MUTED", font = "mono" }),
+        }))
 
     -- List directory contents (sort directories first, then alphabetically).
     -- Both views share the same sort + filter so toggling preserves order.
@@ -866,6 +826,11 @@ function FileMgr:build(state)
             { type = "thumb_overlay" },
         })
     end
+
+    items[#items + 1] = ui.hint_bar({
+        { "enter", "open" }, { "M", "actions" },
+        { "S", is_fs and "SD" or "flash" }, { "back", "up" },
+    })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end
@@ -1036,12 +1001,12 @@ function FileMgr:menu()
 end
 
 function FileMgr:handle_key(key)
-    if key.special == "BACKSPACE" or key.special == "ESCAPE" then
+    if key.special == "ESCAPE" then
         return "pop"
     end
 
-    -- TAB: switch between /fs/ and /sd/
-    if key.special == "TAB" then
+    -- S (TAB from the remote tool): switch between /fs/ and /sd/
+    if key.special == "TAB" or key.character == "s" then
         local path = self._state.path or "/fs/"
         if path:sub(1, 4) == "/fs/" then
             self:set_state({ path = "/sd/", scroll = 0 })
@@ -1056,8 +1021,9 @@ function FileMgr:handle_key(key)
         local path = self._state.path or "/fs/"
         if path ~= "/fs/" and path ~= "/sd/" then
             self:set_state({ path = get_parent(path) })
+            return "handled"
         end
-        return "handled"
+        return "pop"
     end
 
     -- M: show the actions menu for the focused item (primary way to reach

@@ -64,8 +64,8 @@ node.register("sig_chart", {
 
     draw = function(n, d, x, y, w, h)
         -- Background
-        d.fill_rect(x, y, w, h, theme.color("SURFACE"))
-        d.draw_rect(x, y, w, h, theme.color("BORDER"))
+        d.fill_rect(x, y, w, h, theme.color("S1"))
+        d.draw_rect(x, y, w, h, theme.color("LINE"))
 
         local plot_x = x + CHART_LEFT_PAD
         local plot_y = y + CHART_TOP_PAD
@@ -85,7 +85,7 @@ node.register("sig_chart", {
         -- Reference lines + axis labels. Dashed horizontal lines at each
         -- guide-book threshold so the live trace can be read against the
         -- field-strength rubric at a glance.
-        theme.set_font("tiny_aa")
+        theme.set_font("mono")
         local label_x = x + 2
         for _, ref in ipairs(CHART_REFS) do
             local ry = y_for(ref.dbm)
@@ -136,7 +136,7 @@ node.register("sig_chart", {
 
         -- "Now" tick on the right edge so it's obvious which way time flows.
         d.fill_rect(plot_x + plot_w - 1, plot_y, 1, plot_h,
-            theme.color("TEXT_MUTED"))
+            theme.color("MUTED"))
     end,
 })
 
@@ -295,7 +295,7 @@ local function pick_contact(self)
         if #contacts == 0 then
             rows[#rows + 1] = ui.padding({ 20, 10, 10, 10 },
                 ui.text_widget("No contacts yet", {
-                    color = "TEXT_MUTED", text_align = "center",
+                    color = "MUTED", text_align = "center",
                 })
             )
         else
@@ -408,7 +408,7 @@ function Screen:build(state)
         }),
 
         ui.padding({ 0, 8, 0, 8 },
-            ui.text_widget(stats, { color = "TEXT_SEC", font = "tiny_aa" })
+            ui.text_widget(stats, { color = "MUTED", font = "mono" })
         ),
 
         ui.padding({ 2, 8, 6, 8 },
@@ -429,6 +429,7 @@ function Screen:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Signal Test", { back = true }),
         ui.scroll({ grow = 1 }, scroll_content),
+        ui.hint_bar({ { "enter", "choose" }, { "P", "purge" }, { "back", "back" } }),
     })
 end
 

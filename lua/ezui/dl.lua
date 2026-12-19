@@ -1,0 +1,580 @@
+-- ezui.dl: drawing kit for the design language ("accent on ink").
+--
+-- Shared by every ezui widget and the redesigned screens. Provides:
+--   * colour lookup over the theme tokens (INK, S1, S2, LINE, TEXT,
+--     MUTED, AMBER, RED, ACCENT, ACCENT_DEEP, ACCENT_INK);
+--   * font roles mapped onto the 1-bit firmware fonts (Ark Pixel 10/12
+--     for words, Cozette 6x13 for machine data, Spleen 16x32 clock). The
+--     C++ side swaps them for the Large text sizes;
+--   * stepped-corner boxes and 2 px focus rings: nothing is antialiased
+--     or alpha-blended, corners are cut 1, 2 or 5 px;
+--   * 16x16 1-bit pixel icons (ezui.pixel_icons) blitted in one call;
+--   * indicators: battery, signal bars, mesh mark, hop dots, node tiles,
+--     counters, badges, keycaps;
+--   * the top bar and key-hint bar, registered as node types
+--     "dl_top_bar" and "dl_hint_bar".
+--
+-- Geometry comes from theme.M (20 px top bar + 204 content + 16 px hint
+-- bar in Normal text; 26 + 20 in Large text).
+
+local theme = require("ezui.theme")
+local node  = require("ezui.node")
+
+local dl = {}
+
+-- Live metric accessors; theme.M changes with the text size.
+setmetatable(dl, { __index = function(_, k)
+    if k == "TOP_H" then return theme.M.TOP_H
+    elseif k == "HINT_H" then return theme.M.HINT_H
+    elseif k == "ROW_H" then return theme.M.ROW_H
+    elseif k == "ROW2_H" then return theme.M.ROW2_H
+    end
+end })
+
+-- ---------------------------------------------------------------------------
+-- Colours
+-- ---------------------------------------------------------------------------
+
+local ALIAS = { MINT = "ACCENT", MINT_INK = "ACCENT_INK", MINT_DEEP = "ACCENT_DEEP" }
+
+function dl.c(name)
+    return theme.color(ALIAS[name] or name)
+end
+
+-- ---------------------------------------------------------------------------
+-- Font roles
+-- ---------------------------------------------------------------------------
+
+local ROLES = {
+    body   = { "ark12", "regular" },  -- labels, body, buttons
+    title  = { "ark12", "bold" },     -- titles (bold = drawn twice)
+    sec    = { "ark10", "regular" },  -- secondary text, dock labels
+    sec_b  = { "ark10", "bold" },     -- focused dock label
+    empty  = { "ark10", "bold" },     -- empty-state titles ("10 doubled")
+    dialog = { "ark12", "bold" },     -- dialog titles
+    mono   = { "mono", "regular" },   -- machine data (Cozette 6x13)
+    clock  = { "large", "regular" },  -- Spleen 16x32
+}
+
+function dl.font(role)
+    local r = ROLES[role] or ROLES.body
+    theme.set_font(r[1], r[2])
+end
+
+-- Keep only printable ASCII; peer-supplied names would otherwise render
+-- as missing glyphs. See util.charset for the mapping policy.
+dl.ascii = require("util.charset").ascii
+
+-- Cozette (or Spleen 8x16 in Large text) drawn twice, 1 px apart, for
+-- the 2 px "bold" strokes the counters use.
+function dl.mono_bold(d, x, y, s, color)
+    d.draw_text(x, y, s, color)
+    d.draw_text(x + 1, y, s, color)
+end
+
+-- Cozette has a few non-ASCII glyphs (middle dot, minus, ellipsis...);
+-- Spleen 8x16, the Large text mono font, has none. Map them to ASCII
+-- while Large text is active.
+local LARGE_MONO_SUBS = {
+    ["\u{00B7}"] = "|", ["\u{2212}"] = "-", ["\u{2026}"] = "...",
+    ["\u{2014}"] = "-", ["\u{2019}"] = "'", ["\u{00D7}"] = "x",
+    ["\u{2039}"] = "<", ["\u{203A}"] = ">",
+}
+function dl.mono_text(s)
+    if theme.text_size ~= "large" then return s end
+    for k, v in pairs(LARGE_MONO_SUBS) do s = s:gsub(k, v) end
+    return s
+end
+
+-- Width of a mono string in the active size.
+function dl.mono_w(s)
+    dl.font("mono")
+    return theme.text_width(s)
+end
+
+-- ---------------------------------------------------------------------------
+-- Stepped boxes
+-- ---------------------------------------------------------------------------
+
+-- Per-row insets for each corner cut, from the top (or bottom) edge.
+local CUTS = {
+    [1] = { 1 },
+    [2] = { 2, 1 },
+    [5] = { 5, 3, 2, 1, 1 },
+}
+
+local function cut_for(r)
+    if not r or r <= 0 then return nil end
+    if r >= 5 then return CUTS[5] end
+    if r >= 2 then return CUTS[2] end
+    return CUTS[1]
+end
+
+-- Filled box with stepped corners. `r` is 0, 1, 2 or 5.
+function dl.box(d, x, y, w, h, r, color)
+    local cut = cut_for(r)
+    if not cut or w < 12 or h < 12 then
+        if cut and (w < 6 or h < 6) then cut = CUTS[1] end
+        if not cut then d.fill_rect(x, y, w, h, color); return end
+    end
+    local n = #cut
+    if h < n * 2 then n = h // 2 end
+    for i = 1, n do
+        local inset = cut[i]
+        d.fill_rect(x + inset, y + i - 1, w - inset * 2, 1, color)
+        d.fill_rect(x + inset, y + h - i, w - inset * 2, 1, color)
+    end
+    d.fill_rect(x, y + n, w, h - n * 2, color)
+end
+
+-- Per-row inset of a dl.box outline (same rules dl.box applies), as a
+-- function of the row index 0..h-1.
+local function box_insets(w, h, r)
+    local cut = cut_for(r)
+    if cut and (w < 12 or h < 12) and (w < 6 or h < 6) then cut = CUTS[1] end
+    local n = cut and #cut or 0
+    if h < n * 2 then n = h // 2 end
+    return function(i)
+        if i < n then return cut[i + 1] end
+        if i >= h - n then return cut[h - i] end
+        return 0
+    end
+end
+
+-- Stepped outline of thickness `t` (1 or 2): outer box in `color`,
+-- interior in `fill`. The interior is the outer shape eroded by `t` px
+-- (4-connected), so every corner step keeps a `t` px border in `color`;
+-- insetting a second stepped box by `t` instead left the 5 px corner
+-- with rows where the fill touched the background.
+function dl.ring(d, x, y, w, h, r, color, fill, t)
+    t = t or 2
+    dl.box(d, x, y, w, h, r, color)
+    local inset = box_insets(w, h, r)
+    local i = t
+    while i < h - t do
+        local m = 0
+        for k = -t, t do
+            local o = inset(i + k) - math.abs(k)
+            if o > m then m = o end
+        end
+        -- Merge the run of plain middle rows into one rect.
+        local j = i
+        if m == 0 then
+            while j + 1 < h - t do
+                local mm = 0
+                for k = -t, t do
+                    local o = inset(j + 1 + k) - math.abs(k)
+                    if o > mm then mm = o end
+                end
+                if mm ~= 0 then break end
+                j = j + 1
+            end
+        end
+        local ix = m + t
+        if w - ix * 2 > 0 then
+            d.fill_rect(x + ix, y + i, w - ix * 2, j - i + 1, fill)
+        end
+        i = j + 1
+    end
+end
+
+-- The one focus style: raised fill (S2) plus a 2 px accent ring.
+function dl.focus_box(d, x, y, w, h, r)
+    dl.ring(d, x, y, w, h, r or 2, dl.c("ACCENT"), dl.c("S2"), 2)
+end
+
+-- 1-pixel checker over a region, used to dim what sits behind dialogs
+-- and sheets. One 1-bit blit per row.
+local _checker = {}
+local function checker_row(w, phase)
+    local key = w * 2 + phase
+    local s = _checker[key]
+    if not s then
+        local nbytes = (w + 7) // 8
+        s = string.rep(string.char(phase == 0 and 0xAA or 0x55), nbytes)
+        _checker[key] = s
+    end
+    return s
+end
+
+function dl.checker(d, x, y, w, h, color)
+    local bw = ((w + 7) // 8) * 8
+    for i = 0, h - 1 do
+        local row = checker_row(bw, (y + i) % 2)
+        d.draw_bitmap_1bit(x, y + i, bw, 1, row, 1, color)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Pixel icons
+-- ---------------------------------------------------------------------------
+
+local icon_data = nil
+
+-- Names used by screens, the retired PNG set and the earlier
+-- solid set, mapped onto the drawn icons (board set plus
+-- tools/icons/pixel_icons_drawn.txt).
+local ICON_ALIAS = {
+    message = "msg", messages = "msg", messages20 = "msg", mail = "msg",
+    chat = "msg",
+    users = "ppl", contacts = "ppl", contacts20 = "ppl", people = "ppl",
+    globe = "map", pin = "map", pin20 = "map",
+    grid16 = "grid", grid20 = "grid", layers = "grid", more_horiz = "grid",
+    circle_dot = "ball",
+    paintbrush = "paint", square_pen = "pen", edit = "pen",
+    terminal = "terminal", keyboard = "kbd",
+    monitor = "monitor", display = "monitor", wallpaper = "image",
+    settings = "gear", accessibility = "acc",
+    radio_tower = "tower", navigation = "nav",
+    cloud_upload = "upload", rotate_cw = "rotate", rotate_ccw = "rotate",
+    games = "gamepad", text = "file_text", music = "audio", photo = "image",
+    store = "package", packages = "package", node = "home", battery = "power",
+    gps_track = "nav", tetris = "blocks", minesweeper = "bomb",
+    solitaire = "spade", breakout = "ball", shooter = "rocket",
+    wasteland = "skull", logs = "log",
+}
+
+-- Resolve an icon name to its bitmap, or nil.
+function dl.icon_bits(name)
+    icon_data = icon_data or require("ezui.pixel_icons")
+    if type(name) ~= "string" then return nil end
+    return icon_data[name] or icon_data[ICON_ALIAS[name] or ""]
+end
+
+function dl.has_icon(name)
+    return dl.icon_bits(name) ~= nil
+end
+
+-- Draw icon `name` (16x16) with its top-left at (x, y) in `fg`. The
+-- background is left untouched (the `bg` argument is accepted for the
+-- older signature and ignored). Returns 16, or nil for unknown names.
+function dl.icon(d, name, x, y, fg, bg)
+    local bits = dl.icon_bits(name)
+    if not bits then return nil end
+    d.draw_bitmap_1bit(x, y, 16, 16, bits, 1, fg)
+    return 16
+end
+
+-- Icon on a square tile (20 px, 28 px in Large text). `focused` uses the
+-- accent fill with the accent ink, otherwise S2 with an accent glyph.
+function dl.icon_tile(d, name, x, y, focused, size)
+    size = size or theme.M.TILE
+    local fill = focused and dl.c("ACCENT") or dl.c("S2")
+    dl.box(d, x, y, size, size, 2, fill)
+    local off = (size - 16) // 2
+    dl.icon(d, name, x + off, y + off,
+        focused and dl.c("ACCENT_INK") or dl.c("ACCENT"))
+end
+
+-- ---------------------------------------------------------------------------
+-- Indicators
+-- ---------------------------------------------------------------------------
+
+-- Outlined battery, 18 x 8 including the nub. Fill is accent normally,
+-- amber at or below 20 %, red at or below 10 %.
+function dl.battery(d, x, y, pct)
+    local line = dl.c("MUTED")
+    d.draw_rect(x, y, 16, 8, line)
+    d.fill_rect(x + 16, y + 2, 2, 4, line)
+    if pct then
+        local fill = dl.c("ACCENT")
+        if pct <= 10 then fill = dl.c("RED")
+        elseif pct <= 20 then fill = dl.c("AMBER") end
+        local w = math.floor(12 * math.max(0, math.min(100, pct)) / 100 + 0.5)
+        if w > 0 then d.fill_rect(x + 2, y + 2, w, 4, fill) end
+    end
+    return 18
+end
+
+-- Three rising 2 px bars, 10 px wide. `bars` 0..3.
+function dl.bars(d, x, y_bottom, bars)
+    for i = 1, 3 do
+        local h = 2 + i * 3
+        d.fill_rect(x + (i - 1) * 4, y_bottom - h, 2, h,
+            i <= (bars or 0) and dl.c("TEXT") or dl.c("LINE"))
+    end
+    return 10
+end
+
+-- Mesh mark: 6 x 6 accent square.
+function dl.mesh_mark(d, x, y)
+    d.fill_rect(x, y, 6, 6, dl.c("ACCENT"))
+    return 6
+end
+
+-- Hop legend: three 4 px squares, the first `hops` in accent and the
+-- rest in LINE (all grey = heard directly). Returns the width.
+function dl.hops(d, x, y, hops)
+    for i = 1, 3 do
+        d.fill_rect(x + (i - 1) * 6, y, 4, 4,
+            i <= (hops or 0) and dl.c("ACCENT") or dl.c("LINE"))
+    end
+    return 16
+end
+
+-- Node tile: first three characters of a node ID on S2 (amber = own node).
+function dl.node_tile(d, x, y, id, own)
+    local size = theme.M.TILE + 2
+    dl.box(d, x, y, size + 4, size, 2, own and dl.c("AMBER") or dl.c("S2"))
+    dl.font("mono")
+    local s = dl.ascii(id):sub(1, 3):upper()
+    local tw = theme.text_width(s)
+    d.draw_text(x + (size + 4 - tw) // 2, y + (size - theme.font_height()) // 2,
+        s, own and dl.c("INK") or dl.c("TEXT"))
+    return size + 4
+end
+
+-- Badge: a short status word in mono capitals on a 1 px outline.
+-- `tone` is "accent" (default), "amber", "red" or "muted".
+function dl.badge(d, x, y, word, tone)
+    local col = ({ amber = "AMBER", red = "RED", muted = "MUTED" })[tone] or "ACCENT"
+    col = dl.c(col)
+    dl.font("mono")
+    local s = dl.ascii(word):upper()
+    local w = theme.text_width(s) + 6
+    local h = theme.font_height() + 1
+    dl.box(d, x, y, w, h, 1, col)
+    dl.box(d, x + 1, y + 1, w - 2, h - 2, 0, dl.c("INK"))
+    d.draw_text(x + 3, y + 1, s, col)
+    return w
+end
+
+-- Counter pill: numbers only, 1..99 then "99+". `quiet` uses grey digits
+-- instead of accent. `fill` is the pill colour (S2 by default). With
+-- `cutout` a 2 px ring in that colour is drawn first so the pill reads
+-- as cut out of the tile it overlaps. Returns its width.
+function dl.counter_width(n)
+    local s = n > 99 and "99+" or tostring(n)
+    dl.font("mono")
+    return theme.text_width(s) + 1 + 6, s
+end
+
+function dl.counter(d, x, y, n, opts)
+    opts = opts or {}
+    local w, s = dl.counter_width(n)
+    local h = theme.M.COUNTER_H
+    if opts.cutout then
+        dl.box(d, x - 2, y - 2, w + 4, h + 4, 2, opts.cutout)
+    end
+    dl.box(d, x, y, w, h, 2, opts.fill or dl.c("S2"))
+    dl.font("mono")
+    dl.mono_bold(d, x + 3, y + (h - theme.font_height()) // 2, s,
+        opts.quiet and dl.c("MUTED") or dl.c("ACCENT"))
+    return w
+end
+
+-- Section label: mono capitals in the accent, optional count after it.
+function dl.section_label(d, x, y, text, count)
+    dl.font("mono")
+    local s = dl.ascii(text):upper()
+    d.draw_text(x, y, s, dl.c("ACCENT"))
+    if count then
+        d.draw_text(x + theme.text_width(s) + 6, y, tostring(count), dl.c("MUTED"))
+    end
+end
+
+-- Chevron ">" for navigating rows: 3 x 5 px, 2 px stroke.
+function dl.chevron(d, x, y, color)
+    for i = 0, 2 do
+        d.fill_rect(x + i, y + i, 2, 1, color)
+        d.fill_rect(x + i, y + 4 - i, 2, 1, color)
+    end
+end
+
+-- Back chevron "<" (5 x 9, 2 px stroke).
+function dl.back_chevron(d, x, y, color)
+    for i = 0, 4 do
+        d.fill_rect(x + 4 - i, y + i, 2, 1, color)
+        d.fill_rect(x + 4 - i, y + 8 - i, 2, 1, color)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Keycaps. Keys: "enter", "back", "lr" (trackball left/right), "ud", or
+-- any short string drawn as-is (e.g. "M", "Alt+S"). Symbols are drawn as
+-- pixel shapes so they read the same in Cozette and Spleen.
+-- ---------------------------------------------------------------------------
+
+local SYMBOL_W = { enter = 7, back = 9, lr = 11, ud = 11 }
+
+local function draw_symbol(d, k, x, y, fg, bg)
+    if k == "enter" then
+        -- Return arrow: stem down the right, shaft left, 3-step head.
+        d.fill_rect(x + 5, y, 2, 6, fg)
+        d.fill_rect(x + 2, y + 4, 4, 2, fg)
+        d.fill_rect(x + 1, y + 3, 1, 4, fg)
+        d.fill_rect(x, y + 4, 1, 2, fg)
+    elseif k == "back" then
+        -- Backspace: arrow-tipped tab with a 2 px gap cut out.
+        d.fill_triangle(x, y + 3, x + 3, y, x + 3, y + 6, fg)
+        d.fill_rect(x + 3, y, 6, 7, fg)
+        d.fill_rect(x + 5, y + 2, 2, 3, bg)
+    elseif k == "lr" then
+        d.fill_triangle(x, y + 3, x + 3, y, x + 3, y + 6, fg)
+        d.fill_triangle(x + 10, y + 3, x + 7, y, x + 7, y + 6, fg)
+    elseif k == "ud" then
+        d.fill_triangle(x + 2, y, x, y + 3, x + 4, y + 3, fg)
+        d.fill_triangle(x + 8, y + 6, x + 6, y + 3, x + 10, y + 3, fg)
+    end
+end
+
+function dl.keycap_width(k)
+    if SYMBOL_W[k] then return SYMBOL_W[k] + 6 end
+    dl.font("mono")
+    return theme.text_width(k) + 5
+end
+
+function dl.keycap(d, x, y, k)
+    local w = dl.keycap_width(k)
+    local h = theme.M.KEYCAP_H
+    local bg = dl.c("S1")
+    dl.ring(d, x, y, w, h, 1, dl.c("LINE"), bg, 1)
+    if SYMBOL_W[k] then
+        draw_symbol(d, k, x + 3, y + (h - 7) // 2, dl.c("TEXT"), bg)
+    else
+        dl.font("mono")
+        d.draw_text(x + 3, y + (h - theme.font_height()) // 2, k, dl.c("TEXT"))
+    end
+    return w
+end
+
+-- ---------------------------------------------------------------------------
+-- Top bar: left = back chevron + title, or a muted mono label; right =
+-- mesh count, Wi-Fi bars, battery, clock. Drawn by the screen manager for
+-- every screen and available as node type "dl_top_bar".
+-- ---------------------------------------------------------------------------
+
+function dl.draw_top_bar(d, x, y, w, h, n, st)
+    st = st or require("ezui.screen").status
+    d.fill_rect(x, y, w, h, dl.c("INK"))
+    if not n.no_line then
+        d.fill_rect(x, y + h - 1, w, 1, dl.c("LINE"))
+    end
+    dl.font("mono")
+    local fh = theme.font_height()
+    local ty = y + (h - 1 - fh) // 2
+    local mid = y + (h - 1) // 2
+
+    -- Right cluster, right to left.
+    local rx = x + w - 8
+    if st.time then
+        local tw = theme.text_width(st.time)
+        rx = rx - tw
+        d.draw_text(rx, ty, st.time, dl.c("TEXT"))
+        rx = rx - 6
+    end
+    if st.battery then
+        if st.charging then
+            rx = rx - 6
+            d.draw_text(rx, ty, "+", dl.c("ACCENT"))
+            rx = rx - 1
+        end
+        rx = rx - 18
+        dl.battery(d, rx, mid - 4, st.battery)
+        rx = rx - 6
+    end
+    if n.power_tag or st.power_tag then
+        local s = n.power_tag or st.power_tag
+        rx = rx - theme.text_width(s)
+        d.draw_text(rx, ty, s, dl.c("AMBER"))
+        rx = rx - 6
+    end
+    if st.wifi_bars then
+        rx = rx - 10
+        dl.bars(d, rx, mid + 5, st.wifi_bars)
+        rx = rx - 6
+    end
+    local mesh = n.mesh_count or n.mesh_nodes
+    if mesh then
+        local s = tostring(mesh)
+        rx = rx - theme.text_width(s)
+        d.draw_text(rx, ty, s, dl.c("TEXT"))
+        rx = rx - 2 - 6
+        dl.mesh_mark(d, rx, mid - 3)
+        rx = rx - 6
+    end
+    if n.input_tag or st.input_tag then
+        local s = n.input_tag or st.input_tag
+        rx = rx - theme.text_width(s)
+        d.draw_text(rx, ty, s, dl.c("TEXT"))
+        rx = rx - 6
+    end
+    if require("ezui.async").is_busy() then
+        -- Busy: a single accent square blinking at 2 Hz.
+        rx = rx - 6
+        if (ez.system.millis() // 250) % 2 == 0 then
+            d.fill_rect(rx, mid - 2, 4, 4, dl.c("ACCENT"))
+        end
+        rx = rx - 4
+        require("ezui.screen").invalidate()
+    end
+
+    -- Left side.
+    local lx = x + 8
+    if st.radio_ok == false then
+        d.draw_text(lx, ty, "!RF", dl.c("RED"))
+        lx = lx + theme.text_width("!RF") + 6
+    end
+    if n.back then
+        dl.back_chevron(d, lx, mid - 4, dl.c("ACCENT"))
+        lx = lx + 11
+    end
+    if n.title and n.title ~= "" then
+        dl.font("title")
+        local tfh = theme.font_height()
+        local title = dl.ascii(n.title)
+        if theme.text_width(title) > rx - lx - 4 then
+            title = require("ezui.text").truncate(title, rx - lx - 4)
+        end
+        d.draw_text(lx, y + (h - 1 - tfh) // 2, title, dl.c("TEXT"))
+    elseif n.label then
+        dl.font("mono")
+        local s = dl.ascii(n.label)
+        while #s > 0 and theme.text_width(s) > rx - lx - 4 do s = s:sub(1, -2) end
+        d.draw_text(lx, ty, s, dl.c("MUTED"))
+    end
+end
+
+node.register("dl_top_bar", {
+    measure = function(n, max_w, max_h)
+        return max_w, theme.M.TOP_H
+    end,
+    draw = function(n, d, x, y, w, h)
+        dl.draw_top_bar(d, x, y, w, h, n)
+    end,
+})
+
+-- ---------------------------------------------------------------------------
+-- Hint bar: boxed keycaps followed by what the key does.
+-- `hints` is a list of { key, label } pairs.
+-- ---------------------------------------------------------------------------
+
+function dl.draw_hint_bar(d, x, y, w, h, hints)
+    d.fill_rect(x, y, w, h, dl.c("INK"))
+    d.fill_rect(x, y, w, 1, dl.c("LINE"))
+    local hx = x + 8
+    local ky = y + 1 + (h - 1 - theme.M.KEYCAP_H) // 2
+    for _, hint in ipairs(hints or {}) do
+        local kw = dl.keycap_width(hint[1])
+        dl.font("mono")
+        local lw = theme.text_width(hint[2] or "")
+        if hx + kw + 4 + lw > x + w - 4 then break end
+        dl.keycap(d, hx, ky, hint[1])
+        hx = hx + kw + 4
+        dl.font("mono")
+        d.draw_text(hx, y + 1 + (h - 1 - theme.font_height()) // 2,
+            hint[2] or "", dl.c("MUTED"))
+        hx = hx + lw + 12
+    end
+end
+
+node.register("dl_hint_bar", {
+    measure = function(n, max_w, max_h)
+        return max_w, theme.M.HINT_H
+    end,
+    draw = function(n, d, x, y, w, h)
+        dl.draw_hint_bar(d, x, y, w, h, n.hints)
+    end,
+})
+
+return dl

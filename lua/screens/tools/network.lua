@@ -18,8 +18,12 @@
 -- user's focus and scroll survive across refreshes. Mirrors the
 -- approach used by screens/chat/contacts.lua's Nearby tab.
 
+-- millis() of the last ADVERT sent with P; nil until the first one.
+local last_manual_advert = nil
 local ui            = require("ezui")
-local icons         = require("ezui.icons")
+local dl            = require("ezui.dl")
+local theme         = require("ezui.theme")
+local node_mod      = require("ezui.node")
 local screen_mod    = require("ezui.screen")
 local contacts_svc  = require("services.contacts")
 
@@ -52,10 +56,10 @@ local function format_age(age_seconds)
     if type(age_seconds) ~= "number" or age_seconds < 0 then
         return "?"
     end
-    if age_seconds < 60         then return tostring(math.floor(age_seconds)) .. "s ago" end
-    if age_seconds < 60 * 60    then return tostring(math.floor(age_seconds / 60)) .. " min ago" end
-    if age_seconds < 24 * 3600  then return tostring(math.floor(age_seconds / 3600)) .. " h ago" end
-    return tostring(math.floor(age_seconds / 86400)) .. " d ago"
+    if age_seconds < 60         then return tostring(math.floor(age_seconds)) .. "s" end
+    if age_seconds < 60 * 60    then return tostring(math.floor(age_seconds / 60)) .. "m" end
+    if age_seconds < 24 * 3600  then return tostring(math.floor(age_seconds / 3600)) .. "h" end
+    return tostring(math.floor(age_seconds / 86400)) .. "d"
 end
 
 local function format_hops(hops)
@@ -145,10 +149,9 @@ local function open_info(node)
         local lines = {}
         local function add_field(label, value)
             if value == nil or value == "" then return end
-            lines[#lines + 1] = ui.padding({ 4, 12, 0, 12 },
-                ui.text_widget(label, { font = "small_aa", color = "TEXT_SEC" }))
-            lines[#lines + 1] = ui.padding({ 0, 12, 4, 12 },
-                ui.text_widget(value, { font = "small_aa", wrap = true }))
+            lines[#lines + 1] = ui.section_label(label)
+            lines[#lines + 1] = ui.padding({ 2, 8, 4, 8 },
+                ui.text_widget(value, { font = "mono", color = "TEXT", wrap = true }))
         end
 
         -- Role label drives the "what to do with this" actions
@@ -165,7 +168,7 @@ local function open_info(node)
             add_field("Pubkey", short)
         end
         add_field("Last seen",
-            (fresh.age_seconds and format_age(fresh.age_seconds)) or nil)
+            (fresh.age_seconds and (format_age(fresh.age_seconds) .. " ago")) or nil)
         if fresh.hops then add_field("Distance", format_hops(fresh.hops)) end
         if type(fresh.rssi) == "number" and fresh.rssi < 0 then
             add_field("Signal",
@@ -188,7 +191,7 @@ local function open_info(node)
                 title = already and "Already in contacts" or "Add as contact",
                 subtitle = already and "Open the Contacts app to manage"
                                    or "Save this node to your contacts list",
-                icon = icons.users,
+                icon = "ppl",
                 disabled = (not pkh) or already,
                 on_press = function()
                     if pkh and not already then
@@ -202,7 +205,7 @@ local function open_info(node)
             lines[#lines + 1] = ui.list_item({
                 title = "Join channel...",
                 subtitle = "Open the join form with a password prompt",
-                icon = icons.radio_tower,
+                icon = "tower",
                 disabled = (nm == ""),
                 on_press = function()
                     if nm == "" then return end
@@ -221,6 +224,7 @@ local function open_info(node)
         end
 
         items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, lines))
+        items[#items + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end
 
@@ -239,72 +243,92 @@ local function open_info_for(node)
     screen_mod.push(screen_mod.create(Info, {}))
 end
 
--- Build a section: a small header row followed by zero-or-more
--- list_item rows. Returns the items appended (so the caller can
--- vbox them with everything else).
-local function section(items, label, count, nodes_in_section, screen)
-    items[#items + 1] = ui.padding({ 8, 8, 2, 8 },
-        ui.text_widget(label .. " (" .. tostring(count) .. ")", {
-            font = "small_aa", color = "TEXT_SEC",
-        })
-    )
-    if count == 0 then
-        items[#items + 1] = ui.padding({ 2, 16, 4, 16 },
-            ui.text_widget("None heard yet.", {
-                font = "small_aa", color = "TEXT_MUTED",
-            })
-        )
+-- Node row per the Network board: 3-char node-id tile, name over a mono
+-- "33s | -26 dBm" line, hop squares and the hop word on the right.
+-- Two-line row height (34 px, 46 px in Large text).
+node_mod.register("net_node_row", {
+    focusable = true,
+    measure = function(n, max_w)
+        return max_w, theme.M.ROW2_H
+    end,
+    draw = function(n, d, x, y, w, h)
+        if n._focused then dl.focus_box(d, x, y, w, h, 2) end
+        local tw = dl.node_tile(d, x + 8, y + (h - theme.M.TILE - 2) // 2, n.id)
+        local lx = x + 8 + tw + 8
+
+        -- Right side: hop word, then the three hop squares before it.
+        dl.font("mono")
+        local fh = theme.font_height()
+        local hw = theme.text_width(n.hop_word)
+        local rx = x + w - 8 - hw
+        d.draw_text(rx, y + (h - fh) // 2, n.hop_word, dl.c("MUTED"))
+        rx = rx - 8 - 16
+        dl.hops(d, rx, y + h // 2 - 2, n.hops)
+        local avail = rx - 8 - lx
+
+        dl.font("body")
+        local bfh = theme.font_height()
+        local ty = y + (h - bfh - fh - 2) // 2
+        local title = n.name
+        if theme.text_width(title) > avail then
+            title = require("ezui.text").truncate(title, avail)
+        end
+        d.draw_text(lx, ty, title, dl.c("TEXT"))
+        dl.font("mono")
+        local sub = dl.mono_text(n.sub)
+        while #sub > 0 and theme.text_width(sub) > avail do sub = sub:sub(1, -2) end
+        d.draw_text(lx, ty + bfh + 2, sub, dl.c("MUTED"))
+    end,
+    on_activate = function(n)
+        if n.on_press then n.on_press() end
+        return "handled"
+    end,
+})
+
+local DOT = " \u{00B7} "
+
+-- One section: accent mono label with its count, then the node rows or
+-- a muted "None heard yet" line.
+local function section(items, label, nodes_in_section)
+    items[#items + 1] = ui.section_label(label, { count = #nodes_in_section })
+    if #nodes_in_section == 0 then
+        items[#items + 1] = ui.padding({ 4, 8, 6, 8 },
+            ui.text_widget("None heard yet", { font = "ark10", color = "MUTED" }))
         return
     end
 
     for _, n in ipairs(nodes_in_section) do
         local name = ascii_safe(n.name or "")
         if name == "" then name = "(unnamed)" end
-        local sub_parts = {}
-        sub_parts[#sub_parts + 1] = format_age(n.age_seconds or 0)
-        local h = format_hops(n.hops)
-        if h ~= "" then sub_parts[#sub_parts + 1] = h end
+        local sub = format_age(n.age_seconds or 0)
         if type(n.rssi) == "number" and n.rssi < 0 then
-            sub_parts[#sub_parts + 1] = tostring(math.floor(n.rssi)) .. "dBm"
+            sub = sub .. DOT .. "\u{2212}" .. tostring(math.floor(-n.rssi)) .. " dBm"
+        else
+            sub = sub .. DOT .. ((n.hops or 0) <= 0 and "direct" or format_hops(n.hops))
         end
-        -- The bullet character lives outside the bitmap font's ASCII
-        -- range, so use the existing pipe convention used elsewhere
-        -- in status strips.
-        local subtitle = table.concat(sub_parts, "  |  ")
-
-        items[#items + 1] = ui.list_item({
-            title    = name,
-            subtitle = subtitle,
-            icon     = icons.radio_tower,
+        local id = (n.pub_key_hex or name):sub(1, 3)
+        items[#items + 1] = {
+            type = "net_node_row",
+            id = id, name = name, sub = sub,
+            hops = math.min(3, math.max(0, n.hops or 0)),
+            hop_word = (n.hops or 0) <= 0 and "direct" or format_hops(n.hops),
             on_press = function() open_info_for(n) end,
-        })
+        }
     end
 end
 
 function Network:build(state)
     local groups = gather_grouped()
-    local items = {}
-    items[#items + 1] = ui.title_bar("Network", { back = true })
-
     local list_items = {}
-    section(list_items, "Repeaters",     #groups.repeaters, groups.repeaters, self)
-    section(list_items, "Room servers",  #groups.rooms,     groups.rooms,     self)
-    section(list_items, "Other clients", #groups.others,    groups.others,    self)
+    section(list_items, "Repeaters",     groups.repeaters)
+    section(list_items, "Room servers",  groups.rooms)
+    section(list_items, "Other clients", groups.others)
 
-    if #groups.repeaters == 0 and #groups.rooms == 0 and #groups.others == 0 then
-        list_items[#list_items + 1] = ui.padding({ 12, 16, 4, 16 },
-            ui.text_widget("No nodes heard yet. Stay near the antenna and "
-                .. "wait for adverts to arrive.", {
-                font = "small_aa", color = "TEXT_MUTED", wrap = true,
-            })
-        )
-    end
-
-    items[#items + 1] = ui.scroll(
-        { grow = 1, scroll_offset = state.scroll or 0 },
-        ui.vbox({ gap = 0 }, list_items))
-
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    return ui.vbox({ gap = 0, bg = "BG" }, {
+        ui.scroll({ grow = 1, scroll_offset = state.scroll or 0 },
+            ui.vbox({ gap = 0 }, list_items)),
+        ui.hint_bar({ { "enter", "details" }, { "P", "advert" }, { "back", "back" } }),
+    })
 end
 
 function Network:on_enter()
@@ -342,6 +366,21 @@ end
 function Network:handle_key(key)
     if key.special == "BACKSPACE" or key.special == "ESCAPE" then
         return "pop"
+    end
+    -- P sends our own ADVERT now so nearby nodes (and their replies)
+    -- refresh this list without waiting for the announce interval.
+    if (key.character == "p" or key.character == "P") and not key.alt then
+        -- A held key repeats about every 60 ms and each ADVERT floods
+        -- the whole mesh, so allow one manual advert per 15 s.
+        local now = ez.system.millis()
+        if last_manual_advert and now - last_manual_advert < 15000 then
+            return "handled"
+        end
+        if ez.mesh.is_initialized() and ez.mesh.send_announce then
+            last_manual_advert = now
+            ez.mesh.send_announce()
+        end
+        return "handled"
     end
     return nil
 end

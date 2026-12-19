@@ -45,7 +45,10 @@ export const PREFS: PrefDef[] = [
     { key: "kb_backlight",  type: "int32", default: 0, min: 0, max: 255,
       description: "Keyboard backlight brightness" },
     { key: "accent_color",  type: "int32", default: 0,
-      description: "Accent colour (RGB565)" },
+      description: "Accent colour (RGB565, 0 = Mint)" },
+    { key: "text_size",     type: "string", default: "normal",
+      options: ["normal", "large"],
+      description: "UI text size (Display > Text size)" },
 
     // Wallpaper
     { key: "wallpaper",      type: "string", default: "synthwave",
@@ -154,14 +157,15 @@ export const TIMEZONES: Array<{ label: string; tz: string }> = [
     { label: "Sydney",                     tz: "AEST-10AEDT,M10.1.0,M4.1.0/3" },
 ];
 
-// Accent colour presets (sample of theme.ACCENT_PRESETS). RGB565 values.
+// Accent colour presets, mirroring theme.ACCENT_PRESETS in
+// lua/ezui/theme.lua. RGB565 values; 0 selects Mint, the device default.
 export const ACCENT_PRESETS: Array<{ label: string; rgb565: number }> = [
-    { label: "Default",  rgb565: 0 },
-    { label: "Cyan",     rgb565: 0x07ff },
-    { label: "Magenta",  rgb565: 0xf81f },
-    { label: "Amber",    rgb565: 0xfd20 },
-    { label: "Green",    rgb565: 0x07e0 },
-    { label: "Red",      rgb565: 0xf800 },
+    { label: "Mint",    rgb565: 0 },
+    { label: "Sky",     rgb565: 0x865f },
+    { label: "Iris",    rgb565: 0xad3f },
+    { label: "Orchid",  rgb565: 0xe51e },
+    { label: "Lime",    rgb565: 0xc74e },
+    { label: "Frost",   rgb565: 0xd71d },
 ];
 
 // key_map grammar, mirroring parse_key_map() in

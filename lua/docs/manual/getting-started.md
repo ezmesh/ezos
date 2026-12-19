@@ -1,7 +1,20 @@
 # Getting started
 
-ezOS boots straight to the desktop. Four shortcuts cover the most
-common tasks: Messages, Contacts, Map, and More (the full app menu).
+ezOS boots straight to the desktop. It shows the time and date, a
+mesh summary (nodes heard, plus hops and signal of the last one heard
+when it has a live signal reading), and a dock of four shortcuts:
+Messages, Contacts, Map, and Menu (the full app menu). A number on
+the Messages tile counts unread direct messages.
+Move between them with the trackball or left/right, press Enter to
+open one, or press M for the menu.
+
+Every screen draws with pixel fonts: Ark Pixel (TakWolf, SIL Open Font
+License) for words, Cozette (MIT license) for numbers and status text,
+and Spleen (BSD license) for the clock and Large text. To make the text
+bigger, turn on Menu > Settings > Display > Large text. Pick the accent
+colour (Mint, Sky, Iris, Orchid, Lime or Frost) under Display > Accent
+colour. The license texts ship in the source tree
+under `src/fonts/LICENSES/`.
 
 ## First boot
 

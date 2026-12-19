@@ -257,7 +257,7 @@ end
 local function status_section(state)
     local nodes = {}
     nodes[#nodes + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Current build", { color = "ACCENT", font = "small_aa" }))
+        ui.text_widget("Current build", { color = "ACCENT", font = "ark12" }))
 
     local info = ez.system.get_firmware_info() or {}
     local cur = current_sha() or "(no SHA embedded)"
@@ -272,14 +272,14 @@ local function status_section(state)
         nodes[#nodes + 1] = ui.padding({ 0, 8, 6, 8 },
             ui.text_widget(
                 "Local dev build -- no downgrade detection.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
     end
 
     if state.manifest then
         local ch = CHANNELS[state.channel] or CHANNELS[1]
         nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
             ui.text_widget("Latest on " .. ch.tag,
-                { color = "ACCENT", font = "small_aa" }))
+                { color = "ACCENT", font = "ark12" }))
 
         local latest = state.manifest.short_sha or short(state.manifest.sha)
         local m_ver = state.manifest.version or ""
@@ -292,7 +292,7 @@ local function status_section(state)
         if built ~= "" then
             nodes[#nodes + 1] = ui.padding({ 0, 8, 6, 8 },
                 ui.text_widget("built " .. built,
-                    { color = "TEXT_MUTED", font = "small_aa" }))
+                    { color = "TEXT_MUTED", font = "ark12" }))
         end
 
         local up_to_date = (cur ~= "(no SHA embedded)") and
@@ -300,14 +300,14 @@ local function status_section(state)
         if up_to_date then
             nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
                 ui.text_widget("Up to date.",
-                    { color = "TEXT_MUTED", font = "small_aa" }))
+                    { color = "TEXT_MUTED", font = "ark12" }))
         elseif is_downgrade(state) then
             nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
                 ui.text_widget(
                     "! Older build than running firmware.\n" ..
                     "Installing will downgrade. Could also be a " ..
                     "MITM serving an old signed manifest.",
-                    { wrap = true, color = "ACCENT", font = "small_aa" }))
+                    { wrap = true, color = "ACCENT", font = "ark12" }))
         end
     end
 
@@ -345,13 +345,13 @@ local function confirm_section(self, state)
     end
     nodes[#nodes + 1] = ui.padding({ 8, 8, 4, 8 },
         ui.text_widget(what .. " The new firmware is downloaded and verified.",
-            { wrap = true, color = "ACCENT", font = "small_aa" }))
+            { wrap = true, color = "ACCENT", font = "ark12" }))
 
     if not state.pt_differs then
         nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_widget("Keeping the current bootloader is safe; the new " ..
                 "firmware runs on it.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
         nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
             ui.button("Keep bootloader (safe)", {
                 on_press = function() confirm_system(me, "keep") end,
@@ -360,7 +360,7 @@ local function confirm_section(self, state)
         nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_widget("The new firmware needs the new layout. The safe " ..
                 "route is the USB web flasher.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
     end
 
     nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
@@ -392,7 +392,7 @@ local function progress_section(state)
     if phase == "error" then
         nodes[#nodes + 1] = ui.padding({ 8, 8, 4, 8 },
             ui.text_widget("Update failed: " .. (state.progress_error or "?"),
-                { wrap = true, color = "ACCENT", font = "small_aa" }))
+                { wrap = true, color = "ACCENT", font = "ark12" }))
     elseif phase == "end" then
         nodes[#nodes + 1] = ui.padding({ 8, 8, 2, 8 },
             ui.progress(1.0, { height = 10 }))
@@ -400,7 +400,7 @@ local function progress_section(state)
             ui.text_widget("Download complete -- " ..
                 format_bytes(state.progress_bytes) ..
                 ". Reboot to apply.",
-                { wrap = true, color = "ACCENT", font = "small_aa" }))
+                { wrap = true, color = "ACCENT", font = "ark12" }))
     else
         -- Compute progress fraction from manifest size
         local total = state.manifest and (state.manifest.full_size or state.manifest.size) or 0
@@ -414,7 +414,7 @@ local function progress_section(state)
             ui.text_widget("Downloading: " ..
                 format_bytes(state.progress_bytes) ..
                 (total > 0 and (" / " .. format_bytes(total)) or ""),
-                { color = "TEXT_MUTED", font = "small_aa" }))
+                { color = "TEXT_MUTED", font = "ark12" }))
     end
 
     return nodes
@@ -430,7 +430,7 @@ function FirmwareUpdate:build(state)
 
     if not state.installing and not pending and state.progress_phase ~= "confirm" then
         content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-            ui.text_widget("Release channel", { color = "ACCENT", font = "small_aa" }))
+            ui.text_widget("Release channel", { color = "ACCENT", font = "ark12" }))
         local me = self
         content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
             ui.dropdown(CHANNELS, {
@@ -448,11 +448,11 @@ function FirmwareUpdate:build(state)
         local ch = CHANNELS[state.channel] or CHANNELS[1]
         content[#content + 1] = ui.padding({ 12, 12, 12, 12 },
             ui.text_widget("Checking " .. ch.tag .. "...",
-                { color = "TEXT_MUTED", font = "small_aa" }))
+                { color = "TEXT_MUTED", font = "ark12" }))
     elseif state.error then
         content[#content + 1] = ui.padding({ 12, 12, 12, 12 },
             ui.text_widget(state.error,
-                { wrap = true, color = "ACCENT", font = "small_aa" }))
+                { wrap = true, color = "ACCENT", font = "ark12" }))
     else
         for _, n in ipairs(status_section(state)) do
             content[#content + 1] = n
@@ -480,6 +480,7 @@ function FirmwareUpdate:build(state)
                                 ui.title_bar("What's Changed", { back = true }),
                                 ui.scroll({ grow = 1 },
                                     ui.vbox({ gap = 0 }, items)),
+                                ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
                             })
                         end
                         function WN:handle_key(k)
@@ -528,6 +529,7 @@ function FirmwareUpdate:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Firmware Update", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

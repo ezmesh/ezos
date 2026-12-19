@@ -213,7 +213,7 @@ function screen._draw_toast(d)
 
     -- Geometry: full width, just below status bar. Body wraps to a
     -- second line if there's room.
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     local fh = theme.font_height()
     local pad = 4
     local has_body = t.body and t.body ~= ""
@@ -223,8 +223,11 @@ function screen._draw_toast(d)
     local w = theme.SCREEN_W - 8
     local x = 4
 
-    d.fill_round_rect(x, y, w, h, 6, theme.color("SURFACE"))
-    d.draw_round_rect(x, y, w, h, 6, theme.color("ACCENT"))
+    -- Design toast: S2 sheet with a 1 px LINE outline, stepped corners
+    -- and a 2 px accent bar on the left edge.
+    local dl = require("ezui.dl")
+    dl.ring(d, x, y, w, h, 2, theme.color("LINE"), theme.color("S2"), 1)
+    d.fill_rect(x + 3, y + 4, 2, h - 8, theme.color("ACCENT"))
 
     local tx = x + 8
     local ty = y + pad
@@ -238,7 +241,7 @@ function screen._draw_toast(d)
     -- The "ALT+ENTER" prefix matches the key gate in handle_input --
     -- bare ENTER would dismiss the toast without invoking the action.
     if t.action and t.action.label then
-        local hint = "ALT+ENTER " .. t.action.label
+        local hint = "Alt+Enter " .. t.action.label
         local hw = theme.text_width(hint)
         d.draw_text(x + w - hw - 8, y + h - fh - pad, hint,
             theme.color("ACCENT"))
@@ -259,7 +262,7 @@ function screen._draw_lock_overlay(d)
     local ok, lock_svc = pcall(require, "services.input_lock")
     if not ok or not lock_svc.is_locked() then return end
 
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     local fh = theme.font_height()
     local pad = 4
     local h = fh + pad * 2
@@ -378,11 +381,26 @@ end
 -- Draw the global status bar. Called by render() before flushing.
 -- ``transparent`` lets the active screen request a dithered background so
 -- the wallpaper underneath shows through (desktop only, currently).
-function screen._draw_status_bar(d, title, transparent)
+--
+-- ``extras`` is an optional table from the screen definition's
+-- ``status_extras(inst)`` hook. Recognised keys: ``left_label`` (replaces
+-- the short node ID on the left), ``mesh_nodes`` (heard-node count) and
+-- ``mesh_bars`` (0..3 LoRa signal bars) and ``hide_title`` (skip the
+-- centred screen title). They are cleared every frame so
+-- a value set by one screen never leaks onto the next.
+function screen._draw_status_bar(d, title, transparent, extras)
     local s = screen.status
     for k, v in pairs(s) do _status_node[k] = v end
-    _status_node.title = title
+    -- Root screen: node name on the left. Anything pushed on top: back
+    -- chevron plus the screen title (design top bar).
+    local is_root = #screen.stack <= 1
+    _status_node.back = not is_root
+    _status_node.title = (not is_root and not (extras and extras.hide_title)) and title or nil
     _status_node.transparent = transparent and true or nil
+    _status_node.left_label = extras and extras.left_label or nil
+    _status_node.label = is_root and (_status_node.left_label or s.node_id) or nil
+    _status_node.mesh_nodes = extras and extras.mesh_nodes or nil
+    _status_node.mesh_bars  = extras and extras.mesh_bars or nil
     node.draw(_status_node, d, 0, 0, theme.SCREEN_W, theme.STATUS_H)
 end
 
@@ -848,7 +866,12 @@ function screen.render()
     -- Draw the global status bar on top (unless the screen opted out)
     if not (inst._def and inst._def.fullscreen) then
         local translucent = inst._def and inst._def.transparent_status
-        screen._draw_status_bar(d, inst.title, translucent)
+        local extras = nil
+        if inst._def and inst._def.status_extras then
+            local ok, res = pcall(inst._def.status_extras, inst)
+            if ok then extras = res end
+        end
+        screen._draw_status_bar(d, inst.title, translucent, extras)
     end
 
     -- Screensaver overlay (drawn on top of the screen content)

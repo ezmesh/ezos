@@ -50,7 +50,7 @@ function Time:build(state)
 
     -- Section: current time
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Current time", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Current time", { color = "ACCENT", font = "ark12" })
     )
 
     local sys_t = ez.system.get_time and ez.system.get_time()
@@ -58,11 +58,11 @@ function Time:build(state)
 
     content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
         ui.text_widget(format_time(sys_t, state.format_12h),
-            { font = "medium_aa", color = "TEXT" })
+            { font = "ark12", color = "TEXT" })
     )
     content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
         ui.text_widget(format_date(sys_t),
-            { font = "small_aa", color = "TEXT_SEC" })
+            { font = "ark12", color = "TEXT_SEC" })
     )
 
     -- Sync status line. Differentiates "clock is set, not from GPS"
@@ -74,15 +74,15 @@ function Time:build(state)
     elseif sys_t then
         sync_line = "Set (no GPS sync yet this boot)"
     else
-        sync_line = "Not set — waiting for GPS or manual set"
+        sync_line = "Not set -- waiting for GPS or manual set"
     end
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
-        ui.text_widget(sync_line, { font = "tiny_aa", color = "TEXT_MUTED" })
+        ui.text_widget(sync_line, { font = "ark10", color = "TEXT_MUTED" })
     )
 
     -- Section: format
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Format", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Format", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -95,12 +95,12 @@ function Time:build(state)
     )
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_widget("Affects the status-bar clock and this page.",
-            { font = "tiny_aa", color = "TEXT_MUTED" })
+            { font = "ark10", color = "TEXT_MUTED" })
     )
 
     -- Section: timezone
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Timezone", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Timezone", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -116,12 +116,12 @@ function Time:build(state)
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_widget(
             "DST transitions happen automatically for regions that observe it.",
-            { font = "tiny_aa", color = "TEXT_MUTED" })
+            { font = "ark10", color = "TEXT_MUTED" })
     )
 
     -- Section: GPS sync shortcut
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Source", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Source", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.list_item({
@@ -150,6 +150,7 @@ function Time:build(state)
         ui.title_bar("Time", { back = true }),
         ui.scroll({ grow = 1, scroll_offset = state._scroll or 0 },
             ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

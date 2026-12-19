@@ -70,6 +70,23 @@ FONTS = [
     FontSpec(ATK_BI,   17, 700, "InterAA17BoldItalic"),
 ]
 
+# Atkinson Hyperlegible Next (Braille Institute, SIL OFL 1.1), the variable
+# font from google/fonts ofl/atkinsonhyperlegiblenext, saved as
+# tools/fonts/AtkinsonHyperlegibleNext-wght.ttf. These are the fonts of the
+# 2026 design proposal (desk_style "new"): 11 px for secondary text and
+# dock labels, 13 px for labels and titles, 17 px bold for dialogs and
+# empty states. They live in their own `NextAA*` namespaces next to the
+# classic pack, so "classic" screens keep their exact look.
+NEXT_VAR = ATK_DIR / "AtkinsonHyperlegibleNext-wght.ttf"
+NEXT_FONTS = [
+    FontSpec(NEXT_VAR, 11, 400, "NextAA11"),
+    FontSpec(NEXT_VAR, 11, 500, "NextAA11Medium"),
+    FontSpec(NEXT_VAR, 11, 700, "NextAA11Bold"),
+    FontSpec(NEXT_VAR, 13, 400, "NextAA13"),
+    FontSpec(NEXT_VAR, 13, 700, "NextAA13Bold"),
+    FontSpec(NEXT_VAR, 17, 700, "NextAA17Bold"),
+]
+
 FIRST_CHAR = 0x20    # space
 LAST_CHAR  = 0x7E    # tilde
 
@@ -250,12 +267,19 @@ def emit(spec: FontSpec, glyphs: list[Glyph], alpha: bytes,
 
 
 def main() -> None:
-    missing = [s.ttf for s in FONTS if not s.ttf.exists()]
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--set", choices=["classic", "next", "all"], default="all",
+                    help="which font family to regenerate (default: all)")
+    args = ap.parse_args()
+    specs = {"classic": FONTS, "next": NEXT_FONTS,
+             "all": FONTS + NEXT_FONTS}[args.set]
+    missing = [s.ttf for s in specs if not s.ttf.exists()]
     if missing:
         names = ", ".join(str(p) for p in sorted(set(missing)))
         raise SystemExit(f"Source TTF(s) not found: {names}")
     print("Rasterising AA fonts")
-    for spec in FONTS:
+    for spec in specs:
         glyphs, alpha, ascent, y_adv = rasterise(spec)
         emit(spec, glyphs, alpha, ascent, y_adv)
     print("Done.")

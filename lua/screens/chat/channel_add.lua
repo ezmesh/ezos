@@ -4,17 +4,16 @@
 local ui = require("ezui")
 local channels_svc = require("services.channels")
 
-local ChannelAdd = { title = "Add Channel" }
+local ChannelAdd = { title = "Add channel" }
 
 function ChannelAdd:build(state)
     local items = {}
 
-    items[#items + 1] = ui.title_bar("Add Channel", { back = true })
 
     local form_items = {}
 
-    form_items[#form_items + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Channel Name", { font = "small_aa", color = "TEXT_SEC" })
+    form_items[#form_items + 1] = ui.padding({ 4, 0, 2, 0 },
+        ui.section_label("Channel name")
     )
     form_items[#form_items + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_input({
@@ -26,8 +25,8 @@ function ChannelAdd:build(state)
         })
     )
 
-    form_items[#form_items + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Password (optional)", { font = "small_aa", color = "TEXT_SEC" })
+    form_items[#form_items + 1] = ui.padding({ 4, 0, 2, 0 },
+        ui.section_label("Password (optional)")
     )
     form_items[#form_items + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_input({
@@ -41,7 +40,7 @@ function ChannelAdd:build(state)
 
     form_items[#form_items + 1] = ui.padding({ 4, 8, 4, 8 },
         ui.text_widget("All members must use the same name and password.", {
-            font = "small_aa",
+            font = "ark10",
             color = "TEXT_MUTED",
             wrap = true,
         })
@@ -50,12 +49,12 @@ function ChannelAdd:build(state)
     -- Error message
     if state.error then
         form_items[#form_items + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.text_widget(state.error, { font = "small_aa", color = "ERROR" })
+            ui.text_widget(state.error, { font = "ark12", color = "ERROR" })
         )
     end
 
     form_items[#form_items + 1] = ui.padding({ 8, 8, 8, 8 },
-        ui.button("Join Channel", {
+        ui.button("Join channel", {
             on_press = function()
                 local name = state.name or ""
                 local password = state.password or ""
@@ -90,7 +89,7 @@ function ChannelAdd:build(state)
     local content = ui.vbox({ gap = 0 }, form_items)
     items[#items + 1] = ui.scroll({ grow = 1 }, content)
 
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
 
 function ChannelAdd:handle_key(key)

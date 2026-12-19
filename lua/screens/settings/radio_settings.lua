@@ -161,7 +161,7 @@ function Radio:build(state)
     -- briefly drops + re-tunes) and persists `radio_freq_mhz` so
     -- boot.lua restores the choice on the next cold start.
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Band", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Band", { color = "ACCENT", font = "ark12" })
     )
 
     do
@@ -193,7 +193,7 @@ function Radio:build(state)
             "All nodes in your mesh must use the same band. " ..
             "Switching here re-tunes the radio immediately and the " ..
             "choice persists across reboots.",
-            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" }
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
         )
     )
 
@@ -201,7 +201,7 @@ function Radio:build(state)
     -- hard switch -- while Meshtastic is selected the device cannot see
     -- MeshCore traffic and vice versa. Frequency is preserved.
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Protocol", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Protocol", { color = "ACCENT", font = "ark12" })
     )
 
     do
@@ -232,7 +232,7 @@ function Radio:build(state)
             "MeshCore is the native ezOS protocol. Switching to " ..
             "Meshtastic re-tunes the radio (SF11 / BW250 / sync 0x2B); " ..
             "MeshCore traffic stops flowing until you switch back.",
-            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" }
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
         )
     )
 
@@ -240,7 +240,7 @@ function Radio:build(state)
     -- onboarding wizard uses the same key so a value picked there shows
     -- up here on first boot.
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("TX queue spacing", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("TX queue spacing", { color = "ACCENT", font = "ark12" })
     )
 
     do
@@ -271,13 +271,13 @@ function Radio:build(state)
             "Minimum gap between queued transmissions. Faster = more " ..
             "responsive but heavier on the channel; politer settings " ..
             "leave more air-time for neighbours.",
-            { wrap = true, color = "TEXT_MUTED", font = "tiny_aa" }
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
         )
     )
 
     -- Section: Auto-advert toggle + interval picker
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Auto-advert", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Auto-advert", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -314,13 +314,13 @@ function Radio:build(state)
         ui.text_widget(
             "Current: " .. interval_label(state.enabled
                 and INTERVAL_PRESETS[state.preset_idx].ms or 0),
-            { color = "TEXT_MUTED", font = "tiny_aa" }
+            { color = "TEXT_MUTED", font = "ark10" }
         )
     )
 
     -- Section: one-shot
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Manual", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Manual", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.list_item({
@@ -337,7 +337,7 @@ function Radio:build(state)
     if state.last_action then
         content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
             ui.text_widget(state.last_action, {
-                color = "TEXT_SEC", font = "tiny_aa",
+                color = "TEXT_SEC", font = "ark10",
             })
         )
     end
@@ -348,13 +348,14 @@ function Radio:build(state)
             "Adverts announce this node to the mesh. Disabled by default " ..
             "to keep a fresh device silent; enable to let neighbours " ..
             "discover you automatically.",
-            { color = "TEXT_MUTED", font = "tiny_aa", wrap = true }
+            { color = "TEXT_MUTED", font = "ark10", wrap = true }
         )
     )
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Radio", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

@@ -232,6 +232,7 @@ export class App {
         bindCheck("#f-ntp", "ntp_on");
         bindSelect("#f-theme", "theme");
         bindSelect("#f-accent", "accent_color", true);
+        bindSelect("#f-textsize", "text_size");
         bindNumber("#f-bright", "screen_bright");
         bindNumber("#f-volume", "audio_volume");
         bindCheck("#f-sounds", "ui_sounds_on");

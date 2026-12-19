@@ -10,21 +10,149 @@
 -- runs other tasks during the freeze, so the radio / mesh stay alive.
 
 local ui     = require("ezui")
-local icons  = require("ezui.icons")
+local dl       = require("ezui.dl")
+local theme    = require("ezui.theme")
+local node_mod = require("ezui.node")
+local text_mod = require("ezui.text")
 local dialog = require("ezui.dialog")
 
-local WiFi = { title = "WiFi" }
+local WiFi = { title = "Wi-Fi" }
 
 local PREF_SSID = "wifi_ssid"
 local PREF_PASS = "wifi_password"
 
-local function rssi_label(rssi)
-    if rssi == nil then return "" end
-    if rssi >= -55 then return "excellent" end
-    if rssi >= -67 then return "good" end
-    if rssi >= -75 then return "fair" end
-    return "weak"
+-- Signal judged as one word for the badge, with the badge tone.
+local function rssi_word(rssi)
+    if rssi == nil or rssi == 0 then return "NONE", "muted" end
+    if rssi >= -67 then return "GOOD", "accent" end
+    if rssi >= -75 then return "OK", "amber" end
+    return "WEAK", "red"
 end
+
+local function dbm(rssi)
+    -- Cozette's minus sign; dl.mono_text maps it to "-" in Large text.
+    return "\u{2212}" .. tostring(math.abs(math.floor(rssi or 0))) .. " dBm"
+end
+
+local DOT = " \u{00B7} "
+
+-- Network row per the Wi-Fi board: icon tile, name over a mono detail
+-- line, and a signal badge (or a short mono value) on the right.
+node_mod.register("wifi_net_row", {
+    focusable = true,
+    measure = function(n, max_w)
+        return max_w, theme.M.ROW2_H
+    end,
+    draw = function(n, d, x, y, w, h)
+        if n._focused then dl.focus_box(d, x, y, w, h, 2) end
+        local ts = theme.M.TILE
+        dl.icon_tile(d, n.icon or "wifi", x + 8, y + (h - ts) // 2, false, ts)
+        local lx = x + 8 + ts + 8
+        local rx = x + w - 8
+        dl.font("mono")
+        local fh = theme.font_height()
+        if n.badge then
+            local bw = theme.text_width(n.badge) + 6
+            dl.badge(d, rx - bw, y + (h - fh - 1) // 2, n.badge, n.tone)
+            rx = rx - bw - 8
+        elseif n.value then
+            local vw = theme.text_width(n.value)
+            d.draw_text(rx - vw, y + (h - fh) // 2, n.value, dl.c("MUTED"))
+            rx = rx - vw - 8
+        end
+        local avail = rx - lx
+        dl.font("body")
+        local bfh = theme.font_height()
+        local ty = y + (h - bfh - fh - 2) // 2
+        local t = n.title
+        if theme.text_width(t) > avail then t = text_mod.truncate(t, avail) end
+        d.draw_text(lx, ty, t, dl.c("TEXT"))
+        dl.font("mono")
+        local sub = dl.mono_text(n.sub or "")
+        while #sub > 0 and theme.text_width(sub) > avail do sub = sub:sub(1, -2) end
+        d.draw_text(lx, ty + bfh + 2, sub, dl.c("MUTED"))
+    end,
+    on_activate = function(n)
+        if n.on_press then n.on_press() end
+        return "handled"
+    end,
+})
+
+-- Wraps a subtree so it is drawn but contributes no focusable nodes
+-- (the focus walker only descends into `children`). Used to freeze the
+-- list behind the forget sheet.
+node_mod.register("wifi_inert", {
+    measure = function(n, max_w, max_h)
+        return node_mod.measure(n.inner, max_w, max_h)
+    end,
+    draw = function(n, d, x, y, w, h)
+        node_mod.draw(n.inner, d, x, y, w, h)
+    end,
+})
+
+-- Forget confirmation: 1 px checker dim over the screen and a bottom
+-- sheet with Cancel / Forget. Left/Right move between the buttons;
+-- Enter presses; Backspace (handled by the screen) cancels.
+node_mod.register("wifi_forget_sheet", {
+    focusable = true,
+    measure = function(n, max_w, max_h)
+        return max_w, max_h
+    end,
+    draw = function(n, d, x, y, w, h)
+        dl.checker(d, x, y, w, h, dl.c("INK"))
+        dl.font("dialog")
+        local tfh = theme.font_height()
+        dl.font("sec")
+        local sfh = theme.font_height()
+        local bh = theme.M.BTN_H
+        local sh = 10 + tfh + 4 + sfh + 12 + bh + 10
+        local sy = y + h - sh
+        dl.ring(d, x, sy, w, sh + 6, 5, dl.c("LINE"), dl.c("S1"), 1)
+        local tx = x + 12
+        dl.font("dialog")
+        local title = text_mod.truncate(n.title, w - 24)
+        d.draw_text(tx, sy + 10, title, dl.c("TEXT"))
+        dl.font("sec")
+        d.draw_text(tx, sy + 10 + tfh + 4, n.body, dl.c("MUTED"))
+
+        -- Buttons, right aligned: Cancel then Forget.
+        dl.font("title")
+        local labels = { "Cancel", "Forget" }
+        local widths = {}
+        local total = 0
+        for i, l in ipairs(labels) do
+            widths[i] = theme.text_width(l) + 32
+            total = total + widths[i]
+        end
+        local bx = x + w - 12 - total - 8
+        local by = sy + sh - 10 - bh
+        for i, l in ipairs(labels) do
+            local bw = widths[i]
+            if (n.sel or 1) == i then
+                dl.focus_box(d, bx, by, bw, bh, 2)
+            else
+                dl.ring(d, bx, by, bw, bh, 2, dl.c("LINE"), dl.c("S1"), 1)
+            end
+            dl.font("title")
+            local col = i == 2 and dl.c("RED") or dl.c("TEXT")
+            d.draw_text(bx + (bw - theme.text_width(l)) // 2,
+                by + (bh - theme.font_height()) // 2, l, col)
+            bx = bx + bw + 8
+        end
+    end,
+    on_key = function(n, key)
+        if key.special == "LEFT" or key.special == "UP" then
+            n.sel = 1; require("ezui.screen").invalidate(); return "handled"
+        elseif key.special == "RIGHT" or key.special == "DOWN" then
+            n.sel = 2; require("ezui.screen").invalidate(); return "handled"
+        end
+        return nil
+    end,
+    on_activate = function(n)
+        if (n.sel or 1) == 2 then n.on_forget() else n.on_cancel() end
+        return "handled"
+    end,
+})
 
 local function read_status()
     local connected = ez.wifi.is_connected and ez.wifi.is_connected() or false
@@ -182,82 +310,91 @@ end
 function WiFi:build(state)
     local content = {}
 
-    -- Status header.
     if state.connected then
-        content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
-            ui.text_widget("Connected", { color = "ACCENT", font = "small_aa" }))
-        content[#content + 1] = ui.padding({ 0, 8, 2, 8 },
-            ui.text_widget(state.ssid))
-        content[#content + 1] = ui.padding({ 0, 8, 2, 8 },
-            ui.text_widget(
-                state.ip .. "  --  " .. state.rssi .. " dBm  (" .. rssi_label(state.rssi) .. ")",
-                { color = "TEXT_MUTED", font = "small_aa" }))
-        content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.list_item({
-                title    = "Forget this network",
-                subtitle = "Disconnect and clear saved password",
-                icon     = icons.settings,
-                on_press = function() forget_current(self) end,
-            }))
+        local word, tone = rssi_word(state.rssi)
+        content[#content + 1] = ui.section_label("Connected")
+        content[#content + 1] = {
+            type  = "wifi_net_row",
+            icon  = "wifi",
+            title = dl.ascii(state.ssid),
+            sub   = state.ip .. DOT .. dbm(state.rssi),
+            badge = word, tone = tone,
+        }
+        content[#content + 1] = ui.list_item({
+            title       = "Forget network...",
+            icon        = "trash",
+            destructive = true,
+            no_chevron  = true,
+            on_press    = function() self:set_state({ forget = true }) end,
+        })
     else
-        content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
-            ui.text_widget("Not connected", { color = "ACCENT", font = "small_aa" }))
+        content[#content + 1] = ui.section_label("Not connected")
         local saved = ez.storage.get_pref(PREF_SSID, "")
         if saved and saved ~= "" then
-            content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-                ui.text_widget("Last used: " .. saved,
-                    { color = "TEXT_MUTED", font = "small_aa" }))
+            content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+                ui.text_widget("Last used: " .. dl.ascii(saved),
+                    { color = "MUTED", font = "ark10" }))
         end
     end
 
     if state.message then
         content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.text_widget(state.message, {
-                color = "TEXT_MUTED", font = "small_aa", wrap = true,
+            ui.text_widget(dl.ascii(state.message), {
+                color = "MUTED", font = "ark10", wrap = true,
             }))
     end
 
-    -- Scan trigger.
-    content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
-        ui.text_widget("Networks", { color = "ACCENT", font = "small_aa" }))
-    content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-        ui.list_item({
-            title    = state.scanning and "Scanning..." or "Scan for networks",
-            subtitle = state.scanning and "Hold tight (~2 s)"
-                                       or "Discover nearby access points",
-            icon     = icons.radio_tower,
-            on_press = function()
-                if not state.scanning then start_scan(self) end
-            end,
-        }))
+    content[#content + 1] = ui.section_label("Networks",
+        state.networks and { count = #state.networks } or nil)
+    content[#content + 1] = ui.list_item({
+        title    = state.scanning and "Scanning..." or "Scan for networks",
+        icon     = "search",
+        on_press = function()
+            if not state.scanning then start_scan(self) end
+        end,
+    })
 
-    -- Results list.
     if state.networks then
         if #state.networks == 0 then
             content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-                ui.text_widget("No networks found.",
-                    { color = "TEXT_MUTED", font = "small_aa" }))
+                ui.text_widget("No networks found",
+                    { color = "MUTED", font = "ark10" }))
         else
             for _, net in ipairs(state.networks) do
-                local subtitle = string.format("%d dBm  (%s)%s",
-                    net.rssi or 0,
-                    rssi_label(net.rssi),
-                    net.secure and "  - secured" or "  - open")
-                local trailing = (state.connected and net.ssid == state.ssid) and "Connected" or nil
-                content[#content + 1] = ui.list_item({
-                    title    = net.ssid,
-                    subtitle = subtitle,
-                    icon     = net.secure and icons.settings or icons.radio_tower,
-                    trailing = trailing,
+                local here = state.connected and net.ssid == state.ssid
+                local word, tone = rssi_word(net.rssi)
+                content[#content + 1] = {
+                    type  = "wifi_net_row",
+                    icon  = net.secure and "lock" or "wifi",
+                    title = dl.ascii(net.ssid),
+                    sub   = dbm(net.rssi) .. DOT .. (net.secure and "secured" or "open"),
+                    badge = here and "LIVE" or word,
+                    tone  = here and "accent" or tone,
                     on_press = function() tap_network(self, net) end,
-                })
+                }
             end
         end
     end
 
-    return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("WiFi", { back = true }),
+    local body = ui.vbox({ gap = 0, bg = "BG" }, {
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "choose" }, { "back", state.forget and "cancel" or "back" } }),
+    })
+    if not state.forget then return body end
+
+    return ui.zstack({}, {
+        { type = "wifi_inert", inner = body },
+        {
+            type = "wifi_forget_sheet",
+            title = "Forget " .. dl.ascii(state.ssid) .. "?",
+            body = "You'll need the password to reconnect.",
+            sel = 1,
+            on_cancel = function() self:set_state({ forget = false }) end,
+            on_forget = function()
+                self:set_state({ forget = false })
+                forget_current(self)
+            end,
+        },
     })
 end
 
@@ -271,7 +408,13 @@ function WiFi:on_exit()
 end
 
 function WiFi:handle_key(key)
-    if key.special == "BACKSPACE" or key.special == "ESCAPE" then return "pop" end
+    if key.special == "BACKSPACE" or key.special == "ESCAPE" then
+        if self._state.forget then
+            self:set_state({ forget = false })
+            return "handled"
+        end
+        return "pop"
+    end
     return nil
 end
 

@@ -77,16 +77,16 @@ function Passphrase:build(state)
 
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
         ui.text_widget(header_text(state.mode),
-            { color = "ACCENT", font = "small_aa" }))
+            { color = "ACCENT", font = "ark12" }))
 
     content[#content + 1] = ui.padding({ 4, 8, 8, 8 },
         ui.text_widget(intro_text(state.mode),
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
     if state.mode == "change" or state.mode == "remove" then
         content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
             ui.text_widget("Current passphrase",
-                { font = "small_aa", color = "TEXT_SEC" }))
+                { font = "ark12", color = "TEXT_SEC" }))
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_input({
                 value = state.old_pass or "",
@@ -99,7 +99,7 @@ function Passphrase:build(state)
         local label = state.mode == "unlock" and "Passphrase" or "New passphrase"
         content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
             ui.text_widget(label,
-                { font = "small_aa", color = "TEXT_SEC" }))
+                { font = "ark12", color = "TEXT_SEC" }))
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_input({
                 value = state.pass or "",
@@ -111,7 +111,7 @@ function Passphrase:build(state)
     if state.mode == "set" or state.mode == "change" then
         content[#content + 1] = ui.padding({ 4, 8, 2, 8 },
             ui.text_widget("Confirm",
-                { font = "small_aa", color = "TEXT_SEC" }))
+                { font = "ark12", color = "TEXT_SEC" }))
         content[#content + 1] = ui.padding({ 0, 8, 6, 8 },
             ui.text_input({
                 value = state.confirm or "",
@@ -123,7 +123,7 @@ function Passphrase:build(state)
     if state.message then
         content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
             ui.text_widget(state.message,
-                { wrap = true, font = "small_aa",
+                { wrap = true, font = "ark12",
                   color = state.is_error and "ERROR" or "ACCENT" }))
     end
 
@@ -162,6 +162,9 @@ function Passphrase:build(state)
         ui.title_bar(header_text(state.mode),
                      state.on_cancel and { back = true } or nil),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar(state.on_cancel
+            and { { "enter", "confirm" }, { "back", "cancel" } }
+            or { { "enter", "confirm" } }),
     })
 end
 

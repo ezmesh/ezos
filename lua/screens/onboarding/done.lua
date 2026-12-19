@@ -31,11 +31,11 @@ function Done:build(state)
             ui.padding({ 12, 14, 10, 14 },
                 ui.vbox({ gap = 6 }, {
                     ui.text_widget("You're ready to go.",
-                        { color = "ACCENT", font = "medium_aa" }),
+                        { color = "ACCENT", font = "ark12" }),
                     ui.text_widget(
                         "Settings can fine-tune any of these later. " ..
                         "Press ENTER to drop to the desktop.",
-                        { color = "TEXT", font = "small_aa", wrap = true }),
+                        { color = "TEXT", font = "ark12", wrap = true }),
                     ui.padding({ 12, 0, 0, 0 },
                         ui.button("Open desktop", {
                             on_press = function() self:_finish() end,
@@ -44,6 +44,7 @@ function Done:build(state)
                 })
             )
         ),
+        ui.hint_bar({ { "enter", "finish" } }),
     })
 end
 

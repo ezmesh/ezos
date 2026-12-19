@@ -21,12 +21,40 @@ Without a working trackball, turn on keyboard navigation (W A S D
 by default) in Settings > Accessibility. See "Accessibility and
 broken inputs".
 
+The bar at the bottom of a screen lists its keys: each boxed key is
+what to press, followed by what it does. The return arrow is Enter,
+the backspace shape is Backspace (back), and the two triangles are
+the trackball.
+
+## Dialogs
+
+Confirm, prompt and actions-menu dialogs open as a panel at the
+bottom of the screen; the screen behind stays visible through a
+dotted dim. In a confirm dialog the safe choice (Cancel) has focus
+first, so Enter on its own never deletes anything. Backspace cancels.
+In a text prompt Backspace deletes a character, and cancels once the
+field is empty.
+
 ## Lists and forms
 
 - Up / Down: move focus
 - Left / Right: switch between fields where applicable
 - Enter: activate the focused row or button
 - M: open the actions menu for the focused item (file manager, maps)
+
+## Files
+
+- Enter: open the folder or file (images open in the viewer)
+- M: actions for the focused file (rename, copy, transfer, delete)
+- S: switch between flash and the SD card
+- Backspace: up one folder; at the top of a storage, back out
+- Alt+M: switch between the list and the icon grid, new folder,
+  receive a file
+
+## System Log
+
+- F: follow new lines, R: reload, C: clear the log
+- D: clear a waiting crash dump (shown in a red banner)
 
 ## Map
 

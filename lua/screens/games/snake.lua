@@ -124,7 +124,7 @@ node.register("snake_field", {
         if not game then return end
 
         -- HUD strip: score on the left, hint on the right.
-        theme.set_font("tiny_aa")
+        theme.set_font("ark10")
         local hud_y = y
         d.fill_rect(x, hud_y, w, HUD_H, theme.color("SURFACE"))
         d.draw_text(x + 6, hud_y + 3, "Score: " .. game.score,
@@ -165,7 +165,7 @@ node.register("snake_field", {
         -- well on the small screen and doesn't hide the final state of
         -- the snake, which players want to see.
         if game.game_over then
-            theme.set_font("medium_aa", "bold")
+            theme.set_font("ark12", "bold")
             local msg = "Game Over"
             local mw = theme.text_width(msg)
             local mh = theme.font_height()

@@ -116,12 +116,12 @@ function HomeNode:_start_pair(info)
 end
 
 local function heading(text)
-    return ui.padding({ 10, 8, 4, 8 }, ui.text_widget(text, { color = "ACCENT", font = "small_aa" }))
+    return ui.padding({ 10, 8, 4, 8 }, ui.text_widget(text, { color = "ACCENT", font = "ark12" }))
 end
 
 local function note(text)
     return ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 end
 
 function HomeNode:_build_unpaired(state, c)
@@ -129,7 +129,7 @@ function HomeNode:_build_unpaired(state, c)
         local p = state.pairing
         c[#c + 1] = heading("Pairing with " .. p.info.name)
         c[#c + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget("Code: " .. hn.confirm_code(p.info.pub), { font = "medium_aa" }))
+            ui.text_widget("Code: " .. hn.confirm_code(p.info.pub), { font = "ark12" }))
         c[#c + 1] = note(p.code and
             "The node shows a code. If it matches, press PRG on the node " ..
             "(or type `pair ok` on its serial console)." or
@@ -233,10 +233,10 @@ function HomeNode:build(state)
     local c = {}
     if state.busy then
         c[#c + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget(state.busy, { color = "ACCENT", font = "small_aa" }))
+            ui.text_widget(state.busy, { color = "ACCENT", font = "ark12" }))
     elseif state.message then
         c[#c + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget(state.message, { wrap = true, font = "small_aa" }))
+            ui.text_widget(state.message, { wrap = true, font = "ark12" }))
     end
     if hn.get_node() then
         self:_build_paired(state, c)
