@@ -26,9 +26,7 @@ local function back_key(key)
 end
 
 -- File names and errors can come from an SD card; keep them drawable.
-local function ascii(s)
-    return (tostring(s or ""):gsub("[^\32-\126]", "?"))
-end
+local ascii = require("util.charset").ascii
 
 local function body(text)
     return ui.padding({ 4, 10, 4, 10 },

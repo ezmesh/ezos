@@ -62,10 +62,8 @@ function dl.font(role)
 end
 
 -- Keep only printable ASCII; peer-supplied names would otherwise render
--- as missing glyphs.
-function dl.ascii(s)
-    return (tostring(s or ""):gsub("[^\32-\126]", "?"))
-end
+-- as missing glyphs. See util.charset for the mapping policy.
+dl.ascii = require("util.charset").ascii
 
 -- Cozette (or Spleen 8x16 in Large text) drawn twice, 1 px apart, for
 -- the 2 px "bold" strokes the counters use.

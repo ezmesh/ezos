@@ -215,9 +215,10 @@ end
 -- names) where there's no upstream guarantee on character set, so
 -- sanitize centrally here rather than asking every call site to
 -- remember.
+local charset = require("util.charset")
 local function ascii_safe(s)
     if type(s) ~= "string" then return s end
-    return (s:gsub("[^\32-\126]", "?"))
+    return charset.ascii(s)
 end
 
 function notifications.post(opts)

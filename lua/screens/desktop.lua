@@ -278,9 +278,7 @@ end
 
 -- Keep only printable ASCII: node names come from NVS / peers and the
 -- bitmap fonts render anything else as a missing-glyph box.
-local function ascii(s)
-    return (tostring(s or ""):gsub("[^\32-\126]", "?"))
-end
+local ascii = require("util.charset").ascii
 
 -- Snapshot of everything the desktop displays. Polled at most every
 -- POLL_MS from draw() and from the on_enter interval so a full frame
