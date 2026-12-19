@@ -11,7 +11,7 @@
 #include <SD.h>
 #include <SPI.h>
 #include <Preferences.h>
-#include <ArduinoJson.h>
+#include "json_codec.h"
 #include <nvs.h>
 
 // @module ez.storage
@@ -1262,107 +1262,6 @@ LUA_FUNCTION(l_storage_get_flash_info) {
     return 1;
 }
 
-// Helper: Convert Lua value to JSON
-static void luaToJson(lua_State* L, int idx, JsonVariant json);
-static void luaTableToJson(lua_State* L, int idx, JsonVariant json) {
-    // Check if array or object by looking at keys
-    bool isArray = true;
-    lua_Integer maxIdx = 0;
-
-    lua_pushnil(L);
-    while (lua_next(L, idx) != 0) {
-        if (lua_type(L, -2) != LUA_TNUMBER || !lua_isinteger(L, -2)) {
-            isArray = false;
-            lua_pop(L, 2);
-            break;
-        }
-        lua_Integer i = lua_tointeger(L, -2);
-        if (i > maxIdx) maxIdx = i;
-        lua_pop(L, 1);
-    }
-
-    if (isArray && maxIdx > 0) {
-        JsonArray arr = json.to<JsonArray>();
-        for (lua_Integer i = 1; i <= maxIdx; i++) {
-            lua_rawgeti(L, idx, i);
-            JsonVariant elem = arr.add<JsonVariant>();
-            luaToJson(L, lua_gettop(L), elem);
-            lua_pop(L, 1);
-        }
-    } else {
-        JsonObject obj = json.to<JsonObject>();
-        lua_pushnil(L);
-        while (lua_next(L, idx) != 0) {
-            const char* key = lua_tostring(L, -2);
-            if (key) {
-                JsonVariant val = obj[key].to<JsonVariant>();
-                luaToJson(L, lua_gettop(L), val);
-            }
-            lua_pop(L, 1);
-        }
-    }
-}
-
-static void luaToJson(lua_State* L, int idx, JsonVariant json) {
-    int absIdx = lua_absindex(L, idx);
-    switch (lua_type(L, absIdx)) {
-        case LUA_TNIL:
-            json.set(nullptr);
-            break;
-        case LUA_TBOOLEAN:
-            json.set(lua_toboolean(L, absIdx) != 0);
-            break;
-        case LUA_TNUMBER:
-            if (lua_isinteger(L, absIdx)) {
-                json.set(lua_tointeger(L, absIdx));
-            } else {
-                json.set(lua_tonumber(L, absIdx));
-            }
-            break;
-        case LUA_TSTRING:
-            json.set(lua_tostring(L, absIdx));
-            break;
-        case LUA_TTABLE:
-            luaTableToJson(L, absIdx, json);
-            break;
-        default:
-            json.set(nullptr);
-            break;
-    }
-}
-
-// Helper: Convert JSON to Lua value
-static void jsonToLua(lua_State* L, JsonVariantConst json) {
-    if (json.isNull()) {
-        lua_pushnil(L);
-    } else if (json.is<bool>()) {
-        lua_pushboolean(L, json.as<bool>());
-    } else if (json.is<long long>()) {
-        lua_pushinteger(L, json.as<long long>());
-    } else if (json.is<double>()) {
-        lua_pushnumber(L, json.as<double>());
-    } else if (json.is<const char*>()) {
-        lua_pushstring(L, json.as<const char*>());
-    } else if (json.is<JsonArrayConst>()) {
-        JsonArrayConst arr = json.as<JsonArrayConst>();
-        lua_createtable(L, arr.size(), 0);
-        int i = 1;
-        for (JsonVariantConst elem : arr) {
-            jsonToLua(L, elem);
-            lua_rawseti(L, -2, i++);
-        }
-    } else if (json.is<JsonObjectConst>()) {
-        JsonObjectConst obj = json.as<JsonObjectConst>();
-        lua_createtable(L, 0, obj.size());
-        for (JsonPairConst kv : obj) {
-            jsonToLua(L, kv.value());
-            lua_setfield(L, -2, kv.key().c_str());
-        }
-    } else {
-        lua_pushnil(L);
-    }
-}
-
 // @lua ez.storage.json_encode(value) -> string
 // @brief Encode Lua value to JSON string
 // @description Converts a Lua value to a JSON string. Supports tables (converted
@@ -1380,16 +1279,7 @@ static void jsonToLua(lua_State* L, JsonVariantConst json) {
 // ez.storage.write_file("/save.json", json)
 // @end
 LUA_FUNCTION(l_storage_json_encode) {
-    LUA_CHECK_ARGC(L, 1);
-
-    JsonDocument doc;
-    JsonVariant root = doc.to<JsonVariant>();
-    luaToJson(L, 1, root);
-
-    String output;
-    serializeJson(doc, output);
-    lua_pushstring(L, output.c_str());
-    return 1;
+    return luaJsonEncode(L);
 }
 
 // @lua ez.storage.json_decode(json_string) -> value
@@ -1409,20 +1299,7 @@ LUA_FUNCTION(l_storage_json_encode) {
 // end
 // @end
 LUA_FUNCTION(l_storage_json_decode) {
-    LUA_CHECK_ARGC(L, 1);
-    const char* json = luaL_checkstring(L, 1);
-
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, json);
-
-    if (err) {
-        lua_pushnil(L);
-        lua_pushstring(L, err.c_str());
-        return 2;
-    }
-
-    jsonToLua(L, doc.as<JsonVariantConst>());
-    return 1;
+    return luaJsonDecode(L);
 }
 
 // @lua ez.storage.copy_file(src, dst) -> boolean

@@ -576,6 +576,20 @@ python ez_remote.py /dev/ttyACM0 -e \
 | `0x0A` | READ_FILE | `[path_len:2][path][offset:4][length:4]` |
 | `0x0B` | WRITE_AT | `[path_len:2][path][offset:4][data]` |
 
+### Fuzzing (`tools/fuzz/`)
+
+libFuzzer + ASan/UBSan harnesses build the pure parsing code on the host:
+`mesh/packet.cpp`, `mesh/advert_data.cpp`, `mesh/node_store_codec.cpp`,
+`remote/request_parser.h`, `util/rle.cpp`, and the `ez.crypto`,
+`ez.compression` and JSON bindings inside the real Lua VM. Code that a
+harness covers must stay free of hardware headers; when adding a parser,
+put it in its own file like those. `make -C tools/fuzz && tools/fuzz/run.sh 60`
+runs everything; CI (`.github/workflows/fuzz.yml`) does the same on PRs that
+touch those directories. `tools/remote/tests/test_lua_api_fuzz.py`
+(`EZ_TEST_LUA_FUZZ=1`) fuzzes the on-device Lua API from an allowlist. New
+`ez.*` functions are skipped there until added to `ALLOW`. See
+`tools/fuzz/README.md`.
+
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
 `ez.debug.*` (AsyncIO queue stats, SD remount, heap snapshots, last
