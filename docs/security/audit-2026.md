@@ -82,7 +82,7 @@ the cap and does not grow further.
 
 ---
 
-### F-02 — DM replay accepted once the peer sends any other message  [severity: P1] [status: open]
+### F-02 — DM replay accepted once the peer sends any other message  [severity: P1] [status: fixed (#188)]
 
 **Location:** `lua/services/direct_messages.lua:392-435` (constant
 `RECV_DEDUP_WINDOW_S = 60` and `store_message` dedup)
