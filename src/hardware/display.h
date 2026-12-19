@@ -14,6 +14,12 @@
 #define EZ_DISP_DIRTY 0
 #endif
 
+// Default for DMA flushing through internal-RAM bounce buffers
+// (pref `disp_dma`, "0"/"1").
+#ifndef EZ_DISP_DMA
+#define EZ_DISP_DMA 0
+#endif
+
 #ifndef EZ_DISP_SPI_MHZ
 #define EZ_DISP_SPI_MHZ 40
 #endif
@@ -286,6 +292,12 @@ public:
     void setDirtyFlush(bool on);
     void invalidateFlush() { _shadowValid = false; }
 
+    // DMA flushing: rows are copied from the PSRAM sprite into two
+    // internal DMA-capable bounce buffers; while one is on the wire the
+    // CPU fills the other.
+    bool dmaFlushEnabled() const { return _dmaEnabled; }
+    void setDmaFlush(bool on);
+
     // Text rendering
     void drawText(int x, int y, const char* text, uint16_t color = Colors::TEXT);
     void drawTextCentered(int y, const char* text, uint16_t color = Colors::TEXT);
@@ -466,6 +478,10 @@ private:
     uint32_t _lastFullMs = 0;
     FlushStats _flushStats = {};
     void pushBands(const Band* bands, int n);
+    void pushBandsDMA(const Band* bands, int n);
+    static constexpr int BOUNCE_PIXELS = TFT_WIDTH * 6;  // 3840 bytes each
+    bool _dmaEnabled = false;
+    uint16_t* _bounce[2] = {nullptr, nullptr};
 
     uint32_t _spiRequestedMhz = EZ_DISP_SPI_MHZ;
     uint32_t _spiEffectiveHz = 0;

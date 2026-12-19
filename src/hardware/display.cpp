@@ -197,6 +197,7 @@ bool Display::init() {
     _buffer.setTextWrap(false, false);
 
     setDirtyFlush(readLuaPrefInt("disp_dirty", EZ_DISP_DIRTY) != 0);
+    setDmaFlush(readLuaPrefInt("disp_dma", EZ_DISP_DMA) != 0);
 
     _initialized = true;
     Serial.println("Display: Initialization complete");
@@ -237,6 +238,66 @@ void Display::pushBands(const Band* bands, int n) {
         _buffer.pushSprite(0, 0);
     }
     _lcd.clearClipRect();
+    _lcd.endWrite();
+}
+
+void Display::setDmaFlush(bool on) {
+    if (on && !_bounce[0]) {
+        for (int i = 0; i < 2; i++) {
+            _bounce[i] = (uint16_t*)heap_caps_malloc(BOUNCE_PIXELS * 2,
+                                                     MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        }
+        if (!_bounce[0] || !_bounce[1]) {
+            Serial.println("Display: no DMA RAM for flush bounce buffers, DMA flush off");
+            on = false;
+        }
+    }
+    if (!on) {
+        for (int i = 0; i < 2; i++) {
+            if (_bounce[i]) heap_caps_free(_bounce[i]);
+            _bounce[i] = nullptr;
+        }
+    }
+    _dmaEnabled = on;
+}
+
+// DMA variant of pushBands(). Each band is sent in chunks of whole rows
+// copied into alternating bounce buffers. pushImageDMA() starts the
+// transfer and returns; the next pushImageDMA() first sets the panel
+// window, which spins until the previous transfer has finished, so a
+// bounce buffer is never overwritten while it is being sent (chunk i
+// is copied only after chunk i-2 has completed).
+//
+// Bus sharing: everything runs inside one startWrite()/endWrite() pair,
+// which holds the Arduino SPI bus lock used by the LoRa radio and SD
+// card. Panel_LCD::endWrite() waits for the last DMA transfer to finish
+// before releasing the lock, so no other bus user can start mid-transfer.
+// The frame is therefore fully on the panel when flush() returns; the
+// overlap is between copying chunk N+1 and sending chunk N.
+void Display::pushBandsDMA(const Band* bands, int n) {
+    const uint16_t* fb = (const uint16_t*)_buffer.getBuffer();
+    int which = 0;
+    _lcd.startWrite();
+    for (int i = 0; i < n; i++) {
+        const Band& b = bands[i];
+        const int w = b.x1 - b.x0 + 1;
+        const int rowsPerChunk = BOUNCE_PIXELS / w;
+        for (int y = b.y0; y <= b.y1; y += rowsPerChunk) {
+            int rows = b.y1 - y + 1;
+            if (rows > rowsPerChunk) rows = rowsPerChunk;
+            uint16_t* dst = _bounce[which];
+            const uint16_t* src = fb + y * TFT_WIDTH + b.x0;
+            if (w == TFT_WIDTH) {
+                memcpy(dst, src, rows * w * 2);
+            } else {
+                for (int r = 0; r < rows; r++) {
+                    memcpy(dst + r * w, src + r * TFT_WIDTH, w * 2);
+                }
+            }
+            _lcd.pushImageDMA(b.x0, y, w, rows, (const lgfx::swap565_t*)dst);
+            which ^= 1;
+        }
+    }
     _lcd.endWrite();
 }
 
@@ -298,12 +359,17 @@ void Display::flush() {
     if (full) {
         nb = 1;
         bands[0] = Band{0, 0, (int16_t)(W - 1), (int16_t)(H - 1)};
-        _buffer.pushSprite(0, 0);
+        if (_dmaEnabled && fb) {
+            pushBandsDMA(bands, 1);
+        } else {
+            _buffer.pushSprite(0, 0);
+        }
         _shadowValid = (_shadow != nullptr);
         _lastFullMs = millis();
         bytes = W * H * 2;
     } else if (nb > 0) {
-        pushBands(bands, nb);
+        if (_dmaEnabled) pushBandsDMA(bands, nb);
+        else pushBands(bands, nb);
         for (int i = 0; i < nb; i++) {
             bytes += (uint32_t)(bands[i].x1 - bands[i].x0 + 1) * (bands[i].y1 - bands[i].y0 + 1) * 2;
         }

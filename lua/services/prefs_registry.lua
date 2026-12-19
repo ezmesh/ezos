@@ -42,6 +42,9 @@ local ENTRIES = {
     { key = "disp_dirty",         type = "string", default = "0",
       options = { "0", "1" },
       description = "Push only changed screen regions on flush. Reboot to apply" },
+    { key = "disp_dma",           type = "string", default = "0",
+      options = { "0", "1" },
+      description = "Flush via DMA bounce buffers (uses ~8 KB DMA RAM). Reboot to apply" },
     { key = "disp_off_delay",     type = "int32", default = 5, min = 0, max = 60,
       description = "Minutes after screensaver before backlight turns off (0 = never)" },
 

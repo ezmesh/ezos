@@ -120,6 +120,7 @@ LUA_FUNCTION(l_display_flush_stats) {
     lua_pushinteger(L, st.fallbacks);                      lua_setfield(L, -2, "fallbacks");
     lua_pushinteger(L, st.skipped);                        lua_setfield(L, -2, "skipped");
     lua_pushboolean(L, display->dirtyFlushEnabled());      lua_setfield(L, -2, "dirty");
+    lua_pushboolean(L, display->dmaFlushEnabled());        lua_setfield(L, -2, "dma");
     lua_pushinteger(L, display->spiRequestedMhz());        lua_setfield(L, -2, "spi_mhz");
     lua_pushinteger(L, display->spiEffectiveHz());         lua_setfield(L, -2, "spi_hz");
     if (lua_toboolean(L, 1)) display->resetFlushStats();
@@ -129,17 +130,20 @@ LUA_FUNCTION(l_display_flush_stats) {
 // @lua ez.display.set_flush_mode(opts) -> nil
 // @brief Switch flush strategies at runtime (not persisted)
 // @description For A/B testing without a reboot. `opts.dirty` turns
-// dirty-region flushing on or off. Persist with the `disp_dirty` pref,
-// which is read at boot. The next flush after a change is a full push.
-// @param opts Table with optional boolean field dirty
+// dirty-region flushing on or off, `opts.dma` DMA flushing. Persist with
+// the `disp_dirty` / `disp_dma` prefs, which are read at boot. The next flush after a change is a full push.
+// @param opts Table with optional boolean fields dirty and dma
 // @example
-// ez.display.set_flush_mode({ dirty = true })
+// ez.display.set_flush_mode({ dirty = true, dma = true })
 // @end
 LUA_FUNCTION(l_display_set_flush_mode) {
     luaL_checktype(L, 1, LUA_TTABLE);
     if (!display) return 0;
     lua_getfield(L, 1, "dirty");
     if (!lua_isnil(L, -1)) display->setDirtyFlush(lua_toboolean(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "dma");
+    if (!lua_isnil(L, -1)) display->setDmaFlush(lua_toboolean(L, -1));
     lua_pop(L, 1);
     display->invalidateFlush();
     return 0;
