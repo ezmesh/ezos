@@ -239,7 +239,7 @@ local icon_defs = {
 -- Pref `wall_fps` (1..12), default 4.
 -- Contour clock. The field moves by the elapsed time between frames, so at
 -- a low frame rate each frame would jump further. Slow the clock in
--- proportion (12 fps is the design's reference speed) so every frame moves
+-- proportion (12 fps is the design's reference frame rate) so every frame moves
 -- the same small step; the drift is slower but stays smooth. The clock is
 -- anchored at the first Desktop frame so it continues from the boot splash.
 local contour_anchor = nil
@@ -247,7 +247,9 @@ local function contour_time()
     local now = ez.system.millis()
     local fps = tonumber(ez.storage.get_pref("wall_fps", "4")) or 4
     if not contour_anchor then contour_anchor = now end
-    return math.floor(contour_anchor + (now - contour_anchor) * math.min(fps, 12) / 12)
+    -- A further 4x slower than the design's reference speed: a calm drift
+    -- reads better as a wallpaper and keeps each step tiny.
+    return math.floor(contour_anchor + (now - contour_anchor) * math.min(fps, 12) / 48)
 end
 
 local function anim_ms()
