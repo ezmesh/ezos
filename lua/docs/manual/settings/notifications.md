@@ -7,6 +7,12 @@ Notifications and covers Do Not Disturb only; per-source mute
 toggles live in the wiring of the services that post the
 notifications.
 
+The Notifications screen (Menu, or the bell on the home screen)
+lists recent notifications with their age. With nothing pending it
+shows "All quiet". Press D there to flip Manual DND without opening
+Settings; Enter on an entry with an action opens a menu so the action
+needs a second, deliberate press.
+
 Changes apply immediately. Each toggle and value persists to NVS,
 so picks survive reboots.
 

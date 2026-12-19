@@ -128,12 +128,12 @@ function Screen:build(state)
                 state.running
                     and "Server running. Join the SSID and visit the URL."
                     or "Open a SoftAP + HTTP status page on :80.",
-                { color = "TEXT_SEC", font = "small_aa", wrap = true })
+                { color = "MUTED", font = "ark10", wrap = true })
         ),
     }
     for _, line in ipairs(info_lines) do
         rows[#rows + 1] = ui.padding({ 0, 10, 0, 10 },
-            ui.text_widget(line, { font = "tiny_aa", color = "TEXT_MUTED" }))
+            ui.text_widget(line, { font = "mono", color = "MUTED" }))
     end
     rows[#rows + 1] = ui.padding({ 8, 10, 4, 10 },
         ui.button(state.running and "Stop" or "Start", {
@@ -144,6 +144,8 @@ function Screen:build(state)
         })
     )
 
+    rows[#rows + 1] = ui.spacer()
+    rows[#rows + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
     return ui.vbox({ gap = 0, bg = "BG" }, rows)
 end
 

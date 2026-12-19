@@ -71,9 +71,7 @@ end
 function Notifications:build(state)
     local content = {}
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Do Not Disturb", { color = "ACCENT", font = "small_aa" })
-    )
+    content[#content + 1] = ui.section_label("Do Not Disturb")
 
     content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
         ui.toggle("Manual DND now", state.manual, {
@@ -88,7 +86,7 @@ function Notifications:build(state)
         ui.text_widget(
             "Silences toasts and wake-on-notification immediately, " ..
             "until you turn it back off. Wins over the schedule.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "MUTED", font = "ark10" })
     )
 
     content[#content + 1] = ui.padding({ 10, 8, 4, 8 },
@@ -103,7 +101,7 @@ function Notifications:build(state)
     if state.enabled then
         content[#content + 1] = ui.padding({ 6, 8, 0, 8 },
             ui.text_widget("Start  " .. fmt_hhmm(state.start_min),
-                { color = "TEXT", font = "small_aa" })
+                { color = "TEXT", font = "ark12" })
         )
         content[#content + 1] = ui.padding({ 0, 6, 2, 6 },
             ui.slider({
@@ -119,7 +117,7 @@ function Notifications:build(state)
 
         content[#content + 1] = ui.padding({ 6, 8, 0, 8 },
             ui.text_widget("End  " .. fmt_hhmm(state.end_min),
-                { color = "TEXT", font = "small_aa" })
+                { color = "TEXT", font = "ark12" })
         )
         content[#content + 1] = ui.padding({ 0, 6, 2, 6 },
             ui.slider({
@@ -145,7 +143,7 @@ function Notifications:build(state)
             ui.text_widget(
                 "When a channel message mentions your node name during " ..
                 "quiet hours, the toast and wake go through anyway.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                { wrap = true, color = "MUTED", font = "ark10" })
         )
 
         content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
@@ -153,19 +151,18 @@ function Notifications:build(state)
                 "Unread counts still update during quiet hours -- only " ..
                 "the toast / panel wake is suppressed. DND is treated " ..
                 "as off if the clock is unset.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                { wrap = true, color = "MUTED", font = "ark10" })
         )
     end
 
     -- ---- Trigger words ----
     -- Extends the "Mentions only" channel notify mode beyond the
     -- node name. See services.notifications for the matcher.
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Mentions", { color = "ACCENT", font = "small_aa" })
-    )
+    content[#content + 1] = ui.section_label("Mentions")
     content[#content + 1] = ui.list_item({
         title    = "Trigger words",
         subtitle = trigger_summary(),
+        icon     = "hash",
         on_press = function()
             local screen = require("ezui.screen")
             local Editor = require("screens.settings.trigger_words")
@@ -177,12 +174,13 @@ function Notifications:build(state)
         ui.text_widget(
             "Words that ring through on 'Mentions only' channels in " ..
             "addition to your node name.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "MUTED", font = "ark10" })
     )
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Notifications", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "toggle" }, { "lr", "adjust" }, { "back", "back" } }),
     })
 end
 

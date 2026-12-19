@@ -10,7 +10,6 @@
 -- so the back key still feels intuitive.
 
 local ui         = require("ezui")
-local icons      = require("ezui.icons")
 local screen_mod = require("ezui.screen")
 local notifications = require("services.notifications")
 
@@ -27,7 +26,7 @@ local function show_action_menu(n)
         if n.body and n.body ~= "" then
             items[#items + 1] = ui.padding({ 8, 12, 6, 12 },
                 ui.text_widget(n.body,
-                    { font = "small_aa", color = "TEXT_MUTED", wrap = true }))
+                    { font = "ark10", color = "MUTED", wrap = true }))
         end
 
         local actions = {}
@@ -61,6 +60,7 @@ local function show_action_menu(n)
         items[#items + 1] = ui.scroll({ grow = 1 },
             ui.vbox({ gap = 0 }, actions))
 
+        items[#items + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end
 
@@ -79,9 +79,10 @@ local Center = { title = "Notifications" }
 local function fmt_age(ts_ms)
     local now = ez.system.millis()
     local age = math.max(0, math.floor((now - (ts_ms or now)) / 1000))
-    if age < 60   then return age .. "s ago" end
-    if age < 3600 then return math.floor(age / 60) .. "m ago" end
-    return math.floor(age / 3600) .. "h ago"
+    if age < 60    then return age .. "s" end
+    if age < 3600  then return math.floor(age / 60) .. "m" end
+    if age < 86400 then return math.floor(age / 3600) .. "h" end
+    return math.floor(age / 86400) .. "d"
 end
 
 function Center.initial_state()
@@ -105,69 +106,89 @@ function Center:build(state)
     local items = notifications.list()
     local content = {}
 
+    local dnd = ez.storage.get_pref("dnd_manual", "0") == "1"
+    local hints = {
+        { "D", dnd and "DND off" or "do not disturb" },
+        { "back", "back" },
+    }
+
     if #items == 0 then
-        content[#content + 1] = ui.padding({ 24, 14, 6, 14 },
-            ui.text_widget("No notifications.", {
-                color = "TEXT_MUTED", text_align = "center",
-            }))
-        content[#content + 1] = ui.padding({ 4, 14, 4, 14 },
-            ui.text_widget("Background events post here when something needs your attention.", {
-                color = "TEXT_MUTED", font = "small_aa", wrap = true,
-                text_align = "center",
-            }))
-    else
-        for _, n in ipairs(items) do
-            local icon = icons.info
-            if n.source == "ota" then icon = icons.settings end
-
-            local subtitle_parts = { fmt_age(n.timestamp) }
-            if n.source and n.source ~= "system" then
-                subtitle_parts[#subtitle_parts + 1] = n.source
-            end
-            if n.body and n.body ~= "" then
-                subtitle_parts[#subtitle_parts + 1] = n.body
-            end
-
-            content[#content + 1] = ui.list_item({
-                title    = n.title,
-                subtitle = table.concat(subtitle_parts, "  --  "),
-                icon     = icon,
-                trailing = (n.action and n.action.label) or nil,
-                on_press = function()
-                    if n.action and type(n.action.on_press) == "function" then
-                        -- Open an action menu instead of running the
-                        -- action straight from a list-item press, so
-                        -- the user has to confirm destructive ones
-                        -- (notably the OTA reboot) deliberately.
-                        show_action_menu(n)
-                    else
-                        notifications.dismiss(n.id)
-                    end
-                end,
-            })
-        end
-
-        -- Bulk-dismiss action so users with a long list don't have to
-        -- backspace through every entry.
-        content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
-            ui.button("Dismiss all", {
-                on_press = function()
-                    for _, n in ipairs(notifications.list()) do
-                        notifications.dismiss(n.id)
-                    end
-                    self:set_state({})
-                end,
-            }))
+        return ui.vbox({ gap = 0, bg = "BG" }, {
+            ui.empty_state({
+                icon  = "bell",
+                title = dnd and "Do not disturb" or "All quiet",
+                body  = "Mesh alerts and mentions land here.",
+                grow  = 1,
+            }),
+            ui.hint_bar(hints),
+        })
     end
 
+    if dnd then
+        content[#content + 1] = ui.section_label("Do not disturb on")
+    end
+    content[#content + 1] = ui.section_label("Recent", { count = #items })
+    for _, n in ipairs(items) do
+        local icon = "bell"
+        if n.source == "ota" then icon = "upload"
+        elseif n.source == "dm" then icon = "msg"
+        elseif n.source == "channel" then icon = "hash"
+        elseif n.source == "battery" or n.source == "power" then icon = "power"
+        elseif n.source == "sd" then icon = "sd"
+        elseif n.source == "file" then icon = "file"
+        elseif n.source == "gps" then icon = "gps"
+        end
+
+        local sub = fmt_age(n.timestamp)
+        if n.body and n.body ~= "" then sub = sub .. " | " .. n.body end
+
+        content[#content + 1] = ui.list_item({
+            title    = n.title,
+            subtitle = sub,
+            icon     = icon,
+            trailing = (n.action and n.action.label) or nil,
+            on_press = function()
+                if n.action and type(n.action.on_press) == "function" then
+                    -- Open an action menu instead of running the action
+                    -- straight from a list-item press, so the user has to
+                    -- confirm destructive ones (notably the OTA reboot).
+                    show_action_menu(n)
+                else
+                    notifications.dismiss(n.id)
+                end
+            end,
+        })
+    end
+
+    -- Bulk-dismiss action so users with a long list don't have to
+    -- backspace through every entry.
+    content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
+        ui.button("Dismiss all", {
+            on_press = function()
+                for _, n in ipairs(notifications.list()) do
+                    notifications.dismiss(n.id)
+                end
+                self:set_state({})
+            end,
+        }))
+
+    table.insert(hints, 1, { "enter", "open" })
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Notifications", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar(hints),
     })
 end
 
 function Center:handle_key(key)
     if key.special == "BACKSPACE" or key.special == "ESCAPE" then return "pop" end
+    -- D flips the manual Do Not Disturb override (same pref as
+    -- Settings > Notifications).
+    if (key.character == "d" or key.character == "D") and not key.alt then
+        local on = ez.storage.get_pref("dnd_manual", "0") == "1"
+        ez.storage.set_pref("dnd_manual", on and "0" or "1")
+        self:set_state({})
+        return "handled"
+    end
     return nil
 end
 

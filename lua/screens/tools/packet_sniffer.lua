@@ -81,10 +81,10 @@ if not node.handler("packet_sniffer_view") then
             local total   = n.total or 0
 
             -- Header strip with running totals.
-            theme.set_font("small_aa")
+            theme.set_font("mono")
             local fh = theme.font_height()
-            d.fill_rect(x, y, w, fh + 6, theme.color("SURFACE"))
-            d.fill_rect(x, y + fh + 5, w, 1, theme.color("BORDER"))
+            d.fill_rect(x, y, w, fh + 6, theme.color("S1"))
+            d.fill_rect(x, y + fh + 5, w, 1, theme.color("LINE"))
             local hdr = string.format(
                 "Total seen: %d   Showing %d most recent",
                 total, #entries)
@@ -93,7 +93,7 @@ if not node.handler("packet_sniffer_view") then
             -- Rows. Each row gets two lines:
             --   line 1: TYPE | ROUTE | RSSI | size
             --   line 2: hex preview (first 8 payload bytes)
-            theme.set_font("tiny_aa")
+            theme.set_font("mono")
             local tfh = theme.font_height()
             local row_h = tfh * 2 + 4
             local row_y = y + fh + 8
@@ -102,7 +102,7 @@ if not node.handler("packet_sniffer_view") then
                 if row_y + row_h > y + h then break end
                 -- Alternating row tint for readability.
                 if i % 2 == 0 then
-                    d.fill_rect(x, row_y, w, row_h, theme.color("SURFACE_ALT"))
+                    d.fill_rect(x, row_y, w, row_h, theme.color("S2"))
                 end
                 local line1 = string.format(
                     "%-8s  %-7s  RSSI %3d  %3dB",
@@ -112,7 +112,7 @@ if not node.handler("packet_sniffer_view") then
                     e.size or 0)
                 d.draw_text(x + 6, row_y + 1, line1, theme.color("TEXT"))
                 d.draw_text(x + 6, row_y + tfh + 2, e.hex,
-                    theme.color("TEXT_MUTED"))
+                    theme.color("MUTED"))
                 row_y = row_y + row_h
             end
 
@@ -121,7 +121,7 @@ if not node.handler("packet_sniffer_view") then
                 local mw = theme.text_width(msg)
                 d.draw_text(x + (w - mw) // 2,
                     y + h // 2 - tfh // 2, msg,
-                    theme.color("TEXT_MUTED"))
+                    theme.color("MUTED"))
             end
         end,
     })
@@ -164,6 +164,7 @@ function Sniffer:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Packet Sniffer", { back = true }),
         self._view,
+        ui.hint_bar({ { "C", "clear" }, { "back", "back" } }),
     })
 end
 
