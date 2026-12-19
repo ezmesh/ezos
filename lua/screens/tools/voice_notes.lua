@@ -263,6 +263,8 @@ function Voice:build(state)
                 "No recordings yet. Press Record (or the MIC side key) to capture.",
                 { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
         )
+        -- Fill the rest so the hint bar stays pinned to the bottom edge.
+        items[#items + 1] = ui.spacer({ grow = 1 })
     else
         local rows = {}
         for _, c in ipairs(clips) do

@@ -132,7 +132,7 @@ function Sniffer.initial_state()
 end
 
 function Sniffer:on_enter()
-    self._view = self._view or { type = "packet_sniffer_view" }
+    self._view = self._view or { type = "packet_sniffer_view", grow = 1 }
     self._view.entries = {}
     self._view.total   = 0
     local me = self
