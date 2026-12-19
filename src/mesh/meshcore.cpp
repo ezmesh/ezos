@@ -109,7 +109,7 @@ void MeshCore::update() {
             } else
 #endif
             {
-                handlePacket(buffer, len, meta);
+                if (!_rfMute) handlePacket(buffer, len, meta);
             }
         }
     }
@@ -148,7 +148,17 @@ void MeshCore::update() {
 // Packet Handling
 // =============================================================================
 
-void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& meta) {
+void MeshCore::injectLanPacket(const uint8_t* data, size_t len, const RxMetadata& meta,
+                               uint32_t txDelayMs) {
+    if (!_repeaterMode || !data || len == 0 || len > MeshPacket::MAX_SIZE) {
+        return;
+    }
+    _lanRxCount++;
+    handlePacket(data, len, meta, true, txDelayMs);
+}
+
+void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& meta,
+                            bool fromLan, uint32_t lanDelayMs) {
     MeshPacket packet;
 
     size_t consumed = packet.deserialize(data, len);
@@ -166,9 +176,23 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     // relay DIRECT packets whose next hop is us instead of handling them
     // locally. A DIRECT packet with an empty path has reached its final
     // hop and falls through to normal handling.
+    uint8_t lanKey[relay::kKeyLen];
+    const uint8_t* lanKeyPtr = nullptr;
     if (_repeaterMode) {
-        if (checkAndMarkSeen(packet)) {
+        uint8_t key[relay::kKeyLen];
+        if (seenKey(packet, key) && _seen.checkAndMark(key)) {
+            // Heard again over RF: a LAN copy still waiting out its delay
+            // is now redundant in this area.
+            if (!fromLan) {
+                _lanTx.cancel(key);
+            }
             return;
+        }
+        if (fromLan) {
+            memcpy(lanKey, key, sizeof(lanKey));
+            lanKeyPtr = lanKey;
+        } else if (_onRfHeard) {
+            _onRfHeard(data, len, packet, meta);
         }
         if ((routeType == RouteType::DIRECT || routeType == RouteType::TRANSPORT_DIRECT)
                 && packet.pathLen > 0) {
@@ -215,7 +239,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     // If Lua handled it completely, just do rebroadcast if requested
     if (luaHandled) {
         if (luaWantsRebroadcast && packet.getRouteType() == RouteType::FLOOD) {
-            scheduleRebroadcast(packet);
+            scheduleRebroadcast(packet, lanKeyPtr, lanDelayMs);
         }
         return;
     }
@@ -255,7 +279,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     // clear for app-initiated sends.
     if (packet.getRouteType() == RouteType::FLOOD
             && payloadType != PayloadType::RAW_CUSTOM) {
-        scheduleRebroadcast(packet);
+        scheduleRebroadcast(packet, lanKeyPtr, lanDelayMs);
     }
 }
 
@@ -389,9 +413,8 @@ void MeshCore::handleGroupTextPacket(const MeshPacket& packet, const RxMetadata&
 // Rebroadcast
 // =============================================================================
 
-void MeshCore::scheduleRebroadcast(const MeshPacket& packet) {
-    // Drop new arrivals when full; preserve already scheduled packets.
-    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
+void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanKey,
+                                   uint32_t lanDelayMs) {
     // Add our hash to path and rebroadcast
     MeshPacket rebroadcast = packet;
 
@@ -407,11 +430,19 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet) {
         return;
     }
 
+    if (lanKey) {
+        if (!_lanTx.push(lanKey, rb.data, rb.len, millis(), lanDelayMs)) {
+            MESH_LOG("LAN tx queue full, dropping repeat\n");
+        }
+        return;
+    }
+    // Drop new arrivals when full; preserve already scheduled packets.
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     rb.sendAt = millis() + random(REBROADCAST_DELAY_MIN, REBROADCAST_DELAY_MAX);
     _pendingRebroadcasts.push_back(rb);
 }
 
-bool MeshCore::checkAndMarkSeen(const MeshPacket& packet) {
+bool MeshCore::seenKey(const MeshPacket& packet, uint8_t key[relay::kKeyLen]) {
     // Same identity upstream MeshCore uses for its seen-table: the
     // payload type plus the payload bytes. The path is excluded so the
     // same packet arriving over different routes collapses to one entry.
@@ -422,14 +453,13 @@ bool MeshCore::checkAndMarkSeen(const MeshPacket& packet) {
     if (!ezcrypto::sha256(buf, 1 + packet.payloadLen, digest)) {
         return false;
     }
-    for (size_t i = 0; i < kSeenTableSize; i++) {
-        if (memcmp(_seen[i], digest, kSeenHashLen) == 0) {
-            return true;
-        }
-    }
-    memcpy(_seen[_seenNext], digest, kSeenHashLen);
-    _seenNext = (_seenNext + 1) % kSeenTableSize;
-    return false;
+    memcpy(key, digest, relay::kKeyLen);
+    return true;
+}
+
+bool MeshCore::checkAndMarkSeen(const MeshPacket& packet) {
+    uint8_t key[relay::kKeyLen];
+    return seenKey(packet, key) && _seen.checkAndMark(key);
 }
 
 void MeshCore::forwardDirect(const MeshPacket& packet) {
@@ -457,6 +487,14 @@ void MeshCore::forwardDirect(const MeshPacket& packet) {
 
 void MeshCore::processRebroadcasts() {
     uint32_t now = millis();
+
+    uint8_t lanBuf[MeshPacket::MAX_SIZE];
+    size_t lanLen = 0;
+    while (_lanTx.popDue(now, lanBuf, lanLen)) {
+        if (_radio.queueSend(lanBuf, lanLen) == RadioResult::OK) {
+            _txCount++;
+        }
+    }
 
     auto it = _pendingRebroadcasts.begin();
     while (it != _pendingRebroadcasts.end()) {
@@ -659,10 +697,34 @@ bool MeshCore::sendPacket(MeshPacket& packet) {
     RadioResult result = _radio.queueSend(buffer, len);
     if (result == RadioResult::OK) {
         _txCount++;
+        if (_onLocalTx) {
+            _onLocalTx(buffer, len);
+        }
         return true;
     }
 
     return false;
+}
+
+bool MeshCore::sendLocal(MeshPacket& packet) {
+    uint8_t buffer[MeshPacket::MAX_SIZE];
+    size_t len = packet.serialize(buffer, sizeof(buffer));
+    if (len == 0) {
+        return false;
+    }
+    // Record our own packet so a neighbour's repeat of it is dropped as a
+    // duplicate instead of being handled or relayed again.
+    if (_repeaterMode) {
+        checkAndMarkSeen(packet);
+    }
+    if (_radio.queueSend(buffer, len) != RadioResult::OK) {
+        return false;
+    }
+    _txCount++;
+    if (_onLocalTx) {
+        _onLocalTx(buffer, len);
+    }
+    return true;
 }
 
 // Read the user's "broadcast home" lat/lon if set, and only if the
@@ -698,10 +760,11 @@ static bool readBroadcastHome(int32_t& lat_e6, int32_t& lon_e6) {
     return true;
 }
 
-bool MeshCore::sendAnnounce() {
+bool MeshCore::sendAnnounce(bool flood) {
     MeshPacket packet;
     packet.clear();
-    packet.header = makeHeader(RouteType::FLOOD, PayloadType::ADVERT, PayloadVersion::V1);
+    packet.header = makeHeader(flood ? RouteType::FLOOD : RouteType::DIRECT,
+                               PayloadType::ADVERT, PayloadVersion::V1);
 
     // MeshCore ADVERT payload format:
     // [pub_key:32][timestamp:4][signature:64][app_data:variable]
@@ -780,7 +843,7 @@ bool MeshCore::sendAnnounce() {
     MESH_LOG("Sending ADVERT (pathHash=%02X, name=%s, loc=%s, %d bytes)\n",
                   _identity.getPathHash(), name, hasHome ? "yes" : "no",
                   (int)offset);
-    return sendPacket(packet);
+    return flood ? sendPacket(packet) : sendLocal(packet);
 }
 
 bool MeshCore::sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen) {

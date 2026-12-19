@@ -1208,6 +1208,30 @@ retransmit) and the repeater role (0x02) in ADVERTs; it is off on the
 T-Deck. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
 
+Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
+`wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).
+WiFi credentials live in NVS namespace `ezhome` and are never echoed.
+Once WiFi is up the node syncs NTP and serves the upstream MeshCore
+companion protocol on TCP 5000 (`src/home/companion.cpp`, `meshcli -t
+<ip>`); the file header lists the supported command subset. Contacts are
+the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
+persist in NVS. Locally built packets go out via `MeshCore::sendLocal()`,
+which, unlike `sendPacket()`, leaves the path as given (upstream
+originator behaviour). A `status rx= tx= nodes= rssi= snr= up= link=`
+line is printed every 10 s.
+
+LAN link (phase 5, `src/home/lan_link.cpp`): home nodes sharing a secret
+(`link <secret>` on the UART) bridge packets over UDP 5001, found via
+mDNS `_ezhome._tcp`. Frame format and HMAC-SHA256 auth with replay
+window live in `src/home/link_proto.h`. New RF packets that would be
+repeated, DIRECT packets whose next hop is a peer's hash or whose path
+is empty (last hop), and our own sends go to peers; LAN packets enter `MeshCore::injectLanPacket()`,
+share the seen-table, never go back to the LAN, and their FLOOD repeat
+waits 0.8-1.6 s in a `relay::DelayedTxQueue` that drops it if the packet
+is heard over RF first (`src/mesh/relay_logic.h`). Per-peer token-bucket
+rate caps both ways. Not yet: mailbox sharing, owner-signed peer keys.
+Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto).
+
 ## MeshCore protocol reference
 
 Reference: https://github.com/ripplebiz/MeshCore
