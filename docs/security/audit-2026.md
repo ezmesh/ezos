@@ -82,7 +82,7 @@ the cap and does not grow further.
 
 ---
 
-### F-02 — DM replay accepted once the peer sends any other message  [severity: P1] [status: open]
+### F-02 — DM replay accepted once the peer sends any other message  [severity: P1] [status: fixed (#188)]
 
 **Location:** `lua/services/direct_messages.lua:392-435` (constant
 `RECV_DEDUP_WINDOW_S = 60` and `store_message` dedup)
@@ -225,7 +225,7 @@ Also assert free heap (from `ez.system.free_heap()`) stays within
 
 ---
 
-### F-05 — `apply_full_url` SHA-256 verification is optional at the binding  [severity: P2] [status: open]
+### F-05 — `apply_full_url` SHA-256 verification is optional at the binding  [severity: P2] [status: fixed]
 
 **Location:** `src/lua/bindings/ota_bindings.cpp:1196` and
 `src/lua/bindings/ota_bindings.cpp:1352-1391`
@@ -323,7 +323,7 @@ this is purely a compatibility argument, not a time-sync one.)
 
 ---
 
-### F-07 — Path-traversal not blocked in storage bindings  [severity: P2] [status: open]
+### F-07 — Path-traversal not blocked in storage bindings  [severity: P2] [status: fixed]
 
 **Location:** `src/lua/bindings/storage_bindings.cpp:80-120`
 (`getFSType`) and every `LUA_FUNCTION` that calls it.
@@ -394,7 +394,7 @@ separate platform-level decision.
 
 ---
 
-### F-09 — Crypto bindings leak heap on Lua error (longjmp through `new[]`)  [severity: P3] [status: open]
+### F-09 — Crypto bindings leak heap on Lua error (longjmp through `new[]`)  [severity: P3] [status: fixed]
 
 **Location:** `src/lua/bindings/crypto_bindings.cpp:178-232`
 (`aes128_ecb_encrypt`), `:248-300` (`aes128_ecb_decrypt`), `:484-493`
@@ -455,7 +455,7 @@ or in `ez.system.stats()`.
 
 ---
 
-### F-11 — `serve_body_cb` `index + len` could overflow  [severity: P3] [status: open]
+### F-11 — `serve_body_cb` `index + len` could overflow  [severity: P3] [status: fixed]
 
 **Location:** `src/lua/bindings/http_bindings.cpp:660`
 **Category:** network
@@ -601,14 +601,16 @@ Ordered by severity then by category for easy issue-creation:
 - [ ] F-02 — DM replay accepted once the peer sends any other message (P1)
 - [ ] F-03 — GRP_TXT sender_name and text not ASCII-sanitized (P2)
 - [ ] F-04 — Unbounded `_pendingRebroadcasts` queue (P2)
-- [ ] F-05 — `apply_full_url` SHA-256 verification is optional at the binding (P2)
+- [x] F-05 — `apply_full_url` SHA-256 verification is optional at the binding (P2)
 - [x] F-06 — `mesh/packet` bus surfaces unauthenticated ADVERTs (P2) -- fixed in #192: `NodeInfo.sigValid` / `sig_valid`, unsigned ADVERTs can't rewrite known identities, `mesh/packet` carries `authenticated = false`
-- [ ] F-07 — Path-traversal not blocked in storage bindings (P2)
+- [x] F-07 — Path-traversal not blocked in storage bindings (P2)
+- [ ] F-06 — `mesh/packet` bus surfaces unauthenticated ADVERTs (P2)
 - [ ] F-08 — Channel passwords + WiFi creds in plaintext NVS (P2, by-design)
-- [ ] F-09 — Crypto bindings leak heap on Lua-error longjmp (P3)
+- [x] F-09 — Crypto bindings leak heap on Lua-error longjmp (P3)
 - [ ] F-10 — Mesh queue/table depths not exported (P3)
-- [ ] F-11 — `serve_body_cb` `index + len` overflow risk (P3)
+- [x] F-11 — `serve_body_cb` `index + len` overflow risk (P3)
 - [x] F-12 — DM `pending_ciphertexts` promotion via contact-add (P3) -- fixed in #197: `services/dm_pending` per-hash cap, try-once per (entry, pubkey), plaintext validation, verified-ADVERT trigger only
+- [ ] F-12 — DM `pending_ciphertexts` promotion via contact-add (P3, folds into F-02)
 
 ## Out of scope (per the issue)
 

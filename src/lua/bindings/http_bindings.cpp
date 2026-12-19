@@ -657,7 +657,8 @@ static void serve_body_cb(AsyncWebServerRequest* req, uint8_t* data,
         b->len = 0;
         req->_tempObject = b;
     }
-    if (index + len > b->cap) return;
+    // Subtract only after checking len: index + len could wrap size_t.
+    if (len > b->cap || index > b->cap - len) return;
     memcpy(b->data + index, data, len);
     if (index + len > b->len) b->len = index + len;
 }

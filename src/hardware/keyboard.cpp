@@ -200,6 +200,7 @@ void Keyboard::injectEvent(const KeyEvent& event) {
 }
 
 bool Keyboard::hasKeyActivity() const {
+    if (!_trackballEnabled) return false;
     // Check keyboard interrupt pin for activity
     // Note: KB_INT (GPIO 46) seems to always be LOW on T-Deck Plus, so we skip it
     // Only check trackball pins as wake sources
@@ -242,6 +243,20 @@ KeyEvent Keyboard::read() {
 
     // Trackball handling - supports both polling and interrupt modes
     uint32_t now = millis();
+
+    if (!_trackballEnabled) {
+        // Drain anything the ISRs counted so a later re-enable starts
+        // from rest instead of replaying ghost movement.
+        noInterrupts();
+        tb_int_up = 0;
+        tb_int_down = 0;
+        tb_int_left = 0;
+        tb_int_right = 0;
+        interrupts();
+        _trackballX = 0;
+        _trackballY = 0;
+        return KeyEvent::invalid();
+    }
 
     // Click is debounced via direct GPIO polling in BOTH modes. On some T-Decks
     // the click pin gets stuck LOW or bounces, and the raw ISR flag fires ENTER
@@ -645,6 +660,24 @@ uint64_t Keyboard::getRawMatrixBits() {
     return bits;
 }
 
+void Keyboard::setTrackballEnabled(bool enabled) {
+    _trackballEnabled = enabled;
+    noInterrupts();
+    tb_int_up = 0;
+        tb_int_down = 0;
+        tb_int_left = 0;
+        tb_int_right = 0;
+    tb_int_click = false;
+    interrupts();
+    _trackballX = 0;
+    _trackballY = 0;
+}
+
+void Keyboard::setStickyModifiers(bool enabled) {
+    _stickyMods = enabled;
+    _latched = 0;
+}
+
 void Keyboard::setTrackballMode(TrackballMode mode) {
     if (!_initialized || !_trackballFound) return;
     if (mode == _trackballMode) return;
@@ -724,6 +757,15 @@ void Keyboard::scanMatrix() {
     _altHeld   = alt;
     _symHeld   = sym;
 
+    // Sticky modifiers: a modifier's rising edge toggles its latch. The
+    // latch is OR-ed into the next non-modifier press below and then
+    // cleared, so Alt-tap followed by M behaves like Alt+M.
+    uint8_t mods = (shift ? 1 : 0) | (alt ? 2 : 0) | (sym ? 4 : 0);
+    if (_stickyMods) {
+        _latched ^= (mods & ~_prevMods);
+    }
+    _prevMods = mods;
+
     // Rising-edge bits per column: new AND NOT previous.
     for (uint8_t col = 0; col < kb_matrix::COLS; col++) {
         uint8_t rising = matrix[col] & ~_prevMatrix[col];
@@ -731,9 +773,18 @@ void Keyboard::scanMatrix() {
 
         for (uint8_t row = 0; row < kb_matrix::ROWS; row++) {
             if ((rising & (1 << row)) == 0) continue;
-            KeyEvent evt = eventForPosition(col, row, shift, alt, sym,
+            if (kb_matrix::isModifierPosition(col, row)) continue;
+            bool lShift = shift || (_latched & 1);
+            bool lAlt   = alt   || (_latched & 2);
+            bool lSym   = sym   || (_latched & 4);
+            KeyEvent evt = eventForPosition(col, row, lShift, lAlt, lSym,
                                             _ctrlHeld, _fnHeld);
             if (!evt.valid) continue;
+            // Any real key consumes the one-shot latch, including keys
+            // pressed while a modifier is physically held: that modifier
+            // was already toggled on its own rising edge, so leaving the
+            // latch set would apply it a second time to the next key.
+            _latched = 0;
             pushEvent(evt);
 
             // Start/replace repeat tracking with this key.

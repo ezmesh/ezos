@@ -11,8 +11,9 @@ import {
     type FlashUiState,
 } from "./steps";
 import { fetchReleases, pickImages, isSigned, type Release } from "../github/releases";
-import { makeState, buildSeedValues, type AppState, type Variant } from "./state";
+import { makeState, buildSeedValues, describeInputRoutes, type AppState, type Variant } from "./state";
 import { encodeNvsImage } from "../nvs/encoder";
+import { validateKeyMap } from "../nvs/schema";
 import {
     Flasher,
     downloadBinary,
@@ -234,6 +235,32 @@ export class App {
         bindNumber("#f-bright", "screen_bright");
         bindNumber("#f-volume", "audio_volume");
         bindCheck("#f-sounds", "ui_sounds_on");
+
+        // Accessibility section: keep the live summary and the key_map
+        // error line in sync, and block flashing an invalid key_map (the
+        // encoder would reject it anyway, but only after the port opens).
+        const refreshA11y = () => {
+            const summary = this.root.querySelector("#a11y-summary");
+            if (summary) summary.textContent = describeInputRoutes(w);
+            const errEl = this.root.querySelector("#key-map-error");
+            const err = validateKeyMap(w.key_map.trim());
+            if (errEl) errEl.textContent = err ? `Not valid: ${err}` : "";
+            const next = this.root.querySelector<HTMLButtonElement>("#btn-next");
+            if (next) next.disabled = err !== null;
+        };
+        bindCheck("#f-touch-off", "touch_off");
+        bindCheck("#f-tb-off", "tb_off");
+        bindSelect("#f-nav-keys", "nav_keys");
+        bindText("#f-key-map", "key_map");
+        bindCheck("#f-sticky", "sticky_mods");
+        bindCheck("#f-contrast", "hi_contrast");
+        bindCheck("#f-focus", "focus_strong");
+        bindSelect("#f-toast", "toast_secs", true);
+        for (const id of ["#f-touch-off", "#f-tb-off", "#f-nav-keys", "#f-key-map", "#f-sticky"]) {
+            this.root.querySelector(id)?.addEventListener("input", refreshA11y);
+            this.root.querySelector(id)?.addEventListener("change", refreshA11y);
+        }
+        refreshA11y();
 
         this.root.querySelector("#btn-back")?.addEventListener("click", () => {
             this.goto("variant");

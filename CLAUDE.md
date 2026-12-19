@@ -269,7 +269,8 @@ Services init in order in `lua/boot.lua`:
     "Power policy" below.
 
 After services start: `migrations.run()` runs version migrations, then
-`ntp` kicks a sync. Other modules under `lua/services/` (`input_lock`,
+`ntp` kicks a sync. `packages.init()` (see "Packages" below) runs
+alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`) load on demand.
 
 ### Notifications service
@@ -348,6 +349,35 @@ Touch subscribers: the lock gate is **opt-in** for direct `touch/*`
 subscribers via `touch_input.is_locked()`, same as `is_wake_event`. See
 next section.
 
+### Accessibility service (input fallbacks)
+
+`services/accessibility` (issue #215) owns the hardware-defect and
+input-accessibility prefs: `touch_off`, `tb_off`, `nav_keys`
+(`auto`/`off`/`wasd`/`ijkl`), `key_map`, `sticky_mods`, `toast_secs`.
+`hi_contrast` and `focus_strong` are read by `ezui.theme.init()`
+directly. All are registered in `prefs_registry.lua` and mirrored in
+`console/src/nvs/schema.ts` (the flasher's "Accessibility & input
+hardware" section seeds them; `validateKeyMap()` mirrors the Lua
+`parse_key_map()` grammar -- change both together).
+
+`apply()` runs in `boot.lua` before `touch_input.init()` and before
+any screen, and pushes the hardware switches into C++:
+`ez.touch.set_enabled()` (drops samples in `touch_bindings::update()`
+and `read()`), `ez.keyboard.set_trackball_enabled()` (movement, click
+and `has_key_activity` wake), `ez.keyboard.set_sticky_modifiers()`
+(one-shot latch in `Keyboard::scanMatrix`, raw mode only).
+
+Key translation happens in `screen.handle_input` in two stages:
+`translate_raw()` right after `ez.keyboard.read()` (key_map + Lua-side
+ALT/SHIFT latches), and `translate_nav()` just before
+`focus.handle_key` (letter-key navigation, skipped while
+`focus.editing` or when the screen def sets `text_entry = true`).
+NEXT/PREV become pseudo specials `FOCUS_NEXT`/`FOCUS_PREV`, handled in
+`handle_input`. Screens that read raw letters as text (editor,
+terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
+Settings -> Accessibility from anywhere. Remote-injected keys pass
+the trackball/touch gates, which is the documented USB recovery path.
+
 ### Power policy
 
 `services/power` polls `ez.system.get_battery_percent()` every 30 s and
@@ -365,8 +395,12 @@ normal) so a USB plug is treated as "full" without flapping. When
 current tier.
 
 On a tier transition the service:
-- `ez.mesh.set_announce_interval(...)` -- 120 s (normal), 240 s
-  (frugal), 480 s (survival).
+- `ez.mesh.set_announce_interval(...)` -- the user's Settings > Radio
+  interval (`adv_interval_ms`) x1 (normal), x2 (frugal), x4 (survival).
+  Unset or 0 means auto-advert off in every tier: these are FLOOD
+  adverts every repeater re-broadcasts, so they are opt-in. Also applied
+  once at `power.start()` (`power.apply_announce()`), since boot starts
+  in normal without a transition.
 - `ez.radio.set_tx_power(dbm)` -- 22 dBm (normal/frugal), 17 dBm
   (survival).
 - `services.ntp.stop()` on entry to survival; `start_if_enabled()` on
@@ -572,6 +606,20 @@ python ez_remote.py /dev/ttyACM0 -e \
 | `0x0A` | READ_FILE | `[path_len:2][path][offset:4][length:4]` |
 | `0x0B` | WRITE_AT | `[path_len:2][path][offset:4][data]` |
 
+### Fuzzing (`tools/fuzz/`)
+
+libFuzzer + ASan/UBSan harnesses build the pure parsing code on the host:
+`mesh/packet.cpp`, `mesh/advert_data.cpp`, `mesh/node_store_codec.cpp`,
+`remote/request_parser.h`, `util/rle.cpp`, and the `ez.crypto`,
+`ez.compression` and JSON bindings inside the real Lua VM. Code that a
+harness covers must stay free of hardware headers; when adding a parser,
+put it in its own file like those. `make -C tools/fuzz && tools/fuzz/run.sh 60`
+runs everything; CI (`.github/workflows/fuzz.yml`) does the same on PRs that
+touch those directories. `tools/remote/tests/test_lua_api_fuzz.py`
+(`EZ_TEST_LUA_FUZZ=1`) fuzzes the on-device Lua API from an allowlist. New
+`ez.*` functions are skipped there until added to `ALLOW`. See
+`tools/fuzz/README.md`.
+
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
 `ez.debug.*` (AsyncIO queue stats, SD remount, heap snapshots, last
@@ -649,19 +697,37 @@ archive -- the on-device renderer maps indices to RGB565 via
 ## Rolling OTA updates
 
 Pushes to `main` / `test` trigger `.github/workflows/main-artifacts.yml`
-/ `test-artifacts.yml`. Each builds firmware, generates `manifest.json`
-(SHA, version, sha256, size, asset URL, plus `full_*` variants for the
-bootloader+partitions+app blob), signs it with the Ed25519 key from the
-`OTA_SIGNING_PRIVKEY` secret, runs `xtr-changelog release --commit --tag
---push` to advance `versions.json` and tag the release, and republishes
-the `rolling-main` / `rolling-test` GitHub Release. Older builds are
-kept as run artefacts (prune caps at 3).
+/ `test-artifacts.yml`. Each has two jobs:
+
+- **build** (no secrets, `contents: read`): installs npm/pip/PlatformIO
+  deps, builds firmware, and writes an unsigned `manifest.json` (SHA,
+  version, sha256, size, asset URL, plus `full_*` variants for the
+  bootloader+partitions+app blob). On `main` it also runs `xtr-changelog
+  release --execute --commit --tag` locally and hands the release commit
+  + `vX.Y.Z` tag to the next job as a git bundle. On `test` the changelog
+  is regenerated in the workspace only; nothing is committed.
+- **publish** (`contents: write`, the only job with `OTA_SIGNING_PRIVKEY`
+  and, on main, `RELEASE_PUSH_KEY`): fails if the signing secret is
+  missing, signs the manifest, validates the full asset set with
+  `tools/ota/verify_release.py` (sizes, hashes, URLs, signature against
+  `kOtaSigningPubkey`), then on main pushes the release commit + tag with
+  `git push --atomic` over the deploy key. Finally it moves the
+  `rolling-*` tag and updates the existing GitHub Release in place with
+  `gh release upload --clobber` (binaries first, manifest + signature
+  last) instead of deleting and recreating it.
+
+Each channel has a `concurrency` group (`rolling-main` / `rolling-test`,
+`cancel-in-progress: false`) so publishers never overlap. If `main`
+advanced during the build, the atomic push is rejected and the existing
+release is left alone; `test` skips publishing if `rolling-test` already
+points at a newer commit. Signed builds are kept as `firmware-main-*` /
+`firmware-test-*` run artefacts (prune caps at 3 per channel).
 
 `paths-ignore` excludes generated files (`changelog/versions.json`,
 `changelog/archive.json`, `lua/docs/changelog.json`, `CHANGELOG.md`,
 `platformio.ini`) so the workflow's own release commit doesn't retrigger
-itself. The release commit is also `[skip ci]`-prefixed as defense in
-depth.
+itself. The release commit also changes `package.json`, which is not
+excluded, so its `[skip ci]` prefix is what actually breaks the loop.
 
 On-device update (`lua/screens/settings/firmware_update.lua`): user
 picks `main` / `test`, screen fetches `manifest.json` and
@@ -720,15 +786,15 @@ appear in the bypass picker on the free org plan.
 
 **Workaround**: a write-enabled deploy key `auto-release-push` (private
 half in repo secret `RELEASE_PUSH_KEY`) **plus a `DeployKey` bypass
-actor on each ruleset**. The `*-artifacts.yml` workflows load the key
-via `webfactory/ssh-agent` and check out over SSH so the push flows
-through the same key. **Deploy keys do NOT bypass rulesets
+actor on each ruleset**. Only the `publish` job of
+`main-artifacts.yml` uses the key: it checks out over SSH with it so the
+release push flows through the same key. **Deploy keys do NOT bypass rulesets
 implicitly** -- the `DeployKey` bypass actor must be present (it
 covers any deploy key on the repo; the API stores it with
 `actor_id: null`).
 
-If OTA releases stop publishing, check the "Generate changelog, sync
-version, and push back" step. `GH013 / Changes must be made through a
+If OTA releases stop publishing, check the publish job's "Push release
+commit and tag" step. `GH013 / Changes must be made through a
 pull request` means the push reached GitHub but the `pull_request` rule
 fired. Two common causes:
 
@@ -742,13 +808,12 @@ fired. Two common causes:
        -f 'bypass_actors[][bypass_mode]=always' ...
    ```
    (The PUT replaces the full payload.)
-2. SSH push fell back to HTTPS+`GITHUB_TOKEN` because the deploy key
+2. SSH push failed because the deploy key
    is missing or the secret was rotated. Regenerate with
    `ssh-keygen -t ed25519`, register the public half via
    `POST /repos/ezmesh/ezos/keys` with `read_only: false`, re-upload
-   the private half to `RELEASE_PUSH_KEY`. The `webfactory/ssh-agent`
-   step's log (`Identity added: ...`, fingerprint) confirms whether
-   auth got off the ground.
+   the private half to `RELEASE_PUSH_KEY`. The publish job's checkout
+   step log shows whether the SSH key was set up.
 
 ## C++ binding safety
 
@@ -988,6 +1053,18 @@ Source-of-truth split:
   retried only on a contact add or a signature-verified ADVERT, each
   (entry, pubkey) pair at most once, and promoted only if the MAC
   verifies and the plaintext is txt_type 0 with clean UTF-8 text.
+- Replay guard (`lua/services/dm_replay.lua`, issue #188): message id =
+  4 bytes of SHA-256 over `timestamp || (flags >> 2) || text up to NUL`
+  (attempt bits and the extended attempt byte are excluded, so stock
+  MeshCore retries match). Per peer: a `floor` timestamp plus a ring of
+  the 8 most recent `(ts, id)`. In ring -> `dup` (ACK, not shown);
+  `ts <= floor` -> `stale` (dropped, no ACK); otherwise `new`. Ring
+  overflow evicts the lowest ts and raises `floor` to it. If the peer's
+  newest ADVERT timestamp is below `floor` and the message is within 1 h
+  of it, the peer's clock went back: `floor` is rebased.
+- Persisted to `/fs/dm_replay.txt` on every accepted message, one line per
+  peer, newest first, max 64 peers:
+  `<pubkey prefix:16 hex> <floor:8 hex> [<ts:8 hex><id:8 hex> ...]`.
 
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
@@ -1036,6 +1113,60 @@ Source-of-truth split:
   blobs or older-firmware saves can't poison `draw_text` callers.
   Live ADVERT names still flow unsanitized through `updateNode()`;
   fixing that seam is out of scope.
+
+### Packages (`.ezpkg` v1, issue #206)
+
+Optional apps ship as packages instead of being embedded. Phase 1
+(runtime + SD sideload) is in; the store index, on-device App Store,
+console install and peer sharing are later phases of #206.
+
+- Files: `lua/util/ezpkg.lua` (archive reader + manifest validator,
+  pure), `lua/services/packages.lua` (registry, installer, `pkg.*`
+  require searcher, launcher), `lua/screens/settings/apps.lua`
+  (Settings -> Apps), `tools/pkg/build_pkg.py` (host packer),
+  `packages/<id>/manifest.json` (package sources), host test
+  `tools/tests/packages.lua`.
+- Archive: `["EZPKG1"][flags:1 =0][reserved:1][count:2 LE]`, then per
+  entry `[name_len:1][name][method:1 0=stored 1=zlib][size:4 LE]
+  [stored_len:4 LE][data]`. Entry 1 is `manifest.json` (stored);
+  optional entry 2 `manifest.sig` (stored, 64-byte Ed25519 over the
+  exact manifest bytes). Every other entry must be listed in the
+  manifest `files` (path, size, sha256) and vice versa. Max 1 MiB per
+  file (`ez.compression.inflate` cap), 256 entries, paths
+  `[A-Za-z0-9_.-]` segments, max 4 deep, no `..`/hidden segments.
+- Manifest: `id` (`[a-z0-9_]`, <= 12 chars so `pk_<id>` NVS keys fit
+  15), `name` / `summary` (printable ASCII, rejected otherwise),
+  `version` (semver), `api`, optional `min_firmware`, `category`
+  (menu tab id; unknown -> Apps), `entry` (listed `.lua` returning a
+  screen def), `icon` (`ezui.icons` name), `permissions`
+  (informational only, no sandbox), `install_size`.
+- Install: `packages.install_file(path, opts)` extracts into
+  `<root>/.staging/<id>/`, checks every sha256, moves the current
+  install to `<root>/.old/<id>/`, renames staging into place, saves
+  the registry, then deletes `.old`. `init()` restores `.old` if a
+  power cut hit mid-swap. Root is `/fs/pkg` unless `install_size` >
+  512 KB (or `opts.location = "sd"`). The stored `manifest.json` /
+  `manifest.sig` are kept byte for byte for later re-export.
+- Registry: `/fs/pkg/index.json` (file, not NVS), written via
+  `.tmp` + rename. Bus `packages/changed` on install/uninstall.
+- Trust: `M.STORE_PUBKEY_HEX` in `services/packages.lua` is `nil`
+  until the store key ceremony (phase 2), so today every package is
+  unsigned. Unsigned installs need pref `pkg_sideload = "1"` AND
+  `opts.allow_unsigned`; a present-but-invalid signature is always
+  refused; replacing a signed install with an unsigned one, or a
+  downgrade, needs `opts.allow_replace`.
+- API: `packages.PKG_API = 1`. Bump it when an `ez.*` / `ezui.*` /
+  `engine.*` surface packages may use is removed or changes
+  incompatibly. Install refuses `api > PKG_API`; launch marks
+  `api < PKG_API - SUPPORT_WINDOW` as "needs update".
+- Loading: `require("pkg.<id>")` loads the manifest entry,
+  `require("pkg.<id>.a.b")` loads `<install dir>/a/b.lua` (source,
+  mode `"t"`). Menu entries use `mod = "pkg:<id>"` and go through
+  `packages.launch(id)`, which reports errors instead of crashing.
+- Wasteland: `packages/wasteland/manifest.json` pulls its `main.lua`
+  from `lua/screens/games/wasteland.lua` via the source-manifest
+  `src` field, so there is one copy. The built-in menu entry stays
+  until the store path is proven on hardware (phase 6 removes it).
 
 ### GPS track recordings (`.eztrack` v1)
 

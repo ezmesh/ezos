@@ -51,6 +51,10 @@ namespace {
     constexpr size_t MAX_TRACKED = 8;   // a few more than the panel's 5
     TrackState g_prev[MAX_TRACKED];
 
+    // Hardware-defect fallback for a dead or ghost-touching digitizer.
+    // While false, update() and read() discard every sample.
+    bool g_enabled = true;
+
     void postPoint(const char* topic, const Touch::Point& p) {
         MessageBus::instance().postTable(topic, [p](lua_State* L) {
             lua_createtable(L, 0, 4);
@@ -92,6 +96,14 @@ void update() {
     Touch::Point pts[Touch::MAX_POINTS];
     int n = touch->read(pts);
     if (n < 0) return;
+
+    if (!g_enabled) {
+        // Keep reading so the controller's sample-ready flag is cleared,
+        // but publish nothing. Tracks are dropped without a touch/up so a
+        // contact in progress can't complete as a tap.
+        for (size_t s = 0; s < MAX_TRACKED; ++s) g_prev[s].id = -1;
+        return;
+    }
 
     // Build a mask of which previous tracks are still alive.
     bool seen[MAX_TRACKED] = {false};
@@ -187,6 +199,37 @@ LUA_FUNCTION(l_touch_firmware_version) {
     return 1;
 }
 
+// @lua ez.touch.set_enabled(enabled) -> nil
+// @brief Accept or ignore the touchscreen
+// @description Hardware-defect fallback for a dead or ghost-touching
+// digitizer. While disabled no touch/down, touch/move or touch/up events
+// are published and ez.touch.read() returns an empty table. Contacts in
+// progress are dropped without a touch/up. Persisted by the Lua
+// accessibility service under the `touch_off` pref.
+// @param enabled  false to ignore the touchscreen
+// @example
+// ez.touch.set_enabled(false)
+// @end
+LUA_FUNCTION(l_touch_set_enabled) {
+    LUA_CHECK_ARGC(L, 1);
+    g_enabled = lua_toboolean(L, 1);
+    if (!g_enabled) {
+        for (size_t s = 0; s < MAX_TRACKED; ++s) g_prev[s].id = -1;
+    }
+    return 0;
+}
+
+// @lua ez.touch.is_enabled() -> boolean
+// @brief Whether touch input is currently accepted
+// @return false when ez.touch.set_enabled(false) is in effect
+// @example
+// if not ez.touch.is_enabled() then ez.log("touch off") end
+// @end
+LUA_FUNCTION(l_touch_is_enabled) {
+    lua_pushboolean(L, g_enabled);
+    return 1;
+}
+
 // @lua ez.touch.read() -> table
 // @brief Snapshot of currently-pressed contact points
 // @description Polls the GT911 once and returns an array of points,
@@ -206,7 +249,7 @@ LUA_FUNCTION(l_touch_firmware_version) {
 // end
 // @end
 LUA_FUNCTION(l_touch_read) {
-    if (touch == nullptr || !touch->ready()) {
+    if (touch == nullptr || !touch->ready() || !g_enabled) {
         lua_createtable(L, 0, 0);
         return 1;
     }
@@ -241,6 +284,8 @@ static const luaL_Reg touch_funcs[] = {
     {"product_id",       l_touch_product_id},
     {"firmware_version", l_touch_firmware_version},
     {"read",             l_touch_read},
+    {"set_enabled",      l_touch_set_enabled},
+    {"is_enabled",       l_touch_is_enabled},
     {nullptr, nullptr}
 };
 

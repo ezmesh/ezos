@@ -15,6 +15,11 @@ listed in each app's section.
 | Shift+Alt+L     | Lock all input (see Input lock)         |
 | Shift+Alt+U     | Unlock input                            |
 | Shift+Alt+K     | Lock session (PIN / passphrase, if set) |
+| Shift+Alt+A     | Open Settings > Accessibility           |
+
+Without a working trackball, turn on keyboard navigation (W A S D
+by default) in Settings > Accessibility. See "Accessibility and
+broken inputs".
 
 ## Lists and forms
 

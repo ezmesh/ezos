@@ -61,6 +61,25 @@ local ENTRIES = {
       options = { "0", "1" },
       description = "Trackball interrupt mode enabled ('1' / '0')" },
 
+    -- ---- Accessibility / input fallbacks (services.accessibility) ---
+    { key = "touch_off",    type = "int8",   default = 0, min = 0, max = 1,
+      description = "Ignore the touchscreen (dead or ghost-touching digitizer)" },
+    { key = "tb_off",       type = "int8",   default = 0, min = 0, max = 1,
+      description = "Ignore trackball movement and click" },
+    { key = "nav_keys",     type = "string", default = "auto",
+      options = { "auto", "off", "wasd", "ijkl" },
+      description = "Letter keys that act as the trackball (auto = wasd when trackball off)" },
+    { key = "key_map",      type = "string", default = "",
+      description = "Key remapping, e.g. 'v1 $=ENTER 0=BACK'" },
+    { key = "sticky_mods",  type = "int8",   default = 0, min = 0, max = 1,
+      description = "One-shot Shift / Alt / Sym" },
+    { key = "hi_contrast",  type = "int8",   default = 0, min = 0, max = 1,
+      description = "High-contrast colours" },
+    { key = "focus_strong", type = "int8",   default = 0, min = 0, max = 1,
+      description = "Outline the focused control" },
+    { key = "toast_secs",   type = "int32",  default = -1, min = -1, max = 600,
+      description = "Toast duration: -1 default, 0 until dismissed, N seconds" },
+
     -- ---- Audio ------------------------------------------------------
     { key = "audio_volume",      type = "int32", default = 100, min = 0, max = 100,
       description = "Master audio volume (0-100)" },
