@@ -47,6 +47,13 @@ and any in-app audio (games, alerts).
 
 Trackball sensitivity and key repeat tuning.
 
+## Accessibility
+
+Ignore a broken touchscreen or trackball, move focus with letter
+keys, remap dead keys, sticky modifiers, high contrast, a strong
+focus outline and longer notification popups. Shift+Alt+A opens it
+from any screen. See "Accessibility and broken inputs" for details.
+
 ## Radio
 
 LoRa channel parameters. The defaults match the public mesh; only
@@ -114,6 +121,13 @@ There is no recovery if you forget the passphrase. See the dedicated
 Security page (Settings -- Security on the device, or
 `settings/security.md` in the manual) for the full set / change /
 remove ceremonies and the trust model notes.
+
+## Apps
+
+Installed app packages (`.ezpkg`): list, open, uninstall, install
+from `/pkg/inbox/` on the SD card, and the "Allow sideloading" switch
+for packages that are not signed by the ezOS store. See
+`settings/apps.md` in the manual for details.
 
 ## Firmware
 

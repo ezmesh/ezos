@@ -43,7 +43,7 @@ local theme  = require("ezui.theme")
 local focus  = require("ezui.focus")
 local dialog = require("ezui.dialog")
 
-local Editor = { title = "Editor" }
+local Editor = { title = "Editor", text_entry = true }
 
 -- ---------------------------------------------------------------------------
 -- Editor view node

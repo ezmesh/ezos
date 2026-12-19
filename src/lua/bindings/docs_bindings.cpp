@@ -9,7 +9,21 @@
 // LittleFS / SD paths (which use "/fs/" / "/sd/").
 
 #include "../lua_bindings.h"
+#ifdef NO_EMBEDDED_SCRIPTS
+// SD-card build: the embedder doesn't run, so there is no generated
+// embedded_docs.h. No docs are embedded; the Help screen reads /sd/docs.
+#include <cstddef>
+namespace embedded_docs {
+inline size_t get_doc_count() { return 0; }
+inline const char* get_doc_path(size_t) { return nullptr; }
+inline const char* get_doc(const char*, size_t* out_size = nullptr) {
+    if (out_size) *out_size = 0;
+    return nullptr;
+}
+}  // namespace embedded_docs
+#else
 #include "../embedded_docs.h"
+#endif
 
 // ez.docs.list() -> { string, ... }
 // @brief List the virtual paths of every embedded markdown doc.

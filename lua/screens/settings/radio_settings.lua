@@ -146,8 +146,11 @@ end
 
 local function apply_interval(state)
     local ms = state.enabled and INTERVAL_PRESETS[state.preset_idx].ms or 0
-    ez.mesh.set_announce_interval(ms)
     ez.storage.set_pref(PREF_ADV_INTERVAL, ms)
+    -- Let the power service scale it for the current battery tier.
+    local ok, power = pcall(require, "services.power")
+    if ok and power.apply_announce then power.apply_announce()
+    else ez.mesh.set_announce_interval(ms) end
 end
 
 function Radio:build(state)
