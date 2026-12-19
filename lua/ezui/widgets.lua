@@ -1197,7 +1197,10 @@ node.register("badge", {
 
 node.register("empty_state", {
     measure = function(n, max_w, max_h)
-        return max_w, math.max(max_h or 0, 90)
+        -- Fill the offered height, but never more than the content area:
+        -- inside ui.scroll the offer is effectively unbounded.
+        local cap = 240 - theme.M.TOP_H - theme.M.HINT_H
+        return max_w, math.max(90, math.min(max_h or 90, cap))
     end,
     draw = function(n, d, x, y, w, h)
         local dl = DL()
