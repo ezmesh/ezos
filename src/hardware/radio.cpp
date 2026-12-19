@@ -93,6 +93,9 @@ bool Radio::init(const RadioConfig& config) {
         _config.syncWord,
         _config.txPower,
         _config.preambleLength
+#ifdef LORA_TCXO_VOLTAGE
+        , LORA_TCXO_VOLTAGE
+#endif
     );
 
     if (state != RADIOLIB_ERR_NONE) {

@@ -51,6 +51,9 @@ using PacketCallback = std::function<std::pair<bool, bool>(const ParsedPacket& p
 // Main MeshCore protocol handler
 class MeshCore {
 public:
+    static constexpr size_t kInMemoryCap = 128;
+    static constexpr size_t kMaxPendingRebroadcasts = 32;
+    size_t getRebroadcastDepth() const { return _pendingRebroadcasts.size(); }
     MeshCore(Radio& radio);
     ~MeshCore() = default;
 
@@ -99,8 +102,24 @@ public:
     void setAnnounceInterval(uint32_t ms) { _announceInterval = ms; }
     uint32_t getAnnounceInterval() const { return _announceInterval; }
 
+    // Repeater mode: advertise with the repeater role (0x02), suppress
+    // duplicate packets via a seen-table, and relay DIRECT packets whose
+    // next hop is this node. Off on the T-Deck (Lua handles routing).
+    void setRepeaterMode(bool enabled) { _repeaterMode = enabled; }
+    bool isRepeaterMode() const { return _repeaterMode; }
+
 private:
     Radio& _radio;
+
+    bool _repeaterMode = false;
+    static constexpr size_t kSeenTableSize = 128;
+    static constexpr size_t kSeenHashLen = 8;
+    uint8_t _seen[kSeenTableSize][kSeenHashLen] = {};
+    size_t _seenNext = 0;
+
+    // Returns true if the packet was already in the seen-table; records it otherwise.
+    bool checkAndMarkSeen(const MeshPacket& packet);
+    void forwardDirect(const MeshPacket& packet);
     Identity _identity;
 
     std::vector<NodeInfo> _nodes;

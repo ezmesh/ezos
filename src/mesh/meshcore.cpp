@@ -1,10 +1,14 @@
 #include "meshcore.h"
 #include "advert_data.h"
+#ifndef EZ_NO_LUA
 #include "../lua/bindings/bus_bindings.h"
+#endif
+#include "../util/ez_crypto.h"
 #include <Arduino.h>
 #include <Preferences.h>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 
 // Debug logging - define MESH_DEBUG in platformio.ini to enable verbose mesh output
 #ifdef MESH_DEBUG
@@ -81,6 +85,7 @@ void MeshCore::update() {
             // a separate decoder service can interpret it. MeshCore's
             // own pipeline is bypassed entirely until the user switches
             // back -- the radio is single-tuner, not a dual-listen.
+#ifndef EZ_NO_LUA
             if (_radio.getProfile() != RadioProfile::MESHCORE) {
                 std::vector<uint8_t> bytes(buffer, buffer + len);
                 float rssi = meta.rssi;
@@ -101,7 +106,9 @@ void MeshCore::update() {
                         lua_pushstring(L, profile);
                         lua_setfield(L, -2, "profile");
                     });
-            } else {
+            } else
+#endif
+            {
                 handlePacket(buffer, len, meta);
             }
         }
@@ -154,6 +161,21 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     }
 
     uint8_t routeType = packet.getRouteType();
+
+    // Repeater mode (home-node build): drop anything already seen, and
+    // relay DIRECT packets whose next hop is us instead of handling them
+    // locally. A DIRECT packet with an empty path has reached its final
+    // hop and falls through to normal handling.
+    if (_repeaterMode) {
+        if (checkAndMarkSeen(packet)) {
+            return;
+        }
+        if ((routeType == RouteType::DIRECT || routeType == RouteType::TRANSPORT_DIRECT)
+                && packet.pathLen > 0) {
+            forwardDirect(packet);
+            return;
+        }
+    }
 
     // For FLOOD routing, check if we've already seen this packet (our hash in path)
     // For DIRECT routing, skip this check - destination hash IS in the path by design
@@ -370,6 +392,8 @@ void MeshCore::handleGroupTextPacket(const MeshPacket& packet, const RxMetadata&
 // =============================================================================
 
 void MeshCore::scheduleRebroadcast(const MeshPacket& packet) {
+    // Drop new arrivals when full; preserve already scheduled packets.
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     // Add our hash to path and rebroadcast
     MeshPacket rebroadcast = packet;
 
@@ -386,6 +410,50 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet) {
     }
 
     rb.sendAt = millis() + random(REBROADCAST_DELAY_MIN, REBROADCAST_DELAY_MAX);
+    _pendingRebroadcasts.push_back(rb);
+}
+
+bool MeshCore::checkAndMarkSeen(const MeshPacket& packet) {
+    // Same identity upstream MeshCore uses for its seen-table: the
+    // payload type plus the payload bytes. The path is excluded so the
+    // same packet arriving over different routes collapses to one entry.
+    uint8_t buf[1 + MAX_PACKET_PAYLOAD];
+    buf[0] = packet.getPayloadType();
+    memcpy(buf + 1, packet.payload, packet.payloadLen);
+    uint8_t digest[32];
+    if (!ezcrypto::sha256(buf, 1 + packet.payloadLen, digest)) {
+        return false;
+    }
+    for (size_t i = 0; i < kSeenTableSize; i++) {
+        if (memcmp(_seen[i], digest, kSeenHashLen) == 0) {
+            return true;
+        }
+    }
+    memcpy(_seen[_seenNext], digest, kSeenHashLen);
+    _seenNext = (_seenNext + 1) % kSeenTableSize;
+    return false;
+}
+
+void MeshCore::forwardDirect(const MeshPacket& packet) {
+    // DIRECT path holds the remaining hops; the first entry is the next
+    // relay. Only the named relay strips itself off and retransmits.
+    uint8_t hs = packet.pathHashSize ? packet.pathHashSize : 1;
+    if (packet.pathLen < hs ||
+            memcmp(packet.path, _identity.getPublicKey(), hs) != 0) {
+        return;
+    }
+    MeshPacket fwd = packet;
+    memmove(fwd.path, fwd.path + hs, fwd.pathLen - hs);
+    fwd.pathLen -= hs;
+
+    PendingRebroadcast rb;
+    rb.len = fwd.serialize(rb.data, sizeof(rb.data));
+    if (rb.len == 0) {
+        return;
+    }
+    // DIRECT has a single designated relay, so there is no contention
+    // to spread out; a short jitter is enough.
+    rb.sendAt = millis() + random(0, REBROADCAST_DELAY_MIN);
     _pendingRebroadcasts.push_back(rb);
 }
 
@@ -408,6 +476,8 @@ void MeshCore::processRebroadcasts() {
 }
 
 void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
+    // Drop new arrivals when full; preserve already scheduled packets.
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     if (!data || len == 0 || len > MeshPacket::MAX_SIZE) {
         return;
     }
@@ -530,7 +600,19 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     node.longitude = longitude;
     node.sigValid = sigValid;
 
-    _nodes.push_back(node);
+    if (_nodes.size() >= kInMemoryCap) {
+        // lastSeen is millis(), which wraps after ~49 days: compare ages
+        // (now - lastSeen, unsigned) rather than raw timestamps.
+        const uint32_t now = millis();
+        auto oldest = std::max_element(_nodes.begin(), _nodes.end(),
+            [now](const NodeInfo& a, const NodeInfo& b) {
+                return (uint32_t)(now - a.lastSeen) < (uint32_t)(now - b.lastSeen);
+            });
+        // Replace the entire record, including key validity and location.
+        *oldest = node;
+    } else {
+        _nodes.push_back(node);
+    }
     markDirty();
 
     if (_onNode) {
@@ -667,7 +749,9 @@ bool MeshCore::sendAnnounce() {
     // when location is included. The 32-byte cap means turning on
     // location drops the name's max length from 31 to 23, so a long
     // node name gets truncated.
-    appData[appDataLen++] = hasHome ? (uint8_t)0x91 : (uint8_t)0x81;
+    // Role bits 0-1: 0x01 chat client, 0x02 repeater (home-node build).
+    uint8_t roleBits = _repeaterMode ? 0x02 : 0x01;
+    appData[appDataLen++] = (uint8_t)((hasHome ? 0x90 : 0x80) | roleBits);
 
     if (hasHome) {
         memcpy(appData + appDataLen, &home_lat_e6, 4);

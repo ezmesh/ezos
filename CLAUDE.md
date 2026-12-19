@@ -1085,7 +1085,8 @@ Source-of-truth split:
 - Caps: 128 entries on SD, 64 on NVS. On overflow at save time,
   oldest-by-`lastSeen` (local millis() observation time) entries are
   evicted from the *written* set (the in-memory vector is left
-  untouched). Deliberately not `advertTimestamp` -- that field is
+  untouched). Live insertion also caps RAM at 128, replacing the oldest
+  record in full. Deliberately not `advertTimestamp` -- that field is
   peer-chosen and a node with a future-dated or wrap-around ADVERT
   would always survive truncation over genuinely-fresh observations.
 - Aging: entries with a `lastSeenUnix` more than 7 days behind the
@@ -1215,6 +1216,21 @@ fixed records. All multi-byte integers are little-endian.
 of `lua/services/gps_track.lua`. Bump the magic suffix (e.g.
 `EZTRK2`) in lockstep with any wire-format change so older firmware
 loading a newer file fails fast on the magic check.
+
+## Home node (Heltec V3, issue #185)
+
+`pio run -e heltec_v3_home` builds a headless repeater for the Heltec
+WiFi LoRa 32 V3 from `src/home/main_home.cpp` plus `src/mesh/`,
+`src/hardware/radio.cpp` and `src/util/ez_crypto.cpp` (selected by
+`build_src_filter`; the T-Deck env excludes `src/home/`). No Lua, ezui
+or T-Deck drivers. Build-flag seams: `EZ_BOARD_HELTEC_V3` (LoRa pins +
+1.8 V TCXO in `config.h`), `EZ_NO_LUA` (drops the `radio/raw_rx` bus
+post in `meshcore.cpp`), `EZ_NO_SD` (node store uses NVS only).
+`MeshCore::setRepeaterMode(true)` enables a 128-entry seen-table
+(SHA-256 of payload type + payload), DIRECT relaying (strip own hash,
+retransmit) and the repeater role (0x02) in ADVERTs; it is off on the
+T-Deck. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
+node count and uptime. Serial is the CP2102 UART at 115200.
 
 ## MeshCore protocol reference
 

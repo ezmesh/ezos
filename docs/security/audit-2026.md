@@ -40,7 +40,7 @@ Top three findings:
 
 ## Findings
 
-### F-01 — Unbounded `MeshCore::_nodes` vector  [severity: P1] [status: open]
+### F-01 — Unbounded `MeshCore::_nodes` vector  [severity: P1] [status: fixed]
 
 **Location:** `src/mesh/meshcore.cpp:580` (and the vector declared in
 `src/mesh/meshcore.h:136`)
@@ -188,7 +188,7 @@ matches the sanitized form.
 
 ---
 
-### F-04 — Unbounded `_pendingRebroadcasts` queue  [severity: P2] [status: open]
+### F-04 — Unbounded `_pendingRebroadcasts` queue  [severity: P2] [status: fixed]
 
 **Location:** `src/mesh/meshcore.cpp:450, 480` (push paths) and
 `src/mesh/meshcore.h:167` (declaration)
@@ -436,7 +436,7 @@ note: include this as part of a binding-style audit pass alongside
 
 ---
 
-### F-10 — `_pendingRebroadcasts` size and `_nodes` size unrecorded in stats  [severity: P3] [status: open]
+### F-10 — `_pendingRebroadcasts` size and `_nodes` size unrecorded in stats  [severity: P3] [status: fixed]
 
 **Location:** `src/mesh/meshcore.cpp` (no telemetry exported)
 **Category:** mesh-protocol
@@ -597,17 +597,17 @@ before for this peer". Treat as folded into F-02.
 
 Ordered by severity then by category for easy issue-creation:
 
-- [ ] F-01 — Unbounded `MeshCore::_nodes` vector (P1)
+- [x] F-01 — Unbounded `MeshCore::_nodes` vector (P1)
 - [ ] F-02 — DM replay accepted once the peer sends any other message (P1)
 - [ ] F-03 — GRP_TXT sender_name and text not ASCII-sanitized (P2)
-- [ ] F-04 — Unbounded `_pendingRebroadcasts` queue (P2)
+- [x] F-04 — Unbounded `_pendingRebroadcasts` queue (P2)
 - [x] F-05 — `apply_full_url` SHA-256 verification is optional at the binding (P2)
 - [x] F-06 — `mesh/packet` bus surfaces unauthenticated ADVERTs (P2) -- fixed in #192: `NodeInfo.sigValid` / `sig_valid`, unsigned ADVERTs can't rewrite known identities, `mesh/packet` carries `authenticated = false`
 - [x] F-07 — Path-traversal not blocked in storage bindings (P2)
 - [ ] F-06 — `mesh/packet` bus surfaces unauthenticated ADVERTs (P2)
 - [ ] F-08 — Channel passwords + WiFi creds in plaintext NVS (P2, by-design)
 - [x] F-09 — Crypto bindings leak heap on Lua-error longjmp (P3)
-- [ ] F-10 — Mesh queue/table depths not exported (P3)
+- [x] F-10 — Mesh queue/table depths not exported (P3)
 - [x] F-11 — `serve_body_cb` `index + len` overflow risk (P3)
 - [x] F-12 — DM `pending_ciphertexts` promotion via contact-add (P3) -- fixed in #197: `services/dm_pending` per-hash cap, try-once per (entry, pubkey), plaintext validation, verified-ADVERT trigger only
 - [ ] F-12 — DM `pending_ciphertexts` promotion via contact-add (P3, folds into F-02)
@@ -617,3 +617,10 @@ Ordered by severity then by category for easy issue-creation:
 - Hardware attacks (chip-level glitching, side-channel, fault injection)
 - mbedTLS side-channels (trusted upstream)
 - Post-quantum migration (not relevant at this scale)
+
+F-01 resolution: live nodes are capped at 128; new hashes replace the oldest
+lastSeen record in full, including public-key validity. Wire format unchanged.
+
+F-04 resolution: both scheduling paths drop new arrivals at 32 pending packets.
+F-10 resolution: ez.mesh.queue_depth() exposes counts and caps, also available
+through ez.system.stats().mesh. Hardware replay remains unverified.

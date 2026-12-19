@@ -1,10 +1,14 @@
 #include "node_store.h"
 #include "node_info.h"
+#ifndef EZ_NO_SD
 #include "../hardware/sd_manager.h"
+#endif
 
 #include <Arduino.h>
 #include <Preferences.h>
+#ifndef EZ_NO_SD
 #include <SD.h>
+#endif
 #include <FS.h>
 
 #include <algorithm>
@@ -16,13 +20,22 @@ NodeStore::Backend NodeStore::chooseBackend() {
     // booted without SD it returns false on first call and we fall back
     // to NVS. The decision is re-made on every save/load to handle
     // late-insert (the SD takes precedence the moment it appears).
+#ifdef EZ_NO_SD
+    return Backend::Nvs;
+#else
     return SDManager::ensureMounted() ? Backend::Sd : Backend::Nvs;
+#endif
 }
 
 // -----------------------------------------------------------------------------
 // SD backend
 // -----------------------------------------------------------------------------
 
+#ifdef EZ_NO_SD
+// Boards without an SD slot only ever pick the NVS backend.
+bool NodeStore::loadFromSd(std::vector<NodeInfo>&) { return false; }
+bool NodeStore::saveToSd(const std::vector<NodeInfo>&) { return false; }
+#else
 bool NodeStore::loadFromSd(std::vector<NodeInfo>& nodes) {
     SDManager::ScopedLock lk;
     // Older firmware included Lua's virtual mount prefix in native paths.
@@ -75,6 +88,7 @@ bool NodeStore::saveToSd(const std::vector<NodeInfo>& nodes) {
     }
     return true;
 }
+#endif
 
 // -----------------------------------------------------------------------------
 // NVS backend
