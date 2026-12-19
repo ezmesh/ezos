@@ -21,6 +21,8 @@ local theme     = require("ezui.theme")
 local node_mod  = require("ezui.node")
 local transient = require("ezui.transient")
 local focus_mod = require("ezui.focus")
+local dl        = require("ezui.dl")
+local text_mod  = require("ezui.text")
 
 local Menu = { title = "Menu" }
 
@@ -35,19 +37,21 @@ local MENU_STATE_KEY = "menu"
 local CATEGORIES = {
     {
         id    = "comm",
+        short = "COMMS",
         label = "Communication",
         title = "Communication",
         entries = {
-            { title = "Messages", subtitle = "Private & channels",
+            { title = "Messages", solid = "messages", subtitle = "Private & channels",
               icon = icons.mail,  screen = "$screens/chat/messages.lua" },
-            { title = "Contacts", subtitle = "Known nodes",
+            { title = "Contacts", solid = "contacts", subtitle = "Known nodes",
               icon = icons.users, mod = "screens.chat.contacts" },
-            { title = "Network", subtitle = "Repeaters, room servers, unsaved nodes",
+            { title = "Network", solid = "radio", subtitle = "Repeaters, room servers, unsaved nodes",
               icon = icons.radio_tower, mod = "screens.tools.network" },
         },
     },
     {
         id    = "apps",
+        short = "APPS",
         label = "Apps",
         title = "Apps",
         -- Productivity-style apps with their own document model
@@ -62,7 +66,7 @@ local CATEGORIES = {
               icon = icons.square_pen, mod = "screens.apps.editor" },
             { title = "Files", subtitle = "Flash & SD browser",
               icon = icons.folder, mod = "screens.tools.file_manager" },
-            { title = "Map", subtitle = "Offline maps",
+            { title = "Map", solid = "pin", subtitle = "Offline maps",
               icon = icons.map, mod = "screens.tools.map_loader" },
             { title = "Voice notes", subtitle = "Record clips with the onboard mic",
               icon = icons.volume, mod = "screens.tools.voice_notes" },
@@ -70,12 +74,13 @@ local CATEGORIES = {
     },
     {
         id    = "tools",
+        short = "TOOLS",
         label = "Tools",
         title = "Tools",
         entries = {
-            { title = "Search", subtitle = "Find contacts, messages, settings",
+            { title = "Search", solid = "search", subtitle = "Find contacts, messages, settings",
               icon = icons.help, mod = "screens.tools.search" },
-            { title = "Notifications", subtitle = "Recent system events",
+            { title = "Notifications", solid = "bell", subtitle = "Recent system events",
               icon = icons.bell, mod = "screens.tools.notifications" },
             { title = "Help", subtitle = "On-device manual + API",
               icon = icons.help, mod = "screens.tools.help" },
@@ -85,6 +90,7 @@ local CATEGORIES = {
     },
     {
         id    = "games",
+        short = "GAMES",
         label = "Games",
         title = "Games",
         entries = {
@@ -108,18 +114,19 @@ local CATEGORIES = {
     },
     {
         id    = "diag",
+        short = "DIAG",
         label = "Diagnostics",
         title = "Diagnostics",
         entries = {
-            { title = "Signal Test", subtitle = "RSSI pingpong vs time",
+            { title = "Signal Test", solid = "radio", subtitle = "RSSI pingpong vs time",
               icon = icons.signal, mod = "screens.tools.signal_test" },
-            { title = "WiFi Test", subtitle = "SoftAP host + join UDP RTT",
+            { title = "WiFi Test", solid = "wifi", subtitle = "SoftAP host + join UDP RTT",
               icon = icons.wifi, mod = "screens.tools.wifi_test" },
             { title = "HTTP Test", subtitle = "Host a status page on :80",
               icon = icons.globe, mod = "screens.tools.http_test" },
-            { title = "Channel Sniffer", subtitle = "Live GRP_TXT channel hashes seen on the air",
+            { title = "Channel Sniffer", solid = "radio", subtitle = "Live GRP_TXT channel hashes seen on the air",
               icon = icons.radio, mod = "screens.tools.channel_sniffer" },
-            { title = "Packet Sniffer", subtitle = "Every packet the radio decodes (ADVERT, DM, ACK, ...)",
+            { title = "Packet Sniffer", solid = "radio", subtitle = "Every packet the radio decodes (ADVERT, DM, ACK, ...)",
               icon = icons.signal, mod = "screens.tools.packet_sniffer" },
             { title = "System Log", subtitle = "Persistent log tail (boot history, crashes, ez.log)",
               icon = icons.info, mod = "screens.tools.logs" },
@@ -136,6 +143,7 @@ local CATEGORIES = {
     },
     {
         id    = "system",
+        short = "SYSTEM",
         label = "System",
         title = "System",
         -- Settings used to be a separate sub-page (screens/settings/
@@ -145,31 +153,31 @@ local CATEGORIES = {
         -- on the Dev tab below; this tab is just the end-user
         -- "settings" view plus Repeat-onboarding / About.
         entries = {
-            { title = "Display", subtitle = "Brightness, theme, wallpaper, accent",
+            { title = "Display", solid = "sun", subtitle = "Brightness, theme, wallpaper, accent",
               icon = icons.palette, mod = "screens.settings.display_settings" },
-            { title = "WiFi", subtitle = "Scan, connect, save credentials",
+            { title = "WiFi", solid = "wifi", subtitle = "Scan, connect, save credentials",
               icon = icons.wifi, mod = "screens.settings.wifi_settings" },
-            { title = "Keyboard", subtitle = "Repeat, trackball",
+            { title = "Keyboard", solid = "keyboard", subtitle = "Repeat, trackball",
               icon = icons.keyboard, mod = "screens.settings.keyboard_settings" },
-            { title = "GPS", subtitle = "Power, clock sync",
+            { title = "GPS", solid = "gps", subtitle = "Power, clock sync",
               icon = icons.navigation, mod = "screens.settings.gps_settings" },
-            { title = "Map", subtitle = "Peer pins, staleness",
+            { title = "Map", solid = "pin", subtitle = "Peer pins, staleness",
               icon = icons.map, mod = "screens.settings.map_settings" },
             { title = "Time", subtitle = "Timezone, 12 / 24h format, NTP",
               icon = icons.clock, mod = "screens.settings.time_settings" },
-            { title = "Radio", subtitle = "Mesh advert, announce cadence",
+            { title = "Radio", solid = "radio", subtitle = "Mesh advert, announce cadence",
               icon = icons.radio_tower, mod = "screens.settings.radio_settings" },
             { title = "Sound", subtitle = "UI feedback, volume",
               icon = icons.volume, mod = "screens.settings.sound_settings" },
-            { title = "Notifications", subtitle = "Do Not Disturb / quiet hours",
+            { title = "Notifications", solid = "bell", subtitle = "Do Not Disturb / quiet hours",
               icon = icons.bell or icons.info,
               mod = "screens.settings.notifications" },
             { title = "Privacy", subtitle = "Read receipts and other outbound signals",
               icon = icons.bell, mod = "screens.settings.privacy_settings" },
-            { title = "Security", subtitle = "Encrypt identity key at rest",
+            { title = "Security", solid = "lock", subtitle = "Encrypt identity key at rest",
               icon = icons.settings or icons.info,
               mod = "screens.settings.security" },
-            { title = "Lockscreen", subtitle = "PIN / passphrase for session lock",
+            { title = "Lockscreen", solid = "lock", subtitle = "PIN / passphrase for session lock",
               icon = icons.settings or icons.info,
               mod = "screens.settings.lockscreen_settings" },
             { title = "Power", subtitle = "Battery-aware tier policy",
@@ -189,6 +197,7 @@ local CATEGORIES = {
     },
     {
         id    = "dev",
+        short = "DEV",
         label = "Dev",
         title = "Developer",
         entries = {
@@ -417,7 +426,215 @@ local function build_tab_strip(menu_self, active_idx)
     return menu_self._tab_strip_node
 end
 
+-- ---------------------------------------------------------------------------
+-- "new" style (desk_style pref, shared with the Desktop): the Menu board
+-- of the design proposal. 20 px top bar with back + title, a Cozette tab
+-- strip, 28 px rows with a solid icon tile, title, grey current value and
+-- a chevron, and the key-hint bar. "classic" keeps the layout above.
+-- ---------------------------------------------------------------------------
+
+local function new_style()
+    return ez.storage.get_pref("desk_style", "new") ~= "classic"
+end
+
+local STRIP_H    = 20
+local STRIP_PAD  = 6    -- horizontal padding on each side of a label
+
+-- Current value shown right-aligned on a row, for settings where it is
+-- cheap to read. Returns nil when there is nothing useful to show.
+local VALUES = {
+    Display = function()
+        local t = ez.storage.get_pref("theme", "dark")
+        return t == "light" and "Light" or "Dark"
+    end,
+    WiFi = function()
+        if not (ez.wifi and ez.wifi.is_connected) then return nil end
+        if ez.wifi.is_connected() then
+            local ssid = ez.wifi.get_ssid and ez.wifi.get_ssid() or nil
+            if ssid and ssid ~= "" then return dl.ascii(ssid) end
+            return "On"
+        end
+        return "Off"
+    end,
+    GPS = function()
+        local ok, gps = pcall(require, "services.gps")
+        if ok and gps and gps.is_enabled then
+            return gps.is_enabled() and "On" or "Off"
+        end
+        return nil
+    end,
+    Time = function()
+        return ez.storage.get_pref("time_format", "24h") == "12h" and "12h" or "24h"
+    end,
+    Radio = function()
+        local p = ez.radio and ez.radio.get_profile and ez.radio.get_profile() or nil
+        if p and p ~= "" then return dl.ascii(p):upper():gsub("_", " ") end
+        return nil
+    end,
+}
+
+if not node_mod.handler("dl_tab_strip") then
+    node_mod.register("dl_tab_strip", {
+        measure = function(n, max_w, max_h)
+            return max_w, STRIP_H
+        end,
+        draw = function(n, d, x, y, w, h)
+            d.fill_rect(x, y, w, h, dl.c("INK"))
+            d.draw_hline(x, y + h - 1, w, dl.c("LINE"))
+            local tabs = n.tabs or {}
+            local widths, total = {}, 0
+            for i, t in ipairs(tabs) do
+                widths[i] = #t * 6 + STRIP_PAD * 2
+                total = total + widths[i]
+            end
+            n._widths = widths
+            -- Scroll so the active tab is visible; strip starts at the
+            -- 8 px margin when everything fits.
+            local active = n.active or 1
+            local start = 0
+            for i = 1, active - 1 do start = start + widths[i] end
+            local scroll = n._scroll or 0
+            if start + widths[active] > scroll + w - 4 then
+                scroll = start + widths[active] - (w - 4)
+            end
+            if start < scroll then scroll = start end
+            if total <= w - 4 then scroll = 0 end
+            n._scroll = scroll
+            n._x0 = x + 2 - scroll
+            dl.font("mono")
+            local cx = n._x0
+            for i, t in ipairs(tabs) do
+                local tw = widths[i]
+                if cx + tw > x and cx < x + w then
+                    if i == active then
+                        d.draw_text(cx + STRIP_PAD, y + 3, t, dl.c("MINT"))
+                        d.fill_rect(cx + STRIP_PAD, y + h - 3, tw - STRIP_PAD * 2, 2,
+                            dl.c("MINT"))
+                    else
+                        d.draw_text(cx + STRIP_PAD, y + 3, t, dl.c("MUTED"))
+                    end
+                end
+                cx = cx + tw
+            end
+        end,
+    })
+
+    -- One 28 px row. Focus: surface 2 fill with a 2 px inset accent ring
+    -- (radius 4); the icon tile then switches to an accent fill.
+    node_mod.register("dl_menu_row", {
+        focusable = true,
+        measure = function(n, max_w, max_h)
+            return max_w, dl.ROW_H
+        end,
+        draw = function(n, d, x, y, w, h)
+            local focused = n._focused
+            local rx, rw = x + 4, w - 8
+            local bg = dl.c("INK")
+            if focused then
+                bg = dl.c("S2")
+                d.fill_round_rect(rx, y + 1, rw, h - 2, 4, dl.c("MINT"))
+                d.fill_round_rect(rx + 2, y + 3, rw - 4, h - 6, 3, bg)
+            end
+            -- Icon tile 22 x 22, radius 4.
+            local ix, iy = rx + 6, y + 3
+            local tile = focused and dl.c("MINT") or dl.c("S1")
+            d.fill_round_rect(ix, iy, 22, 22, 4, tile)
+            local fg = focused and dl.c("MINT_INK") or dl.c("MINT")
+            local drew = n.solid and dl.icon(d, n.solid, ix + 3, iy + 3, fg, tile)
+            if not drew and n.icon and n.icon.sm then
+                d.draw_png(ix + 3, iy + 3, n.icon.sm)
+            end
+
+            -- Chevron and value, right-aligned.
+            dl.font("mono")
+            local cx = rx + rw - 8 - 6
+            d.draw_text(cx, y + 7, "\u{203A}", dl.c("MUTED"))
+            local right = cx - 6
+            if n.value and n.value ~= "" then
+                dl.font("body")
+                local v = n.value
+                local maxw = math.floor(rw * 0.4)
+                if theme.text_width(v) > maxw then v = text_mod.truncate(v, maxw) end
+                local vw = theme.text_width(v)
+                right = right - vw
+                d.draw_text(right, y + (h - theme.font_height()) // 2, v, dl.c("MUTED"))
+                right = right - 8
+            end
+
+            dl.font("body")
+            local tx = ix + 22 + 8
+            local title = n.title or ""
+            if theme.text_width(title) > right - tx then
+                title = text_mod.truncate(title, right - tx)
+            end
+            d.draw_text(tx, y + (h - theme.font_height()) // 2, title,
+                n.disabled and dl.c("MUTED") or dl.c("TEXT"))
+        end,
+        on_activate = function(n, key)
+            local ok, sounds = pcall(require, "services.ui_sounds")
+            if ok and sounds and sounds.play then sounds.play("tap") end
+            if n.on_press then n.on_press() end
+            return "handled"
+        end,
+    })
+end
+
+local HINTS_NEW = {
+    { "enter", "open" },
+    { "lr",    "tab" },
+    { "back",  "back" },
+}
+
+function Menu:_build_new(state, active_idx)
+    local active_cat = CATEGORIES[active_idx]
+    if not self._tab_strip_node or self._tab_strip_node.type ~= "dl_tab_strip" then
+        local labels = {}
+        for i, c in ipairs(CATEGORIES) do labels[i] = c.short or c.label:upper() end
+        self._tab_strip_node = { type = "dl_tab_strip", tabs = labels }
+    end
+    self._tab_strip_node.active = active_idx
+
+    local rows = {}
+    for _, entry in ipairs(active_cat.entries) do
+        local item = self:_make_item(entry)
+        local vf = VALUES[entry.title]
+        local ok, v = false, nil
+        if vf then ok, v = pcall(vf) end
+        rows[#rows + 1] = {
+            type = "dl_menu_row",
+            title = entry.title,
+            solid = entry.solid,
+            icon = entry.icon,
+            value = ok and v or nil,
+            disabled = entry.disabled,
+            on_press = item.on_press,
+        }
+    end
+
+    -- DESK_HINT is the design's ink (#0A0E10).
+    return ui.vbox({ gap = 0, bg = "DESK_HINT" }, {
+        { type = "dl_top_bar", back = true, title = "Menu",
+          mesh_count = (ez.mesh and ez.mesh.is_initialized and ez.mesh.is_initialized()
+              and ez.mesh.get_node_count) and ez.mesh.get_node_count() or nil },
+        self._tab_strip_node,
+        ui.scroll({ grow = 1, scroll_offset = state.scroll or 0 },
+            ui.vbox({ gap = 0, padding = { 2, 0, 0, 0 } }, rows)),
+        { type = "dl_hint_bar", hints = HINTS_NEW },
+    })
+end
+
 function Menu:build(state)
+    local is_new = new_style()
+    -- The new style draws its own top bar, so it hides the global one.
+    Menu.fullscreen = is_new
+    if is_new then
+        local idx = state.tab_idx or 1
+        if idx < 1 or idx > #CATEGORIES then idx = 1 end
+        return self:_build_new(state, idx)
+    end
+    if self._tab_strip_node and self._tab_strip_node.type ~= "scroll_tab_bar" then
+        self._tab_strip_node = nil
+    end
     local items = {}
     items[#items + 1] = ui.title_bar("Menu", { back = true })
 
@@ -524,6 +741,11 @@ function Menu:on_enter()
         local pending = nil
 
         local function strip_widths(strip)
+            if strip._widths and strip.type == "dl_tab_strip" then
+                local total = 0
+                for _, w in ipairs(strip._widths) do total = total + w end
+                return strip._widths, total
+            end
             theme.set_font(TAB_BAR_FONT)
             local widths, total = {}, 0
             for i, label in ipairs(strip.tabs) do

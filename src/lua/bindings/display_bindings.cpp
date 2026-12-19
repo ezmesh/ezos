@@ -117,8 +117,12 @@ LUA_FUNCTION(l_display_set_brightness) {
 // @brief Set font size
 // @description Changes the current font size used by all text drawing functions.
 // The font size affects text_width(), get_font_width(), and get_font_height() return values.
-// Available sizes: tiny (6px), small (8px), medium (12px), large (16px).
-// @param size Font size string: "tiny", "small", "medium", or "large"
+// Available sizes: tiny (6px), small (8px), medium (12px), large (16px)
+// Spleen bitmap mono; tiny_aa/small_aa/medium_aa/large_aa (9/11/13/17 px
+// Atkinson Hyperlegible AA); next11/next13/next17 (Atkinson Hyperlegible
+// Next AA, used by the redesigned Desktop and Menu); mono (Cozette 6x13
+// bitmap, ASCII plus a few UTF-8 symbols such as the middle dot).
+// @param size Font size string, one of the names above
 // @example
 // ez.display.set_font_size("large")
 // ez.display.draw_text(10, 10, "Big Title", colors.WHITE)
@@ -147,6 +151,14 @@ LUA_FUNCTION(l_display_set_font_size) {
         size = FontSize::MEDIUM_AA;
     } else if (strcmp(sizeStr, "large_aa") == 0) {
         size = FontSize::LARGE_AA;
+    } else if (strcmp(sizeStr, "next11") == 0) {
+        size = FontSize::NEXT11;
+    } else if (strcmp(sizeStr, "next13") == 0) {
+        size = FontSize::NEXT13;
+    } else if (strcmp(sizeStr, "next17") == 0) {
+        size = FontSize::NEXT17;
+    } else if (strcmp(sizeStr, "mono") == 0) {
+        size = FontSize::MONO;
     }
 
     if (display) {
@@ -161,7 +173,9 @@ LUA_FUNCTION(l_display_set_font_size) {
 // or both. Bitmap mono fonts (tiny/small/medium/large) ignore this; they only
 // ship in a regular weight. The generated AA pack covers all four combinations
 // per size (see tools/gen_aa_font.py).
-// @param style One of "regular", "bold", "italic", or "bold_italic"
+// "medium" (weight 500) exists only for next11; elsewhere it falls back to
+// regular.
+// @param style One of "regular", "medium", "bold", "italic", or "bold_italic"
 // @example
 // ez.display.set_font_size("small_aa")
 // ez.display.set_font_style("bold")
@@ -179,6 +193,8 @@ LUA_FUNCTION(l_display_set_font_style) {
         style = FontStyle::ITALIC;
     } else if (strcmp(s, "bold_italic") == 0 || strcmp(s, "bolditalic") == 0) {
         style = FontStyle::BOLD_ITALIC;
+    } else if (strcmp(s, "medium") == 0) {
+        style = FontStyle::MEDIUM;
     }
 
     if (display) {

@@ -1,15 +1,21 @@
 # Getting started
 
 ezOS boots straight to the desktop. It shows the time and date, a
-mesh summary (nodes heard, hops and signal of the last one heard, and
-a "NEW" badge for unread direct messages), and a dock of four
-shortcuts: Messages, Contacts, Map, and Menu (the full app menu).
+mesh summary (nodes heard, plus hops and signal of the last one heard
+when it has a live signal reading), and a dock of four shortcuts:
+Messages, Contacts, Map, and Menu (the full app menu). A number on
+the Messages tile counts unread direct messages.
 Move between them with the trackball or left/right, press Enter to
 open one, or press M for the menu.
 
-To go back to the older icon-only desktop, set the `desk_style` pref
-to `classic` (Menu > Developer > Prefs Editor); `new` restores the
-current layout.
+To go back to the older icon-only desktop and the older menu, set the
+`desk_style` pref to `classic` (Menu > Developer > Prefs Editor);
+`new` restores the current layout.
+
+The desktop and menu use Atkinson Hyperlegible Next (Braille
+Institute, SIL Open Font License) for words and Cozette (MIT license)
+for numbers and status text. The license texts ship in the source tree
+under `src/fonts/LICENSES/`.
 
 ## First boot
 

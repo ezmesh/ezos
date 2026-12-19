@@ -185,6 +185,12 @@ enum class FontSize : uint8_t {
     SMALL_AA  = 5,   // Inter 11px
     MEDIUM_AA = 6,   // Inter 13px
     LARGE_AA  = 7,   // Inter 17px
+    // Design-proposal fonts (desk_style "new"). Atkinson Hyperlegible Next
+    // AA in three sizes, plus Cozette 6x13 bitmap mono for machine text.
+    NEXT11    = 8,   // Atkinson Hyperlegible Next 11px (regular/medium/bold)
+    NEXT13    = 9,   // Atkinson Hyperlegible Next 13px (regular/bold)
+    NEXT17    = 10,  // Atkinson Hyperlegible Next 17px (bold only)
+    MONO      = 11,  // Cozette 6x13 - pixel-native mono, ASCII + extras
 };
 
 // Style axis for AA fonts. Bitmap mono fonts ignore this — Spleen only
@@ -196,6 +202,9 @@ enum class FontStyle : uint8_t {
     BOLD        = 1,
     ITALIC      = 2,
     BOLD_ITALIC = 3,
+    // Weight 500. Only the Next 11px pack ships it; other AA sizes fall
+    // back to REGULAR.
+    MEDIUM      = 4,
 };
 
 // Font metrics for each size

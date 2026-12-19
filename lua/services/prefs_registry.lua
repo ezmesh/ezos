@@ -50,7 +50,7 @@ local ENTRIES = {
       description = "Auto-rotate trigger: off, once per boot, or every time shown" },
     { key = "desk_style",     type = "string", default = "new",
       options = { "new", "classic" },
-      description = "Desktop layout: new (clock, mesh pill, dock) or classic icons" },
+      description = "Desktop and Menu style: new (design proposal) or classic" },
 
     -- ---- Keyboard ---------------------------------------------------
     { key = "kb_rep_enable", type = "string", default = "1",

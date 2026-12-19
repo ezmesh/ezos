@@ -24,6 +24,13 @@
 #include "../fonts/InterAA11BoldItalic.h"
 #include "../fonts/InterAA13BoldItalic.h"
 #include "../fonts/InterAA17BoldItalic.h"
+#include "../fonts/Cozette6x13.h"
+#include "../fonts/NextAA11.h"
+#include "../fonts/NextAA11Medium.h"
+#include "../fonts/NextAA11Bold.h"
+#include "../fonts/NextAA13.h"
+#include "../fonts/NextAA13Bold.h"
+#include "../fonts/NextAA17Bold.h"
 #include "aa_font.h"
 #include "../config.h"
 
@@ -71,6 +78,24 @@ static const aa_font::Font AA_FONTS[4][4] = {
         AA_FONT_ENTRY(InterAA17Italic),
         AA_FONT_ENTRY(InterAA17BoldItalic),
     },
+};
+
+// Atkinson Hyperlegible Next, only the weights the design uses. Indexed
+// [NEXT11/13/17][FontStyle]; missing variants point at the nearest weight
+// so any style request resolves to a real font.
+static const aa_font::Font NEXT11_REG  = AA_FONT_ENTRY(NextAA11);
+static const aa_font::Font NEXT11_MED  = AA_FONT_ENTRY(NextAA11Medium);
+static const aa_font::Font NEXT11_BOLD = AA_FONT_ENTRY(NextAA11Bold);
+static const aa_font::Font NEXT13_REG  = AA_FONT_ENTRY(NextAA13);
+static const aa_font::Font NEXT13_BOLD = AA_FONT_ENTRY(NextAA13Bold);
+static const aa_font::Font NEXT17_BOLD = AA_FONT_ENTRY(NextAA17Bold);
+
+// Style order: REGULAR, BOLD, ITALIC, BOLD_ITALIC, MEDIUM. Next has no
+// italics in the firmware; italic requests map to the upright weight.
+static const aa_font::Font* const NEXT_FONTS[3][5] = {
+    { &NEXT11_REG, &NEXT11_BOLD, &NEXT11_REG, &NEXT11_BOLD, &NEXT11_MED },
+    { &NEXT13_REG, &NEXT13_BOLD, &NEXT13_REG, &NEXT13_BOLD, &NEXT13_REG },
+    { &NEXT17_BOLD, &NEXT17_BOLD, &NEXT17_BOLD, &NEXT17_BOLD, &NEXT17_BOLD },
 };
 
 #undef AA_FONT_ENTRY
@@ -240,11 +265,19 @@ void Display::setFont(FontSize size, FontStyle style) {
     _fontSize = size;
     _fontStyle = style;
 
+    int style_raw = static_cast<int>(style);
+    const aa_font::Font* aaPtr = nullptr;
     int size_idx = aa_size_index(size);
     if (size_idx >= 0) {
-        int style_idx = static_cast<int>(style);
-        if (style_idx < 0 || style_idx > 3) style_idx = 0;
-        const aa_font::Font& aa = AA_FONTS[size_idx][style_idx];
+        // The classic pack has no medium weight; use regular.
+        int style_idx = (style_raw >= 0 && style_raw <= 3) ? style_raw : 0;
+        aaPtr = &AA_FONTS[size_idx][style_idx];
+    } else if (size >= FontSize::NEXT11 && size <= FontSize::NEXT17) {
+        int style_idx = (style_raw >= 0 && style_raw <= 4) ? style_raw : 0;
+        aaPtr = NEXT_FONTS[static_cast<int>(size) - static_cast<int>(FontSize::NEXT11)][style_idx];
+    }
+    if (aaPtr) {
+        const aa_font::Font& aa = *aaPtr;
         _aaFont = &aa;
         // Q8.8 advance of 'x' rounds to a sensible monospace fallback
         // for callers that treat font_width as a column step.
@@ -254,6 +287,12 @@ void Display::setFont(FontSize size, FontStyle style) {
     }
 
     _aaFont = nullptr;
+    if (size == FontSize::MONO) {
+        _fontWidth = 6;
+        _fontHeight = 13;
+        _buffer.setFont(&Cozette6x13);
+        return;
+    }
     int idx = static_cast<int>(size);
     if (idx < 0 || idx > 3) idx = 2;  // Default to MEDIUM
     _fontWidth = FONT_METRICS[idx].width;
@@ -271,6 +310,10 @@ const char* Display::getFontSizeName(FontSize size) {
         case FontSize::SMALL_AA:  return "SmallAA";
         case FontSize::MEDIUM_AA: return "MediumAA";
         case FontSize::LARGE_AA:  return "LargeAA";
+        case FontSize::NEXT11:    return "Next11";
+        case FontSize::NEXT13:    return "Next13";
+        case FontSize::NEXT17:    return "Next17";
+        case FontSize::MONO:      return "Mono";
         default: return "Unknown";
     }
 }

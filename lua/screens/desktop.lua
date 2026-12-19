@@ -8,6 +8,7 @@ local focus   = require("ezui.focus")
 local text    = require("ezui.text")
 local icons   = require("ezui.icons")
 local shadows = require("ezui.shadows")
+local dl      = require("ezui.dl")
 
 -- transparent_status: the desktop draws the wallpaper edge-to-edge, so
 -- let the global status bar blend into it via a dithered background
@@ -219,11 +220,14 @@ end
 
 -- Icon definitions: 4 desktop shortcuts
 local icon_defs = {
-    { label = "Messages", icon = icons.mail,    screen = "$screens/chat/messages.lua" },
-    { label = "Contacts", icon = icons.users,   mod = "screens.chat.contacts" },
-    { label = "Map",      icon = icons.globe,   mod = "screens.tools.map_loader" },
+    { label = "Messages", icon = icons.mail,    screen = "$screens/chat/messages.lua",
+      solid = "messages20", unread = true },
+    { label = "Contacts", icon = icons.users,   mod = "screens.chat.contacts",
+      solid = "contacts20" },
+    { label = "Map",      icon = icons.globe,   mod = "screens.tools.map_loader",
+      solid = "pin20" },
     { label = "More",     icon = icons.more_horiz, screen = "$screens/menu.lua",
-      new_label = "Menu" },
+      new_label = "Menu", solid = "grid" },
 }
 
 -- Register desktop-specific node types
@@ -390,11 +394,6 @@ local function desk_style()
     return "new"
 end
 
-local TILE      = 38   -- dock tile edge (px)
-local TILE_SLOT = 54   -- width reserved per tile incl. its label
-local TILE_R    = 10   -- tile corner radius
-local DOCK_SIDE = 20   -- left/right inset of the dock row
-local HINT_H    = 14   -- hint bar height at the bottom of the screen
 
 local DOW = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" }
 local MON = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
@@ -503,218 +502,120 @@ local function get_info(force)
     return info
 end
 
--- Draw ``s`` with a 1px dark halo so it stays legible on any wallpaper.
-local function draw_halo_text(d, x, y, s, fg, halo)
-    d.draw_text(x - 1, y, s, halo)
-    d.draw_text(x + 1, y, s, halo)
-    d.draw_text(x, y - 1, s, halo)
-    d.draw_text(x, y + 1, s, halo)
-    d.draw_text(x + 1, y + 1, s, halo)
-    d.draw_text(x, y, s, fg)
-end
-
+-- Big clock, date line and mesh pill (Solid-Desktop board). Coordinates
+-- are relative to the content area under the 20 px top bar; the body is
+-- inset 12 px with 10 px top padding.
 node.register("desk_info", {
     measure = function(n, max_w, max_h)
-        return max_w, 98
+        return max_w, 106
     end,
     draw = function(n, d, x, y, w, h)
         local r = get_info()
-        local ink   = theme.color("DESK_HINT")
-        local text_c = theme.color("DESK_TEXT")
-        local muted = theme.color("DESK_MUTED")
-        local mint  = theme.color("MINT")
-        local lx = x + 14
+        local lx = x + 12
 
-        -- Big clock: the largest bitmap font (Spleen 16x32).
-        theme.set_font("large")
-        local cy = y + 12
-        draw_halo_text(d, lx, cy, r.clock, text_c, ink)
-        local clock_h = theme.font_height()
+        -- Clock: Spleen 16x32.
+        dl.font("clock")
+        local cy = y + 10
+        d.draw_text(lx, cy, r.clock, dl.c("TEXT"))
 
-        -- Date line on a dark backing chip, mono, in mint.
-        theme.set_font("tiny")
-        local dy = cy + clock_h + 4
-        local dw = theme.text_width(r.date)
-        local dh = theme.font_height()
-        d.fill_round_rect(lx - 3, dy - 1, dw + 6, dh + 2, 3, ink)
-        d.draw_text(lx, dy, r.date, mint)
+        -- Date line: Cozette in the accent on an ink backing so it reads
+        -- over any wallpaper.
+        dl.font("mono")
+        local dy = cy + 32 + 6
+        d.fill_rect(lx - 3, dy - 1, #r.date * 6 + 6, 15, dl.c("INK"))
+        d.draw_text(lx, dy, r.date, dl.c("MINT"))
 
-        -- Mesh pill: dot, node count, hop/RSSI detail and unread badge.
-        local py = dy + dh + 10
-        local ph = 22
-        local parts = {}
-        theme.set_font("small_aa")
+        -- Mesh pill: 26 px, surface 1 with a 1 px line ring, radius 6.
+        -- "3 nodes" in Next 13, then "1 hop . -26 dBm" in Cozette. The
+        -- hop/dBm detail is hidden when the newest node has no live RSSI.
+        local py = dy + 14 + 10
+        local ph = 26
         local count_s = r.radio_ok
             and (r.count .. (r.count == 1 and " node" or " nodes"))
             or "radio off"
-        local count_w = theme.text_width(count_s)
         local detail
-        if r.hops or r.rssi then
+        if r.radio_ok and r.rssi then
             local seg = {}
             if r.hops then
                 seg[#seg + 1] = r.hops .. (r.hops == 1 and " hop" or " hops")
             end
-            if r.rssi then seg[#seg + 1] = r.rssi .. " dBm" end
-            detail = table.concat(seg, " - ")
+            seg[#seg + 1] = string.format("\u{2212}%d dBm", math.abs(r.rssi))
+            if r.rssi > 0 then seg[#seg] = r.rssi .. " dBm" end
+            detail = table.concat(seg, " \u{00B7} ")
         end
-        theme.set_font("tiny")
-        local detail_w = detail and theme.text_width(detail) or 0
-        local badge
-        if r.unread and r.unread > 0 then
-            badge = (r.unread > 99 and "99+" or tostring(r.unread)) .. " NEW"
-        end
-        theme.set_font("tiny_aa", "bold")
-        local badge_w = badge and (theme.text_width(badge) + 8) or 0
-
-        local pw = 8 + 6 + 8 + count_w
-        if detail then pw = pw + 8 + detail_w end
-        if badge then pw = pw + 8 + badge_w end
-        pw = pw + 8
-        d.fill_round_rect(lx - 3, py, pw, ph, 8, theme.color("DESK_PANEL"))
-        d.draw_round_rect(lx - 3, py, pw, ph, 8, theme.color("DESK_BORDER"))
-
-        local ix = lx - 3 + 8
-        local mid = py + math.floor(ph / 2)
-        d.fill_circle(ix + 3, mid, 3, r.radio_ok and mint or muted)
-        ix = ix + 6 + 8
-
-        theme.set_font("small_aa")
-        d.draw_text(ix, mid - math.floor(theme.font_height() / 2), count_s, text_c)
-        ix = ix + count_w + 8
-
+        dl.font("body")
+        local count_w = theme.text_width(count_s)
+        local detail_w = 0
         if detail then
-            theme.set_font("tiny")
-            d.draw_text(ix, mid - math.floor(theme.font_height() / 2), detail, muted)
-            ix = ix + detail_w + 8
+            detail_w = (utf8 and utf8.len(detail) or #detail) * 6
         end
-
-        if badge then
-            theme.set_font("tiny_aa", "bold")
-            local bh = theme.font_height() + 2
-            d.fill_round_rect(ix, mid - math.floor(bh / 2), badge_w, bh, 3, mint)
-            d.draw_text(ix + 4, mid - math.floor(bh / 2) + 1, badge,
-                theme.color("MINT_INK"))
+        local pw = 8 + 6 + 6 + count_w + (detail and (6 + detail_w) or 0) + 8
+        local px = lx - 3
+        d.fill_round_rect(px, py, pw, ph, 6, dl.c("S1"))
+        d.draw_round_rect(px, py, pw, ph, 6, dl.c("LINE"))
+        local ix = px + 8
+        local mid = py + ph // 2
+        if r.radio_ok then
+            dl.mesh_mark(d, ix, mid - 3)
+        else
+            d.fill_rect(ix, mid - 3, 6, 6, dl.c("MUTED"))
         end
-        theme.set_font("medium_aa")
+        ix = ix + 12
+        dl.font("body")
+        d.draw_text(ix, mid - theme.font_height() // 2, count_s, dl.c("TEXT"))
+        ix = ix + count_w + 6
+        if detail then
+            dl.font("mono")
+            d.draw_text(ix, mid - 7, detail, dl.c("MUTED"))
+        end
     end,
 })
 
--- Glyph recolouring for the focused tile. Icon PNGs are white glyphs on
--- transparency and the display API cannot tint, so the 16px glyph is
--- rendered once onto a sprite filled with the tile colour, and every
--- pixel is remapped from the bg->white ramp onto a bg->fg ramp (which
--- keeps the anti-aliased edges). Cached per icon and colour pair.
-local tint_cache = {}
+local TILE = 40        -- dock tile edge (px)
+local TILE_SLOT = 60   -- slot width incl. label
+local TILE_R = 8       -- tile radius
 
-local function unpack565(v)
-    return (v >> 11) & 0x1F, (v >> 5) & 0x3F, v & 0x1F
-end
-
-local function tinted_icon(png, bg, fg)
-    local per_icon = tint_cache[png]
-    if not per_icon then per_icon = {}; tint_cache[png] = per_icon end
-    local key = bg .. ":" .. fg
-    local hit = per_icon[key]
-    if hit then return hit end
-    local s = ez.display.create_sprite(16, 16)
-    if not s then return nil end
-    s:clear(bg)
-    s:draw_png(0, 0, png)
-    local raw = s:get_raw()
-    if not raw or #raw ~= 16 * 16 * 2 then s:destroy(); return nil end
-
-    -- Byte order of the raw buffer is detected from the corner pixel,
-    -- which is guaranteed to be the plain background colour.
-    local a, b = raw:byte(1, 2)
-    local big_endian = ((a << 8) | b) == bg
-
-    -- Use the channel with the widest bg->white range to estimate the
-    -- glyph's coverage at each pixel.
-    local br, bgg, bb = unpack565(bg)
-    local fr, fgg, fb = unpack565(fg)
-    local ranges = { 31 - br, 63 - bgg, 31 - bb }
-    local ch = 1
-    if ranges[2] / 2 > ranges[ch] then ch = 2 end
-    if ranges[3] > ranges[ch] * (ch == 2 and 0.5 or 1) then ch = 3 end
-    local range = ranges[ch]
-    if range <= 0 then s:destroy(); return nil end
-
-    local out = {}
-    for i = 1, #raw, 2 do
-        local hi, lo = raw:byte(i, i + 1)
-        local v = big_endian and ((hi << 8) | lo) or ((lo << 8) | hi)
-        local pr, pg, pb = unpack565(v)
-        local c = (ch == 1 and pr) or (ch == 2 and pg) or pb
-        local base = (ch == 1 and br) or (ch == 2 and bgg) or bb
-        local t = (c - base) / range
-        if t < 0 then t = 0 elseif t > 1 then t = 1 end
-        local nr = math.floor(br + (fr - br) * t + 0.5)
-        local ng = math.floor(bgg + (fgg - bgg) * t + 0.5)
-        local nb = math.floor(bb + (fb - bb) * t + 0.5)
-        local nv = (nr << 11) | (ng << 5) | nb
-        if big_endian then
-            out[#out + 1] = string.char(nv >> 8, nv & 0xFF)
-        else
-            out[#out + 1] = string.char(nv & 0xFF, nv >> 8)
-        end
-    end
-    s:set_raw(table.concat(out))
-    per_icon[key] = s
-    return s
-end
-
+-- Dock tile: 40 x 40, radius 8, 20 px solid icon. Resting: surface 1 with
+-- a 1 px line ring and an accent icon. Focused: accent fill and an
+-- accent-ink icon (tiles change fill only, no ring). Label below in
+-- Next 11, Medium/muted at rest, Bold/text when focused. Messages shows
+-- the unread counter on its top-right corner with a 2 px ink cut-out.
 node.register("desk_tile", {
     focusable = true,
 
     measure = function(n, max_w, max_h)
-        theme.set_font("small_aa")
-        return TILE_SLOT, TILE + 3 + theme.font_height()
+        return TILE_SLOT, TILE + 2 + 14
     end,
 
     draw = function(n, d, x, y, w, h)
         local focused = n._focused
-        local tx = x + math.floor((w - TILE) / 2)
+        local tx = x + (w - TILE) // 2
         local ty = y
-        local mint = theme.color("MINT")
-        local fill = focused and mint or theme.color("DESK_PANEL")
-
-        if focused then
-            -- Ring: 1px ink gap, then 1px mint outline around the tile.
-            d.draw_round_rect(tx - 2, ty - 2, TILE + 4, TILE + 4, TILE_R + 2, mint)
-            d.draw_round_rect(tx - 1, ty - 1, TILE + 2, TILE + 2, TILE_R + 1,
-                theme.color("DESK_HINT"))
-        end
+        local mint = dl.c("MINT")
+        local fill = focused and mint or dl.c("S1")
         d.fill_round_rect(tx, ty, TILE, TILE, TILE_R, fill)
         if not focused then
-            d.draw_round_rect(tx, ty, TILE, TILE, TILE_R, theme.color("DESK_BORDER"))
+            d.draw_round_rect(tx, ty, TILE, TILE, TILE_R, dl.c("LINE"))
+        end
+        if n.solid then
+            dl.icon(d, n.solid, tx + 10, ty + 10,
+                focused and dl.c("MINT_INK") or mint, fill)
         end
 
-        local png = n.icon and n.icon.sm
-        if png then
-            local gx = tx + math.floor((TILE - 16) / 2)
-            local gy = ty + math.floor((TILE - 16) / 2)
-            local ink = theme.color("MINT_INK")
-            local sp = focused and ink ~= 0xFFFF and tinted_icon(png, mint, ink)
-            if sp then
-                sp:push(gx, gy)
-            else
-                d.draw_png(gx, gy, png)
-            end
+        local unread = n.badge and n.badge() or 0
+        if unread > 0 then
+            local cw = dl.counter_width(unread)
+            dl.counter(d, tx + TILE - cw + 4, ty - 5, unread,
+                { cutout = dl.c("INK") })
         end
 
+        dl.font(focused and "sec_b" or "sec")
         local label = n.label or ""
-        if focused then
-            theme.set_font("small_aa", "bold")
-        else
-            theme.set_font("small_aa")
-        end
         local lw = theme.text_width(label)
-        local lx = x + math.floor((w - lw) / 2)
-        local ly = ty + TILE + 3
-        d.draw_text(lx + 1, ly + 1, label, theme.color("DESK_HINT"))
-        d.draw_text(lx, ly, label,
-            focused and theme.color("DESK_TEXT") or theme.color("DESK_MUTED"))
-        theme.set_font("medium_aa")
+        local lx = x + (w - lw) // 2
+        local ly = ty + TILE + 2 + (14 - theme.font_height()) // 2
+        d.draw_text(lx + 1, ly + 1, label, dl.c("INK"))
+        d.draw_text(lx, ly, label, focused and dl.c("TEXT") or dl.c("MUTED"))
     end,
 
     on_activate = function(n, key)
@@ -742,39 +643,11 @@ node.register("desk_tile", {
 -- Key hints. The device has no Tab key; the desktop opens the menu on
 -- a bare "m" press (see Desktop:handle_key), so the hint names M.
 local HINTS = {
-    { "Enter", "open" },
-    { "<- ->", "move" },
+    { "enter", "open" },
+    { "lr",    "move" },
     { "M",     "menu" },
 }
 
-node.register("desk_hint", {
-    measure = function(n, max_w, max_h)
-        return max_w, HINT_H
-    end,
-    draw = function(n, d, x, y, w, h)
-        d.fill_rect(x, y, w, h, theme.color("DESK_HINT"))
-        theme.set_font("tiny_aa")
-        local fh = theme.font_height()
-        local ty = y + math.floor((h - fh) / 2)
-        local widths, total = {}, 0
-        for i, hnt in ipairs(HINTS) do
-            local kw = theme.text_width(hnt[1]) + 6
-            local lw = theme.text_width(hnt[2])
-            widths[i] = { kw, lw }
-            total = total + kw + 3 + lw
-        end
-        local gap = math.floor((w - 16 - total) / (#HINTS - 1))
-        local hx = x + 8
-        for i, hnt in ipairs(HINTS) do
-            local kw, lw = widths[i][1], widths[i][2]
-            d.draw_round_rect(hx, y + 2, kw, h - 4, 2, theme.color("DESK_BORDER"))
-            d.draw_text(hx + 3, ty, hnt[1], theme.color("DESK_TEXT"))
-            d.draw_text(hx + kw + 3, ty, hnt[2], theme.color("DESK_MUTED"))
-            hx = hx + kw + 3 + lw + gap
-        end
-        theme.set_font("medium_aa")
-    end,
-})
 
 -- ---------------------------------------------------------------------------
 -- Desktop screen definition
@@ -788,6 +661,8 @@ function Desktop:build(state)
             type = style == "new" and "desk_tile" or "desktop_icon",
             label = (style == "new" and def.new_label) or def.label,
             icon = def.icon,
+            solid = def.solid,
+            badge = def.unread and function() return get_info().unread or 0 end or nil,
             on_press = function()
                 ez.log("[Desktop] " .. def.label)
                 if def.mod then
@@ -803,24 +678,32 @@ function Desktop:build(state)
         }
     end
 
+    -- The new style draws its own 20 px top bar, so it runs fullscreen
+    -- and the global status bar (with its centred title) stays hidden.
+    Desktop.fullscreen = (style == "new")
     if style == "new" then
-        local gap = math.floor((W - 2 * DOCK_SIDE - COLS * TILE_SLOT) / (COLS - 1))
+        -- Four 60 px slots spread across 288 px (body inset 12 + dock
+        -- padding 4 on each side).
+        local gap = (W - 32 - COLS * TILE_SLOT) // (COLS - 1)
+        local r = get_info()
         return {
             type = "zstack",
             children = {
                 { type = "wallpaper", plain = true },
                 {
                     type = "vbox", gap = 0, children = {
+                        { type = "dl_top_bar", label = r.name, no_line = true,
+                          mesh_count = r.radio_ok and r.count or nil },
                         { type = "desk_info" },
                         { type = "spacer", grow = 1 },
                         {
                             type = "hbox",
                             gap = gap,
-                            padding = { 0, DOCK_SIDE, 0, DOCK_SIDE },
+                            padding = { 0, 16, 0, 16 },
                             children = row_icons,
                         },
                         { type = "spacer", h = 6, grow = 0 },
-                        { type = "desk_hint" },
+                        { type = "dl_hint_bar", hints = HINTS },
                     },
                 },
             },
@@ -887,19 +770,6 @@ local function advance_wallpaper_name()
     return pick
 end
 
--- Status bar additions for the new style: full node name on the left,
--- heard-node count and LoRa bars on the right, no centred title.
-function Desktop.status_extras(inst)
-    if desk_style() ~= "new" then return nil end
-    local r = get_info()
-    return {
-        left_label = r.name,
-        mesh_nodes = r.radio_ok and r.count or nil,
-        mesh_bars  = r.bars,
-        hide_title = true,
-    }
-end
-
 -- The new style shows data the global status poll doesn't track (node
 -- count, RSSI, unread). Re-poll on an interval and redraw only when
 -- something visible changed.
@@ -920,7 +790,12 @@ local function start_refresh()
         local k = info_key(get_info(true))
         if k ~= last then
             last = k
-            require("ezui.screen").invalidate()
+            local sm = require("ezui.screen")
+            local top = sm.peek and sm.peek()
+            if top and top._def == Desktop and top._rebuild then
+                top:_rebuild()
+            end
+            sm.invalidate()
         end
     end)
 end
