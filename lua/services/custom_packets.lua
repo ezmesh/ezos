@@ -146,10 +146,10 @@ local function do_send(pub_key_hex, subtype, data, flags)
     local our_hash  = ez.mesh.get_path_hash()
     local payload   = string.char(dest_hash) .. string.char(our_hash) .. encrypted
 
-    local path  = dm.get_return_path_bytes(pub_key_hex)
+    local path, hash_size = dm.get_return_path_bytes(pub_key_hex)
     local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
 
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_RAW_CUSTOM, payload, path)
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_RAW_CUSTOM, payload, path, hash_size)
     if not pkt then return false end
 
     local ok = ez.mesh.queue_send(pkt)

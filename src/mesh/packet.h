@@ -7,7 +7,8 @@
 // MeshCore protocol constants
 constexpr size_t MAX_PATH_SIZE = 64;
 constexpr size_t MAX_PACKET_PAYLOAD = 184;
-constexpr size_t PATH_HASH_SIZE = 1;      // 1-byte node hash in paths
+constexpr size_t PATH_HASH_SIZE = 1;      // Default per-hop hash size we originate with
+constexpr size_t MAX_PATH_HASH_SIZE = 3;  // path_len size code 3 (4 bytes) is reserved upstream
 constexpr size_t PUB_KEY_SIZE = 32;       // Ed25519 public key size
 
 // Route types (bits 0-1 of header)
@@ -59,10 +60,17 @@ inline uint8_t makeHeader(uint8_t route, uint8_t type, uint8_t version = Payload
 
 // MeshCore packet structure
 // Wire format: [Header(1)] [TransportCodes(4)?] [PathLen(1)] [Path(var)] [Payload(var)]
+//
+// The on-air PathLen byte packs two fields (upstream Packet.h):
+//   bits 0-5: hop count
+//   bits 6-7: per-hop hash size minus 1 (1..3 bytes; 4 is reserved)
+// In memory, pathLen holds the decoded path BYTE length and pathHashSize
+// the per-hop hash size, so hops = pathLen / pathHashSize.
 struct MeshPacket {
     uint8_t header;                          // Route + Type + Version
     uint16_t transportCodes[2];              // Optional transport codes
-    uint8_t pathLen;                         // Length of path
+    uint8_t pathLen;                         // Path length in bytes (hops * pathHashSize)
+    uint8_t pathHashSize;                    // Bytes per hop hash (1..MAX_PATH_HASH_SIZE)
     uint8_t path[MAX_PATH_SIZE];             // Node hashes for routing
     uint16_t payloadLen;                     // Payload length
     uint8_t payload[MAX_PACKET_PAYLOAD];     // Message payload
@@ -104,9 +112,12 @@ struct MeshPacket {
     // Clear/initialize packet
     void clear();
 
-    // Add a node hash to the path (for flood routing)
-    bool addToPath(uint8_t nodeHash);
+    // Number of hops recorded in the path
+    uint8_t hopCount() const { return pathHashSize ? pathLen / pathHashSize : pathLen; }
+
+    // Append this node's hash (first pathHashSize bytes of its public key)
+    bool addToPath(const uint8_t* pubKey);
 
     // Check if a node hash is already in the path
-    bool isInPath(uint8_t nodeHash) const;
+    bool isInPath(const uint8_t* pubKey) const;
 };

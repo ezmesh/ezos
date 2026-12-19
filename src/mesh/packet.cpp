@@ -14,6 +14,7 @@ void MeshPacket::clear() {
     transportCodes[0] = 0;
     transportCodes[1] = 0;
     pathLen = 0;
+    pathHashSize = PATH_HASH_SIZE;
     memset(path, 0, sizeof(path));
     payloadLen = 0;
     memset(payload, 0, sizeof(payload));
@@ -37,7 +38,8 @@ size_t MeshPacket::serialize(uint8_t* buffer, size_t maxLen) const {
 
     // Path length (1 byte)
     if (offset >= maxLen) return 0;
-    buffer[offset++] = pathLen;
+    if (pathHashSize < 1 || pathHashSize > MAX_PATH_HASH_SIZE || pathLen % pathHashSize) return 0;
+    buffer[offset++] = ((pathHashSize - 1) << 6) | (pathLen / pathHashSize);
 
     // Path data
     if (pathLen > 0) {
@@ -78,13 +80,18 @@ size_t MeshPacket::deserialize(const uint8_t* buffer, size_t len) {
 
     // Path length
     if (offset >= len) return 0;
-    pathLen = buffer[offset++];
-
-    // Validate path length
-    if (pathLen > MAX_PATH_SIZE) {
-        MESH_LOG("Path too long: %d > %d\n", pathLen, MAX_PATH_SIZE);
+    uint8_t encodedPathLen = buffer[offset++];
+    pathHashSize = (encodedPathLen >> 6) + 1;
+    if (pathHashSize > MAX_PATH_HASH_SIZE) {
+        MESH_LOG("Reserved path hash size: %d\n", pathHashSize);
         return 0;
     }
+    size_t pathBytes = (size_t)(encodedPathLen & 0x3F) * pathHashSize;
+    if (pathBytes > MAX_PATH_SIZE) {
+        MESH_LOG("Path too long: %d > %d\n", (int)pathBytes, (int)MAX_PATH_SIZE);
+        return 0;
+    }
+    pathLen = pathBytes;
 
     // Path data
     if (pathLen > 0) {
@@ -119,6 +126,8 @@ bool MeshPacket::isValid() const {
 
     // Check path length
     if (pathLen > MAX_PATH_SIZE) return false;
+    if (pathHashSize < 1 || pathHashSize > MAX_PATH_HASH_SIZE) return false;
+    if (pathLen % pathHashSize) return false;
 
     // Check payload length
     if (payloadLen > MAX_PACKET_PAYLOAD) return false;
@@ -126,17 +135,18 @@ bool MeshPacket::isValid() const {
     return true;
 }
 
-bool MeshPacket::addToPath(uint8_t nodeHash) {
-    if (pathLen >= MAX_PATH_SIZE) {
+bool MeshPacket::addToPath(const uint8_t* pubKey) {
+    if (pathLen + pathHashSize > MAX_PATH_SIZE) {
         return false;
     }
-    path[pathLen++] = nodeHash;
+    memcpy(path + pathLen, pubKey, pathHashSize);
+    pathLen += pathHashSize;
     return true;
 }
 
-bool MeshPacket::isInPath(uint8_t nodeHash) const {
-    for (size_t i = 0; i < pathLen; i++) {
-        if (path[i] == nodeHash) {
+bool MeshPacket::isInPath(const uint8_t* pubKey) const {
+    for (size_t i = 0; i + pathHashSize <= pathLen; i += pathHashSize) {
+        if (memcmp(path + i, pubKey, pathHashSize) == 0) {
             return true;
         }
     }

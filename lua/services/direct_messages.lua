@@ -511,7 +511,7 @@ local function send_ack(ack_hash, sender_pub_hex)
     local rp = sender_pub_hex and return_paths[sender_pub_hex]
     local path = rp and rp.bytes
     local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path)
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path, rp and rp.hash_size)
     if pkt then
         ez.mesh.queue_send(pkt)
     end
@@ -528,7 +528,7 @@ end
 --   src_hash:1        — our pubkey[0]
 --   encrypted_block:N — encrypt_then_mac(shared_secret, data) where
 --     data = path_len:1 || path_bytes || 0x03 (ACK) || ack_hash:4
-local function send_path_return(sender_pub_hex, enc, inbound_path, ack_hash)
+local function send_path_return(sender_pub_hex, enc, inbound_path, hash_size, ack_hash)
     if not ez.mesh.is_initialized() then return end
     if not ack_hash or #ack_hash ~= ACK_HASH_SIZE then return end
 
@@ -536,14 +536,16 @@ local function send_path_return(sender_pub_hex, enc, inbound_path, ack_hash)
     if not sender_pub then return end
 
     -- path_len byte encodes hop_count in the low 6 bits and hash_size
-    -- in the top 2 bits (size = (b >> 6) + 1). Stock MeshCore uses
-    -- 1-byte hashes, so the top bits are zero and path_len == #path.
+    -- minus 1 in the top 2 bits, same packing as the outer packet's
+    -- path_len. Echo the inbound packet's hash size so the sender can
+    -- route DIRECT through the exact hashes the flood collected.
     local path_bytes = inbound_path or ""
-    local path_len = #path_bytes
-    if path_len > 63 then path_len = 63 end
+    hash_size = hash_size or 1
+    local hops = #path_bytes // hash_size
+    if hops > 63 then hops = 63 end
 
-    local data = string.char(path_len)
-        .. path_bytes:sub(1, path_len)
+    local data = string.char(((hash_size - 1) << 6) | hops)
+        .. path_bytes:sub(1, hops * hash_size)
         .. string.char(PAYLOAD_ACK)
         .. ack_hash
 
@@ -575,7 +577,7 @@ local function build_and_queue_txt_msg(pub_key_hex, encrypted)
     local rp = return_paths[pub_key_hex]
     local path = rp and rp.bytes
     local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_TXT_MSG, payload, path)
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_TXT_MSG, payload, path, rp and rp.hash_size)
     if not pkt then return false end
 
     local ok = ez.mesh.queue_send(pkt)
@@ -783,6 +785,7 @@ function dm.init()
                                 local path_bytes = data:sub(2, 1 + path_bytes_len)
                                 return_paths[cand.pub_key_hex] = {
                                     bytes = path_bytes,
+                                    hash_size = hash_size,
                                     learned_at_ms = ez.system.millis(),
                                 }
                                 -- Optional embedded sub-payload
@@ -919,8 +922,7 @@ function dm.init()
                                         timestamp = msg_timestamp,
                                         rssi = pkt.rssi,
                                         snr = pkt.snr,
-                                        -- 1-byte path hashes -> #path == hops.
-                                        hop_count = pkt.path and #pkt.path or 0,
+                                        hop_count = pkt.hop_count or (pkt.path and #pkt.path) or 0,
                                         is_self = false,
                                     }
 
@@ -967,6 +969,7 @@ function dm.init()
                                             candidate.pub_key_hex,
                                             enc,
                                             pkt.path or "",
+                                            pkt.path_hash_size,
                                             ack_hash
                                         )
                                     else
@@ -1359,7 +1362,7 @@ function dm.get_return_paths()
         out[#out + 1] = {
             pub_key_hex = pk,
             name        = contact and contact.name or pk:sub(1, 8),
-            hop_count   = #rp.bytes,
+            hop_count   = #rp.bytes // (rp.hash_size or 1),
             path_hex    = hex:gsub("%s+$", ""),
             age_ms      = now - (rp.learned_at_ms or now),
         }
@@ -1376,11 +1379,13 @@ end
 
 -- Raw-bytes accessor for sibling services (custom_packets) that want
 -- to route their own datagrams through the same cached path. Returns
--- the byte string for ez.mesh.build_packet's `path` argument, or nil
--- if no path is cached.
+-- the byte string for ez.mesh.build_packet's `path` argument plus the
+-- per-hop hash size for its `path_hash_size` argument, or nil if no
+-- path is cached.
 function dm.get_return_path_bytes(pub_key_hex)
     local rp = return_paths[pub_key_hex]
-    return rp and rp.bytes or nil
+    if not rp then return nil end
+    return rp.bytes, rp.hash_size or 1
 end
 
 -- Internal helpers exposed for sibling services (notably the

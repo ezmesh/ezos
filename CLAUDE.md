@@ -1013,6 +1013,14 @@ loading a newer file fails fast on the magic check.
 
 Reference: https://github.com/ripplebiz/MeshCore
 
+ezOS re-implements the wire format (it does not link MeshCore). The
+upstream release it was last audited against is pinned in
+`src/mesh/upstream.h` (`MESHCORE_UPSTREAM_TAG` / `_COMMIT` / `_CHECKED`).
+To recheck: `python tools/meshcore/check_upstream.py [--diff]` lists the
+protocol-relevant upstream files changed since the pin (exit 1 if any).
+Review those diffs, port what matters, then bump all three defines in the
+same commit.
+
 ### Sizes
 - Identity: `PUB_KEY_SIZE`=32, `PRV_KEY_SIZE`=64, `SIGNATURE_SIZE`=64,
   `SEED_SIZE`=32.
@@ -1025,6 +1033,15 @@ Reference: https://github.com/ripplebiz/MeshCore
 - Bits 0-1: route type (mask `0x03`).
 - Bits 2-5: payload type (shift 2, mask `0x0F`).
 - Bits 6-7: payload version (shift 6, mask `0x03`).
+
+Path length byte (follows the header / transport codes): bits 0-5 =
+hop count, bits 6-7 = per-hop hash size minus 1 (1..3 bytes; size 4 is
+reserved and rejected). Path bytes on air = hops * hash size.
+`MeshPacket` keeps `pathLen` as the decoded byte length plus
+`pathHashSize`; use `hopCount()` for hops. Lua packet tables expose
+`path_hash_size` and `hop_count`, and `ez.mesh.build_packet` takes an
+optional 5th `path_hash_size` arg. We originate with 1-byte hashes and
+append the matching prefix of our pubkey when forwarding.
 
 Route types: `TRANSPORT_FLOOD`=0x00, `FLOOD`=0x01, `DIRECT`=0x02,
 `TRANSPORT_DIRECT`=0x03.

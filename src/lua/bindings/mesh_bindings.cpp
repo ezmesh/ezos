@@ -124,6 +124,7 @@ struct QueuedPacket {
     uint8_t routeType;
     uint8_t payloadType;
     uint8_t version;
+    uint8_t pathHashSize;
     std::vector<uint8_t> path;
     std::vector<uint8_t> payload;
     float rssi;
@@ -145,12 +146,13 @@ static void postPacketToBus(const ParsedPacket& pkt) {
     uint8_t routeType = pkt.routeType;
     uint8_t payloadType = pkt.payloadType;
     uint8_t version = pkt.version;
+    uint8_t hashSize = pkt.pathHashSize ? pkt.pathHashSize : 1;
     float rssi = pkt.rssi;
     float snr = pkt.snr;
     uint32_t timestamp = pkt.timestamp;
 
     MessageBus::instance().postTable("mesh/packet",
-        [routeType, payloadType, version, pathCopy, payloadCopy, rssi, snr, timestamp](lua_State* L) {
+        [routeType, payloadType, version, hashSize, pathCopy, payloadCopy, rssi, snr, timestamp](lua_State* L) {
             lua_newtable(L);
             lua_pushinteger(L, routeType);
             lua_setfield(L, -2, "route_type");
@@ -160,6 +162,10 @@ static void postPacketToBus(const ParsedPacket& pkt) {
             lua_setfield(L, -2, "version");
             lua_pushlstring(L, reinterpret_cast<const char*>(pathCopy.data()), pathCopy.size());
             lua_setfield(L, -2, "path");
+            lua_pushinteger(L, hashSize);
+            lua_setfield(L, -2, "path_hash_size");
+            lua_pushinteger(L, pathCopy.size() / hashSize);
+            lua_setfield(L, -2, "hop_count");
             lua_pushlstring(L, reinterpret_cast<const char*>(payloadCopy.data()), payloadCopy.size());
             lua_setfield(L, -2, "payload");
             lua_pushnumber(L, rssi);
@@ -205,6 +211,7 @@ static void installPacketCallback() {
             qp.routeType = pkt.routeType;
             qp.payloadType = pkt.payloadType;
             qp.version = pkt.version;
+            qp.pathHashSize = pkt.pathHashSize ? pkt.pathHashSize : 1;
             qp.path.assign(pkt.path, pkt.path + pkt.pathLen);
             qp.payload.assign(pkt.payload, pkt.payload + pkt.payloadLen);
             qp.rssi = pkt.rssi;
@@ -590,6 +597,14 @@ static void pushPacketTable(lua_State* L, const ParsedPacket& pkt) {
 
     lua_pushlstring(L, reinterpret_cast<const char*>(pkt.path), pkt.pathLen);
     lua_setfield(L, -2, "path");
+
+    // Per-hop hash size (1..3 bytes). The path string is hop_count
+    // hashes of this many bytes each, originator first.
+    lua_pushinteger(L, pkt.pathHashSize ? pkt.pathHashSize : 1);
+    lua_setfield(L, -2, "path_hash_size");
+
+    lua_pushinteger(L, pkt.pathHashSize ? pkt.pathLen / pkt.pathHashSize : pkt.pathLen);
+    lua_setfield(L, -2, "hop_count");
 
     lua_pushlstring(L, reinterpret_cast<const char*>(pkt.payload), pkt.payloadLen);
     lua_setfield(L, -2, "payload");
@@ -986,7 +1001,7 @@ LUA_FUNCTION(l_mesh_calc_shared_secret) {
     return 1;
 }
 
-// @lua ez.mesh.build_packet(route_type, payload_type, payload, path) -> string|nil
+// @lua ez.mesh.build_packet(route_type, payload_type, payload, path, path_hash_size) -> string|nil
 // @brief Build a raw mesh packet for transmission
 // @description Constructs a serialized MeshCore packet from components. The packet
 // includes header, path, and payload. Use ez.mesh.ROUTE and ez.mesh.PAYLOAD constants.
@@ -994,6 +1009,7 @@ LUA_FUNCTION(l_mesh_calc_shared_secret) {
 // @param payload_type Payload type constant (ADVERT=4, GRP_TXT=5, etc.)
 // @param payload Binary string payload (max 184 bytes)
 // @param path Optional binary string of path hashes (default: empty)
+// @param path_hash_size Optional bytes per hop hash in `path`, 1..3 (default: 1). #path must be a multiple of it.
 // @return Serialized packet as binary string, or nil on error
 // @example
 // local pkt = ez.mesh.build_packet(
@@ -1025,7 +1041,9 @@ LUA_FUNCTION(l_mesh_build_packet) {
         return 1;
     }
 
-    if (pathLen > MAX_PATH_SIZE) {
+    lua_Integer hashSize = (argc >= 5 && !lua_isnil(L, 5)) ? luaL_checkinteger(L, 5) : PATH_HASH_SIZE;
+    if (pathLen > MAX_PATH_SIZE || hashSize < 1 || hashSize > (lua_Integer)MAX_PATH_HASH_SIZE ||
+            pathLen % hashSize != 0) {
         lua_pushnil(L);
         return 1;
     }
@@ -1035,6 +1053,7 @@ LUA_FUNCTION(l_mesh_build_packet) {
     pkt.clear();
     pkt.header = makeHeader(routeType, payloadType, PayloadVersion::V1);
     pkt.pathLen = pathLen;
+    pkt.pathHashSize = (uint8_t)hashSize;
     if (path && pathLen > 0) {
         memcpy(pkt.path, path, pathLen);
     }
@@ -1053,7 +1072,7 @@ LUA_FUNCTION(l_mesh_build_packet) {
     // already encodes the routing.
     if (pathLen == 0 && mesh != nullptr &&
             (routeType == RouteType::FLOOD || routeType == RouteType::TRANSPORT_FLOOD)) {
-        pkt.addToPath(mesh->getIdentity().getPathHash());
+        pkt.addToPath(mesh->getIdentity().getPublicKey());
     }
 
     // Serialize
@@ -1398,6 +1417,10 @@ LUA_FUNCTION(l_mesh_pop_packet) {
 
     lua_pushlstring(L, reinterpret_cast<const char*>(pkt.path.data()), pkt.path.size());
     lua_setfield(L, -2, "path");
+    lua_pushinteger(L, pkt.pathHashSize);
+    lua_setfield(L, -2, "path_hash_size");
+    lua_pushinteger(L, pkt.path.size() / pkt.pathHashSize);
+    lua_setfield(L, -2, "hop_count");
 
     lua_pushlstring(L, reinterpret_cast<const char*>(pkt.payload.data()), pkt.payload.size());
     lua_setfield(L, -2, "payload");
