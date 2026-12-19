@@ -1076,6 +1076,18 @@ retransmit) and the repeater role (0x02) in ADVERTs; it is off on the
 T-Deck. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
 
+Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
+`wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).
+WiFi credentials live in NVS namespace `ezhome` and are never echoed.
+Once WiFi is up the node syncs NTP and serves the upstream MeshCore
+companion protocol on TCP 5000 (`src/home/companion.cpp`, `meshcli -t
+<ip>`); the file header lists the supported command subset. Contacts are
+the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
+persist in NVS. Locally built packets go out via `MeshCore::sendLocal()`,
+which, unlike `sendPacket()`, leaves the path as given (upstream
+originator behaviour). A `status rx= tx= nodes= rssi= snr= up= link=`
+line is printed every 10 s.
+
 ## MeshCore protocol reference
 
 Reference: https://github.com/ripplebiz/MeshCore

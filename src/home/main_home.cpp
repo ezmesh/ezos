@@ -1,6 +1,8 @@
-// ezOS home node (issue #185, phase 1): headless repeater firmware for the
+// ezOS home node (issue #185): headless repeater + gateway firmware for the
 // Heltec WiFi LoRa 32 V3. Reuses the C++ MeshCore stack in src/mesh/ with
-// repeater mode enabled and shows a status page on the 128x64 SSD1306 OLED.
+// repeater mode enabled, shows a status page on the 128x64 SSD1306 OLED,
+// takes configuration over the UART (home_config.h) and serves the MeshCore
+// companion protocol on TCP port 5000 once WiFi is up (companion.h).
 // No Lua, ezui, display driver or T-Deck peripherals are linked; the
 // heltec_v3_home env selects this file via build_src_filter.
 
@@ -11,6 +13,9 @@
 
 #include "../hardware/radio.h"
 #include "../mesh/meshcore.h"
+#include "../util/ez_crypto.h"
+#include "companion.h"
+#include "home_config.h"
 
 namespace {
 
@@ -25,6 +30,7 @@ constexpr uint32_t kAnnounceIntervalMs = 120 * 1000;
 // First ADVERT shortly after boot so neighbours learn about us quickly.
 constexpr uint32_t kFirstAnnounceDelayMs = 5 * 1000;
 constexpr uint32_t kOledRefreshMs = 1000;
+constexpr uint32_t kStatusLineMs = 10 * 1000;
 
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, PIN_OLED_RST, PIN_OLED_SCL, PIN_OLED_SDA);
 
@@ -33,6 +39,7 @@ MeshCore* mesh = nullptr;
 bool radioOk = false;
 bool firstAnnounceSent = false;
 uint32_t lastOledRefresh = 0;
+uint32_t lastStatusLine = 0;
 
 void formatUptime(char* out, size_t len, uint32_t secs) {
     uint32_t d = secs / 86400;
@@ -77,25 +84,25 @@ void drawStatus() {
     oled.drawHLine(0, 13, 128);
 
     if (mesh->getRxCount() > 0) {
-        snprintf(line, sizeof(line), "RSSI %.0f dBm  SNR %.1f",
+        snprintf(line, sizeof(line), "RSSI %.0f  SNR %.1f",
                  radio.getLastRSSI(), radio.getLastSNR());
     } else {
         snprintf(line, sizeof(line), "RSSI --");
     }
-    oled.drawStr(0, 26, line);
+    oled.drawStr(0, 24, line);
 
     snprintf(line, sizeof(line), "RX %lu  TX %lu",
              (unsigned long)mesh->getRxCount(), (unsigned long)mesh->getTxCount());
-    oled.drawStr(0, 38, line);
-
-    snprintf(line, sizeof(line), "Nodes %u  Repeater",
-             (unsigned)mesh->getNodes().size());
-    oled.drawStr(0, 50, line);
+    oled.drawStr(0, 34, line);
 
     char up[20];
     formatUptime(up, sizeof(up), millis() / 1000);
-    snprintf(line, sizeof(line), "Up %s", up);
-    oled.drawStr(0, 62, line);
+    snprintf(line, sizeof(line), "N%u  Up %s", (unsigned)mesh->getNodes().size(), up);
+    oled.drawStr(0, 44, line);
+
+    snprintf(line, sizeof(line), "IP %s%s", homecfg::wifiSummary().c_str(),
+             companion::clientConnected() ? " *" : "");
+    oled.drawStr(0, 54, line);
 
     oled.sendBuffer();
 }
@@ -106,6 +113,7 @@ void setup() {
     Serial.begin(115200);
     delay(200);
     Serial.println("ezOS home node (Heltec V3) booting");
+    ezcrypto::init();
 
     pinMode(PIN_VEXT, OUTPUT);
     digitalWrite(PIN_VEXT, LOW);
@@ -125,11 +133,13 @@ void setup() {
         if (mesh->init()) {
             mesh->setRepeaterMode(true);
             mesh->setAnnounceInterval(kAnnounceIntervalMs);
+            companion::begin(mesh);
         } else {
             delete mesh;
             mesh = nullptr;
         }
     }
+    homecfg::begin(mesh);
     drawStatus();
 }
 
@@ -142,7 +152,16 @@ void loop() {
         }
     }
 
+    homecfg::loop();
+    if (mesh) {
+        companion::loop();
+    }
+
     uint32_t now = millis();
+    if (now - lastStatusLine >= kStatusLineMs) {
+        lastStatusLine = now;
+        homecfg::printStatusLine();
+    }
     if (now - lastOledRefresh >= kOledRefreshMs) {
         lastOledRefresh = now;
         drawStatus();

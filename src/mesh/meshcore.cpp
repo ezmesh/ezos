@@ -712,6 +712,24 @@ bool MeshCore::sendPacket(MeshPacket& packet) {
     return false;
 }
 
+bool MeshCore::sendLocal(MeshPacket& packet) {
+    uint8_t buffer[MeshPacket::MAX_SIZE];
+    size_t len = packet.serialize(buffer, sizeof(buffer));
+    if (len == 0) {
+        return false;
+    }
+    // Record our own packet so a neighbour's repeat of it is dropped as a
+    // duplicate instead of being handled or relayed again.
+    if (_repeaterMode) {
+        checkAndMarkSeen(packet);
+    }
+    if (_radio.queueSend(buffer, len) != RadioResult::OK) {
+        return false;
+    }
+    _txCount++;
+    return true;
+}
+
 // Read the user's "broadcast home" lat/lon if set, and only if the
 // user authored both halves. Returns true and fills `lat_e6` / `lon_e6`
 // when valid; false when unset, half-set, or out of range. The values
@@ -745,10 +763,11 @@ static bool readBroadcastHome(int32_t& lat_e6, int32_t& lon_e6) {
     return true;
 }
 
-bool MeshCore::sendAnnounce() {
+bool MeshCore::sendAnnounce(bool flood) {
     MeshPacket packet;
     packet.clear();
-    packet.header = makeHeader(RouteType::FLOOD, PayloadType::ADVERT, PayloadVersion::V1);
+    packet.header = makeHeader(flood ? RouteType::FLOOD : RouteType::DIRECT,
+                               PayloadType::ADVERT, PayloadVersion::V1);
 
     // MeshCore ADVERT payload format:
     // [pub_key:32][timestamp:4][signature:64][app_data:variable]
@@ -827,7 +846,7 @@ bool MeshCore::sendAnnounce() {
     MESH_LOG("Sending ADVERT (pathHash=%02X, name=%s, loc=%s, %d bytes)\n",
                   _identity.getPathHash(), name, hasHome ? "yes" : "no",
                   (int)offset);
-    return sendPacket(packet);
+    return flood ? sendPacket(packet) : sendLocal(packet);
 }
 
 bool MeshCore::sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen) {

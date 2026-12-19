@@ -91,8 +91,17 @@ public:
     // Call in loop - processes radio RX/TX
     void update();
 
-    // Send node announcement
-    bool sendAnnounce();
+    // Send node announcement. flood=false sends a zero-hop ADVERT
+    // (DIRECT route, empty path) that only direct neighbours hear.
+    bool sendAnnounce(bool flood = true);
+
+    // Transmit a locally built packet with the path exactly as the caller
+    // set it, as upstream MeshCore originates: FLOOD packets start with an
+    // empty path (repeaters append their hashes), DIRECT packets carry the
+    // remaining hops. Unlike sendPacket(), this does not add our own hash,
+    // so a stock node's return path never names us as a relay. Used by the
+    // home-node companion protocol.
+    bool sendLocal(MeshPacket& packet);
 
     // Send raw group packet (for Lua channel handling)
     bool sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen);
