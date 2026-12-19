@@ -65,6 +65,40 @@ bool ensureMounted() {
     return false;
 }
 
+FormatResult formatUnreadable(bool force) {
+    ScopedLock lk;
+    if (!g_spiBegun) {
+        SPI.begin(SD_SCLK, SD_MISO, SD_MOSI, SD_CS);
+        g_spiBegun = true;
+    }
+    if (g_mounted) {
+        SD.end();
+        g_mounted = false;
+    }
+    // A plain mount first: success means there is a readable filesystem
+    // and the card must be left alone.
+    if (SD.begin(SD_CS)) {
+        if (!force) {
+            g_mounted = true;
+            return FormatResult::AlreadyReadable;
+        }
+        // Blank sector 0 so the next mount sees no filesystem.
+        static uint8_t zeros[512] = {0};
+        bool wiped = SD.writeRAW(zeros, 0);
+        SD.end();
+        if (!wiped) return FormatResult::NoCard;
+    }
+    // format_if_empty only runs f_mkfs when f_mount reports
+    // FR_NO_FILESYSTEM; a missing or unresponsive card still fails here.
+    if (SD.begin(SD_CS, SPI, 4000000, "/sd", 5, /*format_if_empty=*/true)) {
+        g_mounted = true;
+        Serial.println("[SDManager] SD card formatted and mounted");
+        return FormatResult::Formatted;
+    }
+    Serial.println("[SDManager] SD format failed");
+    return FormatResult::NoCard;
+}
+
 bool remount() {
     ScopedLock lk;
     if (g_mounted) {
