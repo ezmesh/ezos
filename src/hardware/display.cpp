@@ -196,6 +196,8 @@ bool Display::init() {
     // single-line blit and callers are in charge of clipping.
     _buffer.setTextWrap(false, false);
 
+    setDirtyFlush(readLuaPrefInt("disp_dirty", EZ_DISP_DIRTY) != 0);
+
     _initialized = true;
     Serial.println("Display: Initialization complete");
 
@@ -206,8 +208,117 @@ void Display::clear() {
     _buffer.fillSprite(Colors::BACKGROUND);
 }
 
+void Display::setDirtyFlush(bool on) {
+    if (on && !_shadow) {
+        _shadow = (uint16_t*)heap_caps_malloc(TFT_WIDTH * TFT_HEIGHT * 2,
+                                              MALLOC_CAP_SPIRAM);
+        if (!_shadow) {
+            Serial.println("Display: no PSRAM for flush shadow, dirty flush off");
+            on = false;
+        }
+    }
+    if (!on && _shadow) {
+        heap_caps_free(_shadow);
+        _shadow = nullptr;
+    }
+    _dirtyEnabled = on;
+    _shadowValid = false;
+}
+
+// Push the given rectangles of the sprite buffer to the panel in one
+// SPI transaction. The transaction holds the Arduino SPI bus lock (shared
+// with LoRa and SD) and endWrite() waits for the bus to go idle before
+// releasing it, so no other bus user can interleave with a push.
+void Display::pushBands(const Band* bands, int n) {
+    _lcd.startWrite();
+    for (int i = 0; i < n; i++) {
+        const Band& b = bands[i];
+        _lcd.setClipRect(b.x0, b.y0, b.x1 - b.x0 + 1, b.y1 - b.y0 + 1);
+        _buffer.pushSprite(0, 0);
+    }
+    _lcd.clearClipRect();
+    _lcd.endWrite();
+}
+
+// Frame flush. With dirty flushing on, the sprite is compared row by row
+// against _shadow (the last frame sent); each changed row contributes its
+// first..last changed pixel span, rows within BAND_MERGE_GAP of each other
+// merge into one band, and only those bands are pushed. _shadow is updated
+// during the scan, so after every flush it equals the sprite.
+//
+// A full push happens when the shadow is invalid, when bands cover more
+// than 60% of the screen, and every FULL_REFRESH_MS as a safety net in
+// case the panel ever gets out of step with the shadow.
 void Display::flush() {
-    _buffer.pushSprite(0, 0);
+    const uint32_t t0 = micros();
+    const int W = TFT_WIDTH, H = TFT_HEIGHT;
+    uint16_t* fb = (uint16_t*)_buffer.getBuffer();
+
+    Band bands[MAX_BANDS];
+    int nb = 0;
+    bool full = true;
+    bool fallback = false;
+
+    if (_dirtyEnabled && _shadow && fb && _shadowValid &&
+        millis() - _lastFullMs < FULL_REFRESH_MS) {
+        full = false;
+        const int words = W / 2;  // compare two pixels at a time
+        for (int y = 0; y < H; y++) {
+            const uint32_t* a = (const uint32_t*)(fb + y * W);
+            uint32_t* s = (uint32_t*)(_shadow + y * W);
+            int first = 0;
+            while (first < words && a[first] == s[first]) first++;
+            if (first == words) continue;
+            int last = words - 1;
+            while (a[last] == s[last]) last--;
+            memcpy(s + first, a + first, (last - first + 1) * 4);
+            const int16_t x0 = first * 2, x1 = last * 2 + 1;
+            if (nb > 0 && (y - bands[nb - 1].y1 <= BAND_MERGE_GAP || nb == MAX_BANDS)) {
+                Band& b = bands[nb - 1];
+                b.y1 = y;
+                if (x0 < b.x0) b.x0 = x0;
+                if (x1 > b.x1) b.x1 = x1;
+            } else {
+                bands[nb++] = Band{x0, (int16_t)y, x1, (int16_t)y};
+            }
+        }
+        uint32_t area = 0;
+        for (int i = 0; i < nb; i++) {
+            area += (uint32_t)(bands[i].x1 - bands[i].x0 + 1) * (bands[i].y1 - bands[i].y0 + 1);
+        }
+        if (area * 10 > (uint32_t)W * H * 6) {
+            full = true;
+            fallback = true;
+        }
+    } else if (_dirtyEnabled && _shadow && fb) {
+        memcpy(_shadow, fb, W * H * 2);
+    }
+
+    uint32_t bytes = 0;
+    if (full) {
+        nb = 1;
+        bands[0] = Band{0, 0, (int16_t)(W - 1), (int16_t)(H - 1)};
+        _buffer.pushSprite(0, 0);
+        _shadowValid = (_shadow != nullptr);
+        _lastFullMs = millis();
+        bytes = W * H * 2;
+    } else if (nb > 0) {
+        pushBands(bands, nb);
+        for (int i = 0; i < nb; i++) {
+            bytes += (uint32_t)(bands[i].x1 - bands[i].x0 + 1) * (bands[i].y1 - bands[i].y0 + 1) * 2;
+        }
+    }
+
+    const uint32_t dt = micros() - t0;
+    FlushStats& st = _flushStats;
+    st.frames++;
+    st.totalUs += dt;
+    if (dt > st.maxUs) st.maxUs = dt;
+    st.totalBytes += bytes;
+    st.totalRects += nb;
+    if (full) st.fullPushes++;
+    if (fallback) st.fallbacks++;
+    if (!full && nb == 0) st.skipped++;
 
     // Mark that a frame has been flushed (for capture modes)
     if (_textCaptureEnabled || _primitiveCaptureEnabled) {

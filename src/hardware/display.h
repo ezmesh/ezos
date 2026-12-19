@@ -9,6 +9,11 @@
 // clock is APB (80 MHz) divided by an integer, so only 80, 40, 26.67,
 // 20, ... MHz are reachable; LovyanGFX rounds any request down to the
 // next reachable value (60 -> 40).
+// Default for dirty-region flushing (pref `disp_dirty`, "0"/"1").
+#ifndef EZ_DISP_DIRTY
+#define EZ_DISP_DIRTY 0
+#endif
+
 #ifndef EZ_DISP_SPI_MHZ
 #define EZ_DISP_SPI_MHZ 40
 #endif
@@ -260,6 +265,27 @@ public:
     uint32_t spiRequestedMhz() const { return _spiRequestedMhz; }
     uint32_t spiEffectiveHz() const { return _spiEffectiveHz; }
 
+    // Flush statistics since the last reset (ez.display.flush_stats).
+    struct FlushStats {
+        uint32_t frames;
+        uint64_t totalUs;
+        uint32_t maxUs;
+        uint64_t totalBytes;
+        uint32_t totalRects;
+        uint32_t fullPushes;    // frames pushed whole (any reason)
+        uint32_t fallbacks;     // full pushes because the dirty area was too big
+        uint32_t skipped;       // frames with no changed pixels
+    };
+    const FlushStats& flushStats() const { return _flushStats; }
+    void resetFlushStats() { _flushStats = FlushStats{}; }
+
+    // Dirty-region flushing: on, off, and forcing the next flush to push
+    // the whole frame (call after anything writes to the panel without
+    // going through the sprite buffer).
+    bool dirtyFlushEnabled() const { return _dirtyEnabled; }
+    void setDirtyFlush(bool on);
+    void invalidateFlush() { _shadowValid = false; }
+
     // Text rendering
     void drawText(int x, int y, const char* text, uint16_t color = Colors::TEXT);
     void drawTextCentered(int y, const char* text, uint16_t color = Colors::TEXT);
@@ -427,6 +453,19 @@ private:
             struct { int16_t x, y; } pixel;                         // DRAW_PIXEL
         };
     };
+
+    // Dirty-region flush state. _shadow holds the frame as last sent to
+    // the panel (PSRAM, allocated when dirty flushing is turned on).
+    struct Band { int16_t x0, y0, x1, y1; };  // inclusive bounds
+    static constexpr int MAX_BANDS = 16;
+    static constexpr int BAND_MERGE_GAP = 8;        // rows
+    static constexpr uint32_t FULL_REFRESH_MS = 10000;
+    bool _dirtyEnabled = false;
+    bool _shadowValid = false;
+    uint16_t* _shadow = nullptr;
+    uint32_t _lastFullMs = 0;
+    FlushStats _flushStats = {};
+    void pushBands(const Band* bands, int n);
 
     uint32_t _spiRequestedMhz = EZ_DISP_SPI_MHZ;
     uint32_t _spiEffectiveHz = 0;

@@ -39,6 +39,9 @@ local ENTRIES = {
       description = "Screensaver / pre-dim brightness, percent of normal" },
     { key = "disp_spi_mhz",       type = "int32", default = 40, min = 40, max = 80,
       description = "LCD SPI write clock in MHz (40/60/80; 60 runs at 40). Reboot to apply" },
+    { key = "disp_dirty",         type = "string", default = "0",
+      options = { "0", "1" },
+      description = "Push only changed screen regions on flush. Reboot to apply" },
     { key = "disp_off_delay",     type = "int32", default = 5, min = 0, max = 60,
       description = "Minutes after screensaver before backlight turns off (0 = never)" },
 
