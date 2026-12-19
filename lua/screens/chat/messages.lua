@@ -1,11 +1,14 @@
--- Messages screen with Private and Channels tabs
--- Private tab: DM conversations (placeholder)
--- Channels tab: List of joined channels with CRUD
+-- Messages screen with Private and Channels tabs (design board
+-- "Screen-Messages"): a segmented tab strip whose counters show unread
+-- private messages (accent) and unread channel messages (grey), then
+-- two-line conversation rows: a 3-character node-ID tile, the name, a
+-- preview line, the time since the last message (22m / 1h / 3h / 1d) and
+-- an unread counter. Key hints at the bottom: Enter open, N new, M actions.
 
 local ui = require("ezui")
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
-local icons = require("ezui.icons")
+local dl = require("ezui.dl")
 local channels_svc = require("services.channels")
 local dm_svc = require("services.direct_messages")
 local contacts_svc = require("services.contacts")
@@ -28,79 +31,52 @@ function Messages.initial_state()
     }
 end
 
--- Register tab_bar node type once
-if not node_mod.handler("tab_bar") then
-    node_mod.register("tab_bar", {
-        measure = function(n, max_w, max_h)
-            theme.set_font("medium_aa")
-            local h = theme.font_height() + 10
-            -- Touch-mode floor: a 22 px tab bar is too narrow to land
-            -- a finger on cleanly. Grow it the same way every other
-            -- focusable widget does so this strip is a real hit
-            -- target. Trackball-only units are unaffected.
-            local touch_input = require("ezui.touch_input")
-            if touch_input.touch_enabled() and h < touch_input.MIN_TARGET_H then
-                h = touch_input.MIN_TARGET_H
-            end
-            return max_w, h
-        end,
+local chat = require("screens.chat.chat_common")
+local age_label = chat.age_label
 
-        draw = function(n, d, x, y, w, h)
-            d.fill_rect(x, y, w, h, theme.color("SURFACE"))
-
-            theme.set_font("medium_aa")
-            local fh = theme.font_height()
-            local tabs = n.tabs or {}
-            local active = n.active or 1
-            local tab_w = math.floor(w / #tabs)
-
-            for i, label in ipairs(tabs) do
-                local tx = x + (i - 1) * tab_w
-                local lw = theme.text_width(label)
-                local lx = tx + math.floor((tab_w - lw) / 2)
-                local ly = y + math.floor((h - fh) / 2)
-
-                if i == active then
-                    d.draw_text(lx, ly, label, theme.color("TEXT"))
-                    d.fill_rect(tx + 4, y + h - 2, tab_w - 8, 2, theme.color("ACCENT"))
-                else
-                    d.draw_text(lx, ly, label, theme.color("TEXT_MUTED"))
-                end
-            end
-
-            d.fill_rect(x, y + h - 1, w, 1, theme.color("BORDER"))
-        end,
-    })
+local function play(name)
+    local ok, sounds = pcall(require, "services.ui_sounds")
+    if ok and sounds and sounds.play then sounds.play(name) end
 end
+
+local function push(module, state)
+    local screen_mod = require("ezui.screen")
+    screen_mod.push(screen_mod.create(require(module), state or {}))
+end
+
+-- Unread totals for the tab counters.
+local function unread_totals()
+    local dm_total, ch_total = 0, 0
+    for _, c in ipairs(dm_svc.get_conversations()) do dm_total = dm_total + (c.unread or 0) end
+    for _, ch in ipairs(channels_svc.get_list()) do
+        if not ch.hidden then ch_total = ch_total + (ch.unread or 0) end
+    end
+    return dm_total, ch_total
+end
+
+local HINTS = { { "enter", "open" }, { "N", "new" }, { "M", "actions" } }
 
 function Messages:build(state)
     local items = {}
     local active_tab = state.tab or 1
+    local dm_unread, ch_unread = unread_totals()
 
-    items[#items + 1] = ui.title_bar("Messages", { back = true })
-
-    -- Persist the tab_bar node on self so the touch handler attached
-    -- in on_enter can read its drawn rect (_x/_y/_aw/_ah). A new node
-    -- per build would orphan the previous one and the handler would
-    -- point at stale geometry between rebuilds.
-    if not self._tab_bar_node then
-        self._tab_bar_node = {
-            type = "tab_bar",
-            tabs = { "Private", "Channels" },
-        }
-    end
-    self._tab_bar_node.active = active_tab
-    items[#items + 1] = self._tab_bar_node
+    items[#items + 1] = ui.tabs({
+        { label = "Private", count = dm_unread },
+        { label = "Channels", count = ch_unread, quiet = true },
+    }, {
+        value = active_tab,
+        on_change = function(i) self:set_state({ tab = i, scroll = 0 }) end,
+    })
 
     local content_items = {}
 
     if active_tab == 1 then
-        -- Private tab: DM conversations
         local all_convos = dm_svc.get_conversations()
 
-        -- Partition into known/unknown so the filter toggle can show a
-        -- useful hint like "Hiding 3 unknown". get_conversations() exposes
-        -- pub_key_hex, which is exactly what contacts_svc.is_contact wants.
+        -- Partition into known/unknown so the filter row can say how many
+        -- senders it hides. get_conversations() exposes pub_key_hex, which
+        -- is exactly what contacts_svc.is_contact wants.
         local known_convos, unknown_count = {}, 0
         for _, c in ipairs(all_convos) do
             if contacts_svc.is_contact(c.pub_key_hex) then
@@ -111,161 +87,128 @@ function Messages:build(state)
         end
         local convos = state.known_only and known_convos or all_convos
 
-        -- Filter toggle. Only show the row when it would actually do
-        -- something — if every conversation is already with a known
-        -- contact, surfacing the toggle is just noise.
+        -- Filter toggle, only when it would change the list.
         if #all_convos > 0 and (unknown_count > 0 or state.known_only) then
-            local sub
-            if state.known_only then
-                sub = "Hiding " .. unknown_count .. " unknown sender"
-                    .. (unknown_count == 1 and "" or "s")
-            else
-                sub = "Showing all senders"
-            end
-            content_items[#content_items + 1] = ui.list_item({
-                title = "Known contacts only",
-                subtitle = sub,
-                compact = true,
-                trailing = state.known_only and "On" or "Off",
-                on_press = function()
-                    local new_val = not state.known_only
-                    state.known_only = new_val
-                    ez.storage.set_pref(PREF_DM_KNOWN_ONLY, new_val and "1" or "0")
-                    self:set_state({ scroll = 0 })
-                end,
-            })
+            content_items[#content_items + 1] = ui.toggle("Known contacts only",
+                state.known_only and true or false, {
+                    on_change = function(v)
+                        ez.storage.set_pref(PREF_DM_KNOWN_ONLY, v and "1" or "0")
+                        self:set_state({ known_only = v, scroll = 0 })
+                    end,
+                })
         end
 
         if #convos == 0 then
-            local empty_title, empty_sub
+            local title, body
             if state.known_only and unknown_count > 0 then
-                empty_title = "No messages from contacts"
-                empty_sub   = "Turn off the filter to see " .. unknown_count
-                    .. " unknown sender" .. (unknown_count == 1 and "" or "s")
-                    .. "."
+                title = "No messages from contacts"
+                body = "Turn the filter off to see " .. unknown_count .. " more"
             else
-                empty_title = "No conversations yet"
-                empty_sub   = "Start a chat from Contacts."
+                title = "No conversations yet"
+                body = "Press N to pick a contact"
             end
-            content_items[#content_items + 1] = ui.padding({ 20, 10, 10, 10 },
-                ui.text_widget(empty_title, {
-                    color = "TEXT_MUTED",
-                    text_align = "center",
-                })
-            )
-            content_items[#content_items + 1] = ui.padding({ 4, 10, 10, 10 },
-                ui.text_widget(empty_sub, {
-                    color = "TEXT_MUTED",
-                    font = "small_aa",
-                    text_align = "center",
-                })
-            )
+            content_items[#content_items + 1] = chat.empty({
+                icon = "msg", title = title, body = body,
+            })
         else
             for _, conv in ipairs(convos) do
-
-                local subtitle = "No messages"
+                local preview = "No messages"
                 if conv.last_msg then
-                    local prefix = conv.last_msg.is_self and "You: " or ""
-                    subtitle = prefix .. (conv.last_msg.text or "")
+                    preview = (conv.last_msg.is_self and "You: " or "")
+                        .. (conv.last_msg.text or "")
                 end
-                local trailing
-                if conv.unread > 0 then
-                    trailing = tostring(conv.unread)
-                end
-
-                content_items[#content_items + 1] = ui.list_item({
+                content_items[#content_items + 1] = {
+                    type = "msg_row",
+                    node_id = (conv.pub_key_hex or "???"):sub(1, 3),
                     title = conv.name,
-                    subtitle = subtitle,
-                    icon = icons.message,
-                    trailing = trailing,
+                    preview = preview,
+                    age = conv.last_msg and age_label(conv.last_msg.timestamp),
+                    unread = conv.unread,
                     on_press = function()
-                        local screen_mod = require("ezui.screen")
-                        local DMConv = require("screens.chat.dm_conversation")
-                        local inst = screen_mod.create(DMConv, { contact_key = conv.pub_key_hex })
-                        screen_mod.push(inst)
+                        push("screens.chat.dm_conversation", { contact_key = conv.pub_key_hex })
                     end,
-                })
+                }
             end
         end
 
-        -- Pending (undecryptable) DMs live at the bottom. Each bucket
-        -- groups by src_hash — the one byte we can read from the
-        -- envelope. The items are informational only; they can't be
-        -- opened until the sender's ADVERT or contact-add auto-promotes
-        -- them into the list above.
+        -- Undecryptable DMs, grouped by the one src_hash byte the envelope
+        -- exposes. Informational until the sender's ADVERT arrives.
         local pending_summary = dm_svc.get_pending_summary()
         if #pending_summary > 0 then
-            content_items[#content_items + 1] = ui.padding({ 10, 10, 4, 10 },
-                ui.text_widget("Unreadable (awaiting sender's advert)", {
-                    color = "TEXT_MUTED", font = "tiny_aa",
-                })
-            )
+            content_items[#content_items + 1] = ui.section_label("Awaiting advert",
+                { count = #pending_summary })
             for _, b in ipairs(pending_summary) do
-                local subtitle = b.count .. " message"
-                    .. (b.count == 1 and "" or "s")
-                    .. " · src " .. string.format("0x%02X", b.src_hash)
-                content_items[#content_items + 1] = ui.list_item({
+                content_items[#content_items + 1] = {
+                    type = "msg_row",
+                    node_id = string.format("%02X", b.src_hash),
                     title = "Unknown sender",
-                    subtitle = subtitle,
-                    icon = icons.message,
+                    preview = b.count .. " unreadable message" .. (b.count == 1 and "" or "s"),
                     disabled = true,
-                })
+                }
             end
         end
     else
-        -- Channels tab: list of joined channels
-        local channel_list = channels_svc.get_list()
-
-        for _, ch in ipairs(channel_list) do
+        local shown = 0
+        for _, ch in ipairs(channels_svc.get_list()) do
             if not ch.hidden then
-                -- Build subtitle from last message or status
-                local subtitle
+                shown = shown + 1
+                local preview = "No messages"
                 if ch.last_msg then
-                    subtitle = ch.last_msg.sender_name .. ": " .. ch.last_msg.text
-                else
-                    subtitle = "No messages"
+                    preview = (ch.last_msg.sender_name or "?") .. ": " .. (ch.last_msg.text or "")
                 end
-
-                -- Unread count as trailing text
-                local trailing
-                if ch.unread > 0 then
-                    trailing = tostring(ch.unread)
-                end
-
-                content_items[#content_items + 1] = ui.list_item({
+                content_items[#content_items + 1] = {
+                    type = "msg_row",
+                    icon = "hash",
                     title = ch.name,
-                    subtitle = subtitle,
-                    icon = icons.hash,
-                    trailing = trailing,
+                    preview = preview,
+                    age = ch.last_msg and age_label(ch.last_msg.timestamp),
+                    unread = ch.unread,
+                    quiet = true,
                     on_press = function()
-                        -- Open channel conversation
-                        local screen_mod = require("ezui.screen")
-                        local ChannelChat = require("screens.chat.channel_chat")
-                        local inst = screen_mod.create(ChannelChat, { channel = ch.name })
-                        screen_mod.push(inst)
+                        push("screens.chat.channel_chat", { channel = ch.name })
                     end,
-                })
+                }
             end
         end
-
-        -- "Add Channel" button
+        if shown == 0 then
+            content_items[#content_items + 1] = chat.empty({
+                icon = "hash", title = "No channels", body = "Press N to join one",
+            })
+        end
         content_items[#content_items + 1] = ui.list_item({
-            title = "Add Channel",
-            subtitle = "Join with shared password",
-            icon = icons.grid,
-            on_press = function()
-                local screen_mod = require("ezui.screen")
-                local ChannelAdd = require("screens.chat.channel_add")
-                local inst = screen_mod.create(ChannelAdd, {})
-                screen_mod.push(inst)
-            end,
+            title = "Add channel",
+            subtitle = "Join with a shared password",
+            icon = "hash",
+            on_press = function() push("screens.chat.channel_add") end,
         })
     end
 
     local content = ui.vbox({ gap = 0 }, content_items)
     items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 0 }, content)
+    items[#items + 1] = ui.hint_bar(HINTS)
 
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    return ui.vbox({ gap = 0, bg = "INK" }, items)
+end
+
+-- Alt+M (or M) actions.
+function Messages.menu(inst)
+    local tab = (inst._state and inst._state.tab) or 1
+    local list = {
+        { title = "New message", subtitle = "Pick a contact",
+          on_press = function() push("screens.chat.contacts") end },
+        { title = "Join channel", on_press = function() push("screens.chat.channel_add") end },
+    }
+    if tab == 1 then
+        list[#list + 1] = {
+            title = inst._state.known_only and "Show all senders" or "Known contacts only",
+            on_press = function()
+                local v = not inst._state.known_only
+                ez.storage.set_pref(PREF_DM_KNOWN_ONLY, v and "1" or "0")
+                inst:set_state({ known_only = v, scroll = 0 })
+            end,
+        }
+    end
+    return list
 end
 
 function Messages:on_enter()
@@ -290,30 +233,6 @@ function Messages:on_enter()
             self:set_state({})
         end
     end)
-
-    -- Tap-to-switch on the Private/Channels strip. The tab_bar node
-    -- isn't focusable so the global touch_input bridge can't route a
-    -- tap there; we handle it locally using the persisted node's
-    -- drawn rect. Two equal-width tabs, so the test is just "which
-    -- half of the bar's width contains the touch x".
-    self._sub_touch = ez.bus.subscribe("touch/down", function(_, data)
-        if type(data) ~= "table" then return end
-        local ti = require("ezui.touch_input")
-        if ti.is_locked() or ti.is_wake_event() then return end
-        local n = self._tab_bar_node
-        if not n or not n._x then return end
-        if data.y < n._y or data.y >= n._y + (n._ah or 0) then return end
-        if data.x < n._x or data.x >= n._x + (n._aw or 0) then return end
-        local tab_w = (n._aw or 0) / 2
-        local idx = math.floor((data.x - n._x) / tab_w) + 1
-        if idx < 1 then idx = 1 end
-        if idx > 2 then idx = 2 end
-        if idx ~= (self._state.tab or 1) then
-            local ok, sounds = pcall(require, "services.ui_sounds")
-            if ok and sounds and sounds.play then sounds.play("tap") end
-            self:set_state({ tab = idx, scroll = 0 })
-        end
-    end)
 end
 
 function Messages:on_leave()
@@ -321,7 +240,6 @@ function Messages:on_leave()
     if self._sub_msg then ez.bus.unsubscribe(self._sub_msg); self._sub_msg = nil end
     if self._sub_dm then ez.bus.unsubscribe(self._sub_dm); self._sub_dm = nil end
     if self._sub_pending then ez.bus.unsubscribe(self._sub_pending); self._sub_pending = nil end
-    if self._sub_touch then ez.bus.unsubscribe(self._sub_touch); self._sub_touch = nil end
 end
 
 function Messages:on_exit()
@@ -329,17 +247,28 @@ function Messages:on_exit()
 end
 
 function Messages:handle_key(key)
-    -- LEFT/RIGHT switches tabs
+    -- LEFT/RIGHT switch tabs from anywhere in the list.
     if key.special == "LEFT" or key.special == "RIGHT" then
         local new_tab = (self._state.tab or 1) == 1 and 2 or 1
-        local ok, sounds = pcall(require, "services.ui_sounds")
-        if ok and sounds and sounds.play then sounds.play("tap") end
+        play("tap")
         self:set_state({ tab = new_tab, scroll = 0 })
         return "handled"
     end
-    -- Back (q or ESC — not BACKSPACE, which ghosts on T-Deck keyboard)
     if key.special == "BACKSPACE" or key.special == "ESCAPE" then
         return "pop"
+    end
+    local c = key.character and key.character:lower()
+    if c == "n" and not key.alt then
+        if (self._state.tab or 1) == 1 then push("screens.chat.contacts")
+        else push("screens.chat.channel_add") end
+        return "handled"
+    end
+    if c == "m" and not key.alt then
+        local MenuDialog = require("screens.dialog.menu")
+        local screen_mod = require("ezui.screen")
+        screen_mod.push(screen_mod.create(MenuDialog,
+            MenuDialog.initial_state(Messages.menu(self), self.title)))
+        return "handled"
     end
     return nil
 end

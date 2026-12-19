@@ -21,7 +21,7 @@ function Picker.initial_state(target_pub_hex, target_msg_hash, preview_text)
 end
 
 function Picker:build(state)
-    local items = { ui.title_bar("React", { back = true }) }
+    local items = {}
 
     if state.preview and state.preview ~= "" then
         -- preview is peer-originated DM text; sanitize to printable
@@ -30,7 +30,7 @@ function Picker:build(state)
         if #snippet > 40 then snippet = snippet:sub(1, 37) .. "..." end
         items[#items + 1] = ui.padding({ 6, 8, 8, 8 },
             ui.text_widget("Re: " .. snippet, {
-                color = "TEXT_MUTED", font = "small_aa", wrap = true,
+                color = "TEXT_MUTED", font = "tiny_aa", wrap = true,
             }))
     end
 
@@ -39,6 +39,7 @@ function Picker:build(state)
         local emoji = reactions.EMOJI_PALETTE[idx]
         rows[#rows + 1] = ui.list_item({
             title    = emoji,
+            no_chevron = true,
             on_press = function()
                 screen_mod.pop()
                 reactions.send(state.target_pub, state.target_hash, idx)
@@ -47,7 +48,8 @@ function Picker:build(state)
     end
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows))
 
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    items[#items + 1] = ui.hint_bar({ { "enter", "send" }, { "back", "cancel" } })
+    return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
 
 function Picker:handle_key(key)

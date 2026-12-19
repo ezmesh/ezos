@@ -9,7 +9,7 @@ local time_share = require("screens.chat.time_share")
 local gps_share = require("screens.chat.gps_share")
 local gps_svc = require("services.gps")
 local cal_share = require("screens.chat.cal_share")
-require("screens.chat.chat_common")  -- registers chat_bubble node type
+local chat = require("screens.chat.chat_common")  -- registers chat_bubble
 
 -- Pin the scroll viewport to the most recent message after a rebuild.
 -- ezui persists scroll_offset across rebuilds, which would otherwise
@@ -44,8 +44,6 @@ local function show_context_menu(self, channel, msg)
         local items = {}
         local preview = msg.text or ""
         if #preview > 30 then preview = preview:sub(1, 27) .. "..." end
-
-        items[#items + 1] = ui.title_bar(preview, { back = true })
 
         local actions = {}
 
@@ -133,17 +131,15 @@ local function show_context_menu(self, channel, msg)
         local content = ui.vbox({ gap = 0 }, actions)
         items[#items + 1] = ui.scroll({ grow = 1 }, content)
 
-        return ui.vbox({ gap = 0, bg = "BG" }, items)
+        items[#items + 1] = ui.hint_bar({ { "enter", "select" }, { "back", "back" } })
+        return ui.vbox({ gap = 0, bg = "INK" }, items)
     end
 
     function MenuDef:handle_key(k)
         -- BACKSPACE is the on-device back-arrow; ESCAPE is the
         -- remote-tool synonym. Without BACKSPACE the user has no way
         -- to dismiss this menu on the T-Deck (no Esc key exists).
-        if k.character == "q"
-            or k.special == "ESCAPE"
-            or k.special == "BACKSPACE"
-        then
+        if k.special == "ESCAPE" or k.special == "BACKSPACE" then
             return "pop"
         end
         return nil
@@ -159,25 +155,17 @@ function ChannelChat:build(state)
     local channel = state.channel or "#Public"
     local items = {}
 
-    items[#items + 1] = ui.title_bar(channel, { back = true })
+    -- The global top bar shows the instance title: the channel name.
+    self.title = chat.ascii_title(channel)
 
     local msgs = channels_svc.get_history(channel)
     local content_items = {}
 
     if #msgs == 0 then
-        content_items[#content_items + 1] = ui.padding({ 20, 10, 10, 10 },
-            ui.text_widget("No messages yet", {
-                color = "TEXT_MUTED",
-                text_align = "center",
-            })
-        )
-        content_items[#content_items + 1] = ui.padding({ 4, 10, 10, 10 },
-            ui.text_widget("Type a message below to send to this channel.", {
-                color = "TEXT_MUTED",
-                font = "small_aa",
-                text_align = "center",
-            })
-        )
+        content_items[#content_items + 1] = chat.empty({
+            icon = "hash", title = "No messages yet",
+            body = "Type below to post to this channel",
+        })
     else
         content_items[#content_items + 1] = { type = "spacer", h = 2, grow = 0 }
         for _, msg in ipairs(msgs) do
@@ -200,10 +188,11 @@ function ChannelChat:build(state)
     -- Compose bar at bottom. on_submit blanks the input via
     -- self:set_state, then snaps to the latest bubble so the user's
     -- own message is visible immediately.
-    items[#items + 1] = ui.padding({ 4, 4, 4, 4 },
+    items[#items + 1] = ui.divider()
+    items[#items + 1] = ui.padding({ 3, 4, 3, 4 },
         ui.text_input({
             value = state.input or "",
-            placeholder = "Type a message...",
+            placeholder = "Message",
             on_change = function(val)
                 state.input = val
             end,
@@ -217,7 +206,7 @@ function ChannelChat:build(state)
         })
     )
 
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
 
 function ChannelChat:menu()

@@ -100,14 +100,13 @@ end
 
 local function row(label, input)
     return {
-        ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget(label, { font = "small_aa", color = "TEXT_SEC" })),
+        ui.padding({ 4, 0, 0, 0 }, ui.section_label(label)),
         ui.padding({ 0, 8, 4, 8 }, input),
     }
 end
 
 function EventCompose:build(state)
-    local items = { ui.title_bar("Attach event", { back = true }) }
+    local items = {}
     local form = {}
 
     for _, w in ipairs(row("Title",
@@ -145,7 +144,7 @@ function EventCompose:build(state)
 
     if state.error then
         form[#form + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.text_widget(state.error, { font = "small_aa", color = "ERROR" }))
+            ui.text_widget(state.error, { font = "tiny_aa", color = "ERROR" }))
     end
 
     form[#form + 1] = ui.padding({ 8, 8, 8, 8 },
@@ -155,13 +154,13 @@ function EventCompose:build(state)
 
     form[#form + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget("All fields use UTC. Title is sanitized to ASCII.", {
-            font = "small_aa",
+            font = "tiny_aa",
             color = "TEXT_MUTED",
             wrap = true,
         }))
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, form))
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
 
 function EventCompose:_submit()

@@ -12,7 +12,7 @@ local reactions_svc = require("services.reactions")
 local gps_share = require("screens.chat.gps_share")
 local gps_svc = require("services.gps")
 local cal_share = require("screens.chat.cal_share")
-require("screens.chat.chat_common")  -- registers chat_bubble node type
+local chat = require("screens.chat.chat_common")  -- registers chat_bubble
 
 local screen_mod = require("ezui.screen")
 
@@ -141,8 +141,6 @@ local function show_context_menu(self, key, msg, msg_index)
         local items = {}
         local preview = msg.text or ""
         if #preview > 30 then preview = preview:sub(1, 27) .. "..." end
-
-        items[#items + 1] = ui.title_bar(preview, { back = true })
 
         local actions = {}
 
@@ -284,11 +282,12 @@ local function show_context_menu(self, key, msg, msg_index)
         local content = ui.vbox({ gap = 0 }, actions)
         items[#items + 1] = ui.scroll({ grow = 1 }, content)
 
-        return ui.vbox({ gap = 0, bg = "BG" }, items)
+        items[#items + 1] = ui.hint_bar({ { "enter", "select" }, { "back", "back" } })
+        return ui.vbox({ gap = 0, bg = "INK" }, items)
     end
 
     function MenuDef:handle_key(k)
-        if k.character == "q" or k.special == "ESCAPE" then
+        if k.special == "BACKSPACE" or k.special == "ESCAPE" then
             return "pop"
         end
         return nil
@@ -421,7 +420,8 @@ function DMConversation:build(state)
     local name = contact and contact.name or key:sub(1, 8)
     local items = {}
 
-    items[#items + 1] = ui.title_bar(name, { back = true })
+    -- The global top bar shows the instance title: the peer's name.
+    self.title = chat.ascii_title(name)
 
     local msgs = dm_svc.get_history(key)
     local content_items = {}
@@ -440,19 +440,10 @@ function DMConversation:build(state)
     end
 
     if #visible_msgs == 0 then
-        content_items[#content_items + 1] = ui.padding({ 20, 10, 10, 10 },
-            ui.text_widget("No messages yet", {
-                color = "TEXT_MUTED",
-                text_align = "center",
-            })
-        )
-        content_items[#content_items + 1] = ui.padding({ 4, 10, 10, 10 },
-            ui.text_widget("Type a message below to start chatting.", {
-                color = "TEXT_MUTED",
-                font = "small_aa",
-                text_align = "center",
-            })
-        )
+        content_items[#content_items + 1] = chat.empty({
+            icon = "msg", title = "No messages yet",
+            body = "Type below to start chatting",
+        })
     else
         -- Sender pubkey for invite decryption: our own for self-sent,
         -- the chat partner's for inbound. (build_share_actions in the
@@ -489,10 +480,11 @@ function DMConversation:build(state)
     items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 99999 }, content)
 
     -- Text input bar at bottom
-    items[#items + 1] = ui.padding({ 4, 4, 4, 4 },
+    items[#items + 1] = ui.divider()
+    items[#items + 1] = ui.padding({ 3, 4, 3, 4 },
         ui.text_input({
             value = state.input or "",
-            placeholder = "Type a message...",
+            placeholder = "Message",
             on_change = function(val)
                 state.input = val
             end,
@@ -506,7 +498,7 @@ function DMConversation:build(state)
         })
     )
 
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
 
 -- Push a sub-menu that lists candidate items and dispatches `on_pick`
