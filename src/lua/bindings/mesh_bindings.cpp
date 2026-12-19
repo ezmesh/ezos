@@ -458,6 +458,23 @@ LUA_FUNCTION(l_mesh_send_announce) {
     return 1;
 }
 
+// @lua ez.mesh.queue_depth() -> table
+// @brief Get current rebroadcast and node counts and their limits
+// @return Table with rebroadcast, nodes, rebroadcast_cap, and nodes_cap
+// @end
+LUA_FUNCTION(l_mesh_queue_depth) {
+    lua_createtable(L, 0, 4);
+    lua_pushinteger(L, mesh ? mesh->getRebroadcastDepth() : 0);
+    lua_setfield(L, -2, "rebroadcast");
+    lua_pushinteger(L, mesh ? mesh->getNodes().size() : 0);
+    lua_setfield(L, -2, "nodes");
+    lua_pushinteger(L, MeshCore::kMaxPendingRebroadcasts);
+    lua_setfield(L, -2, "rebroadcast_cap");
+    lua_pushinteger(L, MeshCore::kInMemoryCap);
+    lua_setfield(L, -2, "nodes_cap");
+    return 1;
+}
+
 // @lua ez.mesh.get_tx_count() -> integer
 // @brief Get total packets transmitted
 // @description Returns the cumulative count of packets transmitted by this node
@@ -1535,6 +1552,7 @@ static const luaL_Reg mesh_funcs[] = {
     {"get_nodes",            l_mesh_get_nodes},
     {"get_node_count",       l_mesh_get_node_count},
     {"send_announce",        l_mesh_send_announce},
+    {"queue_depth",          l_mesh_queue_depth},
     {"get_tx_count",         l_mesh_get_tx_count},
     {"get_rx_count",         l_mesh_get_rx_count},
     {"on_node_discovered",   l_mesh_on_node_discovered},

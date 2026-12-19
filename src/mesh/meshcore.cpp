@@ -4,6 +4,7 @@
 #include <Preferences.h>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 
 // Debug logging - define MESH_DEBUG in platformio.ini to enable verbose mesh output
 #ifdef MESH_DEBUG
@@ -432,6 +433,8 @@ void MeshCore::handleGroupTextPacket(const MeshPacket& packet, const RxMetadata&
 // =============================================================================
 
 void MeshCore::scheduleRebroadcast(const MeshPacket& packet) {
+    // Drop new arrivals when full; preserve already scheduled packets.
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     // Add our hash to path and rebroadcast
     MeshPacket rebroadcast = packet;
 
@@ -470,6 +473,8 @@ void MeshCore::processRebroadcasts() {
 }
 
 void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
+    // Drop new arrivals when full; preserve already scheduled packets.
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     if (!data || len == 0 || len > MeshPacket::MAX_SIZE) {
         return;
     }
@@ -578,7 +583,14 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     node.latitude = latitude;
     node.longitude = longitude;
 
-    _nodes.push_back(node);
+    if (_nodes.size() >= kInMemoryCap) {
+        auto oldest = std::min_element(_nodes.begin(), _nodes.end(),
+            [](const NodeInfo& a, const NodeInfo& b) { return a.lastSeen < b.lastSeen; });
+        // Replace the entire record, including key validity and location.
+        *oldest = node;
+    } else {
+        _nodes.push_back(node);
+    }
     markDirty();
 
     if (_onNode) {
