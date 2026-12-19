@@ -521,6 +521,33 @@ are **not** affected -- those are synthesised inside the bridge's
 Use `theme.color("NAME")` rather than raw RGB565 literals so values flow
 through both palettes.
 
+## Display flush
+
+`Display::flush()` (`src/hardware/display.cpp`) sends the 320x240 PSRAM
+sprite to the ST7789. Three independent switches, read at display init
+(build-flag default, then NVS pref in `lua_storage`):
+
+| Pref | Build flag | Default | Effect |
+|------|-----------|---------|--------|
+| `disp_spi_mhz` | `EZ_DISP_SPI_MHZ` | 40 | SPI write clock. The S3 clock is APB(80 MHz)/n, so only 80, 40, 26.67... are reachable; 60 runs at 40. The pins go through the GPIO matrix, so 80 may not be stable. |
+| `disp_dirty` | `EZ_DISP_DIRTY` | 0 | Compare against a PSRAM shadow of the last pushed frame, push only changed row bands (min/max x per band, max 16, merged across gaps <= 8 rows). Full push when > 60% changed, when the shadow is invalid, and every 10 s. |
+| `disp_dma` | `EZ_DISP_DMA` | 0 | Push through two 3840-byte internal DMA bounce buffers, copying chunk N+1 while chunk N is sent. |
+
+`ez.display.set_flush_mode{dirty=, dma=}` switches the last two at
+runtime (not persisted); `ez.display.flush_stats(reset)` reports
+avg/max flush time, bytes and rects per flush, full pushes, fallbacks
+and the active settings.
+
+Rules: everything drawn must go through the sprite (`getBuffer()`);
+anything that writes to the panel directly must call
+`Display::invalidateFlush()`. The SPI bus is shared with the SX1262 and
+SD card via the Arduino SPI bus lock, which LovyanGFX takes in
+`startWrite()`. Each flush is one `startWrite()/endWrite()` pair, and
+`endWrite()` waits for DMA to finish before releasing the lock, so a
+flush never overlaps with radio or SD traffic and never returns with a
+transfer in flight. Don't hold the lock across frames: radio code on the
+same task would deadlock on the non-recursive mutex.
+
 ## Remote control (`tools/remote/`)
 
 Primary tool for automated testing and debugging.
