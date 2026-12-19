@@ -7,8 +7,11 @@ under `ez.storage.set_pref`, so changes survive reboots.
 
 - Theme: Dark / Light. Affects every screen including the map tiles.
 - Backlights: display brightness and keyboard backlight level.
-- Accent color: highlight color used for selection, focus, and
-  buttons. Independent from the theme.
+- Large text: bigger pixel fonts and taller rows on every screen.
+  Fewer rows fit, so long lists scroll sooner.
+- Accent color: six presets (Mint, Sky, Iris, Orchid, Lime, Frost)
+  used for focus, buttons, toggles, counters and the wallpaper lines.
+  Independent from the theme.
 - Wallpaper: pick from the bundled set, or set any JPEG via the
   Files app's "Set as wallpaper" action. The "Rotate" dropdown
   controls when the wallpaper changes: Off, On boot, or Every time

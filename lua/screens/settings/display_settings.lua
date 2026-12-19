@@ -22,12 +22,15 @@ if not node_mod.handler("color_swatch") then
             local focused = n._focused
             local selected = n.selected
 
-            d.fill_round_rect(x + 2, y + 2, w - 4, h - 4, 3, color)
+            -- Stepped swatch; focus is the 2 px accent ring, the active
+            -- accent gets a 2 px TEXT ring.
+            local dl = require("ezui.dl")
             if focused then
-                d.draw_round_rect(x, y, w, h, 4, theme.color("TEXT"))
+                dl.ring(d, x, y, w, h, 2, theme.color("TEXT"), theme.color("BG"), 2)
             elseif selected then
-                d.draw_round_rect(x + 1, y + 1, w - 2, h - 2, 3, theme.color("TEXT_SEC"))
+                dl.ring(d, x, y, w, h, 2, theme.color("MUTED"), theme.color("BG"), 2)
             end
+            dl.box(d, x + 4, y + 4, w - 8, h - 8, 1, color)
         end,
 
         on_activate = function(n, key)
@@ -128,6 +131,15 @@ function Display:build(state)
                 theme.set(name)
                 ez.storage.set_pref("theme", name)
                 -- Repaint so the surrounding rows pick up the new palette.
+                self:set_state({})
+            end,
+        })
+    )
+
+    content[#content + 1] = ui.padding({ 2, 6, 4, 6 },
+        ui.toggle("Large text", theme.text_size == "large", {
+            on_change = function(on)
+                theme.set_text_size(on and "large" or "normal")
                 self:set_state({})
             end,
         })
@@ -258,7 +270,7 @@ function Display:build(state)
     )
     content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
         ui.text_widget(
-            "Moving contour lines behind the new-style Desktop and the "
+            "Moving contour lines behind the Desktop and the "
             .. "boot logo. Off draws the wallpaper image instead.",
             { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
     )
@@ -268,7 +280,8 @@ function Display:build(state)
     )
 
     local swatches = {}
-    local current_accent = theme.color("ACCENT")
+    local current_accent = theme.accent_triple(
+        tonumber(ez.storage.get_pref("accent_color", 0)) or 0)
     for _, preset in ipairs(theme.ACCENT_PRESETS) do
         swatches[#swatches + 1] = {
             type = "color_swatch",
@@ -276,13 +289,12 @@ function Display:build(state)
             selected = (preset.color == current_accent),
             on_press = function()
                 theme.save_accent(preset.color)
-                if ez.display.contour_accent then ez.display.contour_accent() end
                 self:set_state({})
             end,
         }
     end
     content[#content + 1] = ui.padding({ 4, 8, 8, 8 },
-        ui.hbox({ gap = 4 }, swatches)
+        ui.hbox({ gap = 6 }, swatches)
     )
 
     -- Mouse-mode toggle. Lives here rather than in its own Touch
