@@ -107,7 +107,7 @@ void MeshCore::update() {
             } else
 #endif
             {
-                handlePacket(buffer, len, meta);
+                if (!_rfMute) handlePacket(buffer, len, meta);
             }
         }
     }

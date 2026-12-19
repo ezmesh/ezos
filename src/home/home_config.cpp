@@ -76,6 +76,8 @@ void printHelp() {
     Serial.println("  name <name>          set node name");
     Serial.println("  link <secret>        set LAN-link secret (min 8 chars)");
     Serial.println("  link off             disable the LAN link");
+    Serial.println("  txpower <dBm>        set TX power -9..22 (until reboot)");
+    Serial.println("  rfmute on|off        ignore RF receptions (bench test, saved)");
     Serial.println("  status               show status");
 }
 
@@ -148,6 +150,33 @@ void cmdLink(const char* args) {
     Serial.println(lanlink::enabled() ? "ok link secret set" : "ok link off");
 }
 
+void cmdTxPower(const char* args) {
+    String v = args; v.trim();
+    if (!g_mesh || v.length() == 0) {
+        Serial.println("err usage: txpower <dBm, -9..22>");
+        return;
+    }
+    int dbm = v.toInt();
+    if (dbm < -9 || dbm > 22) {
+        Serial.println("err txpower must be -9..22");
+        return;
+    }
+    Radio* r = const_cast<Radio*>(g_mesh->getRadio());
+    bool ok = r && r->setTxPower((int8_t)dbm) == RadioResult::OK;
+    Serial.printf(ok ? "ok txpower=%d (until reboot)\n" : "err could not set txpower %d\n", dbm);
+}
+
+void cmdRfMute(const char* args) {
+    String v = args; v.trim();
+    if (!g_mesh || (v != "on" && v != "off")) {
+        Serial.println("err usage: rfmute on|off");
+        return;
+    }
+    g_mesh->setRfMute(v == "on");
+    bool saved = putString("rfmute", v == "on" ? "1" : "0");
+    Serial.printf("ok rfmute=%s%s\n", v.c_str(), saved ? " (saved)" : " (not saved)");
+}
+
 void cmdStatus() {
     printStatusLine();
     Serial.printf("wifi %s ssid=%s\n", wifiSummary().c_str(),
@@ -156,6 +185,7 @@ void cmdStatus() {
                   companion::clientConnected() ? "yes" : "no",
                   (unsigned)companion::queuedMessages());
     lanlink::printDetails();
+    if (g_mesh && g_mesh->rfMute()) Serial.println("rfmute on");
 }
 
 void handleLine(char* line) {
@@ -166,6 +196,8 @@ void handleLine(char* line) {
     else if (cmd == "name") cmdName(args);
     else if (cmd == "link") cmdLink(args);
     else if (cmd == "status") cmdStatus();
+    else if (cmd == "txpower") cmdTxPower(args);
+    else if (cmd == "rfmute") cmdRfMute(args);
     else if (cmd == "help") printHelp();
     else Serial.println("err unknown command (try help)");
 }
@@ -218,6 +250,16 @@ void pollWifi() {
 
 void begin(MeshCore* mesh) {
     g_mesh = mesh;
+    {
+        Preferences prefs;
+        if (prefs.begin(kNs, true)) {
+            if (mesh && prefs.getString("rfmute", "0") == "1") {
+                mesh->setRfMute(true);
+                Serial.println("rfmute on (saved): ignoring RF receptions");
+            }
+            prefs.end();
+        }
+    }
     loadWifi();
     if (g_ssid.length() > 0) {
         Serial.printf("wifi joining ssid=%s\n", g_ssid.c_str());

@@ -88,8 +88,14 @@ using LocalTxHook = std::function<void(const uint8_t* raw, size_t len)>;
 
 // Main MeshCore protocol handler
 class MeshCore {
+    bool _rfMute = false;
 public:
     MeshCore(Radio& radio);
+    // Bench aid (home node): ignore every packet heard over RF while still
+    // transmitting, so a test can prove delivery over the LAN link alone.
+    // In-memory only; a reboot clears it.
+    void setRfMute(bool on) { _rfMute = on; }
+    bool rfMute() const { return _rfMute; }
     ~MeshCore() = default;
 
     // Initialize the mesh protocol
