@@ -584,8 +584,13 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     node.longitude = longitude;
 
     if (_nodes.size() >= kInMemoryCap) {
-        auto oldest = std::min_element(_nodes.begin(), _nodes.end(),
-            [](const NodeInfo& a, const NodeInfo& b) { return a.lastSeen < b.lastSeen; });
+        // lastSeen is millis(), which wraps after ~49 days: compare ages
+        // (now - lastSeen, unsigned) rather than raw timestamps.
+        const uint32_t now = millis();
+        auto oldest = std::max_element(_nodes.begin(), _nodes.end(),
+            [now](const NodeInfo& a, const NodeInfo& b) {
+                return (uint32_t)(now - a.lastSeen) < (uint32_t)(now - b.lastSeen);
+            });
         // Replace the entire record, including key validity and location.
         *oldest = node;
     } else {
