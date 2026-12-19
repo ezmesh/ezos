@@ -152,7 +152,6 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
         return;
     }
 
-    uint8_t myHash = _identity.getPathHash();
     uint8_t routeType = packet.getRouteType();
 
     // For FLOOD routing, check if we've already seen this packet (our hash in path)
@@ -160,7 +159,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     // This check can be disabled via settings for debugging
     if (_pathCheckEnabled) {
         if (routeType == RouteType::FLOOD || routeType == RouteType::TRANSPORT_FLOOD) {
-            if (packet.isInPath(myHash)) {
+            if (packet.isInPath(_identity.getPublicKey())) {
                 return;
             }
         }
@@ -177,6 +176,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
         parsed.payloadType = payloadType;
         parsed.version = packet.getVersion();
         parsed.pathLen = packet.pathLen;
+        parsed.pathHashSize = packet.pathHashSize;
         parsed.path = packet.path;
         parsed.payloadLen = packet.payloadLen;
         parsed.payload = packet.payload;
@@ -399,7 +399,7 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
     }
 
     // Update node info with role, ADVERT timestamp, and location
-    updateNode(pathHash, name, pubKey, meta, packet.pathLen, role, timestamp, hasLocation, latitude, longitude);
+    updateNode(pathHash, name, pubKey, meta, packet.hopCount(), role, timestamp, hasLocation, latitude, longitude);
 }
 
 void MeshCore::handleTextPacket(const MeshPacket& packet, const RxMetadata& meta) {
@@ -423,7 +423,7 @@ void MeshCore::handleGroupTextPacket(const MeshPacket& packet, const RxMetadata&
     // Pass to Lua callback for decryption and handling
     if (_onGroupPacket) {
         _onGroupPacket(channelIdx, encryptedData, encryptedLen, senderHash, meta.rssi, meta.snr,
-                       packet.pathLen);
+                       packet.hopCount());
     }
 }
 
@@ -435,7 +435,7 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet) {
     // Add our hash to path and rebroadcast
     MeshPacket rebroadcast = packet;
 
-    if (!rebroadcast.addToPath(_identity.getPathHash())) {
+    if (!rebroadcast.addToPath(_identity.getPublicKey())) {
         Serial.println("Path full, not rebroadcasting");
         return;
     }
@@ -628,7 +628,7 @@ const NodeInfo* MeshCore::findNodeByPubKey(const uint8_t* pubKey) const {
 
 bool MeshCore::sendPacket(MeshPacket& packet) {
     // Add our hash to path
-    packet.addToPath(_identity.getPathHash());
+    packet.addToPath(_identity.getPublicKey());
 
     uint8_t buffer[MeshPacket::MAX_SIZE];
     size_t len = packet.serialize(buffer, sizeof(buffer));

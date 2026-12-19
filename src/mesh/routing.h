@@ -14,7 +14,7 @@ public:
 
     // Check if packet should be rebroadcast (flood routing)
     // Returns false if: our hash already in path, or max path length reached
-    bool shouldRebroadcast(const MeshPacket& packet, uint8_t ourPathHash);
+    bool shouldRebroadcast(const MeshPacket& packet, const uint8_t* ourPubKey);
 
     // Calculate random rebroadcast delay to avoid collisions
     uint32_t getRebroadcastDelay() const;
