@@ -473,19 +473,30 @@ def _scale_coords(coords: List, extent: int, tile_size: int = TILE_SIZE,
 
 def _render_polygon(draw: ImageDraw.ImageDraw, geometry: dict, extent: int, color: int,
                     offset: float = 0.0, mvt_dx: float = 0.0, mvt_dy: float = 0.0):
+    """Fill a Polygon / MultiPolygon, leaving its holes untouched.
+
+    The first ring of each polygon is the exterior; later rings are holes
+    (e.g. Flevoland inside the IJsselmeer water polygon). PIL has no
+    even-odd fill, so the polygon is drawn into a 1-bit mask (exterior
+    on, holes off) and only the masked pixels are painted. Whatever was
+    under a hole keeps its colour.
+    """
     coords = geometry.get("coordinates", [])
     if not coords:
         return
-    for ring in coords:
-        if isinstance(ring[0][0], (list, tuple)):
-            for poly in ring:
-                scaled = _scale_coords(poly, extent, offset=offset, mvt_dx=mvt_dx, mvt_dy=mvt_dy)
-                if len(scaled) >= 3:
-                    draw.polygon([(p[0], p[1]) for p in scaled], fill=color)
-        else:
+    if geometry.get("type") == "MultiPolygon" or isinstance(coords[0][0][0], (list, tuple)):
+        polygons = coords
+    else:
+        polygons = [coords]
+
+    mask = Image.new("1", draw.im.size, 0)
+    mdraw = ImageDraw.Draw(mask)
+    for poly in polygons:
+        for i, ring in enumerate(poly):
             scaled = _scale_coords(ring, extent, offset=offset, mvt_dx=mvt_dx, mvt_dy=mvt_dy)
             if len(scaled) >= 3:
-                draw.polygon([(p[0], p[1]) for p in scaled], fill=color)
+                mdraw.polygon([(p[0], p[1]) for p in scaled], fill=1 if i == 0 else 0)
+    draw.bitmap((0, 0), mask, fill=color)
 
 
 def _render_line(draw: ImageDraw.ImageDraw, geometry: dict, extent: int, color: int,
