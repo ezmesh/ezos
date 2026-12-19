@@ -224,7 +224,8 @@ export function renderVariant(
                 el("input", {
                     type: "checkbox",
                     id: "chk-seed",
-                    checked: seedPrefs,
+                    checked: seedPrefs && variant === "full",
+                    disabled: variant !== "full" ? true : null,
                 }),
                 el("label", { for: "chk-seed" }, [
                     "Pre-seed first-boot settings (recommended for a fresh device)",
@@ -243,12 +244,12 @@ export function renderVariant(
             ]),
             variant !== "full"
                 ? el("div", { class: "hint" }, [
-                      "Disabled in app-only mode: erasing the whole chip without rewriting the bootloader and partition table would brick the device. Switch to the full image to combine with a factory erase.",
+                      "App-only updates preserve NVS. Seeding settings and erasing flash are disabled. Switch to the full image for a fresh setup.",
                   ])
                 : null,
-            eraseAll && variant === "full"
+            variant === "full"
                 ? el("div", { class: "banner warn" }, [
-                      "Full erase wipes the device's Ed25519 identity, channel keys, and contacts. Only do this for a fresh setup or when you really mean it.",
+                      "The full image replaces NVS, wiping identity, contacts, channel keys, and settings even without erasing the entire flash. Use App only to preserve existing data.",
                   ])
                 : null,
             el("div", { class: "btn-row" }, [
@@ -261,7 +262,7 @@ export function renderVariant(
                         id: "btn-next",
                         disabled: signed ? null : true,
                     },
-                    [seedPrefs ? "Configure" : "Skip to flash"],
+                    [seedPrefs && variant === "full" ? "Configure" : "Skip to flash"],
                 ),
             ]),
         ]),
@@ -471,6 +472,11 @@ export function renderFlash(s: AppState, fu: FlashUiState): HTMLElement {
         stepsBar("flash"),
         el("div", { class: "card" }, [
             el("h1", {}, ["Flashing"]),
+            s.variant === "full"
+                ? el("div", { class: "banner warn" }, [
+                      "The full image replaces NVS and wipes identity, contacts, channel keys, and settings, even without a full-chip erase.",
+                  ])
+                : null,
             fu.error
                 ? el("div", { class: "banner err" }, [fu.error])
                 : el("p", { class: "lead" }, [
@@ -529,7 +535,9 @@ export function renderDone(s: AppState): HTMLElement {
             el("div", { class: "banner ok" }, [
                 "Flash completed. Unplug and replug the device to boot the new firmware.",
             ]),
-            s.seedPrefs
+            s.variant === "app"
+                ? el("p", {}, ["Your existing identity, contacts, and settings were preserved."])
+                : s.seedPrefs
                 ? el("p", {}, [
                       "Your settings were pre-seeded, so the device should boot straight to the desktop without going through the onboarding wizard.",
                   ])
