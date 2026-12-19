@@ -26,40 +26,45 @@ end
 
 local function section(label)
     return ui.padding({ 10, 10, 2, 10 },
-        ui.text_widget(label, { color = "ACCENT", font = "small_aa" }))
+        ui.text_widget(label, { color = "ACCENT", font = "ark12" }))
 end
 
 function Kitchen:build(state)
     local items = { ui.title_bar("Widgets", { back = true }) }
     local content = {}
 
-    -- Fonts catalogue: one sample per available size, both families.
-    -- Mono family uses ASCII only (bitmap fonts ship ASCII 0x20-0x7E).
-    content[#content + 1] = section("Fonts - mono (Spleen)")
-    local FONTS_MONO = { "tiny", "small", "medium", "large" }
-    local FONT_SAMPLE_MONO = "The quick brown fox 0123"
-    for _, f in ipairs(FONTS_MONO) do
-        content[#content + 1] = ui.padding({ 1, 10, 1, 10 },
-            ui.text_widget(f .. "  " .. FONT_SAMPLE_MONO, { font = f }))
-    end
-
-    content[#content + 1] = section("Fonts - AA (Inter)")
-    local FONTS_AA = { "tiny_aa", "small_aa", "medium_aa", "large_aa" }
-    local FONT_SAMPLE_AA = "The quick brown fox 0123"
-    for _, f in ipairs(FONTS_AA) do
-        content[#content + 1] = ui.padding({ 1, 10, 1, 10 },
-            ui.text_widget(f .. "  " .. FONT_SAMPLE_AA, { font = f }))
+    -- Fonts catalogue: every font the firmware ships, by set_font_size
+    -- name, each in regular and bold. All fonts are 1-bit bitmaps.
+    local SAMPLE = "The quick brown fox 0123"
+    local FONTS = {
+        { "ark10", "Ark Pixel 10" },
+        { "ark12", "Ark Pixel 12" },
+        { "ark16", "Ark Pixel 16" },
+        { "mono",  "Cozette 6x13" },
+        { "tiny",  "Spleen 6x12" },
+        { "small", "Spleen 8x16" },
+        { "large", "Spleen 16x32" },
+    }
+    content[#content + 1] = section("Fonts")
+    for _, f in ipairs(FONTS) do
+        local sample = f[1] == "large" and "Abc 0123" or SAMPLE
+        content[#content + 1] = ui.padding({ 3, 10, 0, 10 },
+            ui.text_widget(f[2], { font = "ark10", color = "TEXT_MUTED" }))
+        content[#content + 1] = ui.padding({ 0, 10, 0, 10 },
+            ui.text_widget(sample, { font = f[1] }))
+        content[#content + 1] = ui.padding({ 0, 10, 1, 10 },
+            ui.text_widget(sample .. " (bold)", { font = f[1], style = "bold" }))
     end
 
     -- Text
     content[#content + 1] = section("Text")
     content[#content + 1] = ui.padding({ 4, 10, 2, 10 },
         ui.text_widget("Regular body text - the quick brown fox.", {
-            font = "small_aa", wrap = true,
+            font = "ark12", wrap = true,
         }))
     content[#content + 1] = ui.padding({ 2, 10, 4, 10 },
         ui.text_widget("Muted secondary line.", {
-            font = "small_aa", color = "TEXT_MUTED",
+            font = "ark12", color = "TEXT_MUTED",
         }))
 
     -- Button
@@ -121,14 +126,14 @@ function Kitchen:build(state)
         ui.progress(state.progress, { height = 8 }))
     content[#content + 1] = ui.padding({ 2, 10, 4, 10 },
         ui.text_widget(string.format("%d%%", math.floor(state.progress * 100)),
-            { font = "small_aa", color = "TEXT_MUTED" }))
+            { font = "ark12", color = "TEXT_MUTED" }))
 
     -- Spinner
     content[#content + 1] = section("Spinner")
     content[#content + 1] = ui.padding({ 4, 10, 4, 10 },
         ui.hbox({ gap = 10 }, {
             { type = "spinner", size = 16 },
-            ui.text_widget("Loading...", { font = "small_aa", color = "TEXT_SEC" }),
+            ui.text_widget("Loading...", { font = "ark12", color = "TEXT_SEC" }),
         }))
 
     -- List items (regular, compact, icon, disabled)
