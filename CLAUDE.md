@@ -1061,7 +1061,8 @@ Source-of-truth split:
 - Caps: 128 entries on SD, 64 on NVS. On overflow at save time,
   oldest-by-`lastSeen` (local millis() observation time) entries are
   evicted from the *written* set (the in-memory vector is left
-  untouched). Deliberately not `advertTimestamp` -- that field is
+  untouched). Live insertion also caps RAM at 128, replacing the oldest
+  record in full. Deliberately not `advertTimestamp` -- that field is
   peer-chosen and a node with a future-dated or wrap-around ADVERT
   would always survive truncation over genuinely-fresh observations.
 - Aging: entries with a `lastSeenUnix` more than 7 days behind the

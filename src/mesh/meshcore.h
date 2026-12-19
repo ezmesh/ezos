@@ -51,6 +51,9 @@ using PacketCallback = std::function<std::pair<bool, bool>(const ParsedPacket& p
 // Main MeshCore protocol handler
 class MeshCore {
 public:
+    static constexpr size_t kInMemoryCap = 128;
+    static constexpr size_t kMaxPendingRebroadcasts = 32;
+    size_t getRebroadcastDepth() const { return _pendingRebroadcasts.size(); }
     MeshCore(Radio& radio);
     ~MeshCore() = default;
 
