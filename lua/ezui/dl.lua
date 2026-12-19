@@ -1,55 +1,44 @@
--- ezui.dl: drawing kit for the 2026 design language ("mint on ink").
+-- ezui.dl: drawing kit for the design language ("accent on ink").
 --
--- Shared by the screens that follow the design proposal when the
--- desk_style pref is "new" (Desktop and Menu so far). Provides:
---   * the palette (ink, surfaces, line, text, muted, accent);
---   * font roles mapped onto the firmware fonts (Atkinson Hyperlegible
---     Next 11/13/17, Cozette 6x13 mono, Spleen 16x32 clock);
---   * solid icons rasterised from tools/gen_solid_icons.py, blended once
---     onto a known background and cached as sprites;
---   * the 20 px top bar, the 16 px key-hint bar and the counter pill,
---     registered as node types "dl_top_bar" and "dl_hint_bar".
+-- Shared by every ezui widget and the redesigned screens. Provides:
+--   * colour lookup over the theme tokens (INK, S1, S2, LINE, TEXT,
+--     MUTED, AMBER, RED, ACCENT, ACCENT_DEEP, ACCENT_INK);
+--   * font roles mapped onto the 1-bit firmware fonts (Ark Pixel 10/12
+--     for words, Cozette 6x13 for machine data, Spleen 16x32 clock). The
+--     C++ side swaps them for the Large text sizes;
+--   * stepped-corner boxes and 2 px focus rings: nothing is antialiased
+--     or alpha-blended, corners are cut 1, 2 or 5 px;
+--   * 16x16 1-bit pixel icons (ezui.pixel_icons) blitted in one call;
+--   * indicators: battery, signal bars, mesh mark, hop dots, node tiles,
+--     counters, badges, keycaps;
+--   * the top bar and key-hint bar, registered as node types
+--     "dl_top_bar" and "dl_hint_bar".
 --
--- Geometry: 20 px top bar + 204 px content + 16 px hint bar = 240.
+-- Geometry comes from theme.M (20 px top bar + 204 content + 16 px hint
+-- bar in Normal text; 26 + 20 in Large text).
 
 local theme = require("ezui.theme")
 local node  = require("ezui.node")
 
 local dl = {}
 
-dl.TOP_H  = 20
-dl.HINT_H = 16
-dl.ROW_H  = 28
+-- Live metric accessors; theme.M changes with the text size.
+setmetatable(dl, { __index = function(_, k)
+    if k == "TOP_H" then return theme.M.TOP_H
+    elseif k == "HINT_H" then return theme.M.HINT_H
+    elseif k == "ROW_H" then return theme.M.ROW_H
+    elseif k == "ROW2_H" then return theme.M.ROW2_H
+    end
+end })
 
 -- ---------------------------------------------------------------------------
--- Palette. Fixed colours from the design board; the accent follows the
--- theme's MINT token so a future accent picker only has to change that.
+-- Colours
 -- ---------------------------------------------------------------------------
 
-local function rgb(hex)
-    return ez.display.rgb((hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF)
-end
-
-local FIXED = {
-    INK   = 0x0A0E10,   -- background
-    S1    = 0x11181B,   -- surface 1: fields, tiles
-    S2    = 0x1A2428,   -- surface 2: focus, sheets, counters
-    LINE  = 0x2B383E,   -- dividers, 1 px rings
-    TEXT  = 0xE6F0EC,   -- primary text
-    MUTED = 0x97AAA4,   -- secondary text
-    AMBER = 0xFFB454,   -- warnings, low battery
-    RED   = 0xFF7A6B,   -- destructive, critical battery
-}
-local cache565 = {}
+local ALIAS = { MINT = "ACCENT", MINT_INK = "ACCENT_INK", MINT_DEEP = "ACCENT_DEEP" }
 
 function dl.c(name)
-    if name == "MINT" or name == "MINT_INK" then return theme.color(name) end
-    local v = cache565[name]
-    if not v then
-        v = rgb(FIXED[name] or 0xFF00FF)
-        cache565[name] = v
-    end
-    return v
+    return theme.color(ALIAS[name] or name)
 end
 
 -- ---------------------------------------------------------------------------
@@ -57,13 +46,14 @@ end
 -- ---------------------------------------------------------------------------
 
 local ROLES = {
-    body   = { "next13", "regular" },  -- labels, body
-    title  = { "next13", "bold" },     -- row titles in bars, headings
-    sec    = { "next11", "medium" },   -- secondary text, dock labels
-    sec_b  = { "next11", "bold" },     -- focused dock label
-    dialog = { "next17", "bold" },     -- dialogs, empty states
-    mono   = { "mono", "regular" },    -- machine data (Cozette 6x13)
-    clock  = { "large", "regular" },   -- Spleen 16x32
+    body   = { "ark12", "regular" },  -- labels, body, buttons
+    title  = { "ark12", "bold" },     -- titles (bold = drawn twice)
+    sec    = { "ark10", "regular" },  -- secondary text, dock labels
+    sec_b  = { "ark10", "bold" },     -- focused dock label
+    empty  = { "ark10", "bold" },     -- empty-state titles ("10 doubled")
+    dialog = { "ark12", "bold" },     -- dialog titles
+    mono   = { "mono", "regular" },   -- machine data (Cozette 6x13)
+    clock  = { "large", "regular" },  -- Spleen 16x32
 }
 
 function dl.font(role)
@@ -72,89 +62,183 @@ function dl.font(role)
 end
 
 -- Keep only printable ASCII; peer-supplied names would otherwise render
--- as missing-glyph boxes.
+-- as missing glyphs.
 function dl.ascii(s)
     return (tostring(s or ""):gsub("[^\32-\126]", "?"))
 end
 
--- Draw ``s`` in Cozette twice, 1 px apart, for the 2 px "bold" strokes
--- the counters use.
+-- Cozette (or Spleen 8x16 in Large text) drawn twice, 1 px apart, for
+-- the 2 px "bold" strokes the counters use.
 function dl.mono_bold(d, x, y, s, color)
     d.draw_text(x, y, s, color)
     d.draw_text(x + 1, y, s, color)
 end
 
+-- Cozette has a few non-ASCII glyphs (middle dot, minus, ellipsis...);
+-- Spleen 8x16, the Large text mono font, has none. Map them to ASCII
+-- while Large text is active.
+local LARGE_MONO_SUBS = {
+    ["\u{00B7}"] = "|", ["\u{2212}"] = "-", ["\u{2026}"] = "...",
+    ["\u{2014}"] = "-", ["\u{2019}"] = "'", ["\u{00D7}"] = "x",
+    ["\u{2039}"] = "<", ["\u{203A}"] = ">",
+}
+function dl.mono_text(s)
+    if theme.text_size ~= "large" then return s end
+    for k, v in pairs(LARGE_MONO_SUBS) do s = s:gsub(k, v) end
+    return s
+end
+
+-- Width of a mono string in the active size.
+function dl.mono_w(s)
+    dl.font("mono")
+    return theme.text_width(s)
+end
+
 -- ---------------------------------------------------------------------------
--- Solid icons
+-- Stepped boxes
+-- ---------------------------------------------------------------------------
+
+-- Per-row insets for each corner cut, from the top (or bottom) edge.
+local CUTS = {
+    [1] = { 1 },
+    [2] = { 2, 1 },
+    [5] = { 5, 3, 2, 1, 1 },
+}
+
+local function cut_for(r)
+    if not r or r <= 0 then return nil end
+    if r >= 5 then return CUTS[5] end
+    if r >= 2 then return CUTS[2] end
+    return CUTS[1]
+end
+
+-- Filled box with stepped corners. `r` is 0, 1, 2 or 5.
+function dl.box(d, x, y, w, h, r, color)
+    local cut = cut_for(r)
+    if not cut or w < 12 or h < 12 then
+        if cut and (w < 6 or h < 6) then cut = CUTS[1] end
+        if not cut then d.fill_rect(x, y, w, h, color); return end
+    end
+    local n = #cut
+    if h < n * 2 then n = h // 2 end
+    for i = 1, n do
+        local inset = cut[i]
+        d.fill_rect(x + inset, y + i - 1, w - inset * 2, 1, color)
+        d.fill_rect(x + inset, y + h - i, w - inset * 2, 1, color)
+    end
+    d.fill_rect(x, y + n, w, h - n * 2, color)
+end
+
+-- Stepped outline of thickness `t` (1 or 2): outer box in `color`, inner
+-- box in `fill` (the colour inside the ring).
+function dl.ring(d, x, y, w, h, r, color, fill, t)
+    t = t or 2
+    dl.box(d, x, y, w, h, r, color)
+    local ir = (r and r >= 5) and 2 or ((r and r >= 2) and 1 or 0)
+    dl.box(d, x + t, y + t, w - t * 2, h - t * 2, ir, fill)
+end
+
+-- The one focus style: raised fill (S2) plus a 2 px accent ring.
+function dl.focus_box(d, x, y, w, h, r)
+    dl.ring(d, x, y, w, h, r or 2, dl.c("ACCENT"), dl.c("S2"), 2)
+end
+
+-- 1-pixel checker over a region, used to dim what sits behind dialogs
+-- and sheets. One 1-bit blit per row.
+local _checker = {}
+local function checker_row(w, phase)
+    local key = w * 2 + phase
+    local s = _checker[key]
+    if not s then
+        local nbytes = (w + 7) // 8
+        s = string.rep(string.char(phase == 0 and 0xAA or 0x55), nbytes)
+        _checker[key] = s
+    end
+    return s
+end
+
+function dl.checker(d, x, y, w, h, color)
+    local bw = ((w + 7) // 8) * 8
+    for i = 0, h - 1 do
+        local row = checker_row(bw, (y + i) % 2)
+        d.draw_bitmap_1bit(x, y + i, bw, 1, row, 1, color)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Pixel icons
 -- ---------------------------------------------------------------------------
 
 local icon_data = nil
-local icon_cache = {}
 
-local function unpack565(v)
-    return (v >> 11) & 0x1F, (v >> 5) & 0x3F, v & 0x1F
-end
+-- Names used by screens, the old PNG set (ezui.icons) and the earlier
+-- solid set, mapped onto the 15 hand-drawn icons. Names without a drawn
+-- equivalent fall back to the nearest shape (documented in the manual).
+local ICON_ALIAS = {
+    message = "msg", messages = "msg", messages20 = "msg", mail = "msg",
+    chat = "msg",
+    users = "ppl", contacts = "ppl", contacts20 = "ppl", people = "ppl",
+    globe = "map", pin = "map", pin20 = "map",
+    grid16 = "grid", grid20 = "grid", blocks = "grid", gamepad = "grid",
+    spade = "grid", bomb = "grid", skull = "grid", rocket = "grid",
+    circle_dot = "grid", layers = "grid", more_horiz = "grid",
+    paintbrush = "grid", square_pen = "grid", folder = "grid",
+    terminal = "kbd", keyboard = "kbd",
+    palette = "sun", monitor = "sun", wallpaper = "sun", display = "sun",
+    sliders = "sun", settings = "sun",
+    accessibility = "acc",
+    radio_tower = "radio", signal = "radio", volume = "radio",
+    navigation = "gps", clock = "gps",
+    help = "search", info = "search", hash = "search", bot = "search",
+    cloud_upload = "check", rotate_cw = "check", rotate_ccw = "check",
+}
 
--- Build a sprite holding icon ``name`` in ``fg`` over a solid ``bg``.
--- Blending happens once here, so drawing is a plain sprite push.
-local function build_icon(name, fg, bg)
-    icon_data = icon_data or require("ezui.solid_icons")
-    local ic = icon_data[name]
-    if not ic then return nil end
-    local n = ic.size
-    local s = ez.display.create_sprite(n, n)
-    if not s then return nil end
-    s:clear(bg)
-    local raw = s:get_raw()
-    if not raw or #raw ~= n * n * 2 then s:destroy(); return nil end
-    local a1, b1 = raw:byte(1, 2)
-    local big_endian = ((a1 << 8) | b1) == bg
-
-    local br, bgc, bb = unpack565(bg)
-    local fr, fgc, fb = unpack565(fg)
-    local out = {}
-    local alpha = ic.a
-    for i = 1, n * n do
-        local a = tonumber(alpha:sub(i, i), 16) or 0
-        local v
-        if a == 0 then
-            v = bg
-        elseif a == 15 then
-            v = fg
-        else
-            local r = br + ((fr - br) * a + 7) // 15
-            local g = bgc + ((fgc - bgc) * a + 7) // 15
-            local b = bb + ((fb - bb) * a + 7) // 15
-            v = (r << 11) | (g << 5) | b
-        end
-        if big_endian then
-            out[i] = string.char(v >> 8, v & 0xFF)
-        else
-            out[i] = string.char(v & 0xFF, v >> 8)
+-- PNG icon tables from ezui.icons resolve to their key name.
+local _png_names = nil
+local function png_name(t)
+    if not _png_names then
+        _png_names = setmetatable({}, { __mode = "k" })
+        local ok, icons = pcall(require, "ezui.icons")
+        if ok then
+            for k, v in pairs(icons) do
+                if type(v) == "table" then _png_names[v] = k end
+            end
         end
     end
-    s:set_raw(table.concat(out))
-    return { sprite = s, size = n }
+    return _png_names[t]
 end
 
--- Draw icon ``name`` with its top-left at (x, y). ``bg`` must be the
--- colour already under the icon. Returns the icon size, or nil when the
--- icon is unknown.
-function dl.icon(d, name, x, y, fg, bg)
-    local key = name .. ":" .. fg .. ":" .. bg
-    local e = icon_cache[key]
-    if e == nil then
-        e = build_icon(name, fg, bg) or false
-        icon_cache[key] = e
-    end
-    if not e then return nil end
-    e.sprite:push(x, y)
-    return e.size
+-- Resolve a name or ezui.icons table to the icon bitmap, or nil.
+function dl.icon_bits(name)
+    icon_data = icon_data or require("ezui.pixel_icons")
+    if type(name) == "table" then name = png_name(name) end
+    if type(name) ~= "string" then return nil end
+    return icon_data[name] or icon_data[ICON_ALIAS[name] or ""]
 end
 
 function dl.has_icon(name)
-    icon_data = icon_data or require("ezui.solid_icons")
-    return icon_data[name] ~= nil
+    return dl.icon_bits(name) ~= nil
+end
+
+-- Draw icon `name` (16x16) with its top-left at (x, y) in `fg`. The
+-- background is left untouched (the `bg` argument is accepted for the
+-- older signature and ignored). Returns 16, or nil for unknown names.
+function dl.icon(d, name, x, y, fg, bg)
+    local bits = dl.icon_bits(name)
+    if not bits then return nil end
+    d.draw_bitmap_1bit(x, y, 16, 16, bits, 1, fg)
+    return 16
+end
+
+-- Icon on a square tile (20 px, 28 px in Large text). `focused` uses the
+-- accent fill with the accent ink, otherwise S2 with an accent glyph.
+function dl.icon_tile(d, name, x, y, focused, size)
+    size = size or theme.M.TILE
+    local fill = focused and dl.c("ACCENT") or dl.c("S2")
+    dl.box(d, x, y, size, size, 2, fill)
+    local off = (size - 16) // 2
+    dl.icon(d, name, x + off, y + off,
+        focused and dl.c("ACCENT_INK") or dl.c("ACCENT"))
 end
 
 -- ---------------------------------------------------------------------------
@@ -168,7 +252,7 @@ function dl.battery(d, x, y, pct)
     d.draw_rect(x, y, 16, 8, line)
     d.fill_rect(x + 16, y + 2, 2, 4, line)
     if pct then
-        local fill = dl.c("MINT")
+        local fill = dl.c("ACCENT")
         if pct <= 10 then fill = dl.c("RED")
         elseif pct <= 20 then fill = dl.c("AMBER") end
         local w = math.floor(12 * math.max(0, math.min(100, pct)) / 100 + 0.5)
@@ -177,7 +261,7 @@ function dl.battery(d, x, y, pct)
     return 18
 end
 
--- Three rising 2 px bars, 10 px wide. ``bars`` 0..3.
+-- Three rising 2 px bars, 10 px wide. `bars` 0..3.
 function dl.bars(d, x, y_bottom, bars)
     for i = 1, 3 do
         local h = 2 + i * 3
@@ -189,166 +273,282 @@ end
 
 -- Mesh mark: 6 x 6 accent square.
 function dl.mesh_mark(d, x, y)
-    d.fill_rect(x, y, 6, 6, dl.c("MINT"))
+    d.fill_rect(x, y, 6, 6, dl.c("ACCENT"))
     return 6
 end
 
--- Counter pill: numbers only, 1..99 then "99+". ``quiet`` uses grey
--- digits instead of accent. ``fill`` is the pill colour (surface 2 by
--- default). With ``cutout`` a 2 px ring in that colour is drawn first so
--- the pill reads as cut out of whatever it overlaps. (x, y) is the
--- pill's top-left; returns its width.
+-- Hop legend: three 4 px squares, the first `hops` in accent and the
+-- rest in LINE (all grey = heard directly). Returns the width.
+function dl.hops(d, x, y, hops)
+    for i = 1, 3 do
+        d.fill_rect(x + (i - 1) * 6, y, 4, 4,
+            i <= (hops or 0) and dl.c("ACCENT") or dl.c("LINE"))
+    end
+    return 16
+end
+
+-- Node tile: first three characters of a node ID on S2 (amber = own node).
+function dl.node_tile(d, x, y, id, own)
+    local size = theme.M.TILE + 2
+    dl.box(d, x, y, size + 4, size, 2, own and dl.c("AMBER") or dl.c("S2"))
+    dl.font("mono")
+    local s = dl.ascii(id):sub(1, 3):upper()
+    local tw = theme.text_width(s)
+    d.draw_text(x + (size + 4 - tw) // 2, y + (size - theme.font_height()) // 2,
+        s, own and dl.c("INK") or dl.c("TEXT"))
+    return size + 4
+end
+
+-- Badge: a short status word in mono capitals on a 1 px outline.
+-- `tone` is "accent" (default), "amber", "red" or "muted".
+function dl.badge(d, x, y, word, tone)
+    local col = ({ amber = "AMBER", red = "RED", muted = "MUTED" })[tone] or "ACCENT"
+    col = dl.c(col)
+    dl.font("mono")
+    local s = dl.ascii(word):upper()
+    local w = theme.text_width(s) + 6
+    local h = theme.font_height() + 1
+    dl.box(d, x, y, w, h, 1, col)
+    dl.box(d, x + 1, y + 1, w - 2, h - 2, 0, dl.c("INK"))
+    d.draw_text(x + 3, y + 1, s, col)
+    return w
+end
+
+-- Counter pill: numbers only, 1..99 then "99+". `quiet` uses grey digits
+-- instead of accent. `fill` is the pill colour (S2 by default). With
+-- `cutout` a 2 px ring in that colour is drawn first so the pill reads
+-- as cut out of the tile it overlaps. Returns its width.
 function dl.counter_width(n)
     local s = n > 99 and "99+" or tostring(n)
-    return #s * 6 + 1 + 6, s
+    dl.font("mono")
+    return theme.text_width(s) + 1 + 6, s
 end
 
 function dl.counter(d, x, y, n, opts)
     opts = opts or {}
     local w, s = dl.counter_width(n)
-    local h = 13
+    local h = theme.M.COUNTER_H
     if opts.cutout then
-        d.fill_round_rect(x - 2, y - 2, w + 4, h + 4, 6, opts.cutout)
+        dl.box(d, x - 2, y - 2, w + 4, h + 4, 2, opts.cutout)
     end
-    d.fill_round_rect(x, y, w, h, 4, opts.fill or dl.c("S2"))
+    dl.box(d, x, y, w, h, 2, opts.fill or dl.c("S2"))
     dl.font("mono")
-    dl.mono_bold(d, x + 3, y, s, opts.quiet and dl.c("MUTED") or dl.c("MINT"))
+    dl.mono_bold(d, x + 3, y + (h - theme.font_height()) // 2, s,
+        opts.quiet and dl.c("MUTED") or dl.c("ACCENT"))
+    return w
+end
+
+-- Section label: mono capitals in the accent, optional count after it.
+function dl.section_label(d, x, y, text, count)
+    dl.font("mono")
+    local s = dl.ascii(text):upper()
+    d.draw_text(x, y, s, dl.c("ACCENT"))
+    if count then
+        d.draw_text(x + theme.text_width(s) + 6, y, tostring(count), dl.c("MUTED"))
+    end
+end
+
+-- Chevron ">" for navigating rows: 3 x 5 px, 2 px stroke.
+function dl.chevron(d, x, y, color)
+    for i = 0, 2 do
+        d.fill_rect(x + i, y + i, 2, 1, color)
+        d.fill_rect(x + i, y + 4 - i, 2, 1, color)
+    end
+end
+
+-- Back chevron "<" (5 x 9, 2 px stroke).
+function dl.back_chevron(d, x, y, color)
+    for i = 0, 4 do
+        d.fill_rect(x + 4 - i, y + i, 2, 1, color)
+        d.fill_rect(x + 4 - i, y + 8 - i, 2, 1, color)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Keycaps. Keys: "enter", "back", "lr" (trackball left/right), "ud", or
+-- any short string drawn as-is (e.g. "M", "Alt+S"). Symbols are drawn as
+-- pixel shapes so they read the same in Cozette and Spleen.
+-- ---------------------------------------------------------------------------
+
+local SYMBOL_W = { enter = 7, back = 9, lr = 11, ud = 11 }
+
+local function draw_symbol(d, k, x, y, fg, bg)
+    if k == "enter" then
+        -- Return arrow: stem down the right, shaft left, 3-step head.
+        d.fill_rect(x + 5, y, 2, 6, fg)
+        d.fill_rect(x + 2, y + 4, 4, 2, fg)
+        d.fill_rect(x + 1, y + 3, 1, 4, fg)
+        d.fill_rect(x, y + 4, 1, 2, fg)
+    elseif k == "back" then
+        -- Backspace: arrow-tipped tab with a 2 px gap cut out.
+        d.fill_triangle(x, y + 3, x + 3, y, x + 3, y + 6, fg)
+        d.fill_rect(x + 3, y, 6, 7, fg)
+        d.fill_rect(x + 5, y + 2, 2, 3, bg)
+    elseif k == "lr" then
+        d.fill_triangle(x, y + 3, x + 3, y, x + 3, y + 6, fg)
+        d.fill_triangle(x + 10, y + 3, x + 7, y, x + 7, y + 6, fg)
+    elseif k == "ud" then
+        d.fill_triangle(x + 2, y, x, y + 3, x + 4, y + 3, fg)
+        d.fill_triangle(x + 8, y + 6, x + 6, y + 3, x + 10, y + 3, fg)
+    end
+end
+
+function dl.keycap_width(k)
+    if SYMBOL_W[k] then return SYMBOL_W[k] + 6 end
+    dl.font("mono")
+    return theme.text_width(k) + 5
+end
+
+function dl.keycap(d, x, y, k)
+    local w = dl.keycap_width(k)
+    local h = theme.M.KEYCAP_H
+    local bg = dl.c("S1")
+    dl.ring(d, x, y, w, h, 1, dl.c("LINE"), bg, 1)
+    if SYMBOL_W[k] then
+        draw_symbol(d, k, x + 3, y + (h - 7) // 2, dl.c("TEXT"), bg)
+    else
+        dl.font("mono")
+        d.draw_text(x + 3, y + (h - theme.font_height()) // 2, k, dl.c("TEXT"))
+    end
     return w
 end
 
 -- ---------------------------------------------------------------------------
--- Top bar (20 px): left = back chevron + title, or a muted mono label;
--- right = mesh count, Wi-Fi bars, battery, clock.
+-- Top bar: left = back chevron + title, or a muted mono label; right =
+-- mesh count, Wi-Fi bars, battery, clock. Drawn by the screen manager for
+-- every screen and available as node type "dl_top_bar".
 -- ---------------------------------------------------------------------------
+
+function dl.draw_top_bar(d, x, y, w, h, n, st)
+    st = st or require("ezui.screen").status
+    d.fill_rect(x, y, w, h, dl.c("INK"))
+    if not n.no_line then
+        d.fill_rect(x, y + h - 1, w, 1, dl.c("LINE"))
+    end
+    dl.font("mono")
+    local fh = theme.font_height()
+    local ty = y + (h - 1 - fh) // 2
+    local mid = y + (h - 1) // 2
+
+    -- Right cluster, right to left.
+    local rx = x + w - 8
+    if st.time then
+        local tw = theme.text_width(st.time)
+        rx = rx - tw
+        d.draw_text(rx, ty, st.time, dl.c("TEXT"))
+        rx = rx - 6
+    end
+    if st.battery then
+        if st.charging then
+            rx = rx - 6
+            d.draw_text(rx, ty, "+", dl.c("ACCENT"))
+            rx = rx - 1
+        end
+        rx = rx - 18
+        dl.battery(d, rx, mid - 4, st.battery)
+        rx = rx - 6
+    end
+    if n.power_tag or st.power_tag then
+        local s = n.power_tag or st.power_tag
+        rx = rx - theme.text_width(s)
+        d.draw_text(rx, ty, s, dl.c("AMBER"))
+        rx = rx - 6
+    end
+    if st.wifi_bars then
+        rx = rx - 10
+        dl.bars(d, rx, mid + 5, st.wifi_bars)
+        rx = rx - 6
+    end
+    local mesh = n.mesh_count or n.mesh_nodes
+    if mesh then
+        local s = tostring(mesh)
+        rx = rx - theme.text_width(s)
+        d.draw_text(rx, ty, s, dl.c("TEXT"))
+        rx = rx - 2 - 6
+        dl.mesh_mark(d, rx, mid - 3)
+        rx = rx - 6
+    end
+    if n.input_tag or st.input_tag then
+        local s = n.input_tag or st.input_tag
+        rx = rx - theme.text_width(s)
+        d.draw_text(rx, ty, s, dl.c("TEXT"))
+        rx = rx - 6
+    end
+    if require("ezui.async").is_busy() then
+        -- Busy: a single accent square blinking at 2 Hz.
+        rx = rx - 6
+        if (ez.system.millis() // 250) % 2 == 0 then
+            d.fill_rect(rx, mid - 2, 4, 4, dl.c("ACCENT"))
+        end
+        rx = rx - 4
+        require("ezui.screen").invalidate()
+    end
+
+    -- Left side.
+    local lx = x + 8
+    if st.radio_ok == false then
+        d.draw_text(lx, ty, "!RF", dl.c("RED"))
+        lx = lx + theme.text_width("!RF") + 6
+    end
+    if n.back then
+        dl.back_chevron(d, lx, mid - 4, dl.c("ACCENT"))
+        lx = lx + 11
+    end
+    if n.title and n.title ~= "" then
+        dl.font("title")
+        local tfh = theme.font_height()
+        local title = dl.ascii(n.title)
+        if theme.text_width(title) > rx - lx - 4 then
+            title = require("ezui.text").truncate(title, rx - lx - 4)
+        end
+        d.draw_text(lx, y + (h - 1 - tfh) // 2, title, dl.c("TEXT"))
+    elseif n.label then
+        dl.font("mono")
+        local s = dl.ascii(n.label)
+        while #s > 0 and theme.text_width(s) > rx - lx - 4 do s = s:sub(1, -2) end
+        d.draw_text(lx, ty, s, dl.c("MUTED"))
+    end
+end
 
 node.register("dl_top_bar", {
     measure = function(n, max_w, max_h)
-        return max_w, dl.TOP_H
+        return max_w, theme.M.TOP_H
     end,
     draw = function(n, d, x, y, w, h)
-        local st = require("ezui.screen").status
-        d.fill_rect(x, y, w, h, dl.c("INK"))
-        if not n.no_line then
-            d.draw_hline(x, y + h - 1, w, dl.c("LINE"))
-        end
-        local ty = y + 4
-
-        -- Right cluster, laid out right to left.
-        dl.font("mono")
-        local rx = x + w - 8
-        if st.time then
-            rx = rx - #st.time * 6
-            d.draw_text(rx, ty, st.time, dl.c("TEXT"))
-            rx = rx - 6
-        end
-        if st.battery then
-            if st.charging then
-                rx = rx - 6
-                d.draw_text(rx, ty, "+", dl.c("MINT"))
-                rx = rx - 1
-            end
-            rx = rx - 18
-            dl.battery(d, rx, y + 6, st.battery)
-            rx = rx - 6
-        end
-        if st.wifi_bars then
-            rx = rx - 10
-            dl.bars(d, rx, y + 14, st.wifi_bars)
-            rx = rx - 6
-        end
-        if n.mesh_count then
-            local s = tostring(n.mesh_count)
-            rx = rx - #s * 6
-            d.draw_text(rx, ty, s, dl.c("TEXT"))
-            rx = rx - 2 - 6
-            dl.mesh_mark(d, rx, y + 7)
-            rx = rx - 6
-        end
-
-        -- Left side.
-        local lx = x + 8
-        if st.radio_ok == false then
-            d.draw_text(lx, ty, "!RF", dl.c("RED"))
-            lx = lx + 24
-        end
-        if n.back then
-            d.draw_text(lx, ty, "\u{2039}", dl.c("MINT"))
-            lx = lx + 10
-        end
-        if n.title then
-            dl.font("title")
-            local fh = theme.font_height()
-            local title = n.title
-            local text = require("ezui.text")
-            if theme.text_width(title) > rx - lx - 4 then
-                title = text.truncate(title, rx - lx - 4)
-            end
-            d.draw_text(lx, y + (h - fh) // 2, title, dl.c("TEXT"))
-        elseif n.label then
-            dl.font("mono")
-            local maxc = (rx - lx - 4) // 6
-            local s = n.label
-            if #s > maxc then s = s:sub(1, math.max(0, maxc)) end
-            d.draw_text(lx, ty, s, dl.c("MUTED"))
-        end
+        dl.draw_top_bar(d, x, y, w, h, n)
     end,
 })
 
 -- ---------------------------------------------------------------------------
--- Hint bar (16 px): boxed keycaps followed by what the key does.
--- Keys: "enter", "back", "lr" (trackball left/right), "ud", or any short
--- string drawn as-is (e.g. "M").
+-- Hint bar: boxed keycaps followed by what the key does.
+-- `hints` is a list of { key, label } pairs.
 -- ---------------------------------------------------------------------------
 
-local KEY_GLYPHS = {
-    enter = "\u{21B5}",
-    lr    = "\u{25C0}\u{25B6}",
-}
-
--- Backspace glyph (no Cozette character): 8 x 7 arrow-tipped tab with a
--- 2 px cross cut out.
-local function draw_backspace(d, x, y, fg, bg)
-    d.fill_triangle(x, y + 3, x + 3, y, x + 3, y + 6, fg)
-    d.fill_rect(x + 3, y, 6, 7, fg)
-    d.fill_rect(x + 5, y + 2, 2, 3, bg)
-end
-
-local function keycap_width(k)
-    if k == "back" then return 13 end
-    local g = KEY_GLYPHS[k] or k
-    local chars = utf8 and utf8.len(g) or #g
-    return chars * 6 + 5
-end
-
-function dl.keycap(d, x, y, k)
-    local w = keycap_width(k)
-    local bg = dl.c("S1")
-    d.fill_round_rect(x, y, w, 12, 2, bg)
-    d.draw_round_rect(x, y, w, 12, 2, dl.c("LINE"))
-    if k == "back" then
-        draw_backspace(d, x + 2, y + 3, dl.c("TEXT"), bg)
-    else
+function dl.draw_hint_bar(d, x, y, w, h, hints)
+    d.fill_rect(x, y, w, h, dl.c("INK"))
+    d.fill_rect(x, y, w, 1, dl.c("LINE"))
+    local hx = x + 8
+    local ky = y + 1 + (h - 1 - theme.M.KEYCAP_H) // 2
+    for _, hint in ipairs(hints or {}) do
+        local kw = dl.keycap_width(hint[1])
         dl.font("mono")
-        d.draw_text(x + 3, y, KEY_GLYPHS[k] or k, dl.c("TEXT"))
+        local lw = theme.text_width(hint[2] or "")
+        if hx + kw + 4 + lw > x + w - 4 then break end
+        dl.keycap(d, hx, ky, hint[1])
+        hx = hx + kw + 4
+        dl.font("mono")
+        d.draw_text(hx, y + 1 + (h - 1 - theme.font_height()) // 2,
+            hint[2] or "", dl.c("MUTED"))
+        hx = hx + lw + 12
     end
-    return w
 end
 
 node.register("dl_hint_bar", {
     measure = function(n, max_w, max_h)
-        return max_w, dl.HINT_H
+        return max_w, theme.M.HINT_H
     end,
     draw = function(n, d, x, y, w, h)
-        d.fill_rect(x, y, w, h, dl.c("INK"))
-        d.draw_hline(x, y, w, dl.c("LINE"))
-        local hx = x + 8
-        for _, hint in ipairs(n.hints or {}) do
-            local kw = dl.keycap(d, hx, y + 2, hint[1])
-            hx = hx + kw + 4
-            dl.font("mono")
-            d.draw_text(hx, y + 2, hint[2], dl.c("MUTED"))
-            hx = hx + #hint[2] * 6 + 12
-        end
+        dl.draw_hint_bar(d, x, y, w, h, n.hints)
     end,
 })
 
