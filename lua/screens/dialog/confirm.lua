@@ -14,6 +14,17 @@ local sheet      = require("screens.dialog.sheet")
 -- screen manager must not draw its own top bar over the backdrop.
 local M = { title = "Confirm", fullscreen = true }
 
+local DESTRUCTIVE = {
+    delete = true, remove = true, forget = true, discard = true,
+    erase = true, format = true, reset = true, clear = true,
+    wipe = true, overwrite = true, uninstall = true, block = true,
+}
+
+local function default_variant(label)
+    local word = tostring(label or ""):match("^%s*(%a+)")
+    return (word and DESTRUCTIVE[word:lower()]) and "destructive" or "primary"
+end
+
 function M.initial_state(opts, on_ok, on_cancel)
     opts = opts or {}
     return {
@@ -21,9 +32,10 @@ function M.initial_state(opts, on_ok, on_cancel)
         message      = opts.message or "Are you sure?",
         ok_label     = opts.ok_label or "OK",
         cancel_label = opts.cancel_label or "Cancel",
-        -- "destructive" (red label, the default: most confirms guard a
-        -- delete / discard) or "primary" (accent fill).
-        ok_variant   = opts.ok_variant or "destructive",
+        -- "destructive" (red label) or "primary" (accent fill). When the
+        -- caller doesn't say, an OK label naming a destructive verb
+        -- (Delete, Forget, Discard...) gets red; everything else primary.
+        ok_variant   = opts.ok_variant or default_variant(opts.ok_label),
         on_ok        = on_ok,
         on_cancel    = on_cancel,
     }

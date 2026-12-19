@@ -213,7 +213,7 @@ end
 
 local icon_data = nil
 
--- Names used by screens, the old PNG set (ezui.icons) and the earlier
+-- Names used by screens, the retired PNG set and the earlier
 -- solid set, mapped onto the drawn icons (board set plus
 -- tools/icons/pixel_icons_drawn.txt).
 local ICON_ALIAS = {
@@ -236,25 +236,9 @@ local ICON_ALIAS = {
     wasteland = "skull", logs = "log",
 }
 
--- PNG icon tables from ezui.icons resolve to their key name.
-local _png_names = nil
-local function png_name(t)
-    if not _png_names then
-        _png_names = setmetatable({}, { __mode = "k" })
-        local ok, icons = pcall(require, "ezui.icons")
-        if ok then
-            for k, v in pairs(icons) do
-                if type(v) == "table" then _png_names[v] = k end
-            end
-        end
-    end
-    return _png_names[t]
-end
-
--- Resolve a name or ezui.icons table to the icon bitmap, or nil.
+-- Resolve an icon name to its bitmap, or nil.
 function dl.icon_bits(name)
     icon_data = icon_data or require("ezui.pixel_icons")
-    if type(name) == "table" then name = png_name(name) end
     if type(name) ~= "string" then return nil end
     return icon_data[name] or icon_data[ICON_ALIAS[name] or ""]
 end
