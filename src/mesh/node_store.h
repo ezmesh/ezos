@@ -16,6 +16,7 @@
 #pragma once
 
 #include <vector>
+#include <cstddef>
 #include <cstdint>
 
 struct NodeInfo;
@@ -74,6 +75,7 @@ private:
     static bool saveToSd(const std::vector<NodeInfo>& nodes);
     static bool saveToNvs(const std::vector<NodeInfo>& nodes);
 
+public:
     // Shared (de)serialisation: writes/reads the binary format into a
     // contiguous byte buffer so both backends can reuse the same layout.
     static std::vector<uint8_t> serialize(const std::vector<NodeInfo>& nodes,
