@@ -348,12 +348,13 @@ function Map:menu()
             title    = "Stop recording route",
             subtitle = "Finalise and save the current track",
             on_press = function()
-                local info = gps_track.stop()
+                local info, err = gps_track.stop()
                 if info then
                     notifications.post({
-                        title = "Track saved",
+                        title = err and "Track incomplete" or "Track saved",
                         body  = (info.label or "track")
-                            .. "  (" .. tostring(#(info.points or {})) .. " points)",
+                            .. "  (" .. tostring(info.saved_points) .. " points written)"
+                            .. (err and (" - " .. err) or ""),
                         source = "system",
                     })
                     -- Force a rebuild so the status strip drops the REC badge.

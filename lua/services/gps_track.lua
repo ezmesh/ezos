@@ -52,6 +52,8 @@ local state = {
     start_unix = nil,
     label      = nil,
     points     = nil,       -- in-progress polyline {{lat, lon}, ...}
+    saved_points = 0,      -- complete records acknowledged by storage
+    write_error = nil,
     points_cap = 1024,      -- in-RAM polyline ring for the live overlay
     last_point = nil,       -- {ts_ms, lat, lon}
     last_fix_valid = true,  -- false when we lost the fix; a gap is the result
@@ -336,10 +338,17 @@ local function write_record(lat, lon, alt, hdop)
         .. pack_i32_le(to_e6(lon))
         .. pack_i16_le(math.floor((alt or 0) + 0.5))
         .. string.char(hdop_t)
-    -- Best-effort append. A failed write here means the SD card vanished
-    -- or filled up; we keep the in-RAM polyline so the live overlay
-    -- doesn't go blank, and let stop() report the failure.
-    ez.storage.append_file(state.path, record)
+    -- A short write can leave a partial record. Never append beyond it:
+    -- loaders can recover the complete prefix but cannot realign records.
+    -- Keep the live preview running independently of storage failures.
+    if not state.write_error then
+        local ok, err = ez.storage.append_file(state.path, record)
+        if ok then
+            state.saved_points = state.saved_points + 1
+        else
+            state.write_error = err or "append failed"
+        end
+    end
 
     state.last_point = { ts_ms = ez.system.millis(), lat = lat, lon = lon }
     local pts = state.points
@@ -404,26 +413,27 @@ end
 -- correctly. A failure here leaves the file unfinalised; boot.lua's
 -- reaper picks it up on next boot.
 local function finalise_on_disk(path)
-    if not path then return end
-    local hdr = M.read_header(path)
-    if not hdr or hdr.closed then return end
+    if not path then return false, "missing path" end
+    local hdr, err = M.read_header(path)
+    if not hdr then return false, err end
+    if hdr.closed then return true end
     if ez.storage.write_at then
-        ez.storage.write_at(path, 6, string.char(FLAG_CLOSED))
-        return
+        return ez.storage.write_at(path, 6, string.char(FLAG_CLOSED))
     end
     -- Fallback for firmware predating the write_at binding: read,
     -- patch, rewrite via a temp-and-rename so an interrupted write
     -- doesn't destroy the source file. Subject to read_file's 1 MB
     -- cap; sessions past that stay in-progress until the next boot.
-    local raw = ez.storage.read_file(path)
-    if not raw or #raw < 7 then return end
+    local raw, read_err = ez.storage.read_file(path)
+    if not raw or #raw < 7 then return false, read_err or "short read" end
     local patched = raw:sub(1, 6) .. string.char(FLAG_CLOSED) .. raw:sub(8)
     local tmp = path .. ".tmp"
-    if not ez.storage.write_file(tmp, patched) then return end
+    local ok, write_err = ez.storage.write_file(tmp, patched)
+    if not ok then return false, write_err or "rewrite failed" end
     -- rename() overwrites the target on the SD FAT layer; a power
     -- loss before rename leaves the tmp behind, which the boot
     -- reaper can clean up alongside its retry pass.
-    ez.storage.rename(tmp, path)
+    return ez.storage.rename(tmp, path)
 end
 
 -- Start a new session. Returns (true) on success or (nil, "reason").
@@ -463,6 +473,8 @@ function M.start(opts)
     state.start_unix = now_unix
     state.label      = label
     state.points     = {}
+    state.saved_points = 0
+    state.write_error = nil
     state.last_point = nil
     state.last_fix_valid = true
     state.min_interval_s = interval
@@ -472,9 +484,10 @@ function M.start(opts)
     return true
 end
 
--- Stop the active session. Returns (info_table, nil) where info_table
--- has { path, points, label } from the just-finished session, or
--- (nil, "reason") if there was nothing to stop.
+-- Stop returns (info, error), preserving the capped preview in info.points.
+-- saved_points counts confirmed records; write_error and finalise_error
+-- distinguish a partial recording from an unclosed file. Info is returned
+-- even on storage failure so callers can report the recoverable prefix.
 function M.stop()
     if not state.active then return nil, "not recording" end
     local finished = {
@@ -483,13 +496,24 @@ function M.stop()
         label      = state.label,
         start_unix = state.start_unix,
     }
+    finished.saved_points = state.saved_points
+    finished.write_error = state.write_error
     state.active     = false
-    finalise_on_disk(finished.path)
+    local closed, close_err = finalise_on_disk(finished.path)
+    finished.closed = closed and true or false
+    finished.finalise_error = not closed and (close_err or "close failed") or nil
+    local errors = {}
+    if finished.write_error then
+        errors[#errors + 1] = "Recording incomplete: " .. finished.write_error
+    end
+    if finished.finalise_error then
+        errors[#errors + 1] = "Finalisation failed: " .. finished.finalise_error
+    end
     state.path       = nil
     state.start_unix = nil
     state.label      = nil
     state.points     = nil
-    return finished
+    return finished, #errors > 0 and table.concat(errors, "; ") or nil
 end
 
 -- Reap any unfinalised sessions on disk. Run from boot.lua; sets the
