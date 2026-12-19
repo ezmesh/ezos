@@ -381,6 +381,20 @@ if not node_mod.handler("dl_tab_strip") then
                 end
                 cx = cx + tw
             end
+            -- Edge indicators when tabs are hidden past either edge: an
+            -- INK gutter with a small solid triangle pointing outwards.
+            local mid = y + (h - 1) // 2
+            local function arrow(ax, dir)
+                d.fill_rect(ax - 4, y, 9, h - 1, dl.c("INK"))
+                for k = 0, 3 do
+                    -- Column k of a 4 px wide triangle, tip at the edge.
+                    local col = dir > 0 and (ax - 2 + k) or (ax + 2 - k)
+                    local half = 3 - k
+                    d.fill_rect(col, mid - half, 1, half * 2 + 1, dl.c("MUTED"))
+                end
+            end
+            if scroll > 0 then arrow(x + 4, -1) end
+            if total - scroll > w - 4 then arrow(x + w - 5, 1) end
         end,
     })
 
