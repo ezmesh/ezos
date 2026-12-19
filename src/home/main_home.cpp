@@ -14,9 +14,11 @@
 #include "../hardware/radio.h"
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
+#include "admin.h"
 #include "companion.h"
 #include "home_config.h"
 #include "lan_link.h"
+#include "mailbox.h"
 
 namespace {
 
@@ -79,6 +81,20 @@ void drawStatus() {
         return;
     }
 
+    long code = homeadmin::pendingCode();
+    if (code >= 0) {
+        oled.drawStr(0, 10, "Pair request");
+        oled.drawHLine(0, 13, 128);
+        oled.setFont(u8g2_font_logisoso16_tn);
+        snprintf(line, sizeof(line), "%06ld", code);
+        oled.drawStr(20, 38, line);
+        oled.setFont(u8g2_font_6x10_tf);
+        oled.drawStr(0, 54, "Same code on device?");
+        oled.drawStr(0, 64, "PRG = accept");
+        oled.sendBuffer();
+        return;
+    }
+
     char name[22];
     asciiSafe(name, sizeof(name), mesh->getIdentity().getNodeName());
     oled.drawStr(0, 10, name);
@@ -105,11 +121,12 @@ void drawStatus() {
              companion::clientConnected() ? " *" : "");
     oled.drawStr(0, 54, line);
 
+    const char* pairTag = homeadmin::pairWindowOpen() ? " PAIR" : homeadmin::paired() ? "" : " new";
     if (lanlink::enabled()) {
         size_t peers = lanlink::livePeers();
-        snprintf(line, sizeof(line), "Link %u peer%s", (unsigned)peers, peers == 1 ? "" : "s");
+        snprintf(line, sizeof(line), "L%u M%u%s", (unsigned)peers, (unsigned)mailbox::count(), pairTag);
     } else {
-        snprintf(line, sizeof(line), "Link off");
+        snprintf(line, sizeof(line), "Link off M%u%s", (unsigned)mailbox::count(), pairTag);
     }
     oled.drawStr(0, 64, line);
 
@@ -144,6 +161,8 @@ void setup() {
             mesh->setAnnounceInterval(kAnnounceIntervalMs);
             companion::begin(mesh);
             lanlink::begin(mesh);
+            homeadmin::begin(mesh);
+            mailbox::begin(mesh);
         } else {
             delete mesh;
             mesh = nullptr;
@@ -166,6 +185,8 @@ void loop() {
     if (mesh) {
         companion::loop();
         lanlink::loop();
+        homeadmin::loop();
+        mailbox::loop();
     }
 
     uint32_t now = millis();

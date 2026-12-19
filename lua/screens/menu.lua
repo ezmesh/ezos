@@ -161,6 +161,8 @@ local CATEGORIES = {
               icon = icons.radio_tower, mod = "screens.settings.radio_settings" },
             { title = "Sound", subtitle = "UI feedback, volume",
               icon = icons.volume, mod = "screens.settings.sound_settings" },
+            { title = "Home node", subtitle = "Pair, repeater, mailbox",
+              icon = icons.radio_tower, mod = "screens.settings.home_node" },
             { title = "Notifications", subtitle = "Do Not Disturb / quiet hours",
               icon = icons.bell or icons.info,
               mod = "screens.settings.notifications" },

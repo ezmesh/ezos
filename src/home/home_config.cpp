@@ -6,8 +6,10 @@
 
 #include "../hardware/radio.h"
 #include "../mesh/meshcore.h"
+#include "admin.h"
 #include "companion.h"
 #include "lan_link.h"
+#include "mailbox.h"
 
 namespace homecfg {
 namespace {
@@ -76,8 +78,14 @@ void printHelp() {
     Serial.println("  name <name>          set node name");
     Serial.println("  link <secret>        set LAN-link secret (min 8 chars)");
     Serial.println("  link off             disable the LAN link");
-    Serial.println("  txpower <dBm>        set TX power -9..22 (until reboot)");
+    Serial.println("  txpower <dBm>        set TX power -9..22 (saved)");
     Serial.println("  rfmute on|off        ignore RF receptions (bench test, saved)");
+    Serial.println("  repeat on|off        enable / disable repeating (saved)");
+    Serial.println("  pair                 open pairing window (or press PRG)");
+    Serial.println("  pair ok | pair no    accept / reject the pending pairing");
+    Serial.println("  admins               list admin keys");
+    Serial.println("  unpair               forget admins, contacts and mail");
+    Serial.println("  mbox                 mailbox state");
     Serial.println("  status               show status");
 }
 
@@ -117,19 +125,10 @@ void cmdWifi(const char* args) {
 void cmdName(const char* args) {
     String name = args;
     name.trim();
-    if (name.length() == 0 || name.length() > MAX_NODE_NAME) {
-        Serial.printf("err name must be 1..%u chars\n", (unsigned)MAX_NODE_NAME);
-        return;
-    }
-    if (!g_mesh) {
-        Serial.println("err mesh not running");
-        return;
-    }
-    Identity& id = const_cast<Identity&>(g_mesh->getIdentity());
-    if (id.setNodeName(name.c_str())) {
+    if (setNodeName(name)) {
         Serial.printf("ok name=%s (sent with the next advert)\n", name.c_str());
     } else {
-        Serial.println("err could not save name");
+        Serial.printf("err name must be 1..%u chars (or save failed)\n", (unsigned)MAX_NODE_NAME);
     }
 }
 
@@ -141,7 +140,7 @@ void cmdLink(const char* args) {
         return;
     }
     if (secret == "off") secret = "";
-    bool ok = lanlink::setSecret(secret);
+    bool ok = setLinkSecret(secret);
     secret = String();
     if (!ok) {
         Serial.println("err secret must be at least 8 chars (or NVS failed)");
@@ -152,29 +151,37 @@ void cmdLink(const char* args) {
 
 void cmdTxPower(const char* args) {
     String v = args; v.trim();
-    if (!g_mesh || v.length() == 0) {
+    if (v.length() == 0) {
         Serial.println("err usage: txpower <dBm, -9..22>");
         return;
     }
     int dbm = v.toInt();
-    if (dbm < -9 || dbm > 22) {
-        Serial.println("err txpower must be -9..22");
-        return;
-    }
-    Radio* r = const_cast<Radio*>(g_mesh->getRadio());
-    bool ok = r && r->setTxPower((int8_t)dbm) == RadioResult::OK;
-    Serial.printf(ok ? "ok txpower=%d (until reboot)\n" : "err could not set txpower %d\n", dbm);
+    Serial.printf(setTxPower(dbm) ? "ok txpower=%d (saved)\n" : "err txpower must be -9..22\n", dbm);
 }
 
-void cmdRfMute(const char* args) {
+void cmdOnOff(const char* args, const char* what, bool (*setter)(bool)) {
     String v = args; v.trim();
-    if (!g_mesh || (v != "on" && v != "off")) {
-        Serial.println("err usage: rfmute on|off");
+    if (v != "on" && v != "off") {
+        Serial.printf("err usage: %s on|off\n", what);
         return;
     }
-    g_mesh->setRfMute(v == "on");
-    bool saved = putString("rfmute", v == "on" ? "1" : "0");
-    Serial.printf("ok rfmute=%s%s\n", v.c_str(), saved ? " (saved)" : " (not saved)");
+    bool ok = setter(v == "on");
+    Serial.printf("%s %s=%s\n", ok ? "ok" : "err", what, v.c_str());
+}
+
+void cmdPair(const char* args) {
+    String v = args; v.trim();
+    if (v.length() == 0) {
+        homeadmin::openPairWindow();
+        Serial.println("ok pairing window open for 120 s");
+    } else if (v == "ok") {
+        Serial.println(homeadmin::confirmPending() ? "ok paired" : "err no pending pairing request");
+    } else if (v == "no") {
+        homeadmin::rejectPending();
+        Serial.println("ok pending pairing rejected");
+    } else {
+        Serial.println("err usage: pair | pair ok | pair no");
+    }
 }
 
 void cmdStatus() {
@@ -186,6 +193,9 @@ void cmdStatus() {
                   (unsigned)companion::queuedMessages());
     lanlink::printDetails();
     if (g_mesh && g_mesh->rfMute()) Serial.println("rfmute on");
+    Serial.printf("repeat %s txpower=%d\n", g_mesh && g_mesh->isRepeaterMode() ? "on" : "off", txPower());
+    homeadmin::printAdmins();
+    mailbox::printDetails();
 }
 
 void handleLine(char* line) {
@@ -197,7 +207,12 @@ void handleLine(char* line) {
     else if (cmd == "link") cmdLink(args);
     else if (cmd == "status") cmdStatus();
     else if (cmd == "txpower") cmdTxPower(args);
-    else if (cmd == "rfmute") cmdRfMute(args);
+    else if (cmd == "rfmute") cmdOnOff(args, "rfmute", setRfMute);
+    else if (cmd == "repeat") cmdOnOff(args, "repeat", setRepeat);
+    else if (cmd == "pair") cmdPair(args);
+    else if (cmd == "admins") homeadmin::printAdmins();
+    else if (cmd == "unpair") { homeadmin::unpairAll(); Serial.println("ok unpaired"); }
+    else if (cmd == "mbox") mailbox::printDetails();
     else if (cmd == "help") printHelp();
     else Serial.println("err unknown command (try help)");
 }
@@ -257,6 +272,18 @@ void begin(MeshCore* mesh) {
                 mesh->setRfMute(true);
                 Serial.println("rfmute on (saved): ignoring RF receptions");
             }
+            if (mesh && prefs.getString("repeat", "1") == "0") {
+                mesh->setRepeaterMode(false);
+                Serial.println("repeat off (saved)");
+            }
+            String tx = prefs.getString("txpower", "");
+            if (mesh && tx.length() > 0) {
+                int dbm = tx.toInt();
+                if (dbm >= -9 && dbm <= 22) {
+                    mesh->getRadio()->setTxPower((int8_t)dbm);
+                    Serial.printf("txpower %d (saved)\n", dbm);
+                }
+            }
             prefs.end();
         }
     }
@@ -272,6 +299,54 @@ void begin(MeshCore* mesh) {
 void loop() {
     pollSerial();
     pollWifi();
+}
+
+bool setNodeName(const String& name) {
+    if (!g_mesh || name.length() == 0 || name.length() > MAX_NODE_NAME) return false;
+    for (size_t i = 0; i < name.length(); i++) {
+        char c = name[i];
+        if (c < 0x20 || c > 0x7E) return false;
+    }
+    Identity& id = const_cast<Identity&>(g_mesh->getIdentity());
+    return id.setNodeName(name.c_str());
+}
+
+bool setTxPower(int dbm) {
+    if (!g_mesh || dbm < -9 || dbm > 22) return false;
+    if (g_mesh->getRadio()->setTxPower((int8_t)dbm) != RadioResult::OK) return false;
+    return putString("txpower", String(dbm));
+}
+
+int txPower() { return g_mesh ? g_mesh->getRadio()->getConfig().txPower : 0; }
+
+bool setRfMute(bool on) {
+    if (!g_mesh) return false;
+    g_mesh->setRfMute(on);
+    return putString("rfmute", on ? "1" : "0");
+}
+
+bool setRepeat(bool on) {
+    if (!g_mesh) return false;
+    g_mesh->setRepeaterMode(on);
+    return putString("repeat", on ? "1" : "0");
+}
+
+bool setLinkSecret(const String& secret) { return lanlink::setSecret(secret); }
+
+String statusText() {
+    if (!g_mesh) return "radio=fail";
+    char buf[240];
+    const Radio* r = g_mesh->getRadio();
+    snprintf(buf, sizeof(buf),
+             "name=%s rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu repeat=%s rfmute=%s "
+             "txpower=%d wifi=%s link=%s mbox=%u away=%s admins=%u",
+             g_mesh->getIdentity().getNodeName(), (unsigned long)g_mesh->getRxCount(),
+             (unsigned long)g_mesh->getTxCount(), (unsigned)g_mesh->getNodes().size(),
+             r->getLastRSSI(), r->getLastSNR(), (unsigned long)(millis() / 1000),
+             g_mesh->isRepeaterMode() ? "on" : "off", g_mesh->rfMute() ? "on" : "off", txPower(),
+             wifiSummary().c_str(), lanlink::summary().c_str(), (unsigned)mailbox::count(),
+             mailbox::ownerAway() ? "yes" : "no", (unsigned)homeadmin::adminCount());
+    return String(buf);
 }
 
 bool wifiConnected() { return WiFi.status() == WL_CONNECTED; }
