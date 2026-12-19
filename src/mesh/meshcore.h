@@ -6,6 +6,7 @@
 #include "packet.h"
 #include "identity.h"
 #include "node_store.h"
+#include "relay_logic.h"
 
 // Node role constants (matches MeshCore ADV_TYPE values)
 enum NodeRole : uint8_t {
@@ -78,6 +79,12 @@ using GroupPacketCallback = std::function<void(uint8_t channelHash, const uint8_
 // Generic packet callback - returns true if Lua handled it (skip C++ handling),
 // second bool is whether to rebroadcast
 using PacketCallback = std::function<std::pair<bool, bool>(const ParsedPacket& packet)>;
+// Repeater-mode bridge hooks (home-node LAN link). RfHeardHook sees every
+// packet heard over RF for the first time, as received, before any
+// handling. LocalTxHook sees every packet this node originates.
+using RfHeardHook = std::function<void(const uint8_t* raw, size_t len, const MeshPacket& packet,
+                                       const RxMetadata& meta)>;
+using LocalTxHook = std::function<void(const uint8_t* raw, size_t len)>;
 
 // Main MeshCore protocol handler
 class MeshCore {
@@ -145,15 +152,31 @@ public:
     void setRepeaterMode(bool enabled) { _repeaterMode = enabled; }
     bool isRepeaterMode() const { return _repeaterMode; }
 
+    // LAN-link bridge (repeater mode only). Packets injected here go
+    // through the same seen-table as RF packets, are never passed to the
+    // RfHeardHook (so they cannot loop back to the LAN), and a FLOOD repeat
+    // waits txDelayMs and is dropped if the same packet is heard over RF
+    // in the meantime.
+    void setRfHeardHook(RfHeardHook cb) { _onRfHeard = cb; }
+    void setLocalTxHook(LocalTxHook cb) { _onLocalTx = cb; }
+    void injectLanPacket(const uint8_t* data, size_t len, const RxMetadata& meta,
+                         uint32_t txDelayMs);
+    uint32_t getLanRxCount() const { return _lanRxCount; }
+    uint32_t getLanSuppressedCount() const { return _lanTx.cancelledCount(); }
+    uint32_t getLanExpiredCount() const { return _lanTx.expiredCount(); }
+
 private:
     Radio& _radio;
 
     bool _repeaterMode = false;
-    static constexpr size_t kSeenTableSize = 128;
-    static constexpr size_t kSeenHashLen = 8;
-    uint8_t _seen[kSeenTableSize][kSeenHashLen] = {};
-    size_t _seenNext = 0;
+    relay::SeenTable<128> _seen;
+    relay::DelayedTxQueue<8, 256> _lanTx;
+    RfHeardHook _onRfHeard;
+    LocalTxHook _onLocalTx;
+    uint32_t _lanRxCount = 0;
 
+    // Seen-table key: SHA-256(payload type || payload), first 8 bytes.
+    static bool seenKey(const MeshPacket& packet, uint8_t key[relay::kKeyLen]);
     // Returns true if the packet was already in the seen-table; records it otherwise.
     bool checkAndMarkSeen(const MeshPacket& packet);
     void forwardDirect(const MeshPacket& packet);
@@ -193,7 +216,10 @@ private:
     std::vector<PendingRebroadcast> _pendingRebroadcasts;
 
     // Process received packet
-    void handlePacket(const uint8_t* data, size_t len, const RxMetadata& meta);
+    // fromLan marks packets injected by the LAN link; lanDelayMs is the
+    // transmit delay for their FLOOD repeat.
+    void handlePacket(const uint8_t* data, size_t len, const RxMetadata& meta,
+                      bool fromLan = false, uint32_t lanDelayMs = 0);
 
     // Handle specific payload types
     void handleAdvertPacket(const MeshPacket& packet, const RxMetadata& meta);
@@ -201,7 +227,9 @@ private:
     void handleGroupTextPacket(const MeshPacket& packet, const RxMetadata& meta);
 
     // Schedule packet for rebroadcast (flood routing)
-    void scheduleRebroadcast(const MeshPacket& packet);
+    // lanKey != nullptr queues the repeat in the cancellable LAN queue.
+    void scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanKey = nullptr,
+                             uint32_t lanDelayMs = 0);
 
     // Process pending rebroadcasts
     void processRebroadcasts();

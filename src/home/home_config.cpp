@@ -7,6 +7,7 @@
 #include "../hardware/radio.h"
 #include "../mesh/meshcore.h"
 #include "companion.h"
+#include "lan_link.h"
 
 namespace homecfg {
 namespace {
@@ -73,6 +74,8 @@ void printHelp() {
     Serial.println("  wifi <ssid> <pass>   save WiFi and connect (quote SSIDs with spaces)");
     Serial.println("  wifi clear           forget WiFi");
     Serial.println("  name <name>          set node name");
+    Serial.println("  link <secret>        set LAN-link secret (min 8 chars)");
+    Serial.println("  link off             disable the LAN link");
     Serial.println("  status               show status");
 }
 
@@ -128,6 +131,23 @@ void cmdName(const char* args) {
     }
 }
 
+void cmdLink(const char* args) {
+    String secret = args;
+    secret.trim();
+    if (secret.length() == 0) {
+        Serial.println("err usage: link <secret> | link off");
+        return;
+    }
+    if (secret == "off") secret = "";
+    bool ok = lanlink::setSecret(secret);
+    secret = String();
+    if (!ok) {
+        Serial.println("err secret must be at least 8 chars (or NVS failed)");
+        return;
+    }
+    Serial.println(lanlink::enabled() ? "ok link secret set" : "ok link off");
+}
+
 void cmdStatus() {
     printStatusLine();
     Serial.printf("wifi %s ssid=%s\n", wifiSummary().c_str(),
@@ -135,6 +155,7 @@ void cmdStatus() {
     Serial.printf("companion tcp=%u client=%s queued=%u\n", (unsigned)companion::kTcpPort,
                   companion::clientConnected() ? "yes" : "no",
                   (unsigned)companion::queuedMessages());
+    lanlink::printDetails();
 }
 
 void handleLine(char* line) {
@@ -143,6 +164,7 @@ void handleLine(char* line) {
     if (cmd.length() == 0) return;
     if (cmd == "wifi") cmdWifi(args);
     else if (cmd == "name") cmdName(args);
+    else if (cmd == "link") cmdLink(args);
     else if (cmd == "status") cmdStatus();
     else if (cmd == "help") printHelp();
     else Serial.println("err unknown command (try help)");
@@ -227,7 +249,7 @@ void printStatusLine() {
     Serial.printf("status rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu link=%s\n",
                   (unsigned long)g_mesh->getRxCount(), (unsigned long)g_mesh->getTxCount(),
                   (unsigned)g_mesh->getNodes().size(), r->getLastRSSI(), r->getLastSNR(),
-                  (unsigned long)(millis() / 1000), "-");
+                  (unsigned long)(millis() / 1000), lanlink::summary().c_str());
 }
 
 }  // namespace homecfg

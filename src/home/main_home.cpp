@@ -16,6 +16,7 @@
 #include "../util/ez_crypto.h"
 #include "companion.h"
 #include "home_config.h"
+#include "lan_link.h"
 
 namespace {
 
@@ -104,6 +105,14 @@ void drawStatus() {
              companion::clientConnected() ? " *" : "");
     oled.drawStr(0, 54, line);
 
+    if (lanlink::enabled()) {
+        size_t peers = lanlink::livePeers();
+        snprintf(line, sizeof(line), "Link %u peer%s", (unsigned)peers, peers == 1 ? "" : "s");
+    } else {
+        snprintf(line, sizeof(line), "Link off");
+    }
+    oled.drawStr(0, 64, line);
+
     oled.sendBuffer();
 }
 
@@ -134,6 +143,7 @@ void setup() {
             mesh->setRepeaterMode(true);
             mesh->setAnnounceInterval(kAnnounceIntervalMs);
             companion::begin(mesh);
+            lanlink::begin(mesh);
         } else {
             delete mesh;
             mesh = nullptr;
@@ -155,6 +165,7 @@ void loop() {
     homecfg::loop();
     if (mesh) {
         companion::loop();
+        lanlink::loop();
     }
 
     uint32_t now = millis();
