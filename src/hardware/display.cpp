@@ -26,6 +26,7 @@
 #include "../fonts/InterAA17BoldItalic.h"
 #include "aa_font.h"
 #include "../config.h"
+#include <Preferences.h>
 
 // Build a shared `aa_font::Font` view over each generated header. The per-
 // header Glyph layout matches aa_font::Glyph byte-for-byte, so we cast the
@@ -101,12 +102,59 @@ static const FontMetrics FONT_METRICS[] = {
 Display::Display() : _buffer(&_lcd) {
 }
 
+// Read an integer-valued Lua pref from NVS before Lua is up. Lua's
+// ez.storage.set_pref stores numbers as integers and strings as PT_STR
+// depending on what the caller passed, so accept both.
+int Display::readLuaPrefInt(const char* key, int def) {
+    Preferences p;
+    if (!p.begin("lua_storage", true)) return def;
+    int v = def;
+    if (p.isKey(key)) {
+        switch (p.getType(key)) {
+            case PT_I8:  v = p.getChar(key, def); break;
+            case PT_U8:  v = p.getUChar(key, def); break;
+            case PT_I16: v = p.getShort(key, def); break;
+            case PT_U16: v = p.getUShort(key, def); break;
+            case PT_I32: v = p.getInt(key, def); break;
+            case PT_U32: v = (int)p.getUInt(key, def); break;
+            case PT_STR: {
+                String s = p.getString(key, "");
+                if (s.length() > 0) v = s.toInt();
+                break;
+            }
+            default: break;
+        }
+    }
+    p.end();
+    return v;
+}
+
+// Mirror of LovyanGFX's FreqToClockDiv(): SPI clock = APB / ((pre+1)*(n+1)),
+// so requests are rounded down to APB/n. Used only for reporting.
+static uint32_t effectiveSpiHz(uint32_t apb, uint32_t hz) {
+    if (apb <= hz) return apb;
+    uint32_t n = apb / (1 + hz);
+    uint32_t pre = n / 64u;
+    n = n / (pre + 1);
+    return apb / ((pre + 1) * (n + 1));
+}
+
 bool Display::init() {
     if (_initialized) {
         return true;
     }
 
     Serial.println("Display: Starting LCD init...");
+
+    // SPI write clock: pref disp_spi_mhz (40/60/80) overrides the build
+    // default. Anything else falls back to the default.
+    int mhz = readLuaPrefInt("disp_spi_mhz", EZ_DISP_SPI_MHZ);
+    if (mhz != 40 && mhz != 60 && mhz != 80) mhz = EZ_DISP_SPI_MHZ;
+    _spiRequestedMhz = (uint32_t)mhz;
+    _lcd.setWriteFreq((uint32_t)mhz * 1000000u);
+    _spiEffectiveHz = effectiveSpiHz(getApbFrequency(), (uint32_t)mhz * 1000000u);
+    Serial.printf("Display: SPI write clock %d MHz requested, %lu Hz effective\n",
+                  mhz, (unsigned long)_spiEffectiveHz);
 
     // Initialize the LCD
     _lcd.init();
@@ -148,6 +196,9 @@ bool Display::init() {
     // single-line blit and callers are in charge of clipping.
     _buffer.setTextWrap(false, false);
 
+    setDirtyFlush(readLuaPrefInt("disp_dirty", EZ_DISP_DIRTY) != 0);
+    setDmaFlush(readLuaPrefInt("disp_dma", EZ_DISP_DMA) != 0);
+
     _initialized = true;
     Serial.println("Display: Initialization complete");
 
@@ -158,8 +209,182 @@ void Display::clear() {
     _buffer.fillSprite(Colors::BACKGROUND);
 }
 
+void Display::setDirtyFlush(bool on) {
+    if (on && !_shadow) {
+        _shadow = (uint16_t*)heap_caps_malloc(TFT_WIDTH * TFT_HEIGHT * 2,
+                                              MALLOC_CAP_SPIRAM);
+        if (!_shadow) {
+            Serial.println("Display: no PSRAM for flush shadow, dirty flush off");
+            on = false;
+        }
+    }
+    if (!on && _shadow) {
+        heap_caps_free(_shadow);
+        _shadow = nullptr;
+    }
+    _dirtyEnabled = on;
+    _shadowValid = false;
+}
+
+// Push the given rectangles of the sprite buffer to the panel in one
+// SPI transaction. The transaction holds the Arduino SPI bus lock (shared
+// with LoRa and SD) and endWrite() waits for the bus to go idle before
+// releasing it, so no other bus user can interleave with a push.
+void Display::pushBands(const Band* bands, int n) {
+    _lcd.startWrite();
+    for (int i = 0; i < n; i++) {
+        const Band& b = bands[i];
+        _lcd.setClipRect(b.x0, b.y0, b.x1 - b.x0 + 1, b.y1 - b.y0 + 1);
+        _buffer.pushSprite(0, 0);
+    }
+    _lcd.clearClipRect();
+    _lcd.endWrite();
+}
+
+void Display::setDmaFlush(bool on) {
+    if (on && !_bounce[0]) {
+        for (int i = 0; i < 2; i++) {
+            _bounce[i] = (uint16_t*)heap_caps_malloc(BOUNCE_PIXELS * 2,
+                                                     MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        }
+        if (!_bounce[0] || !_bounce[1]) {
+            Serial.println("Display: no DMA RAM for flush bounce buffers, DMA flush off");
+            on = false;
+        }
+    }
+    if (!on) {
+        for (int i = 0; i < 2; i++) {
+            if (_bounce[i]) heap_caps_free(_bounce[i]);
+            _bounce[i] = nullptr;
+        }
+    }
+    _dmaEnabled = on;
+}
+
+// DMA variant of pushBands(). Each band is sent in chunks of whole rows
+// copied into alternating bounce buffers. pushImageDMA() starts the
+// transfer and returns; the next pushImageDMA() first sets the panel
+// window, which spins until the previous transfer has finished, so a
+// bounce buffer is never overwritten while it is being sent (chunk i
+// is copied only after chunk i-2 has completed).
+//
+// Bus sharing: everything runs inside one startWrite()/endWrite() pair,
+// which holds the Arduino SPI bus lock used by the LoRa radio and SD
+// card. Panel_LCD::endWrite() waits for the last DMA transfer to finish
+// before releasing the lock, so no other bus user can start mid-transfer.
+// The frame is therefore fully on the panel when flush() returns; the
+// overlap is between copying chunk N+1 and sending chunk N.
+void Display::pushBandsDMA(const Band* bands, int n) {
+    const uint16_t* fb = (const uint16_t*)_buffer.getBuffer();
+    int which = 0;
+    _lcd.startWrite();
+    for (int i = 0; i < n; i++) {
+        const Band& b = bands[i];
+        const int w = b.x1 - b.x0 + 1;
+        const int rowsPerChunk = BOUNCE_PIXELS / w;
+        for (int y = b.y0; y <= b.y1; y += rowsPerChunk) {
+            int rows = b.y1 - y + 1;
+            if (rows > rowsPerChunk) rows = rowsPerChunk;
+            uint16_t* dst = _bounce[which];
+            const uint16_t* src = fb + y * TFT_WIDTH + b.x0;
+            if (w == TFT_WIDTH) {
+                memcpy(dst, src, rows * w * 2);
+            } else {
+                for (int r = 0; r < rows; r++) {
+                    memcpy(dst + r * w, src + r * TFT_WIDTH, w * 2);
+                }
+            }
+            _lcd.pushImageDMA(b.x0, y, w, rows, (const lgfx::swap565_t*)dst);
+            which ^= 1;
+        }
+    }
+    _lcd.endWrite();
+}
+
+// Frame flush. With dirty flushing on, the sprite is compared row by row
+// against _shadow (the last frame sent); each changed row contributes its
+// first..last changed pixel span, rows within BAND_MERGE_GAP of each other
+// merge into one band, and only those bands are pushed. _shadow is updated
+// during the scan, so after every flush it equals the sprite.
+//
+// A full push happens when the shadow is invalid, when bands cover more
+// than 60% of the screen, and every FULL_REFRESH_MS as a safety net in
+// case the panel ever gets out of step with the shadow.
 void Display::flush() {
-    _buffer.pushSprite(0, 0);
+    const uint32_t t0 = micros();
+    const int W = TFT_WIDTH, H = TFT_HEIGHT;
+    uint16_t* fb = (uint16_t*)_buffer.getBuffer();
+
+    Band bands[MAX_BANDS];
+    int nb = 0;
+    bool full = true;
+    bool fallback = false;
+
+    if (_dirtyEnabled && _shadow && fb && _shadowValid &&
+        millis() - _lastFullMs < FULL_REFRESH_MS) {
+        full = false;
+        const int words = W / 2;  // compare two pixels at a time
+        for (int y = 0; y < H; y++) {
+            const uint32_t* a = (const uint32_t*)(fb + y * W);
+            uint32_t* s = (uint32_t*)(_shadow + y * W);
+            int first = 0;
+            while (first < words && a[first] == s[first]) first++;
+            if (first == words) continue;
+            int last = words - 1;
+            while (a[last] == s[last]) last--;
+            memcpy(s + first, a + first, (last - first + 1) * 4);
+            const int16_t x0 = first * 2, x1 = last * 2 + 1;
+            if (nb > 0 && (y - bands[nb - 1].y1 <= BAND_MERGE_GAP || nb == MAX_BANDS)) {
+                Band& b = bands[nb - 1];
+                b.y1 = y;
+                if (x0 < b.x0) b.x0 = x0;
+                if (x1 > b.x1) b.x1 = x1;
+            } else {
+                bands[nb++] = Band{x0, (int16_t)y, x1, (int16_t)y};
+            }
+        }
+        uint32_t area = 0;
+        for (int i = 0; i < nb; i++) {
+            area += (uint32_t)(bands[i].x1 - bands[i].x0 + 1) * (bands[i].y1 - bands[i].y0 + 1);
+        }
+        if (area * 10 > (uint32_t)W * H * 6) {
+            full = true;
+            fallback = true;
+        }
+    } else if (_dirtyEnabled && _shadow && fb) {
+        memcpy(_shadow, fb, W * H * 2);
+    }
+
+    uint32_t bytes = 0;
+    if (full) {
+        nb = 1;
+        bands[0] = Band{0, 0, (int16_t)(W - 1), (int16_t)(H - 1)};
+        if (_dmaEnabled && fb) {
+            pushBandsDMA(bands, 1);
+        } else {
+            _buffer.pushSprite(0, 0);
+        }
+        _shadowValid = (_shadow != nullptr);
+        _lastFullMs = millis();
+        bytes = W * H * 2;
+    } else if (nb > 0) {
+        if (_dmaEnabled) pushBandsDMA(bands, nb);
+        else pushBands(bands, nb);
+        for (int i = 0; i < nb; i++) {
+            bytes += (uint32_t)(bands[i].x1 - bands[i].x0 + 1) * (bands[i].y1 - bands[i].y0 + 1) * 2;
+        }
+    }
+
+    const uint32_t dt = micros() - t0;
+    FlushStats& st = _flushStats;
+    st.frames++;
+    st.totalUs += dt;
+    if (dt > st.maxUs) st.maxUs = dt;
+    st.totalBytes += bytes;
+    st.totalRects += nb;
+    if (full) st.fullPushes++;
+    if (fallback) st.fallbacks++;
+    if (!full && nb == 0) st.skipped++;
 
     // Mark that a frame has been flushed (for capture modes)
     if (_textCaptureEnabled || _primitiveCaptureEnabled) {
