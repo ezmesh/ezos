@@ -23,6 +23,7 @@
 
 #include "mic.h"
 #include "../config.h"
+#include "../util/log.h"
 #include "../lua/bindings/bus_bindings.h"
 
 #include <Arduino.h>
@@ -119,12 +120,12 @@ uint8_t pga_step_for_db(uint8_t db) {
 bool codec_init(uint32_t sample_rate, uint8_t gain_db) {
     auto W = [](uint8_t reg, uint8_t val) -> bool {
         if (i2c_write(reg, val)) return true;
-        Serial.printf("[Mic] codec_init: I2C write failed at reg 0x%02X\n", reg);
+        LOG("Mic", "codec_init: I2C write failed at reg 0x%02X", reg);
         return false;
     };
     auto U = [](uint8_t reg, uint8_t mask, uint8_t val) -> bool {
         if (i2c_update(reg, mask, val)) return true;
-        Serial.printf("[Mic] codec_init: I2C rmw failed at reg 0x%02X\n", reg);
+        LOG("Mic", "codec_init: I2C rmw failed at reg 0x%02X", reg);
         return false;
     };
 
@@ -227,7 +228,7 @@ bool i2s_rx_install(uint32_t sample_rate) {
     chan_cfg.dma_frame_num = 64;
     esp_err_t err = i2s_new_channel(&chan_cfg, nullptr, &rxChan);
     if (err != ESP_OK) {
-        Serial.printf("[Mic] I2S channel alloc failed: %d\n", err);
+        LOG("Mic", "I2S channel alloc failed: %d", err);
         return false;
     }
 
@@ -250,7 +251,7 @@ bool i2s_rx_install(uint32_t sample_rate) {
     err = i2s_channel_init_std_mode(rxChan, &std_cfg);
     if (err == ESP_OK) err = i2s_channel_enable(rxChan);
     if (err != ESP_OK) {
-        Serial.printf("[Mic] I2S init failed: %d\n", err);
+        LOG("Mic", "I2S init failed: %d", err);
         i2s_del_channel(rxChan);
         rxChan = nullptr;
         return false;
@@ -314,7 +315,7 @@ static void capture_task(void* arg) {
     constexpr size_t kBufBytes = 1024;
     uint8_t* buf = (uint8_t*)heap_caps_malloc(kBufBytes, MALLOC_CAP_DMA);
     if (!buf) {
-        Serial.println("[Mic] capture_task: buf alloc failed");
+        LOG("Mic", "capture_task: buf alloc failed");
         sess->task_alive = false;
         xSemaphoreGive(sess->done_sem);
         vTaskDelete(nullptr);
@@ -358,7 +359,7 @@ static void capture_task(void* arg) {
             size_t w = sess->file.write(reinterpret_cast<uint8_t*>(mono), mono_bytes);
             sess->data_bytes += (uint32_t)w;
             if (w != mono_bytes) {
-                Serial.printf("[Mic] short write: wrote %u of %u\n",
+                LOG("Mic", "short write: wrote %u of %u",
                               (unsigned)w, (unsigned)mono_bytes);
                 break;
             }
@@ -368,7 +369,7 @@ static void capture_task(void* arg) {
         // session from filling the card if a screen forgets to call
         // stop_recording().
         if (sess->data_bytes > 5UL * 60 * sess->sample_rate * 2) {
-            Serial.println("[Mic] hit 5-min cap, auto-stop");
+            LOG("Mic", "hit 5-min cap, auto-stop");
             auto_stopped = true;
             break;
         }
@@ -393,16 +394,16 @@ static void capture_task(void* arg) {
 
 MicSession* start_recording(const char* wav_path, const RecordOpts& opts) {
     if (g_session) {
-        Serial.println("[Mic] start_recording: already active");
+        LOG("Mic", "start_recording: already active");
         return nullptr;
     }
     if (!probe()) {
-        Serial.println("[Mic] start_recording: ES7210 not present on I2C");
+        LOG("Mic", "start_recording: ES7210 not present on I2C");
         return nullptr;
     }
 
     if (!codec_init(opts.sample_rate, opts.gain_db)) {
-        Serial.println("[Mic] codec_init failed");
+        LOG("Mic", "codec_init failed");
         return nullptr;
     }
     if (!i2s_rx_install(opts.sample_rate)) {
@@ -424,7 +425,7 @@ MicSession* start_recording(const char* wav_path, const RecordOpts& opts) {
     if (strncmp(wav_path, "/sd/", 4) == 0) fs_path = wav_path + 3;
     sess->file = SD.open(fs_path, FILE_WRITE);
     if (!sess->file) {
-        Serial.printf("[Mic] failed to open %s\n", fs_path);
+        LOG("Mic", "failed to open %s", fs_path);
         vSemaphoreDelete(sess->done_sem);
         delete sess;
         i2s_rx_uninstall();
@@ -439,7 +440,7 @@ MicSession* start_recording(const char* wav_path, const RecordOpts& opts) {
     g_session = sess;
     if (xTaskCreatePinnedToCore(capture_task, "mic_cap", 4096, sess,
                                 4, &sess->task, 1) != pdPASS) {
-        Serial.println("[Mic] failed to spawn capture_task");
+        LOG("Mic", "failed to spawn capture_task");
         sess->file.close();
         SD.remove(fs_path);
         vSemaphoreDelete(sess->done_sem);
@@ -490,7 +491,7 @@ bool stop_recording(MicSession* sess, uint32_t* out_bytes_written) {
 int16_t* capture_buffer(uint32_t duration_ms, const RecordOpts& opts,
                         size_t* out_size) {
     if (g_session) {
-        Serial.println("[Mic] capture_buffer: session already active");
+        LOG("Mic", "capture_buffer: session already active");
         return nullptr;
     }
     if (!probe()) return nullptr;

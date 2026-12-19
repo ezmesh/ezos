@@ -91,7 +91,13 @@ void setup() {
     // Brief delay for power stabilization
     delay(100);
 
-    // Initialize serial for debugging
+    // Initialize serial for debugging. The remote-control protocol sends
+    // requests up to 16 KiB (paced by the host in 128-byte chunks every
+    // 15 ms). Arduino-ESP32 3.x's HWCDC drops RX bytes once its queue is
+    // full instead of back-pressuring the host, and the 256-byte default
+    // overflows whenever a loop() frame runs long, truncating the request.
+    // 2 KiB covers ~230 ms of paced input. Must be set before begin().
+    Serial.setRxBufferSize(2048);
     Serial.begin(921600);
 
     // Wait for USB CDC (up to 3 seconds)

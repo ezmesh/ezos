@@ -77,7 +77,7 @@ bool AsyncIO::init(lua_State* L) {
     _resultQueue = xQueueCreate(QUEUE_SIZE, sizeof(Result));
 
     if (!_requestQueue || !_resultQueue) {
-        Serial.println("[AsyncIO] Failed to create queues");
+        LOG("AsyncIO", "Failed to create queues");
         return false;
     }
 
@@ -99,11 +99,11 @@ bool AsyncIO::init(lua_State* L) {
     );
 
     if (res != pdPASS) {
-        Serial.println("[AsyncIO] Failed to create worker task");
+        LOG("AsyncIO", "Failed to create worker task");
         return false;
     }
 
-    Serial.println("[AsyncIO] Initialized - worker on Core 0");
+    LOG("AsyncIO", "Initialized - worker on Core 0");
     return true;
 }
 
@@ -162,7 +162,7 @@ uint16_t* AsyncIO::rleDecompressToRgb565(const uint8_t* data, size_t len,
     size_t indexedLen;
     uint8_t* indexed = rleDecompress(data, len, &indexedLen);
     if (!indexed) {
-        Serial.println("[AsyncIO] RLE decompress failed in RGB565");
+        LOG("AsyncIO", "RLE decompress failed in RGB565");
         *outLen = 0;
         return nullptr;
     }
@@ -170,7 +170,7 @@ uint16_t* AsyncIO::rleDecompressToRgb565(const uint8_t* data, size_t len,
     // Expected size for 256x256 tile with 3-bit indexed (8 pixels per 3 bytes)
     constexpr size_t EXPECTED_INDEXED = 256 * 256 * 3 / 8;  // 24576 bytes
     if (indexedLen < EXPECTED_INDEXED) {
-        Serial.printf("[AsyncIO] Indexed data too short: %d < %d\n", indexedLen, EXPECTED_INDEXED);
+        LOG("AsyncIO", "Indexed data too short: %d < %d", indexedLen, EXPECTED_INDEXED);
         free(indexed);
         *outLen = 0;
         return nullptr;
@@ -185,7 +185,7 @@ uint16_t* AsyncIO::rleDecompressToRgb565(const uint8_t* data, size_t len,
         output = (uint16_t*)malloc(RGB565_SIZE);
     }
     if (!output) {
-        Serial.println("[AsyncIO] RGB565 buffer alloc failed");
+        LOG("AsyncIO", "RGB565 buffer alloc failed");
         free(indexed);
         *outLen = 0;
         return nullptr;
@@ -592,21 +592,21 @@ void AsyncIO::workerTask(void* param) {
                                     if (result.data) {
                                         result.len = rgb565Len;
                                         result.success = true;
-                                        Serial.printf("[AsyncIO] RGB565 tile: in=%d out=%d\n", actualLen, rgb565Len);
+                                        LOG("AsyncIO", "RGB565 tile: in=%d out=%d", actualLen, rgb565Len);
                                     } else {
-                                        Serial.println("[AsyncIO] RGB565 conversion failed");
+                                        LOG("AsyncIO", "RGB565 conversion failed");
                                     }
                                 } else {
-                                    Serial.printf("[AsyncIO] RGB565 read mismatch: %d vs %d\n", readLen, actualLen);
+                                    LOG("AsyncIO", "RGB565 read mismatch: %d vs %d", readLen, actualLen);
                                 }
                                 free(compressed);
                             } else {
-                                Serial.println("[AsyncIO] RGB565 malloc failed");
+                                LOG("AsyncIO", "RGB565 malloc failed");
                             }
                         }
                         f.close();
                     } else {
-                        Serial.printf("[AsyncIO] RGB565 file open failed: %s\n", adjustedPath);
+                        LOG("AsyncIO", "RGB565 file open failed: %s", adjustedPath);
                     }
                     break;
                 }
@@ -784,7 +784,7 @@ void AsyncIO::processResults() {
             int status = lua_resume(co, _mainState, 1, &nresults);
             if (status != LUA_OK && status != LUA_YIELD) {
                 const char* errMsg = lua_tostring(co, -1);
-                Serial.printf("[AsyncIO] Coroutine error: %s\n", errMsg);
+                LOG("AsyncIO", "Coroutine error: %s", errMsg);
 
                 // Call global show_error function to display error screen
                 lua_getglobal(_mainState, "show_error");
@@ -792,7 +792,7 @@ void AsyncIO::processResults() {
                     lua_pushstring(_mainState, errMsg ? errMsg : "Unknown coroutine error");
                     lua_pushstring(_mainState, "coroutine");
                     if (lua_pcall(_mainState, 2, 0, 0) != LUA_OK) {
-                        Serial.printf("[AsyncIO] Failed to show error: %s\n", lua_tostring(_mainState, -1));
+                        LOG("AsyncIO", "Failed to show error: %s", lua_tostring(_mainState, -1));
                         lua_pop(_mainState, 1);
                     }
                 } else {
@@ -1441,5 +1441,5 @@ void AsyncIO::registerBindings(lua_State* L) {
     lua_register(L, "async_hmac_sha256", l_async_hmac_sha256);
     lua_register(L, "async_x25519_shared_secret", l_async_x25519_shared_secret);
 
-    Serial.println("[AsyncIO] Registered Lua bindings");
+    LOG("AsyncIO", "Registered Lua bindings");
 }

@@ -50,6 +50,22 @@ size_t log_buffer_drain(char* out, size_t cap);
 // already-tiny budget for whatever tipped the device over.
 void log_panic_flush(const char* reason);
 
+// Serialises writers of the USB serial port. The remote-control protocol
+// sends binary frames over the same port that LOG() and debug prints
+// use; HWCDC only locks per write() call, so a print from another task
+// (e.g. the AsyncIO worker on Core 0) can land between a frame's header
+// and payload and desync the host. Hold this lock for a whole frame or
+// line. Recursive, so a holder may call LOG() inside the critical section.
+void serial_lock();
+void serial_unlock();
+
+struct SerialLockGuard {
+    SerialLockGuard() { serial_lock(); }
+    ~SerialLockGuard() { serial_unlock(); }
+    SerialLockGuard(const SerialLockGuard&) = delete;
+    SerialLockGuard& operator=(const SerialLockGuard&) = delete;
+};
+
 #if LOG_ENABLED
     // Tee every LOG call to both Serial and the ring buffer. The
     // do/while wrapping keeps the macro safe in `if` statements.
@@ -64,18 +80,24 @@ void log_panic_flush(const char* reason);
     #endif
     #if LOG_TO_BUFFER
         #define LOG(tag, fmt, ...) do {                               \
-            Serial.printf("#LOG#[" tag "] " fmt "\n", ##__VA_ARGS__); \
+            { SerialLockGuard _slg;                                   \
+              Serial.printf("#LOG#[" tag "] " fmt "\n", ##__VA_ARGS__); } \
             log_buffer_appendf("[" tag "] ", fmt, ##__VA_ARGS__);     \
         } while (0)
         #define LOG_RAW(fmt, ...) do {                                \
-            Serial.printf("#LOG#" fmt "\n", ##__VA_ARGS__);           \
+            { SerialLockGuard _slg;                                   \
+              Serial.printf("#LOG#" fmt "\n", ##__VA_ARGS__); }      \
             log_buffer_appendf("", fmt, ##__VA_ARGS__);               \
         } while (0)
     #else
-        #define LOG(tag, fmt, ...) \
-            Serial.printf("#LOG#[" tag "] " fmt "\n", ##__VA_ARGS__)
-        #define LOG_RAW(fmt, ...) \
-            Serial.printf("#LOG#" fmt "\n", ##__VA_ARGS__)
+        #define LOG(tag, fmt, ...) do {                               \
+            SerialLockGuard _slg;                                     \
+            Serial.printf("#LOG#[" tag "] " fmt "\n", ##__VA_ARGS__);  \
+        } while (0)
+        #define LOG_RAW(fmt, ...) do {                                \
+            SerialLockGuard _slg;                                     \
+            Serial.printf("#LOG#" fmt "\n", ##__VA_ARGS__);            \
+        } while (0)
     #endif
 #else
     #define LOG(tag, fmt, ...) ((void)0)
