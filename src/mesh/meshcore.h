@@ -216,7 +216,8 @@ private:
     void updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
                    const RxMetadata& meta, uint8_t hops, uint8_t role = ROLE_UNKNOWN,
                    uint32_t advertTimestamp = 0, bool hasLocation = false,
-                   float latitude = 0.0f, float longitude = 0.0f);
+                   float latitude = 0.0f, float longitude = 0.0f,
+                   bool sigValid = false);
 
     // Find node by path hash
     NodeInfo* findNodeByHash(uint8_t hash);

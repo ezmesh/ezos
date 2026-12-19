@@ -1019,6 +1019,25 @@ Source-of-truth split:
 - Room server relays wrap an additional
   `[timestamp:4][type:1][sender: text]` inside the text.
 
+### Untrusted packet data (`mesh/packet`)
+- `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
+  packet, posted **before** any signature or MAC check. Its payload table
+  carries `authenticated = false`. Subscribers may only display/count
+  packets (packet sniffer) or run their own crypto check before acting
+  (`direct_messages`, `custom_packets` MAC-verify with the shared secret).
+- Never act on ADVERT fields from `mesh/packet`. Use
+  `mesh/node_discovered` / `ez.mesh.get_nodes()` and require
+  `sig_valid == true` before changing persistent state (contact renames,
+  DM retroactive decrypt). Unsigned ADVERTs still create nodes
+  (`sig_valid = false`) but cannot rewrite a node whose pubkey is known
+  and signed, or swap its pubkey. `sigValid` is not persisted by the
+  Node Store, so restored nodes read false until they re-advertise.
+- Subscriber inventory: `mesh/packet` -> `services.direct_messages`,
+  `services.custom_packets`, `screens/tools/packet_sniffer`.
+  `mesh/node_discovered` -> `services.contacts` (gated on `sig_valid`),
+  `services.direct_messages` (gated), `services.link_quality` (RSSI only).
+  `mesh/group_packet` -> `screens/tools/channel_sniffer` (display only).
+
 ### Direct messages (TXT_MSG)
 - ECDH shared secret (X25519); first 16 bytes = AES key, full 32 = HMAC
   key.
@@ -1029,6 +1048,11 @@ Source-of-truth split:
 - Inner plaintext: `[timestamp:4 LE][flags:1][text:N]`.
 - Receiver filters by `dest_hash`, then tries contacts/nodes matching
   `src_hash`.
+- Undecryptable TXT_MSGs (no candidate sender) are stashed in
+  `services/dm_pending`: 32 total, 8 per `src_hash`, 48 h TTL. They are
+  retried only on a contact add or a signature-verified ADVERT, each
+  (entry, pubkey) pair at most once, and promoted only if the MAC
+  verifies and the plaintext is txt_type 0 with clean UTF-8 text.
 - Replay guard (`lua/services/dm_replay.lua`, issue #188): message id =
   4 bytes of SHA-256 over `timestamp || (flags >> 2) || text up to NUL`
   (attempt bits and the extended attempt byte are excluded, so stock
