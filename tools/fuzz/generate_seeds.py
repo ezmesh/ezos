@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Deterministic wire-format seeds; run from any directory. See CLAUDE.md."""
+from pathlib import Path
+import struct
+root = Path(__file__).parent / 'corpus'
+def seed(target, name, data):
+    d = root / target
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_bytes(data)
+for width in (1, 2, 3):
+    seed('packet', f'path{width}', bytes([0x11, ((width-1)<<6)|2]) + bytes(range(width*2)) + bytes(100) + b'\x81Node')
+seed('packet', 'transport', bytes([0, 1, 2, 3, 4, 0]))
+seed('packet', 'direct', b'\x0e\x00abcd')
+seed('packet', 'max_hops', b'\x01\x3f' + b'\x01'*63)
+seed('advert', 'name', b'\x81Node')
+seed('advert', 'location_features', b'\xf2' + struct.pack('<iiHH', 52500000, 4900000, 1, 2) + b'Repeater')
+seed('advert', 'sensor', b'\x04')
+seed('node_store', 'empty', b'EZNS' + struct.pack('<HH', 1, 0))
+for flags in range(4):
+    blob = b'EZNS' + struct.pack('<HH', 1, 1)
+    blob += struct.pack('<BBBBII', 42, 1, flags, 4, 1700000000, 0)
+    if flags & 1: blob += bytes(range(32))
+    if flags & 2: blob += struct.pack('<ff', 52.5, 4.9)
+    seed('node_store', f'flags{flags}', blob + b'Node')
+seed('remote', 'ping', b'\x01\x00\x00')
+seed('remote', 'key_and_ping', b'\x03\x02\x00a\x00\x01\x00\x00')
+seed('remote', 'max_payload', b'\x07\x00\x40' + b'a'*16384)
+seed('remote', 'oversize', b'\x07\x01\x40')
+seed('rle', 'literal', b'abc\xff')
+seed('rle', 'runs', b'\xff\xff\x01\xff\x00\x02\xff\x03\xff')
+seed('rle', 'tile', b'\xff\xff\x00'*96 + b'\xff\x60\x00')
+# lua_bindings: inputs are an op stream (function index, argument count,
+# typed arguments). Which binding an index selects depends on table iteration
+# order, so these seeds are just structured starting points (JSON text,
+# base64 text, zlib stream) for the mutator.
+import random, zlib
+rng = random.Random(1)
+seed('lua_bindings', 'json_text', b'\x00\x01\x05\x40' + b'{"a":[1,2,{"b":null}],"c":"x"}')
+seed('lua_bindings', 'base64_text', b'\x01\x01\x05\x10' + b'SGVsbG8sIFdvcmxkIQ==')
+seed('lua_bindings', 'zlib_stream', b'\x02\x02\x05\x20' + zlib.compress(b'a' * 64) + b'\x03\x00\x00\x40')
+for n in range(4):
+    seed('lua_bindings', f'random{n}', bytes(rng.randrange(256) for _ in range(96)))

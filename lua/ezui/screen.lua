@@ -27,6 +27,7 @@ screen.status = {
     wifi_bars   = nil,
     gps_bars    = nil,
     power_tag   = nil,   -- "lp" (frugal) / "LP" (survival) / nil
+    input_tag   = nil,   -- "nav" / "+A" etc. from services.accessibility
     title       = nil,
 }
 
@@ -112,6 +113,16 @@ function screen.show_toast(notif)
     if not notif or not notif.title then return end
     local now = ez.system.millis()
     local dur = notif.sticky and TOAST_STICKY_DURATION_MS or TOAST_DURATION_MS
+    -- Accessibility override (pref `toast_secs`): 0 keeps the toast up
+    -- until a key press or a newer toast replaces it; a positive value
+    -- is an explicit duration; -1 (default) keeps the 4 s / 8 s split.
+    local acc_ok, acc = pcall(require, "services.accessibility")
+    local secs = acc_ok and acc.toast_secs() or -1
+    if secs == 0 then
+        dur = math.huge
+    elseif secs > 0 then
+        dur = secs * 1000
+    end
     screen.toast = {
         title         = notif.title,
         body          = notif.body,
@@ -638,6 +649,17 @@ function screen.handle_input()
     local key = ez.keyboard.read()
     if not key or not key.valid then return false end
 
+    -- Accessibility stage 1: key_map remapping and one-shot modifiers.
+    -- Runs first so a remapped key can still form the global chords
+    -- below. A nil result means the key only latched a modifier.
+    local acc = require("services.accessibility")
+    key = acc.translate_raw(key)
+    if not key then
+        screen.notify_input()
+        screen.dirty = true
+        return true
+    end
+
     -- Global input lock. Shift+Alt+L locks, Shift+Alt+U unlocks. Both
     -- chords are recognised before notify_input / screensaver so a
     -- locked device can still be unlocked even when the screensaver
@@ -719,6 +741,34 @@ function screen.handle_input()
             lk.lock()
             return true
         end
+    end
+
+    -- Global accessibility chord: Shift+Alt+A opens Settings ->
+    -- Accessibility from anywhere, so the input fallbacks can be
+    -- reached without the trackball or touchscreen. Sticky modifiers
+    -- let it be typed one key at a time.
+    if key.alt and key.shift and key.character
+           and (key.character == "a" or key.character == "A") then
+        -- Never open it over a locked session: the lockscreen must stay
+        -- the only thing reachable until it is unlocked.
+        local lk_ok, lk = pcall(require, "services.lockscreen")
+        local locked = lk_ok and lk and lk.is_locked()
+        local def = require("screens.settings.accessibility_settings")
+        if not locked and inst._def ~= def then
+            screen.push(screen.create(def, def.initial_state and def.initial_state() or {}))
+        end
+        return true
+    end
+
+    -- Accessibility stage 2: letter keys standing in for the trackball
+    -- (nav_keys preset), then the pseudo keys that move focus linearly
+    -- regardless of what the focused widget does with arrows.
+    key = acc.translate_nav(key, inst)
+    if key.special == "FOCUS_NEXT" or key.special == "FOCUS_PREV" then
+        if focus.editing then focus.exit_edit() end
+        if key.special == "FOCUS_NEXT" then focus.next() else focus.prev() end
+        screen.dirty = true
+        return true
     end
 
     local result = focus.handle_key(key, inst)
@@ -838,6 +888,18 @@ function screen.update()
 
     -- Drain all pending input
     while screen.handle_input() do end
+
+    -- Accessibility status tag. Polled every frame (not in the 5 s
+    -- status poll) because a sticky-modifier tap changes the latch
+    -- without producing a key event.
+    local acc_ok, acc = pcall(require, "services.accessibility")
+    if acc_ok then
+        local tag = acc.status_tag()
+        if tag ~= screen.status.input_tag then
+            screen.status.input_tag = tag
+            screen.dirty = true
+        end
+    end
 
     -- Idle ladder: dim -> screensaver -> panel-off.
     --

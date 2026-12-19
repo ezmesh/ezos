@@ -515,16 +515,27 @@ end
 M.MIN_TARGET_H = MIN_TARGET_H
 M.TAP_SLOP     = TAP_SLOP
 
--- True if the touch panel is initialised. Cheap (one Lua-side bool
--- read per call), but cached because measure() runs many times per
--- frame across long lists. The value can't change after boot, so we
--- compute it lazily on first call and stick with the answer.
+-- True if the touch panel is initialised and the user has not turned
+-- touch off (Settings -> Accessibility, pref `touch_off`). Hardware
+-- presence is cached because it can't change after boot; the user
+-- switch is a cheap C call, re-read each time so layouts drop their
+-- touch-sized row floors as soon as touch is disabled.
 function M.touch_enabled()
     if M._touch_cached == nil then
         M._touch_cached = (ez and ez.touch and ez.touch.is_initialized
                            and ez.touch.is_initialized()) or false
     end
-    return M._touch_cached
+    if not M._touch_cached then return false end
+    if ez.touch.is_enabled and not ez.touch.is_enabled() then return false end
+    return true
+end
+
+-- Forget any half-finished tap, long-press or mouse-mode gesture.
+-- Called when touch is disabled so a contact that was in progress
+-- can never complete as an activation later.
+function M.reset_gesture()
+    _pending = nil
+    _mouse_pending = nil
 end
 
 function M.init()

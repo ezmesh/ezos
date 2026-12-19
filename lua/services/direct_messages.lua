@@ -13,6 +13,7 @@
 -- "pending" → "delivered" (ACK received) or "failed" (max retries exhausted).
 
 local contacts_svc = require("services.contacts")
+local replay = require("services.dm_replay")
 
 local dm = {}
 
@@ -343,6 +344,15 @@ local function try_decrypt_pending(id, pending, candidate_pub_key_hex)
     local _flags = plaintext:byte(5)
     local text = plaintext:sub(6)
     if #text == 0 then return false end
+
+    -- Replay guard (#188): a stashed copy of something we already
+    -- accepted, or older than the peer's replay floor, is dropped.
+    if replay.check(candidate_pub_key_hex, plaintext) ~= "new" then
+        pending_ciphertexts[id] = nil
+        pending_count = pending_count - 1
+        ez.bus.post("dm/pending", { count = pending_count })
+        return true
+    end
 
     local contact = contacts_svc.get(candidate_pub_key_hex)
     local sender_name = (contact and contact.name)
@@ -846,6 +856,25 @@ function dm.init()
                             local text = plaintext:sub(6)
 
                             if #text > 0 then
+                                -- Replay guard (#188). A duplicate is a
+                                -- sender retry or a replayed capture:
+                                -- ACK it so a genuine retry stops, but
+                                -- don't show or process it again. A
+                                -- stale message is dropped without ACK.
+                                local verdict = replay.check(candidate.pub_key_hex, plaintext)
+                                if verdict ~= "new" then
+                                    if verdict == "dup" then
+                                        local spub = hex_to_bytes(candidate.pub_key_hex)
+                                        if spub then
+                                            send_ack(compute_ack_hash(plaintext, spub),
+                                                candidate.pub_key_hex)
+                                        end
+                                    else
+                                        ez.log("[DM] Dropped stale DM from "
+                                            .. candidate.pub_key_hex:sub(1, 8))
+                                    end
+                                    return
+                                end
                                 -- Meta-payloads piggyback on TXT_MSG so they
                                 -- inherit flood routing + ACKs but shouldn't
                                 -- surface as visible chat bubbles. Two such
