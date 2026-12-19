@@ -54,6 +54,11 @@ export class App {
     }
 
     private render(): void {
+        // App updates must preserve NVS, including after back navigation.
+        if (this.state.variant === "app") {
+            this.state.seedPrefs = false;
+            this.state.eraseAll = false;
+        }
         switch (this.state.step) {
             case "compat":
                 mount(this.root, renderCompat(false));
@@ -354,7 +359,7 @@ export class App {
                     this.state.variant === "full" ? "firmware (full)" : "firmware (app)",
             });
 
-            if (this.state.seedPrefs) {
+            if (variantIsFull && this.state.seedPrefs) {
                 this.appendLog("Encoding NVS partition image...");
                 const nvs = encodeNvsImage(buildSeedValues(this.state));
                 this.appendLog(`NVS image: ${nvs.length} bytes.`);
