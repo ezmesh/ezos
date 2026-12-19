@@ -11,6 +11,10 @@ export const NVS_OFFSET = 0x9000;
 export const FULL_OFFSET = 0x0000;
 
 // Offset of the app-only firmware.bin (app0 partition).
+// otadata partition (partitions_16MB.csv): the two sectors that record
+// which OTA slot boots. Blank means "boot ota_0" (there is no factory app).
+export const OTADATA_OFFSET = 0xe000;
+export const OTADATA_SIZE = 0x2000;
 export const APP_OFFSET = 0x10000;
 
 export interface FlashFile {
@@ -85,7 +89,18 @@ export class Flasher {
 
     async flash(opts: FlashOptions): Promise<void> {
         if (!this.loader) throw new Error("not connected");
-        const fileArray = opts.files.map((f) => ({
+        const files = [...opts.files];
+        if (files.some((f) => f.address === APP_OFFSET)) {
+            // With no factory partition, blank OTA selectors boot app0.
+            // Clear both sectors after the app write so a prior OTA cannot
+            // keep selecting app1. NVS ends at 0xe000 and is left intact.
+            files.push({
+                address: OTADATA_OFFSET,
+                data: new Uint8Array(OTADATA_SIZE).fill(0xff),
+                label: "OTA boot selection",
+            });
+        }
+        const fileArray = files.map((f) => ({
             data: uint8ToBinaryString(f.data),
             address: f.address,
         }));
@@ -103,7 +118,7 @@ export class Flasher {
             eraseAll: false,
             compress: true,
             reportProgress: (fileIndex: number, written: number, total: number) => {
-                const label = opts.files[fileIndex]?.label ?? `image #${fileIndex}`;
+                const label = files[fileIndex]?.label ?? `image #${fileIndex}`;
                 opts.onProgress(label, written, total);
             },
             calculateMD5Hash: () => "",
