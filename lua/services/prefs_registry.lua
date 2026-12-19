@@ -51,6 +51,12 @@ local ENTRIES = {
     { key = "desk_style",     type = "string", default = "new",
       options = { "new", "classic" },
       description = "Desktop and Menu style: new (design proposal) or classic" },
+    { key = "wall_anim",      type = "string", default = "1",
+      options = { "0", "1" },
+      description = "Animated contour wallpaper on the new-style Desktop" },
+    { key = "boot_anim",      type = "string", default = "1",
+      options = { "0", "1" },
+      description = "Animated contour boot splash (read by C++ before Lua)" },
 
     -- ---- Keyboard ---------------------------------------------------
     { key = "kb_rep_enable", type = "string", default = "1",

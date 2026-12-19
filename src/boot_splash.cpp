@@ -1,8 +1,12 @@
 #include "boot_splash.h"
 #include "generated/embedded_assets.h"
+#include "hardware/contours.h"
+#include "generated/contour_tables.h"
 #include <Preferences.h>
 #include <cstdio>
 #include <cstring>
+
+extern Display* display;  // owned by main.cpp
 
 namespace boot_splash {
 
@@ -25,6 +29,38 @@ constexpr uint16_t kBarFgColor = 0x07E0;         // green (matches Colors::FOREG
 constexpr uint16_t kVersionColor = 0x5AAB;       // dim gray-green, less prominent than logo
 
 static int s_completed = 0;
+static int s_luaMarks = 0;
+static Stats s_stats = {};
+static uint32_t s_lastFrameMs = 0;
+static char s_versionLine[48];
+
+// Animated splash geometry, from the design board: a 12 px-gap column
+// (logo 70, version line 12, bar 4) centred on the 240 px panel.
+constexpr int kAnimLogoY = 65;
+constexpr int kAnimTextY = 147;
+constexpr int kAnimBarY = 171;
+constexpr int kAnimBarH = 4;
+constexpr uint16_t kAnimTrack = 0x29A7;   // #29353B
+constexpr uint16_t kAnimMuted = 0x9554;   // #97AAA4
+// C++ init steps fill the bar to this fraction; ez.bench.mark calls in
+// boot.lua fill the rest (kLuaMarks expected).
+constexpr int kCppShare = 65;
+constexpr int kLuaMarks = 8;
+constexpr uint32_t kMinFrameGapMs = 60;
+
+static bool readBootAnimPref() {
+    Preferences p;
+    if (!p.begin("lua_storage", true)) return true;
+    bool on = true;
+    if (p.isKey("boot_anim")) {
+        PreferenceType t = p.getType("boot_anim");
+        if (t == PT_STR) on = p.getString("boot_anim", "1") != "0";
+        else if (t == PT_U8) on = p.getBool("boot_anim", true);
+        else if (t == PT_I32) on = p.getInt("boot_anim", 1) != 0;
+    }
+    p.end();
+    return on;
+}
 static int s_barX = 0;
 static int s_barY = 0;
 
@@ -68,8 +104,58 @@ static void drawProgress(Display* display) {
     }
 }
 
+static int progressPx() {
+    int pct = kCppShare * s_completed / kTotalSteps;
+    int lua = s_luaMarks > kLuaMarks ? kLuaMarks : s_luaMarks;
+    pct += (100 - kCppShare) * lua / kLuaMarks;
+    if (pct > 100) pct = 100;
+    return kBarW * pct / 100;
+}
+
+static void animFrame(Display* display) {
+    const uint32_t now = millis();
+    const uint32_t t0 = micros();
+    LGFX_Sprite& buf = display->getBuffer();
+    uint16_t* px = (uint16_t*)buf.getBuffer();
+    // Lines rise out of ink over ~1.4 s (one alpha step per 90 ms).
+    uint32_t el = (now - s_stats.startMs) / 90;
+    uint8_t fade = el >= 16 ? 0 : (uint8_t)(16 - el);
+    contours::render(px, contours::phaseForMillis(now), contours::bootFloor(), fade);
+    contours::drawLogo(px, (kContourW - kLogo4W) / 2, kAnimLogoY);
+
+    FontSize prevFont = display->getFontSize();
+    display->setFontSize(FontSize::SMALL_AA);
+    const int textW = display->textWidth(s_versionLine);
+    display->drawText((kContourW - textW) / 2, kAnimTextY, s_versionLine, kAnimMuted);
+    display->setFontSize(prevFont);
+
+    const int bx = (kContourW - kBarW) / 2;
+    const int fill = progressPx();
+    display->fillRect(bx, kAnimBarY, kBarW, kAnimBarH, kAnimTrack);
+    if (fill > 0) display->fillRect(bx, kAnimBarY, fill, kAnimBarH, contours::accentColor565());
+    const uint32_t t1 = micros();
+    display->flush();
+    s_stats.pushUs += micros() - t1;
+    s_stats.renderUs += t1 - t0;
+    s_stats.frames++;
+    s_lastFrameMs = now;
+}
+
 void show(Display* display) {
     if (!display) return;
+
+    s_stats = {};
+    s_stats.startMs = millis();
+    formatVersionLine(s_versionLine, sizeof(s_versionLine));
+    if (readBootAnimPref()) {
+        s_stats.animated = true;
+        s_stats.active = true;
+        s_completed = 0;
+        s_luaMarks = 0;
+        contours::loadAccentFromPrefs();
+        animFrame(display);
+        return;
+    }
 
     const int sw = display->getWidth();
     const int sh = display->getHeight();
@@ -123,8 +209,27 @@ void step(Display* display) {
     if (!display) return;
     if (s_completed >= kTotalSteps) return;
     s_completed++;
+    if (s_stats.animated) {
+        if (s_stats.active) animFrame(display);
+        return;
+    }
     drawProgress(display);
     display->flush();
 }
+
+void tick(bool advance) {
+    if (!s_stats.active || !display) return;
+    if (advance) s_luaMarks++;
+    if (millis() - s_lastFrameMs < kMinFrameGapMs) return;
+    animFrame(display);
+}
+
+void finish() {
+    if (!s_stats.active) return;
+    s_stats.active = false;
+    s_stats.endMs = millis();
+}
+
+const Stats& stats() { return s_stats; }
 
 }  // namespace boot_splash

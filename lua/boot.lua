@@ -194,6 +194,7 @@ local function boot_sequence()
     -- loaded here from NVS.
     local sharing_svc = require("services.sharing")
     sharing_svc.init()
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_sharing") end
 
     -- Reminders: 30-second sweep that fires "in 10 min" / "starting
     -- now" notifications for cal/v1 share cards the user accepted.
@@ -226,6 +227,7 @@ local function boot_sequence()
 
     local ui_sounds = require("services.ui_sounds")
     ui_sounds.init()
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_files_sounds") end
 
     -- Notifications service + integrations. The service is just an
     -- in-memory queue; the toast overlay in ezui.screen subscribes to
@@ -233,6 +235,7 @@ local function boot_sequence()
     -- seconds. Hooking events here means they announce themselves
     -- wherever the user happens to be.
     local notifications = require("services.notifications")
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_notifications") end
 
     -- ---- OTA ----
     ez.bus.subscribe("ota/progress", function(_topic, data)
@@ -592,6 +595,7 @@ local function boot_sequence()
     -- "never / at boot / hourly" preference; does nothing if GPS is disabled.
     local gps_svc = require("services.gps")
     gps_svc.start_sync_loop()
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_gps") end
 
     -- Reap any track recording session that didn't finalise its file
     -- (power loss / hard reset). The reaper just sets the closed bit so

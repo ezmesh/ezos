@@ -28,6 +28,7 @@
 
 #include "bench_bindings.h"
 #include "../lua_bindings.h"
+#include "../../boot_splash.h"
 #include "../../boot_profile.h"
 
 #include <Arduino.h>
@@ -376,6 +377,9 @@ LUA_FUNCTION(l_bench_run_all) {
 LUA_FUNCTION(l_bench_mark) {
     const char* name = luaL_checkstring(L, 1);
     bootProfileMark(name);
+    // boot.lua marks double as progress notches for the animated splash
+    // (no-op once the UI has flushed its first frame).
+    boot_splash::tick(true);
     return 0;
 }
 

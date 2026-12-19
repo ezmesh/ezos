@@ -498,6 +498,21 @@ are **not** affected -- those are synthesised inside the bridge's
 Use `theme.color("NAME")` rather than raw RGB565 literals so values flow
 through both palettes.
 
+### Contour wallpaper and animated boot splash
+
+`src/hardware/contours.{h,cpp}` renders the design's animated contour
+field. `tools/contours/gen_contours.py` (pre-build script) bakes the
+height + inverse-slope table (`kContourField`, 300 KB in flash) and the
+4-bit boot logo (`kLogo4`) into `src/generated/contour_tables.*`. The
+phase comes from `millis()` so splash and Desktop line up. The boot
+splash (`src/boot_splash.cpp`, pref `boot_anim`) renders on the loop
+task between init steps and on every `ez.bench.mark` in `boot.lua`; it
+stops at the first Lua `ez.display.flush()`. Never render from another
+core: LoRa and SD share the display's SPI bus. The new-style Desktop
+calls `ez.display.draw_contours("desk")` when `wall_anim` is on and
+requests redraws every 80 ms while it is the top screen and the idle
+ladder is at stage 0. Timing: `ez.display.contour_stats()`.
+
 ## Remote control (`tools/remote/`)
 
 Primary tool for automated testing and debugging.

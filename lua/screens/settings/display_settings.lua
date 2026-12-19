@@ -240,6 +240,29 @@ function Display:build(state)
         })
     )
 
+    content[#content + 1] = ui.padding({ 8, 6, 2, 6 },
+        ui.toggle("Animated wallpaper",
+            ez.storage.get_pref("wall_anim", "1") ~= "0", {
+            on_change = function(on)
+                ez.storage.set_pref("wall_anim", on and "1" or "0")
+            end,
+        })
+    )
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.toggle("Animated boot splash",
+            ez.storage.get_pref("boot_anim", "1") ~= "0", {
+            on_change = function(on)
+                ez.storage.set_pref("boot_anim", on and "1" or "0")
+            end,
+        })
+    )
+    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+        ui.text_widget(
+            "Moving contour lines behind the new-style Desktop and the "
+            .. "boot logo. Off draws the wallpaper image instead.",
+            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+    )
+
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
         ui.text_widget("Accent colour", { color = "ACCENT", font = "small_aa" })
     )
@@ -253,6 +276,7 @@ function Display:build(state)
             selected = (preset.color == current_accent),
             on_press = function()
                 theme.save_accent(preset.color)
+                if ez.display.contour_accent then ez.display.contour_accent() end
                 self:set_state({})
             end,
         }

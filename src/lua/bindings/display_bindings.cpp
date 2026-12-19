@@ -3,6 +3,10 @@
 
 #include "../lua_bindings.h"
 #include "../../hardware/display.h"
+#include "../../hardware/contours.h"
+#include "../../boot_splash.h"
+#include "../../util/log.h"
+#include <esp_heap_caps.h>
 
 // @module ez.display
 // @brief 2D drawing primitives and text rendering for the 320x240 LCD
@@ -85,11 +89,197 @@ LUA_FUNCTION(l_display_clear) {
 // ez.display.draw_text(10, 10, "Frame complete", colors.GREEN)
 // ez.display.flush()  -- Push to screen
 // @end
+// Desktop contour-wallpaper frame accounting. A "contour frame" starts at
+// ez.display.draw_contours() and ends at the next flush, so frameUs covers
+// the field, the Lua widgets drawn on top and the SPI push.
+namespace {
+struct DeskContourStats {
+    bool pending = false;
+    uint32_t frameStartUs = 0;
+    uint32_t frames = 0;
+    uint32_t lastPushUs = 0, avgPushUs = 0;
+    uint32_t lastFrameUs = 0, avgFrameUs = 0;
+    // One-second window for fps and busy share.
+    uint32_t winStartMs = 0, winFrames = 0, winBusyUs = 0;
+    float fps = 0;
+    float busyPct = 0;
+    uint32_t lastLogMs = 0;
+};
+DeskContourStats s_desk;
+
+inline uint32_t ema8(uint32_t avg, uint32_t v) { return avg ? (avg * 7 + v) / 8 : v; }
+}  // namespace
+
 LUA_FUNCTION(l_display_flush) {
     if (display) {
+        // The first Lua-driven flush means the UI owns the panel: stop
+        // the animated boot splash.
+        boot_splash::finish();
+        const uint32_t t0 = micros();
         display->flush();
+        if (s_desk.pending) {
+            const uint32_t now = micros();
+            const uint32_t push = now - t0;
+            const uint32_t frame = now - s_desk.frameStartUs;
+            s_desk.pending = false;
+            s_desk.frames++;
+            s_desk.lastPushUs = push;
+            s_desk.avgPushUs = ema8(s_desk.avgPushUs, push);
+            s_desk.lastFrameUs = frame;
+            s_desk.avgFrameUs = ema8(s_desk.avgFrameUs, frame);
+            const uint32_t ms = millis();
+            if (s_desk.winStartMs == 0 || ms - s_desk.winStartMs > 3000) {
+                // First frame, or the animation was paused: restart the window.
+                s_desk.winStartMs = ms;
+                s_desk.winFrames = 0;
+                s_desk.winBusyUs = 0;
+            }
+            s_desk.winFrames++;
+            s_desk.winBusyUs += frame;
+            const uint32_t span = ms - s_desk.winStartMs;
+            if (span >= 1000) {
+                s_desk.fps = s_desk.winFrames * 1000.0f / span;
+                s_desk.busyPct = s_desk.winBusyUs / (span * 10.0f);
+                s_desk.winStartMs = ms;
+                s_desk.winFrames = 0;
+                s_desk.winBusyUs = 0;
+            }
+            if (ms - s_desk.lastLogMs >= 10000) {
+                s_desk.lastLogMs = ms;
+                const contours::Stats& cs = contours::stats();
+                LOG("Contours", "desk %.1f fps, field %lu us, push %lu us, frame %lu us, busy %.0f%%",
+                    s_desk.fps, (unsigned long)cs.avgRenderUs, (unsigned long)s_desk.avgPushUs,
+                    (unsigned long)s_desk.avgFrameUs, s_desk.busyPct);
+            }
+        }
     }
     return 0;
+}
+
+// @lua ez.display.draw_contours(floor?, t_ms?) -> nil
+// @brief Fill the frame buffer with the animated contour wallpaper
+// @description Renders the full 320x240 contour field (the design's live
+// wallpaper) into the frame buffer, replacing everything drawn so far, so
+// call it first and draw widgets on top. The phase comes from millis()
+// since power-on, the same clock the boot splash uses, so the field never
+// jumps between splash and Desktop. Colours follow the accent_color pref
+// (call ez.display.contour_accent() after changing it). The time from this
+// call to the next flush() is recorded in contour_stats().
+// @param floor  Optional row floor: "desk" (dims rows under the dock,
+// the default), "boot" (clears the splash logo band), "none", or a
+// 240-byte string of per-row minimum alpha values 0..16 (16 = solid ink)
+// @param t_ms  Optional time in ms to render instead of millis()
+// @example
+// ez.display.draw_contours("desk")
+// -- draw widgets here
+// ez.display.flush()
+// @end
+LUA_FUNCTION(l_display_draw_contours) {
+    if (!display) return 0;
+    const uint8_t* floor = contours::deskFloor();
+    if (lua_type(L, 1) == LUA_TSTRING) {
+        size_t len = 0;
+        const char* f = lua_tolstring(L, 1, &len);
+        if (len == 240) floor = (const uint8_t*)f;
+        else if (strcmp(f, "boot") == 0) floor = contours::bootFloor();
+        else if (strcmp(f, "none") == 0) floor = nullptr;
+    }
+    uint32_t ms = lua_isinteger(L, 2) ? (uint32_t)lua_tointeger(L, 2) : millis();
+    s_desk.pending = true;
+    s_desk.frameStartUs = micros();
+    uint16_t* px = (uint16_t*)display->getBuffer().getBuffer();
+    contours::render(px, contours::phaseForMillis(ms), floor, 0);
+    return 0;
+}
+
+// @lua ez.display.contour_accent(rgb565?) -> nil
+// @brief Rebuild the contour wallpaper palettes from an accent colour
+// @description With no argument, re-reads the accent_color pref (mint
+// #7FE3C4 when unset). With an RGB565 value, uses that colour.
+// @param rgb565  Optional accent colour
+// @end
+LUA_FUNCTION(l_display_contour_accent) {
+    if (lua_isinteger(L, 1)) {
+        uint32_t c = (uint32_t)lua_tointeger(L, 1) & 0xFFFF;
+        int r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+        r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
+        uint32_t acc = ((uint32_t)r << 16) | (g << 8) | b;
+        uint32_t deep = ((uint32_t)(10 + (r - 10) * 55 / 100) << 16)
+                      | ((uint32_t)(14 + (g - 14) * 55 / 100) << 8)
+                      | (uint32_t)(16 + (b - 16) * 55 / 100);
+        contours::setAccent(acc, deep);
+    } else {
+        contours::loadAccentFromPrefs();
+    }
+    return 0;
+}
+
+// @lua ez.display.contour_tables_psram(enable) -> boolean
+// @brief Choose where the contour renderer reads its 300 KB table from
+// @description false (default) reads straight from flash; true copies the
+// table into PSRAM once and reads from there. Returns whether PSRAM is in
+// use afterwards (false if the allocation failed). For benchmarking.
+// @param enable  true for PSRAM, false for flash
+// @end
+LUA_FUNCTION(l_display_contour_tables_psram) {
+    contours::setTablesInPsram(lua_toboolean(L, 1));
+    lua_pushboolean(L, contours::tablesInPsram());
+    return 1;
+}
+
+// @lua ez.display.contour_stats() -> table
+// @brief Timing numbers for the contour wallpaper and animated boot splash
+// @description Returns { frames, render_us, render_avg_us, render_max_us,
+// tables_psram, desk = { frames, fps, busy_pct, push_us, push_avg_us,
+// frame_us, frame_avg_us }, boot = { animated, active, start_ms, end_ms,
+// frames, fps, render_avg_us, push_avg_us, overhead_ms }, heap = {
+// internal_free, psram_free } }. render_* is the field loop alone;
+// desk.frame_* spans draw_contours() to the end of flush() (field + Lua
+// widgets + SPI push); busy_pct is that time as a share of wall time over
+// the last second. boot.overhead_ms is the total time the splash spent
+// drawing and pushing, i.e. how much it delayed boot.
+// @example
+// local s = ez.display.contour_stats()
+// print(s.desk.fps, s.render_avg_us, s.boot.overhead_ms)
+// @end
+LUA_FUNCTION(l_display_contour_stats) {
+    const contours::Stats& cs = contours::stats();
+    lua_newtable(L);
+    lua_pushinteger(L, cs.frames);        lua_setfield(L, -2, "frames");
+    lua_pushinteger(L, cs.lastRenderUs);  lua_setfield(L, -2, "render_us");
+    lua_pushinteger(L, cs.avgRenderUs);   lua_setfield(L, -2, "render_avg_us");
+    lua_pushinteger(L, cs.maxRenderUs);   lua_setfield(L, -2, "render_max_us");
+    lua_pushboolean(L, contours::tablesInPsram()); lua_setfield(L, -2, "tables_psram");
+
+    lua_newtable(L);
+    lua_pushinteger(L, s_desk.frames);      lua_setfield(L, -2, "frames");
+    lua_pushnumber(L, s_desk.fps);          lua_setfield(L, -2, "fps");
+    lua_pushnumber(L, s_desk.busyPct);      lua_setfield(L, -2, "busy_pct");
+    lua_pushinteger(L, s_desk.lastPushUs);  lua_setfield(L, -2, "push_us");
+    lua_pushinteger(L, s_desk.avgPushUs);   lua_setfield(L, -2, "push_avg_us");
+    lua_pushinteger(L, s_desk.lastFrameUs); lua_setfield(L, -2, "frame_us");
+    lua_pushinteger(L, s_desk.avgFrameUs);  lua_setfield(L, -2, "frame_avg_us");
+    lua_setfield(L, -2, "desk");
+
+    const boot_splash::Stats& bs = boot_splash::stats();
+    lua_newtable(L);
+    lua_pushboolean(L, bs.animated);  lua_setfield(L, -2, "animated");
+    lua_pushboolean(L, bs.active);    lua_setfield(L, -2, "active");
+    lua_pushinteger(L, bs.startMs);   lua_setfield(L, -2, "start_ms");
+    lua_pushinteger(L, bs.endMs);     lua_setfield(L, -2, "end_ms");
+    lua_pushinteger(L, bs.frames);    lua_setfield(L, -2, "frames");
+    uint32_t span = bs.endMs > bs.startMs ? bs.endMs - bs.startMs : 0;
+    lua_pushnumber(L, span ? bs.frames * 1000.0 / span : 0); lua_setfield(L, -2, "fps");
+    lua_pushinteger(L, bs.frames ? bs.renderUs / bs.frames : 0); lua_setfield(L, -2, "render_avg_us");
+    lua_pushinteger(L, bs.frames ? bs.pushUs / bs.frames : 0);   lua_setfield(L, -2, "push_avg_us");
+    lua_pushinteger(L, (bs.renderUs + bs.pushUs) / 1000);        lua_setfield(L, -2, "overhead_ms");
+    lua_setfield(L, -2, "boot");
+
+    lua_newtable(L);
+    lua_pushinteger(L, heap_caps_get_free_size(MALLOC_CAP_INTERNAL)); lua_setfield(L, -2, "internal_free");
+    lua_pushinteger(L, heap_caps_get_free_size(MALLOC_CAP_SPIRAM));   lua_setfield(L, -2, "psram_free");
+    lua_setfield(L, -2, "heap");
+    return 1;
 }
 
 // @lua ez.display.set_brightness(level)
@@ -3142,6 +3332,10 @@ LUA_FUNCTION(l_scene_render_z) {
 static const luaL_Reg display_funcs[] = {
     {"clear",             l_display_clear},
     {"flush",             l_display_flush},
+    {"draw_contours",     l_display_draw_contours},
+    {"contour_accent",    l_display_contour_accent},
+    {"contour_tables_psram", l_display_contour_tables_psram},
+    {"contour_stats",     l_display_contour_stats},
     {"set_brightness",    l_display_set_brightness},
     {"set_font_size",     l_display_set_font_size},
     {"set_font_style",    l_display_set_font_style},

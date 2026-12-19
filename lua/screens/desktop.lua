@@ -232,6 +232,17 @@ local icon_defs = {
 
 -- Register desktop-specific node types
 
+-- Animated contour wallpaper (pref wall_anim, new style only). Cached
+-- here and refreshed in on_enter so draw() doesn't hit NVS every frame.
+local ANIM_MS = 80            -- ~12 fps redraw request rate
+local anim_on = false
+local anim_timer = nil
+
+local function anim_wanted()
+    return ez.display.draw_contours ~= nil
+        and ez.storage.get_pref("wall_anim", "1") ~= "0"
+end
+
 node.register("wallpaper", {
     measure = function(n, max_w, max_h)
         return max_w, max_h
@@ -241,6 +252,12 @@ node.register("wallpaper", {
         -- desktop sits under the global status bar, so the zstack would
         -- otherwise allocate the reduced content area and clip the image.
         -- Draw edge-to-edge; the opaque status bar covers the top strip.
+        -- The contour field replaces both the image and the dark band
+        -- behind the dock (its "desk" row floor dims the dock rows).
+        if n.plain and anim_on then
+            d.draw_contours("desk")
+            return
+        end
         if wallpaper_raw then
             d.draw_bitmap(0, 0, theme.SCREEN_W, theme.SCREEN_H, wallpaper_raw)
         elseif wallpaper_data then
@@ -800,11 +817,38 @@ local function start_refresh()
     end)
 end
 
-function Desktop:on_leave() stop_refresh() end
-function Desktop:on_exit() stop_refresh() end
+-- Redraw requests for the animated wallpaper. Only invalidates while the
+-- Desktop is the top screen and the idle ladder is at stage 0 (not
+-- dimmed, no screensaver, panel on), so the field costs nothing once an
+-- app covers the Desktop or the device idles.
+local function stop_anim()
+    if anim_timer then
+        ez.system.cancel_timer(anim_timer)
+        anim_timer = nil
+    end
+end
+
+local function start_anim()
+    stop_anim()
+    anim_on = desk_style() == "new" and anim_wanted()
+    if not anim_on or not ez.system.set_interval then return end
+    anim_timer = ez.system.set_interval(ANIM_MS, function()
+        local sm = require("ezui.screen")
+        local top = sm.peek and sm.peek()
+        if top and top._def == Desktop and sm.idle_stage == 0 then
+            sm.invalidate()
+        end
+    end)
+end
+
+function Desktop:on_leave() stop_refresh(); stop_anim() end
+function Desktop:on_exit() stop_refresh(); stop_anim() end
 
 function Desktop:on_enter()
     start_refresh()
+    start_anim()
+    -- The field replaces the image entirely; skip decoding it.
+    if anim_on then return end
     math.randomseed(ez.system.millis())
     refresh_wallpaper_prefs()
 
