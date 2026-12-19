@@ -1,25 +1,19 @@
--- Desktop home screen
--- Wallpaper plus either the "new" clock/mesh/dock layout or the
--- "classic" 48px icon row, selected by the desk_style pref.
+-- Desktop home screen: wallpaper (animated contours or an image), big
+-- clock, mesh summary pill, a dock of four tiles and the key-hint bar.
 
 local theme   = require("ezui.theme")
 local node    = require("ezui.node")
 local focus   = require("ezui.focus")
 local text    = require("ezui.text")
-local icons   = require("ezui.icons")
-local shadows = require("ezui.shadows")
 local dl      = require("ezui.dl")
 
--- transparent_status: the desktop draws the wallpaper edge-to-edge, so
--- let the global status bar blend into it via a dithered background
--- instead of the opaque black strip used elsewhere.
-local Desktop = { title = "Desktop", transparent_status = true }
+-- Fullscreen: the desktop draws its own top bar (node name on the left)
+-- over the wallpaper.
+local Desktop = { title = "Desktop", fullscreen = true }
 
 -- Screen geometry
 local W, H = 320, 240
-local ICON_SIZE = 48       -- Native 48px icons (no scaling)
 local COLS = 4
-local ICON_GAP_X = 16
 
 -- Available wallpaper files (on LittleFS at /fs/wallpapers/NAME.jpg)
 local wallpaper_names = {
@@ -86,31 +80,6 @@ local function decode_image_to_raw(image_bytes, fmt)
 end
 
 local gradient_bands = nil
-
--- Pulse highlight: a single cached white round-rect sprite that gets
--- pushed on top of the plate with variable alpha. The display supports
--- true per-pixel alpha blending on sprites (see display.create_sprite),
--- so this is real opacity — not a dither approximation.
-local pulse_sprite = nil
-local pulse_sprite_key = nil  -- "<pw>x<radius>" so we rebuild on geometry change
-local TRANSPARENT_MAGENTA = 0xF81F
-
-local function ensure_pulse_sprite(pw, radius)
-    local key = pw .. "x" .. radius
-    if pulse_sprite and pulse_sprite_key == key then return pulse_sprite end
-    if pulse_sprite and pulse_sprite.destroy then
-        pulse_sprite:destroy()
-    end
-    local size = pw + 4  -- +2px halo margin on each side
-    local s = ez.display.create_sprite(size, size)
-    if not s then return nil end
-    s:set_transparent_color(TRANSPARENT_MAGENTA)
-    s:clear(TRANSPARENT_MAGENTA)
-    s:fill_round_rect(2, 2, pw, pw, radius, ez.display.rgb(255, 255, 255))
-    pulse_sprite = s
-    pulse_sprite_key = key
-    return s
-end
 
 local function build_gradient()
     if gradient_bands then return end
@@ -220,19 +189,16 @@ end
 
 -- Icon definitions: 4 desktop shortcuts
 local icon_defs = {
-    { label = "Messages", icon = icons.mail,    screen = "$screens/chat/messages.lua",
-      solid = "messages20", unread = true },
-    { label = "Contacts", icon = icons.users,   mod = "screens.chat.contacts",
-      solid = "contacts20" },
-    { label = "Map",      icon = icons.globe,   mod = "screens.tools.map_loader",
-      solid = "pin20" },
-    { label = "More",     icon = icons.more_horiz, screen = "$screens/menu.lua",
-      new_label = "Menu", solid = "grid" },
+    { label = "Messages", screen = "$screens/chat/messages.lua",
+      solid = "msg", unread = true },
+    { label = "Contacts", mod = "screens.chat.contacts", solid = "ppl" },
+    { label = "Map",      mod = "screens.tools.map_loader", solid = "map" },
+    { label = "Menu",     screen = "$screens/menu.lua", solid = "grid" },
 }
 
 -- Register desktop-specific node types
 
--- Animated contour wallpaper (pref wall_anim, new style only). Cached
+-- Animated contour wallpaper (pref wall_anim). Cached
 -- here and refreshed in on_enter so draw() doesn't hit NVS every frame.
 -- Contour wallpaper frame rate. The lines drift slowly, so a few frames a
 -- second looks nearly as smooth as 12 fps at a fraction of the CPU cost.
@@ -276,7 +242,7 @@ node.register("wallpaper", {
         -- Draw edge-to-edge; the opaque status bar covers the top strip.
         -- The contour field replaces both the image and the dark band
         -- behind the dock (its "desk" row floor dims the dock rows).
-        if n.plain and anim_on then
+        if anim_on then
             d.draw_contours("desk", contour_time())
             return
         end
@@ -295,144 +261,8 @@ node.register("wallpaper", {
             end
         end
 
-        -- The "new" style puts its own dark backings behind text, so it
-        -- skips the fades and only keeps the shadow under the status bar.
-        if n.plain then
-            shadows.draw_horizontal(d, shadows.top, 0, 0, theme.SCREEN_W)
-            return
-        end
-
-        -- Soft fade over the bottom strip where the icon labels sit so
-        -- bright wallpapers don't wash out the text.
-        local fade_h = shadows.STRIP_SHORT
-        shadows.draw_horizontal(d, shadows.bottom,
-            0, theme.SCREEN_H - fade_h, theme.SCREEN_W)
-
-        -- Matching top shadow that sits under the translucent status bar.
-        -- Drawn here (inside the wallpaper node) so it paints before the
-        -- global status bar renders over it — darkens the wallpaper
-        -- behind the bar so the node ID / clock stay legible without
-        -- making the bar itself fully opaque.
-        shadows.draw_horizontal(d, shadows.top, 0, 0, theme.SCREEN_W)
     end,
 })
-
-node.register("desktop_icon", {
-    focusable = true,
-
-    measure = function(n, max_w, max_h)
-        local slot_w = math.floor((W - ICON_GAP_X * (COLS + 1)) / COLS)
-        theme.set_font("medium_aa")
-        local label_h = theme.font_height()
-        return slot_w, ICON_SIZE + label_h + 4
-    end,
-
-    draw = function(n, d, x, y, w, h)
-        local focused = n._focused
-        local cx = x + math.floor(w / 2)
-
-        theme.set_font("medium_aa")
-        local label = n.label or ""
-        local lw = theme.text_width(label)
-
-        -- Render the icon as layers (bottom to top):
-        --   0. Glowing accent border when focused (concentric round rects).
-        --   1. Rounded-rect plate in the icon's accent colour.
-        --   2. White glyph PNG centred on the plate.
-        --   3. Shared glass shim (gradient + highlight + border).
-        local png = n.icon and n.icon.lg
-        if png then
-            local icon_w = 48
-            local ix = cx - math.floor(icon_w / 2)
-            local iy = y + 2
-
-            local inset  = icons._plate_inset or 4
-            local radius = icons._plate_radius or 8
-            local pw     = icons._plate_size or (icon_w - 2 * inset)
-            local color  = n.icon.color or ez.display.rgb(80, 80, 90)
-
-            -- Pulsing phase for the focused icon. Period ~1.4 s.
-            local phase = 0
-            if focused then
-                local t = ez.system.millis() / 1000.0
-                phase = math.sin(t * 2 * math.pi / 1.4)
-                local screen_mod = require("ezui.screen")
-                screen_mod.invalidate()
-            end
-
-            -- Plate
-            d.fill_round_rect(ix + inset - 1, iy + inset - 1,
-                              pw + 2, pw + 2, radius + 1, color)
-
-            -- Pulse highlight: a cached white round-rect sprite pushed
-            -- on top of the plate with variable alpha so the focused
-            -- icon breathes.
-            if focused then
-                local pulse_hi = (phase + 1) / 2  -- remap -1..+1 to 0..1
-                local hi = ensure_pulse_sprite(pw, radius)
-                if hi then
-                    local alpha = math.floor(40 + 80 * pulse_hi)
-                    hi:push(ix + inset - 2, iy + inset - 2, alpha)
-                end
-            end
-
-            d.draw_png(ix, iy, png)
-
-            if icons._shim then
-                d.draw_png(ix, iy, icons._shim)
-            end
-        end
-
-        -- Label: bold when focused, regular otherwise. 1px black shadow
-        -- for legibility over bright wallpapers.
-        if focused then
-            theme.set_font("medium_aa", "bold")
-            lw = theme.text_width(label)
-        end
-        local lx = cx - math.floor(lw / 2)
-        local ly = y + ICON_SIZE + 3
-        d.draw_text(lx + 1, ly + 1, label, ez.display.rgb(0, 0, 0))
-        d.draw_text(lx, ly, label, ez.display.rgb(230, 230, 235))
-        if focused then
-            theme.set_font("medium_aa")
-        end
-    end,
-
-    on_activate = function(n, key)
-        local ok, ui_sounds = pcall(require, "services.ui_sounds")
-        if ok then ui_sounds.play("button") end
-        if n.on_press then n.on_press() end
-        return "handled"
-    end,
-
-    on_key = function(n, key)
-        if key.special == "LEFT" then
-            focus.prev()
-            return "handled"
-        elseif key.special == "RIGHT" then
-            focus.next()
-            return "handled"
-        end
-        if key.special == "UP" or key.special == "DOWN" then
-            return "handled"
-        end
-        return nil
-    end,
-})
-
--- ---------------------------------------------------------------------------
--- "new" desktop style (pref desk_style): big clock, mesh summary pill,
--- 38px dock tiles and a hint bar. The "classic" style keeps the 48px
--- glass icons above. Both share the wallpaper node, the icon list and
--- the key/touch behaviour.
--- ---------------------------------------------------------------------------
-
-local function desk_style()
-    local v = ez.storage.get_pref("desk_style", "new")
-    if v == "classic" then return "classic" end
-    return "new"
-end
-
 
 local DOW = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" }
 local MON = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
@@ -452,7 +282,7 @@ local function ascii(s)
     return (tostring(s or ""):gsub("[^\32-\126]", "?"))
 end
 
--- Snapshot of everything the new style displays. Polled at most every
+-- Snapshot of everything the desktop displays. Polled at most every
 -- POLL_MS from draw() and from the on_enter interval so a full frame
 -- never hits get_nodes() more than once.
 local POLL_MS = 3000
@@ -561,7 +391,7 @@ node.register("desk_info", {
         -- over any wallpaper.
         dl.font("mono")
         local dy = cy + 32 + 6
-        d.fill_rect(lx - 3, dy - 1, #r.date * 6 + 6, 15, dl.c("INK"))
+        d.fill_rect(lx - 3, dy - 1, theme.text_width(r.date) + 6, theme.font_height() + 2, dl.c("INK"))
         d.draw_text(lx, dy, r.date, dl.c("MINT"))
 
         -- Mesh pill: 26 px, surface 1 with a 1 px line ring, radius 6.
@@ -580,18 +410,18 @@ node.register("desk_info", {
             end
             seg[#seg + 1] = string.format("\u{2212}%d dBm", math.abs(r.rssi))
             if r.rssi > 0 then seg[#seg] = r.rssi .. " dBm" end
-            detail = table.concat(seg, " \u{00B7} ")
+            detail = dl.mono_text(table.concat(seg, " \u{00B7} "))
         end
         dl.font("body")
         local count_w = theme.text_width(count_s)
         local detail_w = 0
         if detail then
-            detail_w = (utf8 and utf8.len(detail) or #detail) * 6
+            dl.font("mono")
+            detail_w = theme.text_width(detail)
         end
         local pw = 8 + 6 + 6 + count_w + (detail and (6 + detail_w) or 0) + 8
         local px = lx - 3
-        d.fill_round_rect(px, py, pw, ph, 6, dl.c("S1"))
-        d.draw_round_rect(px, py, pw, ph, 6, dl.c("LINE"))
+        dl.ring(d, px, py, pw, ph, 5, dl.c("LINE"), dl.c("S1"), 1)
         local ix = px + 8
         local mid = py + ph // 2
         if r.radio_ok then
@@ -605,19 +435,17 @@ node.register("desk_info", {
         ix = ix + count_w + 6
         if detail then
             dl.font("mono")
-            d.draw_text(ix, mid - 7, detail, dl.c("MUTED"))
+            d.draw_text(ix, mid - theme.font_height() // 2, detail, dl.c("MUTED"))
         end
     end,
 })
 
 local TILE = 40        -- dock tile edge (px)
 local TILE_SLOT = 60   -- slot width incl. label
-local TILE_R = 8       -- tile radius
-
--- Dock tile: 40 x 40, radius 8, 20 px solid icon. Resting: surface 1 with
+-- Dock tile: 40 x 40 with 5 px stepped corners, 16 px pixel icon. Resting: surface 1 with
 -- a 1 px line ring and an accent icon. Focused: accent fill and an
 -- accent-ink icon (tiles change fill only, no ring). Label below in
--- Next 11, Medium/muted at rest, Bold/text when focused. Messages shows
+-- Ark 10, muted at rest, bold/text when focused. Messages shows
 -- the unread counter on its top-right corner with a 2 px ink cut-out.
 node.register("desk_tile", {
     focusable = true,
@@ -631,14 +459,14 @@ node.register("desk_tile", {
         local tx = x + (w - TILE) // 2
         local ty = y
         local mint = dl.c("MINT")
-        local fill = focused and mint or dl.c("S1")
-        d.fill_round_rect(tx, ty, TILE, TILE, TILE_R, fill)
-        if not focused then
-            d.draw_round_rect(tx, ty, TILE, TILE, TILE_R, dl.c("LINE"))
+        if focused then
+            dl.box(d, tx, ty, TILE, TILE, 5, mint)
+        else
+            dl.ring(d, tx, ty, TILE, TILE, 5, dl.c("LINE"), dl.c("S1"), 1)
         end
         if n.solid then
-            dl.icon(d, n.solid, tx + 10, ty + 10,
-                focused and dl.c("MINT_INK") or mint, fill)
+            dl.icon(d, n.solid, tx + 12, ty + 12,
+                focused and dl.c("MINT_INK") or mint)
         end
 
         local unread = n.badge and n.badge() or 0
@@ -693,13 +521,11 @@ local HINTS = {
 -- ---------------------------------------------------------------------------
 
 function Desktop:build(state)
-    local style = desk_style()
     local row_icons = {}
     for _, def in ipairs(icon_defs) do
         row_icons[#row_icons + 1] = {
-            type = style == "new" and "desk_tile" or "desktop_icon",
-            label = (style == "new" and def.new_label) or def.label,
-            icon = def.icon,
+            type = "desk_tile",
+            label = def.label,
             solid = def.solid,
             badge = def.unread and function() return get_info().unread or 0 end or nil,
             on_press = function()
@@ -717,55 +543,28 @@ function Desktop:build(state)
         }
     end
 
-    -- The new style draws its own 20 px top bar, so it runs fullscreen
-    -- and the global status bar (with its centred title) stays hidden.
-    Desktop.fullscreen = (style == "new")
-    if style == "new" then
-        -- Four 60 px slots spread across 288 px (body inset 12 + dock
-        -- padding 4 on each side).
-        local gap = (W - 32 - COLS * TILE_SLOT) // (COLS - 1)
-        local r = get_info()
-        return {
-            type = "zstack",
-            children = {
-                { type = "wallpaper", plain = true },
-                {
-                    type = "vbox", gap = 0, children = {
-                        { type = "dl_top_bar", label = r.name, no_line = true,
-                          mesh_count = r.radio_ok and r.count or nil },
-                        { type = "desk_info" },
-                        { type = "spacer", grow = 1 },
-                        {
-                            type = "hbox",
-                            gap = gap,
-                            padding = { 0, 16, 0, 16 },
-                            children = row_icons,
-                        },
-                        { type = "spacer", h = 6, grow = 0 },
-                        { type = "dl_hint_bar", hints = HINTS },
-                    },
-                },
-            },
-        }
-    end
-
+    -- Four 60 px slots spread across 288 px (body inset 12 + dock
+    -- padding 4 on each side).
+    local gap = (W - 32 - COLS * TILE_SLOT) // (COLS - 1)
+    local r = get_info()
     return {
         type = "zstack",
         children = {
             { type = "wallpaper" },
-
-            -- Icons anchored near the bottom of the wallpaper, with the
-            -- global status bar taking the top strip.
             {
                 type = "vbox", gap = 0, children = {
+                    { type = "dl_top_bar", label = r.name, no_line = true,
+                      mesh_count = r.radio_ok and r.count or nil },
+                    { type = "desk_info" },
                     { type = "spacer", grow = 1 },
                     {
                         type = "hbox",
-                        gap = ICON_GAP_X,
-                        padding = { 0, ICON_GAP_X, 0, ICON_GAP_X },
+                        gap = gap,
+                        padding = { 0, 16, 0, 16 },
                         children = row_icons,
                     },
-                    { type = "spacer", h = 12, grow = 0 },
+                    { type = "spacer", h = 6, grow = 0 },
+                    { type = "dl_hint_bar", hints = HINTS },
                 },
             },
         },
@@ -809,7 +608,7 @@ local function advance_wallpaper_name()
     return pick
 end
 
--- The new style shows data the global status poll doesn't track (node
+-- The desktop shows data the global status poll doesn't track (node
 -- count, RSSI, unread). Re-poll on an interval and redraw only when
 -- something visible changed.
 local refresh_timer = nil
@@ -823,7 +622,7 @@ end
 
 local function start_refresh()
     stop_refresh()
-    if desk_style() ~= "new" or not ez.system.set_interval then return end
+    if not ez.system.set_interval then return end
     local last = info_key(get_info(true))
     refresh_timer = ez.system.set_interval(POLL_MS, function()
         local k = info_key(get_info(true))
@@ -852,7 +651,7 @@ end
 
 local function start_anim()
     stop_anim()
-    anim_on = desk_style() == "new" and anim_wanted()
+    anim_on = anim_wanted()
     if not anim_on or not ez.system.set_interval then return end
     anim_timer = ez.system.set_interval(anim_ms(), function()
         local sm = require("ezui.screen")

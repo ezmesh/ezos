@@ -24,7 +24,8 @@ local focus_mod = require("ezui.focus")
 local dl        = require("ezui.dl")
 local text_mod  = require("ezui.text")
 
-local Menu = { title = "Menu" }
+-- Fullscreen: the menu draws its own top bar and tab strip.
+local Menu = { title = "Menu", fullscreen = true }
 
 -- Transient key for "last place the user was at in the menu" — the
 -- focused item, the scroll offset, and the active tab.
@@ -269,167 +270,6 @@ local CATEGORIES = {
     },
 }
 
--- ---------------------------------------------------------------------------
--- Scrollable tab bar node
---
--- Modeled on the Messages screen's tab_bar (full-width SURFACE strip,
--- ACCENT underline on the active tab, BORDER hairline at the bottom)
--- but with two changes:
---   * tabs are sized to their label width plus padding, not split
---     equally, so longer labels stay readable;
---   * a horizontal scroll offset shifts the strip when the active tab
---     would otherwise sit off-screen. The offset is recomputed every
---     draw so a tab change always brings the new tab into view, and
---     it stays clamped to the natural [0 .. content_w - viewport_w]
---     range so we don't paint a gap at either end.
--- The node itself is non-focusable; the host screen handles LEFT /
--- RIGHT to advance the active index, then triggers a rebuild and the
--- node redraws with the new selection.
--- ---------------------------------------------------------------------------
-
-local TAB_PAD_X      = 12   -- horizontal padding inside each tab
-local TAB_GAP        = 0    -- gap between adjacent tabs (0 keeps the
-                            -- underline strip continuous)
-local TAB_BAR_FONT   = "medium_aa"
--- Strip height: 22 px feels right with the trackball, but on a
--- touch device the same strip is too narrow to hit reliably. Bump
--- to MIN_TARGET_H when the GT911 is up so a finger gets a row that
--- matches the rest of the touch-friendly UI.
-local TAB_BAR_HEIGHT_KEYS  = 22
-local TAB_BAR_HEIGHT_TOUCH = 32
-
-if not node_mod.handler("scroll_tab_bar") then
-    -- Compute per-tab pixel widths from the label list. Returns the
-    -- accumulated array so a draw can find each tab's x-range with a
-    -- single subtraction.
-    local function compute_widths(tabs)
-        theme.set_font(TAB_BAR_FONT)
-        local widths = {}
-        local total = 0
-        for i, label in ipairs(tabs) do
-            local lw = theme.text_width(label)
-            local tw = lw + TAB_PAD_X * 2
-            widths[i] = tw
-            total = total + tw + (i < #tabs and TAB_GAP or 0)
-        end
-        return widths, total
-    end
-
-    node_mod.register("scroll_tab_bar", {
-        measure = function(n, max_w, max_h)
-            local touch_input = require("ezui.touch_input")
-            local h = touch_input.touch_enabled()
-                and TAB_BAR_HEIGHT_TOUCH
-                or  TAB_BAR_HEIGHT_KEYS
-            return max_w, h
-        end,
-
-        draw = function(n, d, x, y, w, h)
-            local tabs   = n.tabs   or {}
-            local active = n.active or 1
-            if #tabs == 0 then return end
-
-            local widths, total = compute_widths(tabs)
-            local max_scroll = math.max(0, total - w)
-
-            -- Auto-scroll-to-active: keep the active tab on screen
-            -- when LEFT/RIGHT cycles past the viewport edge. We only
-            -- run this when `n._scroll_dirty` is set (the field is
-            -- set by the host screen on _set_tab() and after the
-            -- first build). A user finger drag intentionally moves
-            -- the strip away from the active tab, so this block must
-            -- NOT run on every frame -- otherwise the next render
-            -- would snap the scroll back and the drag would feel
-            -- broken.
-            local scroll = n._scroll or 0
-            if n._scroll_dirty then
-                local active_x = 0
-                for i = 1, active - 1 do
-                    active_x = active_x + widths[i] + TAB_GAP
-                end
-                local active_w = widths[active] or 0
-                if active_x + active_w > scroll + w then
-                    scroll = active_x + active_w - w
-                end
-                if active_x < scroll then
-                    scroll = active_x
-                end
-                n._scroll_dirty = nil
-            end
-            -- Always re-clamp -- the user's drag handler may have
-            -- pushed scroll past the new bounds if widths shrunk
-            -- between rebuilds.
-            if scroll < 0 then scroll = 0 end
-            if scroll > max_scroll then scroll = max_scroll end
-            n._scroll = scroll
-
-            -- Backdrop: full-width SURFACE behind every tab so the
-            -- inactive labels read as part of the same strip even when
-            -- the active underline is the only colour accent.
-            d.fill_rect(x, y, w, h, theme.color("SURFACE"))
-
-            theme.set_font(TAB_BAR_FONT)
-            local fh = theme.font_height()
-            local cx = x - scroll
-            for i, label in ipairs(tabs) do
-                local tw = widths[i]
-                -- Skip tabs entirely off-screen on either side; we
-                -- still need to walk the index to keep cx aligned.
-                local tab_right = cx + tw
-                if tab_right > x and cx < x + w then
-                    local lw = theme.text_width(label)
-                    local lx = cx + math.floor((tw - lw) / 2)
-                    local ly = y + math.floor((h - fh) / 2)
-                    if i == active then
-                        d.draw_text(lx, ly, label, theme.color("TEXT"))
-                        d.fill_rect(cx + 4, y + h - 2, tw - 8, 2,
-                            theme.color("ACCENT"))
-                    else
-                        d.draw_text(lx, ly, label, theme.color("TEXT_MUTED"))
-                    end
-                end
-                cx = cx + tw + TAB_GAP
-            end
-
-            -- BORDER hairline at the bottom, drawn last so the active
-            -- accent underline still reads above it.
-            d.fill_rect(x, y + h - 1, w, 1, theme.color("BORDER"))
-
-            -- Edge gradients to hint at scrollable content. Cheap
-            -- single-pixel SURFACE_ALT seam on whichever side has more
-            -- tabs hidden.
-            if scroll > 0 then
-                d.fill_rect(x, y, 1, h - 1, theme.color("BORDER"))
-            end
-            if scroll < max_scroll then
-                d.fill_rect(x + w - 1, y, 1, h - 1, theme.color("BORDER"))
-            end
-        end,
-    })
-end
-
-local function build_tab_strip(menu_self, active_idx)
-    -- Persist the strip node on the screen instance so the touch
-    -- handler attached at on_enter can read its drawn rect (_x/_y/
-    -- _ah) and current scroll offset (_scroll). Without persistence
-    -- every rebuild would orphan the previous node and the touch
-    -- handler would point at stale geometry.
-    if not menu_self._tab_strip_node then
-        local labels = {}
-        for i, c in ipairs(CATEGORIES) do labels[i] = c.label end
-        menu_self._tab_strip_node = {
-            type = "scroll_tab_bar",
-            tabs = labels,
-            -- First draw should auto-centre on whatever tab the
-            -- transient store restored, even if no _set_tab call has
-            -- happened in this open.
-            _scroll_dirty = true,
-        }
-    end
-    menu_self._tab_strip_node.active = active_idx
-    return menu_self._tab_strip_node
-end
-
 -- Installed packages (services.packages) are appended to the tab
 -- named by their manifest `category`; anything that doesn't match a
 -- tab id lands under Apps. A broken registry must never take the menu
@@ -456,17 +296,12 @@ local function package_entries(cat_id)
 end
 
 -- ---------------------------------------------------------------------------
--- "new" style (desk_style pref, shared with the Desktop): the Menu board
--- of the design proposal. 20 px top bar with back + title, a Cozette tab
--- strip, 28 px rows with a solid icon tile, title, grey current value and
--- a chevron, and the key-hint bar. "classic" keeps the layout above.
+-- Menu board of the design language: top bar with back + title, a mono
+-- tab strip, 28 px rows (icon tile, title, grey current value, chevron)
+-- and the key-hint bar.
 -- ---------------------------------------------------------------------------
 
-local function new_style()
-    return ez.storage.get_pref("desk_style", "new") ~= "classic"
-end
-
-local STRIP_H    = 20
+local function strip_h() return theme.M.TOP_H end
 local STRIP_PAD  = 6    -- horizontal padding on each side of a label
 
 -- Current value shown right-aligned on a row, for settings where it is
@@ -505,15 +340,17 @@ local VALUES = {
 if not node_mod.handler("dl_tab_strip") then
     node_mod.register("dl_tab_strip", {
         measure = function(n, max_w, max_h)
-            return max_w, STRIP_H
+            return max_w, strip_h()
         end,
         draw = function(n, d, x, y, w, h)
             d.fill_rect(x, y, w, h, dl.c("INK"))
             d.draw_hline(x, y + h - 1, w, dl.c("LINE"))
             local tabs = n.tabs or {}
             local widths, total = {}, 0
+            dl.font("mono")
+            local ty = y + (h - 1 - theme.font_height()) // 2
             for i, t in ipairs(tabs) do
-                widths[i] = #t * 6 + STRIP_PAD * 2
+                widths[i] = theme.text_width(t) + STRIP_PAD * 2
                 total = total + widths[i]
             end
             n._widths = widths
@@ -536,11 +373,11 @@ if not node_mod.handler("dl_tab_strip") then
                 local tw = widths[i]
                 if cx + tw > x and cx < x + w then
                     if i == active then
-                        d.draw_text(cx + STRIP_PAD, y + 3, t, dl.c("MINT"))
+                        d.draw_text(cx + STRIP_PAD, ty, t, dl.c("MINT"))
                         d.fill_rect(cx + STRIP_PAD, y + h - 3, tw - STRIP_PAD * 2, 2,
                             dl.c("MINT"))
                     else
-                        d.draw_text(cx + STRIP_PAD, y + 3, t, dl.c("MUTED"))
+                        d.draw_text(cx + STRIP_PAD, ty, t, dl.c("MUTED"))
                     end
                 end
                 cx = cx + tw
@@ -548,37 +385,25 @@ if not node_mod.handler("dl_tab_strip") then
         end,
     })
 
-    -- One 28 px row. Focus: surface 2 fill with a 2 px inset accent ring
-    -- (radius 4); the icon tile then switches to an accent fill.
+    -- One row (28 px, 34 in Large text). Focus: S2 fill with a 2 px
+    -- accent ring; the icon tile then switches to an accent fill.
     node_mod.register("dl_menu_row", {
         focusable = true,
         measure = function(n, max_w, max_h)
-            return max_w, dl.ROW_H
+            return max_w, theme.M.ROW_H
         end,
         draw = function(n, d, x, y, w, h)
             local focused = n._focused
             local rx, rw = x + 4, w - 8
-            local bg = dl.c("INK")
-            if focused then
-                bg = dl.c("S2")
-                d.fill_round_rect(rx, y + 1, rw, h - 2, 4, dl.c("MINT"))
-                d.fill_round_rect(rx + 2, y + 3, rw - 4, h - 6, 3, bg)
-            end
-            -- Icon tile 22 x 22, radius 4.
-            local ix, iy = rx + 6, y + 3
-            local tile = focused and dl.c("MINT") or dl.c("S1")
-            d.fill_round_rect(ix, iy, 22, 22, 4, tile)
-            local fg = focused and dl.c("MINT_INK") or dl.c("MINT")
-            local drew = n.solid and dl.icon(d, n.solid, ix + 3, iy + 3, fg, tile)
-            if not drew and n.icon and n.icon.sm then
-                d.draw_png(ix + 3, iy + 3, n.icon.sm)
-            end
+            if focused then dl.focus_box(d, rx, y + 1, rw, h - 2, 2) end
+            local ts = theme.M.TILE
+            local ix = rx + 6
+            dl.icon_tile(d, n.solid or n.icon or "grid", ix, y + (h - ts) // 2, focused, ts)
 
             -- Chevron and value, right-aligned.
-            dl.font("mono")
-            local cx = rx + rw - 8 - 6
-            d.draw_text(cx, y + 7, "\u{203A}", dl.c("MUTED"))
-            local right = cx - 6
+            local cx = rx + rw - 8 - 4
+            dl.chevron(d, cx, y + h // 2 - 2, focused and dl.c("MINT") or dl.c("MUTED"))
+            local right = cx - 8
             if n.value and n.value ~= "" then
                 dl.font("body")
                 local v = n.value
@@ -591,7 +416,7 @@ if not node_mod.handler("dl_tab_strip") then
             end
 
             dl.font("body")
-            local tx = ix + 22 + 8
+            local tx = ix + ts + 8
             local title = n.title or ""
             if theme.text_width(title) > right - tx then
                 title = text_mod.truncate(title, right - tx)
@@ -624,7 +449,10 @@ function Menu:_build_new(state, active_idx)
     self._tab_strip_node.active = active_idx
 
     local rows = {}
-    for _, entry in ipairs(active_cat.entries) do
+    local entries = {}
+    for _, e in ipairs(active_cat.entries) do entries[#entries + 1] = e end
+    for _, e in ipairs(package_entries(active_cat.id)) do entries[#entries + 1] = e end
+    for _, entry in ipairs(entries) do
         local item = self:_make_item(entry)
         local vf = VALUES[entry.title]
         local ok, v = false, nil
@@ -640,8 +468,7 @@ function Menu:_build_new(state, active_idx)
         }
     end
 
-    -- DESK_HINT is the design's ink (#0A0E10).
-    return ui.vbox({ gap = 0, bg = "DESK_HINT" }, {
+    return ui.vbox({ gap = 0, bg = "INK" }, {
         { type = "dl_top_bar", back = true, title = "Menu",
           mesh_count = (ez.mesh and ez.mesh.is_initialized and ez.mesh.is_initialized()
               and ez.mesh.get_node_count) and ez.mesh.get_node_count() or nil },
@@ -653,43 +480,9 @@ function Menu:_build_new(state, active_idx)
 end
 
 function Menu:build(state)
-    local is_new = new_style()
-    -- The new style draws its own top bar, so it hides the global one.
-    Menu.fullscreen = is_new
-    if is_new then
-        local idx = state.tab_idx or 1
-        if idx < 1 or idx > #CATEGORIES then idx = 1 end
-        return self:_build_new(state, idx)
-    end
-    if self._tab_strip_node and self._tab_strip_node.type ~= "scroll_tab_bar" then
-        self._tab_strip_node = nil
-    end
-    local items = {}
-    items[#items + 1] = ui.title_bar("Menu", { back = true })
-
-    local active_idx = state.tab_idx or 1
-    if active_idx < 1 or active_idx > #CATEGORIES then active_idx = 1 end
-    local active_cat = CATEGORIES[active_idx]
-
-    items[#items + 1] = build_tab_strip(self, active_idx)
-
-    -- The tab strip already labels the current category, so the
-    -- old in-list section header would just repeat what's pinned a
-    -- few pixels above. Skip it and let the first row sit flush
-    -- against the tab bar's bottom border.
-    local content_items = {}
-    for _, entry in ipairs(active_cat.entries) do
-        content_items[#content_items + 1] = self:_make_item(entry)
-    end
-    for _, entry in ipairs(package_entries(active_cat.id)) do
-        content_items[#content_items + 1] = self:_make_item(entry)
-    end
-
-    local content = ui.vbox({ gap = 0 }, content_items)
-    items[#items + 1] = ui.scroll(
-        { grow = 1, scroll_offset = state.scroll or 0 }, content)
-
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    local idx = state.tab_idx or 1
+    if idx < 1 or idx > #CATEGORIES then idx = 1 end
+    return self:_build_new(state, idx)
 end
 
 function Menu.initial_state()
