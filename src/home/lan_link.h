@@ -7,7 +7,9 @@
 //   the owner-signed peer keys from #185 are not implemented yet.
 // - Every new packet heard over RF that this node would repeat (FLOOD) is
 //   sent to all live peers. DIRECT packets whose next hop is a peer's path
-//   hash go to that peer only. Packets this node originates are shared too.
+//   hash go to that peer only; DIRECT packets on their last hop (empty
+//   path) go to all peers, which only handle them locally. Packets this
+//   node originates are shared too.
 // - LAN packets enter MeshCore through injectLanPacket(): same seen-table,
 //   never forwarded back to the LAN, FLOOD repeats wait a random delay and
 //   are dropped if the packet is heard over RF meanwhile.

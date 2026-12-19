@@ -209,9 +209,19 @@ void onRfHeard(const uint8_t* raw, size_t len, const MeshPacket& pkt, const RxMe
         }
         return;
     }
-    // DIRECT: hand over only when the next hop is a peer's path hash.
+    // DIRECT with an empty path is on its last hop: its destination is
+    // whoever hears it. Bridged nodes act as one node, so a peer may be
+    // that destination (e.g. a DM reply to the peer's companion app whose
+    // return path ended at this node). Peers handle these locally and
+    // never repeat them.
     uint8_t hs = pkt.pathHashSize ? pkt.pathHashSize : 1;
-    if (pkt.pathLen < hs) return;
+    if (pkt.pathLen < hs) {
+        for (auto& p : g_peers) {
+            if (p.used && live(p, now)) sendPacketTo(p, raw, len, meta.rssi, meta.snr, 0);
+        }
+        return;
+    }
+    // Otherwise hand over only when the next hop is a peer's path hash.
     if (memcmp(pkt.path, g_mesh->getIdentity().getPublicKey(), hs) == 0) return;  // ours
     for (auto& p : g_peers) {
         if (p.used && p.helloSeen && live(p, now) && memcmp(pkt.path, p.pub, hs) == 0) {

@@ -1092,8 +1092,8 @@ LAN link (phase 5, `src/home/lan_link.cpp`): home nodes sharing a secret
 (`link <secret>` on the UART) bridge packets over UDP 5001, found via
 mDNS `_ezhome._tcp`. Frame format and HMAC-SHA256 auth with replay
 window live in `src/home/link_proto.h`. New RF packets that would be
-repeated (and DIRECT packets whose next hop is a peer's hash, and our
-own sends) go to peers; LAN packets enter `MeshCore::injectLanPacket()`,
+repeated, DIRECT packets whose next hop is a peer's hash or whose path
+is empty (last hop), and our own sends go to peers; LAN packets enter `MeshCore::injectLanPacket()`,
 share the seen-table, never go back to the LAN, and their FLOOD repeat
 waits 0.8-1.6 s in a `relay::DelayedTxQueue` that drops it if the packet
 is heard over RF first (`src/mesh/relay_logic.h`). Per-peer token-bucket
