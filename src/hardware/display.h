@@ -4,6 +4,15 @@
 #include <LovyanGFX.hpp>
 #include "../config.h"
 
+// Default SPI write clock for the ST7789, in MHz. Overridden at boot by
+// the NVS pref `disp_spi_mhz` (namespace lua_storage). The ESP32-S3 SPI
+// clock is APB (80 MHz) divided by an integer, so only 80, 40, 26.67,
+// 20, ... MHz are reachable; LovyanGFX rounds any request down to the
+// next reachable value (60 -> 40).
+#ifndef EZ_DISP_SPI_MHZ
+#define EZ_DISP_SPI_MHZ 40
+#endif
+
 // LovyanGFX display configuration for T-Deck Plus (ST7789)
 class LGFX : public lgfx::LGFX_Device {
     lgfx::Panel_ST7789 _panel_instance;
@@ -65,6 +74,14 @@ public:
         }
 
         setPanel(&_panel_instance);
+    }
+
+    // Change the SPI write clock. Must be called before init(): Bus_SPI
+    // computes its clock divider in init() from this config value.
+    void setWriteFreq(uint32_t hz) {
+        auto cfg = _bus_instance.config();
+        cfg.freq_write = hz;
+        _bus_instance.config(cfg);
     }
 };
 
@@ -238,6 +255,11 @@ public:
     void flush();
     void setBrightness(uint8_t level);  // 0-255
 
+    // SPI write clock: the MHz value requested (pref/build flag) and the
+    // clock actually produced by the APB/n divider.
+    uint32_t spiRequestedMhz() const { return _spiRequestedMhz; }
+    uint32_t spiEffectiveHz() const { return _spiEffectiveHz; }
+
     // Text rendering
     void drawText(int x, int y, const char* text, uint16_t color = Colors::TEXT);
     void drawTextCentered(int y, const char* text, uint16_t color = Colors::TEXT);
@@ -353,6 +375,7 @@ public:
     size_t getCapturedTextJSON(char* buffer, size_t maxSize);
 
 private:
+    static int readLuaPrefInt(const char* key, int def);
     LGFX _lcd;
     LGFX_Sprite _buffer;
     bool _initialized = false;
@@ -404,6 +427,9 @@ private:
             struct { int16_t x, y; } pixel;                         // DRAW_PIXEL
         };
     };
+
+    uint32_t _spiRequestedMhz = EZ_DISP_SPI_MHZ;
+    uint32_t _spiEffectiveHz = 0;
 
     // Text capture state
     bool _textCaptureEnabled = false;

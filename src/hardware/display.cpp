@@ -26,6 +26,7 @@
 #include "../fonts/InterAA17BoldItalic.h"
 #include "aa_font.h"
 #include "../config.h"
+#include <Preferences.h>
 
 // Build a shared `aa_font::Font` view over each generated header. The per-
 // header Glyph layout matches aa_font::Glyph byte-for-byte, so we cast the
@@ -101,12 +102,59 @@ static const FontMetrics FONT_METRICS[] = {
 Display::Display() : _buffer(&_lcd) {
 }
 
+// Read an integer-valued Lua pref from NVS before Lua is up. Lua's
+// ez.storage.set_pref stores numbers as integers and strings as PT_STR
+// depending on what the caller passed, so accept both.
+int Display::readLuaPrefInt(const char* key, int def) {
+    Preferences p;
+    if (!p.begin("lua_storage", true)) return def;
+    int v = def;
+    if (p.isKey(key)) {
+        switch (p.getType(key)) {
+            case PT_I8:  v = p.getChar(key, def); break;
+            case PT_U8:  v = p.getUChar(key, def); break;
+            case PT_I16: v = p.getShort(key, def); break;
+            case PT_U16: v = p.getUShort(key, def); break;
+            case PT_I32: v = p.getInt(key, def); break;
+            case PT_U32: v = (int)p.getUInt(key, def); break;
+            case PT_STR: {
+                String s = p.getString(key, "");
+                if (s.length() > 0) v = s.toInt();
+                break;
+            }
+            default: break;
+        }
+    }
+    p.end();
+    return v;
+}
+
+// Mirror of LovyanGFX's FreqToClockDiv(): SPI clock = APB / ((pre+1)*(n+1)),
+// so requests are rounded down to APB/n. Used only for reporting.
+static uint32_t effectiveSpiHz(uint32_t apb, uint32_t hz) {
+    if (apb <= hz) return apb;
+    uint32_t n = apb / (1 + hz);
+    uint32_t pre = n / 64u;
+    n = n / (pre + 1);
+    return apb / ((pre + 1) * (n + 1));
+}
+
 bool Display::init() {
     if (_initialized) {
         return true;
     }
 
     Serial.println("Display: Starting LCD init...");
+
+    // SPI write clock: pref disp_spi_mhz (40/60/80) overrides the build
+    // default. Anything else falls back to the default.
+    int mhz = readLuaPrefInt("disp_spi_mhz", EZ_DISP_SPI_MHZ);
+    if (mhz != 40 && mhz != 60 && mhz != 80) mhz = EZ_DISP_SPI_MHZ;
+    _spiRequestedMhz = (uint32_t)mhz;
+    _lcd.setWriteFreq((uint32_t)mhz * 1000000u);
+    _spiEffectiveHz = effectiveSpiHz(getApbFrequency(), (uint32_t)mhz * 1000000u);
+    Serial.printf("Display: SPI write clock %d MHz requested, %lu Hz effective\n",
+                  mhz, (unsigned long)_spiEffectiveHz);
 
     // Initialize the LCD
     _lcd.init();
