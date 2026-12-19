@@ -38,15 +38,15 @@
 -- continuous stroke rather than a chain of dots.
 
 local ui         = require("ezui")
+local dl         = require("ezui.dl")
 local node       = require("ezui.node")
 local theme      = require("ezui.theme")
 local screen_mod = require("ezui.screen")
 
--- fullscreen=true drops the global status bar so the canvas can claim
--- the entire 240 px panel height. The title bar (with the Back hint)
--- still draws inside the screen vbox; toggling H also hides the
--- header strip for an even bigger surface.
-local Paint = { title = "Paint", fullscreen = true }
+-- With the toolbar shown, the global top bar draws back + "Paint" like
+-- every other screen. H hides the toolbar and sets `fullscreen` (read by
+-- ezui.screen every frame) so the canvas can claim the full 240 px.
+local Paint = { title = "Paint", fullscreen = false }
 
 -- ---------------------------------------------------------------------------
 -- Constants
@@ -240,13 +240,18 @@ if not node.handler("paint_header") then
     -- the colour scheme so the current tool reads as pressed. Size
     -- comes from the caller because touch-mode and key-mode use
     -- different button geometries.
-    local function draw_button(d, bx, by, bw, bh, label, active, font)
-        local bg     = active and theme.color("ACCENT") or theme.color("SURFACE_ALT")
-        local fg     = active and theme.color("BG")     or theme.color("TEXT")
-        local border = active and theme.color("ACCENT") or theme.color("BORDER")
-        d.fill_rect(bx, by, bw, bh, bg)
-        d.draw_rect(bx, by, bw, bh, border)
-        theme.set_font(font or "small_aa")
+    -- Stepped design-language buttons: accent fill + accent ink when
+    -- active, S2 fill otherwise, MUTED label when disabled.
+    local function draw_button(d, bx, by, bw, bh, label, active, font, disabled)
+        local fg
+        if active then
+            dl.box(d, bx, by, bw, bh, 2, dl.c("ACCENT"))
+            fg = dl.c("ACCENT_INK")
+        else
+            dl.box(d, bx, by, bw, bh, 2, dl.c(disabled and "S1" or "S2"))
+            fg = dl.c(disabled and "MUTED" or "TEXT")
+        end
+        theme.set_font(font or "ark12")
         local fh = theme.font_height()
         local lw = theme.text_width(label)
         d.draw_text(bx + (bw - lw) // 2,
@@ -259,8 +264,8 @@ if not node.handler("paint_header") then
             return max_w, header_height()
         end,
         draw = function(n, d, x, y, w, h)
-            d.fill_rect(x, y, w, h, theme.color("SURFACE"))
-            d.fill_rect(x, y + h - 1, w, 1, theme.color("BORDER"))
+            d.fill_rect(x, y, w, h, dl.c("INK"))
+            d.fill_rect(x, y + h - 1, w, 1, dl.c("LINE"))
 
             -- Pick row geometry per input mode. In touch mode the
             -- toolbar buttons grow above MIN_TARGET_H = 32 px (we
@@ -273,7 +278,7 @@ if not node.handler("paint_header") then
             local big = ti.touch_enabled()
             local btn_w   = big and 32 or 18
             local btn_h   = big and 36 or 14
-            local font    = big and "medium_aa" or "small_aa"
+            local font    = big and "ark16" or "ark12"
             local sw      = big and 22 or 18    -- palette swatch width
             local sh      = big and 14 or 14    -- palette swatch visual height
             local row2_h  = big and 32 or 14    -- palette/brush hit zone height
@@ -311,7 +316,7 @@ if not node.handler("paint_header") then
             local zoom_label = string.format("%dx", n.zoom or 1)
             local zlw = theme.text_width(zoom_label)
             d.draw_text(cursor_x + 2, row1_y + (btn_h - fh) // 2,
-                zoom_label, theme.color("TEXT"))
+                zoom_label, dl.c("TEXT"))
             cursor_x = cursor_x + zlw + 6
             local zoom_out = { x = cursor_x, y = row1_y, w = btn_w, h = btn_h, dir = -1 }
             draw_button(d, zoom_out.x, zoom_out.y, btn_w, btn_h, "-", false, font)
@@ -320,31 +325,23 @@ if not node.handler("paint_header") then
 
             -- Undo. Disabled-look when there's nothing on the stack.
             local can_undo = (n.undo_depth or 0) > 0
-            local undo_bg = can_undo and theme.color("SURFACE_ALT") or theme.color("SURFACE")
-            local undo_fg = can_undo and theme.color("TEXT") or theme.color("TEXT_MUTED")
-            d.fill_rect(cursor_x, row1_y, btn_w, btn_h, undo_bg)
-            d.draw_rect(cursor_x, row1_y, btn_w, btn_h, theme.color("BORDER"))
-            theme.set_font(font)
-            local ulw = theme.text_width("U")
-            d.draw_text(cursor_x + (btn_w - ulw) // 2,
-                row1_y + (btn_h - fh) // 2, "U", undo_fg)
+            draw_button(d, cursor_x, row1_y, btn_w, btn_h, "U", false, font,
+                not can_undo)
             n._undo_cell = {
                 x = cursor_x, y = row1_y, w = btn_w, h = btn_h,
                 enabled = can_undo,
             }
             cursor_x = cursor_x + btn_w + 8
 
-            -- Right-aligned canvas-size readout. Just a mute reminder
-            -- of how big the surface is; the toolbar itself carries
-            -- all the interactive state.
-            theme.set_font("small_aa")
+            -- Right-aligned key reminder for the shortcuts that have no
+            -- toolbar button (canvas size lives in the Alt+M menu).
+            dl.font("mono")
             local sfh = theme.font_height()
-            local size_text = string.format("%dx%d",
-                n.canvas_w or 0, n.canvas_h or 0)
+            local size_text = "H hide  Alt+M"
             local stw = theme.text_width(size_text)
-            d.draw_text(x + w - stw - 6,
+            if x + w - stw - 6 >= cursor_x then d.draw_text(x + w - stw - 6,
                 row1_y + (btn_h - sfh) // 2,
-                size_text, theme.color("TEXT_MUTED"))
+                size_text, dl.c("MUTED")) end
 
             -- ----- Row 2: palette + brush-size selector -----
             local row2_y = row1_y + btn_h + 4
@@ -360,8 +357,9 @@ if not node.handler("paint_header") then
                 d.fill_rect(sx, visual_y, sw, sh,
                     ez.display.rgb(p[1], p[2], p[3]))
                 if i == n.color_idx then
-                    d.draw_rect(sx - 1, visual_y - 1, sw + 2, sh + 2,
-                        theme.color("ACCENT"))
+                    -- 2 px accent frame around the active swatch.
+                    d.draw_rect(sx - 2, visual_y - 2, sw + 4, sh + 4, dl.c("ACCENT"))
+                    d.draw_rect(sx - 1, visual_y - 1, sw + 2, sh + 2, dl.c("ACCENT"))
                 end
                 palette_cells[i] = {
                     x = sx, y = row2_y, w = sw, h = row2_h, idx = i,
@@ -379,19 +377,21 @@ if not node.handler("paint_header") then
             local visual_y = row2_y + (row2_h - visual_h) // 2
             for i, r in ipairs(sizes) do
                 local cx = cells_x + (i - 1) * (cell_w + 2)
-                d.fill_rect(cx, visual_y, cell_w, visual_h,
-                    theme.color("SURFACE_ALT"))
+                if i == n.brush_idx then
+                    dl.ring(d, cx, visual_y, cell_w, visual_h, 2,
+                        dl.c("ACCENT"), dl.c("S2"), 2)
+                else
+                    dl.box(d, cx, visual_y, cell_w, visual_h, 2, dl.c("S2"))
+                end
                 local dot_x = cx + cell_w // 2
                 local dot_y = visual_y + visual_h // 2
                 local dot_color = (i == n.brush_idx)
-                    and theme.color("ACCENT")
-                    or  theme.color("TEXT")
-                d.fill_circle(dot_x, dot_y,
-                    math.min(r, visual_h // 2 - 1), dot_color)
-                if i == n.brush_idx then
-                    d.draw_rect(cx - 1, visual_y - 1,
-                        cell_w + 2, visual_h + 2, theme.color("ACCENT"))
-                end
+                    and dl.c("ACCENT")
+                    or  dl.c("TEXT")
+                -- Square brush preview (nothing is antialiased).
+                local side = math.min(r * 2, visual_h - 6)
+                if side < 2 then side = 2 end
+                d.fill_rect(dot_x - side // 2, dot_y - side // 2, side, side, dot_color)
                 cells[i] = {
                     x = cx, y = row2_y, w = cell_w, h = row2_h,
                 }
@@ -1172,13 +1172,13 @@ function Paint:build(state)
     -- (palette + hint strip) is hidden, surface the H toggle there
     -- so the user can find their way back; when visible, advertise
     -- Alt+M for the action menu.
-    local title_props = { back = true }
+    -- Toolbar shown: normal top bar (back + "Paint"). Toolbar hidden:
+    -- go fullscreen and keep a one-line "H show menu" reminder.
+    Paint.fullscreen = state.header_hidden and true or false
+    local items = {}
     if state.header_hidden then
-        title_props.right = "H show menu"
-    else
-        title_props.right = "H hide  Alt+M"
+        items[1] = ui.title_bar("Paint", { back = true, right = "H show menu" })
     end
-    local items = { ui.title_bar("Paint", title_props) }
     if not state.header_hidden then
         -- Persist the header node so the touch handler can hit-test
         -- the brush-size cells recorded by its draw pass across
