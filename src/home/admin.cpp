@@ -139,10 +139,17 @@ void sendRaw(const Reply& r, const uint8_t* buf, size_t len) {
     g_mesh->sendLocal(pkt);
 }
 
+// Largest reply body for a transport. The plaintext is [status:1][body], and
+// it must fit both the frame (mesh) and the kMaxPlain plaintext buffers
+// (LAN, whose frame limit is larger than kMaxPlain).
+size_t maxReplyBody(Via via) {
+    return via == Via::Mesh ? ezadmin::kMeshMaxFrame - ezadmin::kRespOverhead - 1
+                            : ezadmin::kMaxPlain - 1;
+}
+
 void sendResponse(const Reply& r, const uint8_t key[16], const uint8_t adminId[8],
                   uint64_t counter, uint8_t status, const uint8_t* body, size_t bodyLen) {
-    size_t cap = r.via == Via::Mesh ? ezadmin::kMeshMaxFrame : ezadmin::kMaxFrame;
-    size_t maxBody = cap - ezadmin::kRespOverhead - 1;
+    size_t maxBody = maxReplyBody(r.via);
     static const char kTooBig[] = "reply too large for the mesh; use the LAN";
     if (bodyLen > maxBody) {
         status = ezadmin::kStErr;
@@ -156,7 +163,8 @@ void sendResponse(const Reply& r, const uint8_t key[16], const uint8_t adminId[8
     esp_fill_random(nonce, sizeof(nonce));
     static uint8_t out[ezadmin::kMaxFrame];
     size_t n = ezadmin::sealResponse(kCrypto, key, adminId, selfPub(), counter, nonce, plain,
-                                     1 + bodyLen, out, cap);
+                                     1 + bodyLen, out,
+                                     r.via == Via::Mesh ? ezadmin::kMeshMaxFrame : ezadmin::kMaxFrame);
     if (n) sendRaw(r, out, n);
 }
 
@@ -366,8 +374,7 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
     for (size_t i = 0; i < plainLen; i++) {
         if (plain[i] < 0x20 || plain[i] > 0x7E) plain[i] = ' ';
     }
-    size_t cap = (r.via == Via::Mesh ? ezadmin::kMeshMaxFrame : ezadmin::kMaxFrame) -
-                 ezadmin::kRespOverhead - 1;
+    size_t cap = maxReplyBody(r.via);
     static uint8_t body[ezadmin::kMaxPlain];
     size_t bodyLen = 0;
     uint8_t st = execute((const char*)plain, snapshot, r.via, body, cap, bodyLen);
