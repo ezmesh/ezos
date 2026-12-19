@@ -26,6 +26,14 @@ local palettes = {
         SCROLLBAR   = 0x4208,   -- Scrollbar track
         SCROLLBAR_T = 0x7BCF,   -- Scrollbar thumb
         STATUS_BG   = 0x0000,   -- Status bar background
+        -- Desktop "new" style tokens (mint-on-ink design language)
+        MINT        = 0x7F18,   -- #7FE3C4 focus fill / live accent
+        MINT_INK    = 0x0103,   -- #05231D glyphs and text drawn on MINT
+        DESK_PANEL  = 0x10C3,   -- #11181B backing panels over wallpaper
+        DESK_BORDER = 0x29A7,   -- #29353B 1px panel outline
+        DESK_TEXT   = 0xE79D,   -- #E6F0EC primary text on panels
+        DESK_MUTED  = 0x9554,   -- #97AAA4 secondary text on panels
+        DESK_HINT   = 0x0862,   -- #0A0E10 hint bar background
     },
     light = {
         BG          = 0xEF7D,   -- Off-white
@@ -45,6 +53,14 @@ local palettes = {
         SCROLLBAR   = 0xC618,   -- Scrollbar track
         SCROLLBAR_T = 0x8410,   -- Scrollbar thumb
         STATUS_BG   = 0xFFFF,   -- Status bar background
+        -- Desktop "new" style tokens; light equivalents of the dark set
+        MINT        = 0x1C4F,   -- #1F8A7A deeper teal reads on light panels
+        MINT_INK    = 0xFFFF,   -- white glyphs on the teal fill
+        DESK_PANEL  = 0xF7BE,   -- #F4F7F6 near-white panel
+        DESK_BORDER = 0xCEBA,   -- #C9D4D0 soft outline
+        DESK_TEXT   = 0x1925,   -- #1A2428 primary text
+        DESK_MUTED  = 0x4ACA,   -- #4A5A56 secondary text
+        DESK_HINT   = 0xF7BE,   -- hint bar background
     },
 }
 

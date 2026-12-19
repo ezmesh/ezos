@@ -1,7 +1,15 @@
 # Getting started
 
-ezOS boots straight to the desktop. Four shortcuts cover the most
-common tasks: Messages, Contacts, Map, and More (the full app menu).
+ezOS boots straight to the desktop. It shows the time and date, a
+mesh summary (nodes heard, hops and signal of the last one heard, and
+a "NEW" badge for unread direct messages), and a dock of four
+shortcuts: Messages, Contacts, Map, and Menu (the full app menu).
+Move between them with the trackball or left/right, press Enter to
+open one, or press M for the menu.
+
+To go back to the older icon-only desktop, set the `desk_style` pref
+to `classic` (Menu > Developer > Prefs Editor); `new` restores the
+current layout.
 
 ## First boot
 

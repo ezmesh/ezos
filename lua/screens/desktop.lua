@@ -1,5 +1,6 @@
 -- Desktop home screen
--- Wallpaper, icon dock, and carbon taskbar.
+-- Wallpaper plus either the "new" clock/mesh/dock layout or the
+-- "classic" 48px icon row, selected by the desk_style pref.
 
 local theme   = require("ezui.theme")
 local node    = require("ezui.node")
@@ -221,7 +222,8 @@ local icon_defs = {
     { label = "Messages", icon = icons.mail,    screen = "$screens/chat/messages.lua" },
     { label = "Contacts", icon = icons.users,   mod = "screens.chat.contacts" },
     { label = "Map",      icon = icons.globe,   mod = "screens.tools.map_loader" },
-    { label = "More",     icon = icons.more_horiz, screen = "$screens/menu.lua" },
+    { label = "More",     icon = icons.more_horiz, screen = "$screens/menu.lua",
+      new_label = "Menu" },
 }
 
 -- Register desktop-specific node types
@@ -248,6 +250,13 @@ node.register("wallpaper", {
             for _, band in ipairs(gradient_bands) do
                 d.fill_rect(0, band.y, theme.SCREEN_W, band.h, band.color)
             end
+        end
+
+        -- The "new" style puts its own dark backings behind text, so it
+        -- skips the fades and only keeps the shadow under the status bar.
+        if n.plain then
+            shadows.draw_horizontal(d, shadows.top, 0, 0, theme.SCREEN_W)
+            return
         end
 
         -- Soft fade over the bottom strip where the icon labels sit so
@@ -369,15 +378,415 @@ node.register("desktop_icon", {
 })
 
 -- ---------------------------------------------------------------------------
+-- "new" desktop style (pref desk_style): big clock, mesh summary pill,
+-- 38px dock tiles and a hint bar. The "classic" style keeps the 48px
+-- glass icons above. Both share the wallpaper node, the icon list and
+-- the key/touch behaviour.
+-- ---------------------------------------------------------------------------
+
+local function desk_style()
+    local v = ez.storage.get_pref("desk_style", "new")
+    if v == "classic" then return "classic" end
+    return "new"
+end
+
+local TILE      = 38   -- dock tile edge (px)
+local TILE_SLOT = 54   -- width reserved per tile incl. its label
+local TILE_R    = 10   -- tile corner radius
+local DOCK_SIDE = 20   -- left/right inset of the dock row
+local HINT_H    = 14   -- hint bar height at the bottom of the screen
+
+local DOW = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" }
+local MON = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+              "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" }
+
+-- Day of week (1 = Sunday) by Sakamoto's method; ez.system.get_time()
+-- does not report a weekday.
+local function day_of_week(y, m, d)
+    local t = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 }
+    if m < 3 then y = y - 1 end
+    return (y + y // 4 - y // 100 + y // 400 + t[m] + d) % 7 + 1
+end
+
+-- Keep only printable ASCII: node names come from NVS / peers and the
+-- bitmap fonts render anything else as a missing-glyph box.
+local function ascii(s)
+    return (tostring(s or ""):gsub("[^\32-\126]", "?"))
+end
+
+-- Snapshot of everything the new style displays. Polled at most every
+-- POLL_MS from draw() and from the on_enter interval so a full frame
+-- never hits get_nodes() more than once.
+local POLL_MS = 3000
+local info = nil
+local info_at = -POLL_MS
+
+local function rssi_bars(rssi)
+    if not rssi or rssi == 0 then return 0 end
+    if rssi > -80 then return 3 end
+    if rssi > -100 then return 2 end
+    return 1
+end
+
+local function compute_info()
+    local r = {}
+    local radio_ok = ez.mesh and ez.mesh.is_initialized
+        and ez.mesh.is_initialized() or false
+    r.radio_ok = radio_ok
+
+    local name = (radio_ok and ez.mesh.get_node_name) and ez.mesh.get_node_name() or nil
+    if not name or name == "" then
+        name = (radio_ok and ez.mesh.get_short_id) and ez.mesh.get_short_id() or nil
+    end
+    name = name and ascii(name) or nil
+    if name and #name > 16 then name = name:sub(1, 15) .. "." end
+    r.name = name
+
+    r.count = 0
+    if radio_ok and ez.mesh.get_node_count then
+        r.count = ez.mesh.get_node_count() or 0
+    end
+    -- Hops and RSSI come from the most recently heard node: that is the
+    -- freshest description of our link to the mesh.
+    if radio_ok and r.count > 0 and ez.mesh.get_nodes then
+        local best
+        for _, n in ipairs(ez.mesh.get_nodes() or {}) do
+            if n.age_seconds and (not best or n.age_seconds < best.age_seconds) then
+                best = n
+            end
+        end
+        if best then
+            r.hops = best.hops
+            if best.rssi and best.rssi ~= 0 then r.rssi = best.rssi end
+        end
+    end
+    r.bars = radio_ok and rssi_bars(r.rssi) or nil
+
+    r.unread = 0
+    local ok, dm = pcall(require, "services.direct_messages")
+    if ok and dm and dm.get_total_unread then
+        r.unread = dm.get_total_unread() or 0
+    end
+
+    local t = ez.system.get_time and ez.system.get_time() or nil
+    if t and t.hour and t.year and t.year >= 2020 then
+        local mm = t.min or t.minute or 0
+        if ez.storage.get_pref("time_format", "24h") == "12h" then
+            local h = t.hour % 12
+            if h == 0 then h = 12 end
+            r.clock = string.format("%d:%02d", h, mm)
+            r.ampm = t.hour < 12 and "AM" or "PM"
+        else
+            r.clock = string.format("%02d:%02d", t.hour, mm)
+        end
+        local dow = DOW[day_of_week(t.year, t.month, t.day)] or ""
+        r.date = string.format("%s %d %s", dow, t.day, MON[t.month] or "")
+        if r.ampm then r.date = r.date .. "  " .. r.ampm end
+    else
+        r.clock = "--:--"
+        r.date = "CLOCK NOT SET"
+    end
+    return r
+end
+
+local function info_key(r)
+    return table.concat({ r.name or "", r.count, r.hops or "", r.rssi or "",
+        r.unread, r.clock, r.date }, "|")
+end
+
+local function get_info(force)
+    local now = ez.system.millis()
+    if force or not info or now - info_at >= POLL_MS then
+        info = compute_info()
+        info_at = now
+    end
+    return info
+end
+
+-- Draw ``s`` with a 1px dark halo so it stays legible on any wallpaper.
+local function draw_halo_text(d, x, y, s, fg, halo)
+    d.draw_text(x - 1, y, s, halo)
+    d.draw_text(x + 1, y, s, halo)
+    d.draw_text(x, y - 1, s, halo)
+    d.draw_text(x, y + 1, s, halo)
+    d.draw_text(x + 1, y + 1, s, halo)
+    d.draw_text(x, y, s, fg)
+end
+
+node.register("desk_info", {
+    measure = function(n, max_w, max_h)
+        return max_w, 98
+    end,
+    draw = function(n, d, x, y, w, h)
+        local r = get_info()
+        local ink   = theme.color("DESK_HINT")
+        local text_c = theme.color("DESK_TEXT")
+        local muted = theme.color("DESK_MUTED")
+        local mint  = theme.color("MINT")
+        local lx = x + 14
+
+        -- Big clock: the largest bitmap font (Spleen 16x32).
+        theme.set_font("large")
+        local cy = y + 12
+        draw_halo_text(d, lx, cy, r.clock, text_c, ink)
+        local clock_h = theme.font_height()
+
+        -- Date line on a dark backing chip, mono, in mint.
+        theme.set_font("tiny")
+        local dy = cy + clock_h + 4
+        local dw = theme.text_width(r.date)
+        local dh = theme.font_height()
+        d.fill_round_rect(lx - 3, dy - 1, dw + 6, dh + 2, 3, ink)
+        d.draw_text(lx, dy, r.date, mint)
+
+        -- Mesh pill: dot, node count, hop/RSSI detail and unread badge.
+        local py = dy + dh + 10
+        local ph = 22
+        local parts = {}
+        theme.set_font("small_aa")
+        local count_s = r.radio_ok
+            and (r.count .. (r.count == 1 and " node" or " nodes"))
+            or "radio off"
+        local count_w = theme.text_width(count_s)
+        local detail
+        if r.hops or r.rssi then
+            local seg = {}
+            if r.hops then
+                seg[#seg + 1] = r.hops .. (r.hops == 1 and " hop" or " hops")
+            end
+            if r.rssi then seg[#seg + 1] = r.rssi .. " dBm" end
+            detail = table.concat(seg, " - ")
+        end
+        theme.set_font("tiny")
+        local detail_w = detail and theme.text_width(detail) or 0
+        local badge
+        if r.unread and r.unread > 0 then
+            badge = (r.unread > 99 and "99+" or tostring(r.unread)) .. " NEW"
+        end
+        theme.set_font("tiny_aa", "bold")
+        local badge_w = badge and (theme.text_width(badge) + 8) or 0
+
+        local pw = 8 + 6 + 8 + count_w
+        if detail then pw = pw + 8 + detail_w end
+        if badge then pw = pw + 8 + badge_w end
+        pw = pw + 8
+        d.fill_round_rect(lx - 3, py, pw, ph, 8, theme.color("DESK_PANEL"))
+        d.draw_round_rect(lx - 3, py, pw, ph, 8, theme.color("DESK_BORDER"))
+
+        local ix = lx - 3 + 8
+        local mid = py + math.floor(ph / 2)
+        d.fill_circle(ix + 3, mid, 3, r.radio_ok and mint or muted)
+        ix = ix + 6 + 8
+
+        theme.set_font("small_aa")
+        d.draw_text(ix, mid - math.floor(theme.font_height() / 2), count_s, text_c)
+        ix = ix + count_w + 8
+
+        if detail then
+            theme.set_font("tiny")
+            d.draw_text(ix, mid - math.floor(theme.font_height() / 2), detail, muted)
+            ix = ix + detail_w + 8
+        end
+
+        if badge then
+            theme.set_font("tiny_aa", "bold")
+            local bh = theme.font_height() + 2
+            d.fill_round_rect(ix, mid - math.floor(bh / 2), badge_w, bh, 3, mint)
+            d.draw_text(ix + 4, mid - math.floor(bh / 2) + 1, badge,
+                theme.color("MINT_INK"))
+        end
+        theme.set_font("medium_aa")
+    end,
+})
+
+-- Glyph recolouring for the focused tile. Icon PNGs are white glyphs on
+-- transparency and the display API cannot tint, so the 16px glyph is
+-- rendered once onto a sprite filled with the tile colour, and every
+-- pixel is remapped from the bg->white ramp onto a bg->fg ramp (which
+-- keeps the anti-aliased edges). Cached per icon and colour pair.
+local tint_cache = {}
+
+local function unpack565(v)
+    return (v >> 11) & 0x1F, (v >> 5) & 0x3F, v & 0x1F
+end
+
+local function tinted_icon(png, bg, fg)
+    local per_icon = tint_cache[png]
+    if not per_icon then per_icon = {}; tint_cache[png] = per_icon end
+    local key = bg .. ":" .. fg
+    local hit = per_icon[key]
+    if hit then return hit end
+    local s = ez.display.create_sprite(16, 16)
+    if not s then return nil end
+    s:clear(bg)
+    s:draw_png(0, 0, png)
+    local raw = s:get_raw()
+    if not raw or #raw ~= 16 * 16 * 2 then s:destroy(); return nil end
+
+    -- Byte order of the raw buffer is detected from the corner pixel,
+    -- which is guaranteed to be the plain background colour.
+    local a, b = raw:byte(1, 2)
+    local big_endian = ((a << 8) | b) == bg
+
+    -- Use the channel with the widest bg->white range to estimate the
+    -- glyph's coverage at each pixel.
+    local br, bgg, bb = unpack565(bg)
+    local fr, fgg, fb = unpack565(fg)
+    local ranges = { 31 - br, 63 - bgg, 31 - bb }
+    local ch = 1
+    if ranges[2] / 2 > ranges[ch] then ch = 2 end
+    if ranges[3] > ranges[ch] * (ch == 2 and 0.5 or 1) then ch = 3 end
+    local range = ranges[ch]
+    if range <= 0 then s:destroy(); return nil end
+
+    local out = {}
+    for i = 1, #raw, 2 do
+        local hi, lo = raw:byte(i, i + 1)
+        local v = big_endian and ((hi << 8) | lo) or ((lo << 8) | hi)
+        local pr, pg, pb = unpack565(v)
+        local c = (ch == 1 and pr) or (ch == 2 and pg) or pb
+        local base = (ch == 1 and br) or (ch == 2 and bgg) or bb
+        local t = (c - base) / range
+        if t < 0 then t = 0 elseif t > 1 then t = 1 end
+        local nr = math.floor(br + (fr - br) * t + 0.5)
+        local ng = math.floor(bgg + (fgg - bgg) * t + 0.5)
+        local nb = math.floor(bb + (fb - bb) * t + 0.5)
+        local nv = (nr << 11) | (ng << 5) | nb
+        if big_endian then
+            out[#out + 1] = string.char(nv >> 8, nv & 0xFF)
+        else
+            out[#out + 1] = string.char(nv & 0xFF, nv >> 8)
+        end
+    end
+    s:set_raw(table.concat(out))
+    per_icon[key] = s
+    return s
+end
+
+node.register("desk_tile", {
+    focusable = true,
+
+    measure = function(n, max_w, max_h)
+        theme.set_font("small_aa")
+        return TILE_SLOT, TILE + 3 + theme.font_height()
+    end,
+
+    draw = function(n, d, x, y, w, h)
+        local focused = n._focused
+        local tx = x + math.floor((w - TILE) / 2)
+        local ty = y
+        local mint = theme.color("MINT")
+        local fill = focused and mint or theme.color("DESK_PANEL")
+
+        if focused then
+            -- Ring: 1px ink gap, then 1px mint outline around the tile.
+            d.draw_round_rect(tx - 2, ty - 2, TILE + 4, TILE + 4, TILE_R + 2, mint)
+            d.draw_round_rect(tx - 1, ty - 1, TILE + 2, TILE + 2, TILE_R + 1,
+                theme.color("DESK_HINT"))
+        end
+        d.fill_round_rect(tx, ty, TILE, TILE, TILE_R, fill)
+        if not focused then
+            d.draw_round_rect(tx, ty, TILE, TILE, TILE_R, theme.color("DESK_BORDER"))
+        end
+
+        local png = n.icon and n.icon.sm
+        if png then
+            local gx = tx + math.floor((TILE - 16) / 2)
+            local gy = ty + math.floor((TILE - 16) / 2)
+            local ink = theme.color("MINT_INK")
+            local sp = focused and ink ~= 0xFFFF and tinted_icon(png, mint, ink)
+            if sp then
+                sp:push(gx, gy)
+            else
+                d.draw_png(gx, gy, png)
+            end
+        end
+
+        local label = n.label or ""
+        if focused then
+            theme.set_font("small_aa", "bold")
+        else
+            theme.set_font("small_aa")
+        end
+        local lw = theme.text_width(label)
+        local lx = x + math.floor((w - lw) / 2)
+        local ly = ty + TILE + 3
+        d.draw_text(lx + 1, ly + 1, label, theme.color("DESK_HINT"))
+        d.draw_text(lx, ly, label,
+            focused and theme.color("DESK_TEXT") or theme.color("DESK_MUTED"))
+        theme.set_font("medium_aa")
+    end,
+
+    on_activate = function(n, key)
+        local ok, ui_sounds = pcall(require, "services.ui_sounds")
+        if ok then ui_sounds.play("button") end
+        if n.on_press then n.on_press() end
+        return "handled"
+    end,
+
+    on_key = function(n, key)
+        if key.special == "LEFT" then
+            focus.prev()
+            return "handled"
+        elseif key.special == "RIGHT" then
+            focus.next()
+            return "handled"
+        end
+        if key.special == "UP" or key.special == "DOWN" then
+            return "handled"
+        end
+        return nil
+    end,
+})
+
+-- Key hints. The device has no Tab key; the desktop opens the menu on
+-- a bare "m" press (see Desktop:handle_key), so the hint names M.
+local HINTS = {
+    { "Enter", "open" },
+    { "<- ->", "move" },
+    { "M",     "menu" },
+}
+
+node.register("desk_hint", {
+    measure = function(n, max_w, max_h)
+        return max_w, HINT_H
+    end,
+    draw = function(n, d, x, y, w, h)
+        d.fill_rect(x, y, w, h, theme.color("DESK_HINT"))
+        theme.set_font("tiny_aa")
+        local fh = theme.font_height()
+        local ty = y + math.floor((h - fh) / 2)
+        local widths, total = {}, 0
+        for i, hnt in ipairs(HINTS) do
+            local kw = theme.text_width(hnt[1]) + 6
+            local lw = theme.text_width(hnt[2])
+            widths[i] = { kw, lw }
+            total = total + kw + 3 + lw
+        end
+        local gap = math.floor((w - 16 - total) / (#HINTS - 1))
+        local hx = x + 8
+        for i, hnt in ipairs(HINTS) do
+            local kw, lw = widths[i][1], widths[i][2]
+            d.draw_round_rect(hx, y + 2, kw, h - 4, 2, theme.color("DESK_BORDER"))
+            d.draw_text(hx + 3, ty, hnt[1], theme.color("DESK_TEXT"))
+            d.draw_text(hx + kw + 3, ty, hnt[2], theme.color("DESK_MUTED"))
+            hx = hx + kw + 3 + lw + gap
+        end
+        theme.set_font("medium_aa")
+    end,
+})
+
+-- ---------------------------------------------------------------------------
 -- Desktop screen definition
 -- ---------------------------------------------------------------------------
 
 function Desktop:build(state)
+    local style = desk_style()
     local row_icons = {}
     for _, def in ipairs(icon_defs) do
         row_icons[#row_icons + 1] = {
-            type = "desktop_icon",
-            label = def.label,
+            type = style == "new" and "desk_tile" or "desktop_icon",
+            label = (style == "new" and def.new_label) or def.label,
             icon = def.icon,
             on_press = function()
                 ez.log("[Desktop] " .. def.label)
@@ -391,6 +800,30 @@ function Desktop:build(state)
                     ui.push_screen(def.screen)
                 end
             end,
+        }
+    end
+
+    if style == "new" then
+        local gap = math.floor((W - 2 * DOCK_SIDE - COLS * TILE_SLOT) / (COLS - 1))
+        return {
+            type = "zstack",
+            children = {
+                { type = "wallpaper", plain = true },
+                {
+                    type = "vbox", gap = 0, children = {
+                        { type = "desk_info" },
+                        { type = "spacer", grow = 1 },
+                        {
+                            type = "hbox",
+                            gap = gap,
+                            padding = { 0, DOCK_SIDE, 0, DOCK_SIDE },
+                            children = row_icons,
+                        },
+                        { type = "spacer", h = 6, grow = 0 },
+                        { type = "desk_hint" },
+                    },
+                },
+            },
         }
     end
 
@@ -454,7 +887,49 @@ local function advance_wallpaper_name()
     return pick
 end
 
+-- Status bar additions for the new style: full node name on the left,
+-- heard-node count and LoRa bars on the right, no centred title.
+function Desktop.status_extras(inst)
+    if desk_style() ~= "new" then return nil end
+    local r = get_info()
+    return {
+        left_label = r.name,
+        mesh_nodes = r.radio_ok and r.count or nil,
+        mesh_bars  = r.bars,
+        hide_title = true,
+    }
+end
+
+-- The new style shows data the global status poll doesn't track (node
+-- count, RSSI, unread). Re-poll on an interval and redraw only when
+-- something visible changed.
+local refresh_timer = nil
+
+local function stop_refresh()
+    if refresh_timer then
+        ez.system.cancel_timer(refresh_timer)
+        refresh_timer = nil
+    end
+end
+
+local function start_refresh()
+    stop_refresh()
+    if desk_style() ~= "new" or not ez.system.set_interval then return end
+    local last = info_key(get_info(true))
+    refresh_timer = ez.system.set_interval(POLL_MS, function()
+        local k = info_key(get_info(true))
+        if k ~= last then
+            last = k
+            require("ezui.screen").invalidate()
+        end
+    end)
+end
+
+function Desktop:on_leave() stop_refresh() end
+function Desktop:on_exit() stop_refresh() end
+
 function Desktop:on_enter()
+    start_refresh()
     math.randomseed(ez.system.millis())
     refresh_wallpaper_prefs()
 

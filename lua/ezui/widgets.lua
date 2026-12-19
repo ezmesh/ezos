@@ -1135,6 +1135,32 @@ node.register("status_bar", {
             rx = rx - 4
         end
 
+        -- LoRa link bars from the last heard packet (screens opt in via
+        -- status_extras). Three 2px columns of rising height.
+        if n.mesh_bars then
+            rx = rx - 10
+            local on  = theme.color("TEXT_SEC")
+            local off = theme.color("BORDER")
+            for i = 1, 3 do
+                local bh = 2 + i * 2
+                d.fill_rect(rx + (i - 1) * 3, y + 12 - bh, 2, bh,
+                    i <= n.mesh_bars and on or off)
+            end
+            rx = rx - 4
+        end
+
+        -- Heard-node count: mint dot followed by the number.
+        if n.mesh_nodes then
+            local label = tostring(n.mesh_nodes)
+            local cw = theme.text_width(label)
+            rx = rx - cw
+            d.draw_text(rx, ty, label, sec)
+            rx = rx - 6
+            d.fill_circle(rx + 2, y + math.floor(h / 2), 2,
+                theme.color("MINT"))
+            rx = rx - 4
+        end
+
         if n.gps_bars then
             rx = rx - 11
             d.draw_gps(rx, y + 5, n.gps_bars)
@@ -1160,9 +1186,10 @@ node.register("status_bar", {
         if n.radio_ok == false then
             d.draw_text(lx, ty, "!RF", theme.color("ERROR"))
             lx = lx + theme.text_width("!RF") + 6
-        elseif n.node_id then
-            d.draw_text(lx, ty, n.node_id, muted)
-            lx = lx + theme.text_width(n.node_id) + 6
+        elseif n.left_label or n.node_id then
+            local lbl = n.left_label or n.node_id
+            d.draw_text(lx, ty, lbl, muted)
+            lx = lx + theme.text_width(lbl) + 6
         end
 
         -- Center: screen title. Only draw if it actually fits between the

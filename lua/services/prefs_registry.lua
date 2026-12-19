@@ -48,6 +48,9 @@ local ENTRIES = {
     { key = "wp_rotate",      type = "string", default = "boot",
       options = { "off", "boot", "shown" },
       description = "Auto-rotate trigger: off, once per boot, or every time shown" },
+    { key = "desk_style",     type = "string", default = "new",
+      options = { "new", "classic" },
+      description = "Desktop layout: new (clock, mesh pill, dock) or classic icons" },
 
     -- ---- Keyboard ---------------------------------------------------
     { key = "kb_rep_enable", type = "string", default = "1",
