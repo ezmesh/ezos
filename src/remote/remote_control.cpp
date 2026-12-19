@@ -148,8 +148,14 @@ void RemoteControl::update() {
         return;
     }
 
-    // Timeout incomplete commands to prevent state machine corruption from noise/garbage
-    if (_state != State::WAIT_CMD && millis() - _lastByteTime > CMD_TIMEOUT_MS) {
+    // Drop an incomplete command once the host has gone quiet, so noise or a
+    // killed host process can't leave the parser stuck mid-frame. "Quiet"
+    // means nothing new has arrived: _lastByteTime is when we last *read* a
+    // byte, and a loop() frame that runs past the timeout leaves the rest of
+    // a perfectly good request waiting in the RX buffer. Resetting then would
+    // parse that payload as a fresh header (seen as "Payload too large").
+    if (_state != State::WAIT_CMD && !Serial.available() &&
+        millis() - _lastByteTime > CMD_TIMEOUT_MS) {
         _state = State::WAIT_CMD;
     }
 

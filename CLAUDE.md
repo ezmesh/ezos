@@ -16,10 +16,15 @@ Lua scripts under `lua/` are embedded into the firmware at build time, and
 `require()` resolves embedded scripts before LittleFS -- so both Lua and
 C++ changes require a full rebuild and flash.
 
-The platform is pinned (`espressif32@8.0.0` = Arduino-ESP32 3.3 on
-ESP-IDF 5). Don't float it: 9.x moves to ESP-IDF 6 / mbedtls 4, which
-drops the `mbedtls_aes_*` / `mbedtls_sha256_*` APIs the crypto bindings
-use (needs a PSA Crypto port first).
+The platform is pinned (`espressif32@9.0.0` = Arduino-ESP32 4.0 on
+ESP-IDF 6 / mbedtls 4). Don't float it. mbedtls 4 only exposes PSA
+Crypto, so firmware code must not call `mbedtls_aes_*`, `mbedtls_md_*`,
+`mbedtls_sha256_*`, `mbedtls_gcm_*` or `mbedtls_pkcs5_*`: use the
+wrappers in `src/util/ez_crypto.h` (PSA-backed, still hardware AES/SHA).
+They also build on 8.0.0 (IDF 5), which helps when bisecting a core
+regression. LovyanGFX must stay >= 1.3.1: older versions fill
+`spi_bus_config_t` with 0xFF, which IDF 6 reads as an invalid
+`dma_burst_size` and boot-loops in display init.
 
 Serial is shared by the remote-control protocol and logging. Anything
 that writes to `Serial` from a task other than `loop()` must go through

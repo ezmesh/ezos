@@ -15,13 +15,8 @@
 // @end
 
 // mbedTLS includes
-#include "mbedtls/aes.h"
-#include "mbedtls/md.h"
-#include "mbedtls/sha256.h"
-#include "mbedtls/sha512.h"
 #include "mbedtls/base64.h"
-#include "mbedtls/pkcs5.h"
-#include "mbedtls/gcm.h"
+#include "../../util/ez_crypto.h"
 
 // Ed25519 from rweather/Crypto -- already linked for MeshCore identity.
 #include <Ed25519.h>
@@ -48,13 +43,7 @@ LUA_FUNCTION(l_crypto_sha256) {
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
     uint8_t hash[32];
-    mbedtls_sha256_context ctx;
-
-    mbedtls_sha256_init(&ctx);
-    mbedtls_sha256_starts(&ctx, 0);  // 0 = SHA-256 (not SHA-224)
-    mbedtls_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(data), dataLen);
-    mbedtls_sha256_finish(&ctx, hash);
-    mbedtls_sha256_free(&ctx);
+    ezcrypto::sha256(reinterpret_cast<const uint8_t*>(data), dataLen, hash);
 
     lua_pushlstring(L, reinterpret_cast<char*>(hash), 32);
     return 1;
@@ -78,13 +67,7 @@ LUA_FUNCTION(l_crypto_sha512) {
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
     uint8_t hash[64];
-    mbedtls_sha512_context ctx;
-
-    mbedtls_sha512_init(&ctx);
-    mbedtls_sha512_starts(&ctx, 0);  // 0 = SHA-512 (not SHA-384)
-    mbedtls_sha512_update(&ctx, reinterpret_cast<const uint8_t*>(data), dataLen);
-    mbedtls_sha512_finish(&ctx, hash);
-    mbedtls_sha512_free(&ctx);
+    ezcrypto::sha512(reinterpret_cast<const uint8_t*>(data), dataLen, hash);
 
     lua_pushlstring(L, reinterpret_cast<char*>(hash), 64);
     return 1;
@@ -114,47 +97,9 @@ LUA_FUNCTION(l_crypto_hmac_sha256) {
     const char* data = luaL_checklstring(L, 2, &dataLen);
 
     uint8_t mac[32];
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-
-    const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!info) {
-        mbedtls_md_free(&ctx);
+    if (!ezcrypto::hmacSha256(reinterpret_cast<const uint8_t*>(key), keyLen, reinterpret_cast<const uint8_t*>(data), dataLen, mac)) {
         lua_pushnil(L);
-        lua_pushstring(L, "SHA256 not available");
-        return 2;
-    }
-
-    int ret = mbedtls_md_setup(&ctx, info, 1);  // 1 = use HMAC
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        lua_pushnil(L);
-        lua_pushstring(L, "HMAC setup failed");
-        return 2;
-    }
-
-    ret = mbedtls_md_hmac_starts(&ctx, reinterpret_cast<const uint8_t*>(key), keyLen);
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        lua_pushnil(L);
-        lua_pushstring(L, "HMAC start failed");
-        return 2;
-    }
-
-    ret = mbedtls_md_hmac_update(&ctx, reinterpret_cast<const uint8_t*>(data), dataLen);
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        lua_pushnil(L);
-        lua_pushstring(L, "HMAC update failed");
-        return 2;
-    }
-
-    ret = mbedtls_md_hmac_finish(&ctx, mac);
-    mbedtls_md_free(&ctx);
-
-    if (ret != 0) {
-        lua_pushnil(L);
-        lua_pushstring(L, "HMAC finish failed");
+        lua_pushstring(L, "HMAC failed");
         return 2;
     }
 
@@ -199,34 +144,14 @@ LUA_FUNCTION(l_crypto_aes128_ecb_encrypt) {
     memset(padded, 0, paddedLen);
     memcpy(padded, plaintext, plaintextLen);
 
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
-
-    int ret = mbedtls_aes_setkey_enc(&ctx, reinterpret_cast<const uint8_t*>(key), 128);
-    if (ret != 0) {
-        mbedtls_aes_free(&ctx);
-        delete[] padded;
+    bool ok = ezcrypto::aes128EcbEncrypt(reinterpret_cast<const uint8_t*>(key), padded, output, paddedLen);
+    delete[] padded;
+    if (!ok) {
         delete[] output;
         lua_pushnil(L);
-        lua_pushstring(L, "AES setkey failed");
+        lua_pushstring(L, "AES encrypt failed");
         return 2;
     }
-
-    // Encrypt block by block
-    for (size_t i = 0; i < paddedLen; i += AES_BLOCK_SIZE) {
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, padded + i, output + i);
-        if (ret != 0) {
-            mbedtls_aes_free(&ctx);
-            delete[] padded;
-            delete[] output;
-            lua_pushnil(L);
-            lua_pushstring(L, "AES encrypt failed");
-            return 2;
-        }
-    }
-
-    mbedtls_aes_free(&ctx);
-    delete[] padded;
 
     lua_pushlstring(L, reinterpret_cast<char*>(output), paddedLen);
     delete[] output;
@@ -268,34 +193,12 @@ LUA_FUNCTION(l_crypto_aes128_ecb_decrypt) {
 
     uint8_t* output = new uint8_t[ciphertextLen];
 
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
-
-    int ret = mbedtls_aes_setkey_dec(&ctx, reinterpret_cast<const uint8_t*>(key), 128);
-    if (ret != 0) {
-        mbedtls_aes_free(&ctx);
+    if (!ezcrypto::aes128EcbDecrypt(reinterpret_cast<const uint8_t*>(key), reinterpret_cast<const uint8_t*>(ciphertext), output, ciphertextLen)) {
         delete[] output;
         lua_pushnil(L);
-        lua_pushstring(L, "AES setkey failed");
+        lua_pushstring(L, "AES decrypt failed");
         return 2;
     }
-
-    // Decrypt block by block
-    for (size_t i = 0; i < ciphertextLen; i += AES_BLOCK_SIZE) {
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_DECRYPT,
-                                     reinterpret_cast<const uint8_t*>(ciphertext) + i,
-                                     output + i);
-        if (ret != 0) {
-            mbedtls_aes_free(&ctx);
-            delete[] output;
-            lua_pushnil(L);
-            lua_pushstring(L, "AES decrypt failed");
-            return 2;
-        }
-    }
-
-    mbedtls_aes_free(&ctx);
-
     lua_pushlstring(L, reinterpret_cast<char*>(output), ciphertextLen);
     delete[] output;
     return 1;
@@ -396,13 +299,7 @@ LUA_FUNCTION(l_crypto_channel_hash) {
     const char* key = luaL_checklstring(L, 1, &keyLen);
 
     uint8_t hash[32];
-    mbedtls_sha256_context ctx;
-
-    mbedtls_sha256_init(&ctx);
-    mbedtls_sha256_starts(&ctx, 0);
-    mbedtls_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(key), keyLen);
-    mbedtls_sha256_finish(&ctx, hash);
-    mbedtls_sha256_free(&ctx);
+    ezcrypto::sha256(reinterpret_cast<const uint8_t*>(key), keyLen, hash);
 
     lua_pushinteger(L, hash[0]);
     return 1;
@@ -429,13 +326,7 @@ LUA_FUNCTION(l_crypto_derive_channel_key) {
     const char* input = luaL_checklstring(L, 1, &inputLen);
 
     uint8_t hash[32];
-    mbedtls_sha256_context ctx;
-
-    mbedtls_sha256_init(&ctx);
-    mbedtls_sha256_starts(&ctx, 0);
-    mbedtls_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(input), inputLen);
-    mbedtls_sha256_finish(&ctx, hash);
-    mbedtls_sha256_free(&ctx);
+    ezcrypto::sha256(reinterpret_cast<const uint8_t*>(input), inputLen, hash);
 
     // Return first 16 bytes as AES-128 key
     lua_pushlstring(L, reinterpret_cast<char*>(hash), 16);
@@ -695,16 +586,10 @@ LUA_FUNCTION(l_crypto_pbkdf2_sha256) {
 
     uint8_t* out = new uint8_t[length];
 
-    // mbedtls 3.x removed the context-taking mbedtls_pkcs5_pbkdf2_hmac;
-    // the _ext variant takes the digest type directly.
-    int ret = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
-        reinterpret_cast<const unsigned char*>(password), pwLen,
-        reinterpret_cast<const unsigned char*>(salt),     saltLen,
-        static_cast<unsigned int>(iterations),
-        static_cast<uint32_t>(length),
-        out);
+    bool ok = ezcrypto::pbkdf2Sha256(reinterpret_cast<const uint8_t*>(password), pwLen, reinterpret_cast<const uint8_t*>(salt), saltLen,
+                                     static_cast<uint32_t>(iterations), out, length);
 
-    if (ret != 0) {
+    if (!ok) {
         delete[] out;
         lua_pushnil(L);
         lua_pushstring(L, "pbkdf2 failed");
@@ -765,31 +650,13 @@ LUA_FUNCTION(l_crypto_aes_gcm_encrypt) {
         return 2;
     }
 
-    mbedtls_gcm_context gcm;
-    mbedtls_gcm_init(&gcm);
-    int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES,
-                                 reinterpret_cast<const unsigned char*>(key),
-                                 static_cast<unsigned int>(keyLen) * 8);
-    if (ret != 0) {
-        mbedtls_gcm_free(&gcm);
-        lua_pushnil(L);
-        lua_pushstring(L, "gcm_setkey failed");
-        return 2;
-    }
-
     size_t outLen = ptLen + 16;   // ciphertext || tag
     uint8_t* out = new uint8_t[outLen];
 
-    ret = mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT,
-        ptLen,
-        reinterpret_cast<const unsigned char*>(nonce), nonceLen,
-        reinterpret_cast<const unsigned char*>(aad),   aadLen,
-        reinterpret_cast<const unsigned char*>(pt),
-        out,
-        16, out + ptLen);
-    mbedtls_gcm_free(&gcm);
+    bool ok = ezcrypto::aesGcmEncrypt(reinterpret_cast<const uint8_t*>(key), keyLen, reinterpret_cast<const uint8_t*>(nonce), nonceLen,
+                                      reinterpret_cast<const uint8_t*>(aad), aadLen, reinterpret_cast<const uint8_t*>(pt), ptLen, out);
 
-    if (ret != 0) {
+    if (!ok) {
         memset(out, 0, outLen);
         delete[] out;
         lua_pushnil(L);
@@ -849,30 +716,12 @@ LUA_FUNCTION(l_crypto_aes_gcm_decrypt) {
     }
 
     size_t ptLen = ctLen - 16;
-    const uint8_t* tag = reinterpret_cast<const uint8_t*>(ct) + ptLen;
-
-    mbedtls_gcm_context gcm;
-    mbedtls_gcm_init(&gcm);
-    int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES,
-                                 reinterpret_cast<const unsigned char*>(key),
-                                 static_cast<unsigned int>(keyLen) * 8);
-    if (ret != 0) {
-        mbedtls_gcm_free(&gcm);
-        lua_pushnil(L);
-        return 1;
-    }
 
     uint8_t* out = new uint8_t[ptLen ? ptLen : 1];
-    ret = mbedtls_gcm_auth_decrypt(&gcm,
-        ptLen,
-        reinterpret_cast<const unsigned char*>(nonce), nonceLen,
-        reinterpret_cast<const unsigned char*>(aad),   aadLen,
-        tag, 16,
-        reinterpret_cast<const unsigned char*>(ct),
-        out);
-    mbedtls_gcm_free(&gcm);
+    bool ok = ezcrypto::aesGcmDecrypt(reinterpret_cast<const uint8_t*>(key), keyLen, reinterpret_cast<const uint8_t*>(nonce), nonceLen,
+                                      reinterpret_cast<const uint8_t*>(aad), aadLen, reinterpret_cast<const uint8_t*>(ct), ctLen, out);
 
-    if (ret != 0) {
+    if (!ok) {
         memset(out, 0, ptLen ? ptLen : 1);
         delete[] out;
         lua_pushnil(L);

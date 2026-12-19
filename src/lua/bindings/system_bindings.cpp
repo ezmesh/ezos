@@ -434,8 +434,9 @@ LUA_FUNCTION(l_system_log) {
 // @lua ez.system.get_reset_reason() -> string
 // @brief Why the device most recently rebooted
 // @description Returns one of "power_on", "panic", "task_wdt",
-// "int_wdt", "brownout", "software", "deepsleep", "external", or
-// "unknown". The persistent log service reads this on boot so it
+// "int_wdt", "wdt", "brownout", "software", "deepsleep", "external",
+// "sdio", "usb" (reset over the USB-Serial/JTAG port, e.g. by esptool),
+// "jtag", "efuse", "power_glitch", "cpu_lockup", or "unknown". The persistent log service reads this on boot so it
 // can stamp a marker line at the top of each session, making it
 // obvious which boots followed a crash vs. a clean restart. Maps
 // directly onto ESP-IDF's `esp_reset_reason()`.
@@ -452,6 +453,11 @@ LUA_FUNCTION(l_system_get_reset_reason) {
         case ESP_RST_DEEPSLEEP:  name = "deepsleep"; break;
         case ESP_RST_BROWNOUT:   name = "brownout"; break;
         case ESP_RST_SDIO:       name = "sdio"; break;
+        case ESP_RST_USB:       name = "usb"; break;
+        case ESP_RST_JTAG:      name = "jtag"; break;
+        case ESP_RST_EFUSE:     name = "efuse"; break;
+        case ESP_RST_PWR_GLITCH: name = "power_glitch"; break;
+        case ESP_RST_CPU_LOCKUP: name = "cpu_lockup"; break;
         default: break;
     }
     lua_pushstring(L, name);

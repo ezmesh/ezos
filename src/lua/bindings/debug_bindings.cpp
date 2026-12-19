@@ -127,6 +127,11 @@ LUA_FUNCTION(l_debug_last_panic) {
         case ESP_RST_DEEPSLEEP:  name = "deepsleep"; break;
         case ESP_RST_BROWNOUT:   name = "brownout"; break;
         case ESP_RST_SDIO:       name = "sdio"; break;
+        case ESP_RST_USB:       name = "usb"; break;
+        case ESP_RST_JTAG:      name = "jtag"; break;
+        case ESP_RST_EFUSE:     name = "efuse"; break;
+        case ESP_RST_PWR_GLITCH: name = "power_glitch"; break;
+        case ESP_RST_CPU_LOCKUP: name = "cpu_lockup"; break;
         default: break;
     }
     lua_pushstring(L, name);

@@ -9,9 +9,7 @@
 #include <ArduinoJson.h>
 
 // mbedTLS for crypto
-#include "mbedtls/aes.h"
-#include "mbedtls/md.h"
-#include "mbedtls/sha256.h"
+#include "../util/ez_crypto.h"
 
 // Queue sizes
 constexpr size_t QUEUE_SIZE = 8;
@@ -243,31 +241,12 @@ uint8_t* AsyncIO::aesEncrypt(const uint8_t* key, size_t keyLen,
     memset(padded, 0, paddedLen);
     memcpy(padded, data, dataLen);
 
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
-
-    int ret = mbedtls_aes_setkey_enc(&ctx, key, 128);
-    if (ret != 0) {
-        mbedtls_aes_free(&ctx);
+    if (!ezcrypto::aes128EcbEncrypt(key, padded, output, paddedLen)) {
         free(padded);
         free(output);
         *outLen = 0;
         return nullptr;
     }
-
-    // Encrypt block by block
-    for (size_t i = 0; i < paddedLen; i += AES_BLOCK_SIZE) {
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, padded + i, output + i);
-        if (ret != 0) {
-            mbedtls_aes_free(&ctx);
-            free(padded);
-            free(output);
-            *outLen = 0;
-            return nullptr;
-        }
-    }
-
-    mbedtls_aes_free(&ctx);
     free(padded);
 
     *outLen = paddedLen;
@@ -289,29 +268,11 @@ uint8_t* AsyncIO::aesDecrypt(const uint8_t* key, size_t keyLen,
         return nullptr;
     }
 
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
-
-    int ret = mbedtls_aes_setkey_dec(&ctx, key, 128);
-    if (ret != 0) {
-        mbedtls_aes_free(&ctx);
+    if (!ezcrypto::aes128EcbDecrypt(key, data, output, dataLen)) {
         free(output);
         *outLen = 0;
         return nullptr;
     }
-
-    // Decrypt block by block
-    for (size_t i = 0; i < dataLen; i += AES_BLOCK_SIZE) {
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_DECRYPT, data + i, output + i);
-        if (ret != 0) {
-            mbedtls_aes_free(&ctx);
-            free(output);
-            *outLen = 0;
-            return nullptr;
-        }
-    }
-
-    mbedtls_aes_free(&ctx);
 
     *outLen = dataLen;
     return output;
@@ -322,41 +283,7 @@ uint8_t* AsyncIO::hmacSha256(const uint8_t* key, size_t keyLen,
     uint8_t* mac = (uint8_t*)malloc(32);
     if (!mac) return nullptr;
 
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-
-    const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!info) {
-        mbedtls_md_free(&ctx);
-        free(mac);
-        return nullptr;
-    }
-
-    int ret = mbedtls_md_setup(&ctx, info, 1);  // 1 = use HMAC
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        free(mac);
-        return nullptr;
-    }
-
-    ret = mbedtls_md_hmac_starts(&ctx, key, keyLen);
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        free(mac);
-        return nullptr;
-    }
-
-    ret = mbedtls_md_hmac_update(&ctx, data, dataLen);
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        free(mac);
-        return nullptr;
-    }
-
-    ret = mbedtls_md_hmac_finish(&ctx, mac);
-    mbedtls_md_free(&ctx);
-
-    if (ret != 0) {
+    if (!ezcrypto::hmacSha256(key, keyLen, data, dataLen, mac)) {
         free(mac);
         return nullptr;
     }
