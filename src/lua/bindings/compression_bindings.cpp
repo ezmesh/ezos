@@ -8,7 +8,7 @@
 
 // ROM miniz header. MINIZ_NO_ZLIB_APIS is set in the ROM build, so only the
 // low-level tinfl_* API is available — which is exactly what we need.
-#include "rom/miniz.h"
+#include "miniz.h"  // ROM miniz; lives under esp_rom/include on IDF 5+
 
 #include <esp_heap_caps.h>
 

@@ -271,7 +271,7 @@ void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t l
     if (len > 0 && data != nullptr) {
         size_t sent = 0;
         while (sent < len) {
-            size_t chunk = min((size_t)512, len - sent);
+            size_t chunk = min((size_t)512, (size_t)(len - sent));
             Serial.write(data + sent, chunk);
             sent += chunk;
             Serial.flush();  // Wait for chunk to transmit

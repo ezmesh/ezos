@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <cstring>
+#include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
 
@@ -26,6 +27,7 @@ void bootProfileMark(const char* name) {
     // the timestamp and the actual append don't matter at boot-timeline
     // resolution.
     uint32_t now = millis();
+    uint32_t freeInternal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
     portENTER_CRITICAL(&s_mux);
     if (s_count < BOOT_PROFILE_CAPACITY) {
@@ -39,6 +41,7 @@ void bootProfileMark(const char* name) {
         }
         slot.name[i] = '\0';
         slot.millis = now;
+        slot.freeInternal = freeInternal;
         ++s_count;
     }
     portEXIT_CRITICAL(&s_mux);

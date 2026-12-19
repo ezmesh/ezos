@@ -1091,12 +1091,12 @@ LUA_FUNCTION(l_storage_list_prefs) {
     int index = 0;
 
     // The ESP32 Preferences library opens NVS in the "nvs" partition
-    // and its own namespace (here "lua_storage"). Older arduino-esp32
-    // (ESP-IDF 4.x) exposes the iterator via a return value rather
-    // than an out-param, so advance with `nvs_entry_next(it)` returning
-    // the next iterator.
-    nvs_iterator_t it = nvs_entry_find("nvs", "lua_storage", NVS_TYPE_ANY);
-    while (it != nullptr) {
+    // and its own namespace (here "lua_storage"). ESP-IDF 5 returns the
+    // iterator through an out-param and nvs_entry_next() advances it in
+    // place; it must be released even after a partial walk.
+    nvs_iterator_t it = nullptr;
+    esp_err_t res = nvs_entry_find("nvs", "lua_storage", NVS_TYPE_ANY, &it);
+    while (res == ESP_OK && it != nullptr) {
         nvs_entry_info_t info;
         nvs_entry_info(it, &info);
 
@@ -1127,9 +1127,9 @@ LUA_FUNCTION(l_storage_list_prefs) {
         lua_setfield(L, -2, "type");
         lua_rawseti(L, -2, ++index);
 
-        it = nvs_entry_next(it);
+        res = nvs_entry_next(&it);
     }
-    // No release needed when the iterator has already walked to NULL.
+    nvs_release_iterator(it);  // Safe on NULL
     return 1;
 }
 

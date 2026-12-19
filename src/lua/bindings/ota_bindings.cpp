@@ -56,7 +56,7 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 #include <esp_task_wdt.h>
-#include <esp_spi_flash.h>
+#include <esp_flash.h>
 
 #include "../../ota_pubkey.h"
 
@@ -1063,6 +1063,21 @@ static bool fullOnChunk(void* user, const uint8_t* chunk, size_t n) {
     return true;
 }
 
+// IDF 5 split task-WDT setup: esp_task_wdt_init() fails once the WDT is
+// already running (the Arduino core starts it), so retune it in place.
+// The full-image OTA stretches the timeout to 60 s while it streams and
+// restores the 5 s default afterwards.
+static esp_err_t setTaskWdtTimeout(uint32_t seconds) {
+    esp_task_wdt_config_t cfg = {
+        .timeout_ms = seconds * 1000,
+        .idle_core_mask = 0,
+        .trigger_panic = true,
+    };
+    esp_err_t err = esp_task_wdt_reconfigure(&cfg);
+    if (err == ESP_ERR_INVALID_STATE) err = esp_task_wdt_init(&cfg);
+    return err;
+}
+
 // Write a flash region only if it differs from what's already there.
 // Returns ESP_OK on success (or skip), or the error code on failure.
 static esp_err_t writeIfChanged(size_t flash_addr, const uint8_t* data,
@@ -1071,7 +1086,7 @@ static esp_err_t writeIfChanged(size_t flash_addr, const uint8_t* data,
     uint8_t* current = (uint8_t*)heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
     if (!current) return ESP_ERR_NO_MEM;
 
-    esp_err_t err = spi_flash_read(flash_addr, current, len);
+    esp_err_t err = esp_flash_read(nullptr, current, flash_addr, len);
     if (err != ESP_OK) { free(current); return err; }
 
     if (memcmp(current, data, len) == 0) {
@@ -1085,16 +1100,16 @@ static esp_err_t writeIfChanged(size_t flash_addr, const uint8_t* data,
         (unsigned)flash_addr);
 
     size_t erase_size = (len + 0xFFF) & ~0xFFF;  // round up to 4 KB
-    err = spi_flash_erase_range(flash_addr, erase_size);
+    err = esp_flash_erase_region(nullptr, flash_addr, erase_size);
     if (err != ESP_OK) return err;
 
-    err = spi_flash_write(flash_addr, data, len);
+    err = esp_flash_write(nullptr, data, flash_addr, len);
     if (err != ESP_OK) return err;
 
     // Read-back verify
     uint8_t* verify = (uint8_t*)heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
     if (!verify) return ESP_ERR_NO_MEM;
-    spi_flash_read(flash_addr, verify, len);
+    esp_flash_read(nullptr, verify, flash_addr, len);
     bool ok = memcmp(verify, data, len) == 0;
     free(verify);
 
@@ -1106,7 +1121,7 @@ void pullFullTask(void* arg) {
     FullOtaState state;
 
     vTaskDelay(pdMS_TO_TICKS(50));
-    esp_err_t wdt_rc = esp_task_wdt_init(60, true);
+    esp_err_t wdt_rc = setTaskWdtTimeout(60);
     LOG("OTA", "pullFullTask entered, wdt_init(60)=%d", (int)wdt_rc);
 
     // Allocate PSRAM buffers
@@ -1118,7 +1133,7 @@ void pullFullTask(void* arg) {
         strncpy(g_lastError, "PSRAM alloc failed", MAX_ERROR_LEN);
         postProgress("error", 0, "PSRAM alloc failed");
         g_pullRunning = false;
-        esp_task_wdt_init(5, true);
+        setTaskWdtTimeout(5);
         if (state.bl_buf) free(state.bl_buf);
         if (state.pt_buf) free(state.pt_buf);
         delete p;
@@ -1134,7 +1149,7 @@ void pullFullTask(void* arg) {
     if (!state.ota_partition) {
         postProgress("error", 0, "no OTA partition");
         g_pullRunning = false;
-        esp_task_wdt_init(5, true);
+        setTaskWdtTimeout(5);
         free(state.bl_buf); free(state.pt_buf);
         delete p;
         vTaskDelete(nullptr);
@@ -1149,7 +1164,7 @@ void pullFullTask(void* arg) {
         g_lastError[MAX_ERROR_LEN - 1] = '\0';
         postProgress("error", 0, msg);
         g_pullRunning = false;
-        esp_task_wdt_init(5, true);
+        setTaskWdtTimeout(5);
         free(state.bl_buf); free(state.pt_buf);
         delete p;
         vTaskDelete(nullptr);
@@ -1327,7 +1342,7 @@ void pullFullTask(void* arg) {
              (unsigned)state.stream_offset);
     postProgress("end", state.stream_offset, nullptr);
     g_pullRunning = false;
-    esp_task_wdt_init(5, true);
+    setTaskWdtTimeout(5);
     free(state.bl_buf);
     free(state.pt_buf);
     delete p;

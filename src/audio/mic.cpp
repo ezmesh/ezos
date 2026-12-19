@@ -28,7 +28,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <SD.h>
-#include <driver/i2s.h>
+#include <driver/i2s_std.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -37,7 +37,7 @@ namespace mic {
 
 namespace {
 
-constexpr i2s_port_t kRxPort = I2S_NUM_1;
+i2s_chan_handle_t rxChan = nullptr;  // ES7210 RX channel on I2S_NUM_1
 
 // ES7210 register addresses we touch. Names and addresses follow
 // Espressif's ESP-ADF es7210 driver (the authoritative reference for
@@ -222,47 +222,47 @@ bool i2s_rx_install(uint32_t sample_rate) {
     // board). The capture_task discards CH1 and writes CH0 as mono
     // PCM. This matches the I2S config in LilyGo's own T-Deck mic
     // example (examples/Microphone).
-    i2s_config_t cfg = {};
-    cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
-    cfg.sample_rate = sample_rate;
-    cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
-    cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
-    cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
-    cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
-    cfg.dma_buf_count = 8;
-    cfg.dma_buf_len = 64;
-    cfg.use_apll = false;
-    cfg.tx_desc_auto_clear = false;
-    cfg.fixed_mclk = 0;
-    cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
-    cfg.bits_per_chan = I2S_BITS_PER_CHAN_16BIT;
-    // Standard stereo I2S (not TDM) -- the codec is in non-TDM mode
-    // driving 2 channels on SDOUT2.
-    esp_err_t err = i2s_driver_install(kRxPort, &cfg, 0, nullptr);
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+    chan_cfg.dma_desc_num = 8;
+    chan_cfg.dma_frame_num = 64;
+    esp_err_t err = i2s_new_channel(&chan_cfg, nullptr, &rxChan);
     if (err != ESP_OK) {
-        Serial.printf("[Mic] I2S install failed: %d\n", err);
+        Serial.printf("[Mic] I2S channel alloc failed: %d\n", err);
         return false;
     }
 
-    i2s_pin_config_t pins = {
-        .mck_io_num   = ES7210_MCLK,
-        .bck_io_num   = ES7210_SCK,
-        .ws_io_num    = ES7210_LRCK,
-        .data_out_num = I2S_PIN_NO_CHANGE,
-        .data_in_num  = ES7210_DIN,
+    // Standard stereo Philips I2S, 16-bit slots, MCLK = 256 * fs (the
+    // ES7210 clock dividers are programmed for that ratio).
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = (gpio_num_t)ES7210_MCLK,
+            .bclk = (gpio_num_t)ES7210_SCK,
+            .ws = (gpio_num_t)ES7210_LRCK,
+            .dout = I2S_GPIO_UNUSED,
+            .din = (gpio_num_t)ES7210_DIN,
+            .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+        },
     };
-    err = i2s_set_pin(kRxPort, &pins);
+    std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+
+    err = i2s_channel_init_std_mode(rxChan, &std_cfg);
+    if (err == ESP_OK) err = i2s_channel_enable(rxChan);
     if (err != ESP_OK) {
-        Serial.printf("[Mic] I2S set_pin failed: %d\n", err);
-        i2s_driver_uninstall(kRxPort);
+        Serial.printf("[Mic] I2S init failed: %d\n", err);
+        i2s_del_channel(rxChan);
+        rxChan = nullptr;
         return false;
     }
-    i2s_zero_dma_buffer(kRxPort);
     return true;
 }
 
 void i2s_rx_uninstall() {
-    i2s_driver_uninstall(kRxPort);
+    if (!rxChan) return;
+    i2s_channel_disable(rxChan);
+    i2s_del_channel(rxChan);
+    rxChan = nullptr;
 }
 
 // WAV header for 16-bit PCM mono. Sizes are placeholders -- the
@@ -339,7 +339,7 @@ static void capture_task(void* arg) {
     bool auto_stopped = false;
     while (!sess->stop_requested) {
         size_t bytes_read = 0;
-        esp_err_t err = i2s_read(kRxPort, buf, kBufBytes, &bytes_read, pdMS_TO_TICKS(100));
+        esp_err_t err = i2s_channel_read(rxChan, buf, kBufBytes, &bytes_read, pdMS_TO_TICKS(100));
         if (err == ESP_OK && bytes_read >= 4) {
             if (warmup_bytes_remaining > 0) {
                 size_t drop = bytes_read < warmup_bytes_remaining ? bytes_read : warmup_bytes_remaining;
@@ -518,7 +518,7 @@ int16_t* capture_buffer(uint32_t duration_ms, const RecordOpts& opts,
     size_t mono_written = 0;
     while (mono_written < total_bytes) {
         size_t got = 0;
-        esp_err_t err = i2s_read(kRxPort, raw, 1024, &got, pdMS_TO_TICKS(200));
+        esp_err_t err = i2s_channel_read(rxChan, raw, 1024, &got, pdMS_TO_TICKS(200));
         if (err != ESP_OK || got == 0) break;
         int16_t* s16 = reinterpret_cast<int16_t*>(raw);
         size_t frames = got / 4;
