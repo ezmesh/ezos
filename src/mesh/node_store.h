@@ -22,8 +22,8 @@ struct NodeInfo;
 
 class NodeStore {
 public:
-    // SD path (preferred). Survives NVS factory-reset and scales further.
-    static constexpr const char* kSdPath = "/sd/nodes.bin";
+    // Native SD paths are relative to the card root, without Lua's /sd prefix.
+    static constexpr const char* kSdPath = "/nodes.bin";
 
     // NVS fallback location -- single blob in the existing "meshcore"
     // namespace so factory reset wipes it alongside the identity keys.

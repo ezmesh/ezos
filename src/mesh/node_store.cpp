@@ -289,8 +289,13 @@ bool NodeStore::deserialize(const uint8_t* data, size_t len,
 
 bool NodeStore::loadFromSd(std::vector<NodeInfo>& nodes) {
     SDManager::ScopedLock lk;
-    if (!SD.exists(kSdPath)) return false;
-    File f = SDManager::openWithRetry(&SD, kSdPath, FILE_READ);
+    // Older firmware included Lua's virtual mount prefix in native paths.
+    // Prefer the root cache; only import the nested cache if it is absent.
+    const char* legacyPath = "/sd/nodes.bin";
+    bool legacy = !SD.exists(kSdPath);
+    const char* path = legacy ? legacyPath : kSdPath;
+    if (!SD.exists(path)) return false;
+    File f = SDManager::openWithRetry(&SD, path, FILE_READ);
     if (!f) return false;
 
     size_t sz = f.size();
@@ -303,17 +308,19 @@ bool NodeStore::loadFromSd(std::vector<NodeInfo>& nodes) {
     f.close();
     if (read != sz) return false;
 
-    return deserialize(buf.data(), sz, nodes);
+    if (!deserialize(buf.data(), sz, nodes)) return false;
+    // Move the validated bytes unchanged so timestamps and format survive.
+    // A failed rename leaves the legacy cache available on the next boot.
+    if (legacy) SD.rename(legacyPath, kSdPath);
+    return true;
 }
 
 bool NodeStore::saveToSd(const std::vector<NodeInfo>& nodes) {
     SDManager::ScopedLock lk;
     auto buf = serialize(nodes, kSdMaxNodes);
 
-    // Write to a tmp file then rename to make the swap atomic. A
-    // power loss mid-write only loses the *previous* save, never
-    // corrupts the active blob.
-    const char* tmpPath = "/sd/nodes.bin.tmp";
+    // Finish writing the replacement before touching the active cache.
+    const char* tmpPath = "/nodes.bin.tmp";
     File f = SDManager::openWithRetry(&SD, tmpPath, FILE_WRITE);
     if (!f) return false;
     size_t wrote = f.write(buf.data(), buf.size());
