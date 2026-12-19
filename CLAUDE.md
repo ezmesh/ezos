@@ -982,6 +982,18 @@ Source-of-truth split:
 - Inner plaintext: `[timestamp:4 LE][flags:1][text:N]`.
 - Receiver filters by `dest_hash`, then tries contacts/nodes matching
   `src_hash`.
+- Replay guard (`lua/services/dm_replay.lua`, issue #188): message id =
+  4 bytes of SHA-256 over `timestamp || (flags >> 2) || text up to NUL`
+  (attempt bits and the extended attempt byte are excluded, so stock
+  MeshCore retries match). Per peer: a `floor` timestamp plus a ring of
+  the 8 most recent `(ts, id)`. In ring -> `dup` (ACK, not shown);
+  `ts <= floor` -> `stale` (dropped, no ACK); otherwise `new`. Ring
+  overflow evicts the lowest ts and raises `floor` to it. If the peer's
+  newest ADVERT timestamp is below `floor` and the message is within 1 h
+  of it, the peer's clock went back: `floor` is rebased.
+- Persisted to `/fs/dm_replay.txt` on every accepted message, one line per
+  peer, newest first, max 64 peers:
+  `<pubkey prefix:16 hex> <floor:8 hex> [<ts:8 hex><id:8 hex> ...]`.
 
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
