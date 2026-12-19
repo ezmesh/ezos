@@ -183,7 +183,8 @@ function ChannelChat:build(state)
     end
 
     local content = ui.vbox({ gap = 0 }, content_items)
-    items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 99999 }, content)
+    items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 99999,
+        hide_partial_top = true }, content)
 
     -- Compose bar at bottom. on_submit blanks the input via
     -- self:set_state, then snaps to the latest bubble so the user's

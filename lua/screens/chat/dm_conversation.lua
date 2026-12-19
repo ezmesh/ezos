@@ -477,7 +477,8 @@ function DMConversation:build(state)
     end
 
     local content = ui.vbox({ gap = 0 }, content_items)
-    items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 99999 }, content)
+    items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 99999,
+        hide_partial_top = true }, content)
 
     -- Text input bar at bottom
     items[#items + 1] = ui.divider()

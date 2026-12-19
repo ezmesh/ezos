@@ -271,8 +271,28 @@ node.register("scroll", {
 
         -- Set hardware clip rect, draw content shifted by scroll offset, then clear.
         -- pcall ensures clip rect is always cleared even if draw errors.
-        d.set_clip_rect(x, y, w, h)
+        -- hide_partial_top: when the content is a vbox, start the clip at
+        -- the first row that begins at or below the viewport top, so a
+        -- row scrolled half under the top edge is left blank instead of
+        -- showing a clipped fragment (e.g. a chat bubble whose sender
+        -- line is cut). Rows already fully below the edge are unaffected.
+        local clip_top = 0
         local child = n.children and n.children[1]
+        if n.hide_partial_top and offset > 0 and child and child.type == "vbox"
+                and child.children then
+            local gap = child.gap or 0
+            local row_y = (resolve_pad(child.padding))
+            for _, c in ipairs(child.children) do
+                local ch = c._h or 0
+                if row_y >= offset then break end
+                if row_y + ch > offset then
+                    clip_top = math.min(h, row_y + ch + gap - offset)
+                    break
+                end
+                row_y = row_y + ch + gap
+            end
+        end
+        d.set_clip_rect(x, y + clip_top, w, h - clip_top)
         if child then
             local ok, err = pcall(node.draw, child, d, x, y - offset, w, content_h)
             if not ok then
