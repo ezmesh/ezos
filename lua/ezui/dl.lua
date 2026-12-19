@@ -129,13 +129,55 @@ function dl.box(d, x, y, w, h, r, color)
     d.fill_rect(x, y + n, w, h - n * 2, color)
 end
 
--- Stepped outline of thickness `t` (1 or 2): outer box in `color`, inner
--- box in `fill` (the colour inside the ring).
+-- Per-row inset of a dl.box outline (same rules dl.box applies), as a
+-- function of the row index 0..h-1.
+local function box_insets(w, h, r)
+    local cut = cut_for(r)
+    if cut and (w < 12 or h < 12) and (w < 6 or h < 6) then cut = CUTS[1] end
+    local n = cut and #cut or 0
+    if h < n * 2 then n = h // 2 end
+    return function(i)
+        if i < n then return cut[i + 1] end
+        if i >= h - n then return cut[h - i] end
+        return 0
+    end
+end
+
+-- Stepped outline of thickness `t` (1 or 2): outer box in `color`,
+-- interior in `fill`. The interior is the outer shape eroded by `t` px
+-- (4-connected), so every corner step keeps a `t` px border in `color`;
+-- insetting a second stepped box by `t` instead left the 5 px corner
+-- with rows where the fill touched the background.
 function dl.ring(d, x, y, w, h, r, color, fill, t)
     t = t or 2
     dl.box(d, x, y, w, h, r, color)
-    local ir = (r and r >= 5) and 2 or ((r and r >= 2) and 1 or 0)
-    dl.box(d, x + t, y + t, w - t * 2, h - t * 2, ir, fill)
+    local inset = box_insets(w, h, r)
+    local i = t
+    while i < h - t do
+        local m = 0
+        for k = -t, t do
+            local o = inset(i + k) - math.abs(k)
+            if o > m then m = o end
+        end
+        -- Merge the run of plain middle rows into one rect.
+        local j = i
+        if m == 0 then
+            while j + 1 < h - t do
+                local mm = 0
+                for k = -t, t do
+                    local o = inset(j + 1 + k) - math.abs(k)
+                    if o > mm then mm = o end
+                end
+                if mm ~= 0 then break end
+                j = j + 1
+            end
+        end
+        local ix = m + t
+        if w - ix * 2 > 0 then
+            d.fill_rect(x + ix, y + i, w - ix * 2, j - i + 1, fill)
+        end
+        i = j + 1
+    end
 end
 
 -- The one focus style: raised fill (S2) plus a 2 px accent ring.
