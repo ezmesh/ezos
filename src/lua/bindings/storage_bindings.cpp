@@ -39,6 +39,18 @@ static const char* MOUNT_IMG = "/img";
 
 static bool initSD() { return SDManager::ensureMounted(); }
 
+// Push a byte count. Lua here is built with LUA_32BITS, so lua_Integer is
+// 32-bit and an SD card over 2 GiB would wrap (a 32 GB card read as
+// 1.37 GB). Values that fit stay integers; larger ones become floats,
+// exact to a few KiB at card sizes.
+static void pushBytes(lua_State* L, uint64_t bytes) {
+    if (bytes <= (uint64_t)LUA_MAXINTEGER) {
+        lua_pushinteger(L, (lua_Integer)bytes);
+    } else {
+        lua_pushnumber(L, (lua_Number)bytes);
+    }
+}
+
 // RAII lock that's held only for SD operations. LittleFS calls construct
 // a no-op instance and pay nothing. Used by every LUA_FUNCTION that
 // touches the filesystem so the open AND subsequent read/write/close
@@ -1205,20 +1217,20 @@ LUA_FUNCTION(l_storage_get_sd_info) {
 
     lua_newtable(L);
 
-    lua_pushinteger(L, SD.totalBytes());
+    pushBytes(L, SD.totalBytes());
     lua_setfield(L, -2, "total_bytes");
 
-    lua_pushinteger(L, SD.usedBytes());
+    pushBytes(L, SD.usedBytes());
     lua_setfield(L, -2, "used_bytes");
 
-    lua_pushinteger(L, SD.totalBytes() - SD.usedBytes());
+    pushBytes(L, SD.totalBytes() - SD.usedBytes());
     lua_setfield(L, -2, "free_bytes");
 
     lua_pushinteger(L, SD.cardType());
     lua_setfield(L, -2, "card_type");
 
     // Raw card capacity, independent of the filesystem on it.
-    lua_pushinteger(L, (lua_Integer)SD.cardSize());
+    pushBytes(L, SD.cardSize());
     lua_setfield(L, -2, "card_bytes");
 
     return 1;
@@ -1501,7 +1513,7 @@ LUA_FUNCTION(l_storage_get_free_space) {
         }
         SDOpScope sdLock(&SD);
         uint64_t freeSpace = SD.totalBytes() - SD.usedBytes();
-        lua_pushinteger(L, (lua_Integer)freeSpace);
+        pushBytes(L, freeSpace);
     } else {
         size_t totalBytes = LittleFS.totalBytes();
         size_t usedBytes = LittleFS.usedBytes();
