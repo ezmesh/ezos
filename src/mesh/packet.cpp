@@ -139,6 +139,12 @@ bool MeshPacket::addToPath(const uint8_t* pubKey) {
     if (pathLen + pathHashSize > MAX_PATH_SIZE) {
         return false;
     }
+    // The wire format stores the hop count in 6 bits. With 1-byte hashes the
+    // byte limit (64) would allow 64 hops, which serialize() would encode as
+    // 0 hops with a bumped hash-size field.
+    if ((pathLen + pathHashSize) / pathHashSize > MAX_PATH_HOPS) {
+        return false;
+    }
     memcpy(path + pathLen, pubKey, pathHashSize);
     pathLen += pathHashSize;
     return true;
