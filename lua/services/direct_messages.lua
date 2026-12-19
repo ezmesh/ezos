@@ -718,6 +718,15 @@ local function process_ack_hash(ack_hash)
     end
 end
 
+-- Conversations, secrets and return paths are keyed by the uppercase hex
+-- the mesh layer reports. Callers may pass lowercase (copied from a CLI or
+-- another tool); without normalising, that would open a second
+-- conversation for the same peer.
+local function norm_key(hex)
+    if type(hex) == "string" then return hex:upper() end
+    return hex
+end
+
 function dm.init()
     if initialized then return end
     initialized = true
@@ -1131,6 +1140,7 @@ function dm.init()
 end
 
 function dm.send(pub_key_hex, text, opts)
+    pub_key_hex = norm_key(pub_key_hex)
     if not text or #text == 0 then return false end
     if #text > MAX_TEXT then text = text:sub(1, MAX_TEXT) end
     if not ez.mesh.is_initialized() then return false end
@@ -1261,14 +1271,17 @@ function dm.send(pub_key_hex, text, opts)
 end
 
 function dm.get_history(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     return conversations[pub_key_hex] or {}
 end
 
 function dm.get_unread(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     return unread[pub_key_hex] or 0
 end
 
 function dm.delete_message(pub_key_hex, index)
+    pub_key_hex = norm_key(pub_key_hex)
     local h = conversations[pub_key_hex]
     if not h or not h[index] then return end
     table.remove(h, index)
@@ -1346,6 +1359,7 @@ local function maybe_send_read_receipts(pub_key_hex)
 end
 
 function dm.mark_read(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     if (unread[pub_key_hex] or 0) > 0 then
         unread[pub_key_hex] = 0
         schedule_save()
@@ -1403,6 +1417,7 @@ end
 -- Force-drop the cached return path for a peer — handy when testing or
 -- when a user wants to manually force the next DM back to FLOOD.
 function dm.clear_return_path(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     return_paths[pub_key_hex] = nil
 end
 
@@ -1412,6 +1427,7 @@ end
 -- per-hop hash size for its `path_hash_size` argument, or nil if no
 -- path is cached.
 function dm.get_return_path_bytes(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     local rp = return_paths[pub_key_hex]
     if not rp then return nil end
     return rp.bytes, rp.hash_size or 1
