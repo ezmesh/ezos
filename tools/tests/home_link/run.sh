@@ -11,3 +11,8 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_home_link.cpp" "$root/src/home/link_proto.cpp" \
     -lcrypto -o "$out"
 "$out"
+# Admin protocol (pairing, sealed commands, admin list) and mailbox store.
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_home_admin.cpp" "$root/src/home/admin_proto.cpp" \
+    "$root/src/home/mailbox_store.cpp" -lcrypto -o "${out}_admin"
+"${out}_admin"

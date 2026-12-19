@@ -7,7 +7,7 @@
 //   off  size  field
 //   0    4     magic "EZHL"
 //   4    1     version (1)
-//   5    1     type: 1 = HELLO, 2 = PACKET
+//   5    1     type: 1 = HELLO, 2 = PACKET, 3 = MBOX_PUT, 4 = MBOX_DEL
 //   6    8     sender id (first 8 bytes of the sender's Ed25519 pubkey)
 //   14   4     sequence number, strictly increasing per sender
 //   18   2     payload length
@@ -38,6 +38,11 @@ constexpr size_t kMaxFrame = kHeaderLen + kMaxPayload + kTagLen;
 
 constexpr uint8_t kTypeHello = 1;
 constexpr uint8_t kTypePacket = 2;
+// Mailbox sharing (mailbox.h). Payloads:
+//   MBOX_PUT: [owner pubkey prefix:8][stored at unix:4][raw MeshCore packet]
+//   MBOX_DEL: [owner pubkey prefix:8][id:4] x n
+constexpr uint8_t kTypeMboxPut = 3;
+constexpr uint8_t kTypeMboxDel = 4;
 
 constexpr uint8_t kPacketFlagLocal = 0x01;
 constexpr size_t kPacketMetaLen = 4;
