@@ -115,6 +115,13 @@ Security page (Settings -- Security on the device, or
 `settings/security.md` in the manual) for the full set / change /
 remove ceremonies and the trust model notes.
 
+## Apps
+
+Installed app packages (`.ezpkg`): list, open, uninstall, install
+from `/pkg/inbox/` on the SD card, and the "Allow sideloading" switch
+for packages that are not signed by the ezOS store. See
+`settings/apps.md` in the manual for details.
+
 ## Firmware
 
 Pull the latest rolling build from GitHub and install it over the
