@@ -355,6 +355,7 @@ function Radio:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Radio", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

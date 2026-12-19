@@ -133,7 +133,7 @@ function GPS:build(state)
         if caps.unknown then
             content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
                 ui.text_widget(
-                    "Unknown chip — toggles below are best-effort. "
+                    "Unknown chip -- toggles below are best-effort. "
                     .. "If a toggle won't stick, the chip doesn't support that signal.",
                     { wrap = true, font = "tiny_aa", color = "WARNING" })
             )
@@ -151,7 +151,7 @@ function GPS:build(state)
                     -- interactive toggle so the user can't bump them.
                     content[#content + 1] = ui.padding({ 2, 8, 0, 8 },
                         ui.text_widget(
-                            string.format("%s — always on", c.label),
+                            string.format("%s -- always on", c.label),
                             { font = "medium_aa", color = "TEXT" })
                     )
                 else
@@ -348,6 +348,7 @@ function GPS:build(state)
         ui.title_bar("GPS", { back = true }),
         ui.scroll({ grow = 1, scroll_offset = state._scroll or 0 },
             ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

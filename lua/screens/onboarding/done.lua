@@ -44,6 +44,7 @@ function Done:build(state)
                 })
             )
         ),
+        ui.hint_bar({ { "enter", "finish" } }),
     })
 end
 

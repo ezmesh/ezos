@@ -60,6 +60,7 @@ function Message:build(state)
             ui.padding({ 6, 14, 4, 14 },
                 ui.button("OK", { on_press = function() screen_mod.pop() end })),
         })),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 Message.handle_key = function(_, key) return back_key(key) end
@@ -148,6 +149,8 @@ function Details:build(state)
         return ui.vbox({ gap = 0, bg = "BG" }, {
             ui.title_bar("App", { back = true }),
             body("This package is no longer installed."),
+            ui.spacer({ grow = 1 }),
+            ui.hint_bar({ { "back", "back" } }),
         })
     end
     self.title = rec.name
@@ -187,6 +190,7 @@ function Details:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar(rec.name, { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, items)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 Details.handle_key = function(_, key) return back_key(key) end
@@ -219,6 +223,7 @@ function Inbox:build(_state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Install from SD", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, items)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 Inbox.handle_key = function(_, key) return back_key(key) end
@@ -277,6 +282,7 @@ function M:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Apps", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, items)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

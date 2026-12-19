@@ -63,6 +63,7 @@ function About:build(state)
         ui.scroll({ grow = 1 },
             ui.padding({ 4, 10, 8, 10 }, body)
         ),
+        ui.hint_bar({ { "ud", "scroll" }, { "back", "back" } }),
     })
 end
 

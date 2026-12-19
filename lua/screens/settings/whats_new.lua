@@ -123,6 +123,7 @@ function WhatsNew:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("What's New", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "ud", "scroll" }, { "back", "back" } }),
     })
 end
 

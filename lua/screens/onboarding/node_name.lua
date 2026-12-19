@@ -76,6 +76,7 @@ function NodeName:build(state)
                 ui.vbox({ gap = 6 }, children)
             )
         ),
+        ui.hint_bar({ { "enter", "next" }, { "back", "back" } }),
     })
 end
 

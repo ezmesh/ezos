@@ -82,6 +82,7 @@ function TxThrottle:build(state)
                 })
             )
         ),
+        ui.hint_bar({ { "enter", "next" }, { "back", "back" } }),
     })
 end
 

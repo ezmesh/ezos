@@ -480,6 +480,7 @@ function FirmwareUpdate:build(state)
                                 ui.title_bar("What's Changed", { back = true }),
                                 ui.scroll({ grow = 1 },
                                     ui.vbox({ gap = 0 }, items)),
+                                ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
                             })
                         end
                         function WN:handle_key(k)
@@ -528,6 +529,7 @@ function FirmwareUpdate:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Firmware Update", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

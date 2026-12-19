@@ -34,6 +34,7 @@ function Welcome:build(state)
                 })
             )
         ),
+        ui.hint_bar({ { "enter", "begin" } }),
     })
 end
 

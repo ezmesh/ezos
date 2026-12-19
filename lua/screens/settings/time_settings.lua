@@ -74,7 +74,7 @@ function Time:build(state)
     elseif sys_t then
         sync_line = "Set (no GPS sync yet this boot)"
     else
-        sync_line = "Not set — waiting for GPS or manual set"
+        sync_line = "Not set -- waiting for GPS or manual set"
     end
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_widget(sync_line, { font = "tiny_aa", color = "TEXT_MUTED" })
@@ -150,6 +150,7 @@ function Time:build(state)
         ui.title_bar("Time", { back = true }),
         ui.scroll({ grow = 1, scroll_offset = state._scroll or 0 },
             ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 
