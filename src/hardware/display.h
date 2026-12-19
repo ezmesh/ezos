@@ -21,7 +21,7 @@
 #endif
 
 #ifndef EZ_DISP_SPI_MHZ
-#define EZ_DISP_SPI_MHZ 40
+#define EZ_DISP_SPI_MHZ 80
 #endif
 
 // LovyanGFX display configuration for T-Deck Plus (ST7789)

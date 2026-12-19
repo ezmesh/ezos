@@ -37,7 +37,7 @@ local ENTRIES = {
       description = "Pre-dim the display ~30s before the screensaver fires" },
     { key = "ss_bright",          type = "int32", default = 30, min = 10, max = 100,
       description = "Screensaver / pre-dim brightness, percent of normal" },
-    { key = "disp_spi_mhz",       type = "int32", default = 40, min = 40, max = 80,
+    { key = "disp_spi_mhz",       type = "int32", default = 80, min = 40, max = 80,
       description = "LCD SPI write clock in MHz (40/60/80; 60 runs at 40). Reboot to apply" },
     { key = "disp_dirty",         type = "string", default = "0",
       options = { "0", "1" },

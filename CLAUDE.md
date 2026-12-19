@@ -529,7 +529,7 @@ sprite to the ST7789. Three independent switches, read at display init
 
 | Pref | Build flag | Default | Effect |
 |------|-----------|---------|--------|
-| `disp_spi_mhz` | `EZ_DISP_SPI_MHZ` | 40 | SPI write clock. The S3 clock is APB(80 MHz)/n, so only 80, 40, 26.67... are reachable; 60 runs at 40. The pins go through the GPIO matrix, so 80 may not be stable. |
+| `disp_spi_mhz` | `EZ_DISP_SPI_MHZ` | 80 | SPI write clock. The S3 clock is APB(80 MHz)/n, so only 80, 40, 26.67... are reachable; 60 runs at 40. 80 was verified on hardware: clean image, LoRa and SD unaffected, full push 15.6 ms vs 31 ms at 40. Set 40 if a panel shows noise. |
 | `disp_dirty` | `EZ_DISP_DIRTY` | 0 | Compare against a PSRAM shadow of the last pushed frame, push only changed row bands (min/max x per band, max 16, merged across gaps <= 8 rows). Full push when > 60% changed, when the shadow is invalid, and every 10 s. |
 | `disp_dma` | `EZ_DISP_DMA` | 0 | Push through two 3840-byte internal DMA bounce buffers, copying chunk N+1 while chunk N is sent. |
 
