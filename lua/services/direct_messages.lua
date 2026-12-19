@@ -24,7 +24,6 @@ local HEADER_SIZE = 2   -- dest_hash(1) + src_hash(1)
 local MAC_SIZE = 2
 local PAYLOAD_TXT_MSG = 2
 local PAYLOAD_ACK = 3
-local PAYLOAD_ADVERT = 4
 local PAYLOAD_PATH = 8
 
 local ROUTE_FLOOD = 1
@@ -66,10 +65,7 @@ local POST_ADVERT_WAIT_MS = 2500
 -- window so a hostile peer can't pin a growing buffer on us. 48 h is
 -- long enough to cover overnight gaps but short enough that stale
 -- mystery traffic doesn't linger forever.
-local PENDING_MAX         = 32
-local PENDING_TTL_MS      = 48 * 3600 * 1000     -- 48 hours
 local PENDING_SWEEP_MS    = 5 * 60 * 1000        -- prune every 5 minutes
-local ADVERT_PUB_KEY_SIZE = 32
 
 -- State
 local conversations = {}   -- { [pub_key_hex] = { messages... } }
@@ -90,14 +86,12 @@ local return_paths = {}
 local RETURN_PATH_TTL_MS    = 24 * 3600 * 1000
 local RETURN_PATH_SWEEP_MS  = 15 * 60 * 1000
 local pending_acks = {}     -- { [id] = { pub_key_hex, text, attempt, sent_at, msg_ref, expected_ack, used_direct } }
--- pending_ciphertexts: TXT_MSG packets whose sender pubkey wasn't known
--- at arrival. Re-decrypted when an ADVERT or new contact gives us a
--- matching pubkey. Keyed by a monotonic id so we can remove individual
--- entries during iteration without renumbering.
---   { [id] = { src_hash, ciphertext, rssi, snr, received_at_ms } }
-local pending_ciphertexts = {}
-local next_pending_id = 1
-local pending_count = 0
+-- TXT_MSG packets whose sender pubkey wasn't known at arrival. Retried
+-- when a signature-verified ADVERT or a contact add gives us a matching
+-- pubkey. Caps, TTL, try-once bookkeeping and plaintext validation live
+-- in services.dm_pending.
+local dm_pending = require("services.dm_pending")
+local pending = dm_pending.new()
 local next_msg_id = 1
 local initialized = false
 local save_dirty = false
@@ -275,54 +269,12 @@ end
 -- Pending-ciphertext buffer
 -- ---------------------------------------------------------------------------
 
--- Drop entries older than the TTL. Called on a periodic sweep and
--- opportunistically before adding new entries so we never exceed the
--- cap by more than one entry transiently.
-local function prune_expired_pending()
-    local now = ez.system.millis()
-    for id, p in pairs(pending_ciphertexts) do
-        if (now - p.received_at_ms) > PENDING_TTL_MS then
-            pending_ciphertexts[id] = nil
-            pending_count = pending_count - 1
-        end
-    end
-end
-
--- If the buffer is at capacity, evict the oldest entry. Keeping this
--- simple (linear scan) is fine — the cap is tiny and insertions are
--- rare.
-local function evict_oldest_pending()
-    local oldest_id, oldest_ts = nil, math.huge
-    for id, p in pairs(pending_ciphertexts) do
-        if p.received_at_ms < oldest_ts then
-            oldest_id, oldest_ts = id, p.received_at_ms
-        end
-    end
-    if oldest_id then
-        pending_ciphertexts[oldest_id] = nil
-        pending_count = pending_count - 1
-    end
-end
-
 -- Store a ciphertext we couldn't decrypt. The payload already has the
 -- envelope header stripped, so what we stash is exactly what the decrypt
 -- routine expects when we later retry.
 local function stash_pending(src_hash, ciphertext, rssi, snr)
-    prune_expired_pending()
-    if pending_count >= PENDING_MAX then
-        evict_oldest_pending()
-    end
-    local id = next_pending_id
-    next_pending_id = next_pending_id + 1
-    pending_ciphertexts[id] = {
-        src_hash       = src_hash,
-        ciphertext     = ciphertext,
-        rssi           = rssi,
-        snr            = snr,
-        received_at_ms = ez.system.millis(),
-    }
-    pending_count = pending_count + 1
-    ez.bus.post("dm/pending", { count = pending_count })
+    dm_pending.stash(pending, src_hash, ciphertext, rssi, snr, ez.system.millis())
+    ez.bus.post("dm/pending", { count = pending.count })
 end
 
 -- Decrypt a single stashed entry against a candidate pubkey and, on
@@ -330,20 +282,17 @@ end
 -- declaration so it's visible before the packet handler closes over it.
 local store_message  -- defined below
 local classify_inbound_protocol  -- defined below
-local function try_decrypt_pending(id, pending, candidate_pub_key_hex)
+local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
     local enc = get_enc_key(candidate_pub_key_hex)
     if not enc then return false end
 
-    local plaintext = mac_then_decrypt(enc.secret, enc.key, pending.ciphertext)
-    if not plaintext then return false end
-    plaintext = plaintext:gsub("\0+$", "")
-    if #plaintext < 6 then return false end
-
-    local b1, b2, b3, b4 = plaintext:byte(1, 4)
-    local msg_timestamp = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
-    local _flags = plaintext:byte(5)
-    local text = plaintext:sub(6)
-    if #text == 0 then return false end
+    -- MAC check against this pubkey's shared secret, then a plaintext
+    -- shape check: a 2-byte MAC alone is too weak to attribute a stashed
+    -- blob to a contact the user just added.
+    local raw = mac_then_decrypt(enc.secret, enc.key, entry.ciphertext)
+    if not raw then return false end
+    local msg_timestamp, _flags, text, plaintext = dm_pending.parse_plaintext(raw)
+    if not msg_timestamp then return false end
 
     -- Replay guard (#188): a stashed copy of something we already
     -- accepted, or older than the peer's replay floor, is dropped.
@@ -371,8 +320,8 @@ local function try_decrypt_pending(id, pending, candidate_pub_key_hex)
             sender_name = sender_name,
             text        = text,
             timestamp   = msg_timestamp,
-            rssi        = pending.rssi,
-            snr         = pending.snr,
+            rssi        = entry.rssi,
+            snr         = entry.snr,
             is_self     = false,
             -- Marker so the UI can indicate this was a retroactive delivery.
             retroactive = true,
@@ -388,10 +337,8 @@ local function try_decrypt_pending(id, pending, candidate_pub_key_hex)
         ez.bus.post("dm/message", msg)
     end
 
-    pending_ciphertexts[id] = nil
-    pending_count = pending_count - 1
-
-    ez.bus.post("dm/pending", { count = pending_count })
+    dm_pending.remove(pending, id)
+    ez.bus.post("dm/pending", { count = pending.count })
 
     -- Now that we can read the message we can also ACK it — the sender
     -- may still be within their ACK-timeout window, so belatedly
@@ -409,21 +356,18 @@ end
 -- pubkey's first byte and try to decrypt. Returns how many entries
 -- were promoted — useful for diagnostics / logs.
 local function retry_pending_for_pubkey(pub_key_hex)
-    if pending_count == 0 then return 0 end
+    if pending.count == 0 then return 0 end
     local pub = hex_to_bytes(pub_key_hex)
     if not pub or #pub ~= 32 then return 0 end
     local target_hash = pub:byte(1)
 
     local promoted = 0
-    -- Snapshot ids first because try_decrypt_pending mutates the table.
-    local ids = {}
-    for id, p in pairs(pending_ciphertexts) do
-        if p.src_hash == target_hash then
-            ids[#ids + 1] = id
-        end
-    end
+    -- claim_candidates marks each (entry, pubkey) pair as tried, so the
+    -- MAC check is never re-rolled for the same pair.
+    local ids = dm_pending.claim_candidates(pending, target_hash, pub_key_hex,
+        ez.system.millis())
     for _, id in ipairs(ids) do
-        local p = pending_ciphertexts[id]
+        local p = pending.entries[id]
         if p and try_decrypt_pending(id, p, pub_key_hex) then
             promoted = promoted + 1
         end
@@ -718,6 +662,15 @@ local function process_ack_hash(ack_hash)
     end
 end
 
+-- Conversations, secrets and return paths are keyed by the uppercase hex
+-- the mesh layer reports. Callers may pass lowercase (copied from a CLI or
+-- another tool); without normalising, that would open a second
+-- conversation for the same peer.
+local function norm_key(hex)
+    if type(hex) == "string" then return hex:upper() end
+    return hex
+end
+
 function dm.init()
     if initialized then return end
     initialized = true
@@ -728,32 +681,10 @@ function dm.init()
     ez.bus.subscribe("mesh/packet", function(topic, pkt)
         if not pkt or not pkt.payload then return end
 
-        -- ADVERT: the first 32 bytes of the payload are the sender's
-        -- Ed25519 public key. Retry any pending ciphertexts whose
-        -- src_hash matches pubkey[0] against this key directly — we
-        -- don't wait for C++ to add it to the nodes list because the
-        -- mesh/packet event fires before that happens.
-        -- retry_pending_for_pubkey yields on crypto (X25519 on
-        -- cache-miss, plus AES+HMAC per candidate entry), so it must
-        -- run inside a coroutine.
-        if pkt.payload_type == PAYLOAD_ADVERT
-                and #pkt.payload >= ADVERT_PUB_KEY_SIZE
-                and pending_count > 0 then
-            local pub_key = pkt.payload:sub(1, ADVERT_PUB_KEY_SIZE)
-            local hex = ""
-            for i = 1, #pub_key do
-                hex = hex .. string.format("%02X", pub_key:byte(i))
-            end
-            spawn(function()
-                local promoted = retry_pending_for_pubkey(hex)
-                if promoted > 0 then
-                    ez.log("[DM] Retroactively delivered " .. promoted
-                        .. " DM(s) from " .. hex:sub(1, 8))
-                end
-            end)
-            -- Fall through so the C++ handler still processes the ADVERT
-            -- for the nodes list. We don't return here.
-        end
+        -- pkt comes from the raw, unauthenticated mesh/packet topic.
+        -- Every branch below MAC-verifies with a shared secret before
+        -- acting, except the 4-byte ACK match, which only compares
+        -- against hashes we generated ourselves.
 
         -- Handle MeshCore ACK packets: payload is exactly the 4-byte
         -- ack hash the original sender computed over its own inner
@@ -1026,6 +957,21 @@ function dm.init()
     -- were sitting on ciphertext for. Drain the pending buffer against
     -- the new contact's pubkey — inside a coroutine because the decrypt
     -- path yields.
+    -- Retry pending ciphertexts when a peer's pubkey is learned from an
+    -- ADVERT. Only signature-verified ADVERTs count: an unsigned one
+    -- could name any pubkey.
+    ez.bus.subscribe("mesh/node_discovered", function(_topic, node)
+        if not node or node.sig_valid ~= true or not node.pub_key_hex then return end
+        if pending.count == 0 then return end
+        spawn(function()
+            local promoted = retry_pending_for_pubkey(node.pub_key_hex)
+            if promoted > 0 then
+                ez.log("[DM] Retroactively delivered " .. promoted
+                    .. " DM(s) from " .. node.pub_key_hex:sub(1, 8))
+            end
+        end)
+    end)
+
     ez.bus.subscribe("contacts/changed", function(_topic, pub_key_hex)
         if pub_key_hex and contacts_svc.is_contact(pub_key_hex) then
             spawn(function()
@@ -1040,7 +986,7 @@ function dm.init()
 
     -- Periodic TTL sweep so the pending buffer can't accumulate silently.
     ez.system.set_interval(PENDING_SWEEP_MS, function()
-        prune_expired_pending()
+        dm_pending.prune(pending, ez.system.millis())
     end)
 
     -- TTL sweep for the return-path cache. Drop any entry whose
@@ -1131,6 +1077,7 @@ function dm.init()
 end
 
 function dm.send(pub_key_hex, text, opts)
+    pub_key_hex = norm_key(pub_key_hex)
     if not text or #text == 0 then return false end
     if #text > MAX_TEXT then text = text:sub(1, MAX_TEXT) end
     if not ez.mesh.is_initialized() then return false end
@@ -1261,14 +1208,17 @@ function dm.send(pub_key_hex, text, opts)
 end
 
 function dm.get_history(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     return conversations[pub_key_hex] or {}
 end
 
 function dm.get_unread(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     return unread[pub_key_hex] or 0
 end
 
 function dm.delete_message(pub_key_hex, index)
+    pub_key_hex = norm_key(pub_key_hex)
     local h = conversations[pub_key_hex]
     if not h or not h[index] then return end
     table.remove(h, index)
@@ -1346,6 +1296,7 @@ local function maybe_send_read_receipts(pub_key_hex)
 end
 
 function dm.mark_read(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     if (unread[pub_key_hex] or 0) > 0 then
         unread[pub_key_hex] = 0
         schedule_save()
@@ -1371,7 +1322,7 @@ end
 -- ADVERT or contact add reveals the sender's pubkey, at which point they
 -- auto-promote into the normal conversation store.
 function dm.get_pending_count()
-    return pending_count
+    return pending.count
 end
 
 -- Return-path diagnostics: a snapshot of every cached ROUTE_DIRECT
@@ -1403,6 +1354,7 @@ end
 -- Force-drop the cached return path for a peer — handy when testing or
 -- when a user wants to manually force the next DM back to FLOOD.
 function dm.clear_return_path(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     return_paths[pub_key_hex] = nil
 end
 
@@ -1412,6 +1364,7 @@ end
 -- per-hop hash size for its `path_hash_size` argument, or nil if no
 -- path is cached.
 function dm.get_return_path_bytes(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     local rp = return_paths[pub_key_hex]
     if not rp then return nil end
     return rp.bytes, rp.hash_size or 1
@@ -1436,7 +1389,7 @@ dm._internal = {
 -- identifying info we have before decryption.
 function dm.get_pending_summary()
     local buckets = {}
-    for _, p in pairs(pending_ciphertexts) do
+    for _, p in pairs(pending.entries) do
         local b = buckets[p.src_hash]
         if not b then
             b = { src_hash = p.src_hash, count = 0, latest_ms = 0 }

@@ -273,7 +273,7 @@ fails via the existing flow.
 
 ---
 
-### F-06 — `mesh/packet` bus topic surfaces unauthenticated bytes to all subscribers  [severity: P2] [status: open]
+### F-06 — `mesh/packet` bus topic surfaces unauthenticated bytes to all subscribers  [severity: P2] [status: fixed]
 
 **Location:** `src/lua/bindings/mesh_bindings.cpp:122-153`
 **Category:** mesh-protocol
@@ -475,7 +475,7 @@ control path; static-analysis fix only. Document in code.
 
 ---
 
-### F-12 — DM `pending_ciphertexts` could be force-promoted via contact-add  [severity: P3] [status: open]
+### F-12 — DM `pending_ciphertexts` could be force-promoted via contact-add  [severity: P3] [status: fixed]
 
 **Location:** `lua/services/direct_messages.lua:856-866`
 **Category:** mesh-protocol
@@ -602,12 +602,14 @@ Ordered by severity then by category for easy issue-creation:
 - [ ] F-03 — GRP_TXT sender_name and text not ASCII-sanitized (P2)
 - [x] F-04 — Unbounded `_pendingRebroadcasts` queue (P2)
 - [x] F-05 — `apply_full_url` SHA-256 verification is optional at the binding (P2)
-- [ ] F-06 — `mesh/packet` bus surfaces unauthenticated ADVERTs (P2)
+- [x] F-06 — `mesh/packet` bus surfaces unauthenticated ADVERTs (P2) -- fixed in #192: `NodeInfo.sigValid` / `sig_valid`, unsigned ADVERTs can't rewrite known identities, `mesh/packet` carries `authenticated = false`
 - [x] F-07 — Path-traversal not blocked in storage bindings (P2)
+- [ ] F-06 — `mesh/packet` bus surfaces unauthenticated ADVERTs (P2)
 - [ ] F-08 — Channel passwords + WiFi creds in plaintext NVS (P2, by-design)
 - [x] F-09 — Crypto bindings leak heap on Lua-error longjmp (P3)
 - [x] F-10 — Mesh queue/table depths not exported (P3)
 - [x] F-11 — `serve_body_cb` `index + len` overflow risk (P3)
+- [x] F-12 — DM `pending_ciphertexts` promotion via contact-add (P3) -- fixed in #197: `services/dm_pending` per-hash cap, try-once per (entry, pubkey), plaintext validation, verified-ADVERT trigger only
 - [ ] F-12 — DM `pending_ciphertexts` promotion via contact-add (P3, folds into F-02)
 
 ## Out of scope (per the issue)

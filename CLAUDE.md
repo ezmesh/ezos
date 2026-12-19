@@ -1111,6 +1111,25 @@ Source-of-truth split:
 - Room server relays wrap an additional
   `[timestamp:4][type:1][sender: text]` inside the text.
 
+### Untrusted packet data (`mesh/packet`)
+- `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
+  packet, posted **before** any signature or MAC check. Its payload table
+  carries `authenticated = false`. Subscribers may only display/count
+  packets (packet sniffer) or run their own crypto check before acting
+  (`direct_messages`, `custom_packets` MAC-verify with the shared secret).
+- Never act on ADVERT fields from `mesh/packet`. Use
+  `mesh/node_discovered` / `ez.mesh.get_nodes()` and require
+  `sig_valid == true` before changing persistent state (contact renames,
+  DM retroactive decrypt). Unsigned ADVERTs still create nodes
+  (`sig_valid = false`) but cannot rewrite a node whose pubkey is known
+  and signed, or swap its pubkey. `sigValid` is not persisted by the
+  Node Store, so restored nodes read false until they re-advertise.
+- Subscriber inventory: `mesh/packet` -> `services.direct_messages`,
+  `services.custom_packets`, `screens/tools/packet_sniffer`.
+  `mesh/node_discovered` -> `services.contacts` (gated on `sig_valid`),
+  `services.direct_messages` (gated), `services.link_quality` (RSSI only).
+  `mesh/group_packet` -> `screens/tools/channel_sniffer` (display only).
+
 ### Direct messages (TXT_MSG)
 - ECDH shared secret (X25519); first 16 bytes = AES key, full 32 = HMAC
   key.
@@ -1121,6 +1140,11 @@ Source-of-truth split:
 - Inner plaintext: `[timestamp:4 LE][flags:1][text:N]`.
 - Receiver filters by `dest_hash`, then tries contacts/nodes matching
   `src_hash`.
+- Undecryptable TXT_MSGs (no candidate sender) are stashed in
+  `services/dm_pending`: 32 total, 8 per `src_hash`, 48 h TTL. They are
+  retried only on a contact add or a signature-verified ADVERT, each
+  (entry, pubkey) pair at most once, and promoted only if the MAC
+  verifies and the plaintext is txt_type 0 with clean UTF-8 text.
 - Replay guard (`lua/services/dm_replay.lua`, issue #188): message id =
   4 bytes of SHA-256 over `timestamp || (flags >> 2) || text up to NUL`
   (attempt bits and the extended attempt byte are excluded, so stock
@@ -1299,6 +1323,30 @@ post in `meshcore.cpp`), `EZ_NO_SD` (node store uses NVS only).
 retransmit) and the repeater role (0x02) in ADVERTs; it is off on the
 T-Deck. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
+
+Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
+`wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).
+WiFi credentials live in NVS namespace `ezhome` and are never echoed.
+Once WiFi is up the node syncs NTP and serves the upstream MeshCore
+companion protocol on TCP 5000 (`src/home/companion.cpp`, `meshcli -t
+<ip>`); the file header lists the supported command subset. Contacts are
+the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
+persist in NVS. Locally built packets go out via `MeshCore::sendLocal()`,
+which, unlike `sendPacket()`, leaves the path as given (upstream
+originator behaviour). A `status rx= tx= nodes= rssi= snr= up= link=`
+line is printed every 10 s.
+
+LAN link (phase 5, `src/home/lan_link.cpp`): home nodes sharing a secret
+(`link <secret>` on the UART) bridge packets over UDP 5001, found via
+mDNS `_ezhome._tcp`. Frame format and HMAC-SHA256 auth with replay
+window live in `src/home/link_proto.h`. New RF packets that would be
+repeated, DIRECT packets whose next hop is a peer's hash or whose path
+is empty (last hop), and our own sends go to peers; LAN packets enter `MeshCore::injectLanPacket()`,
+share the seen-table, never go back to the LAN, and their FLOOD repeat
+waits 0.8-1.6 s in a `relay::DelayedTxQueue` that drops it if the packet
+is heard over RF first (`src/mesh/relay_logic.h`). Per-peer token-bucket
+rate caps both ways. Not yet: mailbox sharing, owner-signed peer keys.
+Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto).
 
 ## MeshCore protocol reference
 

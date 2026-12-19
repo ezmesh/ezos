@@ -139,8 +139,11 @@ function contacts.init()
     load_saved()
     committed = snapshot()
 
-    -- Sync contact names when a node re-advertises with a different name
-    ez.bus.subscribe("mesh/node_discovered", function(node)
+    -- Sync contact names when a node re-advertises with a different name.
+    -- Only signature-verified ADVERTs may rename a contact: an unsigned
+    -- ADVERT can carry any pubkey and name.
+    ez.bus.subscribe("mesh/node_discovered", function(_topic, node)
+        if not node or node.sig_valid ~= true then return end
         if not node.pub_key_hex or not node.name then return end
         local c = store[node.pub_key_hex]
         if c and c.name ~= node.name then

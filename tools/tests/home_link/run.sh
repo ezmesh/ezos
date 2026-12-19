@@ -1,0 +1,13 @@
+#!/bin/sh
+# Host tests for the home-node LAN link (issue #185): frame auth, replay
+# window, rate cap, seen-table dedup and RF-heard suppression.
+# Run from anywhere: sh tools/tests/home_link/run.sh
+# Needs a C++17 compiler and OpenSSL's libcrypto (HMAC-SHA256 reference).
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+out=${TMPDIR:-/tmp}/ezos_home_link_test
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_home_link.cpp" "$root/src/home/link_proto.cpp" \
+    -lcrypto -o "$out"
+"$out"
