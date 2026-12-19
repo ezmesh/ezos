@@ -362,19 +362,22 @@ LUA_FUNCTION(l_display_set_brightness) {
 
 // @lua ez.display.set_font_size(size)
 // @brief Set font size
-// @description Changes the current font size used by all text drawing functions.
+// @description Changes the current font used by all text drawing functions.
 // The font size affects text_width(), get_font_width(), and get_font_height() return values.
-// Available sizes: tiny (6px), small (8px), medium (12px), large (16px)
-// Spleen bitmap mono; tiny_aa/small_aa/medium_aa/large_aa (9/11/13/17 px
-// Atkinson Hyperlegible AA); next11/next13/next17 (Atkinson Hyperlegible
-// Next AA, used by the redesigned Desktop and Menu); mono (Cozette 6x13
-// bitmap, ASCII plus a few UTF-8 symbols such as the middle dot).
+// Every font is a 1-bit bitmap (no antialiasing). Names:
+// tiny/small/medium/large: Spleen mono 6x12, 8x16, 12x24, 16x32.
+// ark10/ark12/ark16: Ark Pixel proportional, 10/12/16 px cells (words).
+// mono: Cozette 6x13 (machine data: IDs, dBm, times, keycaps).
+// Legacy aliases: tiny_aa and next11 = ark10; small_aa, medium_aa and
+// next13 = ark12; large_aa and next17 = ark16.
+// With set_text_large(true) the word sizes move one step up (ark10 ->
+// ark12, ark12 -> ark16) and mono becomes Spleen 8x16.
 // @param size Font size string, one of the names above
 // @example
-// ez.display.set_font_size("large")
-// ez.display.draw_text(10, 10, "Big Title", colors.WHITE)
-// ez.display.set_font_size("small")
-// ez.display.draw_text(10, 30, "Small details", colors.GRAY)
+// ez.display.set_font_size("ark12")
+// ez.display.draw_text(10, 10, "Title", colors.WHITE)
+// ez.display.set_font_size("mono")
+// ez.display.draw_text(10, 30, "-26 dBm", colors.GRAY)
 // @end
 LUA_FUNCTION(l_display_set_font_size) {
     LUA_CHECK_ARGC(L, 1);
@@ -406,6 +409,12 @@ LUA_FUNCTION(l_display_set_font_size) {
         size = FontSize::NEXT17;
     } else if (strcmp(sizeStr, "mono") == 0) {
         size = FontSize::MONO;
+    } else if (strcmp(sizeStr, "ark10") == 0) {
+        size = FontSize::ARK10;
+    } else if (strcmp(sizeStr, "ark12") == 0) {
+        size = FontSize::ARK12;
+    } else if (strcmp(sizeStr, "ark16") == 0) {
+        size = FontSize::ARK16;
     }
 
     if (display) {
@@ -420,8 +429,8 @@ LUA_FUNCTION(l_display_set_font_size) {
 // or both. Bitmap mono fonts (tiny/small/medium/large) ignore this; they only
 // ship in a regular weight. The generated AA pack covers all four combinations
 // per size (see tools/gen_aa_font.py).
-// "medium" (weight 500) exists only for next11; elsewhere it falls back to
-// regular.
+// Bold is drawn by printing the string twice, 1 px apart (Ark fonts
+// only); italic and medium render as regular.
 // @param style One of "regular", "medium", "bold", "italic", or "bold_italic"
 // @example
 // ez.display.set_font_size("small_aa")
@@ -429,6 +438,27 @@ LUA_FUNCTION(l_display_set_font_size) {
 // ez.display.draw_text(10, 10, "Heading", colors.WHITE)
 // ez.display.set_font_style("regular")
 // @end
+// @lua ez.display.set_text_large(large) -> nil
+// @brief Switch between the Normal and Large text font tables
+// @description Large text (Display > Text size) maps ark10 -> Ark 12,
+// ark12 -> Ark 16 and mono -> Spleen 8x16. Applies to the current font
+// immediately and to every later set_font_size call.
+// @param large true for Large text, false for Normal
+// @end
+LUA_FUNCTION(l_display_set_text_large) {
+    bool large = lua_toboolean(L, 1);
+    if (display) display->setTextLarge(large);
+    return 0;
+}
+
+// @lua ez.display.is_text_large() -> boolean
+// @brief True while the Large text font table is active
+// @end
+LUA_FUNCTION(l_display_is_text_large) {
+    lua_pushboolean(L, display && display->isTextLarge());
+    return 1;
+}
+
 LUA_FUNCTION(l_display_set_font_style) {
     LUA_CHECK_ARGC(L, 1);
     const char* s = luaL_checkstring(L, 1);
@@ -1671,6 +1701,13 @@ LUA_FUNCTION(l_display_draw_bitmap_1bit) {
     }
 
     if (!display || width <= 0 || height <= 0 || scale <= 0) {
+        return 0;
+    }
+
+    // Byte-aligned rows at 1:1 (the 16x16 pixel icons) go out as one
+    // bitmap blit instead of a pixel loop.
+    if (scale == 1 && (width % 8) == 0) {
+        display->drawBitmap1(x, y, width, height, data, color);
         return 0;
     }
 
@@ -3398,6 +3435,8 @@ static const luaL_Reg display_funcs[] = {
     {"set_brightness",    l_display_set_brightness},
     {"set_font_size",     l_display_set_font_size},
     {"set_font_style",    l_display_set_font_style},
+    {"set_text_large",    l_display_set_text_large},
+    {"is_text_large",     l_display_is_text_large},
     {"draw_text",         l_display_draw_text},
     {"draw_text_bg",      l_display_draw_text_bg},
     {"draw_text_shadow",  l_display_draw_text_shadow},

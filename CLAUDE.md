@@ -113,20 +113,20 @@ to ASCII -- but any other non-ASCII byte (e.g. `→`, accented letters,
 emoji) is silently **stripped**, not boxed. Prefer ASCII in commit
 subjects so on-device changelog entries don't lose characters.
 
-Built-in bitmap fonts (`src/fonts/InterAA*.h`, `NextAA*.h`, `Spleen*.h`)
-only cover **printable ASCII 0x20..0x7E**. Any other codepoint renders as
-a `[]` missing-glyph box. The one exception is Cozette 6x13
-(`set_font_size("mono")`), which also has `· × — ’ … ‹ › − ↵ ▶ ◀ ✓`
-(list: `EXTRA_CODEPOINTS` in `tools/gen_bdf_font.py`).
-
-Design-proposal fonts (`desk_style` "new", drawn through `lua/ezui/dl.lua`):
-`next11` (regular / `medium` / bold), `next13` (regular / bold), `next17`
-(bold) from Atkinson Hyperlegible Next, regenerated with
-`python tools/gen_aa_font.py --set next`; `mono` is Cozette, from
-`python tools/gen_bdf_font.py cozette.bdf --name Cozette6x13 --cell 6x13
---ascent 10`. Sources go in the git-ignored `tools/fonts/`; licenses are
-in `src/fonts/LICENSES/`. Solid icons come from `tools/gen_solid_icons.py`
-into `lua/ezui/solid_icons.lua`.
+Every on-device font is a 1-bit bitmap (no antialiasing). Word fonts are
+Ark Pixel 10/12/16 proportional (`ark10`/`ark12`/`ark16`; the legacy
+`tiny_aa`/`small_aa`/`medium_aa`/`large_aa` and `next11/13/17` names alias
+onto them), generated with `python tools/gen_bdf_font.py --prop
+ark-pixel-12px-proportional-latin.bdf --name ArkPixel12`. They cover
+printable ASCII plus the Latin-1, punctuation and arrow glyphs that fit the
+ASCII cell (accented capitals do not). Bold is synthesised by drawing twice
+1 px apart. `mono` is Cozette 6x13 (`--cell 6x13 --ascent 10`), which also
+has `· × — ’ … ‹ › − ↵ ▶ ◀ ✓` (`EXTRA_CODEPOINTS`). Spleen
+(`tiny`/`small`/`medium`/`large`) covers printable ASCII only. Large text
+(`ez.display.set_text_large`, pref `text_size`) moves word fonts one step
+up and `mono` to Spleen 8x16. Sources go in the git-ignored `tools/fonts/`;
+licenses are in `src/fonts/LICENSES/`. Treat anything outside printable
+ASCII as unsafe unless you know which font draws it.
 
 Common offenders: em-dash (`U+2014`), en-dash (`U+2013`), middle dot
 (`U+00B7`), bullet (`U+2022`), ellipsis (`U+2026`), curly quotes, arrows

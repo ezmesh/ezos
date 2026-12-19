@@ -286,12 +286,100 @@ def convert_cell(bdf_path: Path, out_path: Path, name: str,
           f"{cell_w}x{cell_h} cell -> {out_path}")
 
 
+PROP_HEADER_TEMPLATE = '''\
+// {name} - converted from {src} by tools/gen_bdf_font.py --prop
+// Proportional 1-bit font, cell height {h} (ascent {ascent}). Glyphs keep
+// their own width and advance. Covers printable ASCII plus every Latin-1,
+// punctuation and arrow glyph whose ink fits inside the ASCII cell, so a
+// stray accented capital cannot push the baseline of every line down.
+// Source licence: see src/fonts/LICENSES/.
+
+#pragma once
+
+#include <LovyanGFX.hpp>
+
+const uint8_t {name}Bitmaps[] PROGMEM = {{
+{bitmap_rows}
+}};
+
+const lgfx::GFXglyph {name}Glyphs[] PROGMEM = {{
+{glyph_rows}
+}};
+
+const lgfx::EncodeRange {name}Ranges[] PROGMEM = {{
+{range_rows}
+}};
+
+const lgfx::GFXfont {name} PROGMEM = {{
+  (uint8_t  *){name}Bitmaps,
+  (lgfx::GFXglyph *){name}Glyphs,
+  0x{first:04X}, 0x{last:04X}, {h},
+  {range_count}, (lgfx::EncodeRange *){name}Ranges }};
+'''
+
+# Candidate non-ASCII codepoints for proportional fonts: Latin-1, general
+# punctuation (dashes, quotes, bullet, ellipsis, guillemets), arrows,
+# return arrow, minus sign, triangles and check mark. Glyphs missing from
+# the source or taller/deeper than the ASCII cell are skipped.
+PROP_EXTRA = (list(range(0xA1, 0x100)) + list(range(0x2010, 0x2027))
+              + list(range(0x2030, 0x203B)) + list(range(0x2190, 0x2196))
+              + [0x21B5, 0x2212, 0x25B2, 0x25B6, 0x25BC, 0x25C0, 0x2713])
+
+
+def convert_prop(bdf_path: Path, out_path: Path, name: str) -> None:
+    glyphs = parse_bdf(bdf_path)["glyphs"]
+    ascii_codes = list(range(FIRST_CHAR, LAST_CHAR + 1))
+    asc = max(g["h"] + g["yo"] for c in ascii_codes
+              if (g := glyphs.get(c)) and g["h"])
+    desc = max(-g["yo"] for c in ascii_codes if (g := glyphs.get(c)) and g["h"])
+    codes = list(ascii_codes)
+    for c in PROP_EXTRA:
+        g = glyphs.get(c)
+        if g is None:
+            continue
+        if g["h"] and (g["h"] + g["yo"] > asc or -g["yo"] > desc):
+            continue
+        codes.append(c)
+    data, rows = [], []
+    for code in codes:
+        g = glyphs.get(code) or {"w": 0, "h": 0, "xo": 0, "yo": 0,
+                                 "dwidth": 4, "rows": []}
+        bits = extract_bits(g.get("rows", []), g["w"]) if g["h"] else []
+        bits += [0] * (-len(bits) % 8)
+        off = len(data)
+        for b in range(0, len(bits), 8):
+            data.append(sum(bits[b + k] << (7 - k) for k in range(8)))
+        yo = -(g["h"] + g["yo"]) if g["h"] else 0
+        disp = chr(code) if 0x20 < code < 0x7F and chr(code) not in "'\\" else "?"
+        rows.append(f"  {{ {off:5d}, {g['w']:2d}, {g['h']:2d}, "
+                    f"{g.get('dwidth', g['w']):2d}, {g['xo']:3d}, {yo:3d} }},"
+                    f"  // U+{code:04X} '{disp}'")
+    ranges, start, idx = [], 0, 0
+    for i in range(1, len(codes) + 1):
+        if i == len(codes) or codes[i] != codes[i - 1] + 1:
+            ranges.append((codes[start], codes[i - 1], start))
+            start = i
+    out = PROP_HEADER_TEMPLATE.format(
+        name=name, src=bdf_path.name, h=asc + desc, ascent=asc,
+        bitmap_rows="\n".join("  " + ", ".join(f"0x{b:02X}" for b in data[i:i + 12]) + ","
+                              for i in range(0, len(data), 12)),
+        glyph_rows="\n".join(rows),
+        range_rows="\n".join(f"  {{ 0x{a:04X}, 0x{b:04X}, {c} }}," for a, b, c in ranges),
+        first=codes[0], last=codes[-1], range_count=len(ranges))
+    out_path.write_text(out)
+    print(f"  {name}: {len(data)} bytes, {len(codes)} glyphs, "
+          f"cell {asc + desc} (ascent {asc}) -> {out_path}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cell", metavar="WxH",
                     help="emit a fixed-cell font with extra codepoints "
                          "(e.g. 6x13 for Cozette); needs --ascent")
     ap.add_argument("--ascent", type=int, default=10)
+    ap.add_argument("--prop", action="store_true",
+                    help="emit a proportional font (Ark Pixel) with Latin-1 "
+                         "and punctuation that fit the ASCII cell")
     ap.add_argument("bdf",  type=Path)
     ap.add_argument("--name", required=True,
                     help="Font name / symbol prefix (e.g. Spleen6x12)")
@@ -300,7 +388,9 @@ def main():
     args = ap.parse_args()
     out = args.out or (Path(__file__).resolve().parent.parent / "src" / "fonts"
                        / f"{args.name}.h")
-    if args.cell:
+    if args.prop:
+        convert_prop(args.bdf, out, args.name)
+    elif args.cell:
         w, h = (int(v) for v in args.cell.lower().split("x"))
         convert_cell(args.bdf, out, args.name, w, h, args.ascent)
     else:

@@ -8,110 +8,30 @@
 #include "../fonts/Spleen8x16.h"
 #include "../fonts/Spleen12x24.h"
 #include "../fonts/Spleen16x32.h"
-#include "../fonts/InterAA9.h"
-#include "../fonts/InterAA11.h"
-#include "../fonts/InterAA13.h"
-#include "../fonts/InterAA17.h"
-#include "../fonts/InterAA9Bold.h"
-#include "../fonts/InterAA11Bold.h"
-#include "../fonts/InterAA13Bold.h"
-#include "../fonts/InterAA17Bold.h"
-#include "../fonts/InterAA9Italic.h"
-#include "../fonts/InterAA11Italic.h"
-#include "../fonts/InterAA13Italic.h"
-#include "../fonts/InterAA17Italic.h"
-#include "../fonts/InterAA9BoldItalic.h"
-#include "../fonts/InterAA11BoldItalic.h"
-#include "../fonts/InterAA13BoldItalic.h"
-#include "../fonts/InterAA17BoldItalic.h"
 #include "../fonts/Cozette6x13.h"
-#include "../fonts/NextAA11.h"
-#include "../fonts/NextAA11Medium.h"
-#include "../fonts/NextAA11Bold.h"
-#include "../fonts/NextAA13.h"
-#include "../fonts/NextAA13Bold.h"
-#include "../fonts/NextAA17Bold.h"
-#include "aa_font.h"
+#include "../fonts/ArkPixel10.h"
+#include "../fonts/ArkPixel12.h"
+#include "../fonts/ArkPixel16.h"
 #include "../config.h"
 #include <Preferences.h>
 
-// Build a shared `aa_font::Font` view over each generated header. The per-
-// header Glyph layout matches aa_font::Glyph byte-for-byte, so we cast the
-// arrays directly. Ascent and y_advance come from the generator.
+// Word fonts. Every text role is a 1-bit bitmap font: Ark Pixel
+// (TakWolf, OFL) 10/12/16 px proportional for words, Cozette 6x13 and
+// Spleen for machine data. Nothing is antialiased, so text is a plain
+// LovyanGFX bitmap blit. The legacy "_aa" and "next" size names resolve
+// to the Ark sizes so callers written for the old AA packs keep working.
 //
-// The lookup is a 4×4 table indexed by [size_idx][style_idx] where size is
-// {tiny, small, medium, large} mapped from FontSize::*_AA and style is
-// FontStyle (regular/bold/italic/bold_italic). Keeping a flat array of
-// POD structs lets us resolve with two uint8_t lookups and no branching.
-#define AA_FONT_ENTRY(NS) { \
-    NS::alpha_data, \
-    reinterpret_cast<const aa_font::Glyph*>(NS::glyphs), \
-    NS::first_char, NS::last_char, \
-    NS::ascent, NS::y_advance, \
-}
-
-static const aa_font::Font AA_FONTS[4][4] = {
-    // TINY_AA (9 px)
-    {
-        AA_FONT_ENTRY(InterAA9),
-        AA_FONT_ENTRY(InterAA9Bold),
-        AA_FONT_ENTRY(InterAA9Italic),
-        AA_FONT_ENTRY(InterAA9BoldItalic),
-    },
-    // SMALL_AA (11 px)
-    {
-        AA_FONT_ENTRY(InterAA11),
-        AA_FONT_ENTRY(InterAA11Bold),
-        AA_FONT_ENTRY(InterAA11Italic),
-        AA_FONT_ENTRY(InterAA11BoldItalic),
-    },
-    // MEDIUM_AA (13 px)
-    {
-        AA_FONT_ENTRY(InterAA13),
-        AA_FONT_ENTRY(InterAA13Bold),
-        AA_FONT_ENTRY(InterAA13Italic),
-        AA_FONT_ENTRY(InterAA13BoldItalic),
-    },
-    // LARGE_AA (17 px)
-    {
-        AA_FONT_ENTRY(InterAA17),
-        AA_FONT_ENTRY(InterAA17Bold),
-        AA_FONT_ENTRY(InterAA17Italic),
-        AA_FONT_ENTRY(InterAA17BoldItalic),
-    },
+// Large text (Display > Text size) moves every word size one step up
+// (10 -> 12, 12 -> 16) and swaps Cozette 6x13 for Spleen 8x16.
+struct BitmapFace {
+    const lgfx::GFXfont* font;
+    uint8_t height;   // cell height (ascent + descent of the ASCII set)
 };
-
-// Atkinson Hyperlegible Next, only the weights the design uses. Indexed
-// [NEXT11/13/17][FontStyle]; missing variants point at the nearest weight
-// so any style request resolves to a real font.
-static const aa_font::Font NEXT11_REG  = AA_FONT_ENTRY(NextAA11);
-static const aa_font::Font NEXT11_MED  = AA_FONT_ENTRY(NextAA11Medium);
-static const aa_font::Font NEXT11_BOLD = AA_FONT_ENTRY(NextAA11Bold);
-static const aa_font::Font NEXT13_REG  = AA_FONT_ENTRY(NextAA13);
-static const aa_font::Font NEXT13_BOLD = AA_FONT_ENTRY(NextAA13Bold);
-static const aa_font::Font NEXT17_BOLD = AA_FONT_ENTRY(NextAA17Bold);
-
-// Style order: REGULAR, BOLD, ITALIC, BOLD_ITALIC, MEDIUM. Next has no
-// italics in the firmware; italic requests map to the upright weight.
-static const aa_font::Font* const NEXT_FONTS[3][5] = {
-    { &NEXT11_REG, &NEXT11_BOLD, &NEXT11_REG, &NEXT11_BOLD, &NEXT11_MED },
-    { &NEXT13_REG, &NEXT13_BOLD, &NEXT13_REG, &NEXT13_BOLD, &NEXT13_REG },
-    { &NEXT17_BOLD, &NEXT17_BOLD, &NEXT17_BOLD, &NEXT17_BOLD, &NEXT17_BOLD },
-};
-
-#undef AA_FONT_ENTRY
-
-// Translate FontSize (covers both bitmap and AA slots) into the AA_FONTS
-// first-axis index, or -1 for non-AA sizes.
-static int aa_size_index(FontSize size) {
-    switch (size) {
-        case FontSize::TINY_AA:   return 0;
-        case FontSize::SMALL_AA:  return 1;
-        case FontSize::MEDIUM_AA: return 2;
-        case FontSize::LARGE_AA:  return 3;
-        default:                  return -1;
-    }
-}
+static const BitmapFace ARK10 = { &ArkPixel10, 10 };
+static const BitmapFace ARK12 = { &ArkPixel12, 12 };
+static const BitmapFace ARK16 = { &ArkPixel16, 16 };
+static const BitmapFace COZETTE = { &Cozette6x13, 13 };
+static const BitmapFace SPLEEN16 = { &Spleen8x16, 16 };
 
 // Font metrics for each bitmap size slot. All four bitmap mono sizes
 // are now Spleen (Frederic Cambus, BSD-2), pixel-native with no TTF
@@ -440,15 +360,13 @@ void Display::drawText(int x, int y, const char* text, uint16_t color) {
         _capturedTextCount++;
     }
 
-    if (_aaFont) {
-        const aa_font::Font& f = *static_cast<const aa_font::Font*>(_aaFont);
-        aa_font::drawText(_buffer, x, y, text, color, f);
-        return;
-    }
-
     _buffer.setTextColor(color);
     _buffer.setCursor(x, y);
     _buffer.print(text);
+    if (_fakeBold) {
+        _buffer.setCursor(x + 1, y);
+        _buffer.print(text);
+    }
 }
 
 void Display::drawTextCentered(int y, const char* text, uint16_t color) {
@@ -467,11 +385,8 @@ void Display::drawChar(int x, int y, char c, uint16_t color) {
 
 int Display::textWidth(const char* text) {
     if (!text) return 0;
-    if (_aaFont) {
-        return aa_font::textWidth(text,
-            *static_cast<const aa_font::Font*>(_aaFont));
-    }
-    return _buffer.textWidth(text);
+    int w = _buffer.textWidth(text);
+    return (_fakeBold && w > 0) ? w + 1 : w;
 }
 
 void Display::setFontSize(FontSize size) {
@@ -490,39 +405,53 @@ void Display::setFont(FontSize size, FontStyle style) {
     _fontSize = size;
     _fontStyle = style;
 
-    int style_raw = static_cast<int>(style);
-    const aa_font::Font* aaPtr = nullptr;
-    int size_idx = aa_size_index(size);
-    if (size_idx >= 0) {
-        // The classic pack has no medium weight; use regular.
-        int style_idx = (style_raw >= 0 && style_raw <= 3) ? style_raw : 0;
-        aaPtr = &AA_FONTS[size_idx][style_idx];
-    } else if (size >= FontSize::NEXT11 && size <= FontSize::NEXT17) {
-        int style_idx = (style_raw >= 0 && style_raw <= 4) ? style_raw : 0;
-        aaPtr = NEXT_FONTS[static_cast<int>(size) - static_cast<int>(FontSize::NEXT11)][style_idx];
+    // Bold is synthesised for the proportional word fonts: drawText prints
+    // the string twice, 1 px apart. Italic has no bitmap form and renders
+    // upright.
+    const BitmapFace* face = nullptr;
+    switch (size) {
+        case FontSize::TINY_AA:
+        case FontSize::NEXT11:
+        case FontSize::ARK10:
+            face = _textLarge ? &ARK12 : &ARK10; break;
+        case FontSize::SMALL_AA:
+        case FontSize::MEDIUM_AA:
+        case FontSize::NEXT13:
+        case FontSize::ARK12:
+            face = _textLarge ? &ARK16 : &ARK12; break;
+        case FontSize::LARGE_AA:
+        case FontSize::NEXT17:
+        case FontSize::ARK16:
+            face = &ARK16; break;
+        case FontSize::MONO:
+            face = _textLarge ? &SPLEEN16 : &COZETTE; break;
+        default: break;
     }
-    if (aaPtr) {
-        const aa_font::Font& aa = *aaPtr;
-        _aaFont = &aa;
-        // Q8.8 advance of 'x' rounds to a sensible monospace fallback
-        // for callers that treat font_width as a column step.
-        _fontWidth = (aa.glyphs['x' - aa.first].adv + 128) >> 8;
-        _fontHeight = aa.y_advance;
+    if (face) {
+        _proportional = (face != &COZETTE && face != &SPLEEN16);
+        _fakeBold = _proportional &&
+            (style == FontStyle::BOLD || style == FontStyle::BOLD_ITALIC);
+        _buffer.setFont(face->font);
+        _fontHeight = face->height;
+        // Advance of 'x' as the column step for callers that treat the
+        // font as monospace.
+        _fontWidth = _buffer.textWidth("x") + (_fakeBold ? 1 : 0);
         return;
     }
 
-    _aaFont = nullptr;
-    if (size == FontSize::MONO) {
-        _fontWidth = 6;
-        _fontHeight = 13;
-        _buffer.setFont(&Cozette6x13);
-        return;
-    }
+    _proportional = false;
+    _fakeBold = false;
     int idx = static_cast<int>(size);
     if (idx < 0 || idx > 3) idx = 2;  // Default to MEDIUM
     _fontWidth = FONT_METRICS[idx].width;
     _fontHeight = FONT_METRICS[idx].height;
     _buffer.setFont(FONT_METRICS[idx].font);
+}
+
+void Display::setTextLarge(bool large) {
+    if (_textLarge == large) return;
+    _textLarge = large;
+    setFont(_fontSize, _fontStyle);
 }
 
 const char* Display::getFontSizeName(FontSize size) {
@@ -539,6 +468,9 @@ const char* Display::getFontSizeName(FontSize size) {
         case FontSize::NEXT13:    return "Next13";
         case FontSize::NEXT17:    return "Next17";
         case FontSize::MONO:      return "Mono";
+        case FontSize::ARK10:     return "Ark10";
+        case FontSize::ARK12:     return "Ark12";
+        case FontSize::ARK16:     return "Ark16";
         default: return "Unknown";
     }
 }
@@ -784,6 +716,10 @@ void Display::drawGps(int x, int y, int bars) {
     uint16_t dim = Colors::DARK_GRAY;
     _buffer.fillRect(x + 4, y - 1, 2, 2, (bars > 0) ? accent : dim);
     drawThreeBars(_buffer, x, y, bars, accent, dim);
+}
+
+void Display::drawBitmap1(int x, int y, int w, int h, const uint8_t* data, uint16_t color) {
+    _buffer.drawBitmap(x, y, data, w, h, color);
 }
 
 void Display::drawPixel(int x, int y, uint16_t color) {
