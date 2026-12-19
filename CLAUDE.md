@@ -933,6 +933,20 @@ Source-of-truth split:
   what prevents a wrapped device's terminal from exposing the
   cleartext key once unlock has happened in RAM.
 
+### Contacts
+- Up to 64 contacts. Escaped v2 records are stored in 3000-byte NVS
+  string chunks (`ct2_a1`, `ct2_b1`, etc.). `contacts_v2` selects the
+  committed bank and chunk count; the other bank stages the next save.
+- Percent, pipe, semicolon and NUL bytes in names/notes use `%XX` escapes.
+  The snapshot starts with `2;` so an empty list is a nonempty NVS value.
+- Without a v2 pointer, read legacy `contacts_v1` four/five-field records.
+  The first successful mutation migrates the list, then deletes the legacy
+  `contacts_v1` key (NVS is only 20 KiB), so downgrading to older firmware
+  shows no contacts.
+- Failed persistence returns false, restores service state, emits no change
+  event and posts a notification. A save needs room for a second snapshot
+  while it runs; the previous bank is deleted once the pointer moves.
+
 ### Channels
 - Default `#Public`, joined automatically at startup.
 - Encrypted channels: AES-128-ECB with password-derived keys.
