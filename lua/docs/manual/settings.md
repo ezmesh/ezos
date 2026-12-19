@@ -47,6 +47,13 @@ and any in-app audio (games, alerts).
 
 Trackball sensitivity and key repeat tuning.
 
+## Accessibility
+
+Ignore a broken touchscreen or trackball, move focus with letter
+keys, remap dead keys, sticky modifiers, high contrast, a strong
+focus outline and longer notification popups. Shift+Alt+A opens it
+from any screen. See "Accessibility and broken inputs" for details.
+
 ## Radio
 
 LoRa channel parameters. The defaults match the public mesh; only

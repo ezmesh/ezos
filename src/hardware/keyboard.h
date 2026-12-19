@@ -182,6 +182,23 @@ public:
     // back on the panel.
     uint32_t getLastTrackballMs() const { return _lastTrackballMs; }
 
+    // Hardware-defect fallback: when disabled, the trackball's movement
+    // and click produce no key events and no wake activity. Keyboard
+    // matrix scanning and remote-injected keys are unaffected. Disabling
+    // also drops any movement accumulated so far.
+    bool getTrackballEnabled() const { return _trackballEnabled; }
+    void setTrackballEnabled(bool enabled);
+
+    // Sticky (one-shot) modifiers. When enabled, tapping Shift, Alt or
+    // Sym on its own latches that modifier for the next key press, so
+    // chords can be typed one key at a time. Tapping the same modifier
+    // again before another key clears the latch. Holding a modifier
+    // while pressing a key still works as a normal chord.
+    bool getStickyModifiers() const { return _stickyMods; }
+    void setStickyModifiers(bool enabled);
+    // Bitmask of currently latched modifiers: 1 = shift, 2 = alt, 4 = sym.
+    uint8_t getLatchedModifiers() const { return _latched; }
+
     // Key repeat settings
     bool getKeyRepeatEnabled() const { return _keyRepeatEnabled; }
     void setKeyRepeatEnabled(bool enabled) { _keyRepeatEnabled = enabled; }
@@ -236,6 +253,15 @@ private:
     // getLastTrackballMs() for the touch bridge's bottom-strip
     // deadzone.
     uint32_t _lastTrackballMs = 0;
+
+    bool _trackballEnabled = true;
+
+    // Sticky modifier state. _latched uses the bit layout documented on
+    // getLatchedModifiers(); _prevMods holds the same bits for the
+    // physically-held modifiers in the previous scan, for edge detection.
+    bool _stickyMods = false;
+    uint8_t _latched = 0;
+    uint8_t _prevMods = 0;
 
     // Key repeat settings — retained as configuration surface but no
     // longer functional. With always-on raw matrix scanning the host

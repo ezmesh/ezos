@@ -348,6 +348,35 @@ Touch subscribers: the lock gate is **opt-in** for direct `touch/*`
 subscribers via `touch_input.is_locked()`, same as `is_wake_event`. See
 next section.
 
+### Accessibility service (input fallbacks)
+
+`services/accessibility` (issue #215) owns the hardware-defect and
+input-accessibility prefs: `touch_off`, `tb_off`, `nav_keys`
+(`auto`/`off`/`wasd`/`ijkl`), `key_map`, `sticky_mods`, `toast_secs`.
+`hi_contrast` and `focus_strong` are read by `ezui.theme.init()`
+directly. All are registered in `prefs_registry.lua` and mirrored in
+`console/src/nvs/schema.ts` (the flasher's "Accessibility & input
+hardware" section seeds them; `validateKeyMap()` mirrors the Lua
+`parse_key_map()` grammar -- change both together).
+
+`apply()` runs in `boot.lua` before `touch_input.init()` and before
+any screen, and pushes the hardware switches into C++:
+`ez.touch.set_enabled()` (drops samples in `touch_bindings::update()`
+and `read()`), `ez.keyboard.set_trackball_enabled()` (movement, click
+and `has_key_activity` wake), `ez.keyboard.set_sticky_modifiers()`
+(one-shot latch in `Keyboard::scanMatrix`, raw mode only).
+
+Key translation happens in `screen.handle_input` in two stages:
+`translate_raw()` right after `ez.keyboard.read()` (key_map + Lua-side
+ALT/SHIFT latches), and `translate_nav()` just before
+`focus.handle_key` (letter-key navigation, skipped while
+`focus.editing` or when the screen def sets `text_entry = true`).
+NEXT/PREV become pseudo specials `FOCUS_NEXT`/`FOCUS_PREV`, handled in
+`handle_input`. Screens that read raw letters as text (editor,
+terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
+Settings -> Accessibility from anywhere. Remote-injected keys pass
+the trackball/touch gates, which is the documented USB recovery path.
+
 ### Power policy
 
 `services/power` polls `ez.system.get_battery_percent()` every 30 s and

@@ -71,6 +71,27 @@ export const PREFS: PrefDef[] = [
       options: ["pool", "google", "cloudflare", "nist", "windows", "custom"],
       description: "NTP server preset" },
 
+    // Accessibility / hardware-defect input fallbacks
+    // (lua/services/accessibility.lua). key_map is validated separately by
+    // validateKeyMap() below because its grammar is more than an enum.
+    { key: "touch_off",      type: "int8",   default: 0, min: 0, max: 1,
+      description: "Ignore the touchscreen" },
+    { key: "tb_off",         type: "int8",   default: 0, min: 0, max: 1,
+      description: "Ignore trackball movement and click" },
+    { key: "nav_keys",       type: "string", default: "auto",
+      options: ["auto", "off", "wasd", "ijkl"],
+      description: "Letter keys that act as the trackball" },
+    { key: "key_map",        type: "string", default: "",
+      description: "Key remapping, e.g. 'v1 $=ENTER 0=BACK'" },
+    { key: "sticky_mods",    type: "int8",   default: 0, min: 0, max: 1,
+      description: "One-shot Shift / Alt / Sym" },
+    { key: "hi_contrast",    type: "int8",   default: 0, min: 0, max: 1,
+      description: "High-contrast colours" },
+    { key: "focus_strong",   type: "int8",   default: 0, min: 0, max: 1,
+      description: "Outline the focused control" },
+    { key: "toast_secs",     type: "int32",  default: -1, min: -1, max: 600,
+      description: "Toast duration (-1 default, 0 until dismissed)" },
+
     // Touch
     { key: "touch_mode",     type: "string", default: "direct",
       options: ["direct", "mouse"],
@@ -142,3 +163,42 @@ export const ACCENT_PRESETS: Array<{ label: string; rgb565: number }> = [
     { label: "Green",    rgb565: 0x07e0 },
     { label: "Red",      rgb565: 0xf800 },
 ];
+
+// key_map grammar, mirroring parse_key_map() in
+// lua/services/accessibility.lua: whitespace-separated `<src>=<dst>`
+// tokens with an optional leading `v1`. <src> is one printable ASCII
+// character; <dst> is one printable character or a target name.
+export const KEY_MAP_TARGETS = [
+    "ENTER", "BACK", "UP", "DOWN", "LEFT", "RIGHT",
+    "SPACE", "ALT", "SHIFT", "MENU", "NEXT", "PREV",
+] as const;
+export const KEY_MAP_MAX_ENTRIES = 32;
+export const KEY_MAP_MAX_LEN = 200;
+
+function printable(code: number): boolean {
+    return code >= 0x21 && code <= 0x7e;
+}
+
+/** Returns null when `s` is a valid key_map, otherwise an error message. */
+export function validateKeyMap(s: string): string | null {
+    if (s === "") return null;
+    if (s.length > KEY_MAP_MAX_LEN) return "too long";
+    const tokens = s.split(/\s+/).filter((t) => t !== "");
+    let n = 0;
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (i === 0 && tok.toLowerCase() === "v1") continue;
+        n++;
+        const src = tok.charCodeAt(0);
+        const dst = tok.slice(2);
+        if (tok[1] !== "=" || dst === "") return `bad entry '${tok}'`;
+        if (!printable(src)) return `bad key in '${tok}'`;
+        if (dst.length === 1) {
+            if (!printable(dst.charCodeAt(0))) return `bad target in '${tok}'`;
+        } else if (!(KEY_MAP_TARGETS as readonly string[]).includes(dst.toUpperCase())) {
+            return `unknown target '${dst}'`;
+        }
+    }
+    if (n > KEY_MAP_MAX_ENTRIES) return "too many entries";
+    return null;
+}

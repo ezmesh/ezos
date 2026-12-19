@@ -43,6 +43,7 @@
 import { crc32 } from "./crc32";
 import {
     PREF_BY_KEY,
+    validateKeyMap,
     type PrefDef,
     type PrefType,
 } from "./schema";
@@ -335,7 +336,17 @@ function lookupDef(key: string): { ns: string; def: PrefDef } | undefined {
 
 function coerceValue(def: PrefDef, raw: string | number): string | number {
     if (def.type === "string") {
-        return typeof raw === "string" ? raw : String(raw);
+        const v = typeof raw === "string" ? raw : String(raw);
+        if (def.options && v !== "" && !def.options.includes(v)) {
+            throw new Error(
+                `pref ${def.key}: "${v}" is not one of ${def.options.join(", ")}`,
+            );
+        }
+        if (def.key === "key_map") {
+            const err = validateKeyMap(v);
+            if (err) throw new Error(`pref key_map: ${err}`);
+        }
+        return v;
     }
     const n = typeof raw === "number" ? raw : Number(raw);
     if (!Number.isFinite(n)) {
