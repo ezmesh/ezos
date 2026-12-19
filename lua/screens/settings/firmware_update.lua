@@ -205,6 +205,10 @@ function FirmwareUpdate:on_enter()
                 progress_phase = data.phase,
                 progress_bytes = data.bytes or 0,
                 progress_error = data.error,
+                bl_differs     = data.bootloader_differs,
+                pt_differs     = data.partitions_differ,
+                installing     = data.phase ~= "error" and data.phase ~= "confirm"
+                                 and self._state.installing or false,
             })
         end)
     end
@@ -310,6 +314,75 @@ local function status_section(state)
     return nodes
 end
 
+-- Finish an install parked at the "confirm" phase. The new app is
+-- already on flash, so this does not download anything again.
+local function confirm_system(self, choice)
+    local res = ez.ota.confirm_system_write(choice)
+    if choice == "cancel" then
+        self:set_state({ installing = false, progress_phase = nil })
+    elseif not res.ok then
+        self:set_state({
+            installing     = false,
+            progress_phase = "error",
+            progress_error = res.error or "failed",
+        })
+    end
+end
+
+-- Shown when the downloaded image's bootloader and/or partition table
+-- differ from what's on flash. Overwriting those from the running app
+-- can brick the device on power loss, so the user decides.
+local function confirm_section(self, state)
+    local me = self
+    local nodes = {}
+    local what
+    if state.pt_differs and state.bl_differs then
+        what = "This update changes the bootloader and the partition table."
+    elseif state.pt_differs then
+        what = "This update changes the partition table."
+    else
+        what = "This update comes with a different bootloader."
+    end
+    nodes[#nodes + 1] = ui.padding({ 8, 8, 4, 8 },
+        ui.text_widget(what .. " The new firmware is downloaded and verified.",
+            { wrap = true, color = "ACCENT", font = "small_aa" }))
+
+    if not state.pt_differs then
+        nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
+            ui.text_widget("Keeping the current bootloader is safe; the new " ..
+                "firmware runs on it.",
+                { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+        nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
+            ui.button("Keep bootloader (safe)", {
+                on_press = function() confirm_system(me, "keep") end,
+            }))
+    else
+        nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
+            ui.text_widget("The new firmware needs the new layout. The safe " ..
+                "route is the USB web flasher.",
+                { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+    end
+
+    nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
+        ui.button("Write anyway (at own risk)", {
+            on_press = function()
+                dialog.confirm({
+                    title    = "Write at your own risk?",
+                    message  = "If power is lost during this step the " ..
+                        "device will not boot until it is reflashed over " ..
+                        "USB. Keep it charged and plugged in. Continue?",
+                    ok_label     = "Write",
+                    cancel_label = "Back",
+                }, function() confirm_system(me, "write") end)
+            end,
+        }))
+    nodes[#nodes + 1] = ui.padding({ 4, 8, 8, 8 },
+        ui.button("Cancel update", {
+            on_press = function() confirm_system(me, "cancel") end,
+        }))
+    return nodes
+end
+
 local function progress_section(state)
     if not state.installing and not state.progress_phase then return {} end
 
@@ -355,7 +428,7 @@ function FirmwareUpdate:build(state)
     -- where the OTA finished before the screen was opened.
     local pending = ez.ota.pending_partition()
 
-    if not state.installing and not pending then
+    if not state.installing and not pending and state.progress_phase ~= "confirm" then
         content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
             ui.text_widget("Release channel", { color = "ACCENT", font = "small_aa" }))
         local me = self
@@ -384,8 +457,14 @@ function FirmwareUpdate:build(state)
         for _, n in ipairs(status_section(state)) do
             content[#content + 1] = n
         end
-        for _, n in ipairs(progress_section(state)) do
-            content[#content + 1] = n
+        if state.progress_phase == "confirm" then
+            for _, n in ipairs(confirm_section(self, state)) do
+                content[#content + 1] = n
+            end
+        else
+            for _, n in ipairs(progress_section(state)) do
+                content[#content + 1] = n
+            end
         end
 
         if state.remote_versions and #state.remote_versions > 0 then
@@ -413,7 +492,8 @@ function FirmwareUpdate:build(state)
                 }))
         end
 
-        if state.manifest and not state.installing and not pending then
+        if state.manifest and not state.installing and not pending
+                and state.progress_phase ~= "confirm" then
             local downgrade  = is_downgrade(state)
             local btn_label  = downgrade and "Install (downgrade)"
                                           or "Install update"

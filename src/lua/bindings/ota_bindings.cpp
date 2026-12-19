@@ -1078,42 +1078,205 @@ static esp_err_t setTaskWdtTimeout(uint32_t seconds) {
     return err;
 }
 
-// Write a flash region only if it differs from what's already there.
-// Returns ESP_OK on success (or skip), or the error code on failure.
-static esp_err_t writeIfChanged(size_t flash_addr, const uint8_t* data,
-                                size_t len, const char* label) {
-    // Read current content
+// True when the `len` bytes at `flash_addr` differ from `data` (or the
+// read fails, which we treat as "differs" so nothing is silently skipped).
+static bool regionDiffers(size_t flash_addr, const uint8_t* data, size_t len) {
     uint8_t* current = (uint8_t*)heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
-    if (!current) return ESP_ERR_NO_MEM;
-
-    esp_err_t err = esp_flash_read(nullptr, current, flash_addr, len);
-    if (err != ESP_OK) { free(current); return err; }
-
-    if (memcmp(current, data, len) == 0) {
-        LOG("OTA", "%s unchanged, skipping write", label);
-        free(current);
-        return ESP_OK;
-    }
+    if (!current) return true;
+    bool differs = esp_flash_read(nullptr, current, flash_addr, len) != ESP_OK ||
+                   memcmp(current, data, len) != 0;
     free(current);
+    return differs;
+}
 
-    LOG("OTA", "%s changed, writing %u bytes at 0x%x", label, (unsigned)len,
+// Overwrite a protected system region (bootloader at 0x0, partition
+// table at 0x8000). ESP-IDF 5 refuses esp_flash_* writes there through
+// the chip's `region_protected` OS hook, and with
+// CONFIG_SPI_FLASH_DANGEROUS_WRITE_ABORTS (baked into the prebuilt
+// Arduino core) it aborts the whole app. This uses a private copy of the
+// default chip descriptor whose OS-hook table has `region_protected`
+// cleared; everything else (locking, cache handling, interrupt-friendly
+// erase polling) is shared with the normal driver. The ROM SPI-flash
+// routines are not an option: they erase with interrupts disabled on
+// both cores, which trips the interrupt watchdog.
+//
+// Only reached after the user explicitly accepted the brick risk via
+// ez.ota.confirm_system_write("write").
+static esp_err_t writeProtectedRegion(size_t flash_addr, const uint8_t* data,
+                                      size_t len, const char* label) {
+    if (!esp_flash_default_chip || !esp_flash_default_chip->os_func) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_flash_os_functions_t unguardedOs = *esp_flash_default_chip->os_func;
+    unguardedOs.region_protected = nullptr;
+    esp_flash_t unguarded = *esp_flash_default_chip;
+    unguarded.os_func = &unguardedOs;
+
+    LOG("OTA", "%s: forced write of %u bytes at 0x%x", label, (unsigned)len,
         (unsigned)flash_addr);
 
-    size_t erase_size = (len + 0xFFF) & ~0xFFF;  // round up to 4 KB
-    err = esp_flash_erase_region(nullptr, flash_addr, erase_size);
+    size_t erase_size = (len + 0xFFF) & ~(size_t)0xFFF;  // whole 4 KiB sectors
+    esp_err_t err = esp_flash_erase_region(&unguarded, flash_addr, erase_size);
+    if (err == ESP_OK) err = esp_flash_write(&unguarded, data, flash_addr, len);
     if (err != ESP_OK) return err;
 
-    err = esp_flash_write(nullptr, data, flash_addr, len);
-    if (err != ESP_OK) return err;
+    return regionDiffers(flash_addr, data, len) ? ESP_ERR_INVALID_CRC : ESP_OK;
+}
 
-    // Read-back verify
-    uint8_t* verify = (uint8_t*)heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
-    if (!verify) return ESP_ERR_NO_MEM;
-    esp_flash_read(nullptr, verify, flash_addr, len);
-    bool ok = memcmp(verify, data, len) == 0;
-    free(verify);
+// Everything needed to finish a full-image OTA once the app is on flash.
+// Held across the user prompt when the bootloader / partition table
+// differ, so confirming doesn't require downloading the image again.
+struct FullOtaFinish {
+    const esp_partition_t* ota_partition = nullptr;
+    uint8_t* bl_buf = nullptr;
+    size_t   bl_len = 0;
+    uint8_t* pt_buf = nullptr;
+    size_t   pt_len = 0;
+    size_t   total_bytes = 0;
+    bool     bl_differs = false;
+    bool     pt_differs = false;
+};
 
-    return ok ? ESP_OK : ESP_ERR_INVALID_CRC;
+// Install awaiting ez.ota.confirm_system_write. RAM only: a reboot drops
+// it and the device keeps booting the current slot.
+FullOtaFinish* g_pendingFinish = nullptr;
+
+void freeFinish(FullOtaFinish* f) {
+    if (!f) return;
+    free(f->bl_buf);
+    free(f->pt_buf);
+    delete f;
+}
+
+void postConfirmNeeded(const FullOtaFinish& f) {
+    bool bl = f.bl_differs, pt = f.pt_differs;
+    size_t bytes = f.total_bytes;
+    MessageBus::instance().postTable("ota/progress", [bl, pt, bytes](lua_State* L) {
+        lua_newtable(L);
+        lua_pushstring(L, "confirm");
+        lua_setfield(L, -2, "phase");
+        lua_pushinteger(L, (lua_Integer)bytes);
+        lua_setfield(L, -2, "bytes");
+        lua_pushboolean(L, bl);
+        lua_setfield(L, -2, "bootloader_differs");
+        lua_pushboolean(L, pt);
+        lua_setfield(L, -2, "partitions_differ");
+    });
+}
+
+// Write the chosen system regions (partition table first, bootloader
+// last to keep the brick window short), then point otadata at the new
+// app slot. Returns nullptr on success or a static error string.
+const char* finishFullOta(const FullOtaFinish& f, bool writeSystem, char* errbuf, size_t errlen) {
+    if (writeSystem && f.pt_differs) {
+        esp_err_t err = writeProtectedRegion(FULL_BL_END, f.pt_buf, f.pt_len, "partition table");
+        if (err != ESP_OK) {
+            snprintf(errbuf, errlen, "partition table write: %s", esp_err_to_name(err));
+            return errbuf;
+        }
+    }
+    if (writeSystem && f.bl_differs) {
+        esp_err_t err = writeProtectedRegion(0, f.bl_buf, f.bl_len, "bootloader");
+        if (err != ESP_OK) {
+            snprintf(errbuf, errlen, "bootloader write: %s", esp_err_to_name(err));
+            return errbuf;
+        }
+    }
+
+    // Switch the boot slot. esp_ota_set_boot_partition validates the
+    //    image with esp_image_verify and rejects valid binaries with
+    //    ESP_ERR_OTA_VALIDATE_FAILED on this IDF/Arduino combo, so we
+    //    write otadata ourselves. Our SHA-256 against the signed
+    //    manifest is already a stronger guarantee than the IDF check.
+    //
+    // otadata partition layout: two 4 KiB sectors, one per OTA slot.
+    // Sector 0 holds the slot-0 (ota_0/app0) selector at offset 0,
+    // sector 1 holds the slot-1 selector at offset 0x1000. Each
+    // selector is an esp_ota_select_entry_t (32 bytes):
+    //   [seq:4 LE][label:20][state:4][crc32:4]
+    // The bootloader picks the slot with the higher seq whose CRC
+    // validates. We only need seq + crc; the rest stays 0xFF (= "no
+    // info" in IDF terms) and the bootloader treats that as a normal
+    // valid app. seq=0xFFFFFFFF in flash means "blank, ignore".
+    constexpr size_t OTADATA_SECTOR = 0x1000;
+    const esp_partition_t* otadata_part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    if (!otadata_part) return "otadata partition not found";
+
+    int slot = -1;
+    if (strcmp(f.ota_partition->label, "app0") == 0) slot = 0;
+    else if (strcmp(f.ota_partition->label, "app1") == 0) slot = 1;
+    if (slot < 0) return "unknown OTA partition label";
+
+    auto read_seq = [&](size_t off) -> uint32_t {
+        uint8_t b[4] = {0};
+        esp_partition_read(otadata_part, off, b, 4);
+        return (uint32_t)b[0] | ((uint32_t)b[1] << 8)
+             | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+    };
+    uint32_t seq0 = read_seq(0);
+    uint32_t seq1 = read_seq(OTADATA_SECTOR);
+    auto active = [](uint32_t s) { return s == 0xFFFFFFFF ? 0u : s; };
+    uint32_t max_seq = std::max(active(seq0), active(seq1));
+    uint32_t new_seq = max_seq + 1;
+    // The IDF bootloader picks the boot app via `(ota_seq - 1) % ota_app_count`
+    // -- not by which physical otadata sector holds the entry. On a freshly
+    // flashed device both sectors are blank (0xFFFFFFFF -> treated as 0),
+    // so `new_seq = 1` always selects app0; if the OTA target was app1,
+    // the post-write `esp_ota_get_boot_partition` check below trips with
+    // "boot partition did not switch". Nudge the sequence by one so its
+    // parity matches the target slot before writing.
+    if (((new_seq - 1) % 2u) != (uint32_t)slot) new_seq += 1;
+
+    uint8_t entry[32];
+    memset(entry, 0xFF, sizeof(entry));
+    entry[0] = new_seq & 0xFF;
+    entry[1] = (new_seq >> 8) & 0xFF;
+    entry[2] = (new_seq >> 16) & 0xFF;
+    entry[3] = (new_seq >> 24) & 0xFF;
+
+    // CRC over ota_seq only (4 bytes). bootloader_common_ota_select_crc
+    // calls `crc32_le(UINT32_MAX, &ota_seq, 4)` -- ESP-IDF / zlib
+    // semantics: pre-invert init, process with standard reflected
+    // polynomial, post-invert. For init=0xFFFFFFFF that means
+    // start at 0, post-XOR with 0xFFFFFFFF.
+    // (Verified empirically: seq=1 -> 0x4743989a matches the
+    //  boot_app0.bin entry on flash.)
+    uint32_t crc = 0;
+    for (int i = 0; i < 4; i++) {
+        crc ^= entry[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ (0xEDB88320 & -(crc & 1));
+    }
+    crc ^= 0xFFFFFFFF;
+    entry[28] = crc & 0xFF;
+    entry[29] = (crc >> 8) & 0xFF;
+    entry[30] = (crc >> 16) & 0xFF;
+    entry[31] = (crc >> 24) & 0xFF;
+
+    size_t sector_off = (size_t)slot * OTADATA_SECTOR;
+    esp_err_t er = esp_partition_erase_range(otadata_part, sector_off, OTADATA_SECTOR);
+    if (er != ESP_OK) {
+        snprintf(errbuf, errlen, "otadata erase: %s", esp_err_to_name(er));
+        return errbuf;
+    }
+    er = esp_partition_write(otadata_part, sector_off, entry, sizeof(entry));
+    if (er != ESP_OK) {
+        snprintf(errbuf, errlen, "otadata write: %s", esp_err_to_name(er));
+        return errbuf;
+    }
+    LOG("OTA", "otadata written: slot=%d seq=%u", slot, (unsigned)new_seq);
+
+    // Confirm the IDF agrees the boot slot moved. If
+    // esp_ota_get_boot_partition still points at the running slot we
+    // just lied to the user about activation -- bail loudly so the
+    // UI shows "Update failed" instead of "Reboot to apply".
+    const esp_partition_t* boot_now = esp_ota_get_boot_partition();
+    if (!boot_now || boot_now->address != f.ota_partition->address) {
+        return "boot partition did not switch after otadata write";
+    }
+
+    return nullptr;
 }
 
 void pullFullTask(void* arg) {
@@ -1213,128 +1376,38 @@ void pullFullTask(void* arg) {
         return;
     }
 
-    // We wrote the app directly via esp_partition_write (not the OTA
-    // API), so there's no ota_handle to close. Our SHA-256 verification
-    // above guarantees the bytes on flash match the signed manifest.
-    esp_err_t err;
+    // The app is on flash and SHA-verified. Compare the bootloader and
+    // partition table with what's installed; if either differs, the
+    // user must decide (keep current bootloader, or force-write with
+    // brick risk), so park the buffers and ask instead of finishing.
+    FullOtaFinish* fin = new FullOtaFinish();
+    fin->ota_partition = state.ota_partition;
+    fin->bl_buf = state.bl_buf; fin->bl_len = state.bl_len;
+    fin->pt_buf = state.pt_buf; fin->pt_len = state.pt_len;
+    fin->total_bytes = state.stream_offset;
+    fin->bl_differs = state.bl_len > 0 && regionDiffers(0, state.bl_buf, state.bl_len);
+    fin->pt_differs = state.pt_len > 0 && regionDiffers(FULL_BL_END, state.pt_buf, state.pt_len);
+    state.bl_buf = nullptr;  // ownership moved to `fin`
+    state.pt_buf = nullptr;
 
-    // 2. Write partition table (only if changed)
-    if (state.pt_len > 0) {
-        err = writeIfChanged(FULL_BL_END, state.pt_buf, state.pt_len, "partition table");
-        if (err != ESP_OK) {
-            char msg[80];
-            snprintf(msg, sizeof(msg), "partition table write: %s", esp_err_to_name(err));
-            fail(msg);
-            return;
-        }
-    }
-
-    // 3. Write bootloader LAST (only if changed — minimizes brick risk)
-    if (state.bl_len > 0) {
-        err = writeIfChanged(0, state.bl_buf, state.bl_len, "bootloader");
-        if (err != ESP_OK) {
-            char msg[80];
-            snprintf(msg, sizeof(msg), "bootloader write: %s", esp_err_to_name(err));
-            fail(msg);
-            return;
-        }
-    }
-
-    // 4. Switch the boot slot. esp_ota_set_boot_partition validates the
-    //    image with esp_image_verify and rejects valid binaries with
-    //    ESP_ERR_OTA_VALIDATE_FAILED on this IDF/Arduino combo, so we
-    //    write otadata ourselves. Our SHA-256 against the signed
-    //    manifest is already a stronger guarantee than the IDF check.
-    //
-    // otadata partition layout: two 4 KiB sectors, one per OTA slot.
-    // Sector 0 holds the slot-0 (ota_0/app0) selector at offset 0,
-    // sector 1 holds the slot-1 selector at offset 0x1000. Each
-    // selector is an esp_ota_select_entry_t (32 bytes):
-    //   [seq:4 LE][label:20][state:4][crc32:4]
-    // The bootloader picks the slot with the higher seq whose CRC
-    // validates. We only need seq + crc; the rest stays 0xFF (= "no
-    // info" in IDF terms) and the bootloader treats that as a normal
-    // valid app. seq=0xFFFFFFFF in flash means "blank, ignore".
-    constexpr size_t OTADATA_SECTOR = 0x1000;
-    const esp_partition_t* otadata_part = esp_partition_find_first(
-        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
-    if (!otadata_part) { fail("otadata partition not found"); return; }
-
-    int slot = -1;
-    if (strcmp(state.ota_partition->label, "app0") == 0) slot = 0;
-    else if (strcmp(state.ota_partition->label, "app1") == 0) slot = 1;
-    if (slot < 0) { fail("unknown OTA partition label"); return; }
-
-    auto read_seq = [&](size_t off) -> uint32_t {
-        uint8_t b[4] = {0};
-        esp_partition_read(otadata_part, off, b, 4);
-        return (uint32_t)b[0] | ((uint32_t)b[1] << 8)
-             | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
-    };
-    uint32_t seq0 = read_seq(0);
-    uint32_t seq1 = read_seq(OTADATA_SECTOR);
-    auto active = [](uint32_t s) { return s == 0xFFFFFFFF ? 0u : s; };
-    uint32_t max_seq = std::max(active(seq0), active(seq1));
-    uint32_t new_seq = max_seq + 1;
-    // The IDF bootloader picks the boot app via `(ota_seq - 1) % ota_app_count`
-    // -- not by which physical otadata sector holds the entry. On a freshly
-    // flashed device both sectors are blank (0xFFFFFFFF -> treated as 0),
-    // so `new_seq = 1` always selects app0; if the OTA target was app1,
-    // the post-write `esp_ota_get_boot_partition` check below trips with
-    // "boot partition did not switch". Nudge the sequence by one so its
-    // parity matches the target slot before writing.
-    if (((new_seq - 1) % 2u) != (uint32_t)slot) new_seq += 1;
-
-    uint8_t entry[32];
-    memset(entry, 0xFF, sizeof(entry));
-    entry[0] = new_seq & 0xFF;
-    entry[1] = (new_seq >> 8) & 0xFF;
-    entry[2] = (new_seq >> 16) & 0xFF;
-    entry[3] = (new_seq >> 24) & 0xFF;
-
-    // CRC over ota_seq only (4 bytes). bootloader_common_ota_select_crc
-    // calls `crc32_le(UINT32_MAX, &ota_seq, 4)` -- ESP-IDF / zlib
-    // semantics: pre-invert init, process with standard reflected
-    // polynomial, post-invert. For init=0xFFFFFFFF that means
-    // start at 0, post-XOR with 0xFFFFFFFF.
-    // (Verified empirically: seq=1 -> 0x4743989a matches the
-    //  boot_app0.bin entry on flash.)
-    uint32_t crc = 0;
-    for (int i = 0; i < 4; i++) {
-        crc ^= entry[i];
-        for (int b = 0; b < 8; b++)
-            crc = (crc >> 1) ^ (0xEDB88320 & -(crc & 1));
-    }
-    crc ^= 0xFFFFFFFF;
-    entry[28] = crc & 0xFF;
-    entry[29] = (crc >> 8) & 0xFF;
-    entry[30] = (crc >> 16) & 0xFF;
-    entry[31] = (crc >> 24) & 0xFF;
-
-    size_t sector_off = (size_t)slot * OTADATA_SECTOR;
-    esp_err_t er = esp_partition_erase_range(otadata_part, sector_off, OTADATA_SECTOR);
-    if (er != ESP_OK) {
-        char msg[80];
-        snprintf(msg, sizeof(msg), "otadata erase: %s", esp_err_to_name(er));
-        fail(msg); return;
-    }
-    er = esp_partition_write(otadata_part, sector_off, entry, sizeof(entry));
-    if (er != ESP_OK) {
-        char msg[80];
-        snprintf(msg, sizeof(msg), "otadata write: %s", esp_err_to_name(er));
-        fail(msg); return;
-    }
-    LOG("OTA", "otadata written: slot=%d seq=%u", slot, (unsigned)new_seq);
-
-    // Confirm the IDF agrees the boot slot moved. If
-    // esp_ota_get_boot_partition still points at the running slot we
-    // just lied to the user about activation -- bail loudly so the
-    // UI shows "Update failed" instead of "Reboot to apply".
-    const esp_partition_t* boot_now = esp_ota_get_boot_partition();
-    if (!boot_now || boot_now->address != state.ota_partition->address) {
-        fail("boot partition did not switch after otadata write");
+    if (fin->bl_differs || fin->pt_differs) {
+        LOG("OTA", "system regions differ (bootloader=%d partitions=%d); awaiting confirm",
+            (int)fin->bl_differs, (int)fin->pt_differs);
+        freeFinish(g_pendingFinish);
+        g_pendingFinish = fin;
+        g_lastResult = 0;
+        postConfirmNeeded(*fin);
+        g_pullRunning = false;
+        setTaskWdtTimeout(5);
+        delete p;
+        vTaskDelete(nullptr);
         return;
     }
+
+    char errbuf[80];
+    const char* ferr = finishFullOta(*fin, false, errbuf, sizeof(errbuf));
+    freeFinish(fin);
+    if (ferr) { fail(ferr); return; }
 
     LOG("OTA", "full OTA complete (%u bytes)", (unsigned)state.stream_offset);
     g_lastResult = 1;
@@ -1387,6 +1460,11 @@ LUA_FUNCTION(l_ota_apply_full_url) {
 
     esp_ota_mark_app_valid_cancel_rollback();
 
+    // A new download reuses the inactive slot, so any install still
+    // waiting on confirm_system_write is no longer valid.
+    freeFinish(g_pendingFinish);
+    g_pendingFinish = nullptr;
+
     const char* url = luaL_checkstring(L, 1);
     PullParams* p = new PullParams();
     p->url = url;
@@ -1421,6 +1499,76 @@ LUA_FUNCTION(l_ota_apply_full_url) {
     lua_newtable(L);
     lua_pushboolean(L, true); lua_setfield(L, -2, "ok");
     return 1;
+}
+
+// @lua ez.ota.confirm_system_write(choice) -> table
+// @brief Finish a full-image OTA that stopped at the "confirm" phase
+// @description
+// apply_full_url stops with an `ota/progress` event `{ phase = "confirm",
+// bootloader_differs, partitions_differ }` when the downloaded bootloader
+// or partition table differs from what's on flash. The new app is
+// already written and verified; this call finishes the install without
+// downloading again. Choices:
+//   "keep"   -- keep the current bootloader, switch to the new app. Not
+//               allowed when the partition table differs (the app would
+//               expect a layout that isn't there).
+//   "write"  -- also overwrite the differing bootloader / partition
+//               table. A power loss during this step can leave the
+//               device unbootable until it is reflashed over USB; only
+//               offer it with an explicit warning.
+//   "cancel" -- discard the pending install; the current firmware stays.
+// The pending install is held in RAM only and is dropped on reboot.
+// @param choice "keep" | "write" | "cancel"
+// @return Table { ok = boolean, error?: string }. On success an
+// `ota/progress` "end" event follows, as for a normal install.
+// @end
+LUA_FUNCTION(l_ota_confirm_system_write) {
+    const char* choice = luaL_checkstring(L, 1);
+    auto result = [L](bool ok, const char* error) {
+        lua_newtable(L);
+        lua_pushboolean(L, ok); lua_setfield(L, -2, "ok");
+        if (error) { lua_pushstring(L, error); lua_setfield(L, -2, "error"); }
+        return 1;
+    };
+
+    if (!g_pendingFinish) return result(false, "no install awaiting confirmation");
+
+    if (strcmp(choice, "cancel") == 0) {
+        freeFinish(g_pendingFinish);
+        g_pendingFinish = nullptr;
+        return result(true, nullptr);
+    }
+
+    bool writeSystem;
+    if (strcmp(choice, "write") == 0) {
+        writeSystem = true;
+    } else if (strcmp(choice, "keep") == 0) {
+        if (g_pendingFinish->pt_differs) {
+            return result(false, "partition table changed; keeping the current one is not possible");
+        }
+        writeSystem = false;
+    } else {
+        return luaL_error(L, "confirm_system_write: choice must be keep, write or cancel");
+    }
+
+    FullOtaFinish* fin = g_pendingFinish;
+    g_pendingFinish = nullptr;
+    char errbuf[80];
+    const char* err = finishFullOta(*fin, writeSystem, errbuf, sizeof(errbuf));
+    size_t bytes = fin->total_bytes;
+    freeFinish(fin);
+
+    if (err) {
+        g_lastResult = -1;
+        strncpy(g_lastError, err, MAX_ERROR_LEN - 1);
+        g_lastError[MAX_ERROR_LEN - 1] = '\0';
+        postProgress("error", 0, err);
+        return result(false, err);
+    }
+    LOG("OTA", "full OTA complete after confirm (%s)", choice);
+    g_lastResult = 1;
+    postProgress("end", bytes, nullptr);
+    return result(true, nullptr);
 }
 
 // @lua ez.ota.signing_pubkey() -> string|nil
@@ -1459,6 +1607,7 @@ void registerBindings(lua_State* L) {
         {"pending_partition",  l_ota_pending_partition},
         {"mark_valid",         l_ota_mark_valid},
         {"rollback_and_reboot", l_ota_rollback_and_reboot},
+        {"confirm_system_write", l_ota_confirm_system_write},
         {"apply_full_url",     l_ota_apply_full_url},
         {"signing_pubkey",     l_ota_signing_pubkey},
         {nullptr, nullptr}
