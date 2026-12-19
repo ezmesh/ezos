@@ -3,37 +3,15 @@
 #include <cstdint>
 #include <LovyanGFX.hpp>
 
-// Anti-aliased bitmap font runtime.
-//
-// Generated fonts (src/fonts/InterAA*.h) emit a `Glyph` struct, a contiguous
-// `alpha_data` array, plus `ascent`, `y_advance`, `first_char`, `last_char`
-// constants inside their own namespace. The layout below matches the
-// generated one byte-for-byte; we reinterpret_cast the generated arrays into
-// this common view so a single renderer can drive all sizes.
+#include "aa_font_core.h"
+
+// Anti-aliased bitmap font runtime: glyph lookup and measuring live in
+// aa_font_core.h; this adds drawing onto an LGFX sprite.
 namespace aa_font {
 
-struct Glyph {
-    uint8_t  w;
-    uint8_t  h;
-    int8_t   xo;
-    int8_t   yo;
-    uint16_t adv;   // Q8.8 pixels — see gen_aa_font.py
-    uint16_t off;
-} __attribute__((packed));
-
-struct Font {
-    const uint8_t* alpha;
-    const Glyph*   glyphs;
-    uint8_t        first;
-    uint8_t        last;
-    uint8_t        ascent;
-    uint8_t        y_advance;
-};
-
-void drawChar(LGFX_Sprite& buf, int x, int y_top, char c,
-              uint16_t color, const Font& f);
+// Draw UTF-8 `text` with its top-left at (x, y_top). Codepoints the font
+// has no glyph for are skipped.
 void drawText(LGFX_Sprite& buf, int x, int y_top, const char* text,
               uint16_t color, const Font& f);
-int  textWidth(const char* text, const Font& f);
 
 }  // namespace aa_font

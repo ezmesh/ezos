@@ -44,12 +44,17 @@ function Kitchen:build(state)
     end
 
     content[#content + 1] = section("Fonts - AA (Inter)")
-    local FONTS_AA = { "tiny_aa", "small_aa", "medium_aa", "large_aa" }
+    local FONTS_AA = { "tiny_aa", "small_aa", "medium_aa", "medium_plus_aa",
+        "large_aa", "xlarge_aa" }
     local FONT_SAMPLE_AA = "The quick brown fox 0123"
     for _, f in ipairs(FONTS_AA) do
         content[#content + 1] = ui.padding({ 1, 10, 1, 10 },
             ui.text_widget(f .. "  " .. FONT_SAMPLE_AA, { font = f }))
     end
+    -- Latin-1, punctuation, arrows and euro (UTF-8 source bytes)
+    content[#content + 1] = ui.padding({ 1, 10, 1, 10 },
+        ui.text_widget("Jos\xC3\xA9 \xE2\x80\x94 \xC3\xBC\xC3\xB1\xC3\x9F \xE2\x80\x9Cquoted\xE2\x80\x9D \xE2\x82\xAC5 \xE2\x86\x90\xE2\x86\x91\xE2\x86\x92\xE2\x86\x93",
+            { font = "medium_aa" }))
 
     -- Text
     content[#content + 1] = section("Text")

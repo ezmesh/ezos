@@ -45,33 +45,58 @@ ATK_BOLD = ATK_DIR / "AtkinsonHyperlegible-Bold.ttf"
 ATK_ITAL = ATK_DIR / "AtkinsonHyperlegible-Italic.ttf"
 ATK_BI   = ATK_DIR / "AtkinsonHyperlegible-BoldItalic.ttf"
 
-# Four sizes × four styles. The namespaces here (`InterAA9`, `InterAA9Bold`,
-# `InterAA9Italic`, `InterAA9BoldItalic`, …) mirror the 2-D [size][style]
+# Sizes x styles. The namespaces (`InterAA9`, `InterAA9Bold`,
+# `InterAA9Italic`, `InterAA9BoldItalic`, ...) mirror the 2-D [size][style]
 # lookup table on the C++ side (see display.cpp).
-FONTS = [
-    FontSpec(ATK_REG,   9, 400, "InterAA9"),
-    FontSpec(ATK_REG,  11, 400, "InterAA11"),
-    FontSpec(ATK_REG,  13, 400, "InterAA13"),
-    FontSpec(ATK_REG,  17, 400, "InterAA17"),
+#
+# 15 px and 21 px were added for a future text-size setting. They ship in
+# regular and bold only: italics at those sizes would add roughly another
+# 110 KB of flash for a style no screen asks for at those sizes yet. Add a
+# size to ITALIC_SIZES to generate its italic and bold-italic faces too
+# (and fill in the matching AA_FONTS slots in display.cpp).
+SIZES        = [9, 11, 13, 15, 17, 21]
+ITALIC_SIZES = [9, 11, 13, 17]
 
-    FontSpec(ATK_BOLD,  9, 700, "InterAA9Bold"),
-    FontSpec(ATK_BOLD, 11, 700, "InterAA11Bold"),
-    FontSpec(ATK_BOLD, 13, 700, "InterAA13Bold"),
-    FontSpec(ATK_BOLD, 17, 700, "InterAA17Bold"),
+FONTS = []
+for _size in SIZES:
+    FONTS.append(FontSpec(ATK_REG,  _size, 400, f"InterAA{_size}"))
+    FONTS.append(FontSpec(ATK_BOLD, _size, 700, f"InterAA{_size}Bold"))
+    if _size in ITALIC_SIZES:
+        FONTS.append(FontSpec(ATK_ITAL, _size, 400, f"InterAA{_size}Italic"))
+        FONTS.append(FontSpec(ATK_BI,   _size, 700, f"InterAA{_size}BoldItalic"))
 
-    FontSpec(ATK_ITAL,  9, 400, "InterAA9Italic"),
-    FontSpec(ATK_ITAL, 11, 400, "InterAA11Italic"),
-    FontSpec(ATK_ITAL, 13, 400, "InterAA13Italic"),
-    FontSpec(ATK_ITAL, 17, 400, "InterAA17Italic"),
-
-    FontSpec(ATK_BI,    9, 700, "InterAA9BoldItalic"),
-    FontSpec(ATK_BI,   11, 700, "InterAA11BoldItalic"),
-    FontSpec(ATK_BI,   13, 700, "InterAA13BoldItalic"),
-    FontSpec(ATK_BI,   17, 700, "InterAA17BoldItalic"),
-]
-
+# Character coverage. Keep in sync with src/util/font_charset.h and
+# lua/util/charset.lua; tools/tests/test_font_charset.cpp checks the C++
+# side against the generated tables.
+#
+# ASCII is stored as a dense run so the renderer can index it directly. Every
+# other covered codepoint goes in a sorted side table (`ext_cp`) that the
+# renderer binary-searches. Glyph order in the output: ASCII, then the
+# extras in ascending codepoint order.
 FIRST_CHAR = 0x20    # space
 LAST_CHAR  = 0x7E    # tilde
+
+LATIN1_FIRST = 0xA0
+LATIN1_LAST  = 0xFF
+LATIN1_SKIP  = {0xAD}   # soft hyphen: invisible, never drawn
+EXTRA_CODEPOINTS = [
+    0x2013, 0x2014,                  # en dash, em dash
+    0x2018, 0x2019, 0x201C, 0x201D,  # curly single / double quotes
+    0x2022, 0x2026,                  # bullet, ellipsis
+    0x20AC,                          # euro sign
+    0x2190, 0x2191, 0x2192, 0x2193,  # left, up, right, down arrows
+]
+# U+00B7 (middle dot) is already part of the Latin-1 block.
+
+EXT_CODEPOINTS = sorted(
+    {c for c in range(LATIN1_FIRST, LATIN1_LAST + 1) if c not in LATIN1_SKIP}
+    | set(EXTRA_CODEPOINTS)
+)
+ALL_CODEPOINTS = list(range(FIRST_CHAR, LAST_CHAR + 1)) + EXT_CODEPOINTS
+
+# Atkinson Hyperlegible has no arrow glyphs, so those four are drawn
+# procedurally with a stroke weight matched to the face.
+ARROWS = {0x2190: "left", 0x2191: "up", 0x2192: "right", 0x2193: "down"}
 
 
 # -----------------------------------------------------------------------------
@@ -93,6 +118,52 @@ class Glyph:
     data_offset: int
 
 
+def draw_arrow(kind: str, spec: FontSpec, canvas: tuple[int, int],
+               ascent: int) -> tuple[Image.Image, int]:
+    """Draw an arrow glyph on a `canvas`-sized mask with the baseline at
+    y = ascent. Returns (mask, advance_q8). Supersampled 8x so the strokes
+    anti-alias like the font's own glyphs; italic faces are sheared."""
+    ss = 8
+    size = spec.size_px
+    cw, ch = canvas
+    img = Image.new("L", (cw * ss, ch * ss), 0)
+    d = ImageDraw.Draw(img)
+    stroke = max(1.0, size * (0.14 if spec.weight >= 600 else 0.09)) * ss
+    adv = size * 0.95
+    mid = ascent - size * 0.30          # arrow axis: about mid x-height
+    head = size * 0.22                  # arrowhead leg length
+    x0 = size * 0.08
+    x1 = adv - size * 0.08
+    if kind in ("left", "right"):
+        tip, tail = (x0, x1) if kind == "left" else (x1, x0)
+        sgn = 1 if kind == "left" else -1
+        d.line([(tail * ss, mid * ss), (tip * ss, mid * ss)],
+               fill=255, width=round(stroke))
+        for dy in (-head, head):
+            d.line([(tip * ss, mid * ss),
+                    ((tip + sgn * head) * ss, (mid + dy) * ss)],
+                   fill=255, width=round(stroke))
+    else:
+        cx = adv / 2
+        top = ascent - size * 0.72
+        bot = ascent
+        tip, tail = (top, bot) if kind == "up" else (bot, top)
+        sgn = 1 if kind == "up" else -1
+        d.line([(cx * ss, tail * ss), (cx * ss, tip * ss)],
+               fill=255, width=round(stroke))
+        for dx in (-head, head):
+            d.line([(cx * ss, tip * ss),
+                    ((cx + dx) * ss, (tip + sgn * head) * ss)],
+                   fill=255, width=round(stroke))
+    if spec.ttf in (ATK_ITAL, ATK_BI):
+        shear = 0.2   # ~11 degrees, close to the face's own slant
+        # Output x = input x + shear * (y - baseline): shears about baseline.
+        img = img.transform(img.size, Image.AFFINE,
+                            (1, shear, -shear * ascent * ss, 0, 1, 0),
+                            resample=Image.BICUBIC)
+    return img.resize((cw, ch), Image.BOX), round(adv * 256)
+
+
 def rasterise(spec: FontSpec) -> tuple[list[Glyph], bytes, int, int]:
     font = ImageFont.truetype(str(spec.ttf), spec.size_px)
     # Variable-font axis for Inter: "wght" controls weight.
@@ -111,7 +182,7 @@ def rasterise(spec: FontSpec) -> tuple[list[Glyph], bytes, int, int]:
     alpha = bytearray()
     glyphs: list[Glyph] = []
 
-    for code in range(FIRST_CHAR, LAST_CHAR + 1):
+    for code in ALL_CODEPOINTS:
         ch = chr(code)
 
         # Render the glyph on a blank canvas with the baseline pinned at
@@ -119,10 +190,15 @@ def rasterise(spec: FontSpec) -> tuple[list[Glyph], bytes, int, int]:
         # bbox yields a y_offset measured from the row top: capital letters
         # get yo ≈ 0, x-height glyphs yo ≈ ascent - x_height, descenders
         # stretch below ascent.
-        img = Image.new("L", (canvas_w, canvas_h), 0)
-        ImageDraw.Draw(img).text(
-            (0, ascent), ch, fill=255, anchor="ls", font=font,
-        )
+        if code in ARROWS:
+            img, x_advance = draw_arrow(
+                ARROWS[code], spec, (canvas_w, canvas_h), ascent)
+        else:
+            img = Image.new("L", (canvas_w, canvas_h), 0)
+            ImageDraw.Draw(img).text(
+                (0, ascent), ch, fill=255, anchor="ls", font=font,
+            )
+            x_advance = round(font.getlength(ch) * 256)
 
         bbox = img.getbbox()
         # Store the subpixel advance as Q8.8 so the renderer can keep a
@@ -130,7 +206,6 @@ def rasterise(spec: FontSpec) -> tuple[list[Glyph], bytes, int, int]:
         # per-character rounding bias (ceil lost even spacing; round
         # risks touching glyphs) and reproduces the font's designed
         # metrics to within 1/256 px.
-        x_advance = round(font.getlength(ch) * 256)
 
         if bbox is None:
             # Space-like glyph: only an advance, no pixels.
@@ -161,6 +236,16 @@ def rasterise(spec: FontSpec) -> tuple[list[Glyph], bytes, int, int]:
             data_offset=data_offset,
         ))
 
+    # The on-device Glyph packs the alpha offset into 16 bits and the
+    # bearings into signed bytes; fail loudly instead of wrapping.
+    if len(alpha) > 0xFFFF:
+        raise SystemExit(f"{spec.out_name}: alpha data {len(alpha)} B exceeds "
+                         "the 16-bit glyph offset")
+    for g in glyphs:
+        if not (-128 <= g.x_offset <= 127 and -128 <= g.y_offset <= 127):
+            raise SystemExit(f"{spec.out_name}: U+{g.char:04X} bearing overflow")
+        if g.x_advance > 0xFFFF or g.width > 255 or g.height > 255:
+            raise SystemExit(f"{spec.out_name}: U+{g.char:04X} metric overflow")
     return glyphs, bytes(alpha), ascent, y_advance
 
 
@@ -176,7 +261,7 @@ HEADER_TEMPLATE = """\
 // Auto-generated anti-aliased bitmap font.
 // Source: {src}
 // Size:   {size}px, weight {weight}
-// Range:  0x{first:02X}..0x{last:02X}
+// Range:  0x{first:02X}..0x{last:02X} + {ext_count} extra codepoints (Latin-1, punctuation, arrows, euro)
 //
 // Do not edit by hand — regenerate with `python tools/gen_aa_font.py`.
 
@@ -195,9 +280,18 @@ struct __attribute__((packed)) Glyph {{
     uint16_t off;
 }};
 
+// Glyph order: the dense ASCII run first (index = codepoint - first_char),
+// then the extras in the same order as `ext_cp`.
 static const Glyph glyphs[] = {{
 {glyph_rows}
 }};
+
+// Sorted codepoints of the extra glyphs; glyph index is
+// (last_char - first_char + 1) + position in this array.
+static const uint16_t ext_cp[] = {{
+{ext_rows}
+}};
+constexpr uint16_t ext_count  = {ext_count};
 
 constexpr uint8_t  first_char = 0x{first:02X};
 constexpr uint8_t  last_char  = 0x{last:02X};
@@ -219,7 +313,7 @@ def format_alpha(alpha: bytes, indent: str = "    ", width: int = 16) -> str:
 def format_glyphs(glyphs: list[Glyph]) -> str:
     lines = []
     for g in glyphs:
-        disp = chr(g.char) if 0x20 < g.char < 0x7F else "?"
+        disp = chr(g.char) if 0x20 < g.char < 0x7F else f"U+{g.char:04X}"
         if g.char == ord("'") or g.char == ord("\\"):
             disp = "?"
         lines.append(
@@ -227,6 +321,14 @@ def format_glyphs(glyphs: list[Glyph]) -> str:
             f"{g.y_offset:3d}, {g.x_advance:5d}, {g.data_offset:5d} }},"
             f"  // '{disp}'"
         )
+    return "\n".join(lines)
+
+
+def format_ext(indent: str = "    ", width: int = 12) -> str:
+    lines = []
+    for i in range(0, len(EXT_CODEPOINTS), width):
+        row = ", ".join(f"0x{c:04X}" for c in EXT_CODEPOINTS[i:i + width])
+        lines.append(f"{indent}{row},")
     return "\n".join(lines)
 
 
@@ -242,6 +344,8 @@ def emit(spec: FontSpec, glyphs: list[Glyph], alpha: bytes,
         ns=spec.out_name,
         alpha_rows=format_alpha(alpha),
         glyph_rows=format_glyphs(glyphs),
+        ext_rows=format_ext(),
+        ext_count=len(EXT_CODEPOINTS),
         ascent=ascent,
         y_adv=y_adv,
     )

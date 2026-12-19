@@ -117,8 +117,13 @@ LUA_FUNCTION(l_display_set_brightness) {
 // @brief Set font size
 // @description Changes the current font size used by all text drawing functions.
 // The font size affects text_width(), get_font_width(), and get_font_height() return values.
-// Available sizes: tiny (6px), small (8px), medium (12px), large (16px).
-// @param size Font size string: "tiny", "small", "medium", or "large"
+// Bitmap monospace sizes: tiny (6px), small (8px), medium (12px), large (16px).
+// Anti-aliased proportional sizes (the `_aa` family) are named by pixel height:
+// tiny_aa (9), small_aa (11), medium_aa (13), medium_plus_aa (15), large_aa (17),
+// xlarge_aa (21). The 15 and 21 px sizes ship in regular and bold only; asking
+// for italic there falls back to the upright face.
+// @param size Font size string: "tiny", "small", "medium", "large", "tiny_aa",
+// "small_aa", "medium_aa", "medium_plus_aa", "large_aa", or "xlarge_aa"
 // @example
 // ez.display.set_font_size("large")
 // ez.display.draw_text(10, 10, "Big Title", colors.WHITE)
@@ -145,8 +150,12 @@ LUA_FUNCTION(l_display_set_font_size) {
         size = FontSize::SMALL_AA;
     } else if (strcmp(sizeStr, "medium_aa") == 0) {
         size = FontSize::MEDIUM_AA;
+    } else if (strcmp(sizeStr, "medium_plus_aa") == 0) {
+        size = FontSize::MEDIUM_PLUS_AA;
     } else if (strcmp(sizeStr, "large_aa") == 0) {
         size = FontSize::LARGE_AA;
+    } else if (strcmp(sizeStr, "xlarge_aa") == 0) {
+        size = FontSize::XLARGE_AA;
     }
 
     if (display) {
@@ -160,7 +169,9 @@ LUA_FUNCTION(l_display_set_font_size) {
 // @description Selects a style variant of the current AA font — bold, italic,
 // or both. Bitmap mono fonts (tiny/small/medium/large) ignore this; they only
 // ship in a regular weight. The generated AA pack covers all four combinations
-// per size (see tools/gen_aa_font.py).
+// at 9, 11, 13 and 17 px; at 15 and 21 px only regular and bold exist, so
+// "italic" renders regular and "bold_italic" renders bold (see
+// tools/gen_aa_font.py).
 // @param style One of "regular", "bold", "italic", or "bold_italic"
 // @example
 // ez.display.set_font_size("small_aa")
@@ -191,7 +202,11 @@ LUA_FUNCTION(l_display_set_font_style) {
 // @brief Draw text at pixel coordinates
 // @description Renders a text string at the specified pixel position using the current
 // font size. The position specifies the top-left corner of the first character.
-// Supports UTF-8 encoded strings including special characters.
+// Text is decoded as UTF-8. The anti-aliased fonts cover printable ASCII, the
+// Latin-1 Supplement (U+00A0..U+00FF), en/em dash, curly quotes, bullet,
+// ellipsis, the euro sign and the arrows U+2190..U+2193; any other codepoint
+// (and any invalid UTF-8) is skipped and takes no space. The bitmap monospace
+// fonts are ASCII only. Use util.charset.sanitize() on peer-supplied strings.
 // @param x X position in pixels
 // @param y Y position in pixels
 // @param text Text string to draw
@@ -879,7 +894,9 @@ LUA_FUNCTION(l_display_draw_gps) {
 // @brief Get pixel width of text string
 // @description Calculates the width in pixels that the given text would occupy when
 // rendered with the current font size. Essential for text alignment, centering,
-// truncation, and layout calculations.
+// truncation, and layout calculations. The text is decoded as UTF-8 the same
+// way draw_text() does, so a multi-byte character counts as one glyph (and
+// uncovered codepoints count as zero width).
 // @param text Text string to measure
 // @return Width in pixels
 // @example

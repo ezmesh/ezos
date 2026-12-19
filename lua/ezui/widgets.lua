@@ -128,7 +128,9 @@ local MONO_FOR_AA = {
     tiny_aa   = "tiny",
     small_aa  = "tiny",
     medium_aa = "small",
+    medium_plus_aa = "small",
     large_aa  = "small",
+    xlarge_aa = "small",
 }
 
 local function run_font(run, base_font)

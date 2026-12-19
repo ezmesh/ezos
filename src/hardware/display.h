@@ -185,6 +185,8 @@ enum class FontSize : uint8_t {
     SMALL_AA  = 5,   // Inter 11px
     MEDIUM_AA = 6,   // Inter 13px
     LARGE_AA  = 7,   // Inter 17px
+    MEDIUM_PLUS_AA = 8,  // Inter 15px (regular + bold only)
+    XLARGE_AA = 9,   // Inter 21px (regular + bold only)
 };
 
 // Style axis for AA fonts. Bitmap mono fonts ignore this — Spleen only

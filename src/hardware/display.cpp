@@ -11,11 +11,15 @@
 #include "../fonts/InterAA9.h"
 #include "../fonts/InterAA11.h"
 #include "../fonts/InterAA13.h"
+#include "../fonts/InterAA15.h"
 #include "../fonts/InterAA17.h"
+#include "../fonts/InterAA21.h"
 #include "../fonts/InterAA9Bold.h"
 #include "../fonts/InterAA11Bold.h"
 #include "../fonts/InterAA13Bold.h"
+#include "../fonts/InterAA15Bold.h"
 #include "../fonts/InterAA17Bold.h"
+#include "../fonts/InterAA21Bold.h"
 #include "../fonts/InterAA9Italic.h"
 #include "../fonts/InterAA11Italic.h"
 #include "../fonts/InterAA13Italic.h"
@@ -32,47 +36,41 @@
 // arrays directly. Ascent and y_advance come from the generator.
 //
 // The lookup is a 4×4 table indexed by [size_idx][style_idx] where size is
-// {tiny, small, medium, large} mapped from FontSize::*_AA and style is
-// FontStyle (regular/bold/italic/bold_italic). Keeping a flat array of
-// POD structs lets us resolve with two uint8_t lookups and no branching.
+// {tiny, small, medium, medium+, large, xlarge} mapped from FontSize::*_AA
+// (see aa_size_index) and style is FontStyle (regular/bold/italic/
+// bold_italic). Keeping a flat array of POD structs lets us resolve with two
+// uint8_t lookups and no branching.
+//
+// 15 px and 21 px have no italic faces (flash budget, see
+// tools/gen_aa_font.py); their italic slots reuse the upright face so that
+// set_font_style("italic") degrades to regular and "bold_italic" to bold.
 #define AA_FONT_ENTRY(NS) { \
     NS::alpha_data, \
     reinterpret_cast<const aa_font::Glyph*>(NS::glyphs), \
+    NS::ext_cp, NS::ext_count, \
     NS::first_char, NS::last_char, \
     NS::ascent, NS::y_advance, \
 }
 
-static const aa_font::Font AA_FONTS[4][4] = {
-    // TINY_AA (9 px)
-    {
-        AA_FONT_ENTRY(InterAA9),
-        AA_FONT_ENTRY(InterAA9Bold),
-        AA_FONT_ENTRY(InterAA9Italic),
-        AA_FONT_ENTRY(InterAA9BoldItalic),
-    },
-    // SMALL_AA (11 px)
-    {
-        AA_FONT_ENTRY(InterAA11),
-        AA_FONT_ENTRY(InterAA11Bold),
-        AA_FONT_ENTRY(InterAA11Italic),
-        AA_FONT_ENTRY(InterAA11BoldItalic),
-    },
-    // MEDIUM_AA (13 px)
-    {
-        AA_FONT_ENTRY(InterAA13),
-        AA_FONT_ENTRY(InterAA13Bold),
-        AA_FONT_ENTRY(InterAA13Italic),
-        AA_FONT_ENTRY(InterAA13BoldItalic),
-    },
-    // LARGE_AA (17 px)
-    {
-        AA_FONT_ENTRY(InterAA17),
-        AA_FONT_ENTRY(InterAA17Bold),
-        AA_FONT_ENTRY(InterAA17Italic),
-        AA_FONT_ENTRY(InterAA17BoldItalic),
-    },
+#define AA_FONT_ROW(NS) { \
+    AA_FONT_ENTRY(NS), AA_FONT_ENTRY(NS##Bold), \
+    AA_FONT_ENTRY(NS##Italic), AA_FONT_ENTRY(NS##BoldItalic), \
+}
+
+static const aa_font::Font AA_FONTS[6][4] = {
+    AA_FONT_ROW(InterAA9),    // TINY_AA
+    AA_FONT_ROW(InterAA11),   // SMALL_AA
+    AA_FONT_ROW(InterAA13),   // MEDIUM_AA
+    // MEDIUM_PLUS_AA (15 px): regular and bold only
+    { AA_FONT_ENTRY(InterAA15), AA_FONT_ENTRY(InterAA15Bold),
+      AA_FONT_ENTRY(InterAA15), AA_FONT_ENTRY(InterAA15Bold) },
+    AA_FONT_ROW(InterAA17),   // LARGE_AA
+    // XLARGE_AA (21 px): regular and bold only
+    { AA_FONT_ENTRY(InterAA21), AA_FONT_ENTRY(InterAA21Bold),
+      AA_FONT_ENTRY(InterAA21), AA_FONT_ENTRY(InterAA21Bold) },
 };
 
+#undef AA_FONT_ROW
 #undef AA_FONT_ENTRY
 
 // Translate FontSize (covers both bitmap and AA slots) into the AA_FONTS
@@ -82,7 +80,9 @@ static int aa_size_index(FontSize size) {
         case FontSize::TINY_AA:   return 0;
         case FontSize::SMALL_AA:  return 1;
         case FontSize::MEDIUM_AA: return 2;
-        case FontSize::LARGE_AA:  return 3;
+        case FontSize::MEDIUM_PLUS_AA: return 3;
+        case FontSize::LARGE_AA:  return 4;
+        case FontSize::XLARGE_AA: return 5;
         default:                  return -1;
     }
 }
@@ -204,8 +204,9 @@ void Display::drawText(int x, int y, const char* text, uint16_t color) {
 void Display::drawTextCentered(int y, const char* text, uint16_t color) {
     if (!text) return;
 
-    // Use textWidth() for proper UTF-8 measurement
-    int tw = _buffer.textWidth(text);
+    // Display::textWidth() measures with the same font that drawText() uses
+    // (AA font when active), so the centring matches what gets drawn.
+    int tw = textWidth(text);
     int x = (TFT_WIDTH - tw) / 2;
     drawText(x, y, text, color);
 }
@@ -270,7 +271,9 @@ const char* Display::getFontSizeName(FontSize size) {
         case FontSize::TINY_AA:   return "TinyAA";
         case FontSize::SMALL_AA:  return "SmallAA";
         case FontSize::MEDIUM_AA: return "MediumAA";
+        case FontSize::MEDIUM_PLUS_AA: return "MediumPlusAA";
         case FontSize::LARGE_AA:  return "LargeAA";
+        case FontSize::XLARGE_AA: return "XLargeAA";
         default: return "Unknown";
     }
 }
