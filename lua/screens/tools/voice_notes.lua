@@ -283,10 +283,8 @@ function Voice:build(state)
         items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows))
     end
 
-    items[#items + 1] = ui.padding({ 4, 8, 2, 8 },
-        ui.text_widget("MIC: toggle record  |  M: actions",
-            { color = "TEXT_MUTED", font = "tiny_aa" })
-    )
+    items[#items + 1] = ui.hint_bar({ { "Alt+R", "record" }, { "M", "actions" },
+        { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end

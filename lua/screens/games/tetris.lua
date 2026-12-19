@@ -540,7 +540,7 @@ local function draw_over(d)
     end
 
     theme.set_font("tiny_aa")
-    local hint = "R: retry · Q: menu"
+    local hint = "R: retry | Q: menu"
     local hw = theme.text_width(hint)
     d.draw_text(floor((SW - hw) / 2), panel_y + panel_h - 14, hint, TEXT_DIM)
 end

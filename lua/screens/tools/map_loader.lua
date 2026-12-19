@@ -84,7 +84,8 @@ local function show_archive_menu(loader, path, name)
     end
 
     function MenuDef:handle_key(k)
-        if k.character == "q" or k.special == "ESCAPE" then
+        if k.character == "q" or k.special == "ESCAPE"
+            or k.special == "BACKSPACE" then
             return "pop"
         end
         return nil
@@ -201,10 +202,8 @@ function Loader:build(state)
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows))
 
-    items[#items + 1] = ui.padding({ 4, 8, 2, 8 },
-        ui.text_widget("ENTER: open  |  M: actions",
-            { color = "TEXT_MUTED", font = "tiny_aa" })
-    )
+    items[#items + 1] = ui.hint_bar({ { "enter", "open" }, { "M", "actions" },
+        { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end

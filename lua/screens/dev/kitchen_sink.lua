@@ -4,7 +4,7 @@
 -- local to the screen so closing and re-opening resets everything.
 
 local ui    = require("ezui")
-local icons = require("ezui.icons")
+
 
 -- granular_scroll: plain UP/DOWN pixel-scrolls the viewport (12 px per
 -- press) instead of jumping between focusable widgets. Alt+UP/DOWN
@@ -136,7 +136,7 @@ function Kitchen:build(state)
     content[#content + 1] = ui.list_item({
         title = "Regular item",
         subtitle = "With a subtitle",
-        icon = icons.mail,
+        icon = "msg",
         on_press = function() ez.log("[kitchen] regular item") end,
     })
     content[#content + 1] = ui.list_item({
@@ -147,14 +147,14 @@ function Kitchen:build(state)
     content[#content + 1] = ui.list_item({
         title = "Disabled item",
         subtitle = "Can't press this",
-        icon = icons.folder,
+        icon = "folder",
         disabled = true,
         on_press = function() ez.log("[kitchen] should not fire") end,
     })
     content[#content + 1] = ui.list_item({
         title = "Trailing text",
         trailing = "99+",
-        icon = icons.message,
+        icon = "msg",
         on_press = function() ez.log("[kitchen] trailing") end,
     })
 

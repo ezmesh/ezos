@@ -94,6 +94,13 @@ static void formatVersionLine(char* out, size_t outLen) {
     }
 }
 
+// Animated splash line from the board: "v<version> . rolling-<channel>"
+// in Cozette (the separator is Cozette's middle dot, U+00B7).
+static void formatBoardVersionLine(char* out, size_t outLen) {
+    std::snprintf(out, outLen, "v%s \u00B7 rolling-%s", EZOS_VERSION,
+                  otaChannelLabel());
+}
+
 static void drawProgress(Display* display) {
     int filled = (kBarW * s_completed) / kTotalSteps;
     if (filled > kBarW) filled = kBarW;
@@ -124,7 +131,7 @@ static void animFrame(Display* display) {
     contours::drawLogo(px, (kContourW - kLogo4W) / 2, kAnimLogoY);
 
     FontSize prevFont = display->getFontSize();
-    display->setFontSize(FontSize::SMALL_AA);
+    display->setFontSize(FontSize::MONO);
     const int textW = display->textWidth(s_versionLine);
     display->drawText((kContourW - textW) / 2, kAnimTextY, s_versionLine, kAnimMuted);
     display->setFontSize(prevFont);
@@ -150,6 +157,7 @@ void show(Display* display) {
     if (readBootAnimPref()) {
         s_stats.animated = true;
         s_stats.active = true;
+        formatBoardVersionLine(s_versionLine, sizeof(s_versionLine));
         s_completed = 0;
         s_luaMarks = 0;
         contours::loadAccentFromPrefs();

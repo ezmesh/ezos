@@ -869,7 +869,7 @@ function Map:build(state)
             ui.padding({ 12, 16, 16, 16 },
                 ui.text_widget(
                     "Could not open " .. path .. ".",
-                    { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                    { wrap = true, color = "TEXT_MUTED" })
             ),
         })
     end
@@ -882,8 +882,11 @@ function Map:build(state)
         string.format("%.4f,%.4f", state.center_lat or 0, state.center_lon or 0),
         "Z" .. tostring(state.zoom or 0),
     }
-    if state.follow_gps then segments[#segments + 1] = "GPS" end
-    if gps_track.is_active() then segments[#segments + 1] = "REC" end
+    local badges = {}
+    if state.follow_gps then badges[#badges + 1] = ui.badge("GPS") end
+    if gps_track.is_active() then
+        badges[#badges + 1] = ui.badge("REC", { tone = "red" })
+    end
 
     local mv_node = map_view({
         grow        = 1,
@@ -934,12 +937,16 @@ function Map:build(state)
     return ui.vbox({ gap = 0 }, {
         ui.title_bar("Map", { back = true }),
         mv_node,
-        ui.padding({ 2, 6, 2, 6 },
-            -- Pipe separator: the device font (FreeSans 7pt) covers only ASCII
-            -- 0x20..0x7E, so "·" / "•" render as missing-glyph boxes.
-            ui.text_widget(table.concat(segments, "  |  "), {
-                font = "small_aa", color = "TEXT_SEC",
-            })
+        -- Status strip: machine data in mono (ASCII separators, since
+        -- Spleen 8x16 in Large text has no middle dot), badges after it.
+        ui.padding({ 2, 8, 2, 8 },
+            ui.hbox({ gap = 6 }, (function()
+                local row = { ui.text_widget(table.concat(segments, " | "), {
+                    font = "mono", color = "MUTED",
+                }) }
+                for _, b in ipairs(badges) do row[#row + 1] = b end
+                return row
+            end)())
         ),
     })
 end

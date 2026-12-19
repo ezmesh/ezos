@@ -308,8 +308,8 @@ if not node_mod.handler("completion_strip") then
                 if cx + pw > x + w then break end
 
                 if i == sel then
-                    d.fill_round_rect(cx, py, pw, fh + 2, 3, theme.color("ACCENT"))
-                    d.draw_text(cx + pad, py + 1, label, theme.color("BG"))
+                    require("ezui.dl").box(d, cx, py, pw, fh + 2, 1, theme.color("ACCENT"))
+                    d.draw_text(cx + pad, py + 1, label, theme.color("ACCENT_INK"))
                 else
                     d.draw_text(cx + pad, py + 1, label, theme.color("TEXT_SEC"))
                 end

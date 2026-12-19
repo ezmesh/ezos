@@ -57,15 +57,12 @@ function Lockscreen:build(state)
     local mode = lock.get_mode()
     local items = {}
 
-    items[#items + 1] = ui.padding({ 14, 12, 8, 12 },
-        ui.text_widget("Locked", { color = "ACCENT" }))
-
-    items[#items + 1] = ui.padding({ 0, 12, 12, 12 },
-        ui.text_widget(
-            mode == "pin"
-                and "Enter your PIN to continue."
-                or  "Enter your passphrase to continue.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+    -- Lock tile, then the prompt, in the empty-state style.
+    items[#items + 1] = ui.empty_state({
+        icon = "lock", title = "Locked",
+        body = mode == "pin" and "Enter your PIN to continue"
+            or "Enter your passphrase to continue",
+    })
 
     if mode == "pin" then
         -- PIN: show dots above the input. The input itself is a
@@ -90,14 +87,14 @@ function Lockscreen:build(state)
     if state.message then
         items[#items + 1] = ui.padding({ 0, 12, 8, 12 },
             ui.text_widget(state.message,
-                { wrap = true, font = "small_aa",
+                { wrap = true,
                   color = state.is_error and "ERROR" or "ACCENT" }))
     end
 
     if state.cooldown_label then
         items[#items + 1] = ui.padding({ 0, 12, 8, 12 },
             ui.text_widget(state.cooldown_label,
-                { wrap = true, font = "small_aa", color = "ERROR" }))
+                { wrap = true, color = "ERROR" }))
     end
 
     items[#items + 1] = ui.padding({ 4, 12, 12, 12 },
@@ -108,6 +105,7 @@ function Lockscreen:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         -- No title bar with a back arrow -- there is no escape route.
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, items)),
+        ui.hint_bar({ { "enter", "unlock" } }),
     })
 end
 

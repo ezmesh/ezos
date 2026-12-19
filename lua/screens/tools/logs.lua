@@ -109,26 +109,33 @@ if not node.handler("log_view") then
             local scroll = n.scroll or 0
             local follow = n.follow
 
-            theme.set_font("small_aa")
+            -- Log lines are machine data: Cozette (Spleen 8x16 in Large).
+            theme.set_font("mono")
             local lh = theme.font_height() + 1
             n._row_h = lh
 
             -- Header strip with line count + follow indicator. Mirror
             -- of the packet_sniffer header so the two diagnostic
             -- screens feel consistent.
+            local dl = require("ezui.dl")
             local hdr_h = lh + 6
-            d.fill_rect(x, y, w, hdr_h, theme.color("SURFACE"))
-            d.fill_rect(x, y + hdr_h - 1, w, 1, theme.color("BORDER"))
+            d.fill_rect(x, y + hdr_h - 1, w, 1, theme.color("LINE"))
             local total = #lines
             local visible = math.floor((h - hdr_h) / lh)
-            local hdr = string.format(
-                "%d lines  %s%s",
-                total,
-                follow and "[follow]" or "",
-                (total > visible) and string.format(
-                    "  scroll %d/%d", scroll + 1,
-                    math.max(1, total - visible + 1)) or "")
-            d.draw_text(x + 6, y + 3, hdr, theme.color("TEXT"))
+            -- LINES <count> section label, scroll position, FOLLOW badge.
+            dl.section_label(d, x + 8, y + 3, "Lines", total)
+            theme.set_font("mono")
+            if total > visible then
+                local pos = string.format("%d/%d", scroll + 1,
+                    math.max(1, total - visible + 1))
+                d.draw_text(x + w // 2, y + 3, pos, theme.color("MUTED"))
+            end
+            if follow then
+                dl.font("mono")
+                local bw = theme.text_width("FOLLOW") + 6
+                dl.badge(d, x + w - 8 - bw, y + 2, "follow")
+            end
+            theme.set_font("mono")
 
             -- Coredump banner. Drawn under the header strip so it
             -- can't be scrolled away -- a present coredump is a
@@ -176,7 +183,7 @@ function Logs.initial_state()
 end
 
 function Logs:on_enter()
-    self._view = self._view or { type = "log_view" }
+    self._view = self._view or { type = "log_view", grow = 1 }
     -- The on_key handler on the node delegates back here; cache the
     -- screen reference on the node so it can call _scroll_by without
     -- chasing a global lookup.
@@ -299,6 +306,8 @@ function Logs:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("System Log", { back = true }),
         self._view,
+        ui.hint_bar({ { "F", "follow" }, { "R", "reload" }, { "C", "clear" },
+            { "back", "back" } }),
     })
 end
 

@@ -16,7 +16,6 @@
 -- does coming back from a sub-screen (on_leave/on_exit save).
 
 local ui        = require("ezui")
-local icons     = require("ezui.icons")
 local theme     = require("ezui.theme")
 local node_mod  = require("ezui.node")
 local transient = require("ezui.transient")
@@ -42,12 +41,12 @@ local CATEGORIES = {
         label = "Communication",
         title = "Communication",
         entries = {
-            { title = "Messages", solid = "messages", subtitle = "Private & channels",
-              icon = icons.mail,  screen = "$screens/chat/messages.lua" },
-            { title = "Contacts", solid = "contacts", subtitle = "Known nodes",
-              icon = icons.users, mod = "screens.chat.contacts" },
-            { title = "Network", solid = "radio", subtitle = "Repeaters, room servers, unsaved nodes",
-              icon = icons.radio_tower, mod = "screens.tools.network" },
+            { title = "Messages", subtitle = "Private & channels",
+              icon = "mail",  screen = "$screens/chat/messages.lua" },
+            { title = "Contacts", subtitle = "Known nodes",
+              icon = "users", mod = "screens.chat.contacts" },
+            { title = "Network", subtitle = "Repeaters, room servers, unsaved nodes",
+              icon = "radio_tower", mod = "screens.tools.network" },
         },
     },
     {
@@ -62,15 +61,15 @@ local CATEGORIES = {
         -- inside, not one-shot diagnostics.
         entries = {
             { title = "Paint", subtitle = "Draw with palette, brush, eraser, fill",
-              icon = icons.paintbrush, mod = "screens.apps.paint" },
+              icon = "paintbrush", mod = "screens.apps.paint" },
             { title = "Editor", subtitle = "Edit text & Lua files on flash / SD",
-              icon = icons.square_pen, mod = "screens.apps.editor" },
+              icon = "square_pen", mod = "screens.apps.editor" },
             { title = "Files", subtitle = "Flash & SD browser",
-              icon = icons.folder, mod = "screens.tools.file_manager" },
-            { title = "Map", solid = "pin", subtitle = "Offline maps",
-              icon = icons.map, mod = "screens.tools.map_loader" },
+              icon = "folder", mod = "screens.tools.file_manager" },
+            { title = "Map", subtitle = "Offline maps",
+              icon = "map", mod = "screens.tools.map_loader" },
             { title = "Voice notes", subtitle = "Record clips with the onboard mic",
-              icon = icons.volume, mod = "screens.tools.voice_notes" },
+              icon = "volume", mod = "screens.tools.voice_notes" },
         },
     },
     {
@@ -79,14 +78,14 @@ local CATEGORIES = {
         label = "Tools",
         title = "Tools",
         entries = {
-            { title = "Search", solid = "search", subtitle = "Find contacts, messages, settings",
-              icon = icons.help, mod = "screens.tools.search" },
-            { title = "Notifications", solid = "bell", subtitle = "Recent system events",
-              icon = icons.bell, mod = "screens.tools.notifications" },
+            { title = "Search", subtitle = "Find contacts, messages, settings",
+              icon = "search", mod = "screens.tools.search" },
+            { title = "Notifications", subtitle = "Recent system events",
+              icon = "bell", mod = "screens.tools.notifications" },
             { title = "Help", subtitle = "On-device manual + API",
-              icon = icons.help, mod = "screens.tools.help" },
+              icon = "help", mod = "screens.tools.help" },
             { title = "Terminal", subtitle = "Shell: cd, ls, run",
-              icon = icons.terminal, mod = "screens.tools.terminal" },
+              icon = "terminal", mod = "screens.tools.terminal" },
         },
     },
     {
@@ -96,21 +95,21 @@ local CATEGORIES = {
         title = "Games",
         entries = {
             { title = "Solitaire", subtitle = "Klondike card game",
-              icon = icons.spade, mod = "screens.games.solitaire" },
+              icon = "spade", mod = "screens.games.solitaire" },
             { title = "Minesweeper", subtitle = "Classic puzzle",
-              icon = icons.bomb, mod = "screens.games.minesweeper" },
+              icon = "bomb", mod = "screens.games.minesweeper" },
             { title = "Sudoku", subtitle = "Number puzzle",
-              icon = icons.grid, mod = "screens.games.sudoku" },
+              icon = "sudoku", mod = "screens.games.sudoku" },
             { title = "Wasteland", subtitle = "Outdoor zombie 3D shooter",
-              icon = icons.skull, mod = "screens.games.wasteland" },
+              icon = "skull", mod = "screens.games.wasteland" },
             { title = "Breakout", subtitle = "Paddle bricks across 5 levels",
-              icon = icons.blocks, mod = "screens.games.breakout" },
+              icon = "ball", mod = "screens.games.breakout" },
             { title = "Tetris", subtitle = "Top-5 high scores (local)",
-              icon = icons.blocks, mod = "screens.games.tetris" },
+              icon = "blocks", mod = "screens.games.tetris" },
             { title = "Starshot", subtitle = "Space shooter, guns + pickups",
-              icon = icons.rocket, mod = "screens.games.shooter" },
+              icon = "rocket", mod = "screens.games.shooter" },
             { title = "Snake", subtitle = "Classic snake on a 26x17 grid",
-              icon = icons.circle_dot, mod = "screens.games.snake" },
+              icon = "snake", mod = "screens.games.snake" },
         },
     },
     {
@@ -119,24 +118,24 @@ local CATEGORIES = {
         label = "Diagnostics",
         title = "Diagnostics",
         entries = {
-            { title = "Signal Test", solid = "radio", subtitle = "RSSI pingpong vs time",
-              icon = icons.signal, mod = "screens.tools.signal_test" },
-            { title = "WiFi Test", solid = "wifi", subtitle = "SoftAP host + join UDP RTT",
-              icon = icons.wifi, mod = "screens.tools.wifi_test" },
+            { title = "Signal Test", subtitle = "RSSI pingpong vs time",
+              icon = "signal", mod = "screens.tools.signal_test" },
+            { title = "WiFi Test", subtitle = "SoftAP host + join UDP RTT",
+              icon = "wifi", mod = "screens.tools.wifi_test" },
             { title = "HTTP Test", subtitle = "Host a status page on :80",
-              icon = icons.globe, mod = "screens.tools.http_test" },
-            { title = "Channel Sniffer", solid = "radio", subtitle = "Live GRP_TXT channel hashes seen on the air",
-              icon = icons.radio, mod = "screens.tools.channel_sniffer" },
-            { title = "Packet Sniffer", solid = "radio", subtitle = "Every packet the radio decodes (ADVERT, DM, ACK, ...)",
-              icon = icons.signal, mod = "screens.tools.packet_sniffer" },
+              icon = "globe", mod = "screens.tools.http_test" },
+            { title = "Channel Sniffer", subtitle = "Live GRP_TXT channel hashes seen on the air",
+              icon = "radio", mod = "screens.tools.channel_sniffer" },
+            { title = "Packet Sniffer", subtitle = "Every packet the radio decodes (ADVERT, DM, ACK, ...)",
+              icon = "signal", mod = "screens.tools.packet_sniffer" },
             { title = "System Log", subtitle = "Persistent log tail (boot history, crashes, ez.log)",
-              icon = icons.info, mod = "screens.tools.logs" },
+              icon = "log", mod = "screens.tools.logs" },
             { title = "Touch Test", subtitle = "GT911 multi-touch coordinates + trails",
-              icon = icons.circle_dot, mod = "screens.tools.touch_test" },
+              icon = "ball", mod = "screens.tools.touch_test" },
             { title = "Pixel Fix", subtitle = "Clear screen ghosting",
-              icon = icons.monitor, mod = "screens.tools.pixel_fix" },
+              icon = "monitor", mod = "screens.tools.pixel_fix" },
             { title = "Screensaver", subtitle = "Animated pixel exerciser",
-              icon = icons.monitor, action = function()
+              icon = "monitor", action = function()
                   local ss = require("screens.tools.screensaver")
                   ss.start()
               end },
@@ -154,50 +153,50 @@ local CATEGORIES = {
         -- on the Dev tab below; this tab is just the end-user
         -- "settings" view plus Repeat-onboarding / About.
         entries = {
-            { title = "Display", solid = "sun", subtitle = "Brightness, theme, wallpaper, accent",
-              icon = icons.palette, mod = "screens.settings.display_settings" },
-            { title = "WiFi", solid = "wifi", subtitle = "Scan, connect, save credentials",
-              icon = icons.wifi, mod = "screens.settings.wifi_settings" },
-            { title = "Keyboard", solid = "keyboard", subtitle = "Repeat, trackball",
-              icon = icons.keyboard, mod = "screens.settings.keyboard_settings" },
+            { title = "Display", subtitle = "Brightness, theme, wallpaper, accent",
+              icon = "sun", mod = "screens.settings.display_settings" },
+            { title = "Wi-Fi", subtitle = "Scan, connect, save credentials",
+              icon = "wifi", mod = "screens.settings.wifi_settings" },
+            { title = "Keyboard", subtitle = "Repeat, trackball",
+              icon = "keyboard", mod = "screens.settings.keyboard_settings" },
             { title = "Accessibility", subtitle = "Broken touch / trackball, remap keys, contrast",
-              icon = icons.keyboard, mod = "screens.settings.accessibility_settings" },
-            { title = "GPS", solid = "gps", subtitle = "Power, clock sync",
-              icon = icons.navigation, mod = "screens.settings.gps_settings" },
-            { title = "Map", solid = "pin", subtitle = "Peer pins, staleness",
-              icon = icons.map, mod = "screens.settings.map_settings" },
+              icon = "acc", mod = "screens.settings.accessibility_settings" },
+            { title = "GPS", subtitle = "Power, clock sync",
+              icon = "gps", mod = "screens.settings.gps_settings" },
+            { title = "Map", subtitle = "Peer pins, staleness",
+              icon = "map", mod = "screens.settings.map_settings" },
             { title = "Time", subtitle = "Timezone, 12 / 24h format, NTP",
-              icon = icons.clock, mod = "screens.settings.time_settings" },
-            { title = "Radio", solid = "radio", subtitle = "Mesh advert, announce cadence",
-              icon = icons.radio_tower, mod = "screens.settings.radio_settings" },
+              icon = "clock", mod = "screens.settings.time_settings" },
+            { title = "Radio", subtitle = "Mesh advert, announce cadence",
+              icon = "radio_tower", mod = "screens.settings.radio_settings" },
             { title = "Sound", subtitle = "UI feedback, volume",
-              icon = icons.volume, mod = "screens.settings.sound_settings" },
-            { title = "Notifications", solid = "bell", subtitle = "Do Not Disturb / quiet hours",
-              icon = icons.bell or icons.info,
+              icon = "volume", mod = "screens.settings.sound_settings" },
+            { title = "Notifications", subtitle = "Do Not Disturb / quiet hours",
+              icon = "bell",
               mod = "screens.settings.notifications" },
             { title = "Privacy", subtitle = "Read receipts and other outbound signals",
-              icon = icons.bell, mod = "screens.settings.privacy_settings" },
-            { title = "Security", solid = "lock", subtitle = "Encrypt identity key at rest",
-              icon = icons.settings or icons.info,
+              icon = "lock", mod = "screens.settings.privacy_settings" },
+            { title = "Security", subtitle = "Encrypt identity key at rest",
+              icon = "lock",
               mod = "screens.settings.security" },
-            { title = "Lockscreen", solid = "lock", subtitle = "PIN / passphrase for session lock",
-              icon = icons.settings or icons.info,
+            { title = "Lockscreen", subtitle = "PIN / passphrase for session lock",
+              icon = "lock",
               mod = "screens.settings.lockscreen_settings" },
             { title = "Power", subtitle = "Battery-aware tier policy",
-              icon = icons.sliders or icons.signal or icons.info,
+              icon = "power",
               mod = "screens.settings.power_settings" },
             { title = "Apps", subtitle = "Installed packages, install from SD",
-              icon = icons.grid, mod = "screens.settings.apps" },
+              icon = "package", mod = "screens.settings.apps" },
             { title = "Firmware", subtitle = "Check rolling-main update + install OTA",
-              icon = icons.cloud_upload, mod = "screens.settings.firmware_update" },
+              icon = "cloud_upload", mod = "screens.settings.firmware_update" },
             { title = "What's New", subtitle = "Changelog for this firmware",
-              icon = icons.info, mod = "screens.settings.whats_new" },
+              icon = "info", mod = "screens.settings.whats_new" },
             { title = "Repeat onboarding", subtitle = "Walk through the first-run wizard again",
-              icon = icons.rotate_cw, action = function()
+              icon = "rotate_cw", action = function()
                   require("screens.onboarding").start()
               end },
             { title = "About", subtitle = "Credits, attributions, version",
-              icon = icons.info, mod = "screens.about" },
+              icon = "info", mod = "screens.about" },
         },
     },
     {
@@ -207,9 +206,9 @@ local CATEGORIES = {
         title = "Developer",
         entries = {
             { title = "Dev OTA", subtitle = "Push firmware over WiFi from a host",
-              icon = icons.cloud_upload, mod = "screens.settings.dev_ota" },
+              icon = "cloud_upload", mod = "screens.settings.dev_ota" },
             { title = "Rollback firmware", subtitle = "Revert to the previous OTA slot and reboot",
-              icon = icons.rotate_ccw, action = function()
+              icon = "rotate_ccw", action = function()
                   -- Pulled inline from the old system_settings.lua so
                   -- removing that submenu didn't lose the confirm
                   -- dialog. Same flow: push a small modal asking the
@@ -224,7 +223,7 @@ local CATEGORIES = {
                               ui.title_bar(title, { back = true }),
                               ui.padding({ 14, 14, 8, 14 },
                                   ui.text_widget(body,
-                                      { font = "small_aa", color = "TEXT", wrap = true })),
+                                      { color = "TEXT", wrap = true })),
                               ui.padding({ 6, 14, 4, 14 },
                                   ui.button(ok_label, { on_press = function()
                                       screen_mod.pop()
@@ -263,9 +262,9 @@ local CATEGORIES = {
                       end)
               end },
             { title = "Widget kitchen sink", subtitle = "Every widget on one screen",
-              icon = icons.layers, mod = "screens.dev.kitchen_sink" },
+              icon = "grid", mod = "screens.dev.kitchen_sink" },
             { title = "Prefs Editor", subtitle = "Browse, edit, reset, or add NVS prefs",
-              icon = icons.sliders, mod = "screens.dev.prefs_editor" },
+              icon = "sliders", mod = "screens.dev.prefs_editor" },
         },
     },
 }
@@ -287,7 +286,7 @@ local function package_entries(cat_id)
         if cat == cat_id then
             out[#out + 1] = {
                 title = e.title, subtitle = e.subtitle,
-                icon = icons[e.icon or ""] or icons.grid,
+                icon = (e.icon and dl.has_icon(e.icon)) and e.icon or "package",
                 mod = e.mod,
             }
         end
@@ -311,7 +310,7 @@ local VALUES = {
         local t = ez.storage.get_pref("theme", "dark")
         return t == "light" and "Light" or "Dark"
     end,
-    WiFi = function()
+    ["Wi-Fi"] = function()
         if not (ez.wifi and ez.wifi.is_connected) then return nil end
         if ez.wifi.is_connected() then
             local ssid = ez.wifi.get_ssid and ez.wifi.get_ssid() or nil
@@ -398,7 +397,7 @@ if not node_mod.handler("dl_tab_strip") then
             if focused then dl.focus_box(d, rx, y + 1, rw, h - 2, 2) end
             local ts = theme.M.TILE
             local ix = rx + 6
-            dl.icon_tile(d, n.solid or n.icon or "grid", ix, y + (h - ts) // 2, focused, ts)
+            dl.icon_tile(d, n.icon or "grid", ix, y + (h - ts) // 2, focused, ts)
 
             -- Chevron and value, right-aligned.
             local cx = rx + rw - 8 - 4
@@ -460,7 +459,6 @@ function Menu:_build_new(state, active_idx)
         rows[#rows + 1] = {
             type = "dl_menu_row",
             title = entry.title,
-            solid = entry.solid,
             icon = entry.icon,
             value = ok and v or nil,
             disabled = entry.disabled,

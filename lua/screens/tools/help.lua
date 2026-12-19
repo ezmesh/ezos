@@ -79,6 +79,7 @@ function Reader:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar(state.label or "Help", { back = true }),
         ui.scroll({ grow = 1 }, ui.padding({ 4, 10, 8, 10 }, body)),
+        ui.hint_bar({ { "ud", "scroll" }, { "back", "back" } }),
     })
 end
 
