@@ -214,25 +214,26 @@ end
 local icon_data = nil
 
 -- Names used by screens, the old PNG set (ezui.icons) and the earlier
--- solid set, mapped onto the 15 hand-drawn icons. Names without a drawn
--- equivalent fall back to the nearest shape (documented in the manual).
+-- solid set, mapped onto the drawn icons (board set plus
+-- tools/icons/pixel_icons_drawn.txt).
 local ICON_ALIAS = {
     message = "msg", messages = "msg", messages20 = "msg", mail = "msg",
     chat = "msg",
     users = "ppl", contacts = "ppl", contacts20 = "ppl", people = "ppl",
     globe = "map", pin = "map", pin20 = "map",
-    grid16 = "grid", grid20 = "grid", blocks = "grid", gamepad = "grid",
-    spade = "grid", bomb = "grid", skull = "grid", rocket = "grid",
-    circle_dot = "grid", layers = "grid", more_horiz = "grid",
-    paintbrush = "grid", square_pen = "grid", folder = "grid",
-    terminal = "kbd", keyboard = "kbd",
-    palette = "sun", monitor = "sun", wallpaper = "sun", display = "sun",
-    sliders = "sun", settings = "sun",
-    accessibility = "acc",
-    radio_tower = "radio", signal = "radio", volume = "radio",
-    navigation = "gps", clock = "gps",
-    help = "search", info = "search", hash = "search", bot = "search",
-    cloud_upload = "check", rotate_cw = "check", rotate_ccw = "check",
+    grid16 = "grid", grid20 = "grid", layers = "grid", more_horiz = "grid",
+    circle_dot = "ball",
+    paintbrush = "paint", square_pen = "pen", edit = "pen",
+    terminal = "terminal", keyboard = "kbd",
+    monitor = "monitor", display = "monitor", wallpaper = "image",
+    settings = "gear", accessibility = "acc",
+    radio_tower = "tower", navigation = "nav",
+    cloud_upload = "upload", rotate_cw = "rotate", rotate_ccw = "rotate",
+    games = "gamepad", text = "file_text", music = "audio", photo = "image",
+    store = "package", packages = "package", node = "home", battery = "power",
+    gps_track = "nav", tetris = "blocks", minesweeper = "bomb",
+    solitaire = "spade", breakout = "ball", shooter = "rocket",
+    wasteland = "skull", logs = "log",
 }
 
 -- PNG icon tables from ezui.icons resolve to their key name.
