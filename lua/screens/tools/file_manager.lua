@@ -1003,6 +1003,35 @@ function FileMgr:menu()
             end
         end,
     }
+
+    -- Only offered while the SD card can't be mounted (blank, exFAT or
+    -- corrupted): format_sd refuses readable cards, so a working card
+    -- can't be wiped from here.
+    if path:sub(1, 4) == "/sd/" and not ez.storage.get_sd_info() then
+        items[#items + 1] = {
+            title    = "Format SD card",
+            subtitle = "Card is unreadable. Create a FAT filesystem",
+            on_press = function()
+                local dialog = require("ezui.dialog")
+                dialog.confirm({
+                    title        = "Format SD card?",
+                    message      = "Everything on the card is erased. " ..
+                        "Only use this on a new or unreadable card.",
+                    ok_label     = "Format",
+                    cancel_label = "Back",
+                }, function()
+                        local ok, err = ez.storage.format_sd()
+                        require("services.notifications").post({
+                            title  = ok and "SD card formatted"
+                                     or "Format failed",
+                            body   = (not ok) and err or nil,
+                            source = "sd",
+                        })
+                        self:set_state({ path = "/sd/", scroll = 0 })
+                end)
+            end,
+        }
+    end
     return items
 end
 

@@ -13,7 +13,9 @@ Open Map. The loader screen lists every `.tdmap` file under
 - Clear default: show the picker again next time.
 
 If the loader shows "No .tdmap archives found", insert an SD card or
-copy archives in via the Files app.
+copy archives in via the Files app. A new card the device can't read
+(blank or exFAT) can be prepared from the Files app: open /sd/, press
+Alt+M and choose "Format SD card". This erases the card.
 
 ## Generating archives
 

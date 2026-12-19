@@ -1151,11 +1151,44 @@ LUA_FUNCTION(l_storage_is_sd_available) {
     return 1;
 }
 
+// @lua ez.storage.format_sd(force?) -> boolean, string
+// @brief Format an SD card that has no readable filesystem
+// @description Creates a FAT filesystem (FAT32 on cards over 2 GB) on a
+// card that FatFs cannot mount -- a blank card, an exFAT card, or one with
+// a corrupted boot sector -- and mounts it at /sd. A card that already
+// mounts is never touched: the call returns false with "already
+// formatted". Pass force=true to reformat a readable card anyway (remote
+// tool / recovery only; erases the card). The call blocks for up to a
+// minute on large cards. Everything on the card is lost.
+// @param force Optional; true reformats even a readable card
+// @return true on success; false and a reason ("already formatted",
+// "no card or format failed") otherwise
+// @example
+// local ok, err = ez.storage.format_sd()
+// if not ok then print("format: " .. err) end
+// @end
+LUA_FUNCTION(l_storage_format_sd) {
+    bool force = lua_toboolean(L, 1);
+    switch (SDManager::formatUnreadable(force)) {
+        case SDManager::FormatResult::Formatted:
+            lua_pushboolean(L, true);
+            return 1;
+        case SDManager::FormatResult::AlreadyReadable:
+            lua_pushboolean(L, false);
+            lua_pushstring(L, "already formatted");
+            return 2;
+        default:
+            lua_pushboolean(L, false);
+            lua_pushstring(L, "no card or format failed");
+            return 2;
+    }
+}
+
 // @lua ez.storage.get_sd_info() -> table
 // @brief Get SD card info
 // @description Returns information about the SD card including capacity, used
 // space, and card type. Returns nil if SD card is not available.
-// @return Table with total_bytes, used_bytes, free_bytes, card_type, or nil
+// @return Table with total_bytes, used_bytes, free_bytes, card_type, card_bytes (raw card capacity), or nil
 // @example
 // local info = ez.storage.get_sd_info()
 // if info then
@@ -1183,6 +1216,10 @@ LUA_FUNCTION(l_storage_get_sd_info) {
 
     lua_pushinteger(L, SD.cardType());
     lua_setfield(L, -2, "card_type");
+
+    // Raw card capacity, independent of the filesystem on it.
+    lua_pushinteger(L, (lua_Integer)SD.cardSize());
+    lua_setfield(L, -2, "card_bytes");
 
     return 1;
 }
@@ -1591,6 +1628,7 @@ static const luaL_Reg storage_funcs[] = {
     {"clear_prefs",     l_storage_clear_prefs},
     {"is_sd_available", l_storage_is_sd_available},
     {"get_sd_info",     l_storage_get_sd_info},
+    {"format_sd",       l_storage_format_sd},
     {"get_flash_info",  l_storage_get_flash_info},
     {"json_encode",     l_storage_json_encode},
     {"json_decode",     l_storage_json_decode},
