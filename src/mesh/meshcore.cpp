@@ -393,13 +393,15 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
 
     if (!sigValid) {
         MESH_LOG("ADVERT from %02X: %s [%s] (sig INVALID)\n", pathHash, name, roleStr);
-        // Still add the node but could mark as unverified in the future
+        // Still add the node (marked sigValid=false) so unsigned peers
+        // stay visible; updateNode() refuses to let an unsigned ADVERT
+        // overwrite an entry whose identity was already established.
     } else {
         MESH_LOG("ADVERT from %02X: %s [%s] (verified)\n", pathHash, name, roleStr);
     }
 
     // Update node info with role, ADVERT timestamp, and location
-    updateNode(pathHash, name, pubKey, meta, packet.hopCount(), role, timestamp, hasLocation, latitude, longitude);
+    updateNode(pathHash, name, pubKey, meta, packet.hopCount(), role, timestamp, hasLocation, latitude, longitude, sigValid);
 }
 
 void MeshCore::handleTextPacket(const MeshPacket& packet, const RxMetadata& meta) {
@@ -488,7 +490,7 @@ void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
 void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
                           const RxMetadata& meta, uint8_t hops, uint8_t role,
                           uint32_t advertTimestamp, bool hasLocation,
-                          float latitude, float longitude) {
+                          float latitude, float longitude, bool sigValid) {
     // Helper: stamp the dirty flag the first time a save-worthy change
     // happens, but leave _nodesDirtyAt alone if we're already dirty so
     // the 30 s debounce in update() measures from the first change.
@@ -502,6 +504,19 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     // Look for existing node
     for (auto& node : _nodes) {
         if (node.pathHash == pathHash) {
+            // An ADVERT with a bad signature must not rewrite an entry
+            // that a signed ADVERT already vouched for, nor swap in a
+            // different public key under the same path hash. Either case
+            // would let a forger rename / relocate / re-key a known peer.
+            if (!sigValid && node.hasPublicKey &&
+                (node.sigValid || !publicKey ||
+                 memcmp(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE) != 0)) {
+                MESH_LOG("ADVERT for %02X ignored: unsigned update to known identity\n", pathHash);
+                return;
+            }
+            if (sigValid && !node.sigValid) {
+                node.sigValid = true;
+            }
             if (name && strlen(name) > 0) {
                 if (strncmp(node.name, name, MAX_NODE_NAME) != 0) {
                     strncpy(node.name, name, MAX_NODE_NAME);
@@ -577,6 +592,7 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     node.hasLocation = hasLocation;
     node.latitude = latitude;
     node.longitude = longitude;
+    node.sigValid = sigValid;
 
     _nodes.push_back(node);
     markDirty();

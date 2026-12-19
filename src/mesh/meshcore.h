@@ -38,6 +38,11 @@ struct NodeInfo {
     bool hasLocation;                            // True if node has GPS location
     float latitude;                              // GPS latitude (degrees)
     float longitude;                             // GPS longitude (degrees)
+    // True when the most recent ADVERT that set this entry's identity
+    // fields carried a valid Ed25519 signature. Not persisted by the
+    // Node Store, so entries restored at boot start out false until the
+    // peer re-advertises.
+    bool sigValid = false;
 };
 
 // Received direct message
@@ -185,7 +190,8 @@ private:
     void updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
                    const RxMetadata& meta, uint8_t hops, uint8_t role = ROLE_UNKNOWN,
                    uint32_t advertTimestamp = 0, bool hasLocation = false,
-                   float latitude = 0.0f, float longitude = 0.0f);
+                   float latitude = 0.0f, float longitude = 0.0f,
+                   bool sigValid = false);
 
     // Find node by path hash
     NodeInfo* findNodeByHash(uint8_t hash);
