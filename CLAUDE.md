@@ -1038,6 +1038,12 @@ fixed records. All multi-byte integers are little-endian.
 - In-memory ring: `state.points` keeps the last 1024 points for the
   live overlay only. The on-disk file is the source of truth across
   reboots and is always appended to, never rewritten.
+- Stop result: `stop()` returns `(info, error)` with the capped preview
+  in `info.points`, a separate `saved_points` count of confirmed writes,
+  and `write_error`, `finalise_error`, and `closed` fields. On the first
+  append failure, disk appends cease to preserve record alignment; the
+  live preview continues. Map reports partial recordings and failed
+  finalisation instead of claiming success. No file-format change.
 - Sampling: gated by user-tunable `trk_interval` (min seconds
   between records) and `trk_distance` (min meters from the previous
   point); defaults 5 s / 5 m. Set via the GPS settings panel.
