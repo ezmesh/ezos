@@ -86,8 +86,8 @@ local function open_on_map(track_path)
 end
 
 local function compute_stats(entry)
-    local loaded, err = gps_track.load(entry.path)
-    if not loaded or not loaded.points then
+    local stats, err = gps_track.stats(entry.path)
+    if not stats then
         dialog.confirm({
             title = "Cannot read track",
             message = err or "unknown error",
@@ -96,34 +96,10 @@ local function compute_stats(entry)
         })
         return
     end
-    local total_m = 0
-    local function hav(lat1, lon1, lat2, lon2)
-        local R = 6371000
-        local rad = math.pi / 180
-        local p1 = lat1 * rad
-        local p2 = lat2 * rad
-        local dp = (lat2 - lat1) * rad
-        local dl = (lon2 - lon1) * rad
-        local a = math.sin(dp / 2) ^ 2
-            + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ^ 2
-        return R * 2 * math.atan(math.sqrt(a), math.sqrt(1 - a))
-    end
-    for i = 2, #loaded.points do
-        local a = loaded.points[i - 1]
-        local b = loaded.points[i]
-        total_m = total_m + hav(a.lat, a.lon, b.lat, b.lon)
-    end
-    local pts = loaded.points
-    local dur_s = 0
-    if #pts >= 2 then
-        dur_s = (pts[#pts].ts_unix or 0) - (pts[1].ts_unix or 0)
-    end
-    local km = total_m / 1000
-    local minutes = dur_s // 60
-    local secs = dur_s % 60
     local msg = string.format(
         "%d points\n%.2f km\n%d min %d s",
-        #pts, km, minutes, secs)
+        stats.count, stats.total_m / 1000,
+        stats.duration_s // 60, stats.duration_s % 60)
     dialog.confirm({
         title = "Stats",
         message = msg,

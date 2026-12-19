@@ -233,44 +233,75 @@ function M.read_header(path)
     }
 end
 
--- Decode the full polyline from a `.eztrack`. Returns array of:
---   { ts_unix, lat, lon, alt, hdop }
+-- Visit complete records in small, record-aligned chunks. Ignore a partial
+-- final record left by an interrupted append; unexpected short reads fail.
+local function scan(path, hdr, visit)
+    local count = math.max(0, (hdr.size - hdr.body_offset) // 13)
+    local raw
+    if not ez.storage.read_bytes then
+        raw = ez.storage.read_file(path)
+        if not raw then return nil, "read failed" end
+    end
+    for first = 0, count - 1, 256 do
+        local length = math.min(256, count - first) * 13
+        local offset = hdr.body_offset + first * 13
+        local blob
+        if raw then
+            blob = raw:sub(offset + 1, offset + length)
+        else
+            blob = ez.storage.read_bytes(path, offset, length)
+        end
+        if not blob or #blob ~= length then return nil, "read failed" end
+        for i = 1, length, 13 do
+            visit({
+                ts_unix = hdr.start_unix + unpack_u16_le(blob, i),
+                lat = unpack_i32_le(blob, i + 2) / 1e6,
+                lon = unpack_i32_le(blob, i + 6) / 1e6,
+                alt = unpack_i16_le(blob, i + 10),
+                hdop = blob:byte(i + 12) / 10,
+            }, first + (i - 1) // 13 + 1)
+        end
+    end
+    return true
+end
+
+-- Keep an evenly spaced map preview, including both endpoints. The file
+-- remains authoritative; statistics must use every record, not this preview.
 function M.load(path)
     local hdr, err = M.read_header(path)
     if not hdr then return nil, err end
-
-    local body_size = hdr.size - hdr.body_offset
-    if body_size <= 0 then
-        return { header = hdr, points = {} }
-    end
-    local blob
-    if ez.storage.read_bytes then
-        blob = ez.storage.read_bytes(path, hdr.body_offset, body_size)
-    else
-        local raw = ez.storage.read_file(path)
-        blob = raw and raw:sub(hdr.body_offset + 1, hdr.body_offset + body_size)
-    end
-    if not blob then return nil, "read failed" end
-
+    local count = math.max(0, (hdr.size - hdr.body_offset) // 13)
+    local stride = math.max(1, math.ceil((count - 1) / 1023))
     local out = {}
-    local i = 1
-    while i + 12 <= #blob do
-        local ts_delta = unpack_u16_le(blob, i)
-        local lat_e6   = unpack_i32_le(blob, i + 2)
-        local lon_e6   = unpack_i32_le(blob, i + 6)
-        local alt_m    = unpack_i16_le(blob, i + 10)
-        local hdop_t   = blob:byte(i + 12)
-        out[#out + 1] = {
-            ts_unix = hdr.start_unix + ts_delta,
-            lat     = lat_e6 / 1e6,
-            lon     = lon_e6 / 1e6,
-            alt     = alt_m,
-            hdop    = hdop_t / 10,
-        }
-        i = i + 13
-    end
-
+    local ok
+    ok, err = scan(path, hdr, function(p, index)
+        if (index - 1) % stride == 0 or index == count then
+            out[#out + 1] = p
+        end
+    end)
+    if not ok then return nil, err end
     return { header = hdr, points = out }
+end
+
+-- Accumulate distance across every consecutive pair with constant memory.
+function M.stats(path)
+    local hdr, err = M.read_header(path)
+    if not hdr then return nil, err end
+    local result = { count = 0, total_m = 0, duration_s = 0 }
+    local first, previous
+    local ok
+    ok, err = scan(path, hdr, function(p)
+        first = first or p
+        if previous then
+            result.total_m = result.total_m
+                + haversine_m(previous.lat, previous.lon, p.lat, p.lon)
+        end
+        result.count = result.count + 1
+        result.duration_s = p.ts_unix - first.ts_unix
+        previous = p
+    end)
+    if not ok then return nil, err end
+    return result
 end
 
 -- List `.eztrack` files under TRACK_DIR. Each entry: { path, name,
