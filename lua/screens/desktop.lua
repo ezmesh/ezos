@@ -234,7 +234,14 @@ local icon_defs = {
 
 -- Animated contour wallpaper (pref wall_anim, new style only). Cached
 -- here and refreshed in on_enter so draw() doesn't hit NVS every frame.
-local ANIM_MS = 80            -- ~12 fps redraw request rate
+-- Contour wallpaper frame rate. The lines drift slowly, so a few frames a
+-- second looks nearly as smooth as 12 fps at a fraction of the CPU cost.
+-- Pref `wall_fps` (1..12), default 4.
+local function anim_ms()
+    local fps = tonumber(ez.storage.get_pref("wall_fps", "4")) or 4
+    if fps < 1 then fps = 1 elseif fps > 12 then fps = 12 end
+    return math.floor(1000 / fps)
+end
 local anim_on = false
 local anim_timer = nil
 
@@ -832,7 +839,7 @@ local function start_anim()
     stop_anim()
     anim_on = desk_style() == "new" and anim_wanted()
     if not anim_on or not ez.system.set_interval then return end
-    anim_timer = ez.system.set_interval(ANIM_MS, function()
+    anim_timer = ez.system.set_interval(anim_ms(), function()
         local sm = require("ezui.screen")
         local top = sm.peek and sm.peek()
         if top and top._def == Desktop and sm.idle_stage == 0 then
