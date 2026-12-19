@@ -406,7 +406,7 @@ node.register("desk_info", {
             if r.hops then
                 seg[#seg + 1] = r.hops .. (r.hops == 1 and " hop" or " hops")
             end
-            seg[#seg + 1] = string.format("\u{2212}%d dBm", math.abs(r.rssi))
+            seg[#seg + 1] = string.format("\u{2212}%d dBm", math.floor(math.abs(r.rssi) + 0.5))
             if r.rssi > 0 then seg[#seg] = r.rssi .. " dBm" end
             detail = dl.mono_text(table.concat(seg, " \u{00B7} "))
         end

@@ -206,6 +206,19 @@ function theme.apply_accent(color)
     palette.SUCCESS     = acc
     palette.INFO        = acc
     palette.SELECTION   = palette.S2
+    -- The keys written above are ones the high-contrast pass corrects.
+    -- Redo those corrections here so a live accent change (the Accent
+    -- screen's preview and restore) keeps high contrast intact. Only
+    -- these idempotent steps run; the full pass also shifts the text
+    -- tiers and must run once per theme.init.
+    if theme.hi_contrast then
+        local bg = palette.BG
+        palette.ACCENT     = theme.ensure_contrast(palette.ACCENT, bg, 4.5)
+        palette.ACCENT_DIM = palette.ACCENT
+        palette.SELECTION  = theme.ensure_contrast(palette.SELECTION, palette.TEXT, 4.5)
+        palette.SUCCESS    = theme.ensure_contrast(palette.SUCCESS, bg, 4.5)
+        palette.INFO       = theme.ensure_contrast(palette.INFO, bg, 4.5)
+    end
 end
 
 -- Compatibility entry point: apply an RGB565 accent without saving it.

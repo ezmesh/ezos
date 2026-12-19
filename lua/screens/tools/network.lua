@@ -18,6 +18,8 @@
 -- user's focus and scroll survive across refreshes. Mirrors the
 -- approach used by screens/chat/contacts.lua's Nearby tab.
 
+-- millis() of the last ADVERT sent with P; nil until the first one.
+local last_manual_advert = nil
 local ui            = require("ezui")
 local dl            = require("ezui.dl")
 local theme         = require("ezui.theme")
@@ -368,7 +370,14 @@ function Network:handle_key(key)
     -- P sends our own ADVERT now so nearby nodes (and their replies)
     -- refresh this list without waiting for the announce interval.
     if (key.character == "p" or key.character == "P") and not key.alt then
+        -- A held key repeats about every 60 ms and each ADVERT floods
+        -- the whole mesh, so allow one manual advert per 15 s.
+        local now = ez.system.millis()
+        if last_manual_advert and now - last_manual_advert < 15000 then
+            return "handled"
+        end
         if ez.mesh.is_initialized() and ez.mesh.send_announce then
+            last_manual_advert = now
             ez.mesh.send_announce()
         end
         return "handled"
