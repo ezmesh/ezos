@@ -72,3 +72,6 @@ last advert time, distance, and (where applicable) an action:
 
 Contacts you've already saved are filtered out of the "Other clients"
 group; manage those from Contacts instead.
+
+Received chat names and messages replace unsupported bytes (including control
+characters) with `?` before they enter chat history and notifications.

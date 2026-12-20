@@ -1135,6 +1135,9 @@ Source-of-truth split:
   while it runs; the previous bank is deleted once the pointer moves.
 
 ### Channels
+- Channel history and inbound DM history sanitize decoded sender names and
+  text with `util.chat_ascii`: one `?` per byte outside 0x20..0x7E.
+  Run after relay parsing; never alter binary headers or ACK/replay inputs.
 - Default `#Public`, joined automatically at startup.
 - Encrypted channels: AES-128-ECB with password-derived keys.
 - GRP_TXT plaintext: `[timestamp:4 LE][type:1][sendername: text]`.

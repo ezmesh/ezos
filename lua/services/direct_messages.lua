@@ -16,6 +16,7 @@ local contacts_svc = require("services.contacts")
 local replay = require("services.dm_replay")
 
 local dm = {}
+local chat_ascii = require("util.chat_ascii")
 
 -- Constants
 local MAX_HISTORY = 50
@@ -259,6 +260,7 @@ local function load_history()
         for key, msgs in pairs(data.conversations) do
             conversations[key] = {}
             for _, msg in ipairs(msgs) do
+                if not msg.is_self then chat_ascii.message(msg) end
                 if msg.status == "pending" then
                     msg.status = "unconfirmed"
                 end
@@ -434,6 +436,7 @@ classify_inbound_protocol = function(msg)
 end
 
 store_message = function(pub_key_hex, msg)
+    if not msg.is_self then chat_ascii.message(msg) end
     if not conversations[pub_key_hex] then
         conversations[pub_key_hex] = {}
     end
