@@ -1616,6 +1616,14 @@ The fixed Lua system timer pool has 32 slots; boot services can exceed the
 old 16-slot capacity before UI startup. The radio monitor uses screen update
 callbacks and allocates no timers.
 
+### Reader (issue #269)
+
+Files opens TXT/MD in `screens.tools.reader`; Text Editor remains in Open in.
+Reads bounded 2048-byte sections with `read_bytes`, renders Markdown per
+section, and replaces non-ASCII bytes. `reader_pos` keeps eight recent paths,
+section offsets and pixel scroll positions in NVS JSON. Large text follows
+Display settings. EPUB and the optional offline wiki index are deferred.
+
 ### SOS (issue #261)
 
 `services.sos` starts at boot, polls once per second, and sends ordinary
