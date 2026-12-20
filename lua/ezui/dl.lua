@@ -119,7 +119,6 @@ local function cut_for(r)
 end
 
 --- Filled box with stepped corners. `r` is 0, 1, 2 or 5.
---- @function box(d, x, y, w, h, r, color)
 --- With `alpha` (0-255) the box is blended over what is already drawn
 --- (`ez.display.fill_rect_alpha`); without it, or on firmware without the
 --- binding, it is a solid fill.
