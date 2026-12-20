@@ -271,6 +271,19 @@ LUA_FUNCTION(l_mesh_is_initialized) {
     return 1;
 }
 
+// @lua ez.mesh.repeater(enabled) -> table
+// @brief Set repeater mode and read activity and relay enqueue count
+// @param enabled Optional boolean; omit to read only
+// @return Table with active and relayed (queued retransmissions since boot)
+// @end
+LUA_FUNCTION(l_mesh_repeater) {
+    if (mesh && lua_isboolean(L, 1)) mesh->setRepeaterMode(lua_toboolean(L, 1));
+    lua_newtable(L);
+    lua_pushboolean(L, mesh && mesh->isRepeaterMode()); lua_setfield(L, -2, "active");
+    lua_pushinteger(L, mesh ? mesh->getRelayCount() : 0); lua_setfield(L, -2, "relayed");
+    return 1;
+}
+
 // @lua ez.mesh.update()
 // @brief Process incoming mesh packets
 // @description Processes any pending radio packets, updates node discovery state,
@@ -856,7 +869,7 @@ LUA_FUNCTION(l_mesh_on_packet) {
 // @brief Schedule raw packet data for rebroadcast
 // @description Queues a packet for rebroadcast to extend the mesh network range.
 // The packet should be raw bytes from a previously received packet. Used when
-// manually handling packets via on_packet callback.
+// manually handling packets via on_packet callback. Ignored when repeater mode is off.
 // @param data Binary string of raw packet bytes
 // @example
 // ez.mesh.on_packet(function(pkt)
@@ -1582,6 +1595,7 @@ LUA_FUNCTION(l_mesh_get_announce_interval) {
 // Function table for ez.mesh
 static const luaL_Reg mesh_funcs[] = {
     {"is_initialized",       l_mesh_is_initialized},
+    {"repeater", l_mesh_repeater},
     {"update",               l_mesh_update},
     {"get_node_id",          l_mesh_get_node_id},
     {"get_short_id",         l_mesh_get_short_id},

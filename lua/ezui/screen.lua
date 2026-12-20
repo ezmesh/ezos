@@ -378,11 +378,16 @@ function screen.update_status()
     -- Nil disappears from pairs(s), leaving the old LIVE label in that node.
     local live_tag = require("services.live_location").status().active and "LIVE" or false
     if live_tag ~= s.live_tag then s.live_tag = live_tag; changed = true end
+    local repeating = ez.mesh.repeater()
     local power_tag = nil
     local pwr_ok, power_svc = pcall(require, "services.power")
     if pwr_ok and power_svc.short_indicator then
         local t = power_svc.short_indicator()
         if t and t ~= "" then power_tag = t end
+    end
+    if repeating.active then
+        local count = repeating.relayed > 999 and "999+" or tostring(repeating.relayed)
+        power_tag = (power_tag and power_tag .. " " or "") .. "R" .. count
     end
     if power_tag ~= s.power_tag then s.power_tag = power_tag; changed = true end
 
@@ -402,6 +407,8 @@ end
 function screen._draw_status_bar(d, title, transparent, extras)
     local s = screen.status
     for k, v in pairs(s) do _status_node[k] = v end
+    -- pairs omits nil fields; clear a repeater/power tag that just ended.
+    _status_node.power_tag = s.power_tag
     -- Root screen: node name on the left. Anything pushed on top: back
     -- chevron plus the screen title (design top bar).
     local is_root = #screen.stack <= 1

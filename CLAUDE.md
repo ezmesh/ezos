@@ -1704,3 +1704,18 @@ Host tests: `sh tools/tests/backup/run.sh` (Lua, C compiler, PyNaCl), plus
 tests must not restore/retire the owner's daily-use identity: use host fake
 storage for mutations and hardware for encrypted readback, known vectors,
 UI/back paths, and no-write validation.
+
+### Charging repeater (issue #266)
+
+`ChargingTrend` in `src/util/charging_trend.h` is the shared charging estimator.
+`processLuaTimers` samples 16 ADC reads every 30 s; seven samples span 3 min,
+requiring >=4.1 V and no >15 mV window decline. A >15 mV adjacent fall resets
+confirmation. `ez.system.is_charging()` returns this cached state for the
+battery indicator, power service and `services.repeater`. This remains a
+heuristic, including possible false positives on a full unplugged battery.
+NVS `repeat_mode` is off/charging/always (default off). The mesh loop applies
+the policy before each radio update; `ez.mesh.repeater([enabled])` returns active and relayed queue count.
+Off gates flood/raw forwarding and cancels pending tagged radio relays without
+canceling user messages. In-flight transmissions cannot be recalled. ADVERT
+role follows active mode on the next ordinary announcement. Host test:
+`c++ -std=c++11 tools/tests/charging_trend.cpp -o /tmp/trend && /tmp/trend`.
