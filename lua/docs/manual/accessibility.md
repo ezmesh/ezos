@@ -71,7 +71,7 @@ target is a single character or one of these names:
 | UP, DOWN, LEFT, RIGHT | Arrow / trackball direction |
 | NEXT, PREV | Next or previous control             |
 | SPACE  | Space                                    |
-| ALT, SHIFT | Latch that modifier for the next key |
+| ALT, SHIFT, SYM | Latch that modifier for the next key |
 | MENU   | Alt+M, the actions menu                  |
 
 Examples:
@@ -79,7 +79,11 @@ Examples:
 - `$=ENTER` makes the `$` key act as Enter.
 - `0=BACK q=ALT` uses the mic key as Back and Q as a one-shot Alt.
 
-A remapped key no longer types its own character. A letter on the
+Remapping works on the physical key, before the keyboard layers are
+applied, so a dead Alt, Shift or Sym key can be replaced too: for
+example `z=SYM` makes Z latch the symbol layer for the next key. The
+status bar shows the latched modifier. A remapped key no longer types
+its own character. A letter on the
 left matches both lower and upper case. Pick keys you rarely type.
 
 ## Visibility

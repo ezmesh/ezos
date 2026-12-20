@@ -711,16 +711,11 @@ function screen.handle_input()
     local key = ez.keyboard.read()
     if not key or not key.valid then return false end
 
-    -- Accessibility stage 1: key_map remapping and one-shot modifiers.
+    -- Accessibility stage 1: Lua-side key_map targets (arrows, menu, focus).
     -- Runs first so a remapped key can still form the global chords
-    -- below. A nil result means the key only latched a modifier.
+    -- below.
     local acc = require("services.accessibility")
     key = acc.translate_raw(key)
-    if not key then
-        screen.notify_input()
-        screen.dirty = true
-        return true
-    end
 
     -- Global input lock. Shift+Alt+L locks, Shift+Alt+U unlocks. Both
     -- chords are recognised before notify_input / screensaver so a

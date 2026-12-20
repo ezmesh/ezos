@@ -175,7 +175,7 @@ export const ACCENT_PRESETS: Array<{ label: string; rgb565: number }> = [
 // character; <dst> is one printable character or a target name.
 export const KEY_MAP_TARGETS = [
     "ENTER", "BACK", "UP", "DOWN", "LEFT", "RIGHT",
-    "SPACE", "ALT", "SHIFT", "MENU", "NEXT", "PREV",
+    "SPACE", "ALT", "SHIFT", "SYM", "MENU", "NEXT", "PREV",
 ] as const;
 export const KEY_MAP_MAX_ENTRIES = 32;
 export const KEY_MAP_MAX_LEN = 200;
