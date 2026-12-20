@@ -5,6 +5,7 @@
 #include "../../config.h"
 #include "../../audio/synth.h"
 #include "../../audio/mic.h"
+#include "../../util/ima_adpcm.h"
 #include "bus_bindings.h"
 #include <Arduino.h>
 #include <driver/i2s_std.h>
@@ -1352,6 +1353,168 @@ LUA_FUNCTION(l_audio_record_buffer) {
     return 1;
 }
 
+// ---- Voice memo codec (IMA ADPCM, 4:1) ----
+//
+// Voice memos travel over the mesh as .ezvm files: the recorded 16-bit
+// mono WAV is squeezed to 4 bits/sample (see util/ima_adpcm.h). At the
+// 8 kHz memo rate that is 4 KB per second of speech instead of 16 KB.
+// Both directions stream through a small stack buffer so a 30 s memo
+// never needs to fit in RAM.
+
+// Open an /sd/ path for the codec; other mounts are not supported
+// because memos are always stored on the SD card.
+static File openSdPath(const char* path, const char* mode) {
+    if (strncmp(path, "/sd/", 4) != 0) return File();
+    return SD.open(path + 3, mode);
+}
+
+// @lua ez.audio.wav_to_ezvm(wav_path, out_path) -> integer | nil, string
+// @brief Compress a 16-bit mono WAV into a voice memo (.ezvm) file
+// @description Reads a 16-bit mono PCM WAV (as written by
+// ez.audio.record) and writes an IMA ADPCM .ezvm file, about a quarter
+// of the size. Both paths must start with /sd/. Returns the memo
+// duration in milliseconds, or nil plus an error string.
+// @param wav_path Source WAV file (/sd/...)
+// @param out_path Destination .ezvm file (/sd/...); overwritten
+// @return Duration in milliseconds, or nil and an error message
+// @example
+// local ms, err = ez.audio.wav_to_ezvm("/sd/recordings/a.wav", "/sd/voice/a.ezvm")
+// @end
+LUA_FUNCTION(l_audio_wav_to_ezvm) {
+    const char* inPath = luaL_checkstring(L, 1);
+    const char* outPath = luaL_checkstring(L, 2);
+
+    File in = openSdPath(inPath, FILE_READ);
+    if (!in) { lua_pushnil(L); lua_pushstring(L, "cannot open wav"); return 2; }
+    WavHeader hdr;
+    uint32_t dataSize = 0;
+    if (!parseWavHeader(in, hdr, dataSize) || hdr.bitsPerSample != 16 ||
+        hdr.numChannels != 1 || hdr.sampleRate > 48000) {
+        in.close();
+        lua_pushnil(L); lua_pushstring(L, "need 16-bit mono wav"); return 2;
+    }
+    uint32_t numSamples = dataSize / 2;
+    File out = openSdPath(outPath, FILE_WRITE);
+    if (!out) {
+        in.close();
+        lua_pushnil(L); lua_pushstring(L, "cannot create output"); return 2;
+    }
+
+    uint8_t head[ezos::adpcm::kHeaderSize];
+    ezos::adpcm::writeHeader(head, (uint16_t)hdr.sampleRate, numSamples);
+    bool ok = out.write(head, sizeof(head)) == sizeof(head);
+
+    ezos::adpcm::State st;
+    int16_t pcm[512];
+    uint8_t packed[256];
+    uint32_t remaining = numSamples;
+    int pendingNibble = -1;
+    uint8_t carry = 0;
+    while (ok && remaining > 0) {
+        size_t want = remaining < 512 ? remaining : 512;
+        size_t got = in.read((uint8_t*)pcm, want * 2) / 2;
+        if (got == 0) { ok = false; break; }
+        size_t np = 0;
+        for (size_t i = 0; i < got; i++) {
+            uint8_t code = ezos::adpcm::encodeSample(st, pcm[i]);
+            if (pendingNibble < 0) {
+                carry = code;
+                pendingNibble = 0;
+            } else {
+                packed[np++] = carry | (code << 4);
+                pendingNibble = -1;
+            }
+        }
+        if (np && out.write(packed, np) != np) ok = false;
+        remaining -= got;
+    }
+    if (ok && pendingNibble >= 0) ok = out.write(&carry, 1) == 1;
+    in.close();
+    out.close();
+    if (!ok) {
+        SD.remove(outPath + 3);
+        lua_pushnil(L); lua_pushstring(L, "encode failed"); return 2;
+    }
+    lua_pushinteger(L, (lua_Integer)((uint64_t)numSamples * 1000 / hdr.sampleRate));
+    return 1;
+}
+
+// @lua ez.audio.ezvm_to_wav(ezvm_path, wav_path) -> integer | nil, string
+// @brief Expand a voice memo (.ezvm) into a playable 16-bit mono WAV
+// @description Inverse of ez.audio.wav_to_ezvm. Validates the header
+// and refuses files claiming more samples than they contain. Both
+// paths must start with /sd/. Returns the duration in milliseconds, or
+// nil plus an error string.
+// @param ezvm_path Source .ezvm file (/sd/...)
+// @param wav_path Destination WAV file (/sd/...); overwritten
+// @return Duration in milliseconds, or nil and an error message
+// @example
+// local ms = ez.audio.ezvm_to_wav("/sd/voice/a.ezvm", "/sd/voice/play.wav")
+// if ms then ez.audio.play_wav("/sd/voice/play.wav") end
+// @end
+LUA_FUNCTION(l_audio_ezvm_to_wav) {
+    const char* inPath = luaL_checkstring(L, 1);
+    const char* outPath = luaL_checkstring(L, 2);
+
+    File in = openSdPath(inPath, FILE_READ);
+    if (!in) { lua_pushnil(L); lua_pushstring(L, "cannot open memo"); return 2; }
+    uint8_t head[ezos::adpcm::kHeaderSize];
+    uint16_t rate = 0;
+    uint32_t numSamples = 0;
+    if (in.read(head, sizeof(head)) != sizeof(head) ||
+        !ezos::adpcm::parseHeader(head, sizeof(head), rate, numSamples) ||
+        numSamples > (uint32_t)rate * 120 ||
+        (uint64_t)in.size() < sizeof(head) + (numSamples + 1) / 2) {
+        in.close();
+        lua_pushnil(L); lua_pushstring(L, "bad memo file"); return 2;
+    }
+    File out = openSdPath(outPath, FILE_WRITE);
+    if (!out) {
+        in.close();
+        lua_pushnil(L); lua_pushstring(L, "cannot create wav"); return 2;
+    }
+
+    uint32_t dataBytes = numSamples * 2;
+    uint8_t wh[44];
+    memcpy(wh, "RIFF", 4);
+    uint32_t v = 36 + dataBytes;  memcpy(wh + 4, &v, 4);
+    memcpy(wh + 8, "WAVEfmt ", 8);
+    v = 16;                       memcpy(wh + 16, &v, 4);
+    uint16_t h16 = 1;             memcpy(wh + 20, &h16, 2);
+    h16 = 1;                      memcpy(wh + 22, &h16, 2);
+    v = rate;                     memcpy(wh + 24, &v, 4);
+    v = rate * 2u;                memcpy(wh + 28, &v, 4);
+    h16 = 2;                      memcpy(wh + 32, &h16, 2);
+    h16 = 16;                     memcpy(wh + 34, &h16, 2);
+    memcpy(wh + 36, "data", 4);
+    v = dataBytes;                memcpy(wh + 40, &v, 4);
+    bool ok = out.write(wh, sizeof(wh)) == sizeof(wh);
+
+    ezos::adpcm::State st;
+    uint8_t packed[256];
+    int16_t pcm[512];
+    uint32_t remaining = numSamples;
+    while (ok && remaining > 0) {
+        size_t wantSamples = remaining < 512 ? remaining : 512;
+        size_t wantBytes = (wantSamples + 1) / 2;
+        if (in.read(packed, wantBytes) != wantBytes) { ok = false; break; }
+        for (size_t i = 0; i < wantSamples; i++) {
+            uint8_t code = (i & 1) ? (packed[i >> 1] >> 4) : (packed[i >> 1] & 15);
+            pcm[i] = ezos::adpcm::decodeSample(st, code);
+        }
+        if (out.write((uint8_t*)pcm, wantSamples * 2) != wantSamples * 2) ok = false;
+        remaining -= wantSamples;
+    }
+    in.close();
+    out.close();
+    if (!ok) {
+        SD.remove(outPath + 3);
+        lua_pushnil(L); lua_pushstring(L, "decode failed"); return 2;
+    }
+    lua_pushinteger(L, (lua_Integer)((uint64_t)numSamples * 1000 / rate));
+    return 1;
+}
+
 // Function table for ez.audio
 static const luaL_Reg audio_funcs[] = {
     {"play",          l_audio_play},
@@ -1375,6 +1538,8 @@ static const luaL_Reg audio_funcs[] = {
     {"stop_record",   l_audio_stop_record},
     {"is_recording",  l_audio_is_recording},
     {"record_buffer", l_audio_record_buffer},
+    {"wav_to_ezvm",   l_audio_wav_to_ezvm},
+    {"ezvm_to_wav",   l_audio_ezvm_to_wav},
     {nullptr, nullptr}
 };
 

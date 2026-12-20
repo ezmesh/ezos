@@ -74,6 +74,10 @@ local rx = {}   -- [xfer_id] = { pub_key_hex, target_path, name, size }
 -- Consumed after a successful transfer.
 local armed_dir = nil
 
+-- Optional hook fn(sender_pub, name, size) -> dir|nil that lets a
+-- service accept specific offers while the receiver is not armed.
+local auto_accept = nil
+
 local initialized = false
 
 -- ---------------------------------------------------------------------------
@@ -359,7 +363,6 @@ local function on_file_frame(sender_pub, data, meta)
     if op == OP_OFFER then
         -- Idempotent for sender retries on the OFFER.
         if rx[xfer_id] then return true end
-        if not armed_dir then return false end   -- receiver not ready
         if #data < 10 then return false end
 
         local size     = read_u32le(data, 6)
@@ -375,7 +378,19 @@ local function on_file_frame(sender_pub, data, meta)
         end
 
         name = basename(name)
-        local target = armed_dir
+
+        -- An armed receiver takes anything; otherwise a registered
+        -- auto-accept hook (voice memos) may name a directory for the
+        -- offered file. Offers nobody wants are declined (no ACK).
+        local dir = armed_dir
+        local auto = false
+        if not dir and auto_accept then
+            local ok, d = pcall(auto_accept, sender_pub, name, size)
+            if ok and d then dir = d; auto = true end
+        end
+        if not dir then return false end   -- receiver not ready
+
+        local target = dir
         if target:sub(-1) ~= "/" then target = target .. "/" end
         target = unique_target_path(target .. name)
         local saved_name = basename(target)
@@ -397,6 +412,7 @@ local function on_file_frame(sender_pub, data, meta)
             size        = size,
             chunks      = 1,           -- legacy screen shows N/N — WiFi is monolithic
             target_path = target,
+            auto        = auto,
         })
 
         -- Kick off the fetch. Returning true here causes the
@@ -421,6 +437,12 @@ end
 function M.arm_receive(target_dir)
     armed_dir = target_dir
     ez.bus.post("file/armed", { dir = armed_dir })
+end
+
+--- Register a hook that may accept an offer while unarmed; fn(sender_pub, name, size) returns a target directory or nil to decline.
+--- @function set_auto_accept(fn)
+function M.set_auto_accept(fn)
+    auto_accept = fn
 end
 
 --- Return boolean armed state and the receive directory.

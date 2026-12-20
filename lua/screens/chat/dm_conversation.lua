@@ -12,6 +12,7 @@ local reactions_svc = require("services.reactions")
 local gps_share = require("screens.chat.gps_share")
 local gps_svc = require("services.gps")
 local cal_share = require("screens.chat.cal_share")
+local voice_share = require("screens.chat.voice_share")
 local chat = require("screens.chat.chat_common")  -- registers chat_bubble
 
 local screen_mod = require("ezui.screen")
@@ -190,6 +191,10 @@ local function show_context_menu(self, key, msg, msg_index)
             actions[#actions + 1] = item
         end
 
+        for _, item in ipairs(voice_share.build_actions(msg)) do
+            actions[#actions + 1] = item
+        end
+
         for _, item in ipairs(cal_share.build_actions(msg)) do
             actions[#actions + 1] = item
         end
@@ -342,6 +347,9 @@ function DMConversation:_share_for_message(msg, sender_pub_key_hex)
 
     local cal_card = cal_share.card_for_message(msg)
     if cal_card then return cal_card end
+
+    local voice_card = voice_share.card_for_message(msg)
+    if voice_card then return voice_card end
 
     local share = sharing_svc.parse(msg.text or "")
     if not share then return nil end
@@ -666,6 +674,15 @@ function DMConversation:menu()
     }
 
     items[#items + 1] = {
+        title = "Voice memo...",
+        subtitle = "Record up to 20 s and send (needs SD card)",
+        on_press = function()
+            local Rec = require("screens.chat.voice_memo_record")
+            screen_mod.push(screen_mod.create(Rec, Rec.initial_state(key)))
+        end,
+    }
+
+    items[#items + 1] = {
         title = "Attach event...",
         subtitle = "Build a cal/v1 meetup invite",
         on_press = function()
@@ -740,6 +757,13 @@ function DMConversation:on_enter()
     -- Refresh on reaction events (inbound or self). Filter on the
     -- conversation partner so reactions in other DMs don't trigger a
     -- rebuild here.
+    -- A memo body finishing (or being deleted) flips its bubble between
+    -- "audio not on this device" and playable.
+    self._voice_sub = ez.bus.subscribe("voice/changed", function()
+        self:_rebuild()
+        screen.invalidate()
+    end)
+
     self._reaction_sub = ez.bus.subscribe("chat/reaction", function(_topic, info)
         if info and info.target_pub == key then
             self:_rebuild()
@@ -765,6 +789,9 @@ function DMConversation:on_leave()
     if self._status_sub then ez.bus.unsubscribe(self._status_sub); self._status_sub = nil end
     if self._reaction_sub then
         ez.bus.unsubscribe(self._reaction_sub); self._reaction_sub = nil
+    end
+    if self._voice_sub then
+        ez.bus.unsubscribe(self._voice_sub); self._voice_sub = nil
     end
 end
 
