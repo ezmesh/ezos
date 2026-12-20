@@ -63,6 +63,7 @@ end
 
 -- True when (peer, tag) was already accepted this boot; records it otherwise.
 local function check_seen(peer, tag)
+    peer = peer:lower()
     local s = seen[peer]
     if not s then
         s = { tags = {}, order = {} }
@@ -125,7 +126,8 @@ local function deliver_response(peer_hex, plain, meta)
     local r = ez.mesh.resp_unpack(plain)
     if not r then return false end
     local p = pending[r.tag]
-    if not p or p.peer ~= peer_hex then return false end
+    -- Keys arrive in either hex case (contacts vs. node list); compare lowered.
+    if not p or p.peer ~= peer_hex:lower() then return false end
     pending[r.tag] = nil
     if p.on_response then
         local ok, err = pcall(p.on_response, r.data, meta)
@@ -196,7 +198,7 @@ function M.request(pub_key_hex, req_type, data, opts)
     if not plain then return false end
     if opts.on_response or opts.on_timeout then
         pending[tag] = {
-            peer = pub_key_hex,
+            peer = pub_key_hex:lower(),
             on_response = opts.on_response,
             on_timeout = opts.on_timeout,
             deadline = ez.system.millis() + (opts.timeout_ms or DEFAULT_TIMEOUT_MS),
