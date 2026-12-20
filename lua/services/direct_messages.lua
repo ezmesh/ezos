@@ -661,8 +661,9 @@ local function remember_ack(msg, ack_hash)
     if #msg.acks < 8 then msg.acks[#msg.acks + 1] = hex end
 end
 
--- An ACK that matches no in-flight send may belong to a bubble that
--- already timed out to "unconfirmed": the message reached the peer
+-- An ACK that matches no in-flight send may belong to an earlier
+-- attempt of a bubble still retrying, or to one that already timed out
+-- to "unconfirmed": the message reached the peer
 -- late, e.g. collected from a home node's mailbox hours later. Match
 -- it against the remembered hashes of recent unconfirmed bubbles.
 local function process_late_ack(ack_hash)
@@ -675,12 +676,18 @@ local function process_late_ack(ack_hash)
             if m.acks then
                 local expired = now > 1577836800 and (m.wire_ts or 0) > 0
                     and now - m.wire_ts > window
-                if expired or m.status ~= "unconfirmed" then
+                local open = m.status == "unconfirmed" or m.status == "pending"
+                if expired or not open then
                     m.acks = nil
                     schedule_save()
                 else
                     for _, h in ipairs(m.acks) do
                         if h == hex then
+                            -- A pending bubble matched an earlier attempt's
+                            -- hash: stop retrying it.
+                            for id, p in pairs(pending_acks) do
+                                if p.msg_ref == m then pending_acks[id] = nil end
+                            end
                             m.status = "delivered"
                             m.acks = nil
                             contacts_svc.set_known_by(pub_key_hex, true)
