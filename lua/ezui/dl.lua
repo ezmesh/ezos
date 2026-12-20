@@ -266,6 +266,7 @@ local icon_data = nil
 -- Names used by screens, the retired PNG set and the earlier
 -- solid set, mapped onto the drawn icons (board set plus
 -- tools/icons/pixel_icons_drawn.txt).
+local icon24_data
 local ICON_ALIAS = {
     message = "msg", messages = "msg", messages20 = "msg", mail = "msg",
     chat = "msg",
@@ -305,10 +306,30 @@ end
 --- older signature and ignored). Returns 16, or nil for unknown names.
 --- @function icon(d, name, x, y, fg, bg)
 function dl.icon(d, name, x, y, fg, bg)
+    if type(bg) == "table" and bg.size == 24 then
+        return dl.icon24(d, name, x, y, fg)
+    end
     local bits = dl.icon_bits(name)
     if not bits then return nil end
     d.draw_bitmap_1bit(x, y, 16, 16, bits, 1, fg)
     return 16
+end
+
+--- Draw the 24x24 variant of icon `name` (Desktop dock tiles) with its
+--- top-left at (x, y). Only names in tools/icons/pixel_icons24.json exist;
+--- anything else falls back to the 16x16 icon centred in the 24 px box.
+--- Also reachable as dl.icon(d, name, x, y, fg, {size = 24}).
+--- @function icon24(d, name, x, y, fg)
+function dl.icon24(d, name, x, y, fg)
+    icon24_data = icon24_data or require("ezui.pixel_icons24")
+    local key = icon24_data[name] and name or ICON_ALIAS[name]
+    local bits = key and icon24_data[key]
+    if bits then
+        d.draw_bitmap_1bit(x, y, 24, 24, bits, 1, fg)
+        return 24
+    end
+    if dl.icon(d, name, x + 4, y + 4, fg) then return 24 end
+    return nil
 end
 
 --- Icon on a square tile (20 px, 28 px in Large text). `focused` uses the

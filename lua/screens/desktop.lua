@@ -1,5 +1,5 @@
 -- Desktop home screen: wallpaper (animated contours or an image), big
--- clock, mesh summary pill, a dock of four tiles and the key-hint bar.
+-- clock, a dock of four tiles and the key-hint bar.
 
 local theme   = require("ezui.theme")
 local node    = require("ezui.node")
@@ -285,13 +285,6 @@ local POLL_MS = 3000
 local info = nil
 local info_at = -POLL_MS
 
-local function rssi_bars(rssi)
-    if not rssi or rssi == 0 then return 0 end
-    if rssi > -80 then return 3 end
-    if rssi > -100 then return 2 end
-    return 1
-end
-
 local function compute_info()
     local r = {}
     local radio_ok = ez.mesh and ez.mesh.is_initialized
@@ -310,22 +303,6 @@ local function compute_info()
     if radio_ok and ez.mesh.get_node_count then
         r.count = ez.mesh.get_node_count() or 0
     end
-    -- Hops and RSSI come from the most recently heard node: that is the
-    -- freshest description of our link to the mesh.
-    if radio_ok and r.count > 0 and ez.mesh.get_nodes then
-        local best
-        for _, n in ipairs(ez.mesh.get_nodes() or {}) do
-            if n.age_seconds and (not best or n.age_seconds < best.age_seconds) then
-                best = n
-            end
-        end
-        if best then
-            r.hops = best.hops
-            if best.rssi and best.rssi ~= 0 then r.rssi = best.rssi end
-        end
-    end
-    r.bars = radio_ok and rssi_bars(r.rssi) or nil
-
     r.unread = 0
     local ok, dm = pcall(require, "services.direct_messages")
     if ok and dm and dm.get_total_unread then
@@ -354,7 +331,7 @@ local function compute_info()
 end
 
 local function info_key(r)
-    return table.concat({ r.name or "", r.count, r.hops or "", r.rssi or "",
+    return table.concat({ r.name or "", r.count,
         r.unread, r.clock, r.date }, "|")
 end
 
@@ -367,12 +344,12 @@ local function get_info(force)
     return info
 end
 
--- Big clock, date line and mesh pill (Solid-Desktop board). Coordinates
+-- Big clock and date line (Desktop board). Coordinates
 -- are relative to the content area under the 20 px top bar; the body is
 -- inset 12 px with 10 px top padding.
 node.register("desk_info", {
     measure = function(n, max_w, max_h)
-        return max_w, 106
+        return max_w, 64
     end,
     draw = function(n, d, x, y, w, h)
         local r = get_info()
@@ -389,58 +366,12 @@ node.register("desk_info", {
         local dy = cy + 32 + 6
         d.fill_rect(lx - 3, dy - 1, theme.text_width(r.date) + 6, theme.font_height() + 2, dl.c("INK"))
         d.draw_text(lx, dy, r.date, dl.c("MINT"))
-
-        -- Mesh pill: 26 px, surface 1 with a 1 px line ring, radius 6.
-        -- "3 nodes" in Next 13, then "1 hop . -26 dBm" in Cozette. The
-        -- hop/dBm detail is hidden when the newest node has no live RSSI.
-        local py = dy + 14 + 10
-        local ph = 26
-        local count_s = r.radio_ok
-            and (r.count .. (r.count == 1 and " node" or " nodes"))
-            or "radio off"
-        local detail
-        if r.radio_ok and r.rssi then
-            local seg = {}
-            if r.hops then
-                seg[#seg + 1] = r.hops .. (r.hops == 1 and " hop" or " hops")
-            end
-            seg[#seg + 1] = string.format("\u{2212}%d dBm", math.floor(math.abs(r.rssi) + 0.5))
-            if r.rssi > 0 then seg[#seg] = r.rssi .. " dBm" end
-            detail = dl.mono_text(table.concat(seg, " \u{00B7} "))
-        end
-        dl.font("body")
-        local count_w = theme.text_width(count_s)
-        local detail_w = 0
-        if detail then
-            dl.font("mono")
-            detail_w = theme.text_width(detail)
-        end
-        local pw = 8 + 6 + 6 + count_w + (detail and (6 + detail_w) or 0) + 8
-        local px = lx - 3
-        -- Translucent card with a soft shadow over the wallpaper.
-        dl.shadow(d, px, py, pw, ph, 5, 2, false, 22)
-        dl.box(d, px, py, pw, ph, 5, dl.c("S1"), 185)
-        local ix = px + 8
-        local mid = py + ph // 2
-        if r.radio_ok then
-            dl.mesh_mark(d, ix, mid - 3)
-        else
-            d.fill_rect(ix, mid - 3, 6, 6, dl.c("MUTED"))
-        end
-        ix = ix + 12
-        dl.font("body")
-        d.draw_text(ix, mid - theme.font_height() // 2, count_s, dl.c("TEXT"))
-        ix = ix + count_w + 6
-        if detail then
-            dl.font("mono")
-            d.draw_text(ix, mid - theme.font_height() // 2, detail, dl.c("MUTED"))
-        end
     end,
 })
 
 local TILE = 40        -- dock tile edge (px)
 local TILE_SLOT = 60   -- slot width incl. label
--- Dock tile: 40 x 40 with 5 px stepped corners, 16 px pixel icon. Resting: surface 1 with
+-- Dock tile: 40 x 40 with 5 px stepped corners, 24 px pixel icon. Resting: surface 1 with
 -- a 1 px line ring and an accent icon. Focused: accent fill and an
 -- accent-ink icon (tiles change fill only, no ring). Label below in
 -- Ark 10, muted at rest, bold/text when focused. Messages shows
@@ -464,7 +395,7 @@ node.register("desk_tile", {
             dl.ring(d, tx, ty, TILE, TILE, 5, dl.c("LINE"), dl.c("S1"), 1)
         end
         if n.solid then
-            dl.icon(d, n.solid, tx + 12, ty + 12,
+            dl.icon24(d, n.solid, tx + 8, ty + 8,
                 focused and dl.c("MINT_INK") or mint)
         end
 
@@ -472,9 +403,9 @@ node.register("desk_tile", {
         if unread > 0 then
             -- Hang the pill off the top-right corner. The Large-text
             -- counter (Spleen 8x16, 20 px tall) is lifted so its bottom,
-            -- plus the 2 px cut-out, stays above the icon at ty + 12.
+            -- plus the 2 px cut-out, stays above the icon at ty + 8.
             local cw = dl.counter_width(unread)
-            local cy = math.min(ty - 5, ty + 9 - theme.M.COUNTER_H)
+            local cy = math.min(ty - 5, ty + 5 - theme.M.COUNTER_H)
             dl.counter(d, tx + TILE - cw + 4, cy, unread,
                 { cutout = dl.c("INK") })
         end

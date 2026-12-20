@@ -1,8 +1,7 @@
 # Getting started
 
-ezOS boots straight to the desktop. It shows the time and date, a
-mesh summary (nodes heard, plus hops and signal of the last one heard
-when it has a live signal reading), and a dock of four shortcuts:
+ezOS boots straight to the desktop. It shows the time and date (the
+top bar counts the nodes heard) and a dock of four shortcuts:
 Messages, Contacts, Map, and Menu (the full app menu). A number on
 the Messages tile counts unread direct messages.
 Move between them with the trackball or left/right, press Enter to
