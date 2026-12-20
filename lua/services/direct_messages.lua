@@ -19,7 +19,17 @@ local dm = {}
 local chat_ascii = require("util.chat_ascii")
 
 -- Constants
-local MAX_HISTORY = 50
+-- Messages kept per conversation: FLASH_HISTORY on internal flash (and
+-- in RAM without an SD card), SD_HISTORY on the SD archive and in RAM
+-- while a card is mounted. See services/history_store.
+local FLASH_HISTORY = 50
+local SD_HISTORY = 500
+local function max_history()
+    if ez.storage.is_sd_available and ez.storage.is_sd_available() then
+        return SD_HISTORY
+    end
+    return FLASH_HISTORY
+end
 local MAX_TEXT = 120
 local HEADER_SIZE = 2   -- dest_hash(1) + src_hash(1)
 local MAC_SIZE = 2
@@ -55,7 +65,11 @@ local function late_ack_window_s()
     return math.max(1, d) * 86400
 end
 local ACK_TIMEOUT = 15000     -- Give up after 15 seconds with no ACK
-local SAVE_PATH = "/fs/dm_history.json"
+-- Plaintext history written by firmware before the encrypted store;
+-- migrated into it once and then deleted.
+local LEGACY_PATH = "/fs/dm_history.json"
+local STORE = "dm"
+local history_store = require("services.history_store")
 local SAVE_DELAY = 2000       -- Debounce: write at most every 2 seconds
 
 -- Wait between an auto-advert and the follow-up TXT_MSG when sending
@@ -182,7 +196,9 @@ end
 -- Persistence
 -- =========================================================================
 
-local function do_save()
+-- Snapshot of the persisted fields of every conversation, plus the
+-- unread counts, in the shape history_store saves.
+local function snapshot()
     local data = { conversations = {}, unread = {} }
     for key, msgs in pairs(conversations) do
         local saved = {}
@@ -229,10 +245,14 @@ local function do_save()
             data.unread[key] = count
         end
     end
-    local json = ez.storage.json_encode(data)
-    if json then
-        ez.storage.write_file(SAVE_PATH, json)
-    end
+    return data
+end
+
+local function do_save()
+    if not history_store.is_loaded(STORE) then return end
+    local data = snapshot()
+    history_store.save(STORE, data.conversations, { unread = data.unread },
+                       FLASH_HISTORY)
 end
 
 local function schedule_save()
@@ -248,35 +268,73 @@ local function schedule_save()
     end
 end
 
-local function load_history()
-    if not ez.storage.exists(SAVE_PATH) then return end
-    local json = ez.storage.read_file(SAVE_PATH)
-    if not json or #json == 0 then return end
-    local data, err = ez.storage.json_decode(json)
-    if not data then
-        ez.log("[DM] Failed to load history: " .. (err or "unknown"))
+-- Merge decoded { conversations, unread } into the live tables. Saved
+-- messages go before any that arrived while history was locked.
+local function apply_loaded(convs, unread_in)
+    for key, msgs in pairs(convs or {}) do
+        local list = {}
+        for _, msg in ipairs(msgs) do
+            if not msg.is_self then chat_ascii.message(msg) end
+            if msg.status == "pending" then
+                msg.status = "unconfirmed"
+            end
+            list[#list + 1] = msg
+        end
+        for _, msg in ipairs(conversations[key] or {}) do
+            list[#list + 1] = msg
+        end
+        conversations[key] = list
+    end
+    for key, count in pairs(unread_in or {}) do
+        unread[key] = (unread[key] or 0) + count
+    end
+end
+
+-- Move the plaintext history of older firmware into the encrypted
+-- store. The plaintext is deleted only after the sealed copy was read
+-- back and holds the same number of messages.
+local function migrate_legacy()
+    if not ez.storage.exists(LEGACY_PATH) then return end
+    local json = ez.storage.read_file(LEGACY_PATH)
+    local data = json and #json > 0 and ez.storage.json_decode(json)
+    if type(data) ~= "table" then
+        ez.log("[DM] Legacy history unreadable; left in place")
         return
     end
-    if data.conversations then
-        for key, msgs in pairs(data.conversations) do
-            conversations[key] = {}
-            for _, msg in ipairs(msgs) do
-                if not msg.is_self then chat_ascii.message(msg) end
-                if msg.status == "pending" then
-                    msg.status = "unconfirmed"
-                end
-                conversations[key][#conversations[key] + 1] = msg
-            end
-        end
+    local function count(convs)
+        local n = 0
+        for _, msgs in pairs(convs or {}) do n = n + #msgs end
+        return n
     end
-    if data.unread then
-        for key, count in pairs(data.unread) do
-            unread[key] = count
-        end
+    local want = count(data.conversations)
+    apply_loaded(data.conversations, data.unread)
+    do_save()
+    local check = history_store.load(STORE)
+    local have = check and count(check.lists) or -1
+    if have >= want then
+        ez.storage.remove(LEGACY_PATH)
+        ez.log("[DM] Migrated " .. want .. " messages to encrypted history")
+    else
+        ez.log("[DM] Migration check failed (" .. have .. "/" .. want
+            .. "); plaintext kept")
     end
+end
+
+-- Load the encrypted history. A no-op while the identity is locked;
+-- services/identity_lock posts identity/unlocked and we retry then.
+local function load_history()
+    if history_store.is_loaded(STORE) then return end
+    local data, err = history_store.load(STORE)
+    if not data then
+        ez.log("[DM] History not loaded: " .. tostring(err))
+        return
+    end
+    apply_loaded(data.lists, data.extra and data.extra.unread)
+    migrate_legacy()
     local count = 0
     for _ in pairs(conversations) do count = count + 1 end
     ez.log("[DM] Loaded " .. count .. " conversations from storage")
+    ez.bus.post("dm/history_loaded", count)
 end
 
 -- ---------------------------------------------------------------------------
@@ -453,7 +511,7 @@ store_message = function(pub_key_hex, msg)
     msg.count = 1
     fold_signal(msg, msg)
     h[#h + 1] = msg
-    while #h > MAX_HISTORY do
+    while #h > max_history() do
         table.remove(h, 1)
     end
     schedule_save()
@@ -810,6 +868,11 @@ function dm.init()
     initialized = true
 
     load_history()
+    ez.bus.subscribe("identity/unlocked", function() load_history() end)
+    -- A card that appears gets the archive merged and written at once.
+    ez.bus.subscribe("storage/sd_changed", function(_, d)
+        if d and d.present then schedule_save() end
+    end)
 
     -- Hidden meta carriers sent as ezOS META requests (services/mesh_req).
     -- mesh_req verified the MAC; no reply, delivery is best effort.
@@ -1315,6 +1378,22 @@ function dm.get_history(pub_key_hex)
     return conversations[pub_key_hex] or {}
 end
 
+--- Delete every saved conversation (RAM, flash and SD). Returns true
+--- when the empty store was written; false while history is locked.
+--- @function clear_all_history()
+function dm.clear_all_history()
+    if not history_store.is_loaded(STORE) then return false end
+    conversations = {}
+    unread = {}
+    local ok = history_store.clear(STORE)
+    ez.bus.post("dm/history_cleared", true)
+    return ok
+end
+
+--- True once the encrypted history was loaded (false while locked).
+--- @function history_loaded()
+function dm.history_loaded() return history_store.is_loaded(STORE) end
+
 --- Return the peer unread message count.
 --- @function get_unread(pub_key_hex)
 function dm.get_unread(pub_key_hex)
@@ -1557,6 +1636,14 @@ end
 
 --- @pref late_ack_days
 --- String days, default 7; acceptance window for late delivery receipts.
+
+--- @bus dm/history_loaded
+--- Encrypted DM history was loaded (at boot or after identity unlock).
+--- @payload Number of conversations
+
+--- @bus dm/history_cleared
+--- All DM history was deleted from Settings > Storage.
+--- @payload true
 
 --- @bus dm/pending
 --- Undecryptable inbox count changed.

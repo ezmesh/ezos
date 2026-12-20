@@ -30,6 +30,7 @@ function ChannelSettings.initial_state(channel_name)
         hist_idx   = index_of(HISTORY_VALUES, hist),
         notify_idx = index_of(NOTIFY_VALUES,  mode),
         hidden     = info.hidden and true or false,
+        saved      = channels_svc.is_history_saved(channel_name),
         scope      = channels_svc.get_scope(channel_name),
     }
 end
@@ -55,9 +56,34 @@ function ChannelSettings:build(state)
         }))
     content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
         ui.text_widget(
-            "Number of messages to keep in memory for this channel. "
+            "Number of messages to keep for this channel. "
             .. "Older messages are dropped.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.toggle("Save history", state.saved, {
+            on_change = function(v)
+                if not channels_svc.set_history_saved(channel, v) then
+                    v = false
+                end
+                self:set_state({ saved = v })
+            end,
+        }))
+    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+        ui.text_widget(
+            "Keep messages after a reboot, encrypted on the device "
+            .. "(and on the SD card when one is inserted). Off: "
+            .. "messages are lost at reboot.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.button("Clear history", {
+            on_press = function()
+                require("ezui.dialog").confirm({
+                    title = "Clear history?",
+                    message = "Delete all messages of " .. channel .. "?",
+                    ok_label = "Delete",
+                }, function() channels_svc.clear_history(channel) end)
+            end,
+        }))
 
     -- ---- Notifications ----
     content[#content + 1] = ui.section_label("Notifications")

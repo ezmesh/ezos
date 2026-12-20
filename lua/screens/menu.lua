@@ -195,6 +195,8 @@ local CATEGORIES = {
             { title = "Power", subtitle = "Battery-aware tier policy",
               icon = "power",
               mod = "screens.settings.power_settings" },
+            { title = "Storage", subtitle = "Flash and SD usage, clear history",
+              icon = "folder", mod = "screens.settings.storage" },
             { title = "Apps", subtitle = "Installed packages, install from SD",
               icon = "package", mod = "screens.settings.apps" },
             { title = "Firmware", subtitle = "Check rolling-main update + install OTA",

@@ -56,6 +56,10 @@ local ENTRIES = {
     { key = "late_ack_days", type = "string", default = "7",
       options = { "1", "3", "7", "30" },
       description = "Days an unconfirmed DM still accepts a late ACK" },
+    -- Per-channel ch_p_<name> keys (services/channels pref_key) opt a
+    -- channel into encrypted saved history; only #Public has a fixed key.
+    { key = "ch_p__Public", type = "string", default = "0", options = { "0", "1" },
+      description = "Save #Public history encrypted across reboots" },
     -- ---- Display ----------------------------------------------------
     { key = "screen_bright", type = "int32", default = 200, min = 10, max = 255,
       description = "LCD backlight brightness (10-255)" },

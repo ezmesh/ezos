@@ -85,6 +85,12 @@ public:
     // prevents a wrapped device from exposing the plaintext key to
     // Lua-side callers.
     bool getPrivateKeyForWrap(uint8_t* out) const;
+    // Derive a 32-byte purpose-bound key from the private key with
+    // HKDF-SHA256 (empty salt, `info` as the context label). The private
+    // key itself never leaves this class; callers get only the derived
+    // key. Returns false while locked or without a keypair.
+    bool deriveKey(const char* info, uint8_t out[32]) const;
+
     static bool hasWrappedBlob();
     static bool readWrappedBlob(uint8_t* out, size_t* outLen, size_t maxLen);
     static bool writeWrappedBlob(const uint8_t* blob, size_t len);

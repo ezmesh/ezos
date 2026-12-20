@@ -111,7 +111,11 @@ local function fold_signal(target, src)
 end
 
 -- Store a decoded message into history, grouping consecutive duplicates
+-- scope_arg is assigned near set_scope; declared here so send() sees it.
+local scope_arg
+local schedule_history_save   -- defined with the persistence helpers below
 local function store_message(channel_name, msg)
+    if schedule_history_save then schedule_history_save(channel_name) end
     chat_ascii.message(msg)
     if not history[channel_name] then
         history[channel_name] = {}
@@ -142,6 +146,74 @@ local function store_message(channel_name, msg)
     while #h > limit do
         table.remove(h, 1)
     end
+end
+
+-- -------------------------------------------------------------------------
+-- Encrypted history persistence (opt-in per channel, pref ch_p_<name>).
+-- Stores are named "ch/<name>" in services/history_store; flash keeps the
+-- newest FLASH_CAP messages (or fewer when the channel limit is lower),
+-- the SD archive up to the channel limit.
+-- -------------------------------------------------------------------------
+local history_store = require("services.history_store")
+local FLASH_CAP = 50
+local SAVE_DELAY = 5000
+local save_timers = {}   -- [name] = timer id while a save is pending
+
+local function store_name(name) return "ch/" .. name end
+
+local function is_saved(name)
+    return ez.storage.get_pref(pref_key("ch_p", name), "0") == "1"
+end
+
+local function save_history_now(name)
+    local sname = store_name(name)
+    if not is_saved(name) or not history_store.is_loaded(sname) then return end
+    local h = history[name] or {}
+    local list = {}
+    for _, m in ipairs(h) do
+        list[#list + 1] = {
+            text = m.text, sender_name = m.sender_name, sender_key = m.sender_key,
+            timestamp = m.timestamp, is_self = m.is_self, count = m.count,
+            rssi = m.rssi, snr = m.snr, channel = m.channel,
+        }
+    end
+    local lists = { msgs = list }
+    history_store.save(sname, lists, nil,
+        math.min(FLASH_CAP, get_history_limit(name)))
+    -- The first save after an SD card appears merges the archive in.
+    if #lists.msgs > #h then
+        local limit = math.max(get_history_limit(name), 1)
+        local merged = lists.msgs
+        while #merged > limit do table.remove(merged, 1) end
+        history[name] = merged
+    end
+end
+
+schedule_history_save = function(name)
+    if not is_saved(name) or save_timers[name] then return end
+    save_timers[name] = ez.system.set_timer(SAVE_DELAY, function()
+        save_timers[name] = nil
+        save_history_now(name)
+    end)
+end
+
+-- Load a saved channel's history, putting saved messages before any
+-- that arrived while locked. No-op when not opted in or still locked.
+local function load_history(name)
+    if not is_saved(name) then return end
+    local sname = store_name(name)
+    if history_store.is_loaded(sname) then return end
+    local data = history_store.load(sname)
+    if not data then return end
+    local list = {}
+    for _, m in ipairs((data.lists and data.lists.msgs) or {}) do
+        chat_ascii.message(m)
+        list[#list + 1] = m
+    end
+    for _, m in ipairs(history[name] or {}) do list[#list + 1] = m end
+    local limit = math.max(get_history_limit(name), 1)
+    while #list > limit do table.remove(list, 1) end
+    history[name] = list
 end
 
 -- Save joined channels to persistent storage (excludes #Public which is always present)
@@ -238,6 +310,8 @@ function channels.leave(name)
     joined[name] = nil
     history[name] = nil
     unread[name] = nil
+    history_store.remove(store_name(name))
+    ez.storage.remove_pref(pref_key("ch_p", name))
     save_channels()
     ez.bus.post("channel/list_changed", name)
     return true
@@ -395,7 +469,47 @@ function channels.set_history_limit(name, limit)
     if h then
         while #h > limit do table.remove(h, 1) end
     end
+    schedule_history_save(name)
 end
+
+--- True when the channel's history is saved (encrypted) across reboots.
+--- @function is_history_saved(name)
+function channels.is_history_saved(name) return is_saved(name) end
+
+--- Opt a channel in or out of saved history. Turning it off deletes the
+--- saved files; turning it on saves the current messages. Returns false
+--- while the history key is locked.
+--- @function set_history_saved(name, on)
+function channels.set_history_saved(name, on)
+    local sname = store_name(name)
+    if on then
+        if not history_store.available() then return false end
+        ez.storage.set_pref(pref_key("ch_p", name), "1")
+        load_history(name)
+        save_history_now(name)
+    else
+        ez.storage.set_pref(pref_key("ch_p", name), "0")
+        history_store.remove(sname)
+    end
+    return true
+end
+
+--- Delete a channel's messages from RAM, flash and SD.
+--- @function clear_history(name)
+function channels.clear_history(name)
+    history[name] = {}
+    unread[name] = 0
+    if history_store.is_loaded(store_name(name)) then
+        history_store.clear(store_name(name))
+    else
+        history_store.remove(store_name(name))
+    end
+    ez.bus.post("channel/list_changed", name)
+end
+
+--- Store name used by services/history_store for a channel.
+--- @function history_store_name(name)
+function channels.history_store_name(name) return store_name(name) end
 
 -- Per-channel notification mode: "all" / "mentions" / "none". Read by
 -- the boot-side channel/message subscriber that posts into
@@ -439,7 +553,7 @@ function channels.set_scope(name, scope)
     return true
 end
 -- Scope argument for ez.mesh.send_group_packet: nil = default region.
-local function scope_arg(name)
+scope_arg = function(name)
     local s = channels.get_scope(name)
     if s == "" then return nil end
     if s == "*" then return "" end
@@ -457,6 +571,18 @@ function channels.init()
 
     -- Load saved channels from storage
     load_channels()
+
+    -- Saved histories load now, or after a passphrase unlock.
+    local function load_all()
+        for name in pairs(joined) do load_history(name) end
+    end
+    load_all()
+    ez.bus.subscribe("identity/unlocked", load_all)
+    ez.bus.subscribe("storage/sd_changed", function(_, d)
+        if d and d.present then
+            for name in pairs(joined) do schedule_history_save(name) end
+        end
+    end)
 
     -- Register the group packet callback to enable reception
     ez.mesh.on_group_packet(function(pkt)
@@ -598,6 +724,9 @@ end
 
 --- @pref ch_h_<name>
 --- Per-channel history limit; non-word name bytes become underscores and the suffix is truncated to 10 bytes.
+
+--- @pref ch_p_<name>
+--- "1" saves the channel's history encrypted on flash (and SD); default "0" (opt-in).
 
 --- @pref ch_n_<name>
 --- Sanitized/truncated channel-name key for all/mentions/none mode; Public defaults to mentions, others all.

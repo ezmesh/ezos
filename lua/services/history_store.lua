@@ -1,0 +1,204 @@
+-- Encrypted, two-tier message-history store.
+--
+-- Each store (one for DMs, one per saved channel) is a JSON document
+-- { v = 1, gen = N, lists = { [key] = {msg...} }, extra = {...} } sealed
+-- with ez.identity.history_seal (format EZH1, see CLAUDE.md "Message
+-- history"). The key is derived from the identity private key inside C++,
+-- so nothing here can decrypt while the identity is passphrase-locked.
+--
+-- Tiers:
+--   flash  /fs/hist/<file>.ezh      always written, lists cut to flash_cap
+--   SD     /sd/ezos/hist/<file>.ezh written while a card is mounted, full
+-- On load the two are combined by util/history_merge (the newer flash
+-- window is joined onto the longer SD archive). The first save after a
+-- card appears merges the SD archive in before overwriting it, so
+-- booting without the card never shrinks the archive on it.
+
+local hm = require("util.history_merge")
+
+local M = {}
+
+M.FLASH_DIR = "/fs/hist"
+M.SD_DIR    = "/sd/ezos/hist"
+M.EXT       = ".ezh"
+
+local gens = {}       -- [name] = last gen written or loaded
+local loaded = {}     -- [name] = true once load() succeeded (or found nothing)
+local sd_synced = {}  -- [name] = true once the SD copy was read or written this mount
+
+--- True when the history key can be derived (identity unlocked).
+--- @function available()
+function M.available()
+    return ez.identity and ez.identity.history_available
+        and ez.identity.history_available() or false
+end
+
+local function sd_ok()
+    return ez.storage.is_sd_available and ez.storage.is_sd_available() or false
+end
+
+--- File name for a store name. LittleFS caps names at 31 bytes, so
+--- channel names are sanitized, cut, and suffixed with a short hash that
+--- keeps different channels apart.
+--- @function file_name(name)
+function M.file_name(name)
+    if name == "dm" then return "dm" .. M.EXT end
+    local ch = name:match("^ch/(.*)$") or name
+    local safe = ch:gsub("[^%w]", "_"):sub(1, 12)
+    local h = ez.crypto.bytes_to_hex(ez.crypto.sha256(name)):sub(1, 8)
+    return "ch_" .. safe .. "_" .. h .. M.EXT
+end
+
+--- Flash and SD paths of a store.
+--- @function paths(name)
+function M.paths(name)
+    local f = M.file_name(name)
+    return M.FLASH_DIR .. "/" .. f, M.SD_DIR .. "/" .. f
+end
+
+local function mkdirs(path)
+    local acc = ""
+    for part in path:gmatch("[^/]+") do
+        acc = acc .. "/" .. part
+        if acc ~= "/fs" and acc ~= "/sd" and not ez.storage.exists(acc) then
+            ez.storage.mkdir(acc)
+        end
+    end
+end
+
+-- Read and open one tier. Falls back to the .tmp copy left by a power
+-- cut between remove and rename. Returns decoded table, nil + err, or
+-- nil when the file does not exist.
+local function read_tier(name, path)
+    local p = path
+    if not ez.storage.exists(p) then
+        p = path .. ".tmp"
+        if not ez.storage.exists(p) then return nil end
+    end
+    local blob = ez.storage.read_file(p)
+    if not blob or #blob == 0 then return nil end
+    local json, err = ez.identity.history_open(name, blob)
+    if not json then return nil, err end
+    local data = ez.storage.json_decode(json)
+    if type(data) ~= "table" or type(data.lists) ~= "table" then
+        return nil, "bad json"
+    end
+    return data
+end
+
+-- Write via <path>.tmp so a failed write keeps the previous file.
+local function write_tier(path, blob)
+    mkdirs(path:match("^(.*)/[^/]+$"))
+    local tmp = path .. ".tmp"
+    if not ez.storage.write_file(tmp, blob) then return false end
+    if ez.storage.exists(path) then ez.storage.remove(path) end
+    return ez.storage.rename(tmp, path)
+end
+
+--- Load a store. Returns { lists, extra } (empty when nothing saved),
+--- or nil + "locked" while the history key is unavailable.
+--- @function load(name)
+function M.load(name)
+    if not M.available() then return nil, "locked" end
+    local fpath, spath = M.paths(name)
+    local flash, ferr = read_tier(name, fpath)
+    if ferr then ez.log("[History] " .. name .. " flash: " .. ferr) end
+    local sd, serr
+    if sd_ok() then
+        sd, serr = read_tier(name, spath)
+        if serr then ez.log("[History] " .. name .. " SD: " .. serr) end
+        sd_synced[name] = true
+    end
+    local data = hm.combine(flash, sd)
+    loaded[name] = true
+    gens[name] = data and data.gen or 0
+    if not data then return { lists = {}, extra = nil } end
+    return { lists = data.lists or {}, extra = data.extra }
+end
+
+--- True once load() ran for the store; saves are refused before.
+--- @function is_loaded(name)
+function M.is_loaded(name) return loaded[name] == true end
+
+local function seal(name, gen, lists, extra)
+    local json = ez.storage.json_encode({ v = 1, gen = gen, lists = lists, extra = extra })
+    if not json then return nil end
+    return ez.identity.history_seal(name, json)
+end
+
+--- Save a store: flash gets each list cut to flash_cap, SD (when
+--- mounted) the full lists. Refuses until load() ran, so a locked boot
+--- can never overwrite saved history with an empty set. The first save
+--- after a card appears merges the archive on the card into `lists`
+--- (in place) before writing it. Returns true when flash was written.
+--- @function save(name, lists, extra, flash_cap)
+function M.save(name, lists, extra, flash_cap)
+    if not loaded[name] or not M.available() then return false end
+    local fpath, spath = M.paths(name)
+    local have_sd = sd_ok()
+    if not have_sd then
+        sd_synced[name] = nil
+    elseif not sd_synced[name] then
+        local sd = read_tier(name, spath)
+        if sd and sd.lists then
+            for key, recent in pairs(lists) do
+                local merged = hm.merge_list(sd.lists[key], recent)
+                for i = 1, #merged do recent[i] = merged[i] end
+            end
+            if (sd.gen or 0) > (gens[name] or 0) then gens[name] = sd.gen end
+        end
+    end
+    local gen = (gens[name] or 0) + 1
+    gens[name] = gen
+    local fblob = seal(name, gen, hm.trim(lists, flash_cap), extra)
+    local ok = fblob and write_tier(fpath, fblob) or false
+    if not ok then ez.log("[History] " .. name .. ": flash write failed") end
+    if have_sd then
+        local sblob = seal(name, gen, lists, extra)
+        if sblob and write_tier(spath, sblob) then
+            sd_synced[name] = true
+        else
+            ez.log("[History] " .. name .. ": SD write failed")
+            sd_synced[name] = nil
+        end
+    end
+    return ok
+end
+
+--- Delete both tiers of a store (clear history). Works while locked.
+--- @function remove(name)
+function M.remove(name)
+    local fpath, spath = M.paths(name)
+    for _, p in ipairs({ fpath, fpath .. ".tmp", spath, spath .. ".tmp" }) do
+        if (p:sub(1, 4) ~= "/sd/" or sd_ok()) and ez.storage.exists(p) then
+            ez.storage.remove(p)
+        end
+    end
+    -- gens[name] is kept: a later save must outrank an SD copy that
+    -- could not be deleted because the card was out.
+end
+
+--- Clear a store but keep it usable: saves an empty set (so an SD copy
+--- left on an absent card loses to the newer flash file) and deletes
+--- the SD file when mounted. Returns true when flash was written.
+--- @function clear(name)
+function M.clear(name)
+    if not loaded[name] then return false end
+    local ok = M.save(name, {}, nil, 0)
+    local _, spath = M.paths(name)
+    if sd_ok() and ez.storage.exists(spath) then ez.storage.remove(spath) end
+    sd_synced[name] = nil
+    return ok
+end
+
+--- Bytes used by a store on flash and on SD.
+--- @function sizes(name)
+function M.sizes(name)
+    local fpath, spath = M.paths(name)
+    local f = ez.storage.exists(fpath) and (ez.storage.file_size(fpath) or 0) or 0
+    local s = 0
+    if sd_ok() and ez.storage.exists(spath) then s = ez.storage.file_size(spath) or 0 end
+    return f, s
+end
+
+return M
