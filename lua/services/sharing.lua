@@ -3,6 +3,8 @@
 -- text bubbles, and provides the receive-side parser + redeem flow.
 --
 -- URL formats:
+--
+-- ```text
 --   https://ezme.sh/#add/v1?k=<64-hex pubkey>&n=<urlencoded name>
 --   https://ezme.sh/#join/v1?t=<base64url(nonce8 || aes128_ecb(secret, blob))>
 --   https://ezme.sh/#time/v1?t=<unix>
@@ -11,6 +13,7 @@
 --   https://ezme.sh/#gps/v1?t=<base64url(nonce8 || aes128_ecb(secret, blob))> (DM)
 --   https://ezme.sh/#cal/v1?ts=<unix>&dur=<secs>&n=<title>[&lat=<e6>&lon=<e6>]
 --   https://ezme.sh/#sigt/v1?k=<P|R>&n=<nonce hex>
+-- ```
 --
 -- The fragment-only design means non-ezOS receivers see a normal
 -- clickable link; the ezme.sh landing page reads location.hash

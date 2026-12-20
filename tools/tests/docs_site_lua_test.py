@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lua_module_docs import module_pages
+from docs_site import render
 
 class LuaDocsTests(unittest.TestCase):
     def test_explicit_blocks_and_nested_modules(self):
@@ -62,6 +63,15 @@ local function run(opts) end
                                  '```lua\nlocal x = { value = 1 }\n```'):
                     self.assertIn(expected, content)
                 self.assertEqual(content.count('Start work.'), 1)
+
+    def test_module_prose_does_not_create_raw_text_html_elements(self):
+        # In particular, the sharing URL placeholder <title> must be fenced.
+        # Newer Python HTMLParser versions treat it as RCDATA and swallow
+        # subsequent headings until </title>, breaking every TOC fragment.
+        root = Path(__file__).resolve().parents[2]
+        for path, (content, _) in module_pages(root).items():
+            output, _ = render(content)
+            self.assertNotRegex(output, r'<(?:title|script|style|textarea|xmp|iframe|noembed|noframes|plaintext)\b', path)
 
     def test_public_functions_and_emitted_topics_have_docs(self):
         root = Path(__file__).resolve().parents[2]
