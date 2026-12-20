@@ -155,7 +155,7 @@ function Contacts:build(state)
 
     local content = ui.vbox({ gap = 0 }, content_items)
     items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 0 }, content)
-    items[#items + 1] = ui.hint_bar({ { "enter", tab == 1 and "open" or "add" }, { "lr", "tabs" } })
+    items[#items + 1] = ui.hint_bar({ { "enter", tab == 1 and "open" or "add" }, { "lr", "tabs" }, { "M", "actions" } })
 
     return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
@@ -229,6 +229,12 @@ function Contacts:handle_key(key)
         end
     end
     return nil
+end
+
+function Contacts.menu()
+    return {{ title = "Show my QR", on_press = function()
+        require("screens.chat.contact_qr").open()
+    end }}
 end
 
 return Contacts

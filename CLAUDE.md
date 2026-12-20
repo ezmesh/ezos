@@ -1519,3 +1519,12 @@ GPS-equipped), `0x03` room server.
 - [`src/Identity.h`](https://github.com/ripplebiz/MeshCore/blob/main/src/Identity.h) -- Ed25519 identity class
 - [`src/MeshCore.h`](https://github.com/ripplebiz/MeshCore/blob/main/src/MeshCore.h) -- main constants
 - [`src/helpers/AdvertDataHelpers.h`](https://github.com/ripplebiz/MeshCore/blob/main/src/helpers/AdvertDataHelpers.h) -- ADVERT appdata parsing
+
+### Contact QR (issue #262)
+
+Contacts, About and onboarding Identity expose Show my QR via Alt+M.
+`screens.chat.contact_qr` renders a fullscreen ECC-M byte-mode QR with
+integer modules and a four-module quiet zone. `ez.display.qr_encode`
+uses the MIT-licensed Nayuki QR-Code-generator v1.8.0 vendored under
+`src/util/qrcode/`; it returns row strings and caps input at 512 bytes.
+The URL follows MeshCore's documented contact/add format (type 1).
