@@ -12,5 +12,9 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     "$root/src/util/history_seal.cpp" "$here/ez_crypto_openssl.cpp" \
     -lcrypto -o "$out"
 "$out"
-LUA=$(command -v lua5.4 || command -v lua)
+LUA=${LUA:-$(command -v lua5.4 || command -v lua || true)}
+if [ -z "$LUA" ]; then
+    echo "history_merge: skipped (no Lua interpreter; set LUA=...)"
+    exit 0
+fi
 cd "$root" && "$LUA" tools/tests/history/store.lua
