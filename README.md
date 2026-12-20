@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="assets/brand/ezos-logo.svg" alt="ezOS logo" width="400">
+  <img src="assets/brand/ezos-logo-transparent.svg" alt="ezOS" width="400">
 </p>
-
-# ezOS
 
 A complete embedded operating system for the **LilyGo T-Deck Plus** (ESP32-S3 with LoRa), featuring encrypted mesh networking, offline maps, and a Lua-scripted user interface.
 
