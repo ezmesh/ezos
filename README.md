@@ -55,7 +55,6 @@ doesn't know about ezOS-specific settings.
 
 The entire user interface is written in **Lua** - no C++ or complex build tools required. All hardware is exposed through simple Lua modules, so you can completely reshape the device to fit your needs.
 
-**What you can customize:**
 - Create new screens and apps
 - Modify the main menu and navigation
 - Build custom widgets and overlays
@@ -63,24 +62,4 @@ The entire user interface is written in **Lua** - no C++ or complex build tools 
 - Change themes, colors, and layouts
 - Automate tasks with background services
 
-**Available Lua modules:**
-
-| Module | Description |
-|--------|-------------|
-| `ez.display` | Drawing, text, shapes, bitmaps |
-| `ez.keyboard` | Key events, trackball input |
-| `ez.mesh` | Send/receive messages, node discovery |
-| `ez.radio` | LoRa configuration, signal strength |
-| `ez.gps` | Location, speed, satellites |
-| `ez.storage` | SD card files, preferences |
-| `ez.audio` | Tones and melodies |
-| `ez.system` | Time, memory, battery, sleep |
-| `ez.crypto` | Hashing, encryption, signatures |
-
-📖 For more information on the Lua API, please visit our [documentation site](https://ezme.sh/api/).
-
-**Getting started:**
-
-1. Edit `.lua` files under `lua/` in this repo. Scripts are embedded into the firmware during the build process.
-
-Note: The issue is related to the documentation site design, which is not part of the README. Therefore, no changes were made to the README content itself, but a link to the documentation site was added for clarity.
+📖 For more information please visit our [documentation site](https://ezme.sh/api/).
