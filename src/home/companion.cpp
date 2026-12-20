@@ -27,6 +27,8 @@
 #include <sys/time.h>
 #include <time.h>
 
+#include <cctype>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <vector>
@@ -34,6 +36,7 @@
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
 #include "admin.h"
+#include "mailbox.h"
 
 namespace companion {
 namespace {
@@ -112,6 +115,7 @@ struct PeerState {
     bool hasSecret = false;
     uint8_t outPathLenByte = kOutPathUnknown;  // upstream path_len encoding
     uint8_t outPath[kUpstreamPathSize] = {};
+    uint32_t lastSigtMs = 0;  // last signal-test reply, for rate limiting
 };
 
 struct QueuedFrame {
@@ -419,6 +423,106 @@ size_t decryptFromPeer(const ParsedPacket& in, uint8_t* plain, const NodeInfo** 
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Signal-test responder (lua/services/signal_test.lua on the T-Deck), so a
+// T-Deck can map coverage against this always-on node. Answers the owner,
+// admins and the owner's synced contacts, at most once per kSigtMinGapMs per
+// peer. Each reply carries how this node heard the ping (RSSI, SNR x10, hops).
+//   DM:     https://ezme.sh/#sigt/v1?k=P&n=<nonce>
+//        -> https://ezme.sh/#sigt/v1?k=R&n=<nonce>&r=<rssi>&s=<snr10>&h=<hops>
+//   Direct: RAW_CUSTOM, custom_packets frame [len:2 LE][flags:1]["SIGT"][data]
+//           data "P<nonce>" -> "R<nonce>;<rssi>;<snr10>;<hops>"
+
+bool sendPlainText(const NodeInfo* to, uint32_t ts, uint8_t attempt, const uint8_t* text,
+                   size_t textLen, uint32_t* ackOut, bool* floodOut);
+
+constexpr uint32_t kSigtMinGapMs = 3000;
+constexpr char kSigtPing[] = "https://ezme.sh/#sigt/v1?k=P&n=";
+
+bool sigtAllowed(const NodeInfo* from) {
+    if (!homeadmin::isAdmin(from->publicKey) && !mailbox::isContactHash(from->publicKey[0])) {
+        return false;
+    }
+    PeerState& p = peerFor(from->publicKey);
+    uint32_t now = millis();
+    if (p.lastSigtMs != 0 && now - p.lastSigtMs < kSigtMinGapMs) return false;
+    p.lastSigtMs = now;
+    return true;
+}
+
+// Copies the alphanumeric nonce at s (max 16 chars). Returns its length.
+size_t sigtNonce(const char* s, size_t len, char out[17]) {
+    size_t n = 0;
+    while (n < len && n < 16 && isalnum((unsigned char)s[n])) { out[n] = s[n]; n++; }
+    out[n] = 0;
+    return n;
+}
+
+uint8_t hopsOf(const ParsedPacket& in) {
+    uint8_t hs = in.pathHashSize ? in.pathHashSize : 1;
+    return in.pathLen / hs;
+}
+
+uint32_t g_lastSigtTs = 0;
+
+void sigtReplyDm(const NodeInfo* from, const ParsedPacket& in, const char* text, size_t len) {
+    size_t pre = sizeof(kSigtPing) - 1;
+    if (len <= pre || memcmp(text, kSigtPing, pre) != 0) return;
+    char nonce[17];
+    if (sigtNonce(text + pre, len - pre, nonce) == 0 || !sigtAllowed(from)) return;
+    char reply[96];
+    int n = snprintf(reply, sizeof(reply), "https://ezme.sh/#sigt/v1?k=R&n=%s&r=%d&s=%d&h=%u", nonce,
+                     (int)lroundf(in.rssi), (int)lroundf(in.snr * 10), (unsigned)hopsOf(in));
+    // The T-Deck's replay guard drops a timestamp at or below the last one
+    // it accepted from us, so keep them strictly increasing.
+    uint32_t ts = (uint32_t)time(nullptr);
+    if (ts <= g_lastSigtTs) ts = g_lastSigtTs + 1;
+    g_lastSigtTs = ts;
+    sendPlainText(from, ts, 0, (const uint8_t*)reply, (size_t)n, nullptr, nullptr);
+}
+
+// Returns true when the packet was a signal-test frame for us.
+bool onSigtDirect(const ParsedPacket& in) {
+    uint8_t plain[MAX_PACKET_PAYLOAD];
+    const NodeInfo* from = nullptr;
+    size_t len = decryptFromPeer(in, plain, &from);
+    if (len < 8) return false;
+    size_t frameLen = plain[0] | (plain[1] << 8);
+    if (frameLen < 8 || frameLen > len || memcmp(plain + 3, "SIGT", 4) != 0) return false;
+    const char* data = (const char*)plain + 7;
+    size_t dataLen = frameLen - 7;
+    if (dataLen < 2 || data[0] != 'P') return true;
+    char nonce[17];
+    if (sigtNonce(data + 1, dataLen - 1, nonce) == 0 || !sigtAllowed(from)) return true;
+
+    char body[48];
+    int n = snprintf(body, sizeof(body), "R%s;%d;%d;%u", nonce, (int)lroundf(in.rssi),
+                     (int)lroundf(in.snr * 10), (unsigned)hopsOf(in));
+    uint8_t frame[64];
+    size_t fl = 7 + (size_t)n;
+    frame[0] = fl & 0xFF;
+    frame[1] = fl >> 8;
+    frame[2] = 0;  // flags: no ACK requested
+    memcpy(frame + 3, "SIGT", 4);
+    memcpy(frame + 7, body, n);
+
+    PeerState& p = peerFor(from->publicKey);
+    const uint8_t* secret = secretFor(p);
+    if (!secret) return true;
+    MeshPacket pkt;
+    pkt.clear();
+    pkt.payload[0] = from->publicKey[0];
+    pkt.payload[1] = selfHash();
+    size_t enc = encryptThenMac(secret, frame, fl, pkt.payload + 2);
+    if (enc == 0) return true;
+    pkt.payloadLen = 2 + enc;
+    // Zero-hop flood: repeaters don't relay RAW_CUSTOM, so this measures
+    // the direct radio link only, like the ping.
+    pkt.header = makeHeader(RouteType::FLOOD, PayloadType::RAW_CUSTOM);
+    g_mesh->sendLocal(pkt);
+    return true;
+}
+
 bool onTextMsg(const ParsedPacket& in) {
     uint8_t plain[MAX_PACKET_PAYLOAD + 1];
     const NodeInfo* from = nullptr;
@@ -455,6 +559,7 @@ bool onTextMsg(const ParsedPacket& in) {
     uint32_t ack;
     memcpy(&ack, digest, 4);
     sendAck(peerFor(from->publicKey), in, ack);
+    sigtReplyDm(from, in, (const char*)plain + 5, textLen);
     return true;
 }
 
@@ -545,7 +650,8 @@ std::pair<bool, bool> onPacket(const ParsedPacket& in) {
             return {false, false};
         case PayloadType::RAW_CUSTOM:
             // Admin frames (admin.h) addressed to this node.
-            return {homeadmin::onMeshFrame(in.payload, in.payloadLen), false};
+            if (homeadmin::onMeshFrame(in.payload, in.payloadLen)) return {true, false};
+            return {onSigtDirect(in), false};
         case PayloadType::GRP_TXT:
             onGroupText(in);
             return {false, false};
@@ -629,6 +735,34 @@ void cmdGetContacts(const uint8_t* cmd, size_t len) {
     writeFrame(end, 5);
 }
 
+// Encrypt and send a plain TXT_MSG to `to`. Returns false when the secret or
+// the send fails; *ackOut gets the ACK hash the recipient will answer with.
+bool sendPlainText(const NodeInfo* to, uint32_t ts, uint8_t attempt, const uint8_t* text,
+                   size_t textLen, uint32_t* ackOut, bool* floodOut) {
+    PeerState& p = peerFor(to->publicKey);
+    const uint8_t* secret = secretFor(p);
+    if (!secret) return false;
+
+    uint8_t plain[5 + kMaxText + 32];
+    memcpy(plain, &ts, 4);
+    plain[4] = attempt & 3;
+    memcpy(plain + 5, text, textLen);
+    memcpy(plain + 5 + textLen, selfPub(), 32);
+    uint8_t digest[32];
+    ezcrypto::sha256(plain, 5 + textLen + 32, digest);
+    if (ackOut) memcpy(ackOut, digest, 4);
+
+    MeshPacket pkt;
+    pkt.clear();
+    pkt.payload[0] = to->publicKey[0];
+    pkt.payload[1] = selfHash();
+    size_t enc = encryptThenMac(secret, plain, 5 + textLen, pkt.payload + 2);
+    if (enc == 0) return false;
+    pkt.payloadLen = 2 + enc;
+    if (floodOut) *floodOut = p.outPathLenByte == kOutPathUnknown;
+    return sendToPeer(pkt, p, PayloadType::TXT_MSG);
+}
+
 void cmdSendTxt(uint8_t* cmd, size_t len) {
     uint8_t txtType = cmd[1];
     uint8_t attempt = cmd[2];
@@ -641,28 +775,12 @@ void cmdSendTxt(uint8_t* cmd, size_t len) {
     if (textLen > kMaxText) { writeErr(ERR_ILLEGAL_ARG); return; }
 
     PeerState& p = peerFor(to->publicKey);
-    const uint8_t* secret = secretFor(p);
-    if (!secret) { writeErr(ERR_TABLE_FULL); return; }
-
-    uint8_t plain[5 + kMaxText + 32];
-    memcpy(plain, &ts, 4);
-    plain[4] = attempt & 3;
-    memcpy(plain + 5, cmd + 13, textLen);
-    memcpy(plain + 5 + textLen, selfPub(), 32);
-    uint8_t digest[32];
-    ezcrypto::sha256(plain, 5 + textLen + 32, digest);
-    uint32_t expectedAck;
-    memcpy(&expectedAck, digest, 4);
-
-    MeshPacket pkt;
-    pkt.clear();
-    pkt.payload[0] = to->publicKey[0];
-    pkt.payload[1] = selfHash();
-    size_t enc = encryptThenMac(secret, plain, 5 + textLen, pkt.payload + 2);
-    if (enc == 0) { writeErr(ERR_TABLE_FULL); return; }
-    pkt.payloadLen = 2 + enc;
-    bool flood = p.outPathLenByte == kOutPathUnknown;
-    if (!sendToPeer(pkt, p, PayloadType::TXT_MSG)) { writeErr(ERR_TABLE_FULL); return; }
+    uint32_t expectedAck = 0;
+    bool flood = false;
+    if (!sendPlainText(to, ts, attempt, cmd + 13, textLen, &expectedAck, &flood)) {
+        writeErr(ERR_TABLE_FULL);
+        return;
+    }
 
     ExpectedAck& e = g_acks[g_nextAck];
     g_nextAck = (g_nextAck + 1) % (sizeof(g_acks) / sizeof(g_acks[0]));

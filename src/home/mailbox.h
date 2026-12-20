@@ -44,6 +44,8 @@ void noteOwnerSeen();
 void ownerChanged();
 
 size_t count();
+// True when pathHash is set in the owner's synced contact bitmap.
+bool isContactHash(uint8_t pathHash);
 bool ownerAway();
 void printDetails();
 

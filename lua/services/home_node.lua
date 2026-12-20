@@ -329,11 +329,34 @@ end
 function M.get_node() return node end
 function M.get_status() return last_status end
 
+-- Firmware build of this T-Deck, "<version>+<sha7>", same shape the home
+-- node reports. nil when the build has no version stamp.
+function M.own_version()
+    local ok, info = pcall(ez.system.get_firmware_info)
+    if not ok or type(info) ~= "table" or not info.version then return nil end
+    if info.build_sha then
+        local dirty = info.build_sha:find("-dirty", 1, true) and "-dirty" or ""
+        return info.version .. "+" .. info.build_sha:sub(1, 7) .. dirty
+    end
+    return info.version
+end
+
 function M.refresh(cb)
     M.request("status", function(status, body)
         if status == M.ST_OK then
             last_status = M.parse_kv(ascii(body))
             changed()
+            -- Firmware before the `version` command answers with an error;
+            -- fw then stays "old" so the screen can say so.
+            M.request("version", function(vst, vbody)
+                if not last_status then return end
+                if vst == M.ST_OK then
+                    last_status.fw = M.parse_kv(ascii(vbody)).fw
+                elseif vst ~= nil then
+                    last_status.fw = "old"
+                end
+                changed()
+            end)
         end
         if cb then cb(status, body) end
     end)

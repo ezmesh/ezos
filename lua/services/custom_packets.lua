@@ -102,7 +102,7 @@ end
 -- Required fields: subtype (4-byte string), on_receive.
 -- Optional: id, label — purely descriptive.
 -- on_receive signature: function(sender_pub_hex, data_bytes, meta)
---   meta = { rssi, snr, name }
+--   meta = { rssi, snr, hop_count, name }
 function M.register(app)
     assert(type(app) == "table", "register: expected table")
     assert_subtype(app.subtype)
@@ -304,6 +304,7 @@ function M.init()
                                     cand.pub_key_hex, data, {
                                         rssi = pkt.rssi,
                                         snr  = pkt.snr,
+                                        hop_count = pkt.hop_count,
                                         name = cand.name,
                                     })
                                 if not ok then

@@ -10,6 +10,7 @@ local gps_svc     = require("services.gps")
 local gps_track   = require("services.gps_track")
 local contacts    = require("services.contacts")
 local link_quality = require("services.link_quality")
+local coverage_walk = require("services.coverage_walk")
 
 -- Peer visibility prefs. Defaults intentionally favour "show nearby
 -- infrastructure + my contacts, but not strangers" -- see issue #125.
@@ -388,6 +389,45 @@ function Map:menu()
             screen_mod.push(screen_mod.create(Viewer, Viewer.initial_state()))
         end,
     }
+
+    -- ---- Coverage walk (services/coverage_walk) ----
+    items[#items + 1] = {
+        title    = "Open coverage walk...",
+        subtitle = "Show a saved walk's ping results",
+        on_press = function()
+            local walks = coverage_walk.list()
+            if #walks == 0 then
+                notifications.post({ title = "No coverage walks",
+                    body = "Start one from Menu > Diagnostics > Coverage walk.", source = "system" })
+                return
+            end
+            local map_self = self
+            local opts = {}
+            for _, wk in ipairs(walks) do
+                opts[#opts + 1] = { title = wk.name, value = wk.path,
+                    subtitle = string.format("%d KB", math.ceil(wk.size / 1024)) }
+            end
+            push_destination_picker("Coverage walks", opts, function(path)
+                local pts, err = coverage_walk.load_csv(path)
+                if not pts then
+                    notifications.post({ title = "Cannot open walk", body = err, source = "system" })
+                    return
+                end
+                local upd = { walk_points = pts }
+                if pts[1] then
+                    upd.center_lat, upd.center_lon, upd.follow_gps = pts[1].lat, pts[1].lon, false
+                end
+                map_self:set_state(upd)
+            end)
+        end,
+    }
+    if self._state.walk_points then
+        items[#items + 1] = {
+            title = "Hide saved walk",
+            subtitle = "Back to the running or last walk",
+            on_press = function() self:set_state({ walk_points = false }) end,
+        }
+    end
 
     -- ---- Observed coverage overlay (issue #121) ----
     local coverage_on = pref_on(COVERAGE_PREF, false)
@@ -810,6 +850,36 @@ local function make_track_overlay(pts, opts)
     end
 end
 
+-- Coverage walk points (services/coverage_walk): one square per ping.
+-- Accent = direct reply, amber = reply only through the mesh, red = no
+-- reply. Direct and mesh pings alternate, so at one spot the better of
+-- the two wins: a direct reply is drawn over a mesh one, any reply over
+-- a miss. `pts` is a saved walk; nil draws the running or last walk.
+local function make_walk_overlay(pts)
+    return function(d, x, y, w, h, project)
+        local list = pts or coverage_walk.points()
+        if not list or #list == 0 then return end
+        local col = {
+            direct = theme.color("ACCENT"), mesh = theme.color("AMBER"),
+            miss = theme.color("RED"), halo = theme.color("BG"),
+        }
+        for pass = 1, 3 do
+            for _, p in ipairs(list) do
+                local kind = (not p.ok) and "miss" or (p.mode == "direct" and "direct" or "mesh")
+                local rank = kind == "miss" and 1 or (kind == "mesh" and 2 or 3)
+                if rank == pass then
+                    local px, py = project(p.lat, p.lon)
+                    if px and py and px >= x - 3 and px <= x + w + 2 and py >= y - 3 and py <= y + h + 2 then
+                        local ix, iy = math.floor(px), math.floor(py)
+                        d.fill_rect(ix - 3, iy - 3, 7, 7, col.halo)
+                        d.fill_rect(ix - 2, iy - 2, 5, 5, col[kind])
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- GPS overlay: user-position dot when visible, edge arrow when off-screen.
 -- Nothing if GPS is disabled in settings or no fix is available.
 local function make_gps_overlay()
@@ -904,6 +974,7 @@ function Map:build(state)
             local coverage_fn = make_coverage_overlay()
             local peers_fn    = make_peers_overlay()
             local gps_fn      = make_gps_overlay()
+            local walk_fn     = make_walk_overlay(state.walk_points)
             -- state.track_overlay is set by track_viewer; the live
             -- in-progress polyline is read fresh every frame via
             -- gps_track.live_points() so newly captured points
@@ -914,6 +985,7 @@ function Map:build(state)
                 coverage_fn(d, x, y, w, h, project)
                 peers_fn(d, x, y, w, h, project)
                 if viewer_fn then viewer_fn(d, x, y, w, h, project) end
+                walk_fn(d, x, y, w, h, project)
                 local live_pts = gps_track.live_points()
                 if live_pts and #live_pts > 0 then
                     make_track_overlay(live_pts)(d, x, y, w, h, project)

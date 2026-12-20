@@ -555,10 +555,15 @@ function sharing.parse(text)
         local n = params.n
         if (k ~= "P" and k ~= "R") or not n or n == "" then return nil end
         if not n:match("^[A-Za-z0-9]+$") then return nil end
+        -- r / s / h: how the responder heard the ping (RSSI dBm, SNR x10,
+        -- hops). Sent by ezOS home nodes; absent from T-Deck replies.
         return {
             kind = "sigt",
             sigt_kind = k,
             nonce = n,
+            up_rssi = tonumber(params.r),
+            up_snr = tonumber(params.s) and tonumber(params.s) / 10 or nil,
+            up_hops = tonumber(params.h),
         }
     end
     return nil

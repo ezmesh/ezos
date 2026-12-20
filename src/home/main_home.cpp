@@ -121,6 +121,15 @@ void drawStatus() {
              companion::clientConnected() ? " *" : "");
     oled.drawStr(0, 54, line);
 
+    // The first seconds after boot show the firmware build instead of the
+    // link line, so a glance after flashing confirms what is running.
+    if (millis() < 15000) {
+        snprintf(line, sizeof(line), "fw %s", homecfg::firmwareVersion());
+        oled.drawStr(0, 64, line);
+        oled.sendBuffer();
+        return;
+    }
+
     const char* pairTag = homeadmin::pairWindowOpen() ? " PAIR" : homeadmin::paired() ? "" : " new";
     if (lanlink::enabled()) {
         size_t peers = lanlink::livePeers();
@@ -138,7 +147,7 @@ void drawStatus() {
 void setup() {
     Serial.begin(115200);
     delay(200);
-    Serial.println("ezOS home node (Heltec V3) booting");
+    Serial.printf("ezOS home node (Heltec V3) %s booting\n", homecfg::firmwareVersion());
     ezcrypto::init();
 
     pinMode(PIN_VEXT, OUTPUT);
