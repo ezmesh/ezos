@@ -1,4 +1,5 @@
 #include "admin.h"
+#include <Crypto.h>  // clean(): wipe that the compiler cannot elide
 
 #include <Preferences.h>
 #include <WiFi.h>
@@ -378,7 +379,7 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
     static uint8_t body[ezadmin::kMaxPlain];
     size_t bodyLen = 0;
     uint8_t st = execute((const char*)plain, snapshot, r.via, body, cap, bodyLen);
-    memset(plain, 0, plainLen);  // may have held a link secret
+    clean(plain, plainLen);  // may have held a link secret
     sendResponse(r, key, req.from, req.counter, st, body, bodyLen);
 }
 

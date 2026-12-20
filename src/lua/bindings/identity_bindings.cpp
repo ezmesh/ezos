@@ -9,6 +9,7 @@
 // device from leaking its plaintext private key back to Lua.
 
 #include "../lua_bindings.h"
+#include <Crypto.h>  // clean(): wipe that the compiler cannot elide
 #include "../../mesh/identity.h"
 #include "../../mesh/meshcore.h"
 #include <Arduino.h>
@@ -107,7 +108,7 @@ LUA_FUNCTION(l_identity_get_privkey_for_wrap) {
         return 1;
     }
     lua_pushlstring(L, reinterpret_cast<char*>(priv), ED25519_PRIVATE_KEY_SIZE);
-    memset(priv, 0, ED25519_PRIVATE_KEY_SIZE);
+    clean(priv, ED25519_PRIVATE_KEY_SIZE);
     return 1;
 }
 
