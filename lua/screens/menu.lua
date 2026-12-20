@@ -60,6 +60,8 @@ local CATEGORIES = {
         -- here -- they're persistent-state apps the user spends time
         -- inside, not one-shot diagnostics.
         entries = {
+            { title = "Calculator", subtitle = "Expressions, functions and session history",
+              icon = "hash", mod = "screens.apps.calculator" },
             { title = "Paint", subtitle = "Draw with palette, brush, eraser, fill",
               icon = "paintbrush", mod = "screens.apps.paint" },
             { title = "Editor", subtitle = "Edit text & Lua files on flash / SD",

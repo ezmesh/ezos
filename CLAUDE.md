@@ -1519,3 +1519,14 @@ GPS-equipped), `0x03` room server.
 - [`src/Identity.h`](https://github.com/ripplebiz/MeshCore/blob/main/src/Identity.h) -- Ed25519 identity class
 - [`src/MeshCore.h`](https://github.com/ripplebiz/MeshCore/blob/main/src/MeshCore.h) -- main constants
 - [`src/helpers/AdvertDataHelpers.h`](https://github.com/ripplebiz/MeshCore/blob/main/src/helpers/AdvertDataHelpers.h) -- ADVERT appdata parsing
+
+### Calculator (issue #259)
+
+Apps -> Calculator (`lua/screens/apps/calculator.lua`) uses the bounded,
+non-executable recursive-descent parser in `lua/util/calculator.lua`.
+`evaluate(source, ans)` returns a number or `nil, error`; `format(number)`
+uses 12 significant digits. Limits: 256 input bytes, 32 recursive levels.
+The screen is `text_entry = true`; its button-derived keypad reserves
+Up/Down for session history and Left/Right for key selection. Typing
+selects equals so Enter evaluates. History and `ans` die on screen exit.
+Host tests: `lua tools/tests/calculator.lua`. No new bindings or prefs.
