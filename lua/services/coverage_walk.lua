@@ -3,7 +3,7 @@
 -- While running, every INTERVAL_MS it sends one signal-test ping to the
 -- peer (normally the paired home node), alternating between the two
 -- transports of services/signal_test:
---   direct  RAW_CUSTOM, never relayed: is the peer in radio range here?
+--   direct  zero-hop REQ, never relayed: is the peer in radio range here?
 --   dm      encrypted TXT_MSG, flooded: does a message get there at all,
 --           possibly through repeaters?
 -- Each ping becomes one CSV row in /sd/coverage/<start>.csv, written when

@@ -12,15 +12,22 @@
 --   path_hash       bytes per hop 1..3      default 2 (originated packets)
 --   region          default flood scope     default "nl"; "*" = unscoped
 --
--- The defaults are the Dutch MeshCore community settings; NL_PRESET
--- writes them all at once.
+--   radio_preset    id of the last preset applied (disambiguates presets
+--                   that share values, e.g. Hungary / Slovakia / NL)
+--
+-- The defaults are the Dutch MeshCore community settings. The full preset
+-- list (with sources) is in services/radio_presets.lua; apply_preset(id)
+-- writes one at once.
 
 local M = {}
 
 M.DEFAULTS = {
     freq = 869.618, bw = 62.5, sf = 7, cr = 5, path_hash = 2, region = "nl",
 }
-M.NL_PRESET = M.DEFAULTS
+M.PRESETS = require("services.radio_presets")
+for _, p in ipairs(M.PRESETS) do
+    if p.id == "nl" then M.NL_PRESET = p end
+end
 
 M.BANDWIDTHS = { 7.8, 10.4, 15.6, 20.8, 31.25, 41.7, 62.5, 125, 250, 500 }
 M.UNSCOPED = "*"
@@ -126,26 +133,78 @@ function M.set(field, value)
     return true
 end
 
---- Write and apply the Dutch MeshCore community settings: 869.618 MHz,
---- BW 62.5 kHz, SF7, CR 4/5, 2-byte path hashes, region "nl".
---- @function apply_nl_preset()
-function M.apply_nl_preset()
-    local p = M.NL_PRESET
+local function find_preset(id)
+    for _, p in ipairs(M.PRESETS) do
+        if p.id == id then return p end
+    end
+    return nil
+end
+
+local function matches(v, p)
+    if math.abs(v.freq - p.freq) >= 0.001 or v.bw ~= p.bw or v.sf ~= p.sf
+        or v.cr ~= p.cr then
+        return false
+    end
+    -- Fields a preset does not define are not part of the comparison.
+    if p.path_hash ~= nil and v.path_hash ~= p.path_hash then return false end
+    if p.region ~= nil and v.region ~= p.region then return false end
+    return true
+end
+
+--- Id of the first preset whose values equal `values` (as returned by
+--- get(); defaults to the saved values), or nil when none matches
+--- ("Custom").
+--- @function preset_for(values)
+--- @return string|nil
+function M.preset_for(values)
+    local v = values or M.get()
+    for _, p in ipairs(M.PRESETS) do
+        if matches(v, p) then return p.id end
+    end
+    return nil
+end
+
+--- The active preset id: the last applied one while the saved values
+--- still match it, otherwise preset_for(), otherwise nil (Custom).
+--- @function current_preset()
+--- @return string|nil
+function M.current_preset()
+    local v = M.get()
+    local last = find_preset(ez.storage.get_pref("radio_preset", ""))
+    if last and matches(v, last) then return last.id end
+    return M.preset_for(v)
+end
+
+--- Write and apply one preset by id. Fields the preset does not define
+--- (path hash, region) keep their saved value. Returns false for an
+--- unknown id.
+--- @function apply_preset(id)
+--- @return boolean
+function M.apply_preset(id)
+    local p = find_preset(id)
+    if not p then return false end
     ez.storage.set_pref("radio_freq_mhz", tostring(p.freq))
     ez.storage.set_pref("radio_bw", tostring(p.bw))
     ez.storage.set_pref("radio_sf", tostring(p.sf))
     ez.storage.set_pref("radio_cr", tostring(p.cr))
-    ez.storage.set_pref("path_hash", tostring(p.path_hash))
-    ez.storage.set_pref("region", p.region)
+    if p.path_hash then ez.storage.set_pref("path_hash", tostring(p.path_hash)) end
+    if p.region then ez.storage.set_pref("region", p.region) end
+    ez.storage.set_pref("radio_preset", p.id)
     M.apply()
+    return true
+end
+
+--- Write and apply the Dutch MeshCore community settings: 869.618 MHz,
+--- BW 62.5 kHz, SF7, CR 4/5, 2-byte path hashes, region "nl".
+--- @function apply_nl_preset()
+function M.apply_nl_preset()
+    M.apply_preset("nl")
 end
 
 --- True when the saved values equal the NL preset.
 --- @function is_nl()
 function M.is_nl()
-    local v, p = M.get(), M.NL_PRESET
-    return math.abs(v.freq - p.freq) < 0.001 and v.bw == p.bw and v.sf == p.sf
-        and v.cr == p.cr and v.path_hash == p.path_hash and v.region == p.region
+    return matches(M.get(), M.NL_PRESET)
 end
 
 return M

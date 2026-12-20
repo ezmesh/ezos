@@ -242,12 +242,14 @@ Services init in order in `lua/boot.lua`:
 6. **reminders** -- 30-second sweep that fires "10 min before" /
    "starting now" toast notifications for `cal/v1` share-card events the
    user accepted. State persisted to NVS under `reminders_v1`.
-7. **custom_packets** -- non-MeshCore packet handlers
+7. **mesh_req** / **peer_caps** / **custom_packets** -- ezOS peer data
+   over MeshCore REQ / RESPONSE, the capability handshake, and the
+   per-subtype custom-packet layer on top (see "ezOS REQ transport")
 8. **reactions** -- tiny-emoji reactions. Inbound `rxn/v1` share URLs
-   are intercepted by `direct_messages` before they surface as chat
-   bubbles; outbound reactions ride through `dm.send(..., {meta=true})`
-   so the radio path is shared with normal DMs but no visible bubble
-   is created on the sender. Must come after `sharing` and
+   arrive as ezOS META requests handled by `direct_messages`, never as chat
+   bubbles; outbound reactions go through `dm.send(..., {meta=true})`,
+   which sends an ezOS META request (skipped for peers whose capability
+   probe found no ezOS). Must come after `sharing` and
    `direct_messages`.
 9. **file_transfer** -- mesh-based file send/receive
 10. **ui_sounds** -- UI SFX via the audio engine
@@ -280,7 +282,7 @@ Services init in order in `lua/boot.lua`:
     "Power policy" below.
 
 17. **home_node** -- client for one or more paired ezOS home nodes (Heltec V3):
-    sealed admin requests over UDP 5002 or RAW_CUSTOM, contact-bitmap
+    sealed admin requests over UDP 5002 or an ezOS REQ, contact-bitmap
     sync on `contacts/changed`, 5-minute `back` check-ins on WiFi,
     `away` when WiFi drops, and mailbox collection. See the Home node
     section.
@@ -290,7 +292,7 @@ After services start: `migrations.run()` runs version migrations, then
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
 on demand. `coverage_walk` pings one peer every 20 s, alternating the
-signal-test direct (RAW_CUSTOM) and DM transports, and appends one CSV
+signal-test direct (zero-hop REQ) and DM transports, and appends one CSV
 row per ping to `/sd/coverage/` (columns in the file header comment). Pinging starts at the first GPS fix.
 `services.gps.start_db_backup()` (boot) writes `/sd/gps/nav.dbd` back
 into the u-blox M10 (`ez.gps.restore_database`) and re-saves it every
@@ -483,8 +485,8 @@ trap.
 
 DM traffic (TXT_MSG) is NEVER gated by power -- someone in trouble
 might be on 4 % battery and we won't drop their DMs to save airtime.
-Only RAW_CUSTOM senders flow through `custom_packets.send()` and get
-suppressed in survival. Channel GRP_TXT sends are also not gated;
+Only custom-packet senders (`custom_packets.send()`) get suppressed in
+survival. Channel GRP_TXT sends are also not gated;
 they're rare and user-initiated.
 
 Status bar surfacing: `power.short_indicator()` returns `""` / `"lp"` /
@@ -1222,7 +1224,7 @@ Source-of-truth split:
   and signed, or swap its pubkey. `sigValid` is not persisted by the
   Node Store, so restored nodes read false until they re-advertise.
 - Subscriber inventory: `mesh/packet` -> `services.direct_messages`,
-  `services.custom_packets`, `screens/tools/packet_sniffer`.
+  `services.mesh_req`, `screens/tools/packet_sniffer`.
   `mesh/node_discovered` -> `services.contacts` (gated on `sig_valid`),
   `services.direct_messages` (gated), `services.link_quality` (RSSI only).
   `mesh/group_packet` -> `screens/tools/channel_sniffer` (display only).
@@ -1254,6 +1256,44 @@ Source-of-truth split:
 - Persisted to `/fs/dm_replay.txt` on every accepted message, one line per
   peer, newest first, max 64 peers:
   `<pubkey prefix:16 hex> <floor:8 hex> [<ts:8 hex><id:8 hex> ...]`.
+
+### ezOS REQ transport (MeshCore REQ / RESPONSE)
+- Peer-to-peer ezOS data rides MeshCore `REQ` (0x00) / `RESPONSE`
+  (0x01) datagrams, same envelope and crypto as a DM. Stock repeaters
+  relay them (FLOOD and DIRECT); stock companions only answer request
+  types they know (upstream 0x00..0x09: login, status, keep-alive,
+  telemetry, avg/min/max, ACL, neighbours, owner info, (un)subscribe)
+  and display nothing, so ezOS uses request types 0xE0..0xEF.
+- Codec: `src/mesh/datagram.{h,cpp}` (pure, fuzzed by
+  `tools/fuzz/fuzz_datagram.cpp`), Lua `ez.mesh.req_pack/req_unpack/
+  resp_pack/resp_unpack/caps_pack/caps_unpack`, constants
+  `ez.mesh.EZ_REQ` / `ez.mesh.EZ_FEAT`. REQ plaintext
+  `[tag:4 LE][type:1][len:1][data <= 170]`, RESPONSE
+  `[tag:4 LE][len:1][data <= 171]`; the tag sits where upstream puts the
+  request timestamp and is reflected in the answer.
+- Types: `0xE0` CUSTOM (custom_packets `[flags:1][subtype:4][data]`,
+  flag 0x01 = wants a RESPONSE ack), `0xE1` CAPS, `0xE2` ADMIN
+  (home-node admin frame), `0xE3` META (hidden DM carrier text:
+  reactions, read receipts, live location).
+- `services/mesh_req`: `register(type, fn)` (fn returns a reply string
+  or nil), `request(pub, type, data, {on_response, on_timeout,
+  timeout_ms, zero_hop})` (coroutine). Replies follow upstream: a FLOOD
+  request is answered with a PATH return carrying the RESPONSE as its
+  extra (so the sender learns a route; `direct_messages` hands PATH
+  extras of type 0x01 to `mesh_req.on_path_response`), a DIRECT one with
+  a RESPONSE. `zero_hop` = DIRECT with an empty path, which no repeater
+  forwards. MAC verify before any handler; (peer, tag) dedupe in RAM
+  only, so handlers that change persistent state need their own replay
+  protection.
+- `services/peer_caps`: `probe(pub, cb)`, `get(pub)`, `supports(pub,
+  "META"|"CUSTOM"|"ADMIN"|"HOME_NODE")` (nil = unknown), `ensure(pub)`.
+  Answer: `[proto:1][features:4 LE][len:1][version]`. Silence after 25 s
+  is cached as "not ezOS" for 24 h. Cache `/fs/peer_caps.txt` (64 peers).
+  Bus `peer_caps/changed`.
+- No backward compatibility: custom packets, META carriers and home-node
+  admin frames are sent and accepted only as REQ. ezOS no longer sends or
+  handles RAW_CUSTOM, and TXT_MSGs that look like reaction / receipt /
+  live-location carriers are shown as ordinary text.
 
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
@@ -1443,8 +1483,8 @@ admin `version` command; the T-Deck Home node screen compares it with
 its own.
 
 Signal-test responder (`companion.cpp`): the node answers
-`services/signal_test` pings (DM `sigt/v1` link and RAW_CUSTOM `SIGT`
-frame) from admins and contacts in the mailbox bitmap, once per 3 s per
+`services/signal_test` pings (DM `sigt/v1` link and zero-hop REQ CUSTOM
+`SIGT` frame) from admins and contacts in the mailbox bitmap, once per 3 s per
 peer, adding how it heard the ping: `&r=<rssi>&s=<snr x10>&h=<hops>` on
 the DM link, `;<rssi>;<snr x10>;<hops>` after the nonce in the frame.
 
@@ -1462,8 +1502,13 @@ share mailbox entries. Not yet: owner-signed peer keys (trust is still
 the shared secret).
 
 Admin (phase 3, `src/home/admin.{h,cpp}`, wire format and
-`AdminList` in `src/home/admin_proto.h`): frames on UDP 5002 and as
-RAW_CUSTOM mesh payloads (magic `EA`, routed in by `companion.cpp`).
+`AdminList` in `src/home/admin_proto.h`): frames on UDP 5002 and over
+the mesh as the data of an ezOS REQ type 0xE2, routed in by
+`companion.cpp`, with the reply frame in the RESPONSE (`kMeshMaxFrame` =
+171; larger replies get "use the LAN"). Requests are limited to 170
+bytes. The node must have heard the client's ADVERT to decrypt the REQ.
+Mesh discovery sends INFO_REQ to the 8 most recently heard repeaters.
+The home node answers CAPS probes with `CUSTOM|ADMIN|HOME_NODE`.
 Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
 X25519(admin, node))[0..16]` -- the MeshCore DM ECDH, so a valid tag
 proves the admin key; no Ed25519 signatures on the wire. Random 12-byte
@@ -1555,9 +1600,25 @@ Firmware defaults (`src/config.h`) are the Dutch MeshCore set: 869.618
 MHz, BW 62.5, SF7, CR 4/5. On the T-Deck `services/radio_params.lua`
 owns the string prefs `radio_freq_mhz`, `radio_bw`, `radio_sf`,
 `radio_cr`, `path_hash` and `region` (`*` = unscoped), applies them at
-boot (BW/SF/CR only under the MeshCore profile) and offers the NL
-preset used by Settings > Radio and the console flasher
-(`MESHCORE_NL` in `console/src/nvs/schema.ts`).
+boot (BW/SF/CR only under the MeshCore profile) and offers the preset
+list used by Settings > Radio, the onboarding region step and the
+console flasher. See "Radio presets" below.
+
+### Radio presets
+
+`lua/services/radio_presets.lua` is the preset list (id, label, freq,
+bw, sf, cr, optional path_hash / region). It is the official MeshCore
+tool's "suggested radio settings" (https://config.meshcore.io/, loaded
+from https://api.meshcore.nz/api/v1/config), minus entries it marks
+Deprecated; the file header records the source and the one deviation
+(`nl` also sets path hash 2 and region nl). Never add a preset without
+a primary source URL, and never invent fields: omit what the source does
+not set. `radio_params.apply_preset(id)` writes the prefs (and
+`radio_preset`, the last applied id, which disambiguates presets with
+equal values), `preset_for(values)` / `current_preset()` return the
+matching id or nil ("Custom"). `console/src/nvs/radio_presets.ts`
+mirrors the list; `npm test` in `console/` parses the Lua file and fails
+on drift, so change both together. Docs list: `lua/docs/manual/settings.md`.
 
 ### Region scopes (transport codes)
 
@@ -1685,9 +1746,10 @@ The global status bar shows LIVE throughout an enabled session.
 
 Carrier: `[EZLIVE1]<session:16 lower hex>,<unix>,<expires>,<lat>,<lon>`
 with six decimal coordinates, inside the existing encrypted DM or channel
-transport. Session IDs use `ez.crypto.random_bytes`. Both DM receive paths
-(live and pending promotion) and the channel decrypt path consume carriers
-before chat storage. DM sends use `meta=true`; `channels.send` accepts
+transport. Session IDs use `ez.crypto.random_bytes`. DM carriers travel as
+ezOS META requests (`dm.send{meta=true}`, handled by the META handler in
+`direct_messages`); the channel decrypt path consumes channel carriers
+before chat storage. `channels.send` accepts
 `{live=true}` to skip local history. No extra encryption or C++ bindings.
 Channel pins represent a group member, not an authenticated individual.
 

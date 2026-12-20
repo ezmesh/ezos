@@ -40,3 +40,7 @@ seed('lua_bindings', 'base64_text', b'\x01\x01\x05\x10' + b'SGVsbG8sIFdvcmxkIQ==
 seed('lua_bindings', 'zlib_stream', b'\x02\x02\x05\x20' + zlib.compress(b'a' * 64) + b'\x03\x00\x00\x40')
 for n in range(4):
     seed('lua_bindings', f'random{n}', bytes(rng.randrange(256) for _ in range(96)))
+seed('datagram', 'envelope', bytes([0x12, 0x34, 0xAA, 0xBB]) + bytes(32))
+seed('datagram', 'ez_req', struct.pack('<I', 1700000000) + bytes([0xE0, 7]) + b'\x01PING\x00\x01' + bytes(9))
+seed('datagram', 'ez_resp', struct.pack('<I', 1700000000) + bytes([4]) + b'\x01\x02\x03\x04' + bytes(7))
+seed('datagram', 'caps', bytes([1]) + struct.pack('<I', 3) + bytes([5]) + b'1.2.3')
