@@ -273,7 +273,19 @@ end
 
 gps.DB_PATH = "/sd/gps/nav.dbd"
 local DB_SAVE_EVERY_MS = 10 * 60 * 1000
-local DB_FIRST_SAVE_MS = 2 * 60 * 1000  -- after the first fix, once more satellites are in
+-- The first save waits 15 min into a fix: ephemeris is broadcast in 30 s
+-- cycles and with a weak signal the receiver needs several passes to
+-- collect it for most satellites. An earlier dump holds mostly almanac.
+local DB_FIRST_SAVE_MS = 15 * 60 * 1000
+local _ttff_logged = false
+
+-- One line per event in /sd/gps/ttff.log, to measure cold vs warm
+-- starts in the field: "<uptime s> <unix> <event>".
+local function db_log(msg)
+    ez.storage.mkdir("/sd/gps")
+    ez.storage.append_file("/sd/gps/ttff.log",
+        string.format("%d %d %s\n", ez.system.millis() // 1000, os.time() or 0, msg))
+end
 local _db_last_save = nil
 local _db_fix_since = nil
 
@@ -292,6 +304,7 @@ local function db_poll_dump()
             if ez.storage.rename(gps.DB_PATH .. ".tmp", gps.DB_PATH) then
                 _db_last_save = ez.system.millis()
                 print(string.format("[gps] saved navigation database (%d bytes)", #data))
+                db_log("saved " .. #data)
             end
         end
     end
@@ -299,6 +312,10 @@ end
 
 local function db_tick()
     ez.system.set_timer(30000, db_tick)
+    if not _ttff_logged and ez.gps.time_to_first_fix() > 0 then
+        _ttff_logged = true
+        db_log("first_fix_ms " .. ez.gps.time_to_first_fix())
+    end
     if not ez.gps.is_valid() then _db_fix_since = nil return end
     local now = ez.system.millis()
     _db_fix_since = _db_fix_since or now
@@ -317,7 +334,16 @@ function gps.start_db_backup()
         local data = ez.storage.read_file(gps.DB_PATH)
         if data and ez.gps.restore_database(data) then
             print(string.format("[gps] restored navigation database (%d bytes)", #data))
+            ez.system.set_timer(10000, function()
+                local r = ez.gps.restore_result()
+                db_log(string.format("restore %d bytes accepted=%d rejected=%d pending=%s",
+                    #data, r.accepted, r.rejected, tostring(r.pending)))
+            end)
+        else
+            db_log("restore failed")
         end
+    else
+        db_log("boot no_backup")
     end
     ez.system.set_timer(30000, db_tick)
 end

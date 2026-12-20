@@ -96,7 +96,10 @@ function Screen:build(state)
     if state.error then rows[#rows + 1] = line(state.error, "RED") end
 
     rows[#rows + 1] = line(fix
-        and string.format("GPS fix %ds old, %s sats", math.floor((fix.age or 0) / 1000), tostring(fix.sats or "?"))
+        -- The receiver updates the position every second, so the age is
+        -- only worth showing once updates have stopped coming in.
+        and ((fix.age or 0) < 2000 and string.format("GPS fix, %s sats", tostring(fix.sats or "?"))
+            or string.format("GPS fix, last update %ds ago", math.floor(fix.age / 1000)))
         or (walk.waiting_for_fix() and "Waiting for GPS fix: hold it under open sky"
             or "GPS: no fix (pings still count, no map dot)"),
         fix and "MUTED" or "AMBER")

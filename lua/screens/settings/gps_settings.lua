@@ -202,7 +202,10 @@ function GPS:build(state)
     local sats = ez.gps.get_satellites()
     local fix_line
     if loc and loc.valid then
-        fix_line = string.format("Fix: %.5f, %.5f  (age %ds)", loc.lat, loc.lon, (loc.age or 0) // 1000)
+        -- Positions arrive every second; mention the age only when they stop.
+        local age = loc.age or 0
+        fix_line = age < 2000 and string.format("Fix: %.5f, %.5f", loc.lat, loc.lon)
+            or string.format("Fix: %.5f, %.5f  (last update %ds ago)", loc.lat, loc.lon, age // 1000)
     else
         fix_line = "Fix: none"
     end

@@ -126,6 +126,11 @@ public:
     // the UART has room, so a large restore never blocks the loop.
     bool restoreDatabase(const uint8_t* frames, size_t len);
     bool databaseRestoring() const { return _restoreLen > _restorePos; }
+    // UBX-MGA-ACK counts since the last restoreDatabase() (the receiver
+    // only sends them once CFG-NAVSPG-ACKAIDING is on, which
+    // restoreDatabase() switches on first).
+    uint16_t restoreAccepted() const { return _mgaAcked; }
+    uint16_t restoreRejected() const { return _mgaNaked; }
 
     // Time from init() to the first valid position, 0 until there is one.
     uint32_t getTimeToFirstFix() const { return _ttffMs; }
@@ -277,6 +282,8 @@ private:
     uint8_t* _restoreBuf = nullptr;
     size_t _restoreLen = 0;
     size_t _restorePos = 0;
+    uint16_t _mgaAcked = 0;
+    uint16_t _mgaNaked = 0;
     bool _timeSynced = false;
 
     // Baselines subtracted from TinyGPSPlus's counters so resetCounters()
