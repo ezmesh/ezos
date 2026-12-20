@@ -281,7 +281,7 @@ Services init in order in `lua/boot.lua`:
     only delays gating by 30 s. DM traffic is never gated. See
     "Power policy" below.
 
-17. **home_node** -- client for a paired ezOS home node (Heltec V3):
+17. **home_node** -- client for one or more paired ezOS home nodes (Heltec V3):
     sealed admin requests over UDP 5002 or an ezOS REQ, contact-bitmap
     sync on `contacts/changed`, 5-minute `back` check-ins on WiFi,
     `away` when WiFi drops, and mailbox collection. See the Home node
@@ -1527,8 +1527,18 @@ and accepted only on the node (PRG / `pair ok`). First key = owner
 with the UART live in `homecfg::set*()` (NVS `txpower`, `repeat`,
 `rfmute`). Host CLI: `tools/home/ezhome.py` (own key file
 `~/.config/ezhome/key.json`, pair / status / cmd / collect / discover).
-T-Deck client: `lua/services/home_node.lua` (prefs `hn_node`, `hn_ctr`,
-bus `home_node/changed`) and `lua/screens/settings/home_node.lua`.
+T-Deck client: `lua/services/home_node.lua` and
+`lua/screens/settings/home_node.lua`. A T-Deck can pair with several
+nodes (max 8): pref `hn_nodes` holds `;`-separated
+`<pub hex>|<ip>|<name>|<role o/a>` records, and each node gets its own
+request counter in `hc_<first 8 pub hex>` (nodes track counters per
+admin). The single-node prefs `hn_node` / `hn_ctr` of older builds are
+migrated on first load and removed. Check-ins, contact sync and collect
+run per node and only on owned nodes (a `kStDenied` reply marks the node
+admin-only). Collected mailbox ids are remembered (128) so a packet
+shared by linked nodes is injected once but acked on each. Bus
+`home_node/changed`; `get_nodes()`, `get_node(pub_hex?)` and the
+`target` argument (record, pub hex or nil = first / all) select nodes.
 Companion SELF_INFO now reports adv_type 2 while repeating; radio_sf /
 radio_cr are the configured values (defaults SF7, CR 5 = 4/5, the
 MeshCore NL preset). `status` also prints the radio settings, path hash
