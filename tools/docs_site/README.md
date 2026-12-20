@@ -114,7 +114,10 @@ Neither embedded manuals nor generated SD Markdown receives image markup.
 Original captures live in `screenshots/`, copied to `docs/assets/screenshots/`.
 Capture with `tools/remote/ez_remote.py /dev/ttyACM0 -s capture.bmp`, then save
 as an optimized PNG with Pillow. Review captures for private content before
-committing. These captures show Menu, Display and Calculator on a real T-Deck;
-no preferences were changed. Keep alt text and captions meaningful and update
+committing. Captures cover Desktop, communication, apps, games and settings on a real
+T-Deck. Chat/contact and reader/editor examples use temporary RAM-only data;
+no example messages were sent or files saved. Desktop uses green-coastline;
+wallpaper preferences were restored after capture. Home node shows the
+unpaired setup view without changing pairing. Keep alt text and captions meaningful and update
 placements when guide structure changes. The sidebar SVG is copied unchanged
 from `assets/brand/ezos-logo-transparent.svg`.

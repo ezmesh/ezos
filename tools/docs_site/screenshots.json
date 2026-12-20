@@ -13,6 +13,24 @@
       "after": "</h2>",
       "alt": "Display settings showing accent, text size, animated wallpaper, dark mode and brightness controls",
       "caption": "Display groups theme options above the backlight controls."
+    },
+    {
+      "file": "gps.png",
+      "after": "<h2 id=\"gps\">GPS<a class=\"anchor\" href=\"#gps\" aria-label=\"Link to section: GPS\">#</a></h2>",
+      "alt": "GPS settings on the T-Deck",
+      "caption": "The GPS panel groups its related controls."
+    },
+    {
+      "file": "sound.png",
+      "after": "<h2 id=\"sound\">Sound<a class=\"anchor\" href=\"#sound\" aria-label=\"Link to section: Sound\">#</a></h2>",
+      "alt": "Sound settings on the T-Deck",
+      "caption": "The Sound panel groups its related controls."
+    },
+    {
+      "file": "keyboard.png",
+      "after": "<h2 id=\"keyboard\">Keyboard<a class=\"anchor\" href=\"#keyboard\" aria-label=\"Link to section: Keyboard\">#</a></h2>",
+      "alt": "Keyboard settings on the T-Deck",
+      "caption": "The Keyboard panel groups its related controls."
     }
   ],
   "manual/settings/index.md": [
@@ -29,6 +47,160 @@
       "after": "</p>",
       "alt": "Menu Comms tab with Messages, Contacts and Network; Messages is selected",
       "caption": "Move left or right between tabs, then open a selected row with Enter."
+    }
+  ],
+  "manual/clock.md": [
+    {
+      "file": "clock.png",
+      "after": "</p>",
+      "alt": "Clock menu with timers, stopwatch and alarms",
+      "caption": "Choose Timers, Stopwatch or Alarms from Clock."
+    }
+  ],
+  "manual/sos.md": [
+    {
+      "file": "sos.png",
+      "after": "</p>",
+      "alt": "Stopped SOS screen with interval, message and recipient selection",
+      "caption": "Select recipients before Start SOS. This example is stopped; no SOS was sent."
+    }
+  ],
+  "manual/accessibility.md": [
+    {
+      "file": "accessibility.png",
+      "after": "</p>",
+      "alt": "Accessibility panel showing touchscreen and trackball fallbacks",
+      "caption": "Input hardware overrides and keyboard navigation are grouped together."
+    }
+  ],
+  "manual/settings/power.md": [
+    {
+      "file": "power.png",
+      "after": "</p>",
+      "alt": "Power settings with repeater policy and current power tier",
+      "caption": "Power shows the current tier beneath the repeater policy."
+    }
+  ],
+  "manual/settings/privacy.md": [
+    {
+      "file": "privacy.png",
+      "after": "</p>",
+      "alt": "Privacy panel showing the DM read receipt toggle",
+      "caption": "Read receipts are optional; delivery acknowledgements remain separate."
+    }
+  ],
+  "manual/settings/notifications.md": [
+    {
+      "file": "notifications-settings.png",
+      "after": "</p>",
+      "alt": "Notification settings showing quiet hours and trigger words",
+      "caption": "Configure Do Not Disturb and mention matching here."
+    },
+    {
+      "file": "notifications.png",
+      "after": "</p>",
+      "alt": "Notification center with a sample timer alert",
+      "caption": "Example notification using temporary demonstration text."
+    },
+    {
+      "file": "toast.png",
+      "after": "</p>",
+      "alt": "Timer finished toast over the Display panel",
+      "caption": "A toast briefly overlays the current screen without opening the notification center."
+    }
+  ],
+  "manual/settings/home-node.md": [
+    {
+      "file": "home-node.png",
+      "after": "</p>",
+      "alt": "Home node setup screen before pairing",
+      "caption": "The unpaired view offers discovery and a manual LAN address."
+    }
+  ],
+  "manual/reader.md": [
+    {
+      "file": "reader.png",
+      "after": "</p>",
+      "alt": "Reader displaying a sample Markdown trail guide",
+      "caption": "Example Markdown document rendered on the device; sample text stays in RAM."
+    }
+  ],
+  "manual/mesh-basics.md": [
+    {
+      "file": "messages.png",
+      "after": "<h2 id=\"messages\">Messages<a class=\"anchor\" href=\"#messages\" aria-label=\"Link to section: Messages\">#</a></h2>",
+      "alt": "Messages list with a sample Trail buddy conversation",
+      "caption": "The Messages list previews the latest message. Demonstration data; nothing was transmitted."
+    },
+    {
+      "file": "contacts.png",
+      "after": "<h2 id=\"adding-a-contact\">Adding a contact<a class=\"anchor\" href=\"#adding-a-contact\" aria-label=\"Link to section: Adding a contact\">#</a></h2>",
+      "alt": "Contacts tab with a sample Trail buddy contact",
+      "caption": "Saved contacts appear in the Contacts tab. This is temporary demonstration data."
+    }
+  ],
+  "manual/sharing.md": [
+    {
+      "file": "dm.png",
+      "after": "</p>",
+      "alt": "DM conversation with two neutral trail planning messages",
+      "caption": "A conversation shows incoming and outgoing bubbles above the compose field. Demonstration data only."
+    }
+  ],
+  "manual/key-bindings.md": [
+    {
+      "file": "dialog.png",
+      "after": "<h2 id=\"dialogs\">Dialogs<a class=\"anchor\" href=\"#dialogs\" aria-label=\"Link to section: Dialogs\">#</a></h2>",
+      "alt": "Save changes confirmation with Save and Cancel buttons",
+      "caption": "Dialogs keep the previous screen visible behind a dimmed backdrop."
+    },
+    {
+      "file": "files.png",
+      "after": "<h2 id=\"files\">Files<a class=\"anchor\" href=\"#files\" aria-label=\"Link to section: Files\">#</a></h2>",
+      "alt": "File manager listing built-in wallpaper images",
+      "caption": "Files shows folders, file types and sizes; Alt+M opens file actions."
+    }
+  ],
+  "manual/getting-started.md": [
+    {
+      "file": "desktop.png",
+      "after": "</p>",
+      "alt": "Desktop with coastline wallpaper and Messages, Contacts, Map and Menu shortcuts",
+      "caption": "Desktop shortcuts provide quick access to the main apps."
+    }
+  ],
+  "manual/maps.md": [
+    {
+      "file": "map.png",
+      "after": "</p>",
+      "alt": "Map showing offline map tiles and zoom controls",
+      "caption": "Pan with the trackball and change zoom from the Map screen."
+    }
+  ],
+  "manual/apps.md": [
+    {
+      "file": "editor.png",
+      "after": "<h2 id=\"text-editor\">Text Editor<a class=\"anchor\" href=\"#text-editor\" aria-label=\"Link to section: Text Editor\">#</a></h2>",
+      "alt": "Text Editor showing a short Lua checklist",
+      "caption": "Lua files receive syntax highlighting. This example was not saved."
+    },
+    {
+      "file": "terminal.png",
+      "after": "<h2 id=\"terminal\">Terminal<a class=\"anchor\" href=\"#terminal\" aria-label=\"Link to section: Terminal\">#</a></h2>",
+      "alt": "Terminal with its welcome banner and shell prompt",
+      "caption": "The shell starts at /fs; type help for commands."
+    },
+    {
+      "file": "minesweeper.png",
+      "after": "<h2 id=\"games\">Games<a class=\"anchor\" href=\"#games\" aria-label=\"Link to section: Games\">#</a></h2>",
+      "alt": "Minesweeper board with a highlighted cell",
+      "caption": "The bottom hints explain reveal, flag and mouse controls."
+    },
+    {
+      "file": "solitaire.png",
+      "after": "<h2 id=\"games\">Games<a class=\"anchor\" href=\"#games\" aria-label=\"Link to section: Games\">#</a></h2>",
+      "alt": "Solitaire with the stock, foundations and seven columns",
+      "caption": "Use Enter to select a card and A for auto moves."
     }
   ]
 }
