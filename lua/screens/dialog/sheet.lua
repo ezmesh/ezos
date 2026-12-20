@@ -2,7 +2,7 @@
 --
 -- A dialog is pushed as a full screen, but it is drawn as a sheet over
 -- the screen that pushed it: the caller's last node tree and top bar are
--- redrawn, dimmed with the 1-pixel checker (dl.checker), and the dialog
+-- redrawn, dimmed with a translucent black backdrop (dl.dim), and the dialog
 -- content sits in a stepped-corner S1 panel anchored above the key-hint
 -- bar. Nothing is alpha-blended. Dialog screens set `fullscreen = true`
 -- so the sheet owns the whole 320x240 area.
@@ -39,7 +39,7 @@ local function draw_backdrop(d, w, h)
         end
         d.clear_clip_rect()
     end
-    dl.checker(d, 0, 0, w, h, dl.c("INK"))
+    dl.dim(d, 0, 0, w, h)
 end
 
 if not node.handler("dl_sheet") then

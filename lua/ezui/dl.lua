@@ -194,7 +194,7 @@ function dl.focus_box(d, x, y, w, h, r)
     dl.ring(d, x, y, w, h, r or 2, dl.c("ACCENT"), dl.c("S2"), 2)
 end
 
--- 1-pixel checker over a region, used to dim what sits behind dialogs
+-- 1-pixel checker over a region (fallback for dl.dim on older firmware).
 -- and sheets. One 1-bit blit per row.
 local _checker = {}
 local function checker_row(w, phase)
@@ -215,6 +215,18 @@ function dl.checker(d, x, y, w, h, color)
     for i = 0, h - 1 do
         local row = checker_row(bw, (y + i) % 2)
         d.draw_bitmap_1bit(x, y + i, bw, 1, row, 1, color)
+    end
+end
+
+--- Dim a region with a translucent black backdrop (dialogs and sheets).
+--- Falls back to the 1-pixel checker on firmware without fill_rect_alpha.
+--- @function dim(d, x, y, w, h, alpha)
+--- @param alpha  opacity 0-255, default 150
+function dl.dim(d, x, y, w, h, alpha)
+    if d.fill_rect_alpha then
+        d.fill_rect_alpha(x, y, w, h, 0x0000, alpha or 150)
+    else
+        dl.checker(d, x, y, w, h, dl.c("INK"))
     end
 end
 

@@ -351,6 +351,8 @@ public:
     // Dithered fill for simulating transparency (checkerboard pattern)
     // density: 0-100, percentage of pixels filled (50 = checkerboard)
     void fillRectDithered(int x, int y, int w, int h, uint16_t color, int density = 50);
+    // Blend a solid colour over the sprite: out = color*alpha + dst*(255-alpha).
+    void fillRectAlpha(int x, int y, int w, int h, uint16_t color, uint8_t alpha);
 
     // Line pattern fills for simulating transparency
     // spacing: 2 = every other line (50%), 3 = every 3rd line (33%), etc.
