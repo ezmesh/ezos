@@ -330,6 +330,14 @@ end
 -- Older chips that don't speak UBX just ignore the frames.
 function gps.start_db_backup()
     if not (ez.gps.dump_database and ez.storage.exists) then return end
+    -- AssistNow Autonomous (CFG-ANA-USE_ANA): the M10 extrapolates the
+    -- orbits it has received a few days ahead. The predictions are part
+    -- of the database dump, so a saved backup gives a fast start for
+    -- days instead of the ~4 h broadcast ephemeris stays valid. Costs
+    -- some receiver CPU (power) for a while after each new ephemeris.
+    -- RAM layer only on this ROM chip, so it is set again every boot.
+    local ana = ez.gps.set_signal_enabled(0x10230001, true, 800)
+    db_log("ana " .. tostring(ana))
     if ez.storage.exists(gps.DB_PATH) then
         local data = ez.storage.read_file(gps.DB_PATH)
         if data and ez.gps.restore_database(data) then
