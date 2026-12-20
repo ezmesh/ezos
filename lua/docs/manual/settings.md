@@ -25,10 +25,17 @@ under `ez.storage.set_pref`, so changes survive reboots.
   controls when the wallpaper changes: Off, On boot, or Every time
   the desktop is shown.
 - Screensaver: pick a timeout (Off / 1 min / 2 min / 5 min /
-  10 min / 30 min). After that long without input the device draws
-  an animated pixel-exerciser overlay on top of the current screen,
-  dismissed by any keypress. Setting the timeout to Off disables
-  the dim and panel-off stages below too.
+  10 min / 30 min). After that long without input the screen turns
+  into a mesh radar. You sit in the middle of three dotted hop rings;
+  the 12 most recently heard neighbours circle on the ring for their
+  hop count, labelled with the first three characters of their key
+  (grey = not heard for 6 hours). When a packet arrives, a dot hops
+  inward along its path and your box flashes. Bottom left: time and
+  date. Bottom right: your node name, node count and unread messages. Every 10
+  minutes a beam sweeps once around the screen so every pixel is lit,
+  which protects the panel from burn-in. Any key or touch wakes the
+  device (the wake press is not passed on). Setting the timeout to
+  Off disables the dim and panel-off stages below too.
 - Auto-dim: on by default. About 30 s before the screensaver fires
   the LCD steps down to the "Screensaver brightness" level below,
   as a heads-up that the screen is about to blank. Turn off if you
@@ -37,7 +44,7 @@ under `ez.storage.set_pref`, so changes survive reboots.
   timeout is shorter than the pre-dim lead so the dim never lands
   on top of the screensaver itself.
 - Screensaver brightness: 10-100 %, default 30. The level both the
-  auto-dim stage and the screensaver overlay clamp the LCD to.
+  auto-dim stage and the screensaver clamp the LCD to.
   Lower values save more power; pick the lowest value that's still
   comfortable to glance at in your usual lighting.
 - Turn off screen after: Never / 1 / 2 / 5 / 15 / 30 min, default

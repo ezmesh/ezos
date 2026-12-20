@@ -23,7 +23,7 @@ overlay is pushed on top of the screen stack:
 
 - On every boot.
 - After the screensaver activates (the unlock prompt sits behind
-  the screensaver overlay; a wake-tap dismisses the screensaver but
+  the screensaver; a wake-tap dismisses the screensaver but
   lands you in the prompt, not on the desktop).
 - Immediately on **Alt + L** from any screen.
 
