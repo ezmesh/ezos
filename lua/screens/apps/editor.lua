@@ -23,6 +23,7 @@
 --   Alt+S       save (prompts for path on first save)
 --   Alt+O       open file (prompts for path)
 --   Alt+N       new (clears, drops the current path)
+--   Alt+Q       quit (asks first when there are unsaved edits)
 --   Alt+Z       undo last edit (up to 100 steps; consecutive
 --               character inserts coalesce into one step)
 --   Back        close screen ONLY when there's nothing to delete and
@@ -88,6 +89,25 @@ end
 -- ("insert" / "newline" / "delete" / "tab" / "paste") used to
 -- coalesce consecutive same-kind actions into one undo step --
 -- typing "hello" should rewind in one Undo, not five.
+-- Leave the editor. A dirty buffer asks first, so neither Alt+Q nor a
+-- stray Back at the start of the buffer can throw edits away.
+local function close_editor(n)
+    if n._dirty then
+        require("ezui.dialog").confirm({
+            title    = "Discard changes?",
+            message  = "Unsaved edits will be lost. " ..
+                       "Use Alt+S to save first if you want to keep them.",
+            ok_label = "Discard",
+            cancel_label = "Keep editing",
+        }, function()
+            n._dirty = false
+            require("ezui.screen").pop()
+        end)
+        return "handled"
+    end
+    return "pop"
+end
+
 local function push_undo(n, kind)
     n._undo = n._undo or {}
     if kind == "insert" and n._undo_last_kind == "insert" then
@@ -209,7 +229,7 @@ if not node.handler("text_editor") then
             end
 
             -- Help line at the bottom.
-            local hint = "Alt+S save  Alt+O open  Alt+N new  Alt+Z undo  Back quit"
+            local hint = "Alt+S save  Alt+O open  Alt+N new  Alt+Z undo  Alt+Q quit"
             theme.set_font("ark10")
             d.draw_text(x + 4, y + h - theme.font_height() - 1,
                 hint, num_color)
@@ -295,21 +315,7 @@ if not node.handler("text_editor") then
                     -- For a dirty buffer, push a confirm dialog so
                     -- the user can decide whether to discard their
                     -- edits; clean buffer pops straight out.
-                    if n._dirty then
-                        local dialog = require("ezui.dialog")
-                        dialog.confirm({
-                            title    = "Discard changes?",
-                            message  = "Unsaved edits will be lost. " ..
-                                       "Use Alt+S to save first if you want to keep them.",
-                            ok_label = "Discard",
-                            cancel_label = "Keep editing",
-                        }, function()
-                            n._dirty = false
-                            require("ezui.screen").pop()
-                        end)
-                        return "handled"
-                    end
-                    return "pop"
+                    return close_editor(n)
                 end
                 return "handled"
             elseif s == "DELETE" then
@@ -336,6 +342,9 @@ if not node.handler("text_editor") then
             -- and doesn't need a screen-level hook.
             if key.alt and c then
                 local lc = c:lower()
+                if lc == "q" then
+                    return close_editor(n)
+                end
                 if lc == "z" then
                     pop_undo(n)
                     return "handled"
