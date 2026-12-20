@@ -127,3 +127,8 @@ figcaption { font:11px var(--mono); color:var(--muted); text-align:center; margi
  .toc li>a.active { color:#075c99; }
  .button:hover { background:#e5f3fc; color:#07121d; }
 }
+
+.brand-logo { display:block; width:166px; height:auto; background:#080d10; border-radius:4px; padding:4px; }
+.device-screen { margin:24px 0; max-width:640px; }
+.device-screen img { display:block; width:640px; max-width:100%; height:auto; image-rendering:pixelated; border:1px solid var(--muted); border-radius:4px; }
+.device-screen figcaption { margin-top:8px; color:var(--muted); font-size:14px; }

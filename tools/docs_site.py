@@ -66,6 +66,9 @@ def build_site(root, pages):
     sources = root / "tools/docs_site"
     for name in ("site.css", "site.js", "favicon.svg"):
         shutil.copyfile(sources / name, assets / name)
+    shutil.copyfile(root / "assets/brand/ezos-logo-transparent.svg", assets / "ezos-logo.svg")
+    shutil.copytree(sources / "screenshots", assets / "screenshots", dirs_exist_ok=True)
+    screenshots = json.loads((sources / "screenshots.json").read_text())
     (docs / "CNAME").write_text("ezme.sh\n")
     (docs / ".nojekyll").write_text("")
     version = json.loads((root / "package.json").read_text())["version"]
@@ -80,6 +83,14 @@ def build_site(root, pages):
             raise ValueError(f"{source}: page {path} has no '# Title' heading")
         title = heading.group(1)
         body, toc = render(content, anchors)
+        for shot in screenshots.get(path, []):
+            figure = (f'<figure class="device-screen"><img src="/assets/screenshots/{shot["file"]}" '
+                      f'width="320" height="240" loading="lazy" alt="{html.escape(shot["alt"], quote=True)}">'
+                      f'<figcaption>{html.escape(shot["caption"])}</figcaption></figure>')
+            marker = shot["after"]
+            if marker not in body:
+                raise ValueError(f"{path}: screenshot placement missing: {marker}")
+            body = body.replace(marker, marker + figure, 1)
         # Resolve Markdown links against their source page, and serve HTML.
         def link(match):
             attr, href = match.groups()
