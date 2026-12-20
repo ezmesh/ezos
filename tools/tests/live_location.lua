@@ -1,6 +1,7 @@
 -- Run: lua tools/tests/live_location.lua
 package.path = 'lua/?.lua;' .. package.path
 local ms, ts, mode, fail = 0, 1800000000, 'normal', false
+local sos = false
 local prefs, sent = {}, {}
 local loc = {valid=true, age=0, lat=52, lon=5}
 local known = {alice=true, bob=true}
@@ -21,6 +22,7 @@ package.loaded['services.channels'] = {
     send=transmit,
 }
 package.loaded['services.direct_messages'] = {send=transmit}
+package.loaded['services.sos'] = {active=function() return sos end}
 package.loaded['services.power'] = {current_mode=function() return mode end}
 package.loaded['services.gps'] = {get_location=function() return loc end}
 local function reload()
@@ -99,4 +101,10 @@ assert(m.start(o));m.update();assert(#sent==2)
 ms=500;m.update();assert(#sent==2)
 ms=60000;ts=ts+60;m.update();assert(#sent==4)
 m.stop()
+-- Explicit SOS exempts only a session already started by the user.
+mode='survival';sos=true;m=reload();sent={};m.tick();assert(#sent==0 and not m.status().active)
+sos=false;assert(m.start(options()));m.tick();assert(#sent==0)
+sos=true;m.tick();assert(#sent==2)
+m.stop();assert(#sent==4 and not m.status().active)
+sos=false;mode='normal'
 print('live_location: all tests passed')

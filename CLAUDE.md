@@ -1578,11 +1578,14 @@ before chat storage. DM sends use `meta=true`; `channels.send` accepts
 Channel pins represent a group member, not an authenticated individual.
 
 Elapsed-time session deadlines are wrap-aware and independent of clock
-changes. Frugal doubles intervals; survival blocks sends (no SOS bypass).
+changes. Frugal doubles intervals; survival blocks sends unless
+`services.sos.active()` is true. SOS never starts a live session or changes
+its selected recipients.
 Only valid GPS fixes <=5 s old are sent. Received expiry is capped at two
 intervals / 1 h and the remaining session duration, with a monotonic
 fallback against clock rollback. Stop sends a zero-coordinate expiry
-marker best-effort outside survival. Already queued sends cannot be recalled.
+marker best-effort outside survival (or during active SOS). Already queued
+sends cannot be recalled.
 Host coverage: `lua tools/tests/live_location.lua`. User guide:
 `lua/docs/manual/live-location.md`.
 

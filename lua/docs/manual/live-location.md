@@ -15,8 +15,9 @@ The global LIVE indicator remains visible while sharing is enabled,
 including when paused for GPS or power. Open Live location to see the
 reason, time remaining, or Stop sharing. Back exits the screen without
 stopping the session. Sharing stops automatically at the duration limit.
-Frugal doubles the interval. Survival pauses all live updates; this
-feature does not enable SOS or override survival mode.
+Frugal doubles the interval. Survival pauses live updates unless SOS is
+active. This exception applies only to a live session you already confirmed.
+Starting SOS never starts live sharing or changes its recipients.
 
 Accept incoming pins is OFF by default. Enable it to see positions from
 saved contacts and joined private channels on the Map. Incoming traffic
@@ -28,7 +29,8 @@ These pins remain visible independently of the ADVERT visibility filters.
 Updates and pins are kept in RAM, not chat history. Pins expire after two
 send intervals (at most an hour), or at the advertised session end,
 whichever is sooner. Stationary pins can therefore disappear. Stop sends
-a best-effort removal, except in survival; a lost removal expires normally.
+a best-effort removal, except in survival without SOS; a lost removal
+expires normally.
 Already queued packets may arrive after Stop. Delivery is best effort:
 there are no background retries for each update. This is not an emergency
 tracking guarantee. Old firmware may show the protocol text as a message.

@@ -61,7 +61,7 @@ function Screen:build(state)
         local ok = live.set_accept_incoming(value)
         self:set_state({ error = ok and "" or "Could not save privacy setting" })
     end })
-    rows[#rows+1] = ui.text_widget("Incoming never starts sharing. Private-channel pins identify a group member, not a verified person.", { wrap = true, color = "MUTED" })
+    rows[#rows+1] = ui.text_widget("Incoming never starts sharing. Survival pauses unless SOS is active. Private-channel pins identify a group member, not a verified person.", { wrap = true, color = "MUTED" })
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Live location", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 2 }, rows)),

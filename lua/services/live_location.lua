@@ -55,7 +55,8 @@ function M.stop()
     local s = session
     session = nil -- Stop first, even if the transport fails.
     if s and s.last and epoch() >= 1577836800
-        and require("services.power").current_mode() ~= "survival" then
+        and (require("services.power").current_mode() ~= "survival"
+            or require("services.sos").active()) then
         send(s, carrier(s, epoch(), epoch(), { lat = 0, lon = 0 }))
     end
 end
@@ -99,8 +100,10 @@ function M.tick()
     local remaining = s.duration - (ms-s.started)/1000
     if remaining <= 0 then M.stop(); return end
     local mode = require("services.power").current_mode()
-    -- SOS is a separate, explicitly enabled feature; this service never bypasses survival.
-    if mode == "survival" then s.status = "Paused: survival power"; return end
+    -- Only an explicitly active SOS exempts an already-confirmed session.
+    if mode == "survival" and not require("services.sos").active() then
+        s.status = "Paused: survival power"; return
+    end
     local interval = s.interval * (mode == "frugal" and 2 or 1)
     if s.last_at and ms-s.last_at < interval*1000 then return end
     if s.attempt_at and ms-s.attempt_at < interval*1000 then return end
