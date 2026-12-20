@@ -3,7 +3,9 @@
 --
 -- Wire format: src/home/admin_proto.h. Frames go to UDP port 5002 when
 -- WiFi is up and the node's LAN address is known, otherwise as the
--- payload of a FLOOD RAW_CUSTOM mesh packet. Every request is sealed
+-- payload of an ezOS REQ (type 0xE2, services/mesh_req) to a node whose
+-- capability record says it understands one, else of a FLOOD RAW_CUSTOM
+-- mesh packet (older home-node firmware). Every request is sealed
 -- with AES-128-GCM under a key derived from the MeshCore ECDH shared
 -- secret between this device and the node, so only this identity can
 -- produce it, and carries a counter the node requires to increase.
@@ -226,7 +228,29 @@ function M._send(p, at_least)
         aad = MAGIC .. string.char(T_REQ) .. p.node_pub:sub(1, 4) .. my:sub(1, 8) .. string.pack("<I8", counter)
     end
     local ct = ez.crypto.aes_gcm_encrypt(p.key, nonce, p.text, aad)
-    local ok, via = send_frame(aad .. nonce .. ct, p.ip)
+    local frame = aad .. nonce .. ct
+    local ok, via
+    if not (p.ip and lan_ok()) then
+        -- Over the mesh, prefer an ezOS REQ (type 0xE2, relayed by stock
+        -- repeaters) once the node has said it supports it; the reply
+        -- comes back as the RESPONSE. Older home-node firmware only knows
+        -- the RAW_CUSTOM frame, and a probe is started for next time.
+        local node_hex = ez.crypto.bytes_to_hex(p.node_pub):lower()
+        local caps = require("services.peer_caps")
+        if caps.supports(node_hex, "ADMIN") and #frame <= 170 then
+            local mesh_req = require("services.mesh_req")
+            spawn(function()
+                mesh_req.request(node_hex, mesh_req.TYPE.ADMIN, frame, {
+                    timeout_ms = MESH_TIMEOUT_MS,
+                    on_response = function(data) on_frame(data, nil) end,
+                })
+            end)
+            ok, via = true, "mesh"
+        else
+            caps.ensure(node_hex)
+        end
+    end
+    if not ok then ok, via = send_frame(frame, p.ip) end
     if not ok then
         p.cb(nil, "could not send (no WiFi and mesh unavailable)")
         return
