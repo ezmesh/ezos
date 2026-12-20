@@ -202,6 +202,7 @@ void setup() {
         mesh = new MeshCore(*radio);
         if (mesh->init()) {
             meshOk = true;
+            radio->finishBackupBoot();
             char nodeIdStr[17];
             mesh->getIdentity().getFullId(nodeIdStr);
             Serial.printf("Node ID: %s\n", nodeIdStr);

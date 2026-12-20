@@ -31,6 +31,7 @@ void registerCryptoModule(lua_State* L);
 void registerCompressionModule(lua_State* L);
 // Identity lock-state bindings (issue #118)
 void registerIdentityModule(lua_State* L);
+void registerBackupCrypto(lua_State* L);
 // On-device documentation (embedded markdown)
 void registerDocsModule(lua_State* L);
 // GPS module
@@ -211,6 +212,7 @@ void LuaRuntime::registerAllModules() {
     // into the global `mesh` pointer; safe either way since it never
     // dereferences during registration, just at call time.
     registerIdentityModule(_state);
+    registerBackupCrypto(_state);
 
     // GPS module
     gps_bindings::registerBindings(_state);

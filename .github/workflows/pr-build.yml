@@ -87,6 +87,11 @@ jobs:
           tools/bin/lua32 tools/tests/live_location.lua
 
           tools/bin/lua32 tools/tests/navigation.lua
+          tools/bin/lua32 tools/tests/backup/format.lua
+          tools/bin/lua32 tools/tests/backup/service.lua
+          tools/bin/lua32 tools/tests/backup/ui.lua
+          python -m pip install PyNaCl==1.5.0
+          python tools/tests/backup/crypto_interop.py
 
       - name: Build firmware
         env:

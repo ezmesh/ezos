@@ -1,3 +1,4 @@
+#include <Preferences.h>
 #include "radio.h"
 #include <Arduino.h>
 #include <SPI.h>
@@ -97,6 +98,14 @@ bool Radio::init(const RadioConfig& config) {
         return true;
     }
 
+    Preferences bp;
+    if (bp.begin("ezbackup",true)) {
+        _backupHeld = bp.getBool("retired",false) || bp.getString("restore","").length() > 0;
+        bp.end();
+    }
+    if (bp.begin("meshcore",true)) {
+        _backupHeld = _backupHeld || bp.isKey("id_import"); bp.end();
+    }
     _config = config;
 
     // Create SX1262 module instance
@@ -404,6 +413,7 @@ RadioResult Radio::configure(const RadioConfig& config) {
 }
 
 RadioResult Radio::send(const uint8_t* data, size_t len) {
+    if (_backupHeld) return RadioResult::ERROR_INIT;
     if (!_initialized) return RadioResult::ERROR_INIT;
     if (len == 0 || len > 255) return RadioResult::ERROR_PARAM;
     if (_transmitting) return RadioResult::ERROR_BUSY;
@@ -448,6 +458,7 @@ void Radio::cancelRelays() {
 }
 
 RadioResult Radio::queueSend(const uint8_t* data, size_t len, bool relay) {
+    if (_backupHeld) return RadioResult::ERROR_INIT;
     if (!_initialized) return RadioResult::ERROR_INIT;
     if (len == 0 || len > 255) return RadioResult::ERROR_PARAM;
 
@@ -467,6 +478,7 @@ RadioResult Radio::queueSend(const uint8_t* data, size_t len, bool relay) {
 }
 
 void Radio::processQueue() {
+    if (_backupHeld) return;
     monitor.advance(millis());
     if (_initialized && _receiving && !_transmitting && !_rxFlag && millis() - _noiseAt >= 1000) {
         _noiseAt = millis();
@@ -506,6 +518,7 @@ void Radio::processQueue() {
 }
 
 RadioResult Radio::startReceive() {
+    if (_backupHeld) return RadioResult::ERROR_INIT;
     if (!_initialized) return RadioResult::ERROR_INIT;
 
     _rxFlag = false;
@@ -592,6 +605,7 @@ RadioResult Radio::sleep() {
 }
 
 RadioResult Radio::wake() {
+    if (_backupHeld) return RadioResult::ERROR_INIT;
     if (!_initialized) return RadioResult::ERROR_INIT;
 
     int state = _radio->standby();
@@ -599,6 +613,7 @@ RadioResult Radio::wake() {
 }
 
 RadioResult Radio::transmitCW(bool enable) {
+    if (_backupHeld) return RadioResult::ERROR_INIT;
     if (!_initialized) return RadioResult::ERROR_INIT;
 
     int state;
@@ -609,4 +624,18 @@ RadioResult Radio::transmitCW(bool enable) {
     }
 
     return translateStatus(state);
+}
+
+void Radio::holdForBackup() {
+    _backupHeld = true; _txQueue.clear(); sleep();
+}
+void Radio::finishBackupBoot() {
+    Preferences p;
+    if (!p.begin("ezbackup",false)) return;
+    bool held = p.getBool("retired",false) || p.getString("restore","").length() > 0;
+    p.end();
+    if (p.begin("meshcore",true)) { held = held || p.isKey("id_import"); p.end(); }
+    else held = true;
+    if (_backupHeld && !held) { _backupHeld=false; startReceive(); }
+    else if (held) holdForBackup();
 }

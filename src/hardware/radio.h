@@ -148,6 +148,10 @@ public:
 
     // Sleep/wake
     RadioResult sleep();
+    // Backup/retirement hold persists outside radio settings; no setter can resume TX.
+    void holdForBackup();
+    void finishBackupBoot();
+    bool backupHeld() const { return _backupHeld; }
     RadioResult wake();
 
     // Carrier wave test (for compliance testing)
@@ -161,6 +165,7 @@ private:
     RadioConfig _config;
 
     bool _initialized = false;
+    bool _backupHeld = false;
     bool _transmitting = false;
     bool _receiving = false;
     // Suppresses the per-setter auto-restart of RX while a multi-step

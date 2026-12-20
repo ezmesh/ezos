@@ -731,6 +731,12 @@ local function boot_sequence()
     local Desktop = require("screens.desktop")
     local desktop = ui.create_screen(Desktop, {})
     ui.push(desktop)
+    local backup_status=ez.identity.backup_status()
+    if backup_status.retired or (backup_status.pending and backup_status.pending~="") then
+        local Backup=require("screens.settings.backup")
+        local screen=require("ezui.screen")
+        screen.push(screen.create(Backup,Backup.initial_state()))
+    end
 
     -- First-run gate: if the user hasn't completed onboarding yet,
     -- push the wizard on top of the desktop. The wizard pops itself

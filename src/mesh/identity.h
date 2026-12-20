@@ -21,6 +21,10 @@ public:
 
     // Initialize identity (loads from NVS or generates new keypair)
     bool init();
+    // Atomic staging record used only by the confirmed SD restore path.
+    static bool validBackupIdentity(const uint8_t* data, size_t len);
+    static bool stageBackupIdentity(const uint8_t* data, size_t len);
+    static bool applyBackupIdentity();
 
     // Get path hash (first byte of public key, used for routing)
     uint8_t getPathHash() const { return _publicKey[0]; }
