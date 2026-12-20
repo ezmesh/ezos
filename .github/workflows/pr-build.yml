@@ -83,6 +83,7 @@ jobs:
               lua.c $(ls l*.c | grep -vE '^(lua|luac)\.c$') -lm)
           tools/bin/lua32 tools/tests/calculator.lua
           tools/bin/lua32 tools/tests/clock.lua
+          tools/bin/lua32 tools/tests/navigation.lua
 
       - name: Build firmware
         env:

@@ -38,6 +38,8 @@ public:
     // Movement data
     double getSpeed() const { return _speed; }  // km/h
     double getCourse() const { return _course; } // degrees
+    bool movementValid() const { return _gps.speed.isValid() && _gps.course.isValid()
+        && _gps.speed.age() <= 5000 && _gps.course.age() <= 5000; }
 
     // Satellite info
     uint32_t getSatellites() const { return _satellites; }
