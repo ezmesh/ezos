@@ -759,7 +759,7 @@ node.register("dropdown", {
 -- ListItem: a selectable row for use inside scrollable lists
 -- ---------------------------------------------------------------------------
 
-node.register("list_item", {
+local list_item_handler = {
     focusable = true,
 
     -- One row type: 28 px (one line) or 34 px (two lines), 34/46 in Large
@@ -858,6 +858,15 @@ node.register("list_item", {
         if n.on_press then n.on_press() end
         return "handled"
     end,
+}
+node.register("list_item", list_item_handler)
+
+-- info_row: a list_item that draws identically but is not focusable, for
+-- read-only values (sizes, counts) so trackball focus skips them.
+node.register("info_row", {
+    focusable = false,
+    measure = list_item_handler.measure,
+    draw = list_item_handler.draw,
 })
 
 -- ---------------------------------------------------------------------------
@@ -1316,6 +1325,17 @@ end
 function W.list_item(props)
     props = props or {}
     props.type = "list_item"
+    return props
+end
+
+--- Read-only row drawn like list_item (title + subtitle/trailing) but
+--- skipped by focus navigation.
+--- @param props Row options (title, subtitle, trailing, icon)
+--- @return Node table
+--- @function info_row(props)
+function W.info_row(props)
+    props = props or {}
+    props.type = "info_row"
     return props
 end
 

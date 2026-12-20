@@ -15,8 +15,9 @@ local function muted(text)
         ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 end
 
+-- Read-only (non-focusable) so trackball focus lands on the actions.
 local function row(label, value)
-    return ui.list_item({ title = label, subtitle = value })
+    return ui.info_row({ title = label, subtitle = value })
 end
 
 local function tier_rows(out, title, t)
@@ -80,17 +81,29 @@ function Storage:build(state)
         end,
     })
     local channels = require("services.channels")
+    local shown = 0
     for _, c in ipairs(channels.get_list() or {}) do
         local n = c.name
-        items[#items + 1] = ui.list_item({
-            title = "Clear " .. n,
-            subtitle = channels.is_history_saved(n) and "Saved history" or "Not saved",
-            on_press = function()
-                confirm_clear(self, "Clear history?",
-                    "Delete all messages of " .. n .. "?",
-                    function() channels.clear_history(n) end)
-            end,
-        })
+        -- Channels without saved history (pref off, no files in the last
+        -- scan on either tier) have nothing to clear.
+        local files = (res and res.flash.channels[n])
+            or (res and res.sd and res.sd.channels[n])
+        local saved = channels.is_history_saved(n)
+        if saved or files then
+            shown = shown + 1
+            items[#items + 1] = ui.list_item({
+                title = "Clear " .. n,
+                subtitle = saved and "Saved history" or "Leftover history",
+                on_press = function()
+                    confirm_clear(self, "Clear history?",
+                        "Delete all messages of " .. n .. "?",
+                        function() channels.clear_history(n) end)
+                end,
+            })
+        end
+    end
+    if shown == 0 then
+        items[#items + 1] = muted("No channel history is saved.")
     end
     items[#items + 1] = ui.list_item({
         title = "Rescan",
