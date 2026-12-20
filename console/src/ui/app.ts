@@ -13,7 +13,7 @@ import {
 import { fetchReleases, pickImages, isSigned, type Release } from "../github/releases";
 import { makeState, buildSeedValues, describeInputRoutes, type AppState, type Variant } from "./state";
 import { encodeNvsImage } from "../nvs/encoder";
-import { validateKeyMap } from "../nvs/schema";
+import { validateKeyMap, validateRegion, MESHCORE_NL } from "../nvs/schema";
 import {
     Flasher,
     downloadBinary,
@@ -226,6 +226,20 @@ export class App {
         bindText("#f-callsign", "callsign");
         bindSelect("#f-region", "radio_freq_mhz");
         bindSelect("#f-throttle", "tx_throttle_ms", true);
+        bindSelect("#f-bw", "radio_bw");
+        bindSelect("#f-sf", "radio_sf");
+        bindSelect("#f-cr", "radio_cr");
+        bindSelect("#f-pathhash", "path_hash");
+        this.root.querySelector<HTMLInputElement>("#f-scope")?.addEventListener("input", (e) => {
+            const input = e.target as HTMLInputElement;
+            const err = validateRegion(input.value.trim());
+            input.setCustomValidity(err ?? "");
+            if (!err) w.region = input.value.trim();
+        });
+        this.root.querySelector<HTMLButtonElement>("#f-nl-preset")?.addEventListener("click", () => {
+            Object.assign(w, MESHCORE_NL);
+            this.render();
+        });
         bindText("#f-wifi-ssid", "wifi_ssid");
         bindText("#f-wifi-pass", "wifi_password");
         bindSelect("#f-tz", "tz_posix");

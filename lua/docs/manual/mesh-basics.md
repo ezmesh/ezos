@@ -15,6 +15,23 @@ Two kinds of message exist:
   recipient's public key. Add a contact first; you cannot DM a node
   you have not met.
 
+## Channel scope
+
+MeshCore repeaters can limit flooding to regions, such as "nl" for the
+Netherlands or "nl-zh" for Zuid-Holland. Your messages carry a region
+tag, and a repeater only passes on regions it is set up for.
+
+By default every channel uses the region from Settings > Radio. To use
+another region for one channel, open the channel, press Alt+M, choose
+the channel settings and set "Region scope":
+
+- empty: use the default region
+- a name such as nl-zh: use that region (agree it with your local
+  community first)
+- `*`: send without a region tag
+
+Direct messages and adverts always use the default region.
+
 ## Adding a contact
 
 When another node sends an ADVERT in range, it shows up on the

@@ -23,6 +23,21 @@
 local registry = {}
 
 local ENTRIES = {
+    -- ---- Radio (services/radio_params.lua; defaults = MeshCore NL) ----
+    { key = "radio_freq_mhz", type = "string", default = "869.618",
+      description = "LoRa carrier frequency (MHz)" },
+    { key = "radio_bw", type = "string", default = "62.5",
+      options = { "7.8", "10.4", "15.6", "20.8", "31.25", "41.7", "62.5", "125", "250", "500" },
+      description = "LoRa bandwidth (kHz)" },
+    { key = "radio_sf", type = "string", default = "7",
+      options = { "5", "6", "7", "8", "9", "10", "11", "12" },
+      description = "LoRa spreading factor" },
+    { key = "radio_cr", type = "string", default = "5", options = { "5", "6", "7", "8" },
+      description = "LoRa coding rate (4/x)" },
+    { key = "path_hash", type = "string", default = "2", options = { "1", "2", "3" },
+      description = "Path hash bytes per hop for packets we originate" },
+    { key = "region", type = "string", default = "nl",
+      description = "Default flood scope (MeshCore region); * = unscoped" },
     { key = "repeat_mode", type = "string", default = "off", options = { "off", "charging", "always" }, description = "Mesh repeater power gate" },
     { key = "live_in", type = "string", default = "0", options = { "0", "1" },
       description = "Accept live location pins from contacts and private channels" },

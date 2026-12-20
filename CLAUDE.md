@@ -1458,8 +1458,10 @@ with the UART live in `homecfg::set*()` (NVS `txpower`, `repeat`,
 `~/.config/ezhome/key.json`, pair / status / cmd / collect / discover).
 T-Deck client: `lua/services/home_node.lua` (prefs `hn_node`, `hn_ctr`,
 bus `home_node/changed`) and `lua/screens/settings/home_node.lua`.
-Companion SELF_INFO now reports adv_type 2 while repeating; radio_cr is
-the configured CR (8 = 4/8, the MeshCore EU narrow preset).
+Companion SELF_INFO now reports adv_type 2 while repeating; radio_sf /
+radio_cr are the configured values (defaults SF7, CR 5 = 4/5, the
+MeshCore NL preset). `status` also prints the radio settings, path hash
+size and region table.
 
 Mailbox (phase 4, `src/home/mailbox.{h,cpp}`, store in
 `src/home/mailbox_store.h`): `MeshCore::setFirstSeenHook()` taps every
@@ -1496,7 +1498,8 @@ same commit.
 - Cipher: `CIPHER_KEY_SIZE`=16, `CIPHER_BLOCK_SIZE`=16,
   `CIPHER_MAC_SIZE`=2.
 - Packet: `MAX_PACKET_PAYLOAD`=184, `MAX_PATH_SIZE`=64,
-  `MAX_TRANS_UNIT`=255, `MAX_ADVERT_DATA_SIZE`=32, `PATH_HASH_SIZE`=1.
+  `MAX_TRANS_UNIT`=255, `MAX_ADVERT_DATA_SIZE`=32, `PATH_HASH_SIZE`=1
+  (fallback only; originated floods use `MeshCore::getOriginHashSize()`).
 
 ### Packet header (1 byte)
 - Bits 0-1: route type (mask `0x03`).
@@ -1509,8 +1512,42 @@ reserved and rejected). Path bytes on air = hops * hash size.
 `MeshPacket` keeps `pathLen` as the decoded byte length plus
 `pathHashSize`; use `hopCount()` for hops. Lua packet tables expose
 `path_hash_size` and `hop_count`, and `ez.mesh.build_packet` takes an
-optional 5th `path_hash_size` arg. We originate with 1-byte hashes and
+optional 5th `path_hash_size` arg. Floods we originate use the origin
+size (`MeshCore::setOriginHashSize`, upstream `path_hash_mode + 1`,
+default 2; T-Deck pref `path_hash`, home node NVS `pathhash`) and we
 append the matching prefix of our pubkey when forwarding.
+
+### Radio defaults and prefs
+
+Firmware defaults (`src/config.h`) are the Dutch MeshCore set: 869.618
+MHz, BW 62.5, SF7, CR 4/5. On the T-Deck `services/radio_params.lua`
+owns the string prefs `radio_freq_mhz`, `radio_bw`, `radio_sf`,
+`radio_cr`, `path_hash` and `region` (`*` = unscoped), applies them at
+boot (BW/SF/CR only under the MeshCore profile) and offers the NL
+preset used by Settings > Radio and the console flasher
+(`MESHCORE_NL` in `console/src/nvs/schema.ts`).
+
+### Region scopes (transport codes)
+
+Pure code in `src/mesh/region_scope.h`, ported from upstream
+`helpers/TransportKeyStore.cpp`, `helpers/RegionMap.cpp` and
+`examples/simple_repeater/MyMesh.cpp`. Region key = SHA-256("#" +
+name)[0..16]; `transport_codes[0]` = first 2 bytes (LE) of
+HMAC-SHA256(key, payload_type || payload), 0x0000/0xFFFF nudged to
+0x0001/0xFFFE; `transport_codes[1]` = 0. Code 0 = unscoped.
+`MeshCore::prepareOrigin()` turns every FLOOD we originate with an empty
+path (adverts, `sendLocal`, `sendGroupPacket`, Lua `build_packet`) into
+TRANSPORT_FLOOD in the default scope (`setDefaultScope`, pref `region`,
+default "nl") or a caller-given scope (`build_packet` 6th arg,
+`send_group_packet` 3rd arg; channels store theirs in `ch_s_<name>`).
+Repeater forwarding (`RegionTable::floodAllowed`): FLOOD and code-0
+TRANSPORT_FLOOD follow the wildcard; other codes must match a region
+with flood allowed. The default scope is added to the table. Home node
+UART: `region [put|remove|allowf|denyf|default]`, NVS `regions` /
+`scope`. Not ported: private `$` regions (upstream keystore is a stub),
+region hierarchy/home region, the `flood.max.unscoped` hop limits,
+TRANSPORT_DIRECT origination and the companion `CMD_SET_FLOOD_SCOPE`
+override. Host test: `sh tools/tests/region_scope/run.sh`.
 
 Route types: `TRANSPORT_FLOOD`=0x00, `FLOOD`=0x01, `DIRECT`=0x02,
 `TRANSPORT_DIRECT`=0x03.

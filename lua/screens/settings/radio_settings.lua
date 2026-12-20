@@ -15,6 +15,7 @@
 -- next cold start. See `PREF_ADV_INTERVAL` below for the pref key.
 
 local ui = require("ezui")
+local radio_params = require("services.radio_params")
 
 local Radio = { title = "Radio" }
 
@@ -176,11 +177,7 @@ function Radio:build(state)
                     local preset = BAND_PRESETS[idx]
                     if not preset then return end
                     state.band_idx = idx
-                    if ez.radio and ez.radio.set_frequency then
-                        ez.radio.set_frequency(preset.mhz)
-                    end
-                    ez.storage.set_pref("radio_freq_mhz",
-                        tostring(preset.mhz))
+                    radio_params.set("freq", preset.mhz)
                     state.last_action = "Band: " .. preset.label
                     self:set_state({})
                 end,
@@ -193,6 +190,79 @@ function Radio:build(state)
             "All nodes in your mesh must use the same band. " ..
             "Switching here re-tunes the radio immediately and the " ..
             "choice persists across reboots.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
+        )
+    )
+
+    -- Section: MeshCore parameters. Persisted by services/radio_params
+    -- (radio_bw, radio_sf, radio_cr, path_hash, region) and re-applied
+    -- at boot. Every node in a mesh must share BW / SF / CR.
+    local rp = radio_params.get()
+    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
+        ui.text_widget("MeshCore settings", { color = "ACCENT", font = "ark12" })
+    )
+    content[#content + 1] = ui.list_item({
+        title = "Apply MeshCore NL preset",
+        subtitle = radio_params.is_nl() and "Active: 869.618 / 62.5 / SF7 / CR5"
+            or "869.618 MHz, BW 62.5, SF7, CR 4/5, hash 2, nl",
+        on_press = function()
+            radio_params.apply_nl_preset()
+            state.band_idx = band_index_for(radio_params.NL_PRESET.freq)
+            state.last_action = "MeshCore NL preset applied"
+            self:set_state({})
+        end,
+    })
+
+    local function picker(label, values, fmt, field, current)
+        local labels, idx = {}, 1
+        for i, v in ipairs(values) do
+            labels[i] = label .. ": " .. fmt(v)
+            if v == current then idx = i end
+        end
+        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+            ui.dropdown(labels, {
+                value = idx,
+                on_change = function(i)
+                    if radio_params.set(field, values[i]) then
+                        state.last_action = labels[i]
+                    end
+                    self:set_state({})
+                end,
+            }))
+    end
+    picker("Bandwidth", radio_params.BANDWIDTHS,
+        function(v) return tostring(v) .. " kHz" end, "bw", rp.bw)
+    picker("Spreading factor", { 7, 8, 9, 10, 11, 12 },
+        function(v) return "SF" .. v end, "sf", rp.sf)
+    picker("Coding rate", { 5, 6, 7, 8 },
+        function(v) return "4/" .. v end, "cr", rp.cr)
+    picker("Path hash", { 1, 2, 3 },
+        function(v) return v .. (v == 1 and " byte" or " bytes") end, "path_hash", rp.path_hash)
+
+    content[#content + 1] = ui.list_item({
+        title = "Region",
+        subtitle = rp.region ~= "" and rp.region or "None (unscoped)",
+        on_press = function()
+            require("ezui.dialog").prompt({
+                title = "Region",
+                message = "Default flood scope, e.g. nl. Empty = unscoped.",
+                value = rp.region,
+            }, function(v)
+                v = (v or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                if radio_params.set("region", v) then
+                    state.last_action = "Region: " .. (v ~= "" and v or "none")
+                else
+                    state.last_action = "Invalid region name"
+                end
+                self:set_state({})
+            end)
+        end,
+    })
+    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
+        ui.text_widget(
+            "Path hash: bytes per hop in paths this node starts. " ..
+            "Region: floods are tagged with this scope; repeaters only " ..
+            "forward regions they carry. Channels can override it.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }
         )
     )
@@ -220,6 +290,9 @@ function Radio:build(state)
                         ez.radio.set_profile(preset.id)
                     end
                     ez.storage.set_pref(PREF_RADIO_PROFILE, preset.id)
+                    -- The MeshCore profile resets BW/SF/CR to firmware
+                    -- defaults; restore the user's saved values.
+                    radio_params.apply_modulation()
                     state.last_action = "Protocol: " .. preset.label
                     self:set_state({})
                 end,

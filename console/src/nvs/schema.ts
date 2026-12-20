@@ -108,8 +108,24 @@ export const PREFS: PrefDef[] = [
 
     // Onboarding-controlled prefs that don't appear in prefs_registry but
     // are written by the onboarding screens directly.
-    { key: "radio_freq_mhz", type: "string", default: "868",
+    { key: "radio_freq_mhz", type: "string", default: "869.618",
       description: "LoRa carrier frequency (MHz)" },
+    // Radio modulation, path hash size and flood scope
+    // (lua/services/radio_params.lua). Defaults are the Dutch MeshCore set.
+    { key: "radio_bw",       type: "string", default: "62.5",
+      options: ["7.8", "10.4", "15.6", "20.8", "31.25", "41.7", "62.5", "125", "250", "500"],
+      description: "LoRa bandwidth (kHz)" },
+    { key: "radio_sf",       type: "string", default: "7",
+      options: ["5", "6", "7", "8", "9", "10", "11", "12"],
+      description: "LoRa spreading factor" },
+    { key: "radio_cr",       type: "string", default: "5",
+      options: ["5", "6", "7", "8"],
+      description: "LoRa coding rate (4/x)" },
+    { key: "path_hash",      type: "string", default: "2",
+      options: ["1", "2", "3"],
+      description: "Path hash bytes per hop for packets we originate" },
+    { key: "region",         type: "string", default: "nl",
+      description: "Default flood scope (MeshCore region); * = unscoped" },
     { key: "tx_throttle_ms", type: "int32", default: 400, min: 50, max: 2000,
       description: "Tx queue drain interval (ms)" },
     { key: "callsign",       type: "string", default: "",
@@ -129,11 +145,31 @@ export const PREF_BY_KEY: Map<string, PrefDef> = new Map(
 
 // Region presets mirror lua/screens/onboarding/region.lua.
 export const REGIONS: Array<{ id: string; label: string; freq: string }> = [
-    { id: "EU", label: "Europe (868 MHz)", freq: "869.525" },
+    { id: "EU", label: "Europe (869.618 MHz)", freq: "869.618" },
     { id: "US", label: "North America (915 MHz)", freq: "915" },
     { id: "AS", label: "Asia (433 MHz)", freq: "433.175" },
     { id: "AU", label: "Australia / NZ (915 MHz)", freq: "917" },
 ];
+
+// Dutch MeshCore community settings; mirrors NL_PRESET in
+// lua/services/radio_params.lua.
+export const MESHCORE_NL = {
+    radio_freq_mhz: "869.618",
+    radio_bw: "62.5",
+    radio_sf: "7",
+    radio_cr: "5",
+    path_hash: "2",
+    region: "nl",
+};
+
+// Region names: mirrors scope::validName in src/mesh/region_scope.h.
+export function validateRegion(v: string): string | null {
+    const name = v.startsWith("#") ? v.slice(1) : v;
+    if (v === "*" || v === "") return null;
+    if (name.length === 0 || name.length > 29) return "1..29 characters";
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) return "letters, digits, - and _ only";
+    return null;
+}
 
 export const TX_THROTTLES: Array<{ ms: number; label: string }> = [
     { ms: 200, label: "Fast (200 ms)" },

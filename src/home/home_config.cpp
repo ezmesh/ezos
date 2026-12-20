@@ -6,6 +6,7 @@
 
 #include "../hardware/radio.h"
 #include "../mesh/meshcore.h"
+#include "../util/ez_crypto.h"
 #include "admin.h"
 #include "companion.h"
 #include "lan_link.h"
@@ -71,6 +72,94 @@ const char* nextToken(const char* s, String& tok) {
     return s;
 }
 
+// Region table persistence (NVS "regions"): "*:<0|1>" for the wildcard,
+// then ";<name>:<0|1>" per region (1 = flood allowed).
+bool saveRegions() {
+    if (!g_mesh) return false;
+    const auto& t = g_mesh->regions();
+    String v = String("*:") + (t.wildcardAllowsFlood() ? "1" : "0");
+    for (size_t i = 0; i < t.count(); i++) {
+        v += ";";
+        v += t.at(i).name;
+        v += t.at(i).allowFlood ? ":1" : ":0";
+    }
+    return putString("regions", v);
+}
+
+void loadRegions(const String& v) {
+    auto& t = g_mesh->regions();
+    int start = 0;
+    while (start < (int)v.length()) {
+        int end = v.indexOf(';', start);
+        if (end < 0) end = v.length();
+        String item = v.substring(start, end);
+        int colon = item.lastIndexOf(':');
+        if (colon > 0) {
+            String name = item.substring(0, colon);
+            bool allow = item.substring(colon + 1) == "1";
+            if (name == "*") t.setWildcardFlood(allow);
+            else t.put(ezcrypto::sha256, name.c_str(), allow);
+        }
+        start = end + 1;
+    }
+}
+
+void printRegions() {
+    const auto& t = g_mesh->regions();
+    Serial.printf("region * flood=%s\n", t.wildcardAllowsFlood() ? "allow" : "deny");
+    for (size_t i = 0; i < t.count(); i++) {
+        Serial.printf("region %s flood=%s\n", t.at(i).name, t.at(i).allowFlood ? "allow" : "deny");
+    }
+    const char* def = g_mesh->getDefaultScope();
+    Serial.printf("region default %s\n", def[0] ? def : "<null>");
+}
+
+// Upstream CommonCLI region subset: put, remove, allowf, denyf, default.
+void cmdRegion(const char* args) {
+    if (!g_mesh) return;
+    String sub, name;
+    const char* rest = nextToken(args, sub);
+    nextToken(rest, name);
+    auto& t = g_mesh->regions();
+    bool ok = true;
+    if (sub.length() == 0 || sub == "list") {
+        printRegions();
+        return;
+    } else if (sub == "put") {
+        ok = t.put(ezcrypto::sha256, name.c_str(), true);
+    } else if (sub == "remove") {
+        ok = name != g_mesh->getDefaultScope() && t.remove(name.c_str());
+    } else if (sub == "allowf" || sub == "denyf") {
+        bool allow = sub == "allowf";
+        if (name == "*") t.setWildcardFlood(allow);
+        else ok = t.setFlood(name.c_str(), allow);
+    } else if (sub == "default") {
+        if (name.length() == 0) {
+            printRegions();
+            return;
+        }
+        String v = name == "<null>" ? "" : name;
+        ok = g_mesh->setDefaultScope(v.c_str()) && putString("scope", v.length() ? v : String("*"));
+    } else {
+        Serial.println("err usage: region [put|remove|allowf|denyf|default] <name>");
+        return;
+    }
+    if (ok) ok = saveRegions();
+    Serial.println(ok ? "ok" : "err bad name, unknown region, full table or NVS failure");
+}
+
+void cmdPathHash(const char* args) {
+    String v = args; v.trim();
+    if (v.length() == 0) {
+        Serial.printf("pathhash %u\n", g_mesh ? g_mesh->getOriginHashSize() : 0);
+        return;
+    }
+    int n = v.toInt();
+    bool ok = g_mesh && n >= 1 && n <= 3 && g_mesh->setOriginHashSize((uint8_t)n) &&
+              putString("pathhash", String(n));
+    Serial.printf(ok ? "ok pathhash=%d (saved)\n" : "err pathhash must be 1..3\n", n);
+}
+
 void printHelp() {
     Serial.println("commands:");
     Serial.println("  wifi <ssid> <pass>   save WiFi and connect (quote SSIDs with spaces)");
@@ -81,6 +170,11 @@ void printHelp() {
     Serial.println("  txpower <dBm>        set TX power -9..22 (saved)");
     Serial.println("  rfmute on|off        ignore RF receptions (bench test, saved)");
     Serial.println("  repeat on|off        enable / disable repeating (saved)");
+    Serial.println("  pathhash [1-3]       path hash bytes for packets we originate (saved)");
+    Serial.println("  region               list flood regions and the default scope");
+    Serial.println("  region put|remove <name>   add / delete a region (saved)");
+    Serial.println("  region allowf|denyf <name|*>  allow / deny flood forwarding (saved)");
+    Serial.println("  region default <name|<null>>  scope for floods we originate (saved)");
     Serial.println("  pair                 open pairing window (or press PRG)");
     Serial.println("  pair ok | pair no    accept / reject the pending pairing");
     Serial.println("  admins               list admin keys");
@@ -195,6 +289,13 @@ void cmdStatus() {
     lanlink::printDetails();
     if (g_mesh && g_mesh->rfMute()) Serial.println("rfmute on");
     Serial.printf("repeat %s txpower=%d\n", g_mesh && g_mesh->isRepeaterMode() ? "on" : "off", txPower());
+    if (g_mesh) {
+        const RadioConfig& rc = g_mesh->getRadio()->getConfig();
+        Serial.printf("radio freq=%.3f bw=%.1f sf=%u cr=%u pathhash=%u\n", rc.frequency, rc.bandwidth,
+                      (unsigned)rc.spreadingFactor, (unsigned)rc.codingRate,
+                      (unsigned)g_mesh->getOriginHashSize());
+        printRegions();
+    }
     homeadmin::printAdmins();
     mailbox::printDetails();
 }
@@ -210,6 +311,8 @@ void handleLine(char* line) {
     else if (cmd == "txpower") cmdTxPower(args);
     else if (cmd == "rfmute") cmdOnOff(args, "rfmute", setRfMute);
     else if (cmd == "repeat") cmdOnOff(args, "repeat", setRepeat);
+    else if (cmd == "region") cmdRegion(args);
+    else if (cmd == "pathhash") cmdPathHash(args);
     else if (cmd == "pair") cmdPair(args);
     else if (cmd == "admins") homeadmin::printAdmins();
     else if (cmd == "unpair") { homeadmin::unpairAll(); Serial.println("ok unpaired"); }
@@ -277,6 +380,14 @@ void begin(MeshCore* mesh) {
             if (mesh && prefs.getString("repeat", "1") == "0") {
                 mesh->setRepeaterMode(false);
                 Serial.println("repeat off (saved)");
+            }
+            if (mesh) {
+                // Defaults: MeshCore NL (2-byte path hashes, region "nl").
+                int ph = prefs.getString("pathhash", "2").toInt();
+                if (ph >= 1 && ph <= 3) mesh->setOriginHashSize((uint8_t)ph);
+                loadRegions(prefs.getString("regions", ""));
+                String sc = prefs.getString("scope", "nl");
+                mesh->setDefaultScope(sc == "*" ? "" : sc.c_str());
             }
             String tx = prefs.getString("txpower", "");
             if (mesh && tx.length() > 0) {
