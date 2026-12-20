@@ -154,10 +154,15 @@ local function on_dm_message(_topic, msg)
     end
 end
 
--- Install receive hooks. Idempotent — calling start() while already
--- active is a no-op so the screen can safely call it from on_enter even
--- if a prior exit path somehow skipped stop().
-function M.start()
+-- Install receive hooks. Each user (the Signal test screen, the coverage
+-- walk) holds a named claim, and the hooks stay installed while any claim
+-- is held, so one leaving cannot cut the other off. Claiming twice under
+-- the same name is a no-op, so the screen can call start() from every
+-- on_enter.
+local claims = {}
+
+function M.start(owner)
+    claims[owner or "screen"] = true
     if active then return end
     active = true
     cp.register({
@@ -170,8 +175,9 @@ function M.start()
     ez.log("[SignalTest] responder active")
 end
 
-function M.stop()
-    if not active then return end
+function M.stop(owner)
+    claims[owner or "screen"] = nil
+    if next(claims) ~= nil or not active then return end
     active = false
     cp.unregister(SUBTYPE)
     if dm_sub_id then

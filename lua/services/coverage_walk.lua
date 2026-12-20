@@ -184,7 +184,7 @@ function M.start(peer_key, peer_name)
     state.stats = new_stats()
     state.next_mode = "direct"
     state.had_fix = false
-    signal_test.start()
+    signal_test.start("coverage_walk")
     state.sub = ez.bus.subscribe("signal_test/sample", on_sample)
     -- A walk lasts as long as the user walks; keep the screen-independent
     -- timer running even while the panel is off.
@@ -212,7 +212,7 @@ function M.stop()
     -- Pings still in flight count as lost: the walk is over.
     for n in pairs(state.pending) do finish(n, nil) end
     state.running = false
-    signal_test.stop()
+    signal_test.stop("coverage_walk")
     if state.peer_key then pcall(signal_test.purge_dm_history, state.peer_key) end
     changed()
 end

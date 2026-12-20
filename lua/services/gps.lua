@@ -286,11 +286,14 @@ local function db_poll_dump()
     local data = st == "done" and ez.gps.take_database() or nil
     if data and #data > 0 then
         ez.storage.mkdir("/sd/gps")
-        ez.storage.write_file(gps.DB_PATH .. ".tmp", data)
-        ez.storage.remove(gps.DB_PATH)
-        ez.storage.rename(gps.DB_PATH .. ".tmp", gps.DB_PATH)
-        _db_last_save = ez.system.millis()
-        print(string.format("[gps] saved navigation database (%d bytes)", #data))
+        -- Keep the previous backup unless the new one is safely written.
+        if ez.storage.write_file(gps.DB_PATH .. ".tmp", data) then
+            ez.storage.remove(gps.DB_PATH)
+            if ez.storage.rename(gps.DB_PATH .. ".tmp", gps.DB_PATH) then
+                _db_last_save = ez.system.millis()
+                print(string.format("[gps] saved navigation database (%d bytes)", #data))
+            end
+        end
     end
 end
 
