@@ -443,9 +443,9 @@ end
 -- weight / colour for hierarchy, which reads better on a 320-wide panel
 -- than three escalating sizes would.
 local HEADING_FONT = {
-    [1] = "medium_aa",
-    [2] = "small_aa",
-    [3] = "small_aa",
+    [1] = "ark12",
+    [2] = "ark12",
+    [3] = "ark12",
 }
 local HEADING_GAP_BEFORE = { [1] = 10, [2] = 8, [3] = 6 }
 local HEADING_GAP_AFTER  = { [1] = 4,  [2] = 3, [3] = 2 }
@@ -471,7 +471,7 @@ local function overlay_style(runs, outer)
 end
 
 local function render_heading(block, opts)
-    local font = HEADING_FONT[block.level] or "small_aa"
+    local font = HEADING_FONT[block.level] or "ark12"
     local color = (block.level == 1) and "TEXT" or "ACCENT"
     local runs = overlay_style(block.runs, "bold")
     -- Headings always render bold + highlighted. `color` on the rich_text
@@ -485,7 +485,7 @@ end
 
 local function render_para(block, opts)
     local rt = widgets.rich_text(block.runs, {
-        font = opts.font or "small_aa",
+        font = opts.font or "ark12",
         color = "TEXT",
     })
     return layout.padding({ 2, 0, 2, 0 }, rt)
@@ -527,7 +527,7 @@ node.register("md_quote", {
 local function render_quote(block, opts)
     local runs = overlay_style(block.runs, "italic")
     local rt = widgets.rich_text(runs, {
-        font = opts.font or "small_aa",
+        font = opts.font or "ark12",
         color = "TEXT_SEC",
     })
     return layout.padding({ 4, 0, 4, 0 }, {
@@ -537,12 +537,12 @@ local function render_quote(block, opts)
 end
 
 local function render_code(block, opts)
-    -- Block code: mono font at a size that roughly matches the base AA
+    -- Block code: mono font at a size that roughly matches the base Ark
     -- size, wrapped in a tinted vbox so it reads as a distinct chunk.
     -- (`padding` has no background of its own, so a vbox is the cheapest
     -- way to get both an inset and a fill.)
     local mono_size = "small"
-    if opts.font == "tiny_aa" then mono_size = "tiny" end
+    if opts.font == "ark10" then mono_size = "tiny" end
     local text_node = widgets.text(block.text, {
         font = mono_size,
         color = "INFO",
@@ -593,7 +593,7 @@ local TABLE_ROW_GAP    = 2
 
 local function compute_table_layout(block, opts, max_w)
     local n_cols = block.n_cols
-    local font   = opts.font or "small_aa"
+    local font   = opts.font or "ark12"
     theme.set_font(font)
 
     -- Natural width per column = widest cell (including header), padded.
@@ -652,7 +652,7 @@ local function make_table_cell_node(cell_str, opts, base_color, bold)
     local runs = parse_inline(cell_str or "", { color = base_color })
     if bold then runs = overlay_style(runs, "bold") end
     return widgets.rich_text(runs, {
-        font  = opts.font or "small_aa",
+        font  = opts.font or "ark12",
         color = base_color,
     })
 end
@@ -786,7 +786,7 @@ local function render_list(block, opts, ordered)
     for idx, item_runs in ipairs(block.items) do
         local marker = ordered and (tostring(idx) .. ".") or "-"
         local marker_node = widgets.text(marker, {
-            font = opts.font or "small_aa",
+            font = opts.font or "ark12",
             color = "TEXT_MUTED",
             -- Fixed marker width keeps item text aligned vertically
             -- regardless of marker length (1. vs 10. would drift).
@@ -794,7 +794,7 @@ local function render_list(block, opts, ordered)
         -- Hint the marker's measured width so the hbox doesn't grow it.
         marker_node._w = ordered and 18 or 10
         local rt = widgets.rich_text(item_runs, {
-            font = opts.font or "small_aa",
+            font = opts.font or "ark12",
             color = "TEXT",
         })
         -- Let the rich_text fill remaining width.
@@ -821,7 +821,7 @@ local RENDERERS = {
 -- vbox of child blocks) ready to drop under a ui.scroll().
 function M.render(source, opts)
     opts = opts or {}
-    opts.font = opts.font or "small_aa"
+    opts.font = opts.font or "ark12"
 
     local blocks = parse_blocks(source or "")
     local children = {}

@@ -1,0 +1,372 @@
+#include "home_config.h"
+
+#include <Preferences.h>
+#include <WiFi.h>
+#include <time.h>
+
+#include "../hardware/radio.h"
+#include "../mesh/meshcore.h"
+#include "admin.h"
+#include "companion.h"
+#include "lan_link.h"
+#include "mailbox.h"
+
+namespace homecfg {
+namespace {
+
+constexpr const char* kNs = "ezhome";
+constexpr uint32_t kWifiRetryMs = 30 * 1000;
+constexpr size_t kLineMax = 160;
+
+MeshCore* g_mesh = nullptr;
+char g_line[kLineMax + 1];
+size_t g_lineLen = 0;
+bool g_lineOverflow = false;
+
+String g_ssid;
+String g_pass;
+bool g_wifiStarted = false;
+bool g_wasConnected = false;
+uint32_t g_lastWifiAttempt = 0;
+
+void loadWifi() {
+    Preferences prefs;
+    if (!prefs.begin(kNs, true)) return;
+    g_ssid = prefs.getString("wifi_ssid", "");
+    g_pass = prefs.getString("wifi_pass", "");
+    prefs.end();
+}
+
+bool putString(const char* key, const String& value) {
+    Preferences prefs;
+    if (!prefs.begin(kNs, false)) return false;
+    bool ok = value.length() == 0 ? (prefs.remove(key) || !prefs.isKey(key))
+                                  : prefs.putString(key, value) == value.length();
+    prefs.end();
+    return ok;
+}
+
+void startWifi() {
+    if (g_ssid.length() == 0) return;
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(g_ssid.c_str(), g_pass.c_str());
+    g_wifiStarted = true;
+    g_lastWifiAttempt = millis();
+}
+
+// Splits off the first token of `s` (double quotes allowed) into `tok`
+// and returns the remainder with leading spaces removed.
+const char* nextToken(const char* s, String& tok) {
+    tok = "";
+    while (*s == ' ') s++;
+    if (*s == '"') {
+        s++;
+        while (*s && *s != '"') tok += *s++;
+        if (*s == '"') s++;
+    } else {
+        while (*s && *s != ' ') tok += *s++;
+    }
+    while (*s == ' ') s++;
+    return s;
+}
+
+void printHelp() {
+    Serial.println("commands:");
+    Serial.println("  wifi <ssid> <pass>   save WiFi and connect (quote SSIDs with spaces)");
+    Serial.println("  wifi clear           forget WiFi");
+    Serial.println("  name <name>          set node name");
+    Serial.println("  link <secret>        set LAN-link secret (min 8 chars)");
+    Serial.println("  link off             disable the LAN link");
+    Serial.println("  txpower <dBm>        set TX power -9..22 (saved)");
+    Serial.println("  rfmute on|off        ignore RF receptions (bench test, saved)");
+    Serial.println("  repeat on|off        enable / disable repeating (saved)");
+    Serial.println("  pair                 open pairing window (or press PRG)");
+    Serial.println("  pair ok | pair no    accept / reject the pending pairing");
+    Serial.println("  admins               list admin keys");
+    Serial.println("  unpair               forget admins, contacts and mail");
+    Serial.println("  mbox                 mailbox state");
+    Serial.println("  status               show status");
+}
+
+void cmdWifi(const char* args) {
+    String ssid;
+    const char* rest = nextToken(args, ssid);
+    if (ssid == "clear") {
+        putString("wifi_ssid", "");
+        putString("wifi_pass", "");
+        g_ssid = "";
+        g_pass = "";
+        WiFi.disconnect(true);
+        g_wifiStarted = false;
+        Serial.println("ok wifi cleared");
+        return;
+    }
+    if (ssid.length() == 0 || ssid.length() > 32) {
+        Serial.println("err usage: wifi <ssid> <pass>");
+        return;
+    }
+    String pass = rest;
+    if (pass.length() > 63) {
+        Serial.println("err password too long");
+        return;
+    }
+    if (!putString("wifi_ssid", ssid) || !putString("wifi_pass", pass)) {
+        Serial.println("err could not save to NVS");
+        return;
+    }
+    g_ssid = ssid;
+    g_pass = pass;
+    WiFi.disconnect(true);
+    startWifi();
+    Serial.printf("ok wifi ssid=%s saved, connecting\n", ssid.c_str());
+}
+
+void cmdName(const char* args) {
+    String name = args;
+    name.trim();
+    if (setNodeName(name)) {
+        Serial.printf("ok name=%s (sent with the next advert)\n", name.c_str());
+    } else {
+        Serial.printf("err name must be 1..%u chars (or save failed)\n", (unsigned)MAX_NODE_NAME);
+    }
+}
+
+void cmdLink(const char* args) {
+    String secret = args;
+    secret.trim();
+    if (secret.length() == 0) {
+        Serial.println("err usage: link <secret> | link off");
+        return;
+    }
+    if (secret == "off") secret = "";
+    bool ok = setLinkSecret(secret);
+    secret = String();
+    if (!ok) {
+        Serial.println("err secret must be at least 8 chars (or NVS failed)");
+        return;
+    }
+    Serial.println(lanlink::enabled() ? "ok link secret set" : "ok link off");
+}
+
+void cmdTxPower(const char* args) {
+    String v = args; v.trim();
+    if (v.length() == 0) {
+        Serial.println("err usage: txpower <dBm, -9..22>");
+        return;
+    }
+    int dbm = v.toInt();
+    Serial.printf(setTxPower(dbm) ? "ok txpower=%d (saved)\n" : "err txpower must be -9..22\n", dbm);
+}
+
+void cmdOnOff(const char* args, const char* what, bool (*setter)(bool)) {
+    String v = args; v.trim();
+    if (v != "on" && v != "off") {
+        Serial.printf("err usage: %s on|off\n", what);
+        return;
+    }
+    bool ok = setter(v == "on");
+    Serial.printf("%s %s=%s\n", ok ? "ok" : "err", what, v.c_str());
+}
+
+void cmdPair(const char* args) {
+    String v = args; v.trim();
+    if (v.length() == 0) {
+        homeadmin::openPairWindow();
+        Serial.println("ok pairing window open for 120 s");
+    } else if (v == "ok") {
+        Serial.println(homeadmin::confirmPending() ? "ok paired" : "err no pending pairing request");
+    } else if (v == "no") {
+        homeadmin::rejectPending();
+        Serial.println("ok pending pairing rejected");
+    } else {
+        Serial.println("err usage: pair | pair ok | pair no");
+    }
+}
+
+void cmdStatus() {
+    printStatusLine();
+    Serial.printf("wifi %s ssid=%s\n", wifiSummary().c_str(),
+                  g_ssid.length() ? g_ssid.c_str() : "-");
+    Serial.printf("companion tcp=%u client=%s queued=%u\n", (unsigned)companion::kTcpPort,
+                  companion::clientConnected() ? "yes" : "no",
+                  (unsigned)companion::queuedMessages());
+    lanlink::printDetails();
+    if (g_mesh && g_mesh->rfMute()) Serial.println("rfmute on");
+    Serial.printf("repeat %s txpower=%d\n", g_mesh && g_mesh->isRepeaterMode() ? "on" : "off", txPower());
+    homeadmin::printAdmins();
+    mailbox::printDetails();
+}
+
+void handleLine(char* line) {
+    String cmd;
+    const char* args = nextToken(line, cmd);
+    if (cmd.length() == 0) return;
+    if (cmd == "wifi") cmdWifi(args);
+    else if (cmd == "name") cmdName(args);
+    else if (cmd == "link") cmdLink(args);
+    else if (cmd == "status") cmdStatus();
+    else if (cmd == "txpower") cmdTxPower(args);
+    else if (cmd == "rfmute") cmdOnOff(args, "rfmute", setRfMute);
+    else if (cmd == "repeat") cmdOnOff(args, "repeat", setRepeat);
+    else if (cmd == "pair") cmdPair(args);
+    else if (cmd == "admins") homeadmin::printAdmins();
+    else if (cmd == "unpair") { homeadmin::unpairAll(); Serial.println("ok unpaired"); }
+    else if (cmd == "mbox") mailbox::printDetails();
+    else if (cmd == "help") printHelp();
+    else Serial.println("err unknown command (try help)");
+}
+
+void pollSerial() {
+    while (Serial.available() > 0) {
+        int c = Serial.read();
+        if (c < 0) break;
+        if (c == '\r' || c == '\n') {
+            if (g_lineOverflow) {
+                Serial.println("err line too long");
+            } else if (g_lineLen > 0) {
+                g_line[g_lineLen] = '\0';
+                handleLine(g_line);
+            }
+            g_lineLen = 0;
+            g_lineOverflow = false;
+            // The line may hold a password; wipe it.
+            memset(g_line, 0, sizeof(g_line));
+        } else if (g_lineLen < kLineMax) {
+            g_line[g_lineLen++] = (char)c;
+        } else {
+            g_lineOverflow = true;
+        }
+    }
+}
+
+void pollWifi() {
+    bool connected = WiFi.status() == WL_CONNECTED;
+    if (connected && !g_wasConnected) {
+        Serial.printf("wifi connected ip=%s\n", WiFi.localIP().toString().c_str());
+        // No RTC on the Heltec: take wall-clock time from NTP so message
+        // and contact timestamps are real. SET_DEVICE_TIME from the app
+        // overrides it.
+        configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+        companion::startServer();
+    } else if (!connected && g_wasConnected) {
+        Serial.println("wifi disconnected");
+    }
+    g_wasConnected = connected;
+    // WiFi.setAutoReconnect handles drops; this restarts a join that
+    // never succeeded (wrong password, AP down at boot).
+    if (!connected && g_ssid.length() > 0 && millis() - g_lastWifiAttempt >= kWifiRetryMs) {
+        WiFi.disconnect();
+        startWifi();
+    }
+}
+
+}  // namespace
+
+void begin(MeshCore* mesh) {
+    g_mesh = mesh;
+    {
+        Preferences prefs;
+        if (prefs.begin(kNs, true)) {
+            if (mesh && prefs.getString("rfmute", "0") == "1") {
+                mesh->setRfMute(true);
+                Serial.println("rfmute on (saved): ignoring RF receptions");
+            }
+            if (mesh && prefs.getString("repeat", "1") == "0") {
+                mesh->setRepeaterMode(false);
+                Serial.println("repeat off (saved)");
+            }
+            String tx = prefs.getString("txpower", "");
+            if (mesh && tx.length() > 0) {
+                int dbm = tx.toInt();
+                if (dbm >= -9 && dbm <= 22) {
+                    mesh->getRadio()->setTxPower((int8_t)dbm);
+                    Serial.printf("txpower %d (saved)\n", dbm);
+                }
+            }
+            prefs.end();
+        }
+    }
+    loadWifi();
+    if (g_ssid.length() > 0) {
+        Serial.printf("wifi joining ssid=%s\n", g_ssid.c_str());
+        startWifi();
+    } else {
+        Serial.println("wifi not configured (use: wifi <ssid> <pass>)");
+    }
+}
+
+void loop() {
+    pollSerial();
+    pollWifi();
+}
+
+bool setNodeName(const String& name) {
+    if (!g_mesh || name.length() == 0 || name.length() > MAX_NODE_NAME) return false;
+    for (size_t i = 0; i < name.length(); i++) {
+        char c = name[i];
+        if (c < 0x20 || c > 0x7E) return false;
+    }
+    Identity& id = const_cast<Identity&>(g_mesh->getIdentity());
+    return id.setNodeName(name.c_str());
+}
+
+bool setTxPower(int dbm) {
+    if (!g_mesh || dbm < -9 || dbm > 22) return false;
+    if (g_mesh->getRadio()->setTxPower((int8_t)dbm) != RadioResult::OK) return false;
+    return putString("txpower", String(dbm));
+}
+
+int txPower() { return g_mesh ? g_mesh->getRadio()->getConfig().txPower : 0; }
+
+bool setRfMute(bool on) {
+    if (!g_mesh) return false;
+    g_mesh->setRfMute(on);
+    return putString("rfmute", on ? "1" : "0");
+}
+
+bool setRepeat(bool on) {
+    if (!g_mesh) return false;
+    g_mesh->setRepeaterMode(on);
+    return putString("repeat", on ? "1" : "0");
+}
+
+bool setLinkSecret(const String& secret) { return lanlink::setSecret(secret); }
+
+String statusText() {
+    if (!g_mesh) return "radio=fail";
+    char buf[240];
+    const Radio* r = g_mesh->getRadio();
+    snprintf(buf, sizeof(buf),
+             "name=%s rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu repeat=%s rfmute=%s "
+             "txpower=%d wifi=%s link=%s mbox=%u away=%s admins=%u",
+             g_mesh->getIdentity().getNodeName(), (unsigned long)g_mesh->getRxCount(),
+             (unsigned long)g_mesh->getTxCount(), (unsigned)g_mesh->getNodes().size(),
+             r->getLastRSSI(), r->getLastSNR(), (unsigned long)(millis() / 1000),
+             g_mesh->isRepeaterMode() ? "on" : "off", g_mesh->rfMute() ? "on" : "off", txPower(),
+             wifiSummary().c_str(), lanlink::summary().c_str(), (unsigned)mailbox::count(),
+             mailbox::ownerAway() ? "yes" : "no", (unsigned)homeadmin::adminCount());
+    return String(buf);
+}
+
+bool wifiConnected() { return WiFi.status() == WL_CONNECTED; }
+
+String wifiSummary() {
+    if (WiFi.status() == WL_CONNECTED) return WiFi.localIP().toString();
+    if (g_ssid.length() == 0) return "off";
+    return "join";
+}
+
+void printStatusLine() {
+    if (!g_mesh) {
+        Serial.println("status radio=fail");
+        return;
+    }
+    const Radio* r = g_mesh->getRadio();
+    Serial.printf("status rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu link=%s\n",
+                  (unsigned long)g_mesh->getRxCount(), (unsigned long)g_mesh->getTxCount(),
+                  (unsigned)g_mesh->getNodes().size(), r->getLastRSSI(), r->getLastSNR(),
+                  (unsigned long)(millis() / 1000), lanlink::summary().c_str());
+}
+
+}  // namespace homecfg

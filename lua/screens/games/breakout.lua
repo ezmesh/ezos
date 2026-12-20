@@ -332,7 +332,7 @@ end
 
 local function draw_hud(d)
     d.fill_rect(0, 0, SCREEN_W, HUD_H, HUD_BG)
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     local fh = theme.font_height()
     local ty = (HUD_H - fh) // 2
 
@@ -362,13 +362,13 @@ local function draw_banner(d, title, subtitle)
     local band_y = PLAYFIELD_TOP + (PLAYFIELD_H - band_h) // 2
     d.fill_rect(0, band_y, SCREEN_W, band_h, BANNER_BG)
 
-    theme.set_font("medium_aa")
+    theme.set_font("ark12")
     local fh = theme.font_height()
     local tw = theme.text_width(title)
     d.draw_text((SCREEN_W - tw) // 2, band_y + 14, title, BANNER_FG)
 
     if subtitle then
-        theme.set_font("small_aa")
+        theme.set_font("ark12")
         local sh = theme.font_height()
         local sw = theme.text_width(subtitle)
         d.draw_text((SCREEN_W - sw) // 2, band_y + 14 + fh + 6, subtitle, HUD_DIM)
@@ -413,7 +413,7 @@ if not node_mod.handler("breakout_view") then
                 -- Top-5 board under the banner. Fits in the band below
                 -- the subtitle so the layout stays on-screen without
                 -- needing a separate dialog.
-                theme.set_font("tiny_aa")
+                theme.set_font("ark10")
                 local rows = highscores.format(HS_KEY, function(i, h)
                     return string.format("%d.  %6d   L%d", i, h.score, h.extra)
                 end)

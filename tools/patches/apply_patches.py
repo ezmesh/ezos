@@ -18,12 +18,23 @@ Hooked from platformio.ini via:
 To add a new patch: write a `_patch_<lib>_<area>(env)` function that
 locates the file, checks for the marker, and edits if absent. Then
 call it from `apply_patches(env)`.
+
+If a patch's anchor is missing and the file does not already contain
+an equivalent upstream fix, `_fail()` stops the build. A warning alone
+let CI ship firmware without the fix whenever a library update moved
+the code.
 """
 
 import os
 import sys
 
 Import("env")  # noqa: F821  (PlatformIO injects this)
+
+
+def _fail(msg):
+    """Abort the build: a required library patch could not be applied."""
+    sys.stderr.write(f"[apply_patches] ERROR: {msg}\n")
+    env.Exit(1)  # noqa: F821
 
 
 def _libdeps_root(env):
@@ -70,12 +81,11 @@ def _patch_lgfx_alpha_null_check(env):
         "p->lineBuffer);\n"
     )
     if needle not in src:
-        sys.stderr.write(
-            "[apply_patches] LGFX alpha guard: anchor not found in "
+        _fail(
+            "LGFX alpha guard: anchor not found in "
             f"{path} -- upstream code shape changed; review and update "
-            "the patch.\n"
+            "the patch (or teach it to recognise an upstream fix)."
         )
-        return
 
     replacement = (
         "        if (p->lineBuffer == nullptr)\n"
@@ -100,8 +110,43 @@ def _patch_lgfx_alpha_null_check(env):
     print(f"[apply_patches] applied LGFX alpha-null-check to {path}")
 
 
+def _patch_esp32lua_string_include(env):
+    """
+    Esp32Lua: include <string> in Lua.h.
+
+    Lua.h uses std::string but never includes <string>; on Arduino-ESP32
+    2.x it arrived transitively through <Print.h>. Arduino-ESP32 3.x
+    trimmed those includes, so the library stops compiling.
+    """
+    path = os.path.join(_libdeps_root(env), "Esp32Lua", "include", "Lua.h")
+    if not os.path.isfile(path):
+        return
+
+    with open(path, "r", encoding="utf-8") as f:
+        src = f.read()
+
+    marker = "// ezOS patch: Lua.h needs <string>"
+    if marker in src:
+        return
+
+    if "#include <string>" in src:
+        return  # upstream now includes <string> itself
+
+    needle = "#include <vector>\n"
+    if needle not in src:
+        _fail(
+            "Esp32Lua <string>: anchor not found in "
+            f"{path} -- upstream code shape changed; review the patch."
+        )
+
+    src = src.replace(needle, needle + marker + "\n#include <string>\n", 1)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src)
+
+
 def apply_patches(env):
     _patch_lgfx_alpha_null_check(env)
+    _patch_esp32lua_string_include(env)
 
 
 apply_patches(env)  # noqa: F821

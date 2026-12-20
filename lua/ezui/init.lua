@@ -42,6 +42,12 @@ ui.title_bar   = widgets.title_bar
 ui.spinner     = widgets.spinner
 ui.slider      = widgets.slider
 ui.rich_text   = widgets.rich_text
+ui.section_label = widgets.section_label
+ui.tabs        = widgets.tabs
+ui.counter     = widgets.counter
+ui.badge       = widgets.badge
+ui.empty_state = widgets.empty_state
+ui.hint_bar    = widgets.hint_bar
 
 -- Markdown renderer (exposes ui.markdown). Loaded lazily so screens that
 -- don't use it don't pay the parser's load cost.

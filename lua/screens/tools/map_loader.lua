@@ -13,7 +13,7 @@ local ui         = require("ezui")
 local screen_mod = require("ezui.screen")
 
 local MAPS_DIR     = "/sd/maps/"
-local DEFAULT_PREF = "map_default_archive"
+local DEFAULT_PREF = require("util.map_prefs").DEFAULT_KEY
 
 local Loader = { title = "Maps" }
 
@@ -84,7 +84,8 @@ local function show_archive_menu(loader, path, name)
     end
 
     function MenuDef:handle_key(k)
-        if k.character == "q" or k.special == "ESCAPE" then
+        if k.character == "q" or k.special == "ESCAPE"
+            or k.special == "BACKSPACE" then
             return "pop"
         end
         return nil
@@ -159,7 +160,7 @@ function Loader:build(state)
         items[#items + 1] = ui.padding({ 8, 12, 12, 12 },
             ui.text_widget(
                 "Insert an SD card with .tdmap archives under " .. MAPS_DIR .. ".",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end
@@ -173,7 +174,7 @@ function Loader:build(state)
             ui.text_widget(
                 "Generate one with tools/maps/pmtiles_to_tdmap.py and copy it to "
                 .. MAPS_DIR .. ".",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end
@@ -201,10 +202,8 @@ function Loader:build(state)
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows))
 
-    items[#items + 1] = ui.padding({ 4, 8, 2, 8 },
-        ui.text_widget("ENTER: open  |  M: actions",
-            { color = "TEXT_MUTED", font = "tiny_aa" })
-    )
+    items[#items + 1] = ui.hint_bar({ { "enter", "open" }, { "M", "actions" },
+        { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end

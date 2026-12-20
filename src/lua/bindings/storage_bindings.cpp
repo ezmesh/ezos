@@ -11,12 +11,13 @@
 #include <SD.h>
 #include <SPI.h>
 #include <Preferences.h>
-#include <ArduinoJson.h>
+#include "json_codec.h"
 #include <nvs.h>
 
 // @module ez.storage
 // @brief File I/O for internal flash (LittleFS) and SD card
 // @description
+// File paths containing NUL bytes or parent (..) components are rejected.
 // Mount points:
 //   /sd/  - SD card (removable, for maps, logs, large files)
 //   /fs/  - LittleFS internal flash (for user data)
@@ -38,6 +39,18 @@ static const char* MOUNT_FS = "/fs";
 static const char* MOUNT_IMG = "/img";
 
 static bool initSD() { return SDManager::ensureMounted(); }
+
+// Push a byte count. Lua here is built with LUA_32BITS, so lua_Integer is
+// 32-bit and an SD card over 2 GiB would wrap (a 32 GB card read as
+// 1.37 GB). Values that fit stay integers; larger ones become floats,
+// exact to a few KiB at card sizes.
+static void pushBytes(lua_State* L, uint64_t bytes) {
+    if (bytes <= (uint64_t)LUA_MAXINTEGER) {
+        lua_pushinteger(L, (lua_Integer)bytes);
+    } else {
+        lua_pushnumber(L, (lua_Number)bytes);
+    }
+}
 
 // RAII lock that's held only for SD operations. LittleFS calls construct
 // a no-op instance and pay nothing. Used by every LUA_FUNCTION that
@@ -75,9 +88,27 @@ static void ensurePrefs() {
 // Filesystem type enum
 enum class FSType { SD_CARD, LITTLEFS, EMBEDDED, VIRTUAL_ROOT, INVALID };
 
+// Preserve Lua's byte length before any filesystem C-string conversion.
+static const char* checkStoragePath(lua_State* L, int arg) {
+    size_t len;
+    const char* path = luaL_checklstring(L, arg, &len);
+    if (memchr(path, '\0', len)) return ""; // Existing invalid-path result
+    return path;
+}
+
 // Helper to determine which filesystem to use based on path
 // Returns filesystem type and adjusts path for the underlying FS
 static FSType getFSType(const char* path, const char** adjustedPath) {
+    // Reject complete parent components, including FAT's backslash separator.
+    for (const char* start = path; *start;) {
+        const char* end = start;
+        while (*end && *end != '/' && *end != '\\') ++end;
+        if (end - start == 2 && start[0] == '.' && start[1] == '.') {
+            *adjustedPath = path;
+            return FSType::INVALID;
+        }
+        start = *end ? end + 1 : end;
+    }
     // Virtual root - list mount points
     if (strcmp(path, "/") == 0) {
         *adjustedPath = "/";
@@ -163,7 +194,7 @@ static fs::FS* getFS(const char* path, const char** adjustedPath) {
 // @end
 LUA_FUNCTION(l_storage_read_bytes) {
     LUA_CHECK_ARGC(L, 3);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
     lua_Integer offset = luaL_checkinteger(L, 2);
     lua_Integer length = luaL_checkinteger(L, 3);
 
@@ -271,7 +302,7 @@ LUA_FUNCTION(l_storage_read_bytes) {
 // @end
 LUA_FUNCTION(l_storage_file_size) {
     LUA_CHECK_ARGC(L, 1);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
 
     const char* adjustedPath;
     fs::FS* fs = getFS(path, &adjustedPath);
@@ -311,7 +342,7 @@ LUA_FUNCTION(l_storage_file_size) {
 // @end
 LUA_FUNCTION(l_storage_read_file) {
     LUA_CHECK_ARGC(L, 1);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
 
     const char* adjustedPath;
     FSType fsType = getFSType(path, &adjustedPath);
@@ -395,7 +426,7 @@ LUA_FUNCTION(l_storage_read_file) {
 // @end
 LUA_FUNCTION(l_storage_write_file) {
     LUA_CHECK_ARGC(L, 2);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
     size_t len;
     const char* content = luaL_checklstring(L, 2, &len);
 
@@ -443,7 +474,7 @@ LUA_FUNCTION(l_storage_write_file) {
 // @end
 LUA_FUNCTION(l_storage_append_file) {
     LUA_CHECK_ARGC(L, 2);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
     size_t len;
     const char* content = luaL_checklstring(L, 2, &len);
 
@@ -476,6 +507,81 @@ LUA_FUNCTION(l_storage_append_file) {
     return 1;
 }
 
+// @lua ez.storage.write_at(path, offset, data) -> boolean
+// @brief Patch bytes at a specific offset in an existing file
+// @description Opens the file in read/write mode, seeks to `offset`, and
+// writes `data` over the existing bytes. The file must already exist and
+// already cover `offset + #data` bytes; this binding never extends the
+// file. Useful for patching headers (e.g. flipping a closed-flag byte)
+// without reading the whole file into RAM. Mirrors the remote-control
+// protocol's WRITE_AT command (0x0B).
+// @param path File path (prefix /sd/ for SD card)
+// @param offset Byte offset to start writing at (0-based)
+// @param data Bytes to write
+// @return true if successful, or false with error message
+// @example
+// -- Flip header byte 6 from 0x00 to 0x01 without rewriting the file.
+// ez.storage.write_at("/sd/tracks/0.eztrack", 6, string.char(0x01))
+// @end
+LUA_FUNCTION(l_storage_write_at) {
+    LUA_CHECK_ARGC(L, 3);
+    const char* path = checkStoragePath(L, 1);
+    lua_Integer offset = luaL_checkinteger(L, 2);
+    size_t len;
+    const char* data = luaL_checklstring(L, 3, &len);
+
+    if (offset < 0) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "offset must be >= 0");
+        return 2;
+    }
+
+    const char* adjustedPath;
+    fs::FS* fs = getFS(path, &adjustedPath);
+    if (!fs) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "SD card not available");
+        return 2;
+    }
+    SDOpScope sdLock(fs);
+
+    // "r+" = open existing for read+write without truncating; refuses to
+    // create the file. We don't want to silently extend a missing file
+    // into one full of garbage bytes.
+    File file = openWithRetry(fs, adjustedPath, "r+");
+    if (!file) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "Cannot open file");
+        return 2;
+    }
+
+    if ((size_t)offset + len > file.size()) {
+        file.close();
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "offset + len past end of file");
+        return 2;
+    }
+
+    if (!file.seek((uint32_t)offset)) {
+        file.close();
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "seek failed");
+        return 2;
+    }
+
+    size_t written = file.write((const uint8_t*)data, len);
+    file.close();
+
+    if (written != len) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "Write incomplete");
+        return 2;
+    }
+
+    lua_pushboolean(L, true);
+    return 1;
+}
+
 // @lua ez.storage.exists(path) -> boolean
 // @brief Check if file or directory exists
 // @description Checks whether a file or directory exists at the given path.
@@ -491,7 +597,7 @@ LUA_FUNCTION(l_storage_append_file) {
 // @end
 LUA_FUNCTION(l_storage_exists) {
     LUA_CHECK_ARGC(L, 1);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
 
     const char* adjustedPath;
     FSType fsType = getFSType(path, &adjustedPath);
@@ -562,7 +668,7 @@ LUA_FUNCTION(l_storage_exists) {
 // @end
 LUA_FUNCTION(l_storage_remove) {
     LUA_CHECK_ARGC(L, 1);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
 
     const char* adjustedPath;
     fs::FS* fs = getFS(path, &adjustedPath);
@@ -592,8 +698,8 @@ LUA_FUNCTION(l_storage_remove) {
 // @end
 LUA_FUNCTION(l_storage_rename) {
     LUA_CHECK_ARGC(L, 2);
-    const char* oldPath = luaL_checkstring(L, 1);
-    const char* newPath = luaL_checkstring(L, 2);
+    const char* oldPath = checkStoragePath(L, 1);
+    const char* newPath = checkStoragePath(L, 2);
 
     const char* adjustedOld;
     const char* adjustedNew;
@@ -622,7 +728,7 @@ LUA_FUNCTION(l_storage_rename) {
 // @end
 LUA_FUNCTION(l_storage_mkdir) {
     LUA_CHECK_ARGC(L, 1);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
 
     const char* adjustedPath;
     fs::FS* fs = getFS(path, &adjustedPath);
@@ -652,7 +758,7 @@ LUA_FUNCTION(l_storage_mkdir) {
 // @end
 LUA_FUNCTION(l_storage_rmdir) {
     LUA_CHECK_ARGC(L, 1);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
 
     const char* adjustedPath;
     fs::FS* fs = getFS(path, &adjustedPath);
@@ -756,7 +862,7 @@ static void listEmbeddedDir(lua_State* L, const char* dirPath, int& idx) {
 }
 
 LUA_FUNCTION(l_storage_list_dir) {
-    const char* path = lua_gettop(L) >= 1 ? luaL_checkstring(L, 1) : "/";
+    const char* path = lua_gettop(L) >= 1 ? checkStoragePath(L, 1) : "/";
 
     const char* adjustedPath;
     FSType fsType = getFSType(path, &adjustedPath);
@@ -1016,12 +1122,12 @@ LUA_FUNCTION(l_storage_list_prefs) {
     int index = 0;
 
     // The ESP32 Preferences library opens NVS in the "nvs" partition
-    // and its own namespace (here "lua_storage"). Older arduino-esp32
-    // (ESP-IDF 4.x) exposes the iterator via a return value rather
-    // than an out-param, so advance with `nvs_entry_next(it)` returning
-    // the next iterator.
-    nvs_iterator_t it = nvs_entry_find("nvs", "lua_storage", NVS_TYPE_ANY);
-    while (it != nullptr) {
+    // and its own namespace (here "lua_storage"). ESP-IDF 5 returns the
+    // iterator through an out-param and nvs_entry_next() advances it in
+    // place; it must be released even after a partial walk.
+    nvs_iterator_t it = nullptr;
+    esp_err_t res = nvs_entry_find("nvs", "lua_storage", NVS_TYPE_ANY, &it);
+    while (res == ESP_OK && it != nullptr) {
         nvs_entry_info_t info;
         nvs_entry_info(it, &info);
 
@@ -1052,9 +1158,9 @@ LUA_FUNCTION(l_storage_list_prefs) {
         lua_setfield(L, -2, "type");
         lua_rawseti(L, -2, ++index);
 
-        it = nvs_entry_next(it);
+        res = nvs_entry_next(&it);
     }
-    // No release needed when the iterator has already walked to NULL.
+    nvs_release_iterator(it);  // Safe on NULL
     return 1;
 }
 
@@ -1076,11 +1182,44 @@ LUA_FUNCTION(l_storage_is_sd_available) {
     return 1;
 }
 
+// @lua ez.storage.format_sd(force?) -> boolean, string
+// @brief Format an SD card that has no readable filesystem
+// @description Creates a FAT filesystem (FAT32 on cards over 2 GB) on a
+// card that FatFs cannot mount -- a blank card, an exFAT card, or one with
+// a corrupted boot sector -- and mounts it at /sd. A card that already
+// mounts is never touched: the call returns false with "already
+// formatted". Pass force=true to reformat a readable card anyway (remote
+// tool / recovery only; erases the card). The call blocks for up to a
+// minute on large cards. Everything on the card is lost.
+// @param force Optional; true reformats even a readable card
+// @return true on success; false and a reason ("already formatted",
+// "no card or format failed") otherwise
+// @example
+// local ok, err = ez.storage.format_sd()
+// if not ok then print("format: " .. err) end
+// @end
+LUA_FUNCTION(l_storage_format_sd) {
+    bool force = lua_toboolean(L, 1);
+    switch (SDManager::formatUnreadable(force)) {
+        case SDManager::FormatResult::Formatted:
+            lua_pushboolean(L, true);
+            return 1;
+        case SDManager::FormatResult::AlreadyReadable:
+            lua_pushboolean(L, false);
+            lua_pushstring(L, "already formatted");
+            return 2;
+        default:
+            lua_pushboolean(L, false);
+            lua_pushstring(L, "no card or format failed");
+            return 2;
+    }
+}
+
 // @lua ez.storage.get_sd_info() -> table
 // @brief Get SD card info
 // @description Returns information about the SD card including capacity, used
 // space, and card type. Returns nil if SD card is not available.
-// @return Table with total_bytes, used_bytes, free_bytes, card_type, or nil
+// @return Table with total_bytes, used_bytes, free_bytes, card_type, card_bytes (raw card capacity), or nil
 // @example
 // local info = ez.storage.get_sd_info()
 // if info then
@@ -1097,17 +1236,21 @@ LUA_FUNCTION(l_storage_get_sd_info) {
 
     lua_newtable(L);
 
-    lua_pushinteger(L, SD.totalBytes());
+    pushBytes(L, SD.totalBytes());
     lua_setfield(L, -2, "total_bytes");
 
-    lua_pushinteger(L, SD.usedBytes());
+    pushBytes(L, SD.usedBytes());
     lua_setfield(L, -2, "used_bytes");
 
-    lua_pushinteger(L, SD.totalBytes() - SD.usedBytes());
+    pushBytes(L, SD.totalBytes() - SD.usedBytes());
     lua_setfield(L, -2, "free_bytes");
 
     lua_pushinteger(L, SD.cardType());
     lua_setfield(L, -2, "card_type");
+
+    // Raw card capacity, independent of the filesystem on it.
+    pushBytes(L, SD.cardSize());
+    lua_setfield(L, -2, "card_bytes");
 
     return 1;
 }
@@ -1138,107 +1281,6 @@ LUA_FUNCTION(l_storage_get_flash_info) {
     return 1;
 }
 
-// Helper: Convert Lua value to JSON
-static void luaToJson(lua_State* L, int idx, JsonVariant json);
-static void luaTableToJson(lua_State* L, int idx, JsonVariant json) {
-    // Check if array or object by looking at keys
-    bool isArray = true;
-    lua_Integer maxIdx = 0;
-
-    lua_pushnil(L);
-    while (lua_next(L, idx) != 0) {
-        if (lua_type(L, -2) != LUA_TNUMBER || !lua_isinteger(L, -2)) {
-            isArray = false;
-            lua_pop(L, 2);
-            break;
-        }
-        lua_Integer i = lua_tointeger(L, -2);
-        if (i > maxIdx) maxIdx = i;
-        lua_pop(L, 1);
-    }
-
-    if (isArray && maxIdx > 0) {
-        JsonArray arr = json.to<JsonArray>();
-        for (lua_Integer i = 1; i <= maxIdx; i++) {
-            lua_rawgeti(L, idx, i);
-            JsonVariant elem = arr.add<JsonVariant>();
-            luaToJson(L, lua_gettop(L), elem);
-            lua_pop(L, 1);
-        }
-    } else {
-        JsonObject obj = json.to<JsonObject>();
-        lua_pushnil(L);
-        while (lua_next(L, idx) != 0) {
-            const char* key = lua_tostring(L, -2);
-            if (key) {
-                JsonVariant val = obj[key].to<JsonVariant>();
-                luaToJson(L, lua_gettop(L), val);
-            }
-            lua_pop(L, 1);
-        }
-    }
-}
-
-static void luaToJson(lua_State* L, int idx, JsonVariant json) {
-    int absIdx = lua_absindex(L, idx);
-    switch (lua_type(L, absIdx)) {
-        case LUA_TNIL:
-            json.set(nullptr);
-            break;
-        case LUA_TBOOLEAN:
-            json.set(lua_toboolean(L, absIdx) != 0);
-            break;
-        case LUA_TNUMBER:
-            if (lua_isinteger(L, absIdx)) {
-                json.set(lua_tointeger(L, absIdx));
-            } else {
-                json.set(lua_tonumber(L, absIdx));
-            }
-            break;
-        case LUA_TSTRING:
-            json.set(lua_tostring(L, absIdx));
-            break;
-        case LUA_TTABLE:
-            luaTableToJson(L, absIdx, json);
-            break;
-        default:
-            json.set(nullptr);
-            break;
-    }
-}
-
-// Helper: Convert JSON to Lua value
-static void jsonToLua(lua_State* L, JsonVariantConst json) {
-    if (json.isNull()) {
-        lua_pushnil(L);
-    } else if (json.is<bool>()) {
-        lua_pushboolean(L, json.as<bool>());
-    } else if (json.is<long long>()) {
-        lua_pushinteger(L, json.as<long long>());
-    } else if (json.is<double>()) {
-        lua_pushnumber(L, json.as<double>());
-    } else if (json.is<const char*>()) {
-        lua_pushstring(L, json.as<const char*>());
-    } else if (json.is<JsonArrayConst>()) {
-        JsonArrayConst arr = json.as<JsonArrayConst>();
-        lua_createtable(L, arr.size(), 0);
-        int i = 1;
-        for (JsonVariantConst elem : arr) {
-            jsonToLua(L, elem);
-            lua_rawseti(L, -2, i++);
-        }
-    } else if (json.is<JsonObjectConst>()) {
-        JsonObjectConst obj = json.as<JsonObjectConst>();
-        lua_createtable(L, 0, obj.size());
-        for (JsonPairConst kv : obj) {
-            jsonToLua(L, kv.value());
-            lua_setfield(L, -2, kv.key().c_str());
-        }
-    } else {
-        lua_pushnil(L);
-    }
-}
-
 // @lua ez.storage.json_encode(value) -> string
 // @brief Encode Lua value to JSON string
 // @description Converts a Lua value to a JSON string. Supports tables (converted
@@ -1256,16 +1298,7 @@ static void jsonToLua(lua_State* L, JsonVariantConst json) {
 // ez.storage.write_file("/save.json", json)
 // @end
 LUA_FUNCTION(l_storage_json_encode) {
-    LUA_CHECK_ARGC(L, 1);
-
-    JsonDocument doc;
-    JsonVariant root = doc.to<JsonVariant>();
-    luaToJson(L, 1, root);
-
-    String output;
-    serializeJson(doc, output);
-    lua_pushstring(L, output.c_str());
-    return 1;
+    return luaJsonEncode(L);
 }
 
 // @lua ez.storage.json_decode(json_string) -> value
@@ -1285,20 +1318,7 @@ LUA_FUNCTION(l_storage_json_encode) {
 // end
 // @end
 LUA_FUNCTION(l_storage_json_decode) {
-    LUA_CHECK_ARGC(L, 1);
-    const char* json = luaL_checkstring(L, 1);
-
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, json);
-
-    if (err) {
-        lua_pushnil(L);
-        lua_pushstring(L, err.c_str());
-        return 2;
-    }
-
-    jsonToLua(L, doc.as<JsonVariantConst>());
-    return 1;
+    return luaJsonDecode(L);
 }
 
 // @lua ez.storage.copy_file(src, dst) -> boolean
@@ -1317,8 +1337,8 @@ LUA_FUNCTION(l_storage_json_decode) {
 // @end
 LUA_FUNCTION(l_storage_copy_file) {
     LUA_CHECK_ARGC(L, 2);
-    const char* src = luaL_checkstring(L, 1);
-    const char* dst = luaL_checkstring(L, 2);
+    const char* src = checkStoragePath(L, 1);
+    const char* dst = checkStoragePath(L, 2);
 
     const char* srcPath;
     const char* dstPath;
@@ -1389,7 +1409,7 @@ LUA_FUNCTION(l_storage_get_free_space) {
         }
         SDOpScope sdLock(&SD);
         uint64_t freeSpace = SD.totalBytes() - SD.usedBytes();
-        lua_pushinteger(L, (lua_Integer)freeSpace);
+        pushBytes(L, freeSpace);
     } else {
         size_t totalBytes = LittleFS.totalBytes();
         size_t usedBytes = LittleFS.usedBytes();
@@ -1460,7 +1480,7 @@ LUA_FUNCTION(l_storage_list_embedded) {
 // @end
 LUA_FUNCTION(l_storage_read_embedded) {
     LUA_CHECK_ARGC(L, 1);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
 
     size_t size = 0;
     const char* content = embedded_lua::get_script(path, &size);
@@ -1487,7 +1507,7 @@ LUA_FUNCTION(l_storage_read_embedded) {
 // @end
 LUA_FUNCTION(l_storage_is_embedded) {
     LUA_CHECK_ARGC(L, 1);
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkStoragePath(L, 1);
 
     const char* content = embedded_lua::get_script(path, nullptr);
     lua_pushboolean(L, content != nullptr);
@@ -1502,6 +1522,7 @@ static const luaL_Reg storage_funcs[] = {
     {"file_size",        l_storage_file_size},
     {"write_file",      l_storage_write_file},
     {"append_file",     l_storage_append_file},
+    {"write_at",        l_storage_write_at},
     {"exists",          l_storage_exists},
     {"remove",          l_storage_remove},
     {"rename",          l_storage_rename},
@@ -1515,6 +1536,7 @@ static const luaL_Reg storage_funcs[] = {
     {"clear_prefs",     l_storage_clear_prefs},
     {"is_sd_available", l_storage_is_sd_available},
     {"get_sd_info",     l_storage_get_sd_info},
+    {"format_sd",       l_storage_format_sd},
     {"get_flash_info",  l_storage_get_flash_info},
     {"json_encode",     l_storage_json_encode},
     {"json_decode",     l_storage_json_decode},

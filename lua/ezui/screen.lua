@@ -26,6 +26,8 @@ screen.status = {
     node_id     = nil,
     wifi_bars   = nil,
     gps_bars    = nil,
+    power_tag   = nil,   -- "lp" (frugal) / "LP" (survival) / nil
+    input_tag   = nil,   -- "nav" / "+A" etc. from services.accessibility
     title       = nil,
 }
 
@@ -38,6 +40,20 @@ screen.status_last = -10000    -- negative so the first update() runs the poll i
 -- even if the device sits idle from boot without a keypress -- which
 -- is exactly the scenario the screensaver is designed for.
 screen.last_input_time = ez.system.millis()  -- millis() of last keypress (or boot)
+
+-- Idle ladder: dim -> screensaver -> panel-off. Driven from screen.update()
+-- by comparing now - last_input_time against ss_timeout and disp_off_delay.
+-- Stage 0 = active, 1 = dim, 2 = screensaver (existing behaviour), 3 = panel
+-- off (backlight 0, render loop suspended). Wakelocks held in `_wakelocks`
+-- keep the ladder pinned to stage 0; an empty table means "no inhibitors".
+screen.idle_stage = 0
+screen._normal_brightness = nil  -- cached on first dim, restored on wake
+screen._wakelocks = {}
+
+-- Pre-dim lead time: ramp to dim brightness this many ms BEFORE the
+-- screensaver fires. The issue spec calls this out as 30 s; tunable
+-- via ss_predim pref (seconds, 0 disables the dim stage).
+screen.predim_lead_default = 30
 
 -- Node reused every frame to render the global status bar. Keeping one
 -- instance avoids a garbage-generating allocation per frame.
@@ -97,6 +113,16 @@ function screen.show_toast(notif)
     if not notif or not notif.title then return end
     local now = ez.system.millis()
     local dur = notif.sticky and TOAST_STICKY_DURATION_MS or TOAST_DURATION_MS
+    -- Accessibility override (pref `toast_secs`): 0 keeps the toast up
+    -- until a key press or a newer toast replaces it; a positive value
+    -- is an explicit duration; -1 (default) keeps the 4 s / 8 s split.
+    local acc_ok, acc = pcall(require, "services.accessibility")
+    local secs = acc_ok and acc.toast_secs() or -1
+    if secs == 0 then
+        dur = math.huge
+    elseif secs > 0 then
+        dur = secs * 1000
+    end
     screen.toast = {
         title         = notif.title,
         body          = notif.body,
@@ -125,11 +151,55 @@ local function ensure_toast_subscribed()
         local ok, svc = pcall(require, "services.notifications")
         if not ok then return end
         local list = svc.list()
-        if list and list[1] then
-            screen.show_toast(list[1])
+        local top = list and list[1]
+        -- DND-silenced notifications still land in the list (so the
+        -- unread count updates) but don't render a toast and don't
+        -- wake the panel. The user catches up next time they look at
+        -- the device.
+        if top and not top.silent then
+            screen.show_toast(top)
+        end
+        -- An incoming notification is a "high-priority" wake signal:
+        -- if the panel is off or dim the user should see the toast
+        -- without having to touch the device. notify_input() handles
+        -- restoring brightness + clearing the idle stage. Gate on
+        -- idle_stage so dismiss()/dismiss_source()/mark_all_read()
+        -- (which fire the same bus event) don't wake the panel from
+        -- background subscribers -- e.g. the OTA flow calling
+        -- dismiss_source("ota") after an update would otherwise pull
+        -- the device out of stage 3 every time. Also skip the wake on
+        -- silent (DND) notifications -- the whole point is "don't
+        -- light the panel".
+        if screen.idle_stage ~= 0 and not (top and top.silent) then
+            screen.notify_input()
         end
     end)
     _toast_subscribed = true
+end
+
+-- Wire bus events that should hold a wakelock for the duration of an
+-- activity. Lazy for the same reason as the toast subscriber: ez.bus
+-- must be live. The tags are namespaced so multiple subsystems can
+-- coexist without one releasing another's lock.
+local _wakelock_subscribed = false
+local function ensure_wakelock_subscribed()
+    if _wakelock_subscribed then return end
+    if not (ez and ez.bus and ez.bus.subscribe) then return end
+
+    -- File transfer in progress: hold a wakelock from the first
+    -- progress event (which fires on connect/transferring) until
+    -- file/done or file/error.
+    ez.bus.subscribe("file/progress", function(_t, _d)
+        screen.acquire_wakelock("file_transfer")
+    end)
+    ez.bus.subscribe("file/done", function(_t, _d)
+        screen.release_wakelock("file_transfer")
+    end)
+    ez.bus.subscribe("file/error", function(_t, _d)
+        screen.release_wakelock("file_transfer")
+    end)
+
+    _wakelock_subscribed = true
 end
 
 function screen._draw_toast(d)
@@ -143,7 +213,7 @@ function screen._draw_toast(d)
 
     -- Geometry: full width, just below status bar. Body wraps to a
     -- second line if there's room.
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     local fh = theme.font_height()
     local pad = 4
     local has_body = t.body and t.body ~= ""
@@ -153,8 +223,11 @@ function screen._draw_toast(d)
     local w = theme.SCREEN_W - 8
     local x = 4
 
-    d.fill_round_rect(x, y, w, h, 6, theme.color("SURFACE"))
-    d.draw_round_rect(x, y, w, h, 6, theme.color("ACCENT"))
+    -- Design toast: S2 sheet with a 1 px LINE outline, stepped corners
+    -- and a 2 px accent bar on the left edge.
+    local dl = require("ezui.dl")
+    dl.ring(d, x, y, w, h, 2, theme.color("LINE"), theme.color("S2"), 1)
+    d.fill_rect(x + 3, y + 4, 2, h - 8, theme.color("ACCENT"))
 
     local tx = x + 8
     local ty = y + pad
@@ -168,7 +241,7 @@ function screen._draw_toast(d)
     -- The "ALT+ENTER" prefix matches the key gate in handle_input --
     -- bare ENTER would dismiss the toast without invoking the action.
     if t.action and t.action.label then
-        local hint = "ALT+ENTER " .. t.action.label
+        local hint = "Alt+Enter " .. t.action.label
         local hw = theme.text_width(hint)
         d.draw_text(x + w - hw - 8, y + h - fh - pad, hint,
             theme.color("ACCENT"))
@@ -189,7 +262,7 @@ function screen._draw_lock_overlay(d)
     local ok, lock_svc = pcall(require, "services.input_lock")
     if not ok or not lock_svc.is_locked() then return end
 
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     local fh = theme.font_height()
     local pad = 4
     local h = fh + pad * 2
@@ -292,17 +365,42 @@ function screen.update_status()
     end
     if gps_bars ~= s.gps_bars then s.gps_bars = gps_bars; changed = true end
 
+    -- Power tier indicator. Empty string from short_indicator() is
+    -- normalised to nil so the bar renderer can skip the slot.
+    local power_tag = nil
+    local pwr_ok, power_svc = pcall(require, "services.power")
+    if pwr_ok and power_svc.short_indicator then
+        local t = power_svc.short_indicator()
+        if t and t ~= "" then power_tag = t end
+    end
+    if power_tag ~= s.power_tag then s.power_tag = power_tag; changed = true end
+
     if changed then screen.dirty = true end
 end
 
 -- Draw the global status bar. Called by render() before flushing.
 -- ``transparent`` lets the active screen request a dithered background so
 -- the wallpaper underneath shows through (desktop only, currently).
-function screen._draw_status_bar(d, title, transparent)
+--
+-- ``extras`` is an optional table from the screen definition's
+-- ``status_extras(inst)`` hook. Recognised keys: ``left_label`` (replaces
+-- the short node ID on the left), ``mesh_nodes`` (heard-node count) and
+-- ``mesh_bars`` (0..3 LoRa signal bars) and ``hide_title`` (skip the
+-- centred screen title). They are cleared every frame so
+-- a value set by one screen never leaks onto the next.
+function screen._draw_status_bar(d, title, transparent, extras)
     local s = screen.status
     for k, v in pairs(s) do _status_node[k] = v end
-    _status_node.title = title
+    -- Root screen: node name on the left. Anything pushed on top: back
+    -- chevron plus the screen title (design top bar).
+    local is_root = #screen.stack <= 1
+    _status_node.back = not is_root
+    _status_node.title = (not is_root and not (extras and extras.hide_title)) and title or nil
     _status_node.transparent = transparent and true or nil
+    _status_node.left_label = extras and extras.left_label or nil
+    _status_node.label = is_root and (_status_node.left_label or s.node_id) or nil
+    _status_node.mesh_nodes = extras and extras.mesh_nodes or nil
+    _status_node.mesh_bars  = extras and extras.mesh_bars or nil
     node.draw(_status_node, d, 0, 0, theme.SCREEN_W, theme.STATUS_H)
 end
 
@@ -469,6 +567,70 @@ end
 screen.last_pop_time = 0
 screen.pop_cooldown_ms = 500
 
+-- Wakelock API: any non-nil tag in screen._wakelocks pins the idle
+-- ladder at stage 0. Use this for foreground actions that need the
+-- display alive (file transfers in progress, audio recording, etc.).
+-- Releasing the same tag clears it; the next idle tick re-evaluates.
+function screen.acquire_wakelock(tag)
+    if not tag then return end
+    screen._wakelocks[tag] = true
+    if screen.idle_stage ~= 0 then
+        -- Pretend the user just touched the device so the ladder
+        -- unwinds via the same path as a real wake.
+        screen.notify_input()
+    end
+end
+
+function screen.release_wakelock(tag)
+    if not tag then return end
+    -- Releasing a tag that was never acquired must be a no-op: file
+    -- transfer's early-fail paths (key-derivation failure, AP-start
+    -- failure, OFFER undelivered) post `file/error` before any
+    -- `file/progress`, so the subscriber on file/error would otherwise
+    -- silently reset the user's idle countdown on every such failure.
+    if screen._wakelocks[tag] == nil then return end
+    screen._wakelocks[tag] = nil
+    -- Restart the idle countdown from the release moment. Without
+    -- this, last_input_time stays frozen at whenever the user last
+    -- touched the device before acquiring the wakelock; a long-held
+    -- wakelock (e.g. a multi-minute file transfer) would then make
+    -- the next update() tick see an idle_s already past
+    -- ss_timeout + disp_off_delay*60 and jump straight to stage 3
+    -- with no dim or screensaver in between.
+    screen.last_input_time = ez.system.millis()
+end
+
+local _prev_recording = false
+local function _wakelocks_held()
+    for _ in pairs(screen._wakelocks) do return true end
+    -- Implicit wakelock: audio recording in progress. The voice-notes
+    -- and signal-test screens flip ez.audio.is_recording() and may
+    -- run unattended; blanking the panel mid-capture is confusing
+    -- (and stops the user from seeing the "Recording... N s" timer).
+    local recording = ez.audio and ez.audio.is_recording and ez.audio.is_recording() or false
+    -- Falling edge: capture just ended. Restart the idle countdown so
+    -- the next update() tick doesn't see an idle_s already past
+    -- ss_timeout + disp_off_delay*60 and jump straight to panel-off.
+    -- Mirrors the explicit release_wakelock() behaviour.
+    if _prev_recording and not recording then
+        screen.last_input_time = ez.system.millis()
+    end
+    _prev_recording = recording
+    return recording
+end
+
+-- Restore the LCD backlight to the user's stored brightness, or to
+-- the value cached when we first started dimming. Either way, idempotent.
+local function _restore_brightness()
+    if screen._normal_brightness then
+        ez.display.set_brightness(screen._normal_brightness)
+        screen._normal_brightness = nil
+    else
+        local b = tonumber(ez.storage.get_pref("screen_bright", 200)) or 200
+        ez.display.set_brightness(b)
+    end
+end
+
 -- Reset the idle timer and, if the screensaver is currently up,
 -- dismiss it. Returns true when the screensaver was just dismissed
 -- so the caller can swallow the originating event (key or touch) --
@@ -477,18 +639,44 @@ screen.pop_cooldown_ms = 500
 -- ezui/touch_input.lua's on_down/move/up.
 function screen.notify_input()
     screen.last_input_time = ez.system.millis()
+    -- Any non-zero stage clamped the LCD backlight (stage 1 dim,
+    -- stage 2 screensaver-active, stage 3 panel off), so restoring
+    -- on wake has to cover all three. Excluding stage 2 here would
+    -- leave the LCD pinned at ss_bright after the key press that
+    -- dismisses the screensaver, since ss.stop() only restores the
+    -- keyboard backlight.
+    local was_dim_or_off = (screen.idle_stage ~= 0)
+    if was_dim_or_off then
+        _restore_brightness()
+        screen.dirty = true
+    end
+    screen.idle_stage = 0
     local ss_ok, ss = pcall(require, "screens.tools.screensaver")
     if ss_ok and ss.is_active() then
         ss.stop()
         screen.dirty = true
         return true
     end
-    return false
+    -- Treat a wake from dim or panel-off as a "swallow this input"
+    -- event too: a tap to wake shouldn't also click whatever sat
+    -- under the finger.
+    return was_dim_or_off
 end
 
 function screen.handle_input()
     local key = ez.keyboard.read()
     if not key or not key.valid then return false end
+
+    -- Accessibility stage 1: key_map remapping and one-shot modifiers.
+    -- Runs first so a remapped key can still form the global chords
+    -- below. A nil result means the key only latched a modifier.
+    local acc = require("services.accessibility")
+    key = acc.translate_raw(key)
+    if not key then
+        screen.notify_input()
+        screen.dirty = true
+        return true
+    end
 
     -- Global input lock. Shift+Alt+L locks, Shift+Alt+U unlocks. Both
     -- chords are recognised before notify_input / screensaver so a
@@ -536,6 +724,14 @@ function screen.handle_input()
         local t = screen.toast
         if t.action and type(t.action.on_press) == "function"
                and key.special == "ENTER" and key.alt then
+            -- Don't fire the toast action while the device is locked.
+            -- Some actions (DM open, OTA restart) would otherwise let
+            -- a notification bypass the lockscreen invariant that
+            -- only the input path is gated.
+            local lk_ok, lk = pcall(require, "services.lockscreen")
+            if lk_ok and lk and lk.is_locked() then
+                return true  -- consumed; swallow without firing
+            end
             local fn = t.action.on_press
             screen.dismiss_toast()
             local ok, err = pcall(fn)
@@ -549,6 +745,49 @@ function screen.handle_input()
 
     local inst = screen.peek()
     if not inst then return false end
+
+    -- Global lock chord: Shift+Alt+K locks the device immediately when
+    -- the lockscreen mode is set. Runs before focus.handle_key so a
+    -- text field can't swallow the chord. No-op when the lockscreen
+    -- is already on top. Uses Shift+Alt per CLAUDE.md's reservation
+    -- of Alt+Shift combos for system-level global chords (the input
+    -- lock toggle uses Shift+Alt+L / Shift+Alt+U, hence K here).
+    if key.alt and key.shift and key.character
+           and (key.character == "k" or key.character == "K") then
+        local lk_ok, lk = pcall(require, "services.lockscreen")
+        if lk_ok and lk and lk.is_armed() and not lk.is_locked() then
+            lk.lock()
+            return true
+        end
+    end
+
+    -- Global accessibility chord: Shift+Alt+A opens Settings ->
+    -- Accessibility from anywhere, so the input fallbacks can be
+    -- reached without the trackball or touchscreen. Sticky modifiers
+    -- let it be typed one key at a time.
+    if key.alt and key.shift and key.character
+           and (key.character == "a" or key.character == "A") then
+        -- Never open it over a locked session: the lockscreen must stay
+        -- the only thing reachable until it is unlocked.
+        local lk_ok, lk = pcall(require, "services.lockscreen")
+        local locked = lk_ok and lk and lk.is_locked()
+        local def = require("screens.settings.accessibility_settings")
+        if not locked and inst._def ~= def then
+            screen.push(screen.create(def, def.initial_state and def.initial_state() or {}))
+        end
+        return true
+    end
+
+    -- Accessibility stage 2: letter keys standing in for the trackball
+    -- (nav_keys preset), then the pseudo keys that move focus linearly
+    -- regardless of what the focused widget does with arrows.
+    key = acc.translate_nav(key, inst)
+    if key.special == "FOCUS_NEXT" or key.special == "FOCUS_PREV" then
+        if focus.editing then focus.exit_edit() end
+        if key.special == "FOCUS_NEXT" then focus.next() else focus.prev() end
+        screen.dirty = true
+        return true
+    end
 
     local result = focus.handle_key(key, inst)
 
@@ -627,7 +866,12 @@ function screen.render()
     -- Draw the global status bar on top (unless the screen opted out)
     if not (inst._def and inst._def.fullscreen) then
         local translucent = inst._def and inst._def.transparent_status
-        screen._draw_status_bar(d, inst.title, translucent)
+        local extras = nil
+        if inst._def and inst._def.status_extras then
+            local ok, res = pcall(inst._def.status_extras, inst)
+            if ok then extras = res end
+        end
+        screen._draw_status_bar(d, inst.title, translucent, extras)
     end
 
     -- Screensaver overlay (drawn on top of the screen content)
@@ -663,20 +907,104 @@ function screen.update()
     -- Wire up the notifications -> toast subscription on the first
     -- frame, when ez.bus is guaranteed to be live.
     ensure_toast_subscribed()
+    ensure_wakelock_subscribed()
 
     -- Drain all pending input
     while screen.handle_input() do end
 
-    -- Screensaver: activate overlay after idle timeout.
-    -- Dismissed on any keypress in handle_input above.
+    -- Accessibility status tag. Polled every frame (not in the 5 s
+    -- status poll) because a sticky-modifier tap changes the latch
+    -- without producing a key event.
+    local acc_ok, acc = pcall(require, "services.accessibility")
+    if acc_ok then
+        local tag = acc.status_tag()
+        if tag ~= screen.status.input_tag then
+            screen.status.input_tag = tag
+            screen.dirty = true
+        end
+    end
+
+    -- Idle ladder: dim -> screensaver -> panel-off.
+    --
+    -- Stage transitions are evaluated against the screensaver timeout
+    -- (the existing `ss_timeout` pref, seconds, 0 disables the whole
+    -- ladder). Stage 1 ramps brightness down a configurable lead time
+    -- before the screensaver kicks in; stage 2 is the existing
+    -- screensaver overlay; stage 3 turns the backlight off entirely
+    -- after `disp_off_delay` minutes past the screensaver fire.
+    --
+    -- A held wakelock pins the ladder at stage 0 regardless of
+    -- timeout. Bus subscribers below wire file_transfer / audio
+    -- recording into the wakelock table so foreground activity
+    -- doesn't get blanked mid-transfer.
+    local panel_off = false
     do
         local timeout = tonumber(ez.storage.get_pref("ss_timeout", 0)) or 0
-        if timeout > 0 and screen.last_input_time > 0 then
+        if timeout > 0 and screen.last_input_time > 0
+                and not _wakelocks_held() then
+            local idle_s = (ez.system.millis() - screen.last_input_time) / 1000
+            local autodim = (ez.storage.get_pref("ss_autodim", "1") == "1")
+            local predim_lead = autodim and screen.predim_lead_default or 0
+            local off_delay_min = tonumber(
+                ez.storage.get_pref("disp_off_delay", 5)) or 5
+            local off_at_s = (off_delay_min > 0)
+                and (timeout + off_delay_min * 60) or nil
+
             local ss_ok2, ss2 = pcall(require, "screens.tools.screensaver")
-            if ss_ok2 and not ss2.is_active() then
-                local idle = ez.system.millis() - screen.last_input_time
-                if idle >= timeout * 1000 then
+
+            -- Stage 3: panel off (latest, so check first).
+            if off_at_s and idle_s >= off_at_s then
+                if screen.idle_stage ~= 3 then
+                    if not screen._normal_brightness then
+                        screen._normal_brightness = tonumber(
+                            ez.storage.get_pref("screen_bright", 200)) or 200
+                    end
+                    ez.display.set_brightness(0)
+                    screen.idle_stage = 3
+                end
+                panel_off = true
+
+            -- Stage 2: screensaver firing.
+            elseif idle_s >= timeout then
+                if ss_ok2 and not ss2.is_active() then
+                    local ss_bright_pct = tonumber(
+                        ez.storage.get_pref("ss_bright", 30)) or 30
+                    if not screen._normal_brightness then
+                        screen._normal_brightness = tonumber(
+                            ez.storage.get_pref("screen_bright", 200)) or 200
+                    end
+                    local clamped = math.floor(
+                        screen._normal_brightness * ss_bright_pct / 100)
+                    if clamped < 30 then clamped = 30 end
+                    ez.display.set_brightness(clamped)
                     ss2.start()
+                    -- Session lockscreen (issue #119): arm the lock
+                    -- as soon as the screensaver starts. The
+                    -- lockscreen sits under the screensaver overlay
+                    -- so the user wakes into the unlock prompt.
+                    local lk_ok, lk = pcall(require, "services.lockscreen")
+                    if lk_ok and lk then lk.maybe_lock("idle") end
+                end
+                screen.idle_stage = 2
+
+            -- Stage 1: pre-dim before screensaver. Skip when the
+            -- screensaver timeout is shorter than the lead -- the
+            -- dim stage only makes sense as a chain ahead of the
+            -- screensaver, never coincident with it or earlier.
+            elseif predim_lead > 0 and timeout > predim_lead
+                    and idle_s >= (timeout - predim_lead) then
+                if screen.idle_stage ~= 1 then
+                    if not screen._normal_brightness then
+                        screen._normal_brightness = tonumber(
+                            ez.storage.get_pref("screen_bright", 200)) or 200
+                    end
+                    local ss_bright_pct = tonumber(
+                        ez.storage.get_pref("ss_bright", 30)) or 30
+                    local dimmed = math.floor(
+                        screen._normal_brightness * ss_bright_pct / 100)
+                    if dimmed < 30 then dimmed = 30 end
+                    ez.display.set_brightness(dimmed)
+                    screen.idle_stage = 1
                 end
             end
         end
@@ -691,7 +1019,12 @@ function screen.update()
         inst:update()
     end
 
-    screen.render()
+    -- Stage 3: backlight is off, skip the render path entirely so the
+    -- panel keeps the framebuffer it already had and the CPU stops
+    -- driving SPI. The next notify_input() re-enables both.
+    if not panel_off then
+        screen.render()
+    end
 end
 
 return screen

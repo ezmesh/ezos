@@ -434,8 +434,9 @@ LUA_FUNCTION(l_system_log) {
 // @lua ez.system.get_reset_reason() -> string
 // @brief Why the device most recently rebooted
 // @description Returns one of "power_on", "panic", "task_wdt",
-// "int_wdt", "brownout", "software", "deepsleep", "external", or
-// "unknown". The persistent log service reads this on boot so it
+// "int_wdt", "wdt", "brownout", "software", "deepsleep", "external",
+// "sdio", "usb" (reset over the USB-Serial/JTAG port, e.g. by esptool),
+// "jtag", "efuse", "power_glitch", "cpu_lockup", or "unknown". The persistent log service reads this on boot so it
 // can stamp a marker line at the top of each session, making it
 // obvious which boots followed a crash vs. a clean restart. Maps
 // directly onto ESP-IDF's `esp_reset_reason()`.
@@ -452,6 +453,11 @@ LUA_FUNCTION(l_system_get_reset_reason) {
         case ESP_RST_DEEPSLEEP:  name = "deepsleep"; break;
         case ESP_RST_BROWNOUT:   name = "brownout"; break;
         case ESP_RST_SDIO:       name = "sdio"; break;
+        case ESP_RST_USB:       name = "usb"; break;
+        case ESP_RST_JTAG:      name = "jtag"; break;
+        case ESP_RST_EFUSE:     name = "efuse"; break;
+        case ESP_RST_PWR_GLITCH: name = "power_glitch"; break;
+        case ESP_RST_CPU_LOCKUP: name = "cpu_lockup"; break;
         default: break;
     }
     lua_pushstring(L, name);
@@ -919,7 +925,9 @@ LUA_FUNCTION(l_system_get_last_error) {
 // @description Presents the SD card as a USB drive to the connected computer.
 // The device appears as a removable drive for file transfer. While MSC mode
 // is active, ezOS cannot access the SD card. Call stop_usb_msc() to resume
-// normal operation.
+// normal operation. Only available in firmware built with
+// ARDUINO_USB_MODE=0 (TinyUSB); the stock build uses the USB-Serial-JTAG
+// controller and always returns false.
 // @return true if MSC mode started successfully
 // @example
 // if ez.system.start_usb_msc() then
@@ -1201,7 +1209,23 @@ LUA_FUNCTION(l_system_get_mac_address) {
 }
 
 // Function table for ez.system
+// @lua ez.system.stats() -> table
+// @brief Get system diagnostics including mesh counts and limits
+// @return Table whose mesh field contains ez.mesh.queue_depth()
+// @end
+LUA_FUNCTION(l_system_stats) {
+    lua_newtable(L);
+    lua_getglobal(L, "ez");
+    lua_getfield(L, -1, "mesh");
+    lua_getfield(L, -1, "queue_depth");
+    lua_call(L, 0, 1);
+    lua_setfield(L, -4, "mesh");
+    lua_pop(L, 2);
+    return 1;
+}
+
 static const luaL_Reg system_funcs[] = {
+    {"stats", l_system_stats},
     {"millis",             l_system_millis},
     {"delay",              l_system_delay},
     {"set_timer",          l_system_set_timer},

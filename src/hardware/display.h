@@ -4,6 +4,26 @@
 #include <LovyanGFX.hpp>
 #include "../config.h"
 
+// Default SPI write clock for the ST7789, in MHz. Overridden at boot by
+// the NVS pref `disp_spi_mhz` (namespace lua_storage). The ESP32-S3 SPI
+// clock is APB (80 MHz) divided by an integer, so only 80, 40, 26.67,
+// 20, ... MHz are reachable; LovyanGFX rounds any request down to the
+// next reachable value (60 -> 40).
+// Default for dirty-region flushing (pref `disp_dirty`, "0"/"1").
+#ifndef EZ_DISP_DIRTY
+#define EZ_DISP_DIRTY 0
+#endif
+
+// Default for DMA flushing through internal-RAM bounce buffers
+// (pref `disp_dma`, "0"/"1").
+#ifndef EZ_DISP_DMA
+#define EZ_DISP_DMA 0
+#endif
+
+#ifndef EZ_DISP_SPI_MHZ
+#define EZ_DISP_SPI_MHZ 80
+#endif
+
 // LovyanGFX display configuration for T-Deck Plus (ST7789)
 class LGFX : public lgfx::LGFX_Device {
     lgfx::Panel_ST7789 _panel_instance;
@@ -65,6 +85,14 @@ public:
         }
 
         setPanel(&_panel_instance);
+    }
+
+    // Change the SPI write clock. Must be called before init(): Bus_SPI
+    // computes its clock divider in init() from this config value.
+    void setWriteFreq(uint32_t hz) {
+        auto cfg = _bus_instance.config();
+        cfg.freq_write = hz;
+        _bus_instance.config(cfg);
     }
 };
 
@@ -171,31 +199,38 @@ private:
     bool _hasTransparent = false;
 };
 
-// Font size options. Bare names are bitmap monospace (FreeMono in four
-// sizes); the `_AA` suffix denotes the anti-aliased Inter family.
-// Values 0-3 index directly into FONT_METRICS (see display.cpp); AA
-// values are dispatched separately via a lookup in setFontSize.
+// Font size options. Bare names are Spleen bitmap monospace; values 0-3
+// index directly into FONT_METRICS (see display.cpp). Every other size is
+// a 1-bit proportional or mono face chosen in Display::setFont, which also
+// applies the Large text table. The "_AA" and "NEXT" names are legacy
+// aliases from the antialiased packs and now resolve to Ark Pixel.
 enum class FontSize : uint8_t {
     TINY      = 0,   // Spleen 6x12   - pixel-native mono
     SMALL     = 1,   // Spleen 8x16   - pixel-native mono
     MEDIUM    = 2,   // Spleen 12x24  - pixel-native mono
     LARGE     = 3,   // Spleen 16x32  - pixel-native mono
-    // Anti-aliased Inter — proportional, 8-bit alpha per glyph.
-    TINY_AA   = 4,   // Inter 9px
-    SMALL_AA  = 5,   // Inter 11px
-    MEDIUM_AA = 6,   // Inter 13px
-    LARGE_AA  = 7,   // Inter 17px
+    TINY_AA   = 4,   // alias: Ark 10
+    SMALL_AA  = 5,   // alias: Ark 12
+    MEDIUM_AA = 6,   // alias: Ark 12
+    LARGE_AA  = 7,   // alias: Ark 16
+    NEXT11    = 8,   // alias: Ark 10
+    NEXT13    = 9,   // alias: Ark 12
+    NEXT17    = 10,  // alias: Ark 16
+    MONO      = 11,  // Cozette 6x13 (Spleen 8x16 in Large text)
+    ARK10     = 12,  // Ark Pixel 10px proportional (secondary text)
+    ARK12     = 13,  // Ark Pixel 12px proportional (labels, body, titles)
+    ARK16     = 14,  // Ark Pixel 16px proportional (large text, dialogs)
 };
 
-// Style axis for AA fonts. Bitmap mono fonts ignore this — Spleen only
-// ships in one weight, and synthesising bold/italic for pixel-native fonts
-// looks wrong. For AA fonts, each (size, style) pair maps to its own
-// generated header (see tools/gen_aa_font.py).
+// Style axis. Bold is synthesised for the Ark word fonts by drawing the
+// string twice, 1 px apart; italic and medium render as regular. The
+// Spleen and Cozette mono faces ignore style.
 enum class FontStyle : uint8_t {
     REGULAR     = 0,
     BOLD        = 1,
     ITALIC      = 2,
     BOLD_ITALIC = 3,
+    MEDIUM      = 4,
 };
 
 // Font metrics for each size
@@ -237,6 +272,38 @@ public:
     void clear();
     void flush();
     void setBrightness(uint8_t level);  // 0-255
+
+    // SPI write clock: the MHz value requested (pref/build flag) and the
+    // clock actually produced by the APB/n divider.
+    uint32_t spiRequestedMhz() const { return _spiRequestedMhz; }
+    uint32_t spiEffectiveHz() const { return _spiEffectiveHz; }
+
+    // Flush statistics since the last reset (ez.display.flush_stats).
+    struct FlushStats {
+        uint32_t frames;
+        uint64_t totalUs;
+        uint32_t maxUs;
+        uint64_t totalBytes;
+        uint32_t totalRects;
+        uint32_t fullPushes;    // frames pushed whole (any reason)
+        uint32_t fallbacks;     // full pushes because the dirty area was too big
+        uint32_t skipped;       // frames with no changed pixels
+    };
+    const FlushStats& flushStats() const { return _flushStats; }
+    void resetFlushStats() { _flushStats = FlushStats{}; }
+
+    // Dirty-region flushing: on, off, and forcing the next flush to push
+    // the whole frame (call after anything writes to the panel without
+    // going through the sprite buffer).
+    bool dirtyFlushEnabled() const { return _dirtyEnabled; }
+    void setDirtyFlush(bool on);
+    void invalidateFlush() { _shadowValid = false; }
+
+    // DMA flushing: rows are copied from the PSRAM sprite into two
+    // internal DMA-capable bounce buffers; while one is on the wire the
+    // CPU fills the other.
+    bool dmaFlushEnabled() const { return _dmaEnabled; }
+    void setDmaFlush(bool on);
 
     // Text rendering
     void drawText(int x, int y, const char* text, uint16_t color = Colors::TEXT);
@@ -307,6 +374,9 @@ public:
 
     // Bitmap drawing (RGB565 format)
     void drawBitmap(int x, int y, int w, int h, const uint16_t* data);
+    // 1-bit MSB-first bitmap, rows padded to whole bytes; set bits in
+    // `color`, clear bits untouched. One LovyanGFX blit, no blending.
+    void drawBitmap1(int x, int y, int w, int h, const uint8_t* data, uint16_t color);
     void drawBitmapTransparent(int x, int y, int w, int h, const uint16_t* data, uint16_t transparentColor);
 
     // Dimensions
@@ -324,6 +394,9 @@ public:
     FontSize getFontSize() const { return _fontSize; }
     FontStyle getFontStyle() const { return _fontStyle; }
     static const char* getFontSizeName(FontSize size);
+    // Switch the word/mono font table between Normal and Large text.
+    void setTextLarge(bool large);
+    bool isTextLarge() const { return _textLarge; }
 
     // Text measurement (UTF-8 aware)
     int textWidth(const char* text);
@@ -353,6 +426,7 @@ public:
     size_t getCapturedTextJSON(char* buffer, size_t maxSize);
 
 private:
+    static int readLuaPrefInt(const char* key, int def);
     LGFX _lcd;
     LGFX_Sprite _buffer;
     bool _initialized = false;
@@ -362,8 +436,11 @@ private:
     FontStyle _fontStyle = FontStyle::REGULAR;
     int _fontWidth = 8;
     int _fontHeight = 16;
-    // Set when an AA font is active; drawText/textWidth route through it.
-    const void* _aaFont = nullptr;
+    // Proportional word font active (Ark Pixel); bold is then drawn twice.
+    bool _proportional = false;
+    bool _fakeBold = false;
+    // Display > Text size = Large: word fonts one step up, Spleen 8x16 mono.
+    bool _textLarge = false;
 
     void drawBoxChar(int x, int y, char boxChar, uint16_t color);
 
@@ -404,6 +481,26 @@ private:
             struct { int16_t x, y; } pixel;                         // DRAW_PIXEL
         };
     };
+
+    // Dirty-region flush state. _shadow holds the frame as last sent to
+    // the panel (PSRAM, allocated when dirty flushing is turned on).
+    struct Band { int16_t x0, y0, x1, y1; };  // inclusive bounds
+    static constexpr int MAX_BANDS = 16;
+    static constexpr int BAND_MERGE_GAP = 8;        // rows
+    static constexpr uint32_t FULL_REFRESH_MS = 10000;
+    bool _dirtyEnabled = false;
+    bool _shadowValid = false;
+    uint16_t* _shadow = nullptr;
+    uint32_t _lastFullMs = 0;
+    FlushStats _flushStats = {};
+    void pushBands(const Band* bands, int n);
+    void pushBandsDMA(const Band* bands, int n);
+    static constexpr int BOUNCE_PIXELS = TFT_WIDTH * 6;  // 3840 bytes each
+    bool _dmaEnabled = false;
+    uint16_t* _bounce[2] = {nullptr, nullptr};
+
+    uint32_t _spiRequestedMhz = EZ_DISP_SPI_MHZ;
+    uint32_t _spiEffectiveHz = 0;
 
     // Text capture state
     bool _textCaptureEnabled = false;

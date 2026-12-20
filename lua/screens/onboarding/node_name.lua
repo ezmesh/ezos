@@ -35,7 +35,7 @@ function NodeName:build(state)
     local children = {
         ui.padding({ 0, 0, 6, 0 },
             ui.text_widget("What name should appear on the mesh?",
-                { color = "TEXT", font = "small_aa", wrap = true })
+                { color = "TEXT", font = "ark12", wrap = true })
         ),
         ui.text_input({
             value = state.value or "",
@@ -52,14 +52,14 @@ function NodeName:build(state)
             ui.text_widget(
                 "Letters, digits, spaces, basic punctuation. Max " ..
                 tostring(MAX_LEN) .. " characters.",
-                { color = "TEXT_MUTED", font = "tiny_aa", wrap = true })
+                { color = "TEXT_MUTED", font = "ark10", wrap = true })
         ),
     }
 
     if state.error then
         children[#children + 1] = ui.padding({ 6, 0, 0, 0 },
             ui.text_widget(state.error,
-                { color = "ERROR", font = "tiny_aa" })
+                { color = "ERROR", font = "ark10" })
         )
     end
 
@@ -76,6 +76,7 @@ function NodeName:build(state)
                 ui.vbox({ gap = 6 }, children)
             )
         ),
+        ui.hint_bar({ { "enter", "next" }, { "back", "back" } }),
     })
 end
 

@@ -16,6 +16,21 @@ Lua scripts under `lua/` are embedded into the firmware at build time, and
 `require()` resolves embedded scripts before LittleFS -- so both Lua and
 C++ changes require a full rebuild and flash.
 
+The platform is pinned (`espressif32@9.0.0` = Arduino-ESP32 4.0 on
+ESP-IDF 6 / mbedtls 4). Don't float it. mbedtls 4 only exposes PSA
+Crypto, so firmware code must not call `mbedtls_aes_*`, `mbedtls_md_*`,
+`mbedtls_sha256_*`, `mbedtls_gcm_*` or `mbedtls_pkcs5_*`: use the
+wrappers in `src/util/ez_crypto.h` (PSA-backed, still hardware AES/SHA).
+They also build on 8.0.0 (IDF 5), which helps when bisecting a core
+regression. LovyanGFX must stay >= 1.3.1: older versions fill
+`spi_bus_config_t` with 0xFF, which IDF 6 reads as an invalid
+`dma_burst_size` and boot-loops in display init.
+
+Serial is shared by the remote-control protocol and logging. Anything
+that writes to `Serial` from a task other than `loop()` must go through
+`LOG()` (which takes `serial_lock()`), or its text can land inside a
+remote-control frame and desync the host tool.
+
 **Never use `stty`, `pio device monitor`, `minicom`, or any other
 interactive serial monitor.** The user usually has one open already, and
 the second consumer steals the port. Use the remote-control tool instead
@@ -98,9 +113,20 @@ to ASCII -- but any other non-ASCII byte (e.g. `→`, accented letters,
 emoji) is silently **stripped**, not boxed. Prefer ASCII in commit
 subjects so on-device changelog entries don't lose characters.
 
-Built-in bitmap fonts (`src/fonts/InterAA*.h`, `Spleen*.h`) only cover
-**printable ASCII 0x20..0x7E**. Any other codepoint renders as a `[]`
-missing-glyph box.
+Every on-device font is a 1-bit bitmap (no antialiasing). Word fonts are
+Ark Pixel 10/12/16 proportional (`ark10`/`ark12`/`ark16`; the legacy
+`tiny_aa`/`small_aa`/`medium_aa`/`large_aa` and `next11/13/17` names alias
+onto them), generated with `python tools/gen_bdf_font.py --prop
+ark-pixel-12px-proportional-latin.bdf --name ArkPixel12`. They cover
+printable ASCII plus the Latin-1, punctuation and arrow glyphs that fit the
+ASCII cell (accented capitals do not). Bold is synthesised by drawing twice
+1 px apart. `mono` is Cozette 6x13 (`--cell 6x13 --ascent 10`), which also
+has `· × — ’ … ‹ › − ↵ ▶ ◀ ✓` (`EXTRA_CODEPOINTS`). Spleen
+(`tiny`/`small`/`medium`/`large`) covers printable ASCII only. Large text
+(`ez.display.set_text_large`, pref `text_size`) moves word fonts one step
+up and `mono` to Spleen 8x16. Sources go in the git-ignored `tools/fonts/`;
+licenses are in `src/fonts/LICENSES/`. Treat anything outside printable
+ASCII as unsafe unless you know which font draws it.
 
 Common offenders: em-dash (`U+2014`), en-dash (`U+2013`), middle dot
 (`U+00B7`), bullet (`U+2022`), ellipsis (`U+2026`), curly quotes, arrows
@@ -143,9 +169,9 @@ ezos/
 ├── tools/                  # Host utilities (maps, remote, doc gen, ...)
 ├── console/                # Browser-based flasher + first-boot
 │                          #   pref pre-seed (hosted at
-│                          #   ezmesh.github.io/ezos/console/).
+│                          #   ezme.sh/console/).
 │                          #   src/{nvs,flash,github,protocol,ui};
-│                          #   vite base=/ezos/console/, outDir=../docs/console
+│                          #   vite base=/console/, outDir=../docs/console
 └── docs/                   # User manual + Lua API reference
 ```
 
@@ -213,17 +239,55 @@ Services init in order in `lua/boot.lua`:
 3. **channels** -- channel management, GRP_TXT decryption
 4. **direct_messages** -- encrypted DMs via TXT_MSG packets
 5. **sharing** -- share-card construction and dispatch
-6. **custom_packets** -- non-MeshCore packet handlers
-7. **file_transfer** -- mesh-based file send/receive
-8. **ui_sounds** -- UI SFX via the audio engine
-9. **notifications** -- toast queue + bus subscribers (OTA, DMs, file
-   transfer, low battery, SD connect/disconnect, panic/brownout recovery)
-10. **apps** -- file-type → screen handler registry (used by file manager)
-11. **gps** -- `start_sync_loop()` always called; loop respects the
+6. **reminders** -- 30-second sweep that fires "10 min before" /
+   "starting now" toast notifications for `cal/v1` share-card events the
+   user accepted. State persisted to NVS under `reminders_v1`.
+7. **custom_packets** -- non-MeshCore packet handlers
+8. **reactions** -- tiny-emoji reactions. Inbound `rxn/v1` share URLs
+   are intercepted by `direct_messages` before they surface as chat
+   bubbles; outbound reactions ride through `dm.send(..., {meta=true})`
+   so the radio path is shared with normal DMs but no visible bubble
+   is created on the sender. Must come after `sharing` and
+   `direct_messages`.
+9. **file_transfer** -- mesh-based file send/receive
+10. **ui_sounds** -- UI SFX via the audio engine
+11. **notifications** -- toast queue + bus subscribers (OTA, DMs, file
+    transfer, low battery, SD connect/disconnect, panic/brownout recovery)
+12. **apps** -- file-type → screen handler registry (used by file manager)
+13. **gps** -- `start_sync_loop()` always called; loop respects the
     "never / at boot / hourly" pref and no-ops when GPS is disabled
+14. **gps_track** -- boot-time `reap_unfinalised()` that flips the
+    `FLAG_CLOSED` bit on any `.eztrack` session left open by a power
+    loss / hard reset, so the viewer doesn't keep showing
+    `(in progress)` forever. The recorder itself is started/stopped
+    from the Map screen on demand; only the reaper is wired here.
+    See the GPS track recordings section below for the on-disk
+    format.
+15. **link_quality** -- subscribes once to `mesh/node_discovered` and
+    keeps a 16-sample RSSI ring buffer per `pub_key_hex`. The Map
+    screen's "Observed coverage" overlay (issue #121, toggled via
+    Alt+M) reads this via `link_quality.get_quality(pub_key_hex)`
+    to size the rings drawn around each peer. In-memory only --
+    RSSI describes a packet, not a node, so persisting across reboots
+    would leak stale numbers (same reasoning as the Node Store's
+    refusal to persist `lastRssi`).
+16. **power** -- 30 s battery poll that transitions between Normal /
+    Frugal / Survival tiers with hysteresis. Other services (`gps`,
+    `ntp`, `custom_packets`) consult `power.gps_sync_allowed()` /
+    `power.ntp_allowed()` / `power.allow_non_dm()` predicates rather
+    than subscribing to `power/mode_changed`, so a missed bus event
+    only delays gating by 30 s. DM traffic is never gated. See
+    "Power policy" below.
+
+17. **home_node** -- client for a paired ezOS home node (Heltec V3):
+    sealed admin requests over UDP 5002 or RAW_CUSTOM, contact-bitmap
+    sync on `contacts/changed`, 5-minute `back` check-ins on WiFi,
+    `away` when WiFi drops, and mailbox collection. See the Home node
+    section.
 
 After services start: `migrations.run()` runs version migrations, then
-`ntp` kicks a sync. Other modules under `lua/services/` (`input_lock`,
+`ntp` kicks a sync. `packages.init()` (see "Packages" below) runs
+alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`) load on demand.
 
 ### Notifications service
@@ -234,21 +298,47 @@ a toast.
 
 Public API:
 - `notifications.post(opts)` -- `{ title, body?, source?, sticky?,
-  action? = { label, on_press }, read? }`. Returns id, or nil if
-  suppressed (muted source / missing title). `title`/`body` are
-  sanitized to printable ASCII before storage (peer-originated, and the
-  fonts can't render anything else).
+  action? = { label, on_press }, read?, dnd_fav?, dnd_mention? }`.
+  Returns id, or nil if suppressed (muted source / missing title).
+  `title`/`body` are sanitized to printable ASCII before storage
+  (peer-originated, and the fonts can't render anything else).
 - `notifications.post_unless_focused(opts, predicate)` -- posts only
   when `predicate(top_screen_inst)` is false. Use for events that lead
   to a screen the user may already be on (DM → DM conversation).
 - `notifications.dismiss(id)` / `dismiss_source(s)` / `list()` /
   `unread_count()` / `mark_all_read()`.
+- `notifications.dnd_active()` -- returns `true` when DND is currently
+  active (manual override or scheduled quiet window). Safe to poll;
+  fails open (returns `false`) when the clock is unset.
 
 Per-source mute pref: every `post()` consults `notify_<source>` in NVS
 (default `"1"` = on). Setting `notify_dm = "0"` silences every DM toast
 without touching wiring. Source tags must stay short to fit NVS's
-15-char limit (`dm`, `file`, `battery`, `sd`, `ota`, `channel`,
-`system`).
+15-char limit (`dm`, `file`, `battery`, `sd`, `ota`, `channel`, `rxn`,
+`gps`, `system`). Note that `notify_words` lives in the same `notify_*`
+keyspace but is NOT a mute pref -- it holds the comma-separated
+trigger-word list for "Mentions only" channels (see
+`matches_trigger_words()` / `get_trigger_words()` /
+`set_trigger_words()` on the service). The `channel/message`
+subscriber in `boot.lua` ORs a trigger-word match against the existing
+node-name mention check, so a trigger hit behaves identically to a name
+mention (gates the DND `dnd_mention` exemption too).
+
+Do Not Disturb (issue #116): `notifications.post()` also evaluates a
+time-window DND mode after the source-mute check. When the manual
+override `dnd_manual` is `"1"`, OR `dnd_enabled` is `"1"` and the wall
+clock falls inside `[dnd_start, dnd_end)` (minutes since midnight;
+window wraps midnight if end <= start), the notification still lands in
+the list (so `unread_count` advances) but is flagged `silent = true`.
+The toast subscriber in `ezui/screen.lua` skips silent items, and the
+panel-wake on incoming notification is also suppressed. Two opt-in
+exemptions can pass an event through anyway: `opts.dnd_fav` (DM from a
+starred contact -- not wired yet pending a favourites field on
+`services.contacts`) and `opts.dnd_mention` (channel message containing
+the user's node name -- wired in `boot.lua`'s `channel/message`
+subscriber). User-facing toggles live under Settings -> Notifications.
+DND is treated as off when the clock is unset (year < 2020) so a cold
+boot before NTP/GPS sync doesn't accidentally swallow notifications.
 
 ### Input lock service
 
@@ -276,6 +366,94 @@ Touch subscribers: the lock gate is **opt-in** for direct `touch/*`
 subscribers via `touch_input.is_locked()`, same as `is_wake_event`. See
 next section.
 
+### Accessibility service (input fallbacks)
+
+`services/accessibility` (issue #215) owns the hardware-defect and
+input-accessibility prefs: `touch_off`, `tb_off`, `nav_keys`
+(`auto`/`off`/`wasd`/`ijkl`), `key_map`, `sticky_mods`, `toast_secs`.
+`hi_contrast` and `focus_strong` are read by `ezui.theme.init()`
+directly. All are registered in `prefs_registry.lua` and mirrored in
+`console/src/nvs/schema.ts` (the flasher's "Accessibility & input
+hardware" section seeds them; `validateKeyMap()` mirrors the Lua
+`parse_key_map()` grammar -- change both together).
+
+`apply()` runs in `boot.lua` before `touch_input.init()` and before
+any screen, and pushes the hardware switches into C++:
+`ez.touch.set_enabled()` (drops samples in `touch_bindings::update()`
+and `read()`), `ez.keyboard.set_trackball_enabled()` (movement, click
+and `has_key_activity` wake), `ez.keyboard.set_sticky_modifiers()`
+(one-shot latch in `Keyboard::scanMatrix`, raw mode only).
+
+Key translation happens in `screen.handle_input` in two stages:
+`translate_raw()` right after `ez.keyboard.read()` (key_map + Lua-side
+ALT/SHIFT latches), and `translate_nav()` just before
+`focus.handle_key` (letter-key navigation, skipped while
+`focus.editing` or when the screen def sets `text_entry = true`).
+NEXT/PREV become pseudo specials `FOCUS_NEXT`/`FOCUS_PREV`, handled in
+`handle_input`. Screens that read raw letters as text (editor,
+terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
+Settings -> Accessibility from anywhere. Remote-injected keys pass
+the trackball/touch gates, which is the documented USB recovery path.
+
+### Power policy
+
+`services/power` polls `ez.system.get_battery_percent()` every 30 s and
+moves between three tiers with hysteresis:
+
+| Tier      | Enter        | Exit         |
+|-----------|--------------|--------------|
+| normal    | (default)    | --           |
+| frugal    | pct <= 30    | pct >= 35    |
+| survival  | pct <= 10    | pct >= 15    |
+
+Charging snaps the tier toward normal (survival -> frugal, frugal ->
+normal) so a USB plug is treated as "full" without flapping. When
+`ez.system.get_battery_percent()` returns nil the policy stays in the
+current tier.
+
+On a tier transition the service:
+- `ez.mesh.set_announce_interval(...)` -- the user's Settings > Radio
+  interval (`adv_interval_ms`) x1 (normal), x2 (frugal), x4 (survival).
+  Unset or 0 means auto-advert off in every tier: these are FLOOD
+  adverts every repeater re-broadcasts, so they are opt-in. Also applied
+  once at `power.start()` (`power.apply_announce()`), since boot starts
+  in normal without a transition.
+- `ez.radio.set_tx_power(dbm)` -- 22 dBm (normal/frugal), 17 dBm
+  (survival).
+- `services.ntp.stop()` on entry to survival; `start_if_enabled()` on
+  exit. Frugal leaves NTP alone -- lwIP's SNTP cadence is not
+  reachable from Lua, so we can stop NTP cleanly but cannot slow it
+  down without a new binding.
+- Clamps display brightness to <= 80 / 255 in survival (caches the
+  pre-clamp value so it's restored when leaving the tier; the user's
+  saved `screen_bright` pref is not touched).
+- Posts a notification (source `"power"`) with `dismiss_source` first
+  so re-entering doesn't pile up duplicates.
+- Emits `power/mode_changed = { mode = "normal" | "frugal" | "survival" }`
+  for any UI that wants to react. Consumers in critical paths
+  (gps/ntp/custom_packets) poll predicates rather than subscribing, so
+  the missed-event case just delays gating by 30 s.
+
+Two prefs gate the policy from settings:
+- `pwr_always_norm` -- pin to normal regardless of battery.
+- `pwr_force_surv` -- pin to survival regardless of battery.
+
+The two are mutually exclusive; `power.set_always_normal(true)` clears
+`pwr_force_surv` and vice versa, so the pref state cannot end up
+confused. Both keys are <= 15 chars to dodge the silent-NVS-truncation
+trap.
+
+DM traffic (TXT_MSG) is NEVER gated by power -- someone in trouble
+might be on 4 % battery and we won't drop their DMs to save airtime.
+Only RAW_CUSTOM senders flow through `custom_packets.send()` and get
+suppressed in survival. Channel GRP_TXT sends are also not gated;
+they're rare and user-initiated.
+
+Status bar surfacing: `power.short_indicator()` returns `""` / `"lp"` /
+`"LP"` and `lua/ezui/screen.lua`'s status updater copies it into
+`screen.status.power_tag`. The `status_bar` widget renders the tag in
+`AMBER` left of the battery glyph.
+
 ### Touch input and the screensaver wake gate
 
 `lua/ezui/touch_input.lua` is the global touch-to-widget bridge. It
@@ -283,16 +461,40 @@ subscribes once at boot to `touch/down|move|up` and turns single-finger
 taps into focus-chain activations on the widget under the finger -- most
 screens get touch for free.
 
-Three developer APIs gate raw `touch/*` events:
+Several developer-facing APIs gate raw `touch/*` events and participate
+in the screensaver wake-event flow:
 
-- **`screen.notify_input()`** -- bumps `last_input_time` and dismisses
-  the screensaver overlay if drawn. Returns `true` when the screensaver
-  was just dismissed so the caller can swallow the originating event.
-  The keyboard read loop calls this; you usually don't.
+- **`screen.notify_input()`** (`lua/ezui/screen.lua`) -- bumps
+  `last_input_time` and, if the idle ladder is anywhere past stage 0
+  (pre-dim, screensaver-active, or panel-off), unwinds it: restores the
+  LCD backlight, dismisses the screensaver overlay if drawn, and resets
+  the stage to 0. Returns `true` when the call cleared a non-zero stage
+  (dim, screensaver, OR panel-off) so the caller can swallow the
+  originating event -- a tap that wakes the device should not also click
+  whatever sat under the finger. The keyboard read loop calls this; you
+  usually don't, but it's the single chokepoint if you ever need to
+  synthesise a wake.
+
+- **`screen.acquire_wakelock(tag)`** / **`screen.release_wakelock(tag)`**
+  (`lua/ezui/screen.lua`) -- tag-keyed counter that pins the idle ladder
+  at stage 0 regardless of `ss_timeout`. Pass the same string tag to
+  both calls; releasing a tag that was never acquired is a no-op.
+  Multiple distinct tags can be held concurrently and the ladder only
+  resumes once the last one is released. `release_wakelock` also resets
+  `last_input_time` so a long-held wakelock (e.g. a multi-minute file
+  transfer) doesn't make the next idle tick jump straight to panel-off.
+  There is one implicit wakelock built in: `_wakelocks_held()` polls
+  `ez.audio.is_recording()`, so the voice-notes / signal-test capture
+  paths stay lit without their screens having to acquire anything.
+  Prefer wakelocks over per-frame `notify_input()` pings when a
+  background activity needs the display alive for an unbounded duration
+  -- they don't fight the user's chosen `ss_timeout` for the *next* idle
+  period after release.
 
 - **`touch_input.is_wake_event()`** -- true for ~250ms after a touch
-  dismissed the screensaver. The bridge sets the timestamp inside its
-  own `screensaver_swallow()` guard.
+  dismissed the screensaver (or any non-zero idle stage). The bridge
+  sets the timestamp inside its own `screensaver_swallow()` guard
+  whenever `notify_input()` reports the wake cleared a non-zero stage.
 
 - **`touch_input.is_locked()`** -- true while the global input lock is
   engaged (Shift+Alt+L).
@@ -324,8 +526,47 @@ are **not** affected -- those are synthesised inside the bridge's
 - Built-in palettes: `dark` (default) and `light`. Switch via
   `theme.set("dark"|"light")`, persisted under the `theme` pref,
   restored at boot.
-- Accent color is independent of dark/light. Stored under `accent_color`,
-  picked from `theme.ACCENT_PRESETS`. Settings → Display → Accent colour.
+- Tokens (design language "accent on ink", dark-first): `INK`, `S1`,
+  `S2`, `LINE`, `TEXT`, `MUTED`, `AMBER`, `RED`, `ACCENT`,
+  `ACCENT_DEEP`, `ACCENT_INK` (text drawn on the accent). Legacy names
+  (`BG`, `SURFACE`, `BORDER`, `ACCENT_DIM`, `SELECTION`, `MINT`, ...)
+  alias onto them so old screens follow along. Light is not on the
+  design boards; it maps the same tokens to light surfaces and uses the
+  accent's deep shade as the accent.
+- Accent: six presets in `theme.ACCENT_PRESETS` (Mint default, Sky,
+  Iris, Orchid, Lime, Frost) with exact accent/deep/ink values; the
+  pref `accent_color` stores RGB565 (0 = Mint) and is also read by the
+  C++ boot splash. `theme.save_accent(rgb565)` /
+  `theme.set_accent_hex(0xRRGGBB)` persist, repaint and call
+  `ez.display.contour_accent()`. Custom colours get derived deep/ink
+  shades, nudged until both pairs reach 7:1.
+- Text size: pref `text_size` (`normal`/`large`, Settings > Display >
+  Large text). `theme.apply_text_size()` switches the C++ font table
+  (`ez.display.set_text_large`) and `theme.M`, the metrics table
+  (`TOP_H` 20/26, `HINT_H` 16/20, `ROW_H` 28/34, `ROW2_H` 34/46,
+  `BTN_H`, `FIELD_H`, `COUNTER_H`, `TILE`). Layout code reads `theme.M`
+  instead of constants; `theme.STATUS_H` follows `TOP_H`.
+- Drawing kit `lua/ezui/dl.lua`: stepped-corner boxes (`dl.box`,
+  `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), checker dim,
+  pixel icons, battery/bars/hops/node tile/badge/counter/keycap, and the
+  top bar / hint bar. Nothing is antialiased or alpha-blended. Every
+  ezui widget draws through it; the global status bar is the design top
+  bar (node name on the root screen, back chevron + title elsewhere), so
+  `ui.title_bar` only renders when given `right` text. A single-line
+  `text` node coloured `ACCENT` renders as a section label.
+- Pixel icons: 16x16 1-bit, `lua/ezui/pixel_icons.lua`, generated by
+  `python tools/gen_pixel_icons.py` from `tools/icons/pixel_icons.json`
+  (SVG run paths copied from the design board) plus
+  `tools/icons/pixel_icons_drawn.txt` (ASCII-art icons drawn to the
+  board's rules: 2 px strokes and gaps, 1 px margin). `dl.icon(d, name,
+  x, y, color)` resolves older names through `ICON_ALIAS` in `dl.lua`.
+  The PNG icon table (`ezui.icons`) is gone; add new icons to the
+  drawn file and regenerate.
+- Dialogs (`ezui.dialog.confirm` / `prompt`, `screens/dialog/menu`) are
+  bottom sheets drawn by `screens/dialog/sheet.lua`: the screen below is
+  redrawn and dimmed with `dl.checker`. Confirm's OK is red when its
+  label starts with a destructive verb (Delete, Forget, Discard...),
+  otherwise the accent button; pass `ok_variant` to override.
 - **Map palette**: `theme.map_palette()` returns the 8-color tile
   palette + label inks/halo for the active theme. The map renderer reads
   this every frame, so a theme switch repaints tiles without invalidating
@@ -335,6 +576,48 @@ are **not** affected -- those are synthesised inside the bridge's
 
 Use `theme.color("NAME")` rather than raw RGB565 literals so values flow
 through both palettes.
+
+### Contour wallpaper and animated boot splash
+
+`src/hardware/contours.{h,cpp}` renders the design's animated contour
+field. `tools/contours/gen_contours.py` (pre-build script) bakes the
+height + inverse-slope table (`kContourField`, 300 KB in flash) and the
+4-bit boot logo (`kLogo4`) into `src/generated/contour_tables.*`. The
+phase comes from `millis()` so splash and Desktop line up; both are
+tinted from the accent. The boot
+splash (`src/boot_splash.cpp`, pref `boot_anim`) renders on the loop
+task between init steps and on every `ez.bench.mark` in `boot.lua`; it
+stops at the first Lua `ez.display.flush()`. Never render from another
+core: LoRa and SD share the display's SPI bus. The Desktop
+calls `ez.display.draw_contours("desk")` when `wall_anim` is on and
+requests redraws every 80 ms while it is the top screen and the idle
+ladder is at stage 0. Timing: `ez.display.contour_stats()`.
+## Display flush
+
+`Display::flush()` (`src/hardware/display.cpp`) sends the 320x240 PSRAM
+sprite to the ST7789. Three independent switches, read at display init
+(build-flag default, then NVS pref in `lua_storage`):
+
+| Pref | Build flag | Default | Effect |
+|------|-----------|---------|--------|
+| `disp_spi_mhz` | `EZ_DISP_SPI_MHZ` | 80 | SPI write clock. The S3 clock is APB(80 MHz)/n, so only 80, 40, 26.67... are reachable; 60 runs at 40. 80 was verified on hardware: clean image, LoRa and SD unaffected, full push 15.6 ms vs 31 ms at 40. Set 40 if a panel shows noise. |
+| `disp_dirty` | `EZ_DISP_DIRTY` | 0 | Compare against a PSRAM shadow of the last pushed frame, push only changed row bands (min/max x per band, max 16, merged across gaps <= 8 rows). Full push when > 60% changed, when the shadow is invalid, and every 10 s. |
+| `disp_dma` | `EZ_DISP_DMA` | 0 | Push through two 3840-byte internal DMA bounce buffers, copying chunk N+1 while chunk N is sent. |
+
+`ez.display.set_flush_mode{dirty=, dma=}` switches the last two at
+runtime (not persisted); `ez.display.flush_stats(reset)` reports
+avg/max flush time, bytes and rects per flush, full pushes, fallbacks
+and the active settings.
+
+Rules: everything drawn must go through the sprite (`getBuffer()`);
+anything that writes to the panel directly must call
+`Display::invalidateFlush()`. The SPI bus is shared with the SX1262 and
+SD card via the Arduino SPI bus lock, which LovyanGFX takes in
+`startWrite()`. Each flush is one `startWrite()/endWrite()` pair, and
+`endWrite()` waits for DMA to finish before releasing the lock, so a
+flush never overlaps with radio or SD traffic and never returns with a
+transfer in flight. Don't hold the lock across frames: radio code on the
+same task would deadlock on the non-recursive mutex.
 
 ## Remote control (`tools/remote/`)
 
@@ -421,26 +704,57 @@ python ez_remote.py /dev/ttyACM0 -e \
 | `0x0A` | READ_FILE | `[path_len:2][path][offset:4][length:4]` |
 | `0x0B` | WRITE_AT | `[path_len:2][path][offset:4][data]` |
 
+### Fuzzing (`tools/fuzz/`)
+
+libFuzzer + ASan/UBSan harnesses build the pure parsing code on the host:
+`mesh/packet.cpp`, `mesh/advert_data.cpp`, `mesh/node_store_codec.cpp`,
+`remote/request_parser.h`, `util/rle.cpp`, and the `ez.crypto`,
+`ez.compression` and JSON bindings inside the real Lua VM. Code that a
+harness covers must stay free of hardware headers; when adding a parser,
+put it in its own file like those. `make -C tools/fuzz && tools/fuzz/run.sh 60`
+runs everything; CI (`.github/workflows/fuzz.yml`) does the same on PRs that
+touch those directories. `tools/remote/tests/test_lua_api_fuzz.py`
+(`EZ_TEST_LUA_FUZZ=1`) fuzzes the on-device Lua API from an allowlist. New
+`ez.*` functions are skipped there until added to `ALLOW`. See
+`tools/fuzz/README.md`.
+
+### Test-only Lua surfaces (ez.debug / ez.bench)
+
+`ez.debug.*` (AsyncIO queue stats, SD remount, heap snapshots, last
+panic) and `ez.bench.*` (micro-benchmark scenarios + boot profile
+timeline) are test-only scaffolding for the pytest harness under
+`tools/remote/tests/`. They live alongside the public bindings but are
+**not** part of the public Lua API -- same trust model: don't depend on
+them from app Lua, and don't add UI surfaces that expose them. The bench
+scenarios are registered in a static array in
+`src/lua/bindings/bench_bindings.cpp` -- adding more is a one-line
+Scenario struct plus a `run()` function. Boot profile markers are
+recorded by `bootProfileMark()` in C++ (early `main.cpp` checkpoints)
+and `ez.bench.mark()` in Lua (`lua/boot.lua` service-init marks); the
+ring buffer is fixed at 64 entries and dumped via
+`ez.bench.boot_profile()`.
+
 ## Map tools (`tools/maps/`)
 
-Convert OpenStreetMap vector tiles to optimized TDMAP format for offline
-viewing.
+One-command builder that turns a regional PMTiles into the device's
+`.tdmap` raster format.
 
 | File | Purpose |
 |------|---------|
-| `pmtiles_to_tdmap.py` | PMTiles → TDMAP converter |
-| `config.py` | Tile sources, regions, semantic-index → grayscale lookup |
-| `process.py` | Grayscale conversion, dithering, RLE/zlib tile compression |
-| `archive.py` | TDMAP format writer/reader/inspector |
-| `land_mask.py` | Natural Earth land polygon downloader |
-| `viewer.html` | Browser-based TDMAP viewer |
+| `make_map.py`  | CLI entry point. `make_map.py <region>` builds a preset; `make_map.py custom <pmtiles> --bounds W,S,E,N --zoom MIN,MAX` rolls a custom region; `make_map.py inspect <tdmap>` dumps an archive. |
+| `tdmap.py`     | Format module: writer, reader, inspect/verify CLI, MVT renderer, label extractor, land-mask helpers, 3-bit packing. |
+| `regions.py`   | Region preset catalogue. Add a `Region(...)` here and `make_map.py <name>` Just Works. |
+| `planetiler.sh` | One-time source-prep step: Docker wrapper that produces a regional `.pmtiles` from Geofabrik OSM data. |
+| `viewer.html`  | Browser-based TDMAP viewer. |
 
 ```bash
 cd tools/maps
 pip install -r requirements.txt
-python pmtiles_to_tdmap.py input.pmtiles -o output.tdmap
-python pmtiles_to_tdmap.py input.pmtiles --bounds 4.0,52.0,5.5,52.5 \
-    --zoom 10,14 -o region.tdmap
+./planetiler.sh netherlands 14         # one-time, ~10 min, needs Docker
+python make_map.py netherlands         # converts to netherlands.tdmap
+python make_map.py custom local.pmtiles \
+    --bounds 4.7,52.3,5.05,52.45 --zoom 11,14 -o ams.tdmap
+python make_map.py inspect netherlands.tdmap
 ```
 
 Copy `.tdmap` files to `/sd/maps/`. The Map app's loader
@@ -448,8 +762,14 @@ Copy `.tdmap` files to `/sd/maps/`. The Map app's loader
 default" via the M-key actions menu skips the picker on subsequent
 opens.
 
-Checkpoints save every 500 tiles; interrupted conversions resume on
-re-run.
+Failure surfaces (loud):
+  * source `.pmtiles` missing  → prints the exact `planetiler.sh` invocation
+  * zoom outside source range  → `requested zoom A..B is outside source's M..N`
+  * bounds produce zero tiles  → `bounds produce zero tiles at the requested zoom range`
+
+Checkpoints (`.checkpoint` next to the output) appear mid-build, are
+re-used automatically on rerun if the config + source still match, and
+are removed on success — no user-facing checkpoint files left behind.
 
 ### TDMAP format (v6)
 
@@ -475,19 +795,37 @@ archive -- the on-device renderer maps indices to RGB565 via
 ## Rolling OTA updates
 
 Pushes to `main` / `test` trigger `.github/workflows/main-artifacts.yml`
-/ `test-artifacts.yml`. Each builds firmware, generates `manifest.json`
-(SHA, version, sha256, size, asset URL, plus `full_*` variants for the
-bootloader+partitions+app blob), signs it with the Ed25519 key from the
-`OTA_SIGNING_PRIVKEY` secret, runs `xtr-changelog release --commit --tag
---push` to advance `versions.json` and tag the release, and republishes
-the `rolling-main` / `rolling-test` GitHub Release. Older builds are
-kept as run artefacts (prune caps at 3).
+/ `test-artifacts.yml`. Each has two jobs:
+
+- **build** (no secrets, `contents: read`): installs npm/pip/PlatformIO
+  deps, builds firmware, and writes an unsigned `manifest.json` (SHA,
+  version, sha256, size, asset URL, plus `full_*` variants for the
+  bootloader+partitions+app blob). On `main` it also runs `xtr-changelog
+  release --execute --commit --tag` locally and hands the release commit
+  + `vX.Y.Z` tag to the next job as a git bundle. On `test` the changelog
+  is regenerated in the workspace only; nothing is committed.
+- **publish** (`contents: write`, the only job with `OTA_SIGNING_PRIVKEY`
+  and, on main, `RELEASE_PUSH_KEY`): fails if the signing secret is
+  missing, signs the manifest, validates the full asset set with
+  `tools/ota/verify_release.py` (sizes, hashes, URLs, signature against
+  `kOtaSigningPubkey`), then on main pushes the release commit + tag with
+  `git push --atomic` over the deploy key. Finally it moves the
+  `rolling-*` tag and updates the existing GitHub Release in place with
+  `gh release upload --clobber` (binaries first, manifest + signature
+  last) instead of deleting and recreating it.
+
+Each channel has a `concurrency` group (`rolling-main` / `rolling-test`,
+`cancel-in-progress: false`) so publishers never overlap. If `main`
+advanced during the build, the atomic push is rejected and the existing
+release is left alone; `test` skips publishing if `rolling-test` already
+points at a newer commit. Signed builds are kept as `firmware-main-*` /
+`firmware-test-*` run artefacts (prune caps at 3 per channel).
 
 `paths-ignore` excludes generated files (`changelog/versions.json`,
 `changelog/archive.json`, `lua/docs/changelog.json`, `CHANGELOG.md`,
 `platformio.ini`) so the workflow's own release commit doesn't retrigger
-itself. The release commit is also `[skip ci]`-prefixed as defense in
-depth.
+itself. The release commit also changes `package.json`, which is not
+excluded, so its `[skip ci]` prefix is what actually breaks the loop.
 
 On-device update (`lua/screens/settings/firmware_update.lua`): user
 picks `main` / `test`, screen fetches `manifest.json` and
@@ -495,8 +833,21 @@ picks `main` / `test`, screen fetches `manifest.json` and
 embedded `kOtaSigningPubkey` (`src/ota_pubkey.cpp`), and only on valid
 signature passes `full_bin_url` + `full_sha256` into
 `ez.ota.apply_full_url`. The streamer writes the firmware straight into
-the inactive OTA partition (bootloader/partitions only if they differ
-from current flash) and switches the boot slot via direct otadata write.
+the inactive OTA partition and SHA-verifies it, then compares the
+image's bootloader (0x0) and partition table (0x8000) with flash. If
+both match it switches the boot slot via direct otadata write. If
+either differs it stops with an `ota/progress` `phase = "confirm"`
+event (`bootloader_differs`, `partitions_differ`) and keeps those
+regions in PSRAM; the screen then calls
+`ez.ota.confirm_system_write("keep" | "write" | "cancel")` to finish
+without downloading again. "keep" is refused when the partition table
+differs. ESP-IDF 5 aborts the app on `esp_flash_*` writes to those
+regions (`CONFIG_SPI_FLASH_DANGEROUS_WRITE_ABORTS`, baked into the
+prebuilt core), so "write" goes through a private copy of the default
+chip descriptor with the `region_protected` OS hook cleared
+(`writeProtectedRegion` in `ota_bindings.cpp`). Don't use the ROM
+`esp_rom_spiflash_*` routines for this: they erase with interrupts off
+on both cores and trip the interrupt watchdog.
 Trust flows from the signature, not TLS -- `setInsecure()` is used and
 SHA-256 is re-checked against the manifest while writing.
 
@@ -533,15 +884,15 @@ appear in the bypass picker on the free org plan.
 
 **Workaround**: a write-enabled deploy key `auto-release-push` (private
 half in repo secret `RELEASE_PUSH_KEY`) **plus a `DeployKey` bypass
-actor on each ruleset**. The `*-artifacts.yml` workflows load the key
-via `webfactory/ssh-agent` and check out over SSH so the push flows
-through the same key. **Deploy keys do NOT bypass rulesets
+actor on each ruleset**. Only the `publish` job of
+`main-artifacts.yml` uses the key: it checks out over SSH with it so the
+release push flows through the same key. **Deploy keys do NOT bypass rulesets
 implicitly** -- the `DeployKey` bypass actor must be present (it
 covers any deploy key on the repo; the API stores it with
 `actor_id: null`).
 
-If OTA releases stop publishing, check the "Generate changelog, sync
-version, and push back" step. `GH013 / Changes must be made through a
+If OTA releases stop publishing, check the publish job's "Push release
+commit and tag" step. `GH013 / Changes must be made through a
 pull request` means the push reached GitHub but the `pull_request` rule
 fired. Two common causes:
 
@@ -555,15 +906,16 @@ fired. Two common causes:
        -f 'bypass_actors[][bypass_mode]=always' ...
    ```
    (The PUT replaces the full payload.)
-2. SSH push fell back to HTTPS+`GITHUB_TOKEN` because the deploy key
+2. SSH push failed because the deploy key
    is missing or the secret was rotated. Regenerate with
    `ssh-keygen -t ed25519`, register the public half via
    `POST /repos/ezmesh/ezos/keys` with `read_only: false`, re-upload
-   the private half to `RELEASE_PUSH_KEY`. The `webfactory/ssh-agent`
-   step's log (`Identity added: ...`, fingerprint) confirms whether
-   auth got off the ground.
+   the private half to `RELEASE_PUSH_KEY`. The publish job's checkout
+   step log shows whether the SSH key was set up.
 
-## C++ binding safety: dangling `lua_State*`
+## C++ binding safety
+
+### Dangling `lua_State*`
 
 **CRITICAL:** Never store a `lua_State* L` parameter in a
 static/global variable when the function may be called from a Lua
@@ -598,16 +950,55 @@ When writing bindings that register callbacks, audit every `lua_State*`
 that outlives the current function call. If stored, it must come from
 `LUA_STATE`, not the `L` parameter.
 
+### RNG choice for crypto-adjacent values
+
+`math.random` in Lua 5.x is a non-cryptographic PRNG with weak seeding
+(we call `math.randomseed(ez.system.millis())` at most points; an
+observer who watches a peer come online can narrow the seed to a
+millisecond). It is fine for games (board shuffles, spawn positions,
+snake apple placement) but **must not** be used for anything that
+another node could try to predict or replay:
+
+- invite-token nonces
+- packet sequence / id values
+- file-transfer ids
+- any value passed to a hash that another peer will see
+- random delays that gate retransmit / dedup logic
+
+For those, use:
+
+- `ez.crypto.random_bytes(n)` -- n raw hardware-seeded bytes (1..256).
+  Backed by `esp_fill_random()` -> ESP32-S3 hardware RNG.
+- `ez.crypto.random_int(lo, hi)` -- uniformly distributed integer in
+  the inclusive range `[lo, hi]`, rejection-sampled on top of
+  `esp_fill_random`. Use this when the call site wants a bounded
+  integer (transfer ids, sequence numbers, etc.).
+
+C++ code already does the right thing in most places: `esp_random()` is
+used directly in `wifi_bindings.cpp`, `ota_bindings.cpp`, and
+`Identity::generateKeyPair` via RadioLib's `RNGClass::rand()`. Anything
+new on the C++ side should follow the same pattern -- never call
+`rand()` or `random()` from `<stdlib.h>` for security-sensitive output.
+
+Caveat: `esp_fill_random` returns deterministic values **before WiFi or
+BT is initialized**. We init the radio early enough that this isn't a
+problem for steady-state use; for boot-time crypto (identity key
+generation in `Identity::generateKeyPair`) we already seed via RadioLib
+which mixes in hardware noise from the LoRa modem. New code that runs
+before the first `WiFi.begin()` should be aware of the constraint.
+
 ## Documentation
 
-Two doc surfaces under `docs/`:
+The docs site (https://ezme.sh) is generated in CI by
+`.github/workflows/docs.yml` and deployed from `main`; the generated
+`docs/api/`, `docs/manual/` and site HTML are git-ignored, not committed.
 
-- `docs/manual/` -- user-facing manual (hand-written prose + generated
-  HTML). Covers what the device does, how to use each app, where to find
-  settings.
+- `docs/manual/` -- user manual. Generated references (menu, settings,
+  maps) as Markdown + HTML; the hand-written guides from
+  `lua/docs/manual/` are rendered to HTML only, since they already ship
+  in firmware.
 - `docs/api/` -- Lua API reference, **generated from C++ binding
-  annotations** by `tools/generate_lua_docs.py`. Do not hand-edit;
-  overwritten on next regen.
+  annotations** by `tools/generate_lua_docs.py`.
 
 ### Annotation conventions
 
@@ -641,21 +1032,35 @@ API page.
 ### Regenerating
 
 ```bash
+python -m pip install -r tools/requirements-docs.txt
 python tools/generate_lua_docs.py
 ```
 
-Writes Markdown + HTML to `docs/api/` and `docs/manual/`. No watch
-mode; run manually after touching annotations.
+Writes the Markdown references to `docs/api/` and `docs/manual/`. With
+`markdown` installed (`tools/requirements-docs.txt`) it also builds the
+HTML site: page HTML, landing page, technical-note HTML, `docs/CNAME` and
+`docs/assets/`; without it, it writes Markdown only and says so.
+Templates, CSS and JavaScript live under `tools/docs_site/`. Output is
+git-ignored; CI rebuilds on pushes to `main` and again after the
+"Main Branch Artifacts" release workflow, so the header shows the version
+just released. The header date is the latest dated changelog release.
+The site uses root-relative web links.
+
+Verify with `python tools/check_docs_links.py` after building the console
+(`cd console && npm ci && npm run build`). Serve `docs/` at the local root
+with `python -m http.server --directory docs 8765`; opening files directly
+will not resolve root-relative assets. No watch mode; regenerate after
+changing annotations, manual sources, settings/menu inputs or site assets.
 
 ### Maintenance contract
 
 - **Adding/modifying a Lua binding**: update the C++ annotation in the
   same diff. `@brief` minimum -- don't ship undocumented surface.
 - **Adding/removing a Lua-only API** (service or ezui module, no C++
-  binding): document under `docs/manual/` if user-visible, in CLAUDE.md
+  binding): document under `lua/docs/manual/` if user-visible, in CLAUDE.md
   if developer-only.
 - **New screen / app / settings panel**: add or update the matching
-  page under `docs/manual/<area>/index.md`.
+  source under `lua/docs/manual/`, then regenerate.
 - **On-disk format changes** (TDMAP, prefs, transfer protocol): keep
   the Key Components / TDMAP / MeshCore sections honest. Bump version
   constants *and* prose in the same commit.
@@ -672,9 +1077,9 @@ reference). Both render through `lua/ezui/markdown.lua`.
 Source-of-truth split:
 - `lua/docs/manual/` -- hand-authored, embedded in firmware. Edit
   directly; the embedder picks up on next `pio run`.
-- `docs/manual/` and `docs/api/` -- auto-generated. Do not hand-edit;
-  deployed to GitHub Pages and meant to be copied to SD for on-device
-  reference reading.
+- `docs/manual/` and `docs/api/` -- auto-generated, git-ignored. The
+  Markdown there is meant to be copied to SD for on-device reference
+  reading; it holds only generated references, not the embedded guides.
 
 ## Key components
 
@@ -682,6 +1087,44 @@ Source-of-truth split:
 - Keypairs in NVS (`privkey`, `pubkey`).
 - Node ID = first 6 bytes of SHA-256(pubkey).
 - Sign/verify for message authentication.
+- **Encrypted at rest (optional, issue #118):** if NVS key `id_wrap`
+  exists, the plaintext `privkey` is absent and `Identity::init()`
+  enters the `_locked` state. C++ loads the public key + node name
+  but `_hasKeypair=false` so any sign / send_announce / shared-secret
+  call refuses cleanly. Lua boot detects the state via
+  `ez.identity.is_locked()` and pushes
+  `screens/onboarding/passphrase.lua` over the desktop; on a correct
+  passphrase, `services/identity_lock.unlock()` decrypts the wrapped
+  blob (PBKDF2-SHA256 KEK + AES-256-GCM AEAD, pubkey in AAD) and
+  calls `ez.identity.unlock(priv, pub, name)` to feed the keys in.
+  After unlock, mesh signing works again with no service restart.
+- **Wrap format** (`id_wrap` blob, owned by Lua): `[magic:4 "EZL1"]
+  [version:1][kdf:1][iters:4 LE][salt_len:1][salt][nonce_len:1]
+  [nonce][ct_len:2 LE][ct]`. Ciphertext is ct || 16-byte GCM tag.
+- **Two-phase wrap commit:** wrap writes `id_wrap` first, then
+  deletes plain `privkey`. Power loss between the two leaves both
+  present; `Identity::init()` detects the inconsistent state and
+  rolls back by deleting `id_wrap`, so the next boot is unwrapped
+  on the original key.
+- **Trapdoor:** `Identity::getPrivateKeyForWrap()` (used by
+  `ez.identity.get_privkey_for_wrap`) refuses to return the
+  plaintext private key when a wrapped blob already exists. This is
+  what prevents a wrapped device's terminal from exposing the
+  cleartext key once unlock has happened in RAM.
+
+### Contacts
+- Up to 64 contacts. Escaped v2 records are stored in 3000-byte NVS
+  string chunks (`ct2_a1`, `ct2_b1`, etc.). `contacts_v2` selects the
+  committed bank and chunk count; the other bank stages the next save.
+- Percent, pipe, semicolon and NUL bytes in names/notes use `%XX` escapes.
+  The snapshot starts with `2;` so an empty list is a nonempty NVS value.
+- Without a v2 pointer, read legacy `contacts_v1` four/five-field records.
+  The first successful mutation migrates the list, then deletes the legacy
+  `contacts_v1` key (NVS is only 20 KiB), so downgrading to older firmware
+  shows no contacts.
+- Failed persistence returns false, restores service state, emits no change
+  event and posts a notification. A save needs room for a second snapshot
+  while it runs; the previous bank is deleted once the pointer moves.
 
 ### Channels
 - Default `#Public`, joined automatically at startup.
@@ -689,6 +1132,25 @@ Source-of-truth split:
 - GRP_TXT plaintext: `[timestamp:4 LE][type:1][sendername: text]`.
 - Room server relays wrap an additional
   `[timestamp:4][type:1][sender: text]` inside the text.
+
+### Untrusted packet data (`mesh/packet`)
+- `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
+  packet, posted **before** any signature or MAC check. Its payload table
+  carries `authenticated = false`. Subscribers may only display/count
+  packets (packet sniffer) or run their own crypto check before acting
+  (`direct_messages`, `custom_packets` MAC-verify with the shared secret).
+- Never act on ADVERT fields from `mesh/packet`. Use
+  `mesh/node_discovered` / `ez.mesh.get_nodes()` and require
+  `sig_valid == true` before changing persistent state (contact renames,
+  DM retroactive decrypt). Unsigned ADVERTs still create nodes
+  (`sig_valid = false`) but cannot rewrite a node whose pubkey is known
+  and signed, or swap its pubkey. `sigValid` is not persisted by the
+  Node Store, so restored nodes read false until they re-advertise.
+- Subscriber inventory: `mesh/packet` -> `services.direct_messages`,
+  `services.custom_packets`, `screens/tools/packet_sniffer`.
+  `mesh/node_discovered` -> `services.contacts` (gated on `sig_valid`),
+  `services.direct_messages` (gated), `services.link_quality` (RSSI only).
+  `mesh/group_packet` -> `screens/tools/channel_sniffer` (display only).
 
 ### Direct messages (TXT_MSG)
 - ECDH shared secret (X25519); first 16 bytes = AES key, full 32 = HMAC
@@ -700,13 +1162,265 @@ Source-of-truth split:
 - Inner plaintext: `[timestamp:4 LE][flags:1][text:N]`.
 - Receiver filters by `dest_hash`, then tries contacts/nodes matching
   `src_hash`.
+- Undecryptable TXT_MSGs (no candidate sender) are stashed in
+  `services/dm_pending`: 32 total, 8 per `src_hash`, 48 h TTL. They are
+  retried only on a contact add or a signature-verified ADVERT, each
+  (entry, pubkey) pair at most once, and promoted only if the MAC
+  verifies and the plaintext is txt_type 0 with clean UTF-8 text.
+- Replay guard (`lua/services/dm_replay.lua`, issue #188): message id =
+  4 bytes of SHA-256 over `timestamp || (flags >> 2) || text up to NUL`
+  (attempt bits and the extended attempt byte are excluded, so stock
+  MeshCore retries match). Per peer: a `floor` timestamp plus a ring of
+  the 8 most recent `(ts, id)`. In ring -> `dup` (ACK, not shown);
+  `ts <= floor` -> `stale` (dropped, no ACK); otherwise `new`. Ring
+  overflow evicts the lowest ts and raises `floor` to it. If the peer's
+  newest ADVERT timestamp is below `floor` and the message is within 1 h
+  of it, the peer's clock went back: `floor` is rebased.
+- Persisted to `/fs/dm_replay.txt` on every accepted message, one line per
+  peer, newest first, max 64 peers:
+  `<pubkey prefix:16 hex> <floor:8 hex> [<ts:8 hex><id:8 hex> ...]`.
 
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
 
+### Node Store (persisted ADVERT cache)
+- Storage path: native SD `/nodes.bin` (Lua `/sd/nodes.bin`) when mounted,
+  otherwise NVS blob
+  `nodes` in the existing `meshcore` namespace (factory reset wipes the
+  blob alongside the identity keys).
+- Header: `[magic:4 'EZNS' / 0x534E5A45][version:2 LE][count:2 LE]`.
+  `kVersion = 1` -- bump in lockstep with any layout change so older
+  firmware loading a newer blob fails fast.
+- Per-node record: `[pathHash:1][role:1][flags:1][nameLen:1]
+  [advertTimestamp:4 LE][lastSeenUnix:4 LE]
+  [pubKey:32 if flags&0x01]
+  [lat:f32 LE][lon:f32 LE if flags&0x02]
+  [name:nameLen]`. Flags: bit 0 = `hasPublicKey`, bit 1 = `hasLocation`.
+- Caps: 128 entries on SD, 64 on NVS. On overflow at save time,
+  oldest-by-`lastSeen` (local millis() observation time) entries are
+  evicted from the *written* set (the in-memory vector is left
+  untouched). Live insertion also caps RAM at 128, replacing the oldest
+  record in full. Deliberately not `advertTimestamp` -- that field is
+  peer-chosen and a node with a future-dated or wrap-around ADVERT
+  would always survive truncation over genuinely-fresh observations.
+- Aging: entries with a `lastSeenUnix` more than 7 days behind the
+  current wall clock are dropped at load time. Skipped when the
+  system clock is unset (year < 2020), so a cold boot before NTP/GPS
+  sync doesn't wipe the list.
+- Save policy: `_nodesDirty` flips true the first time `updateNode()`
+  changes a persisted field (new node, name, pubkey, role, location,
+  advert timestamp). `MeshCore::update()` flushes once
+  `millis() - _nodesDirtyAt >= 30000`. The dirty timestamp is *not*
+  re-armed on subsequent changes so a steady ADVERT stream still
+  gets persisted promptly.
+- What is NOT persisted: `lastRssi`, `lastSnr`, `hopCount` describe
+  the last *packet*, not the node, and would be stale and misleading
+  after a reboot. They are zeroed on restore and refilled by the next
+  ADVERT.
+- Native SD writes use `/nodes.bin.tmp`, then remove `/nodes.bin` and
+  rename the temporary file into place. Power loss during the write keeps
+  the previous cache; the remove/rename gap can lose it.
+- If the root cache is absent, load the legacy native `/sd/nodes.bin`
+  cache and rename it to `/nodes.bin` after validation. A failed rename
+  leaves the legacy file available for another boot. The format is unchanged.
+- Names are sanitized to printable ASCII at the deserialise boundary
+  (`?` substituted for any byte outside `0x20..0x7E`) so hand-edited
+  blobs or older-firmware saves can't poison `draw_text` callers.
+  Live ADVERT names still flow unsanitized through `updateNode()`;
+  fixing that seam is out of scope.
+
+### Packages (`.ezpkg` v1, issue #206)
+
+Optional apps ship as packages instead of being embedded. Phase 1
+(runtime + SD sideload) is in; the store index, on-device App Store,
+console install and peer sharing are later phases of #206.
+
+- Files: `lua/util/ezpkg.lua` (archive reader + manifest validator,
+  pure), `lua/services/packages.lua` (registry, installer, `pkg.*`
+  require searcher, launcher), `lua/screens/settings/apps.lua`
+  (Settings -> Apps), `tools/pkg/build_pkg.py` (host packer),
+  `packages/<id>/manifest.json` (package sources), host test
+  `tools/tests/packages.lua`.
+- Archive: `["EZPKG1"][flags:1 =0][reserved:1][count:2 LE]`, then per
+  entry `[name_len:1][name][method:1 0=stored 1=zlib][size:4 LE]
+  [stored_len:4 LE][data]`. Entry 1 is `manifest.json` (stored);
+  optional entry 2 `manifest.sig` (stored, 64-byte Ed25519 over the
+  exact manifest bytes). Every other entry must be listed in the
+  manifest `files` (path, size, sha256) and vice versa. Max 1 MiB per
+  file (`ez.compression.inflate` cap), 256 entries, paths
+  `[A-Za-z0-9_.-]` segments, max 4 deep, no `..`/hidden segments.
+- Manifest: `id` (`[a-z0-9_]`, <= 12 chars so `pk_<id>` NVS keys fit
+  15), `name` / `summary` (printable ASCII, rejected otherwise),
+  `version` (semver), `api`, optional `min_firmware`, `category`
+  (menu tab id; unknown -> Apps), `entry` (listed `.lua` returning a
+  screen def), `icon` (pixel icon name, see `ICON_ALIAS`), `permissions`
+  (informational only, no sandbox), `install_size`.
+- Install: `packages.install_file(path, opts)` extracts into
+  `<root>/.staging/<id>/`, checks every sha256, moves the current
+  install to `<root>/.old/<id>/`, renames staging into place, saves
+  the registry, then deletes `.old`. `init()` restores `.old` if a
+  power cut hit mid-swap. Root is `/fs/pkg` unless `install_size` >
+  512 KB (or `opts.location = "sd"`). The stored `manifest.json` /
+  `manifest.sig` are kept byte for byte for later re-export.
+- Registry: `/fs/pkg/index.json` (file, not NVS), written via
+  `.tmp` + rename. Bus `packages/changed` on install/uninstall.
+- Trust: `M.STORE_PUBKEY_HEX` in `services/packages.lua` is `nil`
+  until the store key ceremony (phase 2), so today every package is
+  unsigned. Unsigned installs need pref `pkg_sideload = "1"` AND
+  `opts.allow_unsigned`; a present-but-invalid signature is always
+  refused; replacing a signed install with an unsigned one, or a
+  downgrade, needs `opts.allow_replace`.
+- API: `packages.PKG_API = 1`. Bump it when an `ez.*` / `ezui.*` /
+  `engine.*` surface packages may use is removed or changes
+  incompatibly. Install refuses `api > PKG_API`; launch marks
+  `api < PKG_API - SUPPORT_WINDOW` as "needs update".
+- Loading: `require("pkg.<id>")` loads the manifest entry,
+  `require("pkg.<id>.a.b")` loads `<install dir>/a/b.lua` (source,
+  mode `"t"`). Menu entries use `mod = "pkg:<id>"` and go through
+  `packages.launch(id)`, which reports errors instead of crashing.
+- Wasteland: `packages/wasteland/manifest.json` pulls its `main.lua`
+  from `lua/screens/games/wasteland.lua` via the source-manifest
+  `src` field, so there is one copy. The built-in menu entry stays
+  until the store path is proven on hardware (phase 6 removes it).
+
+### GPS track recordings (`.eztrack` v1)
+
+The GPS recorder (`lua/services/gps_track.lua`) writes one
+`.eztrack` file per session under `/sd/tracks/`. Header is
+13 bytes + variable-length label; payload is a stream of 13-byte
+fixed records. All multi-byte integers are little-endian.
+
+- Path: `/sd/tracks/<start_unix>-<ascii_slug>.eztrack`. The slug
+  comes from the user-supplied label, sanitized to `[A-Za-z0-9_-]`
+  and capped at 24 chars.
+- Header: `[magic:6 "EZTRK1"][flags:1][reserved:1][start_unix:4 LE]
+  [label_len:1][label:label_len]`. `flags` is currently a single
+  bit: `FLAG_CLOSED = 0x01`, flipped from 0 to 1 by `stop()` /
+  `finalise_on_disk()` once the session ends. Files with the bit
+  still clear are surfaced as `(in progress)` in the viewer.
+- Record: `[ts_delta_u16 LE][lat_e6 i32 LE][lon_e6 i32 LE]
+  [alt_m i16 LE][hdop_t u8]` = 13 bytes each. `ts_delta` is seconds
+  since the header's `start_unix`, clamped to `[0, 0xFFFF]` (~18 h
+  per session; longer recordings would saturate but no overflow).
+  `lat_e6` / `lon_e6` are decimal degrees * 1e6, same encoding the
+  MeshCore ADVERT uses. `hdop_t` is HDOP * 10, clamped to
+  `[0, 255]`.
+- In-memory ring: `state.points` keeps the last 1024 points for the
+  live overlay only. The on-disk file is the source of truth across
+  reboots and is always appended to, never rewritten.
+- Stop result: `stop()` returns `(info, error)` with the capped preview
+  in `info.points`, a separate `saved_points` count of confirmed writes,
+  and `write_error`, `finalise_error`, and `closed` fields. On the first
+  append failure, disk appends cease to preserve record alignment; the
+  live preview continues. Map reports partial recordings and failed
+  finalisation instead of claiming success. No file-format change.
+- Sampling: gated by user-tunable `trk_interval` (min seconds
+  between records) and `trk_distance` (min meters from the previous
+  point); defaults 5 s / 5 m. Set via the GPS settings panel.
+- Sentinel close: `stop()` patches the flags byte at offset 6 to
+  `FLAG_CLOSED` via the `ez.storage.write_at` binding, which seeks
+  + writes without reading the file, so the close path is not
+  bound by `read_file`'s 1 MB cap. A read-rewrite fallback is kept
+  for firmware predating the binding. Reaper on boot retries
+  failed closes either way.
+- ASCII boundary: header label is sanitized at read time (`?` for
+  any byte outside `0x20..0x7E`), same policy as the Node Store.
+
+`MAGIC` / `FLAG_CLOSED` / the in-memory cap are defined at the top
+of `lua/services/gps_track.lua`. Bump the magic suffix (e.g.
+`EZTRK2`) in lockstep with any wire-format change so older firmware
+loading a newer file fails fast on the magic check.
+
+## Home node (Heltec V3, issue #185)
+
+`pio run -e heltec_v3_home` builds a headless repeater for the Heltec
+WiFi LoRa 32 V3 from `src/home/main_home.cpp` plus `src/mesh/`,
+`src/hardware/radio.cpp` and `src/util/ez_crypto.cpp` (selected by
+`build_src_filter`; the T-Deck env excludes `src/home/`). No Lua, ezui
+or T-Deck drivers. Build-flag seams: `EZ_BOARD_HELTEC_V3` (LoRa pins +
+1.8 V TCXO in `config.h`), `EZ_NO_LUA` (drops the `radio/raw_rx` bus
+post in `meshcore.cpp`), `EZ_NO_SD` (node store uses NVS only).
+`MeshCore::setRepeaterMode(true)` enables a 128-entry seen-table
+(SHA-256 of payload type + payload), DIRECT relaying (strip own hash,
+retransmit) and the repeater role (0x02) in ADVERTs; it is off on the
+T-Deck. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
+node count and uptime. Serial is the CP2102 UART at 115200.
+
+Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
+`wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).
+WiFi credentials live in NVS namespace `ezhome` and are never echoed.
+Once WiFi is up the node syncs NTP and serves the upstream MeshCore
+companion protocol on TCP 5000 (`src/home/companion.cpp`, `meshcli -t
+<ip>`); the file header lists the supported command subset. Contacts are
+the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
+persist in NVS. Locally built packets go out via `MeshCore::sendLocal()`,
+which, unlike `sendPacket()`, leaves the path as given (upstream
+originator behaviour). A `status rx= tx= nodes= rssi= snr= up= link=`
+line is printed every 10 s.
+
+LAN link (phase 5, `src/home/lan_link.cpp`): home nodes sharing a secret
+(`link <secret>` on the UART) bridge packets over UDP 5001, found via
+mDNS `_ezhome._tcp`. Frame format and HMAC-SHA256 auth with replay
+window live in `src/home/link_proto.h`. New RF packets that would be
+repeated, DIRECT packets whose next hop is a peer's hash or whose path
+is empty (last hop), and our own sends go to peers; LAN packets enter `MeshCore::injectLanPacket()`,
+share the seen-table, never go back to the LAN, and their FLOOD repeat
+waits 0.8-1.6 s in a `relay::DelayedTxQueue` that drops it if the packet
+is heard over RF first (`src/mesh/relay_logic.h`). Per-peer token-bucket
+rate caps both ways. Link frame types 3/4 (`MBOX_PUT` / `MBOX_DEL`)
+share mailbox entries. Not yet: owner-signed peer keys (trust is still
+the shared secret).
+
+Admin (phase 3, `src/home/admin.{h,cpp}`, wire format and
+`AdminList` in `src/home/admin_proto.h`): frames on UDP 5002 and as
+RAW_CUSTOM mesh payloads (magic `EA`, routed in by `companion.cpp`).
+Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
+X25519(admin, node))[0..16]` -- the MeshCore DM ECDH, so a valid tag
+proves the admin key; no Ed25519 signatures on the wire. Random 12-byte
+nonces; replay protection is a per-admin counter persisted in the NVS
+blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). A stale counter
+gets `kStReplay` with the node's last counter so clients resync.
+Pairing: a `PAIR_REQ` (full pubkey) is considered when unpaired or while
+the pairing window is open (UART `pair` or PRG button GPIO0, 120 s); it
+becomes pending with a 6-digit code (`confirmCode()`) shown on the OLED
+and accepted only on the node (PRG / `pair ok`). First key = owner
+(unpair, `admin add|del`, mailbox), later keys = admins. Settings shared
+with the UART live in `homecfg::set*()` (NVS `txpower`, `repeat`,
+`rfmute`). Host CLI: `tools/home/ezhome.py` (own key file
+`~/.config/ezhome/key.json`, pair / status / cmd / collect / discover).
+T-Deck client: `lua/services/home_node.lua` (prefs `hn_node`, `hn_ctr`,
+bus `home_node/changed`) and `lua/screens/settings/home_node.lua`.
+Companion SELF_INFO now reports adv_type 2 while repeating; radio_cr is
+the configured CR (8 = 4/8, the MeshCore EU narrow preset).
+
+Mailbox (phase 4, `src/home/mailbox.{h,cpp}`, store in
+`src/home/mailbox_store.h`): `MeshCore::setFirstSeenHook()` taps every
+first-seen packet (RF or LAN, before DIRECT relaying). While the owner
+is away it keeps TXT_MSG packets with `dest_hash == owner[0]` and
+`src_hash` in the 256-bit contact bitmap (NVS `mb_contacts`, set by
+`contacts <64 hex>`). LittleFS `/mbox.dat`: 512 fixed 272-byte slots,
+oldest overwritten, 7-day max age, id = first 4 bytes of SHA-256 over
+the payload (same on every node, used for dedup and peer deletes).
+Away = explicit `away`, not heard since boot, or 15 min without an
+owner admin command / ADVERT. `collect [n]` body: `[remaining:2 LE]
+[n:1]` then `[id:4 BE][age_s:4 LE][len:1][raw]`; `ack <id hex>...`
+deletes and tells LAN peers. The T-Deck posts collected packets on
+`mesh/packet` (`from_mailbox = true`), so `direct_messages` decrypts
+them and sends the late ACK / PATH_RETURN.
+Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
+link frames, admin frames, `AdminList`, mailbox store and filter).
+
 ## MeshCore protocol reference
 
 Reference: https://github.com/ripplebiz/MeshCore
+
+ezOS re-implements the wire format (it does not link MeshCore). The
+upstream release it was last audited against is pinned in
+`src/mesh/upstream.h` (`MESHCORE_UPSTREAM_TAG` / `_COMMIT` / `_CHECKED`).
+To recheck: `python tools/meshcore/check_upstream.py [--diff]` lists the
+protocol-relevant upstream files changed since the pin (exit 1 if any).
+Review those diffs, port what matters, then bump all three defines in the
+same commit.
 
 ### Sizes
 - Identity: `PUB_KEY_SIZE`=32, `PRV_KEY_SIZE`=64, `SIGNATURE_SIZE`=64,
@@ -720,6 +1434,15 @@ Reference: https://github.com/ripplebiz/MeshCore
 - Bits 0-1: route type (mask `0x03`).
 - Bits 2-5: payload type (shift 2, mask `0x0F`).
 - Bits 6-7: payload version (shift 6, mask `0x03`).
+
+Path length byte (follows the header / transport codes): bits 0-5 =
+hop count, bits 6-7 = per-hop hash size minus 1 (1..3 bytes; size 4 is
+reserved and rejected). Path bytes on air = hops * hash size.
+`MeshPacket` keeps `pathLen` as the decoded byte length plus
+`pathHashSize`; use `hopCount()` for hops. Lua packet tables expose
+`path_hash_size` and `hop_count`, and `ez.mesh.build_packet` takes an
+optional 5th `path_hash_size` arg. We originate with 1-byte hashes and
+append the matching prefix of our pubkey when forwarding.
 
 Route types: `TRANSPORT_FLOOD`=0x00, `FLOOD`=0x01, `DIRECT`=0x02,
 `TRANSPORT_DIRECT`=0x03.

@@ -32,12 +32,23 @@ export interface WizardValues {
     // Display
     theme: string;
     accent_color: number;
+    text_size: string;
     wallpaper: string;
     screen_bright: number;
 
     // Audio
     audio_volume: number;
     ui_sounds_on: number;
+
+    // Accessibility & input hardware (lua/services/accessibility.lua)
+    touch_off: number;
+    tb_off: number;
+    nav_keys: string;
+    key_map: string;
+    sticky_mods: number;
+    hi_contrast: number;
+    focus_strong: number;
+    toast_secs: number;
 }
 
 export function defaultWizardValues(): WizardValues {
@@ -52,10 +63,19 @@ export function defaultWizardValues(): WizardValues {
         tz_posix: "UTC0",
         theme: "dark",
         accent_color: 0,
+        text_size: "normal",
         wallpaper: "synthwave",
         screen_bright: 200,
         audio_volume: 100,
         ui_sounds_on: 1,
+        touch_off: 0,
+        tb_off: 0,
+        nav_keys: "auto",
+        key_map: "",
+        sticky_mods: 0,
+        hi_contrast: 0,
+        focus_strong: 0,
+        toast_secs: -1,
     };
 }
 
@@ -112,9 +132,51 @@ export function buildSeedValues(s: AppState): Record<string, string | number> {
     if (w.tz_posix)        out.tz_posix = w.tz_posix;
     if (w.theme)           out.theme = w.theme;
     out.accent_color = w.accent_color;
+    if (w.text_size === "large") out.text_size = "large";
     if (w.wallpaper)       out.wallpaper = w.wallpaper;
     out.screen_bright = w.screen_bright;
     out.audio_volume = w.audio_volume;
     out.ui_sounds_on = w.ui_sounds_on;
+    // Accessibility prefs are only written when they differ from the
+    // device default, so an untouched section adds nothing to the image.
+    if (w.touch_off)               out.touch_off = 1;
+    if (w.tb_off)                  out.tb_off = 1;
+    if (w.nav_keys !== "auto")     out.nav_keys = w.nav_keys;
+    if (w.key_map.trim())          out.key_map = w.key_map.trim();
+    if (w.sticky_mods)             out.sticky_mods = 1;
+    if (w.hi_contrast)             out.hi_contrast = 1;
+    if (w.focus_strong)            out.focus_strong = 1;
+    if (w.toast_secs !== -1)       out.toast_secs = w.toast_secs;
     return out;
+}
+
+/**
+ * One-paragraph description of how the device will be operated with the
+ * selected accessibility options: which input moves focus, and how to get
+ * back to the settings page. Shown live in the wizard.
+ */
+export function describeInputRoutes(w: WizardValues): string {
+    const nav =
+        w.nav_keys === "wasd" || (w.nav_keys === "auto" && w.tb_off)
+            ? "W/A/S/D move focus, E/Q jump to next/previous control"
+            : w.nav_keys === "ijkl"
+            ? "I/J/K/L move focus, O/U jump to next/previous control"
+            : null;
+    const parts: string[] = [];
+    if (!w.tb_off) parts.push("Trackball moves focus.");
+    if (nav) parts.push(`${nav} (outside text fields).`);
+    if (!w.touch_off) parts.push("Touch taps controls.");
+    if (w.tb_off && !nav) {
+        parts.push(
+            "Warning: trackball off and keyboard navigation off -- only touch can move focus.",
+        );
+    }
+    if (w.tb_off && w.touch_off && !nav) {
+        parts.push("Nothing can move focus; pick a navigation preset.");
+    }
+    parts.push(
+        "Shift+Alt+A opens Settings > Accessibility from any screen" +
+            (w.sticky_mods ? " (tap Shift, Alt, then A)." : "."),
+    );
+    return parts.join(" ");
 }

@@ -1,6 +1,7 @@
 #include "async.h"
 #include "embedded_scripts.h"
 #include "../config.h"
+#include "../util/rle.h"
 #include "../util/log.h"
 #include "../hardware/sd_manager.h"
 #include <Arduino.h>
@@ -9,9 +10,7 @@
 #include <ArduinoJson.h>
 
 // mbedTLS for crypto
-#include "mbedtls/aes.h"
-#include "mbedtls/md.h"
-#include "mbedtls/sha256.h"
+#include "../util/ez_crypto.h"
 
 // Queue sizes
 constexpr size_t QUEUE_SIZE = 8;
@@ -77,7 +76,7 @@ bool AsyncIO::init(lua_State* L) {
     _resultQueue = xQueueCreate(QUEUE_SIZE, sizeof(Result));
 
     if (!_requestQueue || !_resultQueue) {
-        Serial.println("[AsyncIO] Failed to create queues");
+        LOG("AsyncIO", "Failed to create queues");
         return false;
     }
 
@@ -99,11 +98,11 @@ bool AsyncIO::init(lua_State* L) {
     );
 
     if (res != pdPASS) {
-        Serial.println("[AsyncIO] Failed to create worker task");
+        LOG("AsyncIO", "Failed to create worker task");
         return false;
     }
 
-    Serial.println("[AsyncIO] Initialized - worker on Core 0");
+    LOG("AsyncIO", "Initialized - worker on Core 0");
     return true;
 }
 
@@ -112,45 +111,7 @@ bool AsyncIO::init(lua_State* L) {
 // =============================================================================
 
 uint8_t* AsyncIO::rleDecompress(const uint8_t* data, size_t len, size_t* outLen) {
-    // Single-pass RLE decompression with pre-allocated buffer
-    // For map tiles, output is always 24576 bytes (256*256*3/8)
-    // We allocate generously to handle any compressed data
-
-    // Estimate max output size: worst case is no compression (1:1)
-    // but RLE runs can expand, so use input * 256 as absolute max
-    // In practice, map tiles decompress to ~24KB
-    constexpr size_t MAP_TILE_SIZE = 256 * 256 * 3 / 8;  // 24576 bytes
-    size_t maxOutput = (len < 1024) ? len * 256 : MAP_TILE_SIZE + 4096;
-
-    // Allocate output buffer in PSRAM
-    uint8_t* output = (uint8_t*)ps_malloc(maxOutput);
-    if (!output) {
-        output = (uint8_t*)malloc(maxOutput);
-    }
-    if (!output) {
-        *outLen = 0;
-        return nullptr;
-    }
-
-    // Single-pass decompress with memset optimization for runs
-    size_t outIdx = 0;
-    size_t i = 0;
-    while (i < len && outIdx < maxOutput) {
-        if (data[i] == 0xFF && i + 2 < len) {
-            uint8_t count = data[i + 1];
-            uint8_t value = data[i + 2];
-            // Use memset for runs (faster than byte-by-byte loop)
-            size_t runLen = (outIdx + count <= maxOutput) ? count : (maxOutput - outIdx);
-            memset(output + outIdx, value, runLen);
-            outIdx += runLen;
-            i += 3;
-        } else {
-            output[outIdx++] = data[i++];
-        }
-    }
-
-    *outLen = outIdx;
-    return output;
+    return decodeRle(data, len, outLen);
 }
 
 // Decompress RLE data and convert to RGB565
@@ -162,7 +123,7 @@ uint16_t* AsyncIO::rleDecompressToRgb565(const uint8_t* data, size_t len,
     size_t indexedLen;
     uint8_t* indexed = rleDecompress(data, len, &indexedLen);
     if (!indexed) {
-        Serial.println("[AsyncIO] RLE decompress failed in RGB565");
+        LOG("AsyncIO", "RLE decompress failed in RGB565");
         *outLen = 0;
         return nullptr;
     }
@@ -170,7 +131,7 @@ uint16_t* AsyncIO::rleDecompressToRgb565(const uint8_t* data, size_t len,
     // Expected size for 256x256 tile with 3-bit indexed (8 pixels per 3 bytes)
     constexpr size_t EXPECTED_INDEXED = 256 * 256 * 3 / 8;  // 24576 bytes
     if (indexedLen < EXPECTED_INDEXED) {
-        Serial.printf("[AsyncIO] Indexed data too short: %d < %d\n", indexedLen, EXPECTED_INDEXED);
+        LOG("AsyncIO", "Indexed data too short: %d < %d", indexedLen, EXPECTED_INDEXED);
         free(indexed);
         *outLen = 0;
         return nullptr;
@@ -185,7 +146,7 @@ uint16_t* AsyncIO::rleDecompressToRgb565(const uint8_t* data, size_t len,
         output = (uint16_t*)malloc(RGB565_SIZE);
     }
     if (!output) {
-        Serial.println("[AsyncIO] RGB565 buffer alloc failed");
+        LOG("AsyncIO", "RGB565 buffer alloc failed");
         free(indexed);
         *outLen = 0;
         return nullptr;
@@ -243,31 +204,12 @@ uint8_t* AsyncIO::aesEncrypt(const uint8_t* key, size_t keyLen,
     memset(padded, 0, paddedLen);
     memcpy(padded, data, dataLen);
 
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
-
-    int ret = mbedtls_aes_setkey_enc(&ctx, key, 128);
-    if (ret != 0) {
-        mbedtls_aes_free(&ctx);
+    if (!ezcrypto::aes128EcbEncrypt(key, padded, output, paddedLen)) {
         free(padded);
         free(output);
         *outLen = 0;
         return nullptr;
     }
-
-    // Encrypt block by block
-    for (size_t i = 0; i < paddedLen; i += AES_BLOCK_SIZE) {
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, padded + i, output + i);
-        if (ret != 0) {
-            mbedtls_aes_free(&ctx);
-            free(padded);
-            free(output);
-            *outLen = 0;
-            return nullptr;
-        }
-    }
-
-    mbedtls_aes_free(&ctx);
     free(padded);
 
     *outLen = paddedLen;
@@ -289,29 +231,11 @@ uint8_t* AsyncIO::aesDecrypt(const uint8_t* key, size_t keyLen,
         return nullptr;
     }
 
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
-
-    int ret = mbedtls_aes_setkey_dec(&ctx, key, 128);
-    if (ret != 0) {
-        mbedtls_aes_free(&ctx);
+    if (!ezcrypto::aes128EcbDecrypt(key, data, output, dataLen)) {
         free(output);
         *outLen = 0;
         return nullptr;
     }
-
-    // Decrypt block by block
-    for (size_t i = 0; i < dataLen; i += AES_BLOCK_SIZE) {
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_DECRYPT, data + i, output + i);
-        if (ret != 0) {
-            mbedtls_aes_free(&ctx);
-            free(output);
-            *outLen = 0;
-            return nullptr;
-        }
-    }
-
-    mbedtls_aes_free(&ctx);
 
     *outLen = dataLen;
     return output;
@@ -322,41 +246,7 @@ uint8_t* AsyncIO::hmacSha256(const uint8_t* key, size_t keyLen,
     uint8_t* mac = (uint8_t*)malloc(32);
     if (!mac) return nullptr;
 
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-
-    const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!info) {
-        mbedtls_md_free(&ctx);
-        free(mac);
-        return nullptr;
-    }
-
-    int ret = mbedtls_md_setup(&ctx, info, 1);  // 1 = use HMAC
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        free(mac);
-        return nullptr;
-    }
-
-    ret = mbedtls_md_hmac_starts(&ctx, key, keyLen);
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        free(mac);
-        return nullptr;
-    }
-
-    ret = mbedtls_md_hmac_update(&ctx, data, dataLen);
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        free(mac);
-        return nullptr;
-    }
-
-    ret = mbedtls_md_hmac_finish(&ctx, mac);
-    mbedtls_md_free(&ctx);
-
-    if (ret != 0) {
+    if (!ezcrypto::hmacSha256(key, keyLen, data, dataLen, mac)) {
         free(mac);
         return nullptr;
     }
@@ -592,21 +482,21 @@ void AsyncIO::workerTask(void* param) {
                                     if (result.data) {
                                         result.len = rgb565Len;
                                         result.success = true;
-                                        Serial.printf("[AsyncIO] RGB565 tile: in=%d out=%d\n", actualLen, rgb565Len);
+                                        LOG("AsyncIO", "RGB565 tile: in=%d out=%d", actualLen, rgb565Len);
                                     } else {
-                                        Serial.println("[AsyncIO] RGB565 conversion failed");
+                                        LOG("AsyncIO", "RGB565 conversion failed");
                                     }
                                 } else {
-                                    Serial.printf("[AsyncIO] RGB565 read mismatch: %d vs %d\n", readLen, actualLen);
+                                    LOG("AsyncIO", "RGB565 read mismatch: %d vs %d", readLen, actualLen);
                                 }
                                 free(compressed);
                             } else {
-                                Serial.println("[AsyncIO] RGB565 malloc failed");
+                                LOG("AsyncIO", "RGB565 malloc failed");
                             }
                         }
                         f.close();
                     } else {
-                        Serial.printf("[AsyncIO] RGB565 file open failed: %s\n", adjustedPath);
+                        LOG("AsyncIO", "RGB565 file open failed: %s", adjustedPath);
                     }
                     break;
                 }
@@ -784,7 +674,7 @@ void AsyncIO::processResults() {
             int status = lua_resume(co, _mainState, 1, &nresults);
             if (status != LUA_OK && status != LUA_YIELD) {
                 const char* errMsg = lua_tostring(co, -1);
-                Serial.printf("[AsyncIO] Coroutine error: %s\n", errMsg);
+                LOG("AsyncIO", "Coroutine error: %s", errMsg);
 
                 // Call global show_error function to display error screen
                 lua_getglobal(_mainState, "show_error");
@@ -792,7 +682,7 @@ void AsyncIO::processResults() {
                     lua_pushstring(_mainState, errMsg ? errMsg : "Unknown coroutine error");
                     lua_pushstring(_mainState, "coroutine");
                     if (lua_pcall(_mainState, 2, 0, 0) != LUA_OK) {
-                        Serial.printf("[AsyncIO] Failed to show error: %s\n", lua_tostring(_mainState, -1));
+                        LOG("AsyncIO", "Failed to show error: %s", lua_tostring(_mainState, -1));
                         lua_pop(_mainState, 1);
                     }
                 } else {
@@ -1441,5 +1331,5 @@ void AsyncIO::registerBindings(lua_State* L) {
     lua_register(L, "async_hmac_sha256", l_async_hmac_sha256);
     lua_register(L, "async_x25519_shared_secret", l_async_x25519_shared_secret);
 
-    Serial.println("[AsyncIO] Registered Lua bindings");
+    LOG("AsyncIO", "Registered Lua bindings");
 }

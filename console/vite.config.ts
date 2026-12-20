@@ -1,10 +1,10 @@
 import { defineConfig } from "vite";
 
-// Served from https://ezmesh.github.io/ezos/console/.
+// Served from https://ezme.sh/console/.
 // Output goes into the docs/ tree so the existing Pages deploy picks it
 // up alongside the manual and API reference (see .github/workflows/docs.yml).
 export default defineConfig({
-    base: "/ezos/console/",
+    base: "/console/",
     build: {
         outDir: "../docs/console",
         emptyOutDir: true,

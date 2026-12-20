@@ -244,7 +244,7 @@ function Voice:build(state)
                 ui.text_widget(string.format("Recording... %d s", secs),
                     { color = "ERROR" }),
                 ui.text_widget("Press MIC or Enter to stop",
-                    { color = "TEXT_MUTED", font = "small_aa" }),
+                    { color = "TEXT_MUTED", font = "ark12" }),
             })
         )
     else
@@ -261,8 +261,10 @@ function Voice:build(state)
         items[#items + 1] = ui.padding({ 16, 12, 12, 12 },
             ui.text_widget(
                 "No recordings yet. Press Record (or the MIC side key) to capture.",
-                { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )
+        -- Fill the rest so the hint bar stays pinned to the bottom edge.
+        items[#items + 1] = ui.spacer({ grow = 1 })
     else
         local rows = {}
         for _, c in ipairs(clips) do
@@ -283,10 +285,8 @@ function Voice:build(state)
         items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows))
     end
 
-    items[#items + 1] = ui.padding({ 4, 8, 2, 8 },
-        ui.text_widget("MIC: toggle record  |  M: actions",
-            { color = "TEXT_MUTED", font = "tiny_aa" })
-    )
+    items[#items + 1] = ui.hint_bar({ { "Alt+R", "record" }, { "M", "actions" },
+        { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end

@@ -39,11 +39,10 @@ function ChannelSettings:build(state)
     local content = {}
 
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget(channel, { color = "ACCENT" }))
+        ui.text_widget(channel, { color = "TEXT", font = "ark12" }))
 
     -- ---- History ----
-    content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
-        ui.text_widget("History", { color = "ACCENT", font = "small_aa" }))
+    content[#content + 1] = ui.section_label("History")
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
         ui.dropdown(HISTORY_LABELS, {
             value = state.hist_idx,
@@ -57,11 +56,10 @@ function ChannelSettings:build(state)
         ui.text_widget(
             "Number of messages to keep in memory for this channel. "
             .. "Older messages are dropped.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
 
     -- ---- Notifications ----
-    content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
-        ui.text_widget("Notifications", { color = "ACCENT", font = "small_aa" }))
+    content[#content + 1] = ui.section_label("Notifications")
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
         ui.dropdown(NOTIFY_LABELS, {
             value = state.notify_idx,
@@ -73,9 +71,10 @@ function ChannelSettings:build(state)
         }))
     content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
         ui.text_widget(
-            "Mentions match your node name as a substring of the "
-            .. "message text.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" }))
+            "Mentions match your node name (or any trigger word "
+            .. "from Settings -> Notifications) as a substring of "
+            .. "the message text.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
 
     -- ---- Hide ----
     content[#content + 1] = ui.padding({ 8, 6, 2, 6 },
@@ -101,9 +100,9 @@ function ChannelSettings:build(state)
             }))
     end
 
-    return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Channel", { back = true }),
+    return ui.vbox({ gap = 0, bg = "INK" }, {
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "change" }, { "back", "back" } }),
     })
 end
 

@@ -9,6 +9,33 @@
 
 namespace {
 
+SemaphoreHandle_t g_serialMutex = nullptr;
+portMUX_TYPE g_serialMuxInit = portMUX_INITIALIZER_UNLOCKED;
+
+}  // namespace
+
+void serial_lock() {
+    // Lazily create the mutex; the spinlock makes first use from two
+    // tasks at once safe. Before the scheduler starts there is nothing
+    // to serialise against, so skip locking entirely.
+    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) return;
+    if (!g_serialMutex) {
+        SemaphoreHandle_t m = xSemaphoreCreateRecursiveMutex();
+        portENTER_CRITICAL(&g_serialMuxInit);
+        if (!g_serialMutex) { g_serialMutex = m; m = nullptr; }
+        portEXIT_CRITICAL(&g_serialMuxInit);
+        if (m) vSemaphoreDelete(m);
+    }
+    if (g_serialMutex) xSemaphoreTakeRecursive(g_serialMutex, portMAX_DELAY);
+}
+
+void serial_unlock() {
+    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) return;
+    if (g_serialMutex) xSemaphoreGiveRecursive(g_serialMutex);
+}
+
+namespace {
+
 // 16 KiB of recent log lines. ~250 lines at the typical 60 chars/line
 // budget, which is plenty to capture a boot run plus a screen or two
 // of post-boot activity. Sized so a single GET /logs response fits in

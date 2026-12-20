@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "request_parser.h"
 #include <cstdint>
 
 // Remote control protocol commands
@@ -80,23 +81,15 @@ private:
     uint32_t _frameWaitStart = 0;
     static constexpr uint32_t FRAME_WAIT_TIMEOUT_MS = 2000;
 
-    // Command parsing state machine
-    enum class State { WAIT_CMD, WAIT_LEN1, WAIT_LEN2, WAIT_PAYLOAD };
-    State _state = State::WAIT_CMD;
-    uint8_t _cmd = 0;
-    uint16_t _payloadLen = 0;
-    uint16_t _payloadPos = 0;
+    RequestParser _parser;
     // Lazily allocated in PSRAM on first use. Used to be a 16 KiB
     // inline array which sat in internal DRAM forever -- that's
     // 5% of the chip's total internal RAM dedicated to a buffer
     // the user only touches when running tools/remote/ez_remote.py.
     // PSRAM is fine: we only memcpy from the USB CDC RX path into
     // it, no DMA, no time-critical access.
-    static constexpr size_t PAYLOAD_CAP = 16384;
+    static constexpr size_t PAYLOAD_CAP = RequestParser::PAYLOAD_CAP;
     uint8_t* _payload = nullptr;
     bool ensurePayload();
 
-    // Timeout for incomplete commands (resets state machine if no data received)
-    uint32_t _lastByteTime = 0;
-    static constexpr uint32_t CMD_TIMEOUT_MS = 100;
 };

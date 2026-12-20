@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/brand/ezos-logo.svg" alt="ezOS logo" width="400">
+</p>
+
 # ezOS
 
 A complete embedded operating system for the **LilyGo T-Deck Plus** (ESP32-S3 with LoRa), featuring encrypted mesh networking, offline maps, and a Lua-scripted user interface.
@@ -8,8 +12,8 @@ A complete embedded operating system for the **LilyGo T-Deck Plus** (ESP32-S3 wi
   <img src="docs/screenshots/contacts.png" alt="Contacts" width="200"/>
 </p>
 <p align="center">
-  <img src="docs/screenshots/mesh-chat.png" alt="Mesh Chat" width="200"/>
-  <img src="docs/screenshots/settings.png" alt="Settings" width="200"/>
+  <img src="docs/screenshots/mesh-chat.png" alt="Direct message" width="200"/>
+  <img src="docs/screenshots/settings.png" alt="Display settings" width="200"/>
   <img src="docs/screenshots/map.png" alt="Map" width="200"/>
 </p>
 
@@ -26,7 +30,7 @@ settings (node name, region, WiFi, theme...) so the device boots
 straight to the desktop without going through the on-device onboarding
 wizard:
 
-- **Console:** <https://ezmesh.github.io/ezos/console/>
+- **Console:** <https://ezme.sh/console/>
 
 For air-gapped or non-Chromium setups, the generic
 [MeshCore Web Flasher](https://flasher.meshcore.co/) still works with
@@ -36,6 +40,8 @@ doesn't know about ezOS-specific settings.
 [![Download Latest](https://img.shields.io/github/v/release/ezmesh/ezos?label=Download&style=for-the-badge)](../../releases/latest)
 
 ## Features
+
+<img src="docs/tdeck-composite.png" alt="ezOS running on a LilyGo T-Deck Plus" width="240" align="right"/>
 
 - 📡 **Mesh Networking** - MeshCore protocol with Ed25519 signatures and AES-256-GCM encryption
 - 💬 **Channel Chat** - Public and encrypted group channels
@@ -73,7 +79,7 @@ The entire user interface is written in **Lua** - no C++ or complex build tools 
 | `ez.system` | Time, memory, battery, sleep |
 | `ez.crypto` | Hashing, encryption, signatures |
 
-📖 For more information on the Lua API, please visit our [documentation site](https://ezmesh.github.io/ezos/manual/).
+📖 For more information on the Lua API, please visit our [documentation site](https://ezme.sh/api/).
 
 **Getting started:**
 

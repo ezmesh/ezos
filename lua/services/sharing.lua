@@ -5,12 +5,23 @@
 -- URL formats:
 --   https://ezme.sh/#add/v1?k=<64-hex pubkey>&n=<urlencoded name>
 --   https://ezme.sh/#join/v1?t=<base64url(nonce8 || aes128_ecb(secret, blob))>
---   https://ezme.sh/#time/v1?t=<unix_ts>
+--   https://ezme.sh/#time/v1?t=<unix>
+--   https://ezme.sh/#rxn/v1?h=<8-hex msg_hash>&e=<emoji_index>
+--   https://ezme.sh/#gps/v1?lat=<e6>&lon=<e6>&n=<urlencoded label>    (channel)
+--   https://ezme.sh/#gps/v1?t=<base64url(nonce8 || aes128_ecb(secret, blob))> (DM)
+--   https://ezme.sh/#cal/v1?ts=<unix>&dur=<secs>&n=<title>[&lat=<e6>&lon=<e6>]
 --   https://ezme.sh/#sigt/v1?k=<P|R>&n=<nonce hex>
 --
 -- The fragment-only design means non-ezOS receivers see a normal
 -- clickable link; the ezme.sh landing page reads location.hash
 -- client-side, so no payload data ever reaches the web server.
+--
+-- GPS coordinates carry two flavors. Channel posts are plaintext because
+-- channel members already see each other's traffic in the clear, so
+-- encrypting the URL would just bloat the payload. DM posts use the
+-- same X25519-scoped envelope as channel invites so coords aren't
+-- leaked in the rendezvous URL to anyone other than the intended
+-- recipient.
 --
 -- The sigt verb is a protocol carrier for the signal tester, not a
 -- user-actionable share. Chat screens filter messages whose parsed
@@ -38,7 +49,22 @@ local URL_PREFIX = "https://ezme.sh/#"
 local CONTACT_VERB = "add/v1"
 local INVITE_VERB = "join/v1"
 local TIME_VERB = "time/v1"
+local ACK_VERB = "ack/v1"
+local REACTION_VERB = "rxn/v1"
+local GPS_VERB = "gps/v1"
+local CAL_VERB = "cal/v1"
 local SIGT_VERB = "sigt/v1"
+
+-- Read-receipt / delivery-ack kinds carried inside an ACK URI.
+local ACK_KIND_DELIVERED = 1
+local ACK_KIND_READ      = 2
+-- Exposed on `sharing` near the bottom of this file so callers can use
+-- symbolic names: sharing.ACK_DELIVERED / sharing.ACK_READ.
+
+-- Cap on the encrypted-GPS plaintext body before AES padding. 8 bytes
+-- of lat+lon + 1 byte len + label keeps the resulting base64url URL
+-- under DM's MAX_TEXT (120). Sender-side rejects oversize labels.
+local GPS_BODY_MAX = 48
 
 local NONCE_SIZE = 8
 local AES_BLOCK_SIZE = 16
@@ -50,6 +76,16 @@ local PUBKEY_HEX_LEN = 64
 -- MAX_TEXT (120). Sender-side validation refuses encodes that would
 -- exceed it -- better a clear failure than a silently-truncated URL.
 local INVITE_BODY_MAX = 48
+
+-- cal/v1 limits. Title is sanitized to printable ASCII (fonts are
+-- ASCII-only) and truncated so the full URL fits in DM's MAX_TEXT=120
+-- even when lat/lon are present. Duration is capped at 24h per spec to
+-- keep the payload short and discourage long-running events.
+local CAL_TITLE_MAX = 32
+local CAL_DUR_MAX = 86400
+-- Reject ts outside +/- 1 year of "now" so a stale or fat-fingered
+-- value can't pollute the reminder queue. Receivers validate too.
+local CAL_TS_WINDOW = 365 * 24 * 3600
 
 -- =========================================================================
 -- Helpers
@@ -112,14 +148,11 @@ end
 -- longer track redemption, the only job is to make repeat invites for
 -- the same channel produce different tokens (otherwise re-sharing the
 -- same channel would emit byte-identical URLs and chat dedup would
--- collapse them). millis() + math.random + our pubkey hashed through
--- SHA-256 is plenty for that.
+-- collapse them). esp_fill_random gives us 8 hardware-seeded bytes
+-- directly, so the prior SHA-256 wrap of millis() + math.random + our
+-- pubkey is no longer needed.
 local function random_nonce()
-    local seed = string.format("%d:%d:%s",
-        ez.system.millis(),
-        math.random(0, 0x7FFFFFFF),
-        ez.mesh.get_public_key_hex() or "")
-    return ez.crypto.sha256(seed):sub(1, NONCE_SIZE)
+    return ez.crypto.random_bytes(NONCE_SIZE)
 end
 
 -- =========================================================================
@@ -190,6 +223,27 @@ function sharing.encode_channel_invite(recipient_pub_key_hex, channel_name, chan
     return URL_PREFIX .. INVITE_VERB .. "?t=" .. token
 end
 
+-- Encode a reaction into a share URL. `msg_hash` is the raw 4-byte
+-- digest produced by services.reactions.compute_msg_hash (hex-encoded
+-- inline so the URL is plain ASCII), `emoji_index` is a 1..255 small
+-- integer indexing into the reactions palette. Reaction URLs ride
+-- inside a normal DM TXT_MSG to inherit flood routing, retries, and
+-- ACKs; the receive side intercepts them in services.direct_messages
+-- before the bubble lands in conversation history.
+function sharing.encode_reaction(msg_hash, emoji_index)
+    if not msg_hash or #msg_hash ~= 4 then return nil end
+    if type(emoji_index) ~= "number"
+            or emoji_index < 1 or emoji_index > 255 then
+        return nil
+    end
+    local hex_hash = string.format("%02X%02X%02X%02X",
+        msg_hash:byte(1), msg_hash:byte(2),
+        msg_hash:byte(3), msg_hash:byte(4))
+    return URL_PREFIX .. REACTION_VERB
+        .. "?h=" .. hex_hash
+        .. "&e=" .. tostring(emoji_index)
+end
+
 -- Encode a signal-test ping or reply. `kind` is "P" (ping) or "R"
 -- (reply); nonce is the short hex string the tester uses to correlate
 -- send to receive. The result rides through the normal DM path as
@@ -211,6 +265,167 @@ function sharing.encode_time()
     return URL_PREFIX .. TIME_VERB .. "?t=" .. tostring(ts)
 end
 
+-- Encode a delivery / read ACK URI. `msg_hash` is the 4-byte tag the
+-- reactions service uses (sha256([sender_pub:32][timestamp:4 LE][text])
+-- truncated). `kind` is sharing.ACK_DELIVERED or sharing.ACK_READ.
+-- Wrapped in base64url so a non-ezOS receiver sees a normal clickable
+-- link in their chat history instead of mystery bytes.
+function sharing.encode_ack(msg_hash, kind)
+    if not msg_hash or #msg_hash ~= 4 then return nil, "bad hash" end
+    if kind ~= ACK_KIND_DELIVERED and kind ~= ACK_KIND_READ then
+        return nil, "bad kind"
+    end
+    local payload = msg_hash .. string.char(kind)
+    return URL_PREFIX .. ACK_VERB .. "?t=" .. base64url_encode(payload)
+end
+
+-- Expose the kind constants on the module table for ergonomic callers.
+sharing.ACK_DELIVERED = ACK_KIND_DELIVERED
+sharing.ACK_READ      = ACK_KIND_READ
+
+-- Encode a (lat, lon) pair plus optional label as a plaintext share URL
+-- suitable for channel posts. Channel members already see each other's
+-- traffic in cleartext, so wrapping is pointless overhead. The label is
+-- forwarded verbatim through the URL encoder; receivers must sanitize
+-- to printable ASCII at render time (the on-device fonts only cover
+-- 0x20..0x7E).
+-- Round to nearest integer (half toward +inf). For lat/lon values that are
+-- integer multiples of 1e-6 this is exact; for anything else the choice of
+-- tie-break doesn't matter. Using a symmetric +/- 0.5 offset diverges at
+-- exact negative boundaries (e.g. to_e6(-90.0) would yield -90000001), so
+-- the encoder's lat<-90 guard then rejects what should be a valid value.
+local function to_e6(v)
+    return math.floor(v * 1e6 + 0.5)
+end
+
+function sharing.encode_gps_channel(lat, lon, label)
+    if type(lat) ~= "number" or type(lon) ~= "number" then
+        return nil, "missing coords"
+    end
+    if lat < -90 or lat > 90 or lon < -180 or lon > 180 then
+        return nil, "coords out of range"
+    end
+    local url = URL_PREFIX .. GPS_VERB
+        .. "?lat=" .. tostring(to_e6(lat))
+        .. "&lon=" .. tostring(to_e6(lon))
+    if label and label ~= "" then
+        url = url .. "&n=" .. url_encode(label)
+    end
+    return url
+end
+
+-- Encode (lat, lon) + optional label as a DM-targeted share URL, encrypted
+-- to the recipient via X25519 -> AES-128-ECB (same envelope shape as
+-- channel invites). Blob = [lat_e6:4 LE i32][lon_e6:4 LE i32]
+-- [label_len:1][label:N] padded to 16 bytes. The redeemer recovers the
+-- exact label length from the embedded prefix, so trailing zero bytes
+-- are unambiguous.
+local function pack_i32_le(v)
+    v = v or 0
+    if v < 0 then v = v + 0x100000000 end
+    return string.char(v & 0xFF, (v >> 8) & 0xFF,
+                       (v >> 16) & 0xFF, (v >> 24) & 0xFF)
+end
+
+local function unpack_i32_le(s, o)
+    local b1, b2, b3, b4 = s:byte(o, o + 3)
+    local v = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+    if v >= 0x80000000 then v = v - 0x100000000 end
+    return v
+end
+
+function sharing.encode_gps_dm(recipient_pub_key_hex, lat, lon, label)
+    if not recipient_pub_key_hex or #recipient_pub_key_hex ~= PUBKEY_HEX_LEN then
+        return nil, "invalid recipient"
+    end
+    if type(lat) ~= "number" or type(lon) ~= "number" then
+        return nil, "missing coords"
+    end
+    if lat < -90 or lat > 90 or lon < -180 or lon > 180 then
+        return nil, "coords out of range"
+    end
+
+    label = label or ""
+    if #label > 32 then return nil, "label too long" end
+
+    local body = pack_i32_le(to_e6(lat))
+        .. pack_i32_le(to_e6(lon))
+        .. string.char(#label) .. label
+    if #body > GPS_BODY_MAX then
+        return nil, "label too long for one URL"
+    end
+
+    local rem = #body % AES_BLOCK_SIZE
+    if rem ~= 0 then body = body .. string.rep("\0", AES_BLOCK_SIZE - rem) end
+
+    local recipient_pub = hex_to_bytes(recipient_pub_key_hex)
+    if not recipient_pub or #recipient_pub ~= 32 then return nil, "bad recipient key" end
+
+    local secret = ez.mesh.calc_shared_secret(recipient_pub)
+    if not secret or #secret ~= 32 then return nil, "shared secret unavailable" end
+    local key = secret:sub(1, 16)
+
+    local ciphertext = ez.crypto.aes128_ecb_encrypt(key, body)
+    if not ciphertext then return nil, "encrypt failed" end
+
+    local nonce = random_nonce()
+    local token = base64url_encode(nonce .. ciphertext)
+    return URL_PREFIX .. GPS_VERB .. "?t=" .. token
+end
+
+-- Strip the title down to printable ASCII so the on-device fonts can
+-- render it and url_encode doesn't blow up the URL with %XX runs of
+-- multi-byte UTF-8. Anything outside 0x20..0x7E is dropped (not
+-- replaced) so the trimmed string remains a tight fit for the URL.
+local function cal_sanitize_title(s)
+    if type(s) ~= "string" then return "" end
+    s = s:gsub("[^\32-\126]", "")
+    s = s:gsub("^%s+", ""):gsub("%s+$", "")
+    if #s > CAL_TITLE_MAX then s = s:sub(1, CAL_TITLE_MAX) end
+    return s
+end
+
+-- Encode an event/meetup share URL. ts is the unix start time, dur is
+-- the duration in seconds (capped at 24h), title is required, lat/lon
+-- are optional decimal degrees. Returns (url, nil) or (nil, reason).
+--
+-- The URL fits inside DM's MAX_TEXT=120 even at worst case: the prefix
+-- and fixed keys take ~50 bytes, ts/dur up to ~25, lat/lon up to ~28,
+-- leaving room for CAL_TITLE_MAX (32) ASCII title bytes (no
+-- percent-encoding overhead because we restrict charset upstream).
+function sharing.encode_cal(ts, dur, title, lat, lon)
+    ts = tonumber(ts)
+    dur = tonumber(dur)
+    if not ts or ts <= 0 then return nil, "missing start time" end
+    if not dur or dur <= 0 then return nil, "missing duration" end
+    if dur > CAL_DUR_MAX then return nil, "duration over 24h" end
+
+    local now = ez.system.get_time_unix() or 0
+    if now > 0 and math.abs(ts - now) > CAL_TS_WINDOW then
+        return nil, "time outside +/-1y window"
+    end
+
+    local clean = cal_sanitize_title(title or "")
+    if clean == "" then return nil, "missing title" end
+
+    local parts = {
+        "ts=" .. tostring(math.floor(ts)),
+        "dur=" .. tostring(math.floor(dur)),
+        "n=" .. url_encode(clean),
+    }
+
+    if lat ~= nil and lon ~= nil then
+        local la = tonumber(lat)
+        local lo = tonumber(lon)
+        if la and lo and la >= -90 and la <= 90 and lo >= -180 and lo <= 180 then
+            parts[#parts + 1] = "lat=" .. tostring(math.floor(la * 1e6))
+            parts[#parts + 1] = "lon=" .. tostring(math.floor(lo * 1e6))
+        end
+    end
+
+    return URL_PREFIX .. CAL_VERB .. "?" .. table.concat(parts, "&")
+end
+
 -- Parse arbitrary text and return a structured share descriptor if it
 -- contains a recognised share URL, or nil otherwise. Looks for the
 -- URL prefix anywhere in the text -- bubbles can have leading words
@@ -220,6 +435,8 @@ end
 --   { kind = "contact", pub_key_hex = "...", name = "..." }
 --   { kind = "channel_invite", token = "<base64url>" }
 --   { kind = "time", timestamp = <unix_ts> }
+--   { kind = "cal", timestamp, duration, title, lat?, lon? }
+--   { kind = "sigt", sigt_kind = "P"|"R", nonce = "..." }
 function sharing.parse(text)
     if not text or #text == 0 then return nil end
 
@@ -249,6 +466,90 @@ function sharing.parse(text)
             kind = "time",
             timestamp = ts,
         }
+    elseif verb == ACK_VERB then
+        if not params.t or params.t == "" then return nil end
+        local raw = base64url_decode(params.t)
+        if not raw or #raw < 5 then return nil end
+        local ack_kind = raw:byte(5)
+        if ack_kind ~= ACK_KIND_DELIVERED and ack_kind ~= ACK_KIND_READ then
+            return nil
+        end
+        return {
+            kind     = "ack",
+            msg_hash = raw:sub(1, 4),
+            ack_kind = ack_kind,
+        }
+    elseif verb == REACTION_VERB then
+        local h = params.h
+        if not h or #h ~= 8 or not h:match("^[0-9A-Fa-f]+$") then return nil end
+        local e = tonumber(params.e)
+        if not e or e < 1 or e > 255 or e ~= math.floor(e) then return nil end
+        local msg_hash = hex_to_bytes(h)
+        if not msg_hash or #msg_hash ~= 4 then return nil end
+        return {
+            kind        = "reaction",
+            msg_hash    = msg_hash,
+            emoji_index = e,
+        }
+    elseif verb == GPS_VERB then
+        -- DM variant carries everything inside an opaque token; the
+        -- channel variant exposes lat/lon plain. Receivers handle each
+        -- via `decode_gps_dm` or by reading the fields directly.
+        if params.t and params.t ~= "" then
+            return { kind = "gps_dm", token = params.t }
+        end
+        local lat_e6_p = tonumber(params.lat)
+        local lon_e6_p = tonumber(params.lon)
+        if not lat_e6_p or not lon_e6_p then return nil end
+        local lat = lat_e6_p / 1e6
+        local lon = lon_e6_p / 1e6
+        if lat < -90 or lat > 90 or lon < -180 or lon > 180 then return nil end
+        return {
+            kind = "gps",
+            lat  = lat,
+            lon  = lon,
+            name = params.n,
+        }
+    elseif verb == CAL_VERB then
+        local ts = tonumber(params.ts)
+        local dur = tonumber(params.dur)
+        local n = params.n
+        if not ts or ts < 1577836800 then return nil end
+        -- Enforce the +/-1y window on receive too, not just on encode.
+        -- Without this a peer can craft a far-future ts that the user
+        -- adds to reminders; reminders.tick() only prunes entries
+        -- whose fire_done is set, which never happens for year-2286
+        -- timestamps -- the queue fills up and never recovers.
+        local _now = ez.system.get_time_unix() or 0
+        if _now > 0 and math.abs(ts - _now) > CAL_TS_WINDOW then return nil end
+        if not dur or dur <= 0 or dur > CAL_DUR_MAX then return nil end
+        if not n or n == "" then return nil end
+        -- Defensive: strip non-ASCII the sender may have smuggled in.
+        -- Receivers display via the bitmap fonts so a stray UTF-8 byte
+        -- would render as []. cal_sanitize_title also trims length, so
+        -- a malicious peer can't blow up the bubble layout either.
+        local title = cal_sanitize_title(n)
+        if title == "" then return nil end
+        local lat = tonumber(params.lat)
+        local lon = tonumber(params.lon)
+        local out = {
+            kind = "cal",
+            timestamp = math.floor(ts),
+            duration = math.floor(dur),
+            title = title,
+        }
+        -- Coordinates ride as int_e6 on the wire. Reject impossible
+        -- values so an oversize int can't corrupt the bubble's "Show
+        -- on map" hand-off.
+        if lat and lon then
+            local la = lat / 1e6
+            local lo = lon / 1e6
+            if la >= -90 and la <= 90 and lo >= -180 and lo <= 180 then
+                out.lat = la
+                out.lon = lo
+            end
+        end
+        return out
     elseif verb == SIGT_VERB then
         local k = params.k
         local n = params.n
@@ -261,6 +562,51 @@ function sharing.parse(text)
         }
     end
     return nil
+end
+
+-- Decrypt an encrypted GPS share token from a known sender. Returns
+-- { lat, lon, label } on success or (nil, "reason") on failure. Sender
+-- key must match the recipient passed to encode_gps_dm so the same
+-- shared secret resolves.
+function sharing.decode_gps_dm(token, sender_pub_key_hex)
+    if not token or not sender_pub_key_hex
+        or #sender_pub_key_hex ~= PUBKEY_HEX_LEN then
+        return nil, "bad input"
+    end
+
+    local raw = base64url_decode(token)
+    if not raw or #raw < NONCE_SIZE + AES_BLOCK_SIZE then
+        return nil, "token too short"
+    end
+    if (#raw - NONCE_SIZE) % AES_BLOCK_SIZE ~= 0 then
+        return nil, "token misaligned"
+    end
+
+    local ciphertext = raw:sub(NONCE_SIZE + 1)
+
+    local sender_pub = hex_to_bytes(sender_pub_key_hex)
+    if not sender_pub or #sender_pub ~= 32 then return nil, "bad sender key" end
+
+    local secret = ez.mesh.calc_shared_secret(sender_pub)
+    if not secret or #secret ~= 32 then return nil, "no shared secret" end
+    local key = secret:sub(1, 16)
+
+    local plaintext = ez.crypto.aes128_ecb_decrypt(key, ciphertext)
+    if not plaintext or #plaintext < 9 then return nil, "decrypt failed" end
+
+    local lat = unpack_i32_le(plaintext, 1) / 1e6
+    local lon = unpack_i32_le(plaintext, 5) / 1e6
+    if lat < -90 or lat > 90 or lon < -180 or lon > 180 then
+        return nil, "coords out of range"
+    end
+
+    local label_len = plaintext:byte(9)
+    if not label_len or 9 + label_len > #plaintext then
+        return nil, "malformed label"
+    end
+    local label = label_len > 0 and plaintext:sub(10, 9 + label_len) or ""
+
+    return { lat = lat, lon = lon, label = label }
 end
 
 -- True when a DM message is a protocol carrier that should not appear

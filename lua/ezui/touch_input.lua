@@ -58,6 +58,21 @@ local MIN_TARGET_H = 32
 -- user; only one finger can have an in-flight tap at a time.
 local _pending = nil
 
+-- Trackball-active touch deadzone at the screen bottom.
+--
+-- The trackball ball sits directly below the touchscreen. While the
+-- user is scrolling with the trackball, the same thumb sometimes
+-- slips off the ball onto the bottom strip of the panel mid-gesture;
+-- that slip lands as a real touch/down and yanks focus to whatever
+-- widget sat at the bottom of the screen. Drop any touch/down whose
+-- y falls inside the bottom DEADZONE_PX while the trackball has been
+-- active within the last DEADZONE_WINDOW_MS. After the window
+-- expires the strip becomes tappable again, so screens that legit
+-- use the bottom edge for actions still work outside of trackball
+-- gestures.
+local DEADZONE_PX        = 24
+local DEADZONE_WINDOW_MS = 1500
+
 -- ---------------------------------------------------------------------------
 -- Mouse mode
 -- ---------------------------------------------------------------------------
@@ -224,7 +239,14 @@ end
 -- without per-subscriber changes.
 function M.is_locked()
     local ok, lock_svc = pcall(require, "services.input_lock")
-    return ok and lock_svc.is_locked()
+    if ok and lock_svc.is_locked() then return true end
+    -- Session lockscreen (PIN / passphrase) gates touch the same way
+    -- the input lock does. Without this, a screen beneath the
+    -- lockscreen overlay with a direct touch/* subscriber would still
+    -- fire while the device is locked because the bus broadcasts to
+    -- every subscriber regardless of screen stack depth.
+    local lk_ok, lk = pcall(require, "services.lockscreen")
+    return lk_ok and lk.is_locked() or false
 end
 
 local locked_swallow = M.is_locked
@@ -244,6 +266,23 @@ local function on_down(_topic, data)
         _pending = nil
         _mouse_pending = nil
         return
+    end
+
+    -- Trackball-active bottom deadzone. See DEADZONE_PX comment above.
+    -- Only consults the kbd binding when it's actually present so the
+    -- helper still works on hosts where ez.keyboard is stubbed.
+    if ez and ez.keyboard and ez.keyboard.get_last_trackball_ms then
+        local th = theme()
+        local sh = th.SCREEN_H or 240
+        if data.y >= sh - DEADZONE_PX then
+            local last_tb = ez.keyboard.get_last_trackball_ms() or 0
+            if last_tb > 0
+                    and (ez.system.millis() - last_tb) < DEADZONE_WINDOW_MS then
+                _pending = nil
+                _mouse_pending = nil
+                return
+            end
+        end
     end
 
     if M.mouse_mode then
@@ -428,6 +467,22 @@ local function on_up(_topic, data)
     local p = _pending
     _pending = nil
 
+    -- Owned-touch widgets (map_view, sliders, scrubbers) get a final
+    -- on_touch_up so they can decide tap-vs-drag with the total
+    -- displacement they accumulated. Runs even when p.cancelled is
+    -- set, since the cancel was set by on_move to keep the bridge
+    -- from also firing fire_tap_event on lift -- the widget still
+    -- needs to see the lift.
+    if p.owns_touch and p.node and type(data) == "table" then
+        local h = node_mod.handler(p.node.type)
+        if h and h.on_touch_up then
+            local tdx = data.x - p.x0
+            local tdy = data.y - p.y0
+            h.on_touch_up(p.node, data.x, data.y, tdx, tdy)
+            require("ezui.screen").invalidate()
+        end
+    end
+
     if p.cancelled or p.scrolling then return end
     local dur = ez.system.millis() - p.ms0
 
@@ -458,17 +513,29 @@ end
 -- use; a 22 px row is reachable with a trackball but easy to miss
 -- with a finger.
 M.MIN_TARGET_H = MIN_TARGET_H
+M.TAP_SLOP     = TAP_SLOP
 
--- True if the touch panel is initialised. Cheap (one Lua-side bool
--- read per call), but cached because measure() runs many times per
--- frame across long lists. The value can't change after boot, so we
--- compute it lazily on first call and stick with the answer.
+-- True if the touch panel is initialised and the user has not turned
+-- touch off (Settings -> Accessibility, pref `touch_off`). Hardware
+-- presence is cached because it can't change after boot; the user
+-- switch is a cheap C call, re-read each time so layouts drop their
+-- touch-sized row floors as soon as touch is disabled.
 function M.touch_enabled()
     if M._touch_cached == nil then
         M._touch_cached = (ez and ez.touch and ez.touch.is_initialized
                            and ez.touch.is_initialized()) or false
     end
-    return M._touch_cached
+    if not M._touch_cached then return false end
+    if ez.touch.is_enabled and not ez.touch.is_enabled() then return false end
+    return true
+end
+
+-- Forget any half-finished tap, long-press or mouse-mode gesture.
+-- Called when touch is disabled so a contact that was in progress
+-- can never complete as an activation later.
+function M.reset_gesture()
+    _pending = nil
+    _mouse_pending = nil
 end
 
 function M.init()

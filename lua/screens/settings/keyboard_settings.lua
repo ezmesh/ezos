@@ -26,7 +26,7 @@ function KB:build(state)
 
     -- Section: Key Repeat
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Key Repeat", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Key Repeat", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -71,7 +71,7 @@ function KB:build(state)
 
     -- Section: Trackball
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Trackball", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Trackball", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -87,13 +87,13 @@ function KB:build(state)
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(
             "Interrupt mode: lower latency, more CPU. Polling: power efficient.",
-            { color = "TEXT_MUTED", font = "tiny_aa" }
+            { color = "TEXT_MUTED", font = "ark10" }
         )
     )
 
     -- Section: Diagnostics
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Diagnostics", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Diagnostics", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.list_item({
@@ -109,6 +109,7 @@ function KB:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Keyboard", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

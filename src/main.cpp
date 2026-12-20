@@ -5,6 +5,7 @@
  * UI is now fully controlled by Lua.
  */
 
+#include "util/ez_crypto.h"
 #include <Arduino.h>
 #include <LittleFS.h>
 #include "esp_heap_caps.h"
@@ -17,12 +18,14 @@
 #include "hardware/gps.h"
 #include "hardware/touch.h"
 #include "lua/bindings/touch_bindings.h"
+#include "lua/bindings/mesh_bindings.h"
 #include "mesh/meshcore.h"
 #include "lua/async.h"
 #include "settings.h"
 #include "lua/lua_runtime.h"
 #include "remote/remote_control.h"
 #include "boot_splash.h"
+#include "boot_profile.h"
 
 
 // Track initialization status
@@ -45,6 +48,10 @@ MeshCore* mesh = nullptr;
 static Settings* settings = nullptr;
 
 void setup() {
+    // Boot profile starts as the first thing in setup() so every later
+    // marker is measured relative to the same baseline.
+    bootProfileMark("setup_start");
+
     // Enable power - MUST be first on T-Deck Plus
     pinMode(BOARD_POWERON, OUTPUT);
     digitalWrite(BOARD_POWERON, HIGH);
@@ -82,10 +89,20 @@ void setup() {
         heap_caps_malloc_extmem_enable(128);
     }
 
+    // Bring up the PSA crypto core before any task can use it, so the
+    // AsyncIO worker's first AES/HMAC call doesn't race the main task.
+    ezcrypto::init();
+
     // Brief delay for power stabilization
     delay(100);
 
-    // Initialize serial for debugging
+    // Initialize serial for debugging. The remote-control protocol sends
+    // requests up to 16 KiB (paced by the host in 128-byte chunks every
+    // 15 ms). Arduino-ESP32 3.x's HWCDC drops RX bytes once its queue is
+    // full instead of back-pressuring the host, and the 256-byte default
+    // overflows whenever a loop() frame runs long, truncating the request.
+    // 2 KiB covers ~230 ms of paced input. Must be set before begin().
+    Serial.setRxBufferSize(2048);
     Serial.begin(921600);
 
     // Wait for USB CDC (up to 3 seconds)
@@ -112,6 +129,7 @@ void setup() {
     } else {
         Serial.println("WARNING: Display init failed");
     }
+    bootProfileMark("display_init");
 
     // Show boot splash as soon as the display is up, so the user sees
     // the logo within ~150 ms of power-on instead of staring at a black
@@ -165,6 +183,7 @@ void setup() {
     } else {
         Serial.println("WARNING: Radio init failed");
     }
+    bootProfileMark("radio_init");
     boot_splash::step(display);
 
     // Initialize GPS (T-Deck Plus with u-blox module)
@@ -194,6 +213,13 @@ void setup() {
 
             mesh->setNodeCallback([](const NodeInfo& node) {
                 Serial.printf("Node discovered: %02X (%s)\n", node.pathHash, node.name);
+                // Post to MessageBus so Lua subscribers (link_quality,
+                // contacts, ...) receive every ADVERT. Without this the
+                // "mesh/node_discovered" topic only fired when Lua had
+                // installed the deprecated on_node_discovered callback,
+                // which nothing does in practice -- so bus subscribers
+                // silently never saw a single event.
+                postNodeDiscoveredBus(node);
             });
 
             // Offload X25519 ECDH to the AsyncIO worker (Core 0). The
@@ -222,6 +248,7 @@ void setup() {
     } else {
         Serial.println("WARNING: LittleFS init failed");
     }
+    bootProfileMark("littlefs_init");
     boot_splash::step(display);
 
     // Register a shutdown handler that drains the in-memory log
@@ -245,6 +272,7 @@ void setup() {
     } else {
         Serial.println("WARNING: Lua init failed");
     }
+    bootProfileMark("lua_runtime");
     boot_splash::step(display);
 
     // Run boot script (requires display and keyboard). Fill the
@@ -349,6 +377,16 @@ void setup() {
 extern uint32_t g_loopDelayMs;
 
 void loop() {
+    // Record the first time the Arduino loop actually fires -- everything
+    // up to setup() returning lives under one of the *_init marks, this
+    // one captures the setup -> loop transition. Static guard so the
+    // mark only lands once per boot.
+    static bool firstLoop = true;
+    if (firstLoop) {
+        firstLoop = false;
+        bootProfileMark("main_loop");
+    }
+
     uint32_t frameStart = millis();
 
     // Process remote control commands (non-blocking)

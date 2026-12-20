@@ -6,7 +6,10 @@ local ui = require("ezui")
 local channels_svc = require("services.channels")
 local sharing_svc = require("services.sharing")
 local time_share = require("screens.chat.time_share")
-require("screens.chat.chat_common")  -- registers chat_bubble node type
+local gps_share = require("screens.chat.gps_share")
+local gps_svc = require("services.gps")
+local cal_share = require("screens.chat.cal_share")
+local chat = require("screens.chat.chat_common")  -- registers chat_bubble
 
 -- Pin the scroll viewport to the most recent message after a rebuild.
 -- ezui persists scroll_offset across rebuilds, which would otherwise
@@ -42,12 +45,21 @@ local function show_context_menu(self, channel, msg)
         local preview = msg.text or ""
         if #preview > 30 then preview = preview:sub(1, 27) .. "..." end
 
-        items[#items + 1] = ui.title_bar(preview, { back = true })
-
         local actions = {}
 
         -- Time share actions (before generic actions)
         for _, item in ipairs(time_share.build_actions(msg)) do
+            actions[#actions + 1] = item
+        end
+
+        -- GPS share actions. Channel GPS shares are cleartext so we
+        -- don't need a sender pubkey to decode them.
+        for _, item in ipairs(gps_share.build_actions(msg, nil)) do
+            actions[#actions + 1] = item
+        end
+
+        -- Event (cal/v1) share actions
+        for _, item in ipairs(cal_share.build_actions(msg)) do
             actions[#actions + 1] = item
         end
 
@@ -119,17 +131,15 @@ local function show_context_menu(self, channel, msg)
         local content = ui.vbox({ gap = 0 }, actions)
         items[#items + 1] = ui.scroll({ grow = 1 }, content)
 
-        return ui.vbox({ gap = 0, bg = "BG" }, items)
+        items[#items + 1] = ui.hint_bar({ { "enter", "select" }, { "back", "back" } })
+        return ui.vbox({ gap = 0, bg = "INK" }, items)
     end
 
     function MenuDef:handle_key(k)
         -- BACKSPACE is the on-device back-arrow; ESCAPE is the
         -- remote-tool synonym. Without BACKSPACE the user has no way
         -- to dismiss this menu on the T-Deck (no Esc key exists).
-        if k.character == "q"
-            or k.special == "ESCAPE"
-            or k.special == "BACKSPACE"
-        then
+        if k.special == "ESCAPE" or k.special == "BACKSPACE" then
             return "pop"
         end
         return nil
@@ -145,32 +155,26 @@ function ChannelChat:build(state)
     local channel = state.channel or "#Public"
     local items = {}
 
-    items[#items + 1] = ui.title_bar(channel, { back = true })
+    -- The global top bar shows the instance title: the channel name.
+    self.title = chat.ascii_title(channel)
 
     local msgs = channels_svc.get_history(channel)
     local content_items = {}
 
     if #msgs == 0 then
-        content_items[#content_items + 1] = ui.padding({ 20, 10, 10, 10 },
-            ui.text_widget("No messages yet", {
-                color = "TEXT_MUTED",
-                text_align = "center",
-            })
-        )
-        content_items[#content_items + 1] = ui.padding({ 4, 10, 10, 10 },
-            ui.text_widget("Type a message below to send to this channel.", {
-                color = "TEXT_MUTED",
-                font = "small_aa",
-                text_align = "center",
-            })
-        )
+        content_items[#content_items + 1] = chat.empty({
+            icon = "hash", title = "No messages yet",
+            body = "Type below to post to this channel",
+        })
     else
         content_items[#content_items + 1] = { type = "spacer", h = 2, grow = 0 }
         for _, msg in ipairs(msgs) do
             content_items[#content_items + 1] = {
                 type = "chat_bubble",
                 msg = msg,
-                share = time_share.card_for_message(msg),
+                share = time_share.card_for_message(msg)
+                    or gps_share.card_for_message(msg, nil)
+                    or cal_share.card_for_message(msg),
                 on_press = function()
                     show_context_menu(self, channel, msg)
                 end,
@@ -179,15 +183,17 @@ function ChannelChat:build(state)
     end
 
     local content = ui.vbox({ gap = 0 }, content_items)
-    items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 99999 }, content)
+    items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 99999,
+        hide_partial_top = true }, content)
 
     -- Compose bar at bottom. on_submit blanks the input via
     -- self:set_state, then snaps to the latest bubble so the user's
     -- own message is visible immediately.
-    items[#items + 1] = ui.padding({ 4, 4, 4, 4 },
+    items[#items + 1] = ui.divider()
+    items[#items + 1] = ui.padding({ 3, 4, 3, 4 },
         ui.text_input({
             value = state.input or "",
-            placeholder = "Type a message...",
+            placeholder = "Message",
             on_change = function(val)
                 state.input = val
             end,
@@ -201,7 +207,7 @@ function ChannelChat:build(state)
         })
     )
 
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
 
 function ChannelChat:menu()
@@ -225,6 +231,56 @@ function ChannelChat:menu()
                 if url then
                     channels_svc.send(channel, url)
                 end
+            end,
+        },
+        {
+            -- Location share. Channel shares are plaintext: anyone with
+            -- the channel key already sees every message and decoding
+            -- the URL adds no privacy. Falls back to broadcast-home if
+            -- there's no live fix -- the user already accepted that
+            -- point as public via the Map screen's home setter.
+            title = "Share my location",
+            subtitle = "Post current GPS fix to the channel (visible to all members)",
+            on_press = function()
+                local lat, lon, why
+                local loc = gps_svc.get_location()
+                if loc and loc.valid then
+                    lat, lon = loc.lat, loc.lon
+                else
+                    local hlat = tonumber(ez.storage.get_pref("adv_home_lat", ""))
+                    local hlon = tonumber(ez.storage.get_pref("adv_home_lon", ""))
+                    if hlat and hlon then
+                        lat, lon = hlat / 1e6, hlon / 1e6
+                    else
+                        why = "no GPS fix and no broadcast home set"
+                    end
+                end
+                if why then
+                    require("services.notifications").post({
+                        title = "Location share failed",
+                        body  = why,
+                        source = "system",
+                    })
+                    return
+                end
+                local url, err = sharing_svc.encode_gps_channel(lat, lon, nil)
+                if url then
+                    channels_svc.send(channel, url)
+                end
+            end,
+        },
+        {
+            title = "Attach event...",
+            subtitle = "Build a cal/v1 meetup invite",
+            on_press = function()
+                local Compose = require("screens.chat.event_compose")
+                local inst = screen_mod.create(Compose,
+                    Compose.initial_state({
+                        on_submit = function(url)
+                            channels_svc.send(channel, url)
+                        end,
+                    }))
+                screen_mod.push(inst)
             end,
         },
     }

@@ -8,84 +8,30 @@
 #include "../fonts/Spleen8x16.h"
 #include "../fonts/Spleen12x24.h"
 #include "../fonts/Spleen16x32.h"
-#include "../fonts/InterAA9.h"
-#include "../fonts/InterAA11.h"
-#include "../fonts/InterAA13.h"
-#include "../fonts/InterAA17.h"
-#include "../fonts/InterAA9Bold.h"
-#include "../fonts/InterAA11Bold.h"
-#include "../fonts/InterAA13Bold.h"
-#include "../fonts/InterAA17Bold.h"
-#include "../fonts/InterAA9Italic.h"
-#include "../fonts/InterAA11Italic.h"
-#include "../fonts/InterAA13Italic.h"
-#include "../fonts/InterAA17Italic.h"
-#include "../fonts/InterAA9BoldItalic.h"
-#include "../fonts/InterAA11BoldItalic.h"
-#include "../fonts/InterAA13BoldItalic.h"
-#include "../fonts/InterAA17BoldItalic.h"
-#include "aa_font.h"
+#include "../fonts/Cozette6x13.h"
+#include "../fonts/ArkPixel10.h"
+#include "../fonts/ArkPixel12.h"
+#include "../fonts/ArkPixel16.h"
 #include "../config.h"
+#include <Preferences.h>
 
-// Build a shared `aa_font::Font` view over each generated header. The per-
-// header Glyph layout matches aa_font::Glyph byte-for-byte, so we cast the
-// arrays directly. Ascent and y_advance come from the generator.
+// Word fonts. Every text role is a 1-bit bitmap font: Ark Pixel
+// (TakWolf, OFL) 10/12/16 px proportional for words, Cozette 6x13 and
+// Spleen for machine data. Nothing is antialiased, so text is a plain
+// LovyanGFX bitmap blit. The legacy "_aa" and "next" size names resolve
+// to the Ark sizes so callers written for the old AA packs keep working.
 //
-// The lookup is a 4×4 table indexed by [size_idx][style_idx] where size is
-// {tiny, small, medium, large} mapped from FontSize::*_AA and style is
-// FontStyle (regular/bold/italic/bold_italic). Keeping a flat array of
-// POD structs lets us resolve with two uint8_t lookups and no branching.
-#define AA_FONT_ENTRY(NS) { \
-    NS::alpha_data, \
-    reinterpret_cast<const aa_font::Glyph*>(NS::glyphs), \
-    NS::first_char, NS::last_char, \
-    NS::ascent, NS::y_advance, \
-}
-
-static const aa_font::Font AA_FONTS[4][4] = {
-    // TINY_AA (9 px)
-    {
-        AA_FONT_ENTRY(InterAA9),
-        AA_FONT_ENTRY(InterAA9Bold),
-        AA_FONT_ENTRY(InterAA9Italic),
-        AA_FONT_ENTRY(InterAA9BoldItalic),
-    },
-    // SMALL_AA (11 px)
-    {
-        AA_FONT_ENTRY(InterAA11),
-        AA_FONT_ENTRY(InterAA11Bold),
-        AA_FONT_ENTRY(InterAA11Italic),
-        AA_FONT_ENTRY(InterAA11BoldItalic),
-    },
-    // MEDIUM_AA (13 px)
-    {
-        AA_FONT_ENTRY(InterAA13),
-        AA_FONT_ENTRY(InterAA13Bold),
-        AA_FONT_ENTRY(InterAA13Italic),
-        AA_FONT_ENTRY(InterAA13BoldItalic),
-    },
-    // LARGE_AA (17 px)
-    {
-        AA_FONT_ENTRY(InterAA17),
-        AA_FONT_ENTRY(InterAA17Bold),
-        AA_FONT_ENTRY(InterAA17Italic),
-        AA_FONT_ENTRY(InterAA17BoldItalic),
-    },
+// Large text (Display > Text size) moves every word size one step up
+// (10 -> 12, 12 -> 16) and swaps Cozette 6x13 for Spleen 8x16.
+struct BitmapFace {
+    const lgfx::GFXfont* font;
+    uint8_t height;   // cell height (ascent + descent of the ASCII set)
 };
-
-#undef AA_FONT_ENTRY
-
-// Translate FontSize (covers both bitmap and AA slots) into the AA_FONTS
-// first-axis index, or -1 for non-AA sizes.
-static int aa_size_index(FontSize size) {
-    switch (size) {
-        case FontSize::TINY_AA:   return 0;
-        case FontSize::SMALL_AA:  return 1;
-        case FontSize::MEDIUM_AA: return 2;
-        case FontSize::LARGE_AA:  return 3;
-        default:                  return -1;
-    }
-}
+static const BitmapFace ARK10 = { &ArkPixel10, 10 };
+static const BitmapFace ARK12 = { &ArkPixel12, 12 };
+static const BitmapFace ARK16 = { &ArkPixel16, 16 };
+static const BitmapFace COZETTE = { &Cozette6x13, 13 };
+static const BitmapFace SPLEEN16 = { &Spleen8x16, 16 };
 
 // Font metrics for each bitmap size slot. All four bitmap mono sizes
 // are now Spleen (Frederic Cambus, BSD-2), pixel-native with no TTF
@@ -101,12 +47,59 @@ static const FontMetrics FONT_METRICS[] = {
 Display::Display() : _buffer(&_lcd) {
 }
 
+// Read an integer-valued Lua pref from NVS before Lua is up. Lua's
+// ez.storage.set_pref stores numbers as integers and strings as PT_STR
+// depending on what the caller passed, so accept both.
+int Display::readLuaPrefInt(const char* key, int def) {
+    Preferences p;
+    if (!p.begin("lua_storage", true)) return def;
+    int v = def;
+    if (p.isKey(key)) {
+        switch (p.getType(key)) {
+            case PT_I8:  v = p.getChar(key, def); break;
+            case PT_U8:  v = p.getUChar(key, def); break;
+            case PT_I16: v = p.getShort(key, def); break;
+            case PT_U16: v = p.getUShort(key, def); break;
+            case PT_I32: v = p.getInt(key, def); break;
+            case PT_U32: v = (int)p.getUInt(key, def); break;
+            case PT_STR: {
+                String s = p.getString(key, "");
+                if (s.length() > 0) v = s.toInt();
+                break;
+            }
+            default: break;
+        }
+    }
+    p.end();
+    return v;
+}
+
+// Mirror of LovyanGFX's FreqToClockDiv(): SPI clock = APB / ((pre+1)*(n+1)),
+// so requests are rounded down to APB/n. Used only for reporting.
+static uint32_t effectiveSpiHz(uint32_t apb, uint32_t hz) {
+    if (apb <= hz) return apb;
+    uint32_t n = apb / (1 + hz);
+    uint32_t pre = n / 64u;
+    n = n / (pre + 1);
+    return apb / ((pre + 1) * (n + 1));
+}
+
 bool Display::init() {
     if (_initialized) {
         return true;
     }
 
     Serial.println("Display: Starting LCD init...");
+
+    // SPI write clock: pref disp_spi_mhz (40/60/80) overrides the build
+    // default. Anything else falls back to the default.
+    int mhz = readLuaPrefInt("disp_spi_mhz", EZ_DISP_SPI_MHZ);
+    if (mhz != 40 && mhz != 60 && mhz != 80) mhz = EZ_DISP_SPI_MHZ;
+    _spiRequestedMhz = (uint32_t)mhz;
+    _lcd.setWriteFreq((uint32_t)mhz * 1000000u);
+    _spiEffectiveHz = effectiveSpiHz(getApbFrequency(), (uint32_t)mhz * 1000000u);
+    Serial.printf("Display: SPI write clock %d MHz requested, %lu Hz effective\n",
+                  mhz, (unsigned long)_spiEffectiveHz);
 
     // Initialize the LCD
     _lcd.init();
@@ -148,6 +141,9 @@ bool Display::init() {
     // single-line blit and callers are in charge of clipping.
     _buffer.setTextWrap(false, false);
 
+    setDirtyFlush(readLuaPrefInt("disp_dirty", EZ_DISP_DIRTY) != 0);
+    setDmaFlush(readLuaPrefInt("disp_dma", EZ_DISP_DMA) != 0);
+
     _initialized = true;
     Serial.println("Display: Initialization complete");
 
@@ -158,8 +154,182 @@ void Display::clear() {
     _buffer.fillSprite(Colors::BACKGROUND);
 }
 
+void Display::setDirtyFlush(bool on) {
+    if (on && !_shadow) {
+        _shadow = (uint16_t*)heap_caps_malloc(TFT_WIDTH * TFT_HEIGHT * 2,
+                                              MALLOC_CAP_SPIRAM);
+        if (!_shadow) {
+            Serial.println("Display: no PSRAM for flush shadow, dirty flush off");
+            on = false;
+        }
+    }
+    if (!on && _shadow) {
+        heap_caps_free(_shadow);
+        _shadow = nullptr;
+    }
+    _dirtyEnabled = on;
+    _shadowValid = false;
+}
+
+// Push the given rectangles of the sprite buffer to the panel in one
+// SPI transaction. The transaction holds the Arduino SPI bus lock (shared
+// with LoRa and SD) and endWrite() waits for the bus to go idle before
+// releasing it, so no other bus user can interleave with a push.
+void Display::pushBands(const Band* bands, int n) {
+    _lcd.startWrite();
+    for (int i = 0; i < n; i++) {
+        const Band& b = bands[i];
+        _lcd.setClipRect(b.x0, b.y0, b.x1 - b.x0 + 1, b.y1 - b.y0 + 1);
+        _buffer.pushSprite(0, 0);
+    }
+    _lcd.clearClipRect();
+    _lcd.endWrite();
+}
+
+void Display::setDmaFlush(bool on) {
+    if (on && !_bounce[0]) {
+        for (int i = 0; i < 2; i++) {
+            _bounce[i] = (uint16_t*)heap_caps_malloc(BOUNCE_PIXELS * 2,
+                                                     MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        }
+        if (!_bounce[0] || !_bounce[1]) {
+            Serial.println("Display: no DMA RAM for flush bounce buffers, DMA flush off");
+            on = false;
+        }
+    }
+    if (!on) {
+        for (int i = 0; i < 2; i++) {
+            if (_bounce[i]) heap_caps_free(_bounce[i]);
+            _bounce[i] = nullptr;
+        }
+    }
+    _dmaEnabled = on;
+}
+
+// DMA variant of pushBands(). Each band is sent in chunks of whole rows
+// copied into alternating bounce buffers. pushImageDMA() starts the
+// transfer and returns; the next pushImageDMA() first sets the panel
+// window, which spins until the previous transfer has finished, so a
+// bounce buffer is never overwritten while it is being sent (chunk i
+// is copied only after chunk i-2 has completed).
+//
+// Bus sharing: everything runs inside one startWrite()/endWrite() pair,
+// which holds the Arduino SPI bus lock used by the LoRa radio and SD
+// card. Panel_LCD::endWrite() waits for the last DMA transfer to finish
+// before releasing the lock, so no other bus user can start mid-transfer.
+// The frame is therefore fully on the panel when flush() returns; the
+// overlap is between copying chunk N+1 and sending chunk N.
+void Display::pushBandsDMA(const Band* bands, int n) {
+    const uint16_t* fb = (const uint16_t*)_buffer.getBuffer();
+    int which = 0;
+    _lcd.startWrite();
+    for (int i = 0; i < n; i++) {
+        const Band& b = bands[i];
+        const int w = b.x1 - b.x0 + 1;
+        const int rowsPerChunk = BOUNCE_PIXELS / w;
+        for (int y = b.y0; y <= b.y1; y += rowsPerChunk) {
+            int rows = b.y1 - y + 1;
+            if (rows > rowsPerChunk) rows = rowsPerChunk;
+            uint16_t* dst = _bounce[which];
+            const uint16_t* src = fb + y * TFT_WIDTH + b.x0;
+            if (w == TFT_WIDTH) {
+                memcpy(dst, src, (size_t)rows * w * 2);
+            } else {
+                for (int r = 0; r < rows; r++) {
+                    memcpy(dst + r * w, src + r * TFT_WIDTH, w * 2);
+                }
+            }
+            _lcd.pushImageDMA(b.x0, y, w, rows, (const lgfx::swap565_t*)dst);
+            which ^= 1;
+        }
+    }
+    _lcd.endWrite();
+}
+
+// Frame flush. With dirty flushing on, the sprite is compared row by row
+// against _shadow (the last frame sent); each changed row contributes its
+// first..last changed pixel span, rows within BAND_MERGE_GAP of each other
+// merge into one band, and only those bands are pushed. _shadow is updated
+// during the scan, so after every flush it equals the sprite.
+//
+// A full push happens when the shadow is invalid, when bands cover more
+// than 60% of the screen, and every FULL_REFRESH_MS as a safety net in
+// case the panel ever gets out of step with the shadow.
 void Display::flush() {
-    _buffer.pushSprite(0, 0);
+    const uint32_t t0 = micros();
+    const int W = TFT_WIDTH, H = TFT_HEIGHT;
+    uint16_t* fb = (uint16_t*)_buffer.getBuffer();
+
+    Band bands[MAX_BANDS];
+    int nb = 0;
+    bool full = true;
+    bool fallback = false;
+
+    if (_dirtyEnabled && _shadow && fb && _shadowValid &&
+        millis() - _lastFullMs < FULL_REFRESH_MS) {
+        full = false;
+        const int words = W / 2;  // compare two pixels at a time
+        for (int y = 0; y < H; y++) {
+            const uint32_t* a = (const uint32_t*)(fb + y * W);
+            uint32_t* s = (uint32_t*)(_shadow + y * W);
+            int first = 0;
+            while (first < words && a[first] == s[first]) first++;
+            if (first == words) continue;
+            int last = words - 1;
+            while (a[last] == s[last]) last--;
+            memcpy(s + first, a + first, (last - first + 1) * 4);
+            const int16_t x0 = first * 2, x1 = last * 2 + 1;
+            if (nb > 0 && (y - bands[nb - 1].y1 <= BAND_MERGE_GAP || nb == MAX_BANDS)) {
+                Band& b = bands[nb - 1];
+                b.y1 = y;
+                if (x0 < b.x0) b.x0 = x0;
+                if (x1 > b.x1) b.x1 = x1;
+            } else {
+                bands[nb++] = Band{x0, (int16_t)y, x1, (int16_t)y};
+            }
+        }
+        uint32_t area = 0;
+        for (int i = 0; i < nb; i++) {
+            area += (uint32_t)(bands[i].x1 - bands[i].x0 + 1) * (bands[i].y1 - bands[i].y0 + 1);
+        }
+        if (area * 10 > (uint32_t)W * H * 6) {
+            full = true;
+            fallback = true;
+        }
+    } else if (_dirtyEnabled && _shadow && fb) {
+        memcpy(_shadow, fb, W * H * 2);
+    }
+
+    uint32_t bytes = 0;
+    if (full) {
+        nb = 1;
+        bands[0] = Band{0, 0, (int16_t)(W - 1), (int16_t)(H - 1)};
+        if (_dmaEnabled && fb) {
+            pushBandsDMA(bands, 1);
+        } else {
+            _buffer.pushSprite(0, 0);
+        }
+        _shadowValid = (_shadow != nullptr);
+        _lastFullMs = millis();
+        bytes = W * H * 2;
+    } else if (nb > 0) {
+        if (_dmaEnabled) pushBandsDMA(bands, nb);
+        else pushBands(bands, nb);
+        for (int i = 0; i < nb; i++) {
+            bytes += (uint32_t)(bands[i].x1 - bands[i].x0 + 1) * (bands[i].y1 - bands[i].y0 + 1) * 2;
+        }
+    }
+
+    const uint32_t dt = micros() - t0;
+    FlushStats& st = _flushStats;
+    st.frames++;
+    st.totalUs += dt;
+    if (dt > st.maxUs) st.maxUs = dt;
+    st.totalBytes += bytes;
+    st.totalRects += nb;
+    if (full) st.fullPushes++;
+    if (fallback) st.fallbacks++;
+    if (!full && nb == 0) st.skipped++;
 
     // Mark that a frame has been flushed (for capture modes)
     if (_textCaptureEnabled || _primitiveCaptureEnabled) {
@@ -190,15 +360,13 @@ void Display::drawText(int x, int y, const char* text, uint16_t color) {
         _capturedTextCount++;
     }
 
-    if (_aaFont) {
-        const aa_font::Font& f = *static_cast<const aa_font::Font*>(_aaFont);
-        aa_font::drawText(_buffer, x, y, text, color, f);
-        return;
-    }
-
     _buffer.setTextColor(color);
     _buffer.setCursor(x, y);
     _buffer.print(text);
+    if (_fakeBold) {
+        _buffer.setCursor(x + 1, y);
+        _buffer.print(text);
+    }
 }
 
 void Display::drawTextCentered(int y, const char* text, uint16_t color) {
@@ -217,11 +385,8 @@ void Display::drawChar(int x, int y, char c, uint16_t color) {
 
 int Display::textWidth(const char* text) {
     if (!text) return 0;
-    if (_aaFont) {
-        return aa_font::textWidth(text,
-            *static_cast<const aa_font::Font*>(_aaFont));
-    }
-    return _buffer.textWidth(text);
+    int w = _buffer.textWidth(text);
+    return (_fakeBold && w > 0) ? w + 1 : w;
 }
 
 void Display::setFontSize(FontSize size) {
@@ -240,25 +405,53 @@ void Display::setFont(FontSize size, FontStyle style) {
     _fontSize = size;
     _fontStyle = style;
 
-    int size_idx = aa_size_index(size);
-    if (size_idx >= 0) {
-        int style_idx = static_cast<int>(style);
-        if (style_idx < 0 || style_idx > 3) style_idx = 0;
-        const aa_font::Font& aa = AA_FONTS[size_idx][style_idx];
-        _aaFont = &aa;
-        // Q8.8 advance of 'x' rounds to a sensible monospace fallback
-        // for callers that treat font_width as a column step.
-        _fontWidth = (aa.glyphs['x' - aa.first].adv + 128) >> 8;
-        _fontHeight = aa.y_advance;
+    // Bold is synthesised for the proportional word fonts: drawText prints
+    // the string twice, 1 px apart. Italic has no bitmap form and renders
+    // upright.
+    const BitmapFace* face = nullptr;
+    switch (size) {
+        case FontSize::TINY_AA:
+        case FontSize::NEXT11:
+        case FontSize::ARK10:
+            face = _textLarge ? &ARK12 : &ARK10; break;
+        case FontSize::SMALL_AA:
+        case FontSize::MEDIUM_AA:
+        case FontSize::NEXT13:
+        case FontSize::ARK12:
+            face = _textLarge ? &ARK16 : &ARK12; break;
+        case FontSize::LARGE_AA:
+        case FontSize::NEXT17:
+        case FontSize::ARK16:
+            face = &ARK16; break;
+        case FontSize::MONO:
+            face = _textLarge ? &SPLEEN16 : &COZETTE; break;
+        default: break;
+    }
+    if (face) {
+        _proportional = (face != &COZETTE && face != &SPLEEN16);
+        _fakeBold = _proportional &&
+            (style == FontStyle::BOLD || style == FontStyle::BOLD_ITALIC);
+        _buffer.setFont(face->font);
+        _fontHeight = face->height;
+        // Advance of 'x' as the column step for callers that treat the
+        // font as monospace.
+        _fontWidth = _buffer.textWidth("x") + (_fakeBold ? 1 : 0);
         return;
     }
 
-    _aaFont = nullptr;
+    _proportional = false;
+    _fakeBold = false;
     int idx = static_cast<int>(size);
     if (idx < 0 || idx > 3) idx = 2;  // Default to MEDIUM
     _fontWidth = FONT_METRICS[idx].width;
     _fontHeight = FONT_METRICS[idx].height;
     _buffer.setFont(FONT_METRICS[idx].font);
+}
+
+void Display::setTextLarge(bool large) {
+    if (_textLarge == large) return;
+    _textLarge = large;
+    setFont(_fontSize, _fontStyle);
 }
 
 const char* Display::getFontSizeName(FontSize size) {
@@ -271,6 +464,13 @@ const char* Display::getFontSizeName(FontSize size) {
         case FontSize::SMALL_AA:  return "SmallAA";
         case FontSize::MEDIUM_AA: return "MediumAA";
         case FontSize::LARGE_AA:  return "LargeAA";
+        case FontSize::NEXT11:    return "Next11";
+        case FontSize::NEXT13:    return "Next13";
+        case FontSize::NEXT17:    return "Next17";
+        case FontSize::MONO:      return "Mono";
+        case FontSize::ARK10:     return "Ark10";
+        case FontSize::ARK12:     return "Ark12";
+        case FontSize::ARK16:     return "Ark16";
         default: return "Unknown";
     }
 }
@@ -516,6 +716,10 @@ void Display::drawGps(int x, int y, int bars) {
     uint16_t dim = Colors::DARK_GRAY;
     _buffer.fillRect(x + 4, y - 1, 2, 2, (bars > 0) ? accent : dim);
     drawThreeBars(_buffer, x, y, bars, accent, dim);
+}
+
+void Display::drawBitmap1(int x, int y, int w, int h, const uint8_t* data, uint16_t color) {
+    _buffer.drawBitmap(x, y, data, w, h, color);
 }
 
 void Display::drawPixel(int x, int y, uint16_t color) {

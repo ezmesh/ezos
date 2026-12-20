@@ -1,0 +1,65 @@
+# Settings -- Home node
+
+A home node is a small LoRa board (Heltec WiFi LoRa 32 V3) running the
+ezOS home-node firmware. It repeats mesh traffic, serves MeshCore apps
+over WiFi, and keeps your DMs while you are away. This screen pairs
+your T-Deck with one home node and manages it.
+
+Open it from Menu -> System -> Home node.
+
+## Pairing
+
+1. Put the home node on your WiFi (serial: `wifi <ssid> <pass>`), or
+   keep the T-Deck within radio range of it.
+2. Choose **Find home nodes**. The T-Deck asks over the LAN and the
+   mesh. If the LAN search finds nothing, choose **Enter LAN address**
+   and type the node's IP (shown on its screen).
+3. Select the node. Both the T-Deck and the node's screen show a
+   6-digit code.
+4. If the codes match, press the **PRG** button on the node (or type
+   `pair ok` on its serial console). The T-Deck shows "Paired".
+
+A new node accepts a pairing request at any time, but only you can
+accept it, at the node. Once paired, more devices can pair only after
+someone opens the pairing window on the node: press PRG once (or type
+`pair`), then pair within 2 minutes. The first device paired is the
+owner; later devices and PC keys are admins.
+
+## What you can do once paired
+
+- **Status**: packets heard and sent, known nodes, last signal, LAN
+  link peers and WiFi address.
+- **Repeat**: turn mesh repeating on or off.
+- **Mute RF receive**: bench aid; the node ignores everything it hears
+  over the radio.
+- **TX power**: -9 to 22 dBm. Saved on the node.
+- **Collect now** / **Sync contacts**: see Mailbox below.
+- **Reboot node**, **Unpair** (the node forgets every admin key and
+  stored message), **Forget locally** (when the node is gone).
+
+Commands are encrypted and authenticated with your device's identity
+key and cannot be replayed. Over WiFi they use the LAN; otherwise they
+travel over the mesh, which is slower.
+
+## Mailbox
+
+While you are away, the node stores DMs addressed to you from your
+contacts. It only ever sees the encrypted message, never its text.
+
+- The T-Deck sends the node a list of your contacts' 1-byte hashes when
+  you pair and whenever your contacts change. Nothing secret is sent.
+- While the T-Deck is on the home WiFi it checks in every 5 minutes.
+  When WiFi drops it tells the node "away" over the mesh. If the node
+  hears nothing from the T-Deck for 15 minutes it treats you as away.
+- When you come back on WiFi and the node holds messages, the T-Deck
+  collects them, shows them as normal DMs and sends the delivery
+  confirmation to each sender. Then the node deletes them.
+- **Collect now** fetches them by hand, also over the mesh (one message
+  per request; long messages need the LAN).
+- Up to 512 messages are kept for at most 7 days; the oldest are
+  dropped first.
+- Home nodes linked on the same LAN share stored messages, so you can
+  collect from either; both delete them once collected.
+
+Senders using stock MeshCore may show the message as failed, because
+their app stopped waiting before you collected it.

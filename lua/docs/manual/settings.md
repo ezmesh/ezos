@@ -5,10 +5,20 @@ under `ez.storage.set_pref`, so changes survive reboots.
 
 ## Display
 
-- Theme: Dark / Light. Affects every screen including the map tiles.
-- Backlights: display brightness and keyboard backlight level.
-- Accent color: highlight color used for selection, focus, and
-  buttons. Independent from the theme.
+- Accent: the row shows a dot in the current accent and its name.
+  Enter opens the Accent screen: Left/Right walks the six presets
+  (Mint, Sky, Iris, Orchid, Lime, Frost) and repaints the screen as a
+  live preview, Enter applies, Back leaves without changing it.
+  "Custom colour" opens a colour picker; "Use as accent" saves any
+  colour, and the device derives the matching deep shade and ink.
+  The accent is used for focus, buttons, toggles, counters and the
+  wallpaper lines, independent from the theme.
+- Text size: Enter switches Normal / Large. Large uses bigger pixel
+  fonts and taller rows on every screen, so long lists scroll sooner.
+- Animated wallpaper: moving contour lines behind the Desktop.
+- Dark mode: Dark / Light. Affects every screen including the map tiles.
+- Backlight: Screen and Keyboard sliders, in percent. Left/Right
+  adjusts in 5 % steps.
 - Wallpaper: pick from the bundled set, or set any JPEG via the
   Files app's "Set as wallpaper" action. The "Rotate" dropdown
   controls when the wallpaper changes: Off, On boot, or Every time
@@ -16,16 +26,48 @@ under `ez.storage.set_pref`, so changes survive reboots.
 - Screensaver: pick a timeout (Off / 1 min / 2 min / 5 min /
   10 min / 30 min). After that long without input the device draws
   an animated pixel-exerciser overlay on top of the current screen,
-  dismissed by any keypress.
+  dismissed by any keypress. Setting the timeout to Off disables
+  the dim and panel-off stages below too.
+- Auto-dim: on by default. About 30 s before the screensaver fires
+  the LCD steps down to the "Screensaver brightness" level below,
+  as a heads-up that the screen is about to blank. Turn off if you
+  want the display to stay at full brightness right up to the
+  screensaver edge. Skipped automatically when the screensaver
+  timeout is shorter than the pre-dim lead so the dim never lands
+  on top of the screensaver itself.
+- Screensaver brightness: 10-100 %, default 30. The level both the
+  auto-dim stage and the screensaver overlay clamp the LCD to.
+  Lower values save more power; pick the lowest value that's still
+  comfortable to glance at in your usual lighting.
+- Turn off screen after: Never / 1 / 2 / 5 / 15 / 30 min, default
+  5. How long after the screensaver fires the device takes the
+  next step: backlight to 0 and the render loop suspended until
+  input arrives or a notification posts. Any key, touch, or
+  incoming high-priority notification (DM, file transfer, low
+  battery, OTA available) restores the screen. Set to Never to
+  keep the screensaver running indefinitely without ever blanking
+  the panel.
 
 ## Sound
 
 UI sound effects on / off. The audio engine drives both UI sounds
 and any in-app audio (games, alerts).
 
+## Home node
+
+Pair with an ezOS home node (Heltec V3) to manage it and to collect
+DMs it stored while you were away. See `settings/home-node.md`.
+
 ## Keyboard
 
 Trackball sensitivity and key repeat tuning.
+
+## Accessibility
+
+Ignore a broken touchscreen or trackball, move focus with letter
+keys, remap dead keys, sticky modifiers, high contrast, a strong
+focus outline and longer notification popups. Shift+Alt+A opens it
+from any screen. See "Accessibility and broken inputs" for details.
 
 ## Radio
 
@@ -54,9 +96,35 @@ isolates you from the rest of the network.
 Enable / disable the GPS receiver. When off, the location services
 do not poll the chip and the chip can sleep.
 
+### Track recording
+
+Controls the sampling rule the track recorder uses. The recorder
+itself is started and stopped from the Map screen (Alt+M -> Record
+track / Stop track); this panel only decides when a new point is
+written to the `.eztrack` file.
+
+- Min interval: minimum seconds between recorded points. Choices:
+  1, 2, 5 (default), 10, 30 seconds.
+- Min distance: minimum metres from the previous recorded point.
+  Choices: Off, 2, 5 (default), 10, 25 metres.
+
+A point is recorded only when BOTH thresholds clear. Tighter rules
+grow the file faster; looser rules can lose corners on a winding
+track.
+
 ## Time
 
 Set the system clock. GPS supplies time when a fix is available.
+
+## Wi-Fi
+
+The top card shows the connected network, the device's IP address,
+the Wi-Fi signal in dBm and a word for it: GOOD, OK or WEAK. "Forget
+network..." opens a sheet at the bottom of the screen; Left/Right
+pick Cancel or Forget, Enter confirms and Backspace cancels.
+Forgetting disconnects and clears the saved password. "Scan for
+networks" lists nearby access points, strongest first; secured ones
+show a lock and ask for the password.
 
 ## System
 
@@ -65,6 +133,26 @@ Device-level operations.
 - Repeat onboarding: re-runs the first-run wizard from the welcome
   screen. The flow over-writes prefs idempotently, so it's safe to
   rerun on an already-onboarded device.
+
+## Security
+
+Encrypts the Ed25519 identity private key at rest behind a user
+passphrase. By default the key is stored in plaintext NVS and anyone
+with USB / serial access can read it. Enabling encryption wraps the
+private key with PBKDF2-SHA256 + AES-256-GCM keyed off your
+passphrase; the wrapped blob is asked for at every subsequent boot.
+
+There is no recovery if you forget the passphrase. See the dedicated
+Security page (Settings -- Security on the device, or
+`settings/security.md` in the manual) for the full set / change /
+remove ceremonies and the trust model notes.
+
+## Apps
+
+Installed app packages (`.ezpkg`): list, open, uninstall, install
+from `/pkg/inbox/` on the SD card, and the "Allow sideloading" switch
+for packages that are not signed by the ezOS store. See
+`settings/apps.md` in the manual for details.
 
 ## Firmware
 
@@ -100,6 +188,18 @@ not match the manifest's claim.
 - "Install update" downloads the firmware straight into the
   inactive OTA partition and stages it. Progress shows the bytes
   written so far.
+- If the new firmware comes with a different bootloader or
+  partition table (this happens when the underlying ESP-IDF version
+  changes), the install pauses after the download with three
+  choices. Nothing is downloaded again whichever you pick:
+  - "Keep bootloader (safe)" installs the new firmware on the
+    bootloader you already have. Only offered when the partition
+    table is unchanged.
+  - "Write anyway (at own risk)" also replaces the bootloader and/or
+    partition table. If power is lost during this step the device
+    won't boot until it is reflashed over USB with the web flasher,
+    so keep it charged and plugged in.
+  - "Cancel update" keeps the current firmware.
 - "Reboot now" appears once the install finishes (or if a previous
   install is already staged). The device boots into the new image
   and confirms it's healthy after the UI comes up.

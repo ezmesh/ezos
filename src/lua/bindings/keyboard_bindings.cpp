@@ -322,6 +322,96 @@ LUA_FUNCTION(l_keyboard_set_trackball_mode) {
     return 0;
 }
 
+// @lua ez.keyboard.get_last_trackball_ms() -> integer
+// @brief Get millis() of the most recent trackball event
+// @description Returns the C++ millis() timestamp of the last UP / DOWN /
+// LEFT / RIGHT or click event produced by the trackball. 0 if the
+// trackball has not fired since boot. The touch bridge uses this to
+// apply a brief deadzone at the bottom of the screen while the
+// trackball is in active use -- the ball sits right under the
+// touchscreen, and a finger sliding off the ball lands on the panel
+// as a spurious touch/down.
+// @return millis() of the last trackball event, or 0 if none yet
+// @example
+// local since = ez.system.millis() - ez.keyboard.get_last_trackball_ms()
+// if since < 1500 then -- trackball was just active
+// end
+// @end
+LUA_FUNCTION(l_keyboard_get_last_trackball_ms) {
+    uint32_t ms = keyboard ? keyboard->getLastTrackballMs() : 0;
+    lua_pushinteger(L, (lua_Integer)ms);
+    return 1;
+}
+
+// @lua ez.keyboard.set_trackball_enabled(enabled) -> nil
+// @brief Enable or disable the trackball (movement and click)
+// @description Hardware-defect fallback for a broken or noisy trackball.
+// While disabled the trackball produces no key events and does not count
+// as wake activity; keyboard scanning and remote-injected keys keep
+// working. Pending movement is discarded on every call. Persisted by the
+// Lua accessibility service under the `tb_off` pref.
+// @param enabled  false to ignore the trackball, true to use it
+// @example
+// ez.keyboard.set_trackball_enabled(false)
+// @end
+LUA_FUNCTION(l_keyboard_set_trackball_enabled) {
+    LUA_CHECK_ARGC(L, 1);
+    bool enabled = lua_toboolean(L, 1);
+    if (keyboard) keyboard->setTrackballEnabled(enabled);
+    return 0;
+}
+
+// @lua ez.keyboard.get_trackball_enabled() -> boolean
+// @brief Whether trackball input is currently accepted
+// @return false when set_trackball_enabled(false) is in effect
+// @example
+// if not ez.keyboard.get_trackball_enabled() then ez.log("tb off") end
+// @end
+LUA_FUNCTION(l_keyboard_get_trackball_enabled) {
+    lua_pushboolean(L, keyboard ? keyboard->getTrackballEnabled() : false);
+    return 1;
+}
+
+// @lua ez.keyboard.set_sticky_modifiers(enabled) -> nil
+// @brief Enable one-shot (sticky) Shift / Alt / Sym
+// @description When enabled, tapping a modifier on its own latches it for
+// the next key press, so chords can be typed one key at a time. Tapping
+// the same modifier again before another key clears the latch. Holding
+// a modifier still chords normally. Raw matrix mode only. Persisted by
+// the Lua accessibility service under the `sticky_mods` pref.
+// @param enabled  true to latch modifiers, false for hold-only chords
+// @example
+// ez.keyboard.set_sticky_modifiers(true)
+// @end
+LUA_FUNCTION(l_keyboard_set_sticky_modifiers) {
+    LUA_CHECK_ARGC(L, 1);
+    bool enabled = lua_toboolean(L, 1);
+    if (keyboard) keyboard->setStickyModifiers(enabled);
+    return 0;
+}
+
+// @lua ez.keyboard.get_latched_modifiers() -> table
+// @brief Modifiers currently latched by sticky-modifier mode
+// @description Returns { shift = bool, alt = bool, sym = bool }. All false
+// when sticky modifiers are off or nothing is latched. The status bar
+// uses this to show which modifier the next key will carry.
+// @return Table of latched modifier flags
+// @example
+// local m = ez.keyboard.get_latched_modifiers()
+// if m.alt then ez.log("Alt latched") end
+// @end
+LUA_FUNCTION(l_keyboard_get_latched_modifiers) {
+    uint8_t m = keyboard ? keyboard->getLatchedModifiers() : 0;
+    lua_createtable(L, 0, 3);
+    lua_pushboolean(L, (m & 1) != 0);
+    lua_setfield(L, -2, "shift");
+    lua_pushboolean(L, (m & 2) != 0);
+    lua_setfield(L, -2, "alt");
+    lua_pushboolean(L, (m & 4) != 0);
+    lua_setfield(L, -2, "sym");
+    return 1;
+}
+
 // @lua ez.keyboard.get_backlight() -> integer
 // @brief Get current keyboard backlight level
 // @description Returns the current keyboard backlight brightness. The T-Deck has
@@ -689,6 +779,11 @@ static const luaL_Reg keyboard_funcs[] = {
     {"set_trackball_sensitivity", l_keyboard_set_trackball_sensitivity},
     {"get_trackball_mode",       l_keyboard_get_trackball_mode},
     {"set_trackball_mode",       l_keyboard_set_trackball_mode},
+    {"get_last_trackball_ms",    l_keyboard_get_last_trackball_ms},
+    {"set_trackball_enabled",    l_keyboard_set_trackball_enabled},
+    {"get_trackball_enabled",    l_keyboard_get_trackball_enabled},
+    {"set_sticky_modifiers",     l_keyboard_set_sticky_modifiers},
+    {"get_latched_modifiers",    l_keyboard_get_latched_modifiers},
     {"get_backlight",            l_keyboard_get_backlight},
     {"set_backlight",            l_keyboard_set_backlight},
     {"get_repeat_enabled",       l_keyboard_get_repeat_enabled},

@@ -1,8 +1,14 @@
 #include "meshcore.h"
+#include "advert_data.h"
+#ifndef EZ_NO_LUA
 #include "../lua/bindings/bus_bindings.h"
+#endif
+#include "../util/ez_crypto.h"
 #include <Arduino.h>
+#include <Preferences.h>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 
 // Debug logging - define MESH_DEBUG in platformio.ini to enable verbose mesh output
 #ifdef MESH_DEBUG
@@ -35,6 +41,15 @@ bool MeshCore::init() {
     _identity.getFullId(fullId);
     Serial.printf("Node ID: %s\n", fullId);
     Serial.printf("Node Name: %s\n", _identity.getNodeName());
+
+    // Load persisted node list from /sd/nodes.bin (or NVS fallback) so
+    // the Map screen / "browse nodes" UI shows last-known peers
+    // immediately after a cold boot, instead of waiting up to 15 min
+    // for the next ADVERT round. See node_store.h for the rationale.
+    if (_nodeStore.load(_nodes)) {
+        Serial.printf("Mesh: restored %u known nodes\n",
+                      (unsigned)_nodes.size());
+    }
 
     // Channel management is now handled by Lua (scripts/services/channels.lua)
     // The Lua Channels service will call on_group_packet() to receive raw packets
@@ -70,6 +85,7 @@ void MeshCore::update() {
             // a separate decoder service can interpret it. MeshCore's
             // own pipeline is bypassed entirely until the user switches
             // back -- the radio is single-tuner, not a dual-listen.
+#ifndef EZ_NO_LUA
             if (_radio.getProfile() != RadioProfile::MESHCORE) {
                 std::vector<uint8_t> bytes(buffer, buffer + len);
                 float rssi = meta.rssi;
@@ -90,8 +106,10 @@ void MeshCore::update() {
                         lua_pushstring(L, profile);
                         lua_setfield(L, -2, "profile");
                     });
-            } else {
-                handlePacket(buffer, len, meta);
+            } else
+#endif
+            {
+                if (!_rfMute) handlePacket(buffer, len, meta);
             }
         }
     }
@@ -109,13 +127,38 @@ void MeshCore::update() {
             sendAnnounce();
         }
     }
+
+    // Debounced node-list persistence. Save once the dirty window has
+    // been quiet for kNodesSaveDebounceMs; a steady ADVERT stream
+    // doesn't extend the window because _nodesDirtyAt is only stamped
+    // on the *first* unsaved change (see updateNode()).
+    if (_nodesDirty &&
+        (millis() - _nodesDirtyAt) >= kNodesSaveDebounceMs) {
+        if (_nodeStore.save(_nodes)) {
+            _nodesDirty = false;
+        } else {
+            // Defer the next attempt by another debounce window rather
+            // than spinning on a flaky backend (e.g. SD pulled out).
+            _nodesDirtyAt = millis();
+        }
+    }
 }
 
 // =============================================================================
 // Packet Handling
 // =============================================================================
 
-void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& meta) {
+void MeshCore::injectLanPacket(const uint8_t* data, size_t len, const RxMetadata& meta,
+                               uint32_t txDelayMs) {
+    if (!_repeaterMode || !data || len == 0 || len > MeshPacket::MAX_SIZE) {
+        return;
+    }
+    _lanRxCount++;
+    handlePacket(data, len, meta, true, txDelayMs);
+}
+
+void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& meta,
+                            bool fromLan, uint32_t lanDelayMs) {
     MeshPacket packet;
 
     size_t consumed = packet.deserialize(data, len);
@@ -127,15 +170,46 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
         return;
     }
 
-    uint8_t myHash = _identity.getPathHash();
     uint8_t routeType = packet.getRouteType();
+
+    // Repeater mode (home-node build): drop anything already seen, and
+    // relay DIRECT packets whose next hop is us instead of handling them
+    // locally. A DIRECT packet with an empty path has reached its final
+    // hop and falls through to normal handling.
+    uint8_t lanKey[relay::kKeyLen];
+    const uint8_t* lanKeyPtr = nullptr;
+    if (_repeaterMode) {
+        uint8_t key[relay::kKeyLen];
+        if (seenKey(packet, key) && _seen.checkAndMark(key)) {
+            // Heard again over RF: a LAN copy still waiting out its delay
+            // is now redundant in this area.
+            if (!fromLan) {
+                _lanTx.cancel(key);
+            }
+            return;
+        }
+        if (_onFirstSeen) _onFirstSeen(data, len, packet, fromLan);
+        if (fromLan) {
+            memcpy(lanKey, key, sizeof(lanKey));
+            lanKeyPtr = lanKey;
+        } else if (_onRfHeard) {
+            _onRfHeard(data, len, packet, meta);
+        }
+        if ((routeType == RouteType::DIRECT || routeType == RouteType::TRANSPORT_DIRECT)
+                && packet.pathLen > 0) {
+            forwardDirect(packet);
+            return;
+        }
+    } else if (_onFirstSeen) {
+        _onFirstSeen(data, len, packet, fromLan);
+    }
 
     // For FLOOD routing, check if we've already seen this packet (our hash in path)
     // For DIRECT routing, skip this check - destination hash IS in the path by design
     // This check can be disabled via settings for debugging
     if (_pathCheckEnabled) {
         if (routeType == RouteType::FLOOD || routeType == RouteType::TRANSPORT_FLOOD) {
-            if (packet.isInPath(myHash)) {
+            if (packet.isInPath(_identity.getPublicKey())) {
                 return;
             }
         }
@@ -152,6 +226,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
         parsed.payloadType = payloadType;
         parsed.version = packet.getVersion();
         parsed.pathLen = packet.pathLen;
+        parsed.pathHashSize = packet.pathHashSize;
         parsed.path = packet.path;
         parsed.payloadLen = packet.payloadLen;
         parsed.payload = packet.payload;
@@ -167,7 +242,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     // If Lua handled it completely, just do rebroadcast if requested
     if (luaHandled) {
         if (luaWantsRebroadcast && packet.getRouteType() == RouteType::FLOOD) {
-            scheduleRebroadcast(packet);
+            scheduleRebroadcast(packet, lanKeyPtr, lanDelayMs);
         }
         return;
     }
@@ -207,7 +282,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     // clear for app-initiated sends.
     if (packet.getRouteType() == RouteType::FLOOD
             && payloadType != PayloadType::RAW_CUSTOM) {
-        scheduleRebroadcast(packet);
+        scheduleRebroadcast(packet, lanKeyPtr, lanDelayMs);
     }
 }
 
@@ -286,77 +361,12 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
 
     bool sigValid = Identity::verify(signedMessage, msgLen, signature, pubKey);
 
-    // Parse role and name from app_data
-    // Format: [flags:1][lat:4?][lon:4?][feat1:2?][feat2:2?][name:variable?]
-    // Flags byte:
-    //   bits 0-1: role (0x01=chat, 0x02=repeater, 0x03=room)
-    //   bit 2 (0x04): sensor
-    //   bit 4 (0x10): has location (8 bytes lat+lon follow)
-    //   bit 5 (0x20): has feature1 (2 bytes follow)
-    //   bit 6 (0x40): has feature2 (2 bytes follow)
-    //   bit 7 (0x80): has name (at end)
-    const uint8_t* nameData = nullptr;
-    size_t nameLen = 0;
-    uint8_t role = ROLE_UNKNOWN;
-    bool hasLocation = false;
-    float latitude = 0.0f;
-    float longitude = 0.0f;
-
-    if (appDataLen > 0) {
-        uint8_t flags = appData[0];
-        size_t dataOffset = 1;  // Skip flags byte
-
-        // Parse role from bits 0-1
-        uint8_t roleVal = flags & 0x03;
-        switch (roleVal) {
-            case 0x01: role = ROLE_CLIENT; break;
-            case 0x02: role = ROLE_REPEATER; break;
-            case 0x03: role = ROLE_ROUTER; break;
-            default: role = ROLE_UNKNOWN; break;
-        }
-        // Check sensor bit
-        if (flags & 0x04) {
-            role = ROLE_SENSOR;
-        }
-
-        // Extract location if present (8 bytes: lat + lon as int32_le * 1,000,000)
-        if ((flags & 0x10) && dataOffset + 8 <= appDataLen) {
-            int32_t latRaw, lonRaw;
-            memcpy(&latRaw, appData + dataOffset, 4);
-            memcpy(&lonRaw, appData + dataOffset + 4, 4);
-            latitude = latRaw / 1000000.0f;
-            longitude = lonRaw / 1000000.0f;
-            hasLocation = true;
-            dataOffset += 8;
-            MESH_LOG("ADVERT: location=%.6f, %.6f\n", latitude, longitude);
-        }
-        // Skip optional feature1 (2 bytes)
-        if (flags & 0x20) {
-            dataOffset += 2;
-        }
-        // Skip optional feature2 (2 bytes)
-        if (flags & 0x40) {
-            dataOffset += 2;
-        }
-
-        // Extract name if present
-        if ((flags & 0x80) && dataOffset < appDataLen) {
-            nameData = appData + dataOffset;
-            nameLen = appDataLen - dataOffset;
-        }
-
-        MESH_LOG("ADVERT: flags=%02X role=%d hasLoc=%d hasName=%d nameOffset=%d\n",
-                     flags, role, hasLocation ? 1 : 0, (flags & 0x80) ? 1 : 0, (int)dataOffset);
-    }
-
-    if (nameLen > MAX_NODE_NAME) nameLen = MAX_NODE_NAME;
-
-    // Extract name
-    char name[MAX_NODE_NAME + 1];
-    if (nameLen > 0) {
-        memcpy(name, nameData, nameLen);
-    }
-    name[nameLen] = '\0';
+    const auto advert = parseAdvertData(appData, appDataLen);
+    const auto& name = advert.name;
+    const auto role = advert.role;
+    const auto hasLocation = advert.hasLocation;
+    const auto latitude = advert.latitude;
+    const auto longitude = advert.longitude;
 
     const char* roleStr = "unknown";
     switch (role) {
@@ -368,13 +378,15 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
 
     if (!sigValid) {
         MESH_LOG("ADVERT from %02X: %s [%s] (sig INVALID)\n", pathHash, name, roleStr);
-        // Still add the node but could mark as unverified in the future
+        // Still add the node (marked sigValid=false) so unsigned peers
+        // stay visible; updateNode() refuses to let an unsigned ADVERT
+        // overwrite an entry whose identity was already established.
     } else {
         MESH_LOG("ADVERT from %02X: %s [%s] (verified)\n", pathHash, name, roleStr);
     }
 
     // Update node info with role, ADVERT timestamp, and location
-    updateNode(pathHash, name, pubKey, meta, packet.pathLen, role, timestamp, hasLocation, latitude, longitude);
+    updateNode(pathHash, name, pubKey, meta, packet.hopCount(), role, timestamp, hasLocation, latitude, longitude, sigValid);
 }
 
 void MeshCore::handleTextPacket(const MeshPacket& packet, const RxMetadata& meta) {
@@ -398,7 +410,7 @@ void MeshCore::handleGroupTextPacket(const MeshPacket& packet, const RxMetadata&
     // Pass to Lua callback for decryption and handling
     if (_onGroupPacket) {
         _onGroupPacket(channelIdx, encryptedData, encryptedLen, senderHash, meta.rssi, meta.snr,
-                       packet.pathLen);
+                       packet.hopCount());
     }
 }
 
@@ -406,11 +418,12 @@ void MeshCore::handleGroupTextPacket(const MeshPacket& packet, const RxMetadata&
 // Rebroadcast
 // =============================================================================
 
-void MeshCore::scheduleRebroadcast(const MeshPacket& packet) {
+void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanKey,
+                                   uint32_t lanDelayMs) {
     // Add our hash to path and rebroadcast
     MeshPacket rebroadcast = packet;
 
-    if (!rebroadcast.addToPath(_identity.getPathHash())) {
+    if (!rebroadcast.addToPath(_identity.getPublicKey())) {
         Serial.println("Path full, not rebroadcasting");
         return;
     }
@@ -422,12 +435,71 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet) {
         return;
     }
 
+    if (lanKey) {
+        if (!_lanTx.push(lanKey, rb.data, rb.len, millis(), lanDelayMs)) {
+            MESH_LOG("LAN tx queue full, dropping repeat\n");
+        }
+        return;
+    }
+    // Drop new arrivals when full; preserve already scheduled packets.
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     rb.sendAt = millis() + random(REBROADCAST_DELAY_MIN, REBROADCAST_DELAY_MAX);
+    _pendingRebroadcasts.push_back(rb);
+}
+
+bool MeshCore::seenKey(const MeshPacket& packet, uint8_t key[relay::kKeyLen]) {
+    // Same identity upstream MeshCore uses for its seen-table: the
+    // payload type plus the payload bytes. The path is excluded so the
+    // same packet arriving over different routes collapses to one entry.
+    uint8_t buf[1 + MAX_PACKET_PAYLOAD];
+    buf[0] = packet.getPayloadType();
+    memcpy(buf + 1, packet.payload, packet.payloadLen);
+    uint8_t digest[32];
+    if (!ezcrypto::sha256(buf, 1 + packet.payloadLen, digest)) {
+        return false;
+    }
+    memcpy(key, digest, relay::kKeyLen);
+    return true;
+}
+
+bool MeshCore::checkAndMarkSeen(const MeshPacket& packet) {
+    uint8_t key[relay::kKeyLen];
+    return seenKey(packet, key) && _seen.checkAndMark(key);
+}
+
+void MeshCore::forwardDirect(const MeshPacket& packet) {
+    // DIRECT path holds the remaining hops; the first entry is the next
+    // relay. Only the named relay strips itself off and retransmits.
+    uint8_t hs = packet.pathHashSize ? packet.pathHashSize : 1;
+    if (packet.pathLen < hs ||
+            memcmp(packet.path, _identity.getPublicKey(), hs) != 0) {
+        return;
+    }
+    MeshPacket fwd = packet;
+    memmove(fwd.path, fwd.path + hs, fwd.pathLen - hs);
+    fwd.pathLen -= hs;
+
+    PendingRebroadcast rb;
+    rb.len = fwd.serialize(rb.data, sizeof(rb.data));
+    if (rb.len == 0) {
+        return;
+    }
+    // DIRECT has a single designated relay, so there is no contention
+    // to spread out; a short jitter is enough.
+    rb.sendAt = millis() + random(0, REBROADCAST_DELAY_MIN);
     _pendingRebroadcasts.push_back(rb);
 }
 
 void MeshCore::processRebroadcasts() {
     uint32_t now = millis();
+
+    uint8_t lanBuf[MeshPacket::MAX_SIZE];
+    size_t lanLen = 0;
+    while (_lanTx.popDue(now, lanBuf, lanLen)) {
+        if (_radio.queueSend(lanBuf, lanLen) == RadioResult::OK) {
+            _txCount++;
+        }
+    }
 
     auto it = _pendingRebroadcasts.begin();
     while (it != _pendingRebroadcasts.end()) {
@@ -445,6 +517,8 @@ void MeshCore::processRebroadcasts() {
 }
 
 void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
+    // Drop new arrivals when full; preserve already scheduled packets.
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     if (!data || len == 0 || len > MeshPacket::MAX_SIZE) {
         return;
     }
@@ -463,35 +537,72 @@ void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
 void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
                           const RxMetadata& meta, uint8_t hops, uint8_t role,
                           uint32_t advertTimestamp, bool hasLocation,
-                          float latitude, float longitude) {
+                          float latitude, float longitude, bool sigValid) {
+    // Helper: stamp the dirty flag the first time a save-worthy change
+    // happens, but leave _nodesDirtyAt alone if we're already dirty so
+    // the 30 s debounce in update() measures from the first change.
+    auto markDirty = [&]() {
+        if (!_nodesDirty) {
+            _nodesDirty = true;
+            _nodesDirtyAt = millis();
+        }
+    };
+
     // Look for existing node
     for (auto& node : _nodes) {
         if (node.pathHash == pathHash) {
+            // An ADVERT with a bad signature must not rewrite an entry
+            // that a signed ADVERT already vouched for, nor swap in a
+            // different public key under the same path hash. Either case
+            // would let a forger rename / relocate / re-key a known peer.
+            if (!sigValid && node.hasPublicKey &&
+                (node.sigValid || !publicKey ||
+                 memcmp(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE) != 0)) {
+                MESH_LOG("ADVERT for %02X ignored: unsigned update to known identity\n", pathHash);
+                return;
+            }
+            if (sigValid && !node.sigValid) {
+                node.sigValid = true;
+            }
             if (name && strlen(name) > 0) {
-                strncpy(node.name, name, MAX_NODE_NAME);
-                node.name[MAX_NODE_NAME] = '\0';
+                if (strncmp(node.name, name, MAX_NODE_NAME) != 0) {
+                    strncpy(node.name, name, MAX_NODE_NAME);
+                    node.name[MAX_NODE_NAME] = '\0';
+                    markDirty();
+                }
             }
             if (publicKey) {
-                memcpy(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE);
-                node.hasPublicKey = true;
+                if (!node.hasPublicKey ||
+                    memcmp(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE) != 0) {
+                    memcpy(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE);
+                    node.hasPublicKey = true;
+                    markDirty();
+                }
             }
             node.lastSeen = meta.timestamp;
             node.lastRssi = meta.rssi;
             node.lastSnr = meta.snr;
             node.hopCount = hops;
             // Update role if we got a valid one
-            if (role != ROLE_UNKNOWN) {
+            if (role != ROLE_UNKNOWN && role != node.role) {
                 node.role = role;
+                markDirty();
             }
             // Store Unix timestamp from ADVERT if provided
-            if (advertTimestamp > 0) {
+            if (advertTimestamp > 0 && advertTimestamp != node.advertTimestamp) {
                 node.advertTimestamp = advertTimestamp;
+                markDirty();
             }
             // Update location if provided
             if (hasLocation) {
-                node.hasLocation = true;
-                node.latitude = latitude;
-                node.longitude = longitude;
+                if (!node.hasLocation ||
+                    node.latitude != latitude ||
+                    node.longitude != longitude) {
+                    node.hasLocation = true;
+                    node.latitude = latitude;
+                    node.longitude = longitude;
+                    markDirty();
+                }
             }
 
             if (_onNode) {
@@ -528,8 +639,22 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     node.hasLocation = hasLocation;
     node.latitude = latitude;
     node.longitude = longitude;
+    node.sigValid = sigValid;
 
-    _nodes.push_back(node);
+    if (_nodes.size() >= kInMemoryCap) {
+        // lastSeen is millis(), which wraps after ~49 days: compare ages
+        // (now - lastSeen, unsigned) rather than raw timestamps.
+        const uint32_t now = millis();
+        auto oldest = std::max_element(_nodes.begin(), _nodes.end(),
+            [now](const NodeInfo& a, const NodeInfo& b) {
+                return (uint32_t)(now - a.lastSeen) < (uint32_t)(now - b.lastSeen);
+            });
+        // Replace the entire record, including key validity and location.
+        *oldest = node;
+    } else {
+        _nodes.push_back(node);
+    }
+    markDirty();
 
     if (_onNode) {
         _onNode(node);
@@ -578,7 +703,7 @@ const NodeInfo* MeshCore::findNodeByPubKey(const uint8_t* pubKey) const {
 
 bool MeshCore::sendPacket(MeshPacket& packet) {
     // Add our hash to path
-    packet.addToPath(_identity.getPathHash());
+    packet.addToPath(_identity.getPublicKey());
 
     uint8_t buffer[MeshPacket::MAX_SIZE];
     size_t len = packet.serialize(buffer, sizeof(buffer));
@@ -591,16 +716,74 @@ bool MeshCore::sendPacket(MeshPacket& packet) {
     RadioResult result = _radio.queueSend(buffer, len);
     if (result == RadioResult::OK) {
         _txCount++;
+        if (_onLocalTx) {
+            _onLocalTx(buffer, len);
+        }
         return true;
     }
 
     return false;
 }
 
-bool MeshCore::sendAnnounce() {
+bool MeshCore::sendLocal(MeshPacket& packet) {
+    uint8_t buffer[MeshPacket::MAX_SIZE];
+    size_t len = packet.serialize(buffer, sizeof(buffer));
+    if (len == 0) {
+        return false;
+    }
+    // Record our own packet so a neighbour's repeat of it is dropped as a
+    // duplicate instead of being handled or relayed again.
+    if (_repeaterMode) {
+        checkAndMarkSeen(packet);
+    }
+    if (_radio.queueSend(buffer, len) != RadioResult::OK) {
+        return false;
+    }
+    _txCount++;
+    if (_onLocalTx) {
+        _onLocalTx(buffer, len);
+    }
+    return true;
+}
+
+// Read the user's "broadcast home" lat/lon if set, and only if the
+// user authored both halves. Returns true and fills `lat_e6` / `lon_e6`
+// when valid; false when unset, half-set, or out of range. The values
+// are stored by Lua under `ez.storage.set_pref("adv_home_lat", ...)`
+// in the "lua_storage" NVS namespace as decimal-e6 strings (e.g.
+// "47543968" for 47.543968 deg). See issue #127.
+//
+// We re-read every announce instead of caching: the user may change
+// the home location at runtime and the next ADVERT should pick that
+// up immediately. NVS reads are cheap and ADVERTs are infrequent.
+static bool readBroadcastHome(int32_t& lat_e6, int32_t& lon_e6) {
+    Preferences prefs;
+    if (!prefs.begin("lua_storage", true)) return false;
+    String latStr = prefs.getString("adv_home_lat", "");
+    String lonStr = prefs.getString("adv_home_lon", "");
+    prefs.end();
+    if (latStr.length() == 0 || lonStr.length() == 0) return false;
+    // Decimal-e6 strings come straight from Lua's tostring(math.floor(...)).
+    // strtol caps at LONG_MAX (>= INT32_MAX on this platform); any value
+    // outside the lat/lon range is a user mistake so we reject rather
+    // than clamp.
+    char* endLat = nullptr;
+    char* endLon = nullptr;
+    long lat = strtol(latStr.c_str(), &endLat, 10);
+    long lon = strtol(lonStr.c_str(), &endLon, 10);
+    if (endLat == latStr.c_str() || endLon == lonStr.c_str()) return false;
+    if (lat <  -90000000 || lat >  90000000) return false;
+    if (lon < -180000000 || lon > 180000000) return false;
+    lat_e6 = (int32_t)lat;
+    lon_e6 = (int32_t)lon;
+    return true;
+}
+
+bool MeshCore::sendAnnounce(bool flood) {
     MeshPacket packet;
     packet.clear();
-    packet.header = makeHeader(RouteType::FLOOD, PayloadType::ADVERT, PayloadVersion::V1);
+    packet.header = makeHeader(flood ? RouteType::FLOOD : RouteType::DIRECT,
+                               PayloadType::ADVERT, PayloadVersion::V1);
 
     // MeshCore ADVERT payload format:
     // [pub_key:32][timestamp:4][signature:64][app_data:variable]
@@ -615,19 +798,38 @@ bool MeshCore::sendAnnounce() {
     memcpy(packet.payload + offset, &timestamp, 4);
     offset += 4;
 
-    // Build app_data: [flags:1][name:variable]
-    // Flags: 0x81 = has_name (0x80) + client role (0x01)
+    // Build app_data: [flags:1][lat:4 LE][lon:4 LE]?[name:variable]
+    // Flags: 0x81 = has_name (0x80) + client role (0x01), with 0x10
+    // OR'd in when the user has authored a broadcast home location.
+    // Layout follows the MeshCore reference: lat/lon (when present)
+    // sit between the flags byte and the name. See CLAUDE.md "App
+    // Data Structure" + AdvertDataHelpers.h upstream.
     constexpr size_t MAX_ADVERT_DATA = 32;
     uint8_t appData[MAX_ADVERT_DATA];
     size_t appDataLen = 0;
 
-    // Flags byte: 0x81 = client (0x01) + has name (0x80)
-    appData[appDataLen++] = 0x81;
+    int32_t home_lat_e6 = 0, home_lon_e6 = 0;
+    bool hasHome = readBroadcastHome(home_lat_e6, home_lon_e6);
+
+    // Flags byte: 0x81 = client (0x01) + has name (0x80), plus 0x10
+    // when location is included. The 32-byte cap means turning on
+    // location drops the name's max length from 31 to 23, so a long
+    // node name gets truncated.
+    // Role bits 0-1: 0x01 chat client, 0x02 repeater (home-node build).
+    uint8_t roleBits = _repeaterMode ? 0x02 : 0x01;
+    appData[appDataLen++] = (uint8_t)((hasHome ? 0x90 : 0x80) | roleBits);
+
+    if (hasHome) {
+        memcpy(appData + appDataLen, &home_lat_e6, 4);
+        appDataLen += 4;
+        memcpy(appData + appDataLen, &home_lon_e6, 4);
+        appDataLen += 4;
+    }
 
     // Node name
     const char* name = _identity.getNodeName();
     size_t nameLen = strlen(name);
-    if (nameLen > MAX_ADVERT_DATA - 1) nameLen = MAX_ADVERT_DATA - 1;
+    if (nameLen > MAX_ADVERT_DATA - appDataLen) nameLen = MAX_ADVERT_DATA - appDataLen;
     memcpy(appData + appDataLen, name, nameLen);
     appDataLen += nameLen;
 
@@ -657,9 +859,10 @@ bool MeshCore::sendAnnounce() {
 
     packet.payloadLen = offset;
 
-    MESH_LOG("Sending ADVERT (pathHash=%02X, name=%s, %d bytes)\n",
-                  _identity.getPathHash(), name, (int)offset);
-    return sendPacket(packet);
+    MESH_LOG("Sending ADVERT (pathHash=%02X, name=%s, loc=%s, %d bytes)\n",
+                  _identity.getPathHash(), name, hasHome ? "yes" : "no",
+                  (int)offset);
+    return flood ? sendPacket(packet) : sendLocal(packet);
 }
 
 bool MeshCore::sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen) {

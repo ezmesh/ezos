@@ -1,6 +1,7 @@
 #include "radio.h"
 #include <Arduino.h>
 #include <SPI.h>
+#include <math.h>
 #include <cstring>
 
 // Static member initialization
@@ -46,6 +47,27 @@ bool radioProfileFromName(const char* name, RadioProfile& out) {
 }
 
 // Interrupt service routine for radio events (RX complete or TX complete)
+// RadioLib 8 takes frequencies and bandwidths as integer Hz. Rounding in
+// double keeps e.g. 869.618 MHz at 869618000 Hz and 62.5 kHz at exactly
+// 62500 Hz; SX126x::setBandwidth() only accepts the exact datasheet values.
+static uint32_t mhzToHz(float mhz) { return (uint32_t)lround((double)mhz * 1e6); }
+static uint32_t khzToHz(float khz) { return (uint32_t)lround((double)khz * 1e3); }
+
+#ifdef LORA_TCXO_VOLTAGE
+// Maps the board's TCXO voltage (float volts in config.h) to RadioLib's enum.
+static RadioLibTCXOVoltage_t tcxoVoltageFromFloat(float v) {
+    if (v <= 0.0f) return VoltageNone;
+    if (v < 1.65f) return Voltage1V6;
+    if (v < 1.75f) return Voltage1V7;
+    if (v < 2.0f)  return Voltage1V8;
+    if (v < 2.3f)  return Voltage2V2;
+    if (v < 2.55f) return Voltage2V4;
+    if (v < 2.85f) return Voltage2V7;
+    if (v < 3.15f) return Voltage3V0;
+    return Voltage3V3;
+}
+#endif
+
 void IRAM_ATTR Radio::onInterrupt() {
     // This ISR fires for both RX and TX completion
     // We use _transmitting flag to determine which event occurred
@@ -84,19 +106,47 @@ bool Radio::init(const RadioConfig& config) {
 
     Serial.println("Initializing SX1262 radio...");
 
-    // Initialize the radio with configuration
-    int state = _radio->begin(
-        _config.frequency,
-        _config.bandwidth,
-        _config.spreadingFactor,
-        _config.codingRate,
-        _config.syncWord,
-        _config.txPower,
-        _config.preambleLength
-    );
+    // RadioLib 7+ moved the TCXO voltage and regulator choice out of
+    // begin() into member fields that modSetup() reads. The T-Deck relies
+    // on RadioLib's 1.6 V default; the Heltec V3 defines LORA_TCXO_VOLTAGE
+    // (1.8 V). DC-DC is selected here and again explicitly below.
+#ifdef LORA_TCXO_VOLTAGE
+    _radio->tcxoVoltage = tcxoVoltageFromFloat(LORA_TCXO_VOLTAGE);
+#else
+    _radio->tcxoVoltage = Voltage1V6;
+#endif
+    _radio->useRegulatorLDO = false;
+
+    // RadioLib 8 takes integer Hz in a ConfigLoRa_t instead of float
+    // MHz/kHz positional arguments.
+    ConfigLoRa_t loraCfg;
+    loraCfg.frequency = mhzToHz(_config.frequency);
+    loraCfg.bandwidth = khzToHz(_config.bandwidth);
+    loraCfg.spreadingFactor = _config.spreadingFactor;
+    loraCfg.codingRate = _config.codingRate;
+    loraCfg.syncWord = _config.syncWord;
+    loraCfg.power = _config.txPower;
+    loraCfg.preambleLength = _config.preambleLength;
+    int state = _radio->begin(loraCfg);
+
+    // begin() applies TX power through the "optimized" PA table added in
+    // RadioLib 7, which uses different paDutyCycle/hpMax values than 6.x.
+    // Re-apply with the fixed 6.x PA settings so output power is unchanged.
+    if (state == RADIOLIB_ERR_NONE) {
+        state = _radio->setOutputPower(_config.txPower, false);
+    }
 
     if (state != RADIOLIB_ERR_NONE) {
         Serial.printf("Radio init failed with code: %d\n", state);
+        return false;
+    }
+
+    // RadioLib 8 falls back to the crystal when TCXO setup fails and
+    // clears tcxoVoltage, so begin() succeeds. Both boards have a TCXO;
+    // running without it drifts off frequency, so treat it as an init
+    // failure (shows !RF) instead of a silently deaf radio.
+    if (_radio->tcxoVoltage == VoltageNone) {
+        Serial.println("Radio init failed: TCXO did not start");
         return false;
     }
 
@@ -182,7 +232,10 @@ void Radio::reArmAfterSetter() {
 RadioResult Radio::setFrequency(float mhz) {
     if (!_initialized) return RadioResult::ERROR_INIT;
 
-    int state = _radio->setFrequency(mhz);
+    // Range-check in float: mhzToHz() rounds into a 32-bit long, so an
+    // out-of-range or NaN value would wrap before RadioLib could reject it.
+    if (!(mhz >= 150.0f && mhz <= 960.0f)) return RadioResult::ERROR_PARAM;
+    int state = _radio->setFrequency(mhzToHz(mhz));
     if (state == RADIOLIB_ERR_NONE) {
         _config.frequency = mhz;
     }
@@ -193,7 +246,8 @@ RadioResult Radio::setFrequency(float mhz) {
 RadioResult Radio::setBandwidth(float khz) {
     if (!_initialized) return RadioResult::ERROR_INIT;
 
-    int state = _radio->setBandwidth(khz);
+    if (!(khz > 0.0f && khz <= 500.0f)) return RadioResult::ERROR_PARAM;
+    int state = _radio->setBandwidth(khzToHz(khz));
     if (state == RADIOLIB_ERR_NONE) {
         _config.bandwidth = khz;
     }
@@ -215,6 +269,9 @@ RadioResult Radio::setSpreadingFactor(uint8_t sf) {
 RadioResult Radio::setCodingRate(uint8_t cr) {
     if (!_initialized) return RadioResult::ERROR_INIT;
 
+    // RadioLib 8 also accepts 4 (no FEC), which no MeshCore or Meshtastic
+    // peer uses; keep the 6.x contract of 5..8.
+    if (cr < 5 || cr > 8) return RadioResult::ERROR_PARAM;
     int state = _radio->setCodingRate(cr);
     if (state == RADIOLIB_ERR_NONE) {
         _config.codingRate = cr;
@@ -237,7 +294,7 @@ RadioResult Radio::setSyncWord(uint8_t sw) {
 RadioResult Radio::setTxPower(int8_t dbm) {
     if (!_initialized) return RadioResult::ERROR_INIT;
 
-    int state = _radio->setOutputPower(dbm);
+    int state = _radio->setOutputPower(dbm, false);
     if (state == RADIOLIB_ERR_NONE) {
         _config.txPower = dbm;
     }

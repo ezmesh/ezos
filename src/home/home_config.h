@@ -1,0 +1,58 @@
+// Home-node configuration over the UART and WiFi client management
+// (issue #185). Settings live in NVS namespace "ezhome":
+//   wifi_ssid, wifi_pass   WiFi client credentials
+//   link_secret, link_seq  LAN-link secret and sequence reservation (lan_link.h)
+// The node name is the mesh identity's name (NVS namespace of Identity).
+//
+// UART commands, one per line (115200 baud):
+//   wifi <ssid> <pass>   save credentials and connect. Quote an SSID that
+//                        contains spaces: wifi "My Net" secret
+//   wifi clear           forget credentials and disconnect
+//   name <name>          set the node name (max 16 chars)
+//   link <secret>        set the LAN-link secret (min 8 chars, same on all
+//                        home nodes that should bridge)
+//   link off             clear the LAN-link secret
+//   txpower <dBm>        set and save TX power (-9..22)
+//   rfmute on|off        ignore RF receptions (bench aid, saved)
+//   repeat on|off        enable / disable repeating (saved)
+//   pair                 open the 2-minute pairing window (also: PRG button)
+//   pair ok | pair no    accept / reject the pending pairing request
+//   admins               list paired admin keys
+//   unpair               forget all admin keys, contacts and stored mail
+//   mbox                 mailbox state
+//   status               print the status line plus WiFi / companion state
+//   help                 list commands
+// Secrets are never echoed or logged.
+#pragma once
+
+#include <Arduino.h>
+
+class MeshCore;
+
+namespace homecfg {
+
+void begin(MeshCore* mesh);
+
+// Read UART input and keep WiFi connected. Call from loop().
+void loop();
+
+bool wifiConnected();
+// Dotted IP when connected, otherwise a short state word ("off", "join").
+String wifiSummary();
+
+// Settings shared by the UART and the signed admin channel (admin.h).
+// Each persists to NVS and returns false on a bad value or NVS failure.
+bool setNodeName(const String& name);
+bool setTxPower(int dbm);
+bool setRfMute(bool on);
+bool setRepeat(bool on);
+bool setLinkSecret(const String& secret);
+int txPower();
+
+// One-line key=value status used by the admin `status` command.
+String statusText();
+
+// Prints the periodic one-line status (also used by the `status` command).
+void printStatusLine();
+
+}  // namespace homecfg

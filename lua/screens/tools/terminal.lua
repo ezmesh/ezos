@@ -34,7 +34,7 @@ local transient = require("ezui.transient")
 -- ezui.persist if the user ever asks for reboot survival).
 local STATE_KEY = "terminal"
 
-local Terminal = { title = "Terminal" }
+local Terminal = { title = "Terminal", text_entry = true }
 
 local MAX_LINES    = 200
 local MAX_HISTORY  = 50
@@ -590,7 +590,7 @@ function Terminal:on_exit()
 end
 
 -- Pixels to scroll per UP/DOWN tick. Matches roughly one text line at
--- small_aa so the movement feels predictable.
+-- ark12 so the movement feels predictable.
 local SCROLL_STEP = 12
 
 -- The scroll node is child #2 of the outer vbox (title bar, scroll,

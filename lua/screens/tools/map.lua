@@ -7,11 +7,36 @@ local screen_mod  = require("ezui.screen")
 local map_archive = require("services.map_archive")
 local map_view    = require("ezui.widgets.map_view").map_view
 local gps_svc     = require("services.gps")
+local gps_track   = require("services.gps_track")
+local contacts    = require("services.contacts")
+local link_quality = require("services.link_quality")
+
+-- Peer visibility prefs. Defaults intentionally favour "show nearby
+-- infrastructure + my contacts, but not strangers" -- see issue #125.
+-- NVS keys are capped at 15 chars; these are deliberately tight.
+local PEER_PREF_REPEATERS = "map_peer_inf"  -- repeaters + room servers
+local PEER_PREF_CONTACTS  = "map_peer_con"  -- chat nodes I've added
+local PEER_PREF_ALL_CHAT  = "map_peer_all"  -- every chat node we've heard
+local PEER_PREF_STALE     = "map_peer_stale" -- include 24h-7d old peers
+
+-- Observed-coverage overlay toggle (issue #121). Off by default so the
+-- map stays uncluttered for users who don't care; the M-key menu turns
+-- it on. NVS key <= 15 chars.
+local COVERAGE_PREF = "map_coverage"
+
+-- Staleness thresholds (seconds since the peer's last ADVERT).
+local STALE_DIM_AGE = 24 * 60 * 60      -- 24h: dim
+local STALE_HIDE_AGE = 7 * 24 * 60 * 60 -- 7d:  hide entirely
+
+local function pref_on(key, default_on)
+    local v = ez.storage.get_pref(key, default_on and "1" or "0")
+    return v == "1" or v == 1 or v == true
+end
 
 -- Last-view prefs are keyed per archive so switching between, say, a world
 -- overview and a city detail archive doesn't strand you outside the new
 -- archive's bounds.
-local PREF_PREFIX  = "map_last_view:"
+local map_prefs = require("util.map_prefs")
 -- Fallback center when no saved view exists. Roughly central Netherlands at a
 -- zoom that shows the whole country on a 320×240 viewport.
 local DEFAULT_VIEW = { lat = 52.1, lon = 5.3, zoom = 6 }
@@ -21,12 +46,6 @@ local DEFAULT_VIEW = { lat = 52.1, lon = 5.3, zoom = 6 }
 local THEMES = { "dark", "light" }
 
 local Map = { title = "Map" }
-
--- Per-archive pref key. Falls back to a generic key for callers that didn't
--- supply a path (e.g. ad-hoc ui.push_screen during dev).
-local function pref_key(path)
-    return PREF_PREFIX .. (path or "default")
-end
 
 -- Parse the last-view pref blob: "lat,lon,zoom". Returns nil on any failure so
 -- the caller falls back to DEFAULT_VIEW.
@@ -43,7 +62,7 @@ end
 -- direct ui.push_screen invocations during development still work.
 function Map.initial_state(archive_path)
     archive_path = archive_path or "/sd/maps/world.tdmap"
-    local saved = parse_saved_view(ez.storage.get_pref(pref_key(archive_path), nil))
+    local saved = parse_saved_view(map_prefs.get_view(archive_path))
     local v = saved or DEFAULT_VIEW
     return {
         archive_path    = archive_path,
@@ -60,9 +79,15 @@ function Map.initial_state(archive_path)
 end
 
 function Map:on_enter()
+    local inst = self
+
+    -- Tap-to-recenter and drag-to-pan are handled inside the map_view
+    -- widget itself (on_touch_down / on_touch_drag / on_touch_up). The
+    -- bridge cancels touch/tap dispatch the moment an owns_touch widget
+    -- sees a move event, so this screen used to leak a duplicate
+    -- subscriber on every re-entry without ever firing it.
     local s = self._state
     if s.archive or s.error then return end
-    local inst = self
     local path = s.archive_path or "/sd/maps/world.tdmap"
     -- async.task wraps spawn with begin()/done() so the status-bar
     -- spinner reflects this load and clears even if something errors.
@@ -109,7 +134,7 @@ end
 function Map:on_exit()
     local s = self._state
     if s.archive then
-        ez.storage.set_pref(pref_key(s.archive_path), string.format(
+        map_prefs.set_view(s.archive_path, string.format(
             "%.6f,%.6f,%d", s.center_lat or 0, s.center_lon or 0, s.zoom or DEFAULT_VIEW.zoom))
         s.archive:close()
         s.archive = nil
@@ -117,9 +142,18 @@ function Map:on_exit()
 end
 
 -- Called from screen.update() each frame. Cheap on non-follow frames; when
--- follow_gps is on, pulls the latest fix and recenters the map.
+-- follow_gps is on, pulls the latest fix and recenters the map. While a
+-- track recording session is active we invalidate every ~1 s so the live
+-- polyline tail extends in step with the recorder's sampling cadence.
 function Map:update()
     local s = self._state
+    if gps_track.is_active() then
+        local now = ez.system.millis()
+        if (now - (self._last_track_tick or 0)) > 1000 then
+            self._last_track_tick = now
+            screen_mod.invalidate()
+        end
+    end
     if not (s.follow_gps and s.archive) then return end
     local loc = gps_svc.get_location()
     if not (loc and loc.valid) then return end
@@ -206,6 +240,268 @@ function Map:handle_key(key)
     return nil
 end
 
+-- Alt+M actions on the Map.
+--
+-- "Set as broadcast home" is the issue #127 entry point: there is no
+-- Settings entry and no dedicated picker screen. The user pans the map
+-- so the centre crosshair sits on their authored "approximately me"
+-- point (town centre, a nearby park -- not their actual home), then
+-- commits via this menu. We write decimal-e6 strings into
+-- `adv_home_lat` / `adv_home_lon` and `MeshCore::sendAnnounce()`
+-- (C++ side) picks them up on the next outgoing ADVERT.
+--
+-- The "Clear" entry only shows when at least one half is set so the
+-- menu doesn't grow useless entries in the default case.
+local function home_is_set()
+    local lat = ez.storage.get_pref("adv_home_lat", "")
+    local lon = ez.storage.get_pref("adv_home_lon", "")
+    return (lat ~= "" and lat ~= nil) or (lon ~= "" and lon ~= nil)
+end
+
+-- Push a list-of-options menu. Used by the location-sharing actions to
+-- pick a destination contact or channel after the user has panned to
+-- the point they want to share. Pops itself before invoking on_pick so
+-- the user lands back on the map (not on a stale picker) when the
+-- destination chat takes over.
+local function push_destination_picker(title, items, on_pick)
+    local MenuDialog = require("screens.dialog.menu")
+    local entries = {}
+    for _, item in ipairs(items) do
+        entries[#entries + 1] = {
+            title = item.title,
+            subtitle = item.subtitle,
+            on_press = function() on_pick(item.value) end,
+        }
+    end
+    if #entries == 0 then
+        entries[#entries + 1] = {
+            title = "(nothing to share to)",
+            disabled = true,
+        }
+    end
+    screen_mod.push(screen_mod.create(MenuDialog,
+        MenuDialog.initial_state(entries, title)))
+end
+
+function Map:menu()
+    local notifications = require("services.notifications")
+    local items = {}
+
+    items[#items + 1] = {
+        title    = "Set as broadcast home",
+        subtitle = "Broadcast this point in every ADVERT",
+        on_press = function()
+            local s = self._state
+            local lat = s.center_lat
+            local lon = s.center_lon
+            if type(lat) ~= "number" or type(lon) ~= "number" then
+                notifications.post({
+                    title  = "Broadcast home not set",
+                    body   = "Pan the map first so the centre is on a point.",
+                    source = "system",
+                })
+                return
+            end
+            -- Decimal-e6 string keeps Lua-side and C++-side parsers
+            -- agreed on encoding; the C++ ADVERT path packs the same
+            -- integer into the wire format.
+            local lat_e6 = math.floor(lat * 1000000 + (lat >= 0 and 0.5 or -0.5))
+            local lon_e6 = math.floor(lon * 1000000 + (lon >= 0 and 0.5 or -0.5))
+            ez.storage.set_pref("adv_home_lat", tostring(lat_e6))
+            ez.storage.set_pref("adv_home_lon", tostring(lon_e6))
+            notifications.post({
+                title  = "Broadcast home set",
+                body   = string.format(
+                    "%.4f, %.4f -- this is broadcast in cleartext to " ..
+                    "every node that hears your adverts. Treat it as " ..
+                    "public.", lat, lon),
+                source = "system",
+            })
+        end,
+    }
+
+    if home_is_set() then
+        items[#items + 1] = {
+            title    = "Clear broadcast home",
+            subtitle = "Stop including a location in ADVERTs",
+            on_press = function()
+                ez.storage.set_pref("adv_home_lat", "")
+                ez.storage.set_pref("adv_home_lon", "")
+                notifications.post({
+                    title  = "Broadcast home cleared",
+                    body   = "Your ADVERTs no longer include a location.",
+                    source = "system",
+                })
+            end,
+        }
+    end
+
+    -- ---- Track recording (issue #108) ----
+    if gps_track.is_active() then
+        items[#items + 1] = {
+            title    = "Stop recording route",
+            subtitle = "Finalise and save the current track",
+            on_press = function()
+                local info, err = gps_track.stop()
+                if info then
+                    notifications.post({
+                        title = err and "Track incomplete" or "Track saved",
+                        body  = (info.label or "track")
+                            .. "  (" .. tostring(info.saved_points) .. " points written)"
+                            .. (err and (" - " .. err) or ""),
+                        source = "system",
+                    })
+                    -- Force a rebuild so the status strip drops the REC badge.
+                    self:set_state({})
+                end
+            end,
+        }
+    else
+        items[#items + 1] = {
+            title    = "Start recording route",
+            subtitle = "Append every fix to /sd/tracks/...eztrack",
+            on_press = function()
+                local ok, err = gps_track.start({})
+                if not ok then
+                    notifications.post({
+                        title = "Cannot start recording",
+                        body  = err or "unknown error",
+                        source = "system",
+                    })
+                    return
+                end
+                notifications.post({
+                    title = "Recording started",
+                    body  = "Stop via Alt+M when done.",
+                    source = "system",
+                })
+                self:set_state({})
+            end,
+        }
+    end
+
+    items[#items + 1] = {
+        title    = "Open saved track...",
+        subtitle = "Browse and open previous recordings",
+        on_press = function()
+            local Viewer = require("screens.tools.track_viewer")
+            screen_mod.push(screen_mod.create(Viewer, Viewer.initial_state()))
+        end,
+    }
+
+    -- ---- Observed coverage overlay (issue #121) ----
+    local coverage_on = pref_on(COVERAGE_PREF, false)
+    items[#items + 1] = {
+        title    = coverage_on
+            and "Hide observed coverage"
+            or  "Show observed coverage",
+        subtitle = coverage_on
+            and "Stop drawing distance rings around peers"
+            or  "Ring at peer-to-here distance, styled by signal",
+        on_press = function()
+            ez.storage.set_pref(COVERAGE_PREF, coverage_on and "0" or "1")
+            self:set_state({})
+        end,
+    }
+
+    -- Share the current map center (the crosshair) as an ezme.sh
+    -- location share. The DM variant encrypts to the recipient; the
+    -- channel variant is plaintext. Both flow through the same
+    -- chat send pipeline as a regular message, so the recipient sees
+    -- a chat bubble they can act on via the standard context menu.
+    local sharing_svc = require("services.sharing")
+
+    items[#items + 1] = {
+        title    = "Share this point -> DM...",
+        subtitle = "Send the map center to a contact (encrypted)",
+        on_press = function()
+            local s = self._state
+            local lat, lon = s.center_lat, s.center_lon
+            if type(lat) ~= "number" or type(lon) ~= "number" then
+                notifications.post({
+                    title = "Cannot share",
+                    body = "No map center -- open a map archive first.",
+                    source = "system",
+                })
+                return
+            end
+            local contacts_svc = require("services.contacts")
+            local picker = {}
+            for _, c in ipairs(contacts_svc.get_all()) do
+                picker[#picker + 1] = {
+                    title = c.name or c.pub_key_hex:sub(1, 8),
+                    subtitle = c.pub_key_hex:sub(1, 12) .. "...",
+                    value = c,
+                }
+            end
+            push_destination_picker("Share location to", picker, function(contact)
+                local dm_svc = require("services.direct_messages")
+                local url, err = sharing_svc.encode_gps_dm(
+                    contact.pub_key_hex, lat, lon, nil)
+                if url then
+                    dm_svc.send(contact.pub_key_hex, url)
+                    notifications.post({
+                        title = "Location shared",
+                        body = "Sent to " .. (contact.name or "contact"),
+                        source = "system",
+                    })
+                else
+                    notifications.post({
+                        title = "Share failed",
+                        body = err or "unknown error",
+                        source = "system",
+                    })
+                end
+            end)
+        end,
+    }
+
+    items[#items + 1] = {
+        title    = "Share this point -> Channel...",
+        subtitle = "Post the map center to a channel (visible to all)",
+        on_press = function()
+            local s = self._state
+            local lat, lon = s.center_lat, s.center_lon
+            if type(lat) ~= "number" or type(lon) ~= "number" then
+                notifications.post({
+                    title = "Cannot share",
+                    body = "No map center -- open a map archive first.",
+                    source = "system",
+                })
+                return
+            end
+            local channels_svc = require("services.channels")
+            local picker = {}
+            for _, ch in ipairs(channels_svc.get_list()) do
+                picker[#picker + 1] = {
+                    title = ch.name,
+                    subtitle = "Post to this channel",
+                    value = ch.name,
+                }
+            end
+            push_destination_picker("Share location to", picker, function(channel_name)
+                local url, err = sharing_svc.encode_gps_channel(lat, lon, nil)
+                if url then
+                    channels_svc.send(channel_name, url)
+                    notifications.post({
+                        title = "Location shared",
+                        body = "Posted to " .. channel_name,
+                        source = "system",
+                    })
+                else
+                    notifications.post({
+                        title = "Share failed",
+                        body = err or "unknown error",
+                        source = "system",
+                    })
+                end
+            end)
+        end,
+    }
+
+    return items
+end
+
 -- Clip a ray from (cx, cy) through (px, py) to the rectangle [x, x+w] × [y, y+h].
 -- Returns the (edge_x, edge_y) where the ray exits the rectangle. Only called
 -- when (px, py) is known to be OUTSIDE the rectangle, so a valid exit always
@@ -241,6 +537,277 @@ local function draw_arrow(d, ax, ay, dx, dy, size, fill_color, outline_color)
     d.draw_triangle(math.floor(tx), math.floor(ty),
                     math.floor(b1x), math.floor(b1y),
                     math.floor(b2x), math.floor(b2y), outline_color)
+end
+
+-- ASCII-sanitize a peer-originated string. Built-in bitmap fonts only
+-- cover 0x20..0x7E (see CLAUDE.md). Mirror notifications.lua's policy
+-- of replacing the offending byte with '?' rather than dropping it, so
+-- the truncation length stays predictable.
+local function ascii_safe(s)
+    if type(s) ~= "string" then return "" end
+    return (s:gsub("[^\32-\126]", "?"))
+end
+
+-- Build the list of peers to draw, filtered by the user's visibility
+-- prefs and the staleness thresholds. Returns an array of:
+--   { lat, lon, role, name, stale }
+-- `stale` is true when 24h < age < 7d AND the "show stale" pref is on.
+-- Sorted infrastructure-last so room/repeater pins occlude chat pins
+-- when they overlap (infrastructure is the more useful sighting).
+local function gather_peers()
+    local show_infra   = pref_on(PEER_PREF_REPEATERS, true)
+    local show_contact = pref_on(PEER_PREF_CONTACTS,  true)
+    local show_all     = pref_on(PEER_PREF_ALL_CHAT,  false)
+    local show_stale   = pref_on(PEER_PREF_STALE,     false)
+    if not (show_infra or show_contact or show_all) then return {} end
+
+    local nodes = ez.mesh.get_nodes() or {}
+    local out = {}
+    for _, n in ipairs(nodes) do
+        if n.has_location then
+            local age = n.age_seconds or 0
+            local stale = age > STALE_DIM_AGE
+            local ancient = age > STALE_HIDE_AGE
+            local include = false
+            if n.role == 2 or n.role == 3 then         -- repeater / room
+                include = show_infra
+            elseif n.role == 1 or n.role == 0 then     -- chat client (or unknown)
+                if show_all then
+                    include = true
+                elseif show_contact and n.pub_key_hex
+                       and contacts.is_contact(n.pub_key_hex) then
+                    include = true
+                end
+            end
+            if include and not ancient and (not stale or show_stale) then
+                out[#out + 1] = {
+                    lat         = n.lat,
+                    lon         = n.lon,
+                    role        = n.role or 0,
+                    name        = ascii_safe(n.name or ""),
+                    stale       = stale,
+                    pub_key_hex = n.pub_key_hex,
+                }
+            end
+        end
+    end
+    -- Chat first, infrastructure last -- the more important pin paints on top.
+    table.sort(out, function(a, b) return (a.role or 0) < (b.role or 0) end)
+    return out
+end
+
+-- Draw a single peer pin. Shape depends on role; tone depends on
+-- staleness so the user can tell at a glance which peers are fresh.
+local function draw_peer_pin(d, px, py, peer, ink, halo)
+    local ix, iy = math.floor(px), math.floor(py)
+    if peer.role == 2 then
+        -- Repeater: upward triangle (antenna).
+        d.fill_triangle(ix, iy - 5, ix - 4, iy + 3, ix + 4, iy + 3, ink)
+        d.draw_triangle(ix, iy - 5, ix - 4, iy + 3, ix + 4, iy + 3, halo)
+    elseif peer.role == 3 then
+        -- Room server: filled square (hub).
+        d.fill_rect(ix - 4, iy - 4, 9, 9, ink)
+        d.draw_rect(ix - 4, iy - 4, 9, 9, halo)
+    else
+        -- Chat node / contact: filled circle.
+        d.fill_circle(ix, iy, 3, ink)
+        d.draw_circle(ix, iy, 4, halo)
+    end
+end
+
+-- Peer overlay: pins for every peer with a recent ADVERT location.
+local function make_peers_overlay()
+    return function(d, x, y, w, h, project)
+        local peers = gather_peers()
+        if #peers == 0 then return end
+
+        local text_ink  = theme.color("TEXT")
+        local muted_ink = theme.color("TEXT_MUTED")
+        local accent    = theme.color("ACCENT")
+        local bg        = theme.color("BG")
+
+        for _, peer in ipairs(peers) do
+            local px, py = project(peer.lat, peer.lon)
+            if px >= x - 6 and px <= x + w + 5 and py >= y - 6 and py <= y + h + 5 then
+                local ink  = peer.stale and muted_ink or accent
+                local halo = peer.stale and bg        or text_ink
+                draw_peer_pin(d, px, py, peer, ink, halo)
+
+                if peer.name ~= "" then
+                    -- Truncate to ~10 chars per spec; the small font keeps
+                    -- labels from crowding the pin at typical zooms.
+                    local label = peer.name
+                    if #label > 10 then label = label:sub(1, 10) end
+                    theme.set_font("ark10")
+                    local tw = theme.text_width(label)
+                    local lx = math.floor(px - tw / 2)
+                    local ly = math.floor(py + 6)
+                    if lx + tw > x and lx < x + w and ly < y + h then
+                        -- 4-direction halo so the name stays legible on
+                        -- any tile color, matching map_view's label style.
+                        local label_ink  = peer.stale and muted_ink or text_ink
+                        local label_halo = bg
+                        d.draw_text(lx - 1, ly,     label, label_halo)
+                        d.draw_text(lx + 1, ly,     label, label_halo)
+                        d.draw_text(lx,     ly - 1, label, label_halo)
+                        d.draw_text(lx,     ly + 1, label, label_halo)
+                        d.draw_text(lx,     ly,     label, label_ink)
+                    end
+                    theme.set_font("medium")
+                end
+            end
+        end
+    end
+end
+
+-- Draw a stippled (dashed / dotted) circle outline. The display
+-- bindings only ship a solid draw_circle, so we walk the angle in
+-- steps and draw / skip pixels by stride. stride 1 = every angle
+-- sample (solid-ish), 2 = dashed, 3+ = dotted. Keeps the perimeter
+-- pixel-counted so we never burn cycles on offscreen circles.
+local function draw_dashed_circle(d, cx, cy, r, color, stride)
+    if r < 2 then
+        d.draw_circle(math.floor(cx), math.floor(cy), math.floor(r), color)
+        return
+    end
+    -- Sample every ~1px along the circumference. 2*pi*r samples is
+    -- finer than we need at small r and reasonable up to r ~120 px
+    -- (the largest ring we'd ever draw before clipping kicks in).
+    local steps = math.max(16, math.floor(2 * math.pi * r))
+    local two_pi = 2 * math.pi
+    for i = 0, steps - 1 do
+        if (i % stride) == 0 then
+            local a = (i / steps) * two_pi
+            local px = math.floor(cx + r * math.cos(a))
+            local py = math.floor(cy + r * math.sin(a))
+            -- A single pixel reads as a dot at the stride densities
+            -- we use (2 / 3 / 4). fill_rect 1x1 is cheaper than a
+            -- draw_line of length 1 and reuses the rect path.
+            d.fill_rect(px, py, 1, 1, color)
+        end
+    end
+end
+
+-- Coverage overlay (issue #121): for each peer with a recent location
+-- and enough RSSI samples in the link_quality buffer, draw rings at
+-- the observed peer-to-here distance. The bucket determines the inner
+-- ring style; "good" links also draw extrapolated outer rings as the
+-- "where can I probably reach" hint.
+--
+-- Honest about limits: this is an _observed_ heuristic, not a
+-- prediction. Peers with fewer than MIN_RECENT samples in the last
+-- hour are skipped (handled inside link_quality.get_quality).
+local function make_coverage_overlay()
+    return function(d, x, y, w, h, project)
+        if not pref_on(COVERAGE_PREF, false) then return end
+        -- Anchor the rings at the user's current GPS fix. Without a
+        -- fix the "distance peer-to-here" has no meaning, so skip the
+        -- whole overlay rather than guessing.
+        local loc = gps_svc.get_location()
+        if not (loc and loc.valid) then return end
+
+        local accent = theme.color("ACCENT")
+        local muted  = theme.color("TEXT_MUTED")
+
+        local peers = gather_peers()
+        for _, peer in ipairs(peers) do
+            if peer.pub_key_hex then
+                local q = link_quality.get_quality(peer.pub_key_hex)
+                if q then
+                    -- Convert the observed distance into screen pixels
+                    -- via the projector. The peer's projected point and
+                    -- the user's projected point are in the same screen
+                    -- frame, so the pixel delta is the ring radius.
+                    local upx, upy = project(loc.lat, loc.lon)
+                    local ppx, ppy = project(peer.lat, peer.lon)
+                    if upx and ppx then
+                        local dx = ppx - upx
+                        local dy = ppy - upy
+                        local r = math.sqrt(dx * dx + dy * dy)
+                        -- Clip cheaply: bail if even the inner ring is
+                        -- entirely beyond the viewport diagonal, or so
+                        -- small a circle round-trips to a degenerate
+                        -- dot under the pin.
+                        local diag = math.sqrt(w * w + h * h)
+                        if r >= 6 and r <= diag * 1.2 then
+                            -- Rings surround each peer at the
+                            -- empirical user-to-peer distance, so the
+                            -- centre is the peer's projected point.
+                            -- Anchoring on the user's GPS dot instead
+                            -- drew every ring as a bullseye through
+                            -- the peer pin, which is not what the
+                            -- "Observed coverage" overlay describes.
+                            local cx, cy = ppx, ppy
+                            -- Inner ring: empirical distance, styled
+                            -- by the observed bucket.
+                            if q.bucket == "good" then
+                                d.draw_circle(math.floor(cx), math.floor(cy),
+                                    math.floor(r), accent)
+                                -- Extrapolated outer rings only for
+                                -- "good" links: we have confidence
+                                -- to project outward to a marginal /
+                                -- poor envelope.
+                                local r_marg = r * 1.6
+                                local r_poor = r * 2.5
+                                if r_marg <= diag * 1.2 then
+                                    draw_dashed_circle(d, cx, cy, r_marg,
+                                        muted, 2)
+                                end
+                                if r_poor <= diag * 1.2 then
+                                    draw_dashed_circle(d, cx, cy, r_poor,
+                                        muted, 3)
+                                end
+                            elseif q.bucket == "marginal" then
+                                draw_dashed_circle(d, cx, cy, r, accent, 2)
+                            else  -- "poor"
+                                draw_dashed_circle(d, cx, cy, r, muted, 3)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Polyline overlay used for both the live in-progress recording and the
+-- "Open saved track" preview from track_viewer. `pts` is an array of
+-- { lat, lon } in chronological order. Draws line segments in the theme
+-- accent colour with a small dot at the head (most recent point) so the
+-- user can tell direction at a glance.
+local function make_track_overlay(pts, opts)
+    opts = opts or {}
+    local accent_token = opts.color_token or "ACCENT"
+    return function(d, x, y, w, h, project)
+        if not pts or #pts < 1 then return end
+        local ink = theme.color(accent_token)
+        local halo = theme.color("BG")
+        -- Track previous projected coord so we draw a single segment per
+        -- pair. project() returns nil for out-of-archive lookups, in which
+        -- case we restart the segment.
+        local prev_px, prev_py
+        for i, p in ipairs(pts) do
+            local px, py = project(p.lat, p.lon)
+            if not (px and py) then
+                prev_px, prev_py = nil, nil
+            else
+                if prev_px then
+                    -- Clip is cheap relative to redraw, so just draw and
+                    -- let the framebuffer ignore off-screen pixels. The
+                    -- overlay runs once per frame.
+                    d.draw_line(math.floor(prev_px), math.floor(prev_py),
+                                math.floor(px), math.floor(py), ink)
+                end
+                prev_px, prev_py = px, py
+            end
+            -- Head dot
+            if i == #pts and px and py then
+                local ix, iy = math.floor(px), math.floor(py)
+                d.fill_circle(ix, iy, 3, ink)
+                d.draw_circle(ix, iy, 4, halo)
+            end
+        end
+    end
 end
 
 -- GPS overlay: user-position dot when visible, edge arrow when off-screen.
@@ -302,46 +869,84 @@ function Map:build(state)
             ui.padding({ 12, 16, 16, 16 },
                 ui.text_widget(
                     "Could not open " .. path .. ".",
-                    { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+                    { wrap = true, color = "TEXT_MUTED" })
             ),
         })
     end
 
-    -- Status strip: coords, zoom, and GPS follow indicator.
+    -- Status strip: coords, zoom, and GPS follow indicator. The REC
+    -- badge appears whenever a track recording session is active so
+    -- the user has constant visual confirmation -- compensates for
+    -- not having a global indicator outside the map screen.
     local segments = {
         string.format("%.4f,%.4f", state.center_lat or 0, state.center_lon or 0),
         "Z" .. tostring(state.zoom or 0),
     }
-    if state.follow_gps then segments[#segments + 1] = "GPS" end
+    local badges = {}
+    if state.follow_gps then badges[#badges + 1] = ui.badge("GPS") end
+    if gps_track.is_active() then
+        badges[#badges + 1] = ui.badge("REC", { tone = "red" })
+    end
+
+    local mv_node = map_view({
+        grow        = 1,
+        archive     = state.archive,
+        center_lat  = state.center_lat,
+        center_lon  = state.center_lon,
+        zoom        = state.zoom,
+        show_labels = state.show_labels,
+        overlay_fn  = (function()
+            -- Coverage rings paint first (deepest layer), then peer
+            -- pins, then any track polyline (saved or in-progress),
+            -- then the GPS dot on top so the user's own position is
+            -- never occluded by a colocated peer pin, ring sample,
+            -- or the track head dot.
+            local coverage_fn = make_coverage_overlay()
+            local peers_fn    = make_peers_overlay()
+            local gps_fn      = make_gps_overlay()
+            -- state.track_overlay is set by track_viewer; the live
+            -- in-progress polyline is read fresh every frame via
+            -- gps_track.live_points() so newly captured points
+            -- appear without a state rebuild.
+            local viewer_pts = state.track_overlay
+            local viewer_fn  = viewer_pts and make_track_overlay(viewer_pts) or nil
+            return function(d, x, y, w, h, project)
+                coverage_fn(d, x, y, w, h, project)
+                peers_fn(d, x, y, w, h, project)
+                if viewer_fn then viewer_fn(d, x, y, w, h, project) end
+                local live_pts = gps_track.live_points()
+                if live_pts and #live_pts > 0 then
+                    make_track_overlay(live_pts)(d, x, y, w, h, project)
+                end
+                gps_fn(d, x, y, w, h, project)
+            end
+        end)(),
+        on_move     = function(lat, lon, z)
+            -- Mutate state in place: the widget is re-drawing every frame
+            -- anyway and a set_state here would force tree rebuilds at
+            -- trackball rate. The status strip catches up on the next
+            -- rebuild triggered by a zoom/theme/label change.
+            state.center_lat = lat
+            state.center_lon = lon
+            state.zoom = z
+            -- Panning breaks follow-mode: the user is taking over.
+            if state.follow_gps then state.follow_gps = false end
+        end,
+    })
 
     return ui.vbox({ gap = 0 }, {
         ui.title_bar("Map", { back = true }),
-        map_view({
-            grow        = 1,
-            archive     = state.archive,
-            center_lat  = state.center_lat,
-            center_lon  = state.center_lon,
-            zoom        = state.zoom,
-            show_labels = state.show_labels,
-            overlay_fn  = make_gps_overlay(),
-            on_move     = function(lat, lon, z)
-                -- Mutate state in place: the widget is re-drawing every frame
-                -- anyway and a set_state here would force tree rebuilds at
-                -- trackball rate. The status strip catches up on the next
-                -- rebuild triggered by a zoom/theme/label change.
-                state.center_lat = lat
-                state.center_lon = lon
-                state.zoom = z
-                -- Panning breaks follow-mode: the user is taking over.
-                if state.follow_gps then state.follow_gps = false end
-            end,
-        }),
-        ui.padding({ 2, 6, 2, 6 },
-            -- Pipe separator: the device font (FreeSans 7pt) covers only ASCII
-            -- 0x20..0x7E, so "·" / "•" render as missing-glyph boxes.
-            ui.text_widget(table.concat(segments, "  |  "), {
-                font = "small_aa", color = "TEXT_SEC",
-            })
+        mv_node,
+        -- Status strip: machine data in mono (ASCII separators, since
+        -- Spleen 8x16 in Large text has no middle dot), badges after it.
+        ui.padding({ 2, 8, 2, 8 },
+            ui.hbox({ gap = 6 }, (function()
+                local row = { ui.text_widget(table.concat(segments, " | "), {
+                    font = "mono", color = "MUTED",
+                }) }
+                for _, b in ipairs(badges) do row[#row + 1] = b end
+                return row
+            end)())
         ),
     })
 end

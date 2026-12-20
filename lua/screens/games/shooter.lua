@@ -1219,7 +1219,7 @@ local hud_p1_txt, hud_p1_key = "", nil
 
 local function draw_hud(d)
     d.fill_rect(0, 0, SW, HUD_H, rgb(0, 0, 0))
-    theme.set_font("small_aa")
+    theme.set_font("ark12")
     local p1 = players and players[1]
     if p1 then
         local hp = math.max(0, p1.hp)
@@ -1232,7 +1232,7 @@ local function draw_hud(d)
         end
         d.draw_text(4, 4, hud_p1_txt, rgb(200, 230, 200))
     end
-    theme.set_font("tiny_aa")
+    theme.set_font("ark10")
     if status_text and status_text ~= "" then
         local tw = theme.text_width(status_text)
         d.draw_text(floor((SW - tw) / 2), 13, status_text,
@@ -1453,7 +1453,7 @@ end
 
 local function draw_popups(d)
     if not popups then return end
-    theme.set_font("tiny_aa")
+    theme.set_font("ark10")
     for i = 1, #popups do
         local p = popups[i]
         if p.life > 0 then
@@ -1469,7 +1469,7 @@ local function draw_boss_banner(d)
     if boss_announce_frames <= 0 then return end
     local enc = current_encounter
     if not (enc and enc.title) then return end
-    theme.set_font("medium_aa", "bold")
+    theme.set_font("ark12", "bold")
     local t = enc.title
     local tw = theme.text_width(t)
     -- Fade alpha-ish via colour ramp: bright while >=60 frames left,
@@ -1506,7 +1506,7 @@ local function draw_item(d, it)
     local x = floor(it.x); local y = floor(it.y)
     d.fill_rect(x - 5, y - 5, 11, 11, def.color)
     d.draw_rect(x - 5, y - 5, 11, 11, rgb(250, 250, 250))
-    theme.set_font("tiny_aa")
+    theme.set_font("ark10")
     local lw = theme.text_width(def.label)
     d.draw_text(x - math.floor(lw / 2), y - 4, def.label,
         rgb(30, 30, 30))
@@ -1557,13 +1557,13 @@ local function render(d)
         d.fill_rect(box_x, box_y, box_w, box_h, rgb(20, 24, 36))
         d.draw_rect(box_x, box_y, box_w, box_h, rgb(150, 170, 220))
 
-        theme.set_font("medium_aa", "bold")
+        theme.set_font("ark12", "bold")
         local title = "Paused"
         local tw = theme.text_width(title)
         d.draw_text(box_x + floor((box_w - tw) / 2),
                     box_y + 8, title, rgb(220, 220, 240))
 
-        theme.set_font("small_aa")
+        theme.set_font("ark12")
         local fh = theme.font_height()
         local row_y = box_y + 36
         local rows = {
@@ -1594,7 +1594,7 @@ local function render(d)
             end
         end
 
-        theme.set_font("tiny_aa")
+        theme.set_font("ark10")
         local hint = "UP/DOWN move  LEFT/RIGHT adjust  ENTER select"
         local hw = theme.text_width(hint)
         d.draw_text(box_x + floor((box_w - hw) / 2),
@@ -1602,13 +1602,13 @@ local function render(d)
     end
 
     if game_state == "over" then
-        theme.set_font("medium_aa", "bold")
+        theme.set_font("ark12", "bold")
         local t = "GAME OVER"
         local tw = theme.text_width(t)
         d.draw_text(floor((SW - tw) / 2), 46, t, rgb(230, 120, 120))
 
         -- Top-5 board.
-        theme.set_font("tiny_aa")
+        theme.set_font("ark10")
         local y0 = 74
         local rows = highscores.format(HS_KEY, function(i, h)
             return string.format("%d.  %6d   wave %d",
@@ -1620,7 +1620,7 @@ local function render(d)
                 line, rgb(220, 220, 220))
         end
 
-        theme.set_font("small_aa")
+        theme.set_font("ark12")
         local h = "Press R to retry, Q for menu"
         local hw = theme.text_width(h)
         d.draw_text(floor((SW - hw) / 2), SH - 20, h, rgb(200, 200, 200))
@@ -1692,7 +1692,7 @@ function Game:build(_state)
             ui.padding({ 12, 20, 4, 20 },
                 ui.text_widget("Top-down shooter. Blast enemies, grab "
                     .. "pickups, survive the waves.",
-                    { font = "small_aa", color = "TEXT_SEC",
+                    { font = "ark12", color = "TEXT_SEC",
                       text_align = "center", wrap = true })
             ),
             ui.padding({ 8, 40, 4, 40 },

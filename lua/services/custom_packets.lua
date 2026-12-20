@@ -146,10 +146,10 @@ local function do_send(pub_key_hex, subtype, data, flags)
     local our_hash  = ez.mesh.get_path_hash()
     local payload   = string.char(dest_hash) .. string.char(our_hash) .. encrypted
 
-    local path  = dm.get_return_path_bytes(pub_key_hex)
+    local path, hash_size = dm.get_return_path_bytes(pub_key_hex)
     local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
 
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_RAW_CUSTOM, payload, path)
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_RAW_CUSTOM, payload, path, hash_size)
     if not pkt then return false end
 
     local ok = ez.mesh.queue_send(pkt)
@@ -200,6 +200,14 @@ end
 
 function M.send(pub_key_hex, subtype, data, opts)
     assert_subtype(subtype)
+    -- Power policy: in survival tier, all RAW_CUSTOM senders (ping,
+    -- gps share, signal-test, etc.) are blocked to preserve airtime.
+    -- DM TXT_MSG traffic is NOT routed through here so the user can
+    -- still send / receive direct messages at 4 % battery.
+    local ok_pwr, power = pcall(require, "services.power")
+    if ok_pwr and power and not power.allow_non_dm() then
+        return false, nil
+    end
     -- cp.send yields on crypto. If the caller is already inside a
     -- coroutine (from spawn(), async.task(), a packet-bus handler)
     -- we yield in-place so the caller can read the ack_hash
@@ -360,8 +368,7 @@ end
 -- ---------------------------------------------------------------------------
 
 local function random_u32_bytes()
-    local r = math.random(0, 0x7FFFFFFF)
-    return string.char(r & 0xFF, (r >> 8) & 0xFF, (r >> 16) & 0xFF, (r >> 24) & 0xFF)
+    return ez.crypto.random_bytes(4)
 end
 
 -- Send a PING to `pub_key_hex`. The peer's installed PING handler

@@ -13,6 +13,7 @@
 -- "pending" → "delivered" (ACK received) or "failed" (max retries exhausted).
 
 local contacts_svc = require("services.contacts")
+local replay = require("services.dm_replay")
 
 local dm = {}
 
@@ -23,7 +24,6 @@ local HEADER_SIZE = 2   -- dest_hash(1) + src_hash(1)
 local MAC_SIZE = 2
 local PAYLOAD_TXT_MSG = 2
 local PAYLOAD_ACK = 3
-local PAYLOAD_ADVERT = 4
 local PAYLOAD_PATH = 8
 
 local ROUTE_FLOOD = 1
@@ -46,6 +46,12 @@ local function compute_ack_hash(inner_plaintext, sender_pubkey_bytes)
 end
 local MAX_RETRIES = 2
 local RETRY_INTERVAL = 10000  -- 10 seconds between retries
+-- Days an unconfirmed bubble still accepts a late ACK: pref
+-- late_ack_days (Settings > Privacy), default 7.
+local function late_ack_window_s()
+    local d = tonumber(ez.storage.get_pref("late_ack_days", "7")) or 7
+    return math.max(1, d) * 86400
+end
 local ACK_TIMEOUT = 15000     -- Give up after 15 seconds with no ACK
 local SAVE_PATH = "/fs/dm_history.json"
 local SAVE_DELAY = 2000       -- Debounce: write at most every 2 seconds
@@ -65,10 +71,7 @@ local POST_ADVERT_WAIT_MS = 2500
 -- window so a hostile peer can't pin a growing buffer on us. 48 h is
 -- long enough to cover overnight gaps but short enough that stale
 -- mystery traffic doesn't linger forever.
-local PENDING_MAX         = 32
-local PENDING_TTL_MS      = 48 * 3600 * 1000     -- 48 hours
 local PENDING_SWEEP_MS    = 5 * 60 * 1000        -- prune every 5 minutes
-local ADVERT_PUB_KEY_SIZE = 32
 
 -- State
 local conversations = {}   -- { [pub_key_hex] = { messages... } }
@@ -89,14 +92,12 @@ local return_paths = {}
 local RETURN_PATH_TTL_MS    = 24 * 3600 * 1000
 local RETURN_PATH_SWEEP_MS  = 15 * 60 * 1000
 local pending_acks = {}     -- { [id] = { pub_key_hex, text, attempt, sent_at, msg_ref, expected_ack, used_direct } }
--- pending_ciphertexts: TXT_MSG packets whose sender pubkey wasn't known
--- at arrival. Re-decrypted when an ADVERT or new contact gives us a
--- matching pubkey. Keyed by a monotonic id so we can remove individual
--- entries during iteration without renumbering.
---   { [id] = { src_hash, ciphertext, rssi, snr, received_at_ms } }
-local pending_ciphertexts = {}
-local next_pending_id = 1
-local pending_count = 0
+-- TXT_MSG packets whose sender pubkey wasn't known at arrival. Retried
+-- when a signature-verified ADVERT or a contact add gives us a matching
+-- pubkey. Caps, TTL, try-once bookkeeping and plaintext validation live
+-- in services.dm_pending.
+local dm_pending = require("services.dm_pending")
+local pending = dm_pending.new()
 local next_msg_id = 1
 local initialized = false
 local save_dirty = false
@@ -199,6 +200,24 @@ local function do_save()
                 -- stamp itself only happens during an active test, so
                 -- this is just "don't lose what we already classified".
                 protocol = msg.protocol,
+                -- Persist "we already sent a read-receipt ack for this
+                -- inbound" so a reboot doesn't re-flood the LoRa channel
+                -- with one ack per historical message on the next
+                -- mark_read call.
+                receipt_sent = msg.receipt_sent,
+                -- Persist the wire-epoch timestamp on outbound bubbles
+                -- so the ACK-match path can still reproduce the
+                -- receiver's hash after a save / restore cycle.
+                -- Without this, the fallback to `timestamp` (which is
+                -- millis()-since-boot, a different domain) makes every
+                -- saved outbound bubble silently un-matchable and the
+                -- "read" status never lands.
+                wire_ts      = msg.wire_ts,
+                -- ACK hashes of every attempt of an unconfirmed send,
+                -- so a confirmation that arrives late (after a reboot,
+                -- or via a home node's mailbox) can still mark it
+                -- delivered. Cleared once delivered or expired.
+                acks         = msg.acks,
             }
         end
         data.conversations[key] = saved
@@ -261,101 +280,76 @@ end
 -- Pending-ciphertext buffer
 -- ---------------------------------------------------------------------------
 
--- Drop entries older than the TTL. Called on a periodic sweep and
--- opportunistically before adding new entries so we never exceed the
--- cap by more than one entry transiently.
-local function prune_expired_pending()
-    local now = ez.system.millis()
-    for id, p in pairs(pending_ciphertexts) do
-        if (now - p.received_at_ms) > PENDING_TTL_MS then
-            pending_ciphertexts[id] = nil
-            pending_count = pending_count - 1
-        end
-    end
-end
-
--- If the buffer is at capacity, evict the oldest entry. Keeping this
--- simple (linear scan) is fine — the cap is tiny and insertions are
--- rare.
-local function evict_oldest_pending()
-    local oldest_id, oldest_ts = nil, math.huge
-    for id, p in pairs(pending_ciphertexts) do
-        if p.received_at_ms < oldest_ts then
-            oldest_id, oldest_ts = id, p.received_at_ms
-        end
-    end
-    if oldest_id then
-        pending_ciphertexts[oldest_id] = nil
-        pending_count = pending_count - 1
-    end
-end
-
 -- Store a ciphertext we couldn't decrypt. The payload already has the
 -- envelope header stripped, so what we stash is exactly what the decrypt
 -- routine expects when we later retry.
 local function stash_pending(src_hash, ciphertext, rssi, snr)
-    prune_expired_pending()
-    if pending_count >= PENDING_MAX then
-        evict_oldest_pending()
-    end
-    local id = next_pending_id
-    next_pending_id = next_pending_id + 1
-    pending_ciphertexts[id] = {
-        src_hash       = src_hash,
-        ciphertext     = ciphertext,
-        rssi           = rssi,
-        snr            = snr,
-        received_at_ms = ez.system.millis(),
-    }
-    pending_count = pending_count + 1
-    ez.bus.post("dm/pending", { count = pending_count })
+    dm_pending.stash(pending, src_hash, ciphertext, rssi, snr, ez.system.millis())
+    ez.bus.post("dm/pending", { count = pending.count })
 end
 
 -- Decrypt a single stashed entry against a candidate pubkey and, on
 -- success, promote it into the normal conversation store. Forward
 -- declaration so it's visible before the packet handler closes over it.
 local store_message  -- defined below
-local function try_decrypt_pending(id, pending, candidate_pub_key_hex)
+local classify_inbound_protocol  -- defined below
+local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
     local enc = get_enc_key(candidate_pub_key_hex)
     if not enc then return false end
 
-    local plaintext = mac_then_decrypt(enc.secret, enc.key, pending.ciphertext)
-    if not plaintext then return false end
-    plaintext = plaintext:gsub("\0+$", "")
-    if #plaintext < 6 then return false end
+    -- MAC check against this pubkey's shared secret, then a plaintext
+    -- shape check: a 2-byte MAC alone is too weak to attribute a stashed
+    -- blob to a contact the user just added.
+    local raw = mac_then_decrypt(enc.secret, enc.key, entry.ciphertext)
+    if not raw then return false end
+    local msg_timestamp, _flags, text, plaintext = dm_pending.parse_plaintext(raw)
+    if not msg_timestamp then return false end
 
-    local b1, b2, b3, b4 = plaintext:byte(1, 4)
-    local msg_timestamp = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
-    local _flags = plaintext:byte(5)
-    local text = plaintext:sub(6)
-    if #text == 0 then return false end
-
-    local contact = contacts_svc.get(candidate_pub_key_hex)
-    local msg = {
-        sender_key  = candidate_pub_key_hex,
-        sender_name = (contact and contact.name)
-                       or candidate_pub_key_hex:sub(1, 8),
-        text        = text,
-        timestamp   = msg_timestamp,
-        rssi        = pending.rssi,
-        snr         = pending.snr,
-        is_self     = false,
-        -- Marker so the UI can indicate this was a retroactive delivery.
-        retroactive = true,
-    }
-    classify_inbound_protocol(msg)
-    store_message(candidate_pub_key_hex, msg)
-    -- Same protocol-message filter as the live RX path -- a SIGT ping
-    -- that decrypts retroactively shouldn't surface as an unread.
-    if not require("services.sharing").is_protocol_message(msg) then
-        unread[candidate_pub_key_hex] = (unread[candidate_pub_key_hex] or 0) + 1
+    -- Replay guard (#188): a stashed copy of something we already
+    -- accepted, or older than the peer's replay floor, is dropped.
+    if replay.check(candidate_pub_key_hex, plaintext) ~= "new" then
+        pending_ciphertexts[id] = nil
+        pending_count = pending_count - 1
+        ez.bus.post("dm/pending", { count = pending_count })
+        return true
     end
 
-    pending_ciphertexts[id] = nil
-    pending_count = pending_count - 1
+    local contact = contacts_svc.get(candidate_pub_key_hex)
+    local sender_name = (contact and contact.name)
+                         or candidate_pub_key_hex:sub(1, 8)
 
-    ez.bus.post("dm/message", msg)
-    ez.bus.post("dm/pending", { count = pending_count })
+    -- Same meta-payload intercept as the live RX path. A retroactive
+    -- reaction still updates the reactions store but never surfaces as
+    -- a bubble.
+    local reactions = require("services.reactions")
+    local handled = reactions.try_handle_inbound(
+        candidate_pub_key_hex, text, sender_name)
+
+    if not handled then
+        local msg = {
+            sender_key  = candidate_pub_key_hex,
+            sender_name = sender_name,
+            text        = text,
+            timestamp   = msg_timestamp,
+            rssi        = entry.rssi,
+            snr         = entry.snr,
+            is_self     = false,
+            -- Marker so the UI can indicate this was a retroactive delivery.
+            retroactive = true,
+        }
+        classify_inbound_protocol(msg)
+        store_message(candidate_pub_key_hex, msg)
+        -- Same protocol-message filter as the live RX path -- a SIGT
+        -- ping that decrypts retroactively shouldn't surface as an
+        -- unread.
+        if not require("services.sharing").is_protocol_message(msg) then
+            unread[candidate_pub_key_hex] = (unread[candidate_pub_key_hex] or 0) + 1
+        end
+        ez.bus.post("dm/message", msg)
+    end
+
+    dm_pending.remove(pending, id)
+    ez.bus.post("dm/pending", { count = pending.count })
 
     -- Now that we can read the message we can also ACK it — the sender
     -- may still be within their ACK-timeout window, so belatedly
@@ -364,7 +358,7 @@ local function try_decrypt_pending(id, pending, candidate_pub_key_hex)
     local sender_pub = hex_to_bytes(candidate_pub_key_hex)
     if sender_pub then
         local ack_hash = compute_ack_hash(plaintext, sender_pub)
-        send_ack(ack_hash)
+        send_ack(ack_hash, candidate_pub_key_hex)
     end
     return true
 end
@@ -373,21 +367,18 @@ end
 -- pubkey's first byte and try to decrypt. Returns how many entries
 -- were promoted — useful for diagnostics / logs.
 local function retry_pending_for_pubkey(pub_key_hex)
-    if pending_count == 0 then return 0 end
+    if pending.count == 0 then return 0 end
     local pub = hex_to_bytes(pub_key_hex)
     if not pub or #pub ~= 32 then return 0 end
     local target_hash = pub:byte(1)
 
     local promoted = 0
-    -- Snapshot ids first because try_decrypt_pending mutates the table.
-    local ids = {}
-    for id, p in pairs(pending_ciphertexts) do
-        if p.src_hash == target_hash then
-            ids[#ids + 1] = id
-        end
-    end
+    -- claim_candidates marks each (entry, pubkey) pair as tried, so the
+    -- MAC check is never re-rolled for the same pair.
+    local ids = dm_pending.claim_candidates(pending, target_hash, pub_key_hex,
+        ez.system.millis())
     for _, id in ipairs(ids) do
-        local p = pending_ciphertexts[id]
+        local p = pending.entries[id]
         if p and try_decrypt_pending(id, p, pub_key_hex) then
             promoted = promoted + 1
         end
@@ -434,7 +425,7 @@ end
 -- recipient. Today only signal_test consults this, but the helper is
 -- the natural seam for any future protocol DM (file-offer beacons,
 -- etc.) -- they'd plug into the same active-scope flow.
-local function classify_inbound_protocol(msg)
+classify_inbound_protocol = function(msg)
     if msg.protocol then return end  -- already stamped (e.g. by sender)
     local ok, sigt = pcall(require, "services.signal_test")
     if ok and sigt.matches_protocol and sigt.matches_protocol(msg) then
@@ -474,10 +465,18 @@ end
 -- that arrived via DIRECT (path already known). Payload is exactly the
 -- 4-byte ack hash the original sender is expecting; sender matches it
 -- against its pre-computed `expected_ack`.
-local function send_ack(ack_hash)
+--
+-- Mirrors BaseChatMesh::sendAckTo: prefer ROUTE_DIRECT with the cached
+-- return path when we have one, fall back to FLOOD otherwise. A flaky
+-- FLOOD ACK in the reverse direction would otherwise cause the sender
+-- to evict its (good) forward-path cache when retries time out.
+local function send_ack(ack_hash, sender_pub_hex)
     if not ez.mesh.is_initialized() then return end
     if not ack_hash or #ack_hash ~= ACK_HASH_SIZE then return end
-    local pkt = ez.mesh.build_packet(ROUTE_FLOOD, PAYLOAD_ACK, ack_hash)
+    local rp = sender_pub_hex and return_paths[sender_pub_hex]
+    local path = rp and rp.bytes
+    local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path, rp and rp.hash_size)
     if pkt then
         ez.mesh.queue_send(pkt)
     end
@@ -494,7 +493,7 @@ end
 --   src_hash:1        — our pubkey[0]
 --   encrypted_block:N — encrypt_then_mac(shared_secret, data) where
 --     data = path_len:1 || path_bytes || 0x03 (ACK) || ack_hash:4
-local function send_path_return(sender_pub_hex, enc, inbound_path, ack_hash)
+local function send_path_return(sender_pub_hex, enc, inbound_path, hash_size, ack_hash)
     if not ez.mesh.is_initialized() then return end
     if not ack_hash or #ack_hash ~= ACK_HASH_SIZE then return end
 
@@ -502,14 +501,16 @@ local function send_path_return(sender_pub_hex, enc, inbound_path, ack_hash)
     if not sender_pub then return end
 
     -- path_len byte encodes hop_count in the low 6 bits and hash_size
-    -- in the top 2 bits (size = (b >> 6) + 1). Stock MeshCore uses
-    -- 1-byte hashes, so the top bits are zero and path_len == #path.
+    -- minus 1 in the top 2 bits, same packing as the outer packet's
+    -- path_len. Echo the inbound packet's hash size so the sender can
+    -- route DIRECT through the exact hashes the flood collected.
     local path_bytes = inbound_path or ""
-    local path_len = #path_bytes
-    if path_len > 63 then path_len = 63 end
+    hash_size = hash_size or 1
+    local hops = #path_bytes // hash_size
+    if hops > 63 then hops = 63 end
 
-    local data = string.char(path_len)
-        .. path_bytes:sub(1, path_len)
+    local data = string.char(((hash_size - 1) << 6) | hops)
+        .. path_bytes:sub(1, hops * hash_size)
         .. string.char(PAYLOAD_ACK)
         .. ack_hash
 
@@ -541,18 +542,29 @@ local function build_and_queue_txt_msg(pub_key_hex, encrypted)
     local rp = return_paths[pub_key_hex]
     local path = rp and rp.bytes
     local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_TXT_MSG, payload, path)
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_TXT_MSG, payload, path, rp and rp.hash_size)
     if not pkt then return false end
 
     local ok = ez.mesh.queue_send(pkt)
     return ok, route == ROUTE_DIRECT
 end
 
-local function build_inner(text, attempt)
-    local timestamp = 0
-    if ez.system.get_time then
-        local t = ez.system.get_time()
-        if t and t.epoch then timestamp = t.epoch end
+-- `wire_ts` is the epoch second the caller wants embedded in the inner
+-- plaintext. Captured by dm.send at call time so the local bubble can
+-- store the SAME value (in `msg.wire_ts`) the receiver will see -- the
+-- ACK match path (and the reactions hash) agree on both sides. Falling
+-- back to the live clock here is only for callers that don't care
+-- (legacy non-receipt sites); receipt-bearing sends MUST pass a value
+-- or read receipts won't match.
+local function build_inner(text, attempt, wire_ts)
+    local timestamp = wire_ts or 0
+    if not wire_ts then
+        if ez.system.get_time_unix then
+            timestamp = ez.system.get_time_unix() or 0
+        elseif ez.system.get_time then
+            local t = ez.system.get_time()
+            if t and t.epoch then timestamp = t.epoch end
+        end
     end
     -- Lower 2 bits of flags = attempt number
     local flags = math.min(attempt or 0, 3)
@@ -567,10 +579,10 @@ end
 --   used_direct — true if the packet went out via ROUTE_DIRECT using a
 --                 cached return path; the caller tags pending_acks so
 --                 an ACK timeout can drop the stale path.
-local function transmit(pub_key_hex, text, attempt)
+local function transmit(pub_key_hex, text, attempt, wire_ts)
     local enc = get_enc_key(pub_key_hex)
     if not enc then return false end
-    local inner = build_inner(text, attempt)
+    local inner = build_inner(text, attempt, wire_ts)
     local encrypted = encrypt_then_mac(enc.secret, enc.key, inner)
     if not encrypted then return false end
     local ok, used_direct = build_and_queue_txt_msg(pub_key_hex, encrypted)
@@ -639,11 +651,67 @@ end
 
 -- Forward-declare so the mesh/packet subscriber can reach both the
 -- plain-ACK handler and the PATH_RETURN path without duplicating logic.
+-- Remember an attempt's ACK hash on the stored bubble for late matching.
+local function remember_ack(msg, ack_hash)
+    if not msg or not ack_hash or msg.protocol or msg.status == "sent" then return end
+    msg.acks = msg.acks or {}
+    local hex = ez.crypto.bytes_to_hex(ack_hash)
+    for _, h in ipairs(msg.acks) do if h == hex then return end end
+    -- 1 + MAX_RETRIES attempts produce distinct hashes; cap anyway.
+    if #msg.acks < 8 then msg.acks[#msg.acks + 1] = hex end
+end
+
+-- An ACK that matches no in-flight send may belong to an earlier
+-- attempt of a bubble still retrying, or to one that already timed out
+-- to "unconfirmed": the message reached the peer
+-- late, e.g. collected from a home node's mailbox hours later. Match
+-- it against the remembered hashes of recent unconfirmed bubbles.
+local function process_late_ack(ack_hash)
+    local hex = ez.crypto.bytes_to_hex(ack_hash)
+    local now = ez.system.get_time_unix and ez.system.get_time_unix() or 0
+    local window = late_ack_window_s()
+    for pub_key_hex, msgs in pairs(conversations) do
+        for i = #msgs, 1, -1 do
+            local m = msgs[i]
+            if m.acks then
+                local expired = now > 1577836800 and (m.wire_ts or 0) > 0
+                    and now - m.wire_ts > window
+                local open = m.status == "unconfirmed" or m.status == "pending"
+                if expired or not open then
+                    m.acks = nil
+                    schedule_save()
+                else
+                    for _, h in ipairs(m.acks) do
+                        if h == hex then
+                            -- A pending bubble matched an earlier attempt's
+                            -- hash: stop retrying it.
+                            for id, p in pairs(pending_acks) do
+                                if p.msg_ref == m then pending_acks[id] = nil end
+                            end
+                            m.status = "delivered"
+                            m.acks = nil
+                            contacts_svc.set_known_by(pub_key_hex, true)
+                            ez.bus.post("dm/status", {
+                                pub_key_hex = pub_key_hex,
+                                status      = "delivered",
+                            })
+                            schedule_save()
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
 local function process_ack_hash(ack_hash)
     for id, pending in pairs(pending_acks) do
         if pending.expected_ack == ack_hash then
             if pending.msg_ref then
                 pending.msg_ref.status = "delivered"
+                pending.msg_ref.acks = nil
             end
             pending_acks[id] = nil
             -- ACK proves the peer has our pubkey (they decrypted our
@@ -659,6 +727,16 @@ local function process_ack_hash(ack_hash)
             return  -- expected_ack is ~unique per outbound; one match is enough
         end
     end
+    process_late_ack(ack_hash)
+end
+
+-- Conversations, secrets and return paths are keyed by the uppercase hex
+-- the mesh layer reports. Callers may pass lowercase (copied from a CLI or
+-- another tool); without normalising, that would open a second
+-- conversation for the same peer.
+local function norm_key(hex)
+    if type(hex) == "string" then return hex:upper() end
+    return hex
 end
 
 function dm.init()
@@ -671,32 +749,10 @@ function dm.init()
     ez.bus.subscribe("mesh/packet", function(topic, pkt)
         if not pkt or not pkt.payload then return end
 
-        -- ADVERT: the first 32 bytes of the payload are the sender's
-        -- Ed25519 public key. Retry any pending ciphertexts whose
-        -- src_hash matches pubkey[0] against this key directly — we
-        -- don't wait for C++ to add it to the nodes list because the
-        -- mesh/packet event fires before that happens.
-        -- retry_pending_for_pubkey yields on crypto (X25519 on
-        -- cache-miss, plus AES+HMAC per candidate entry), so it must
-        -- run inside a coroutine.
-        if pkt.payload_type == PAYLOAD_ADVERT
-                and #pkt.payload >= ADVERT_PUB_KEY_SIZE
-                and pending_count > 0 then
-            local pub_key = pkt.payload:sub(1, ADVERT_PUB_KEY_SIZE)
-            local hex = ""
-            for i = 1, #pub_key do
-                hex = hex .. string.format("%02X", pub_key:byte(i))
-            end
-            spawn(function()
-                local promoted = retry_pending_for_pubkey(hex)
-                if promoted > 0 then
-                    ez.log("[DM] Retroactively delivered " .. promoted
-                        .. " DM(s) from " .. hex:sub(1, 8))
-                end
-            end)
-            -- Fall through so the C++ handler still processes the ADVERT
-            -- for the nodes list. We don't return here.
-        end
+        -- pkt comes from the raw, unauthenticated mesh/packet topic.
+        -- Every branch below MAC-verifies with a shared secret before
+        -- acting, except the 4-byte ACK match, which only compares
+        -- against hashes we generated ourselves.
 
         -- Handle MeshCore ACK packets: payload is exactly the 4-byte
         -- ack hash the original sender computed over its own inner
@@ -738,6 +794,7 @@ function dm.init()
                                 local path_bytes = data:sub(2, 1 + path_bytes_len)
                                 return_paths[cand.pub_key_hex] = {
                                     bytes = path_bytes,
+                                    hash_size = hash_size,
                                     learned_at_ms = ez.system.millis(),
                                 }
                                 -- Optional embedded sub-payload
@@ -798,30 +855,118 @@ function dm.init()
                             local text = plaintext:sub(6)
 
                             if #text > 0 then
-                                local msg = {
-                                    sender_key = candidate.pub_key_hex,
-                                    sender_name = candidate.name or candidate.pub_key_hex:sub(1, 8),
-                                    text = text,
-                                    timestamp = msg_timestamp,
-                                    rssi = pkt.rssi,
-                                    snr = pkt.snr,
-                                    -- 1-byte path hashes -> #path == hops.
-                                    hop_count = pkt.path and #pkt.path or 0,
-                                    is_self = false,
-                                }
-
-                                classify_inbound_protocol(msg)
-                                store_message(candidate.pub_key_hex, msg)
-                                -- Don't bump unread for protocol carriers
-                                -- (signal-test pingpong). The conversation
-                                -- index already filters them out of last_msg;
-                                -- bumping unread would make the message list
-                                -- show a phantom "1" badge for every ping
-                                -- during a test.
-                                if not require("services.sharing").is_protocol_message(msg) then
-                                    unread[candidate.pub_key_hex] = (unread[candidate.pub_key_hex] or 0) + 1
+                                -- Replay guard (#188). A duplicate is a
+                                -- sender retry or a replayed capture:
+                                -- ACK it so a genuine retry stops, but
+                                -- don't show or process it again. A
+                                -- stale message is dropped without ACK.
+                                local verdict = replay.check(candidate.pub_key_hex, plaintext)
+                                if verdict ~= "new" then
+                                    if verdict == "dup" then
+                                        local spub = hex_to_bytes(candidate.pub_key_hex)
+                                        if spub then
+                                            send_ack(compute_ack_hash(plaintext, spub),
+                                                candidate.pub_key_hex)
+                                        end
+                                    else
+                                        ez.log("[DM] Dropped stale DM from "
+                                            .. candidate.pub_key_hex:sub(1, 8))
+                                    end
+                                    return
                                 end
-                                ez.bus.post("dm/message", msg)
+                                -- Meta-payloads piggyback on TXT_MSG so they
+                                -- inherit flood routing + ACKs but shouldn't
+                                -- surface as visible chat bubbles. Two such
+                                -- payloads currently peel off here:
+                                --   * read-receipt URIs (#113): flip the
+                                --     matching outbound bubble's status to
+                                --     "read" and skip the store.
+                                --   * reactions (#112): fold into the
+                                --     reactions store via try_handle_inbound
+                                --     and skip the store.
+                                -- The original TXT_MSG still gets ACK'd
+                                -- below so the sender's pending_acks entry
+                                -- clears -- meta payloads are layered on
+                                -- top of delivery, not a replacement for it.
+                                local sender_name = candidate.name
+                                    or candidate.pub_key_hex:sub(1, 8)
+                                local sharing_svc = require("services.sharing")
+                                local share = sharing_svc.parse(text)
+                                local handled_as_meta = false
+
+                                if share and share.kind == "ack"
+                                        and share.ack_kind == sharing_svc.ACK_READ then
+                                    -- Match the hash against the outbound
+                                    -- bubbles in this conversation.
+                                    local hist = conversations[candidate.pub_key_hex]
+                                    if hist then
+                                        local self_pub = ez.mesh.get_public_key_hex()
+                                        local self_pk = self_pub and hex_to_bytes(self_pub)
+                                        if self_pk then
+                                            for _, m in ipairs(hist) do
+                                                if m.is_self then
+                                                    -- Hash against the wire (epoch) timestamp the
+                                                    -- receiver saw, not the local millis() display
+                                                    -- value. Fall back to `timestamp` for any
+                                                    -- bubble stored before this fix landed.
+                                                    local ts = math.floor((m.wire_ts and m.wire_ts > 0
+                                                        and m.wire_ts) or m.timestamp or 0)
+                                                    if ts < 0 then ts = ts + 0x100000000 end
+                                                    local tsb = string.char(ts & 0xFF,
+                                                        (ts >> 8) & 0xFF,
+                                                        (ts >> 16) & 0xFF,
+                                                        (ts >> 24) & 0xFF)
+                                                    local d = ez.crypto.sha256(
+                                                        self_pk .. tsb .. (m.text or ""))
+                                                    if d and d:sub(1, 4) == share.msg_hash then
+                                                        m.status = "read"
+                                                        ez.bus.post("dm/status", {
+                                                            pub_key_hex = candidate.pub_key_hex,
+                                                            status = "read",
+                                                        })
+                                                        schedule_save()
+                                                        break
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                    handled_as_meta = true
+                                end
+
+                                if not handled_as_meta then
+                                    local reactions = require("services.reactions")
+                                    if reactions.try_handle_inbound(
+                                            candidate.pub_key_hex, text, sender_name) then
+                                        handled_as_meta = true
+                                    end
+                                end
+
+                                if not handled_as_meta then
+                                    local msg = {
+                                        sender_key = candidate.pub_key_hex,
+                                        sender_name = sender_name,
+                                        text = text,
+                                        timestamp = msg_timestamp,
+                                        rssi = pkt.rssi,
+                                        snr = pkt.snr,
+                                        hop_count = pkt.hop_count or (pkt.path and #pkt.path) or 0,
+                                        is_self = false,
+                                    }
+
+                                    classify_inbound_protocol(msg)
+                                    store_message(candidate.pub_key_hex, msg)
+                                    -- Don't bump unread for protocol carriers
+                                    -- (signal-test pingpong). The conversation
+                                    -- index already filters them out of last_msg;
+                                    -- bumping unread would make the message list
+                                    -- show a phantom "1" badge for every ping
+                                    -- during a test.
+                                    if not require("services.sharing").is_protocol_message(msg) then
+                                        unread[candidate.pub_key_hex] = (unread[candidate.pub_key_hex] or 0) + 1
+                                    end
+                                    ez.bus.post("dm/message", msg)
+                                end
 
                                 -- Receiving a DM proves the sender has our
                                 -- pubkey (they did ECDH with it). Record it
@@ -852,10 +997,11 @@ function dm.init()
                                             candidate.pub_key_hex,
                                             enc,
                                             pkt.path or "",
+                                            pkt.path_hash_size,
                                             ack_hash
                                         )
                                     else
-                                        send_ack(ack_hash)
+                                        send_ack(ack_hash, candidate.pub_key_hex)
                                     end
                                 end
                                 return
@@ -879,6 +1025,21 @@ function dm.init()
     -- were sitting on ciphertext for. Drain the pending buffer against
     -- the new contact's pubkey — inside a coroutine because the decrypt
     -- path yields.
+    -- Retry pending ciphertexts when a peer's pubkey is learned from an
+    -- ADVERT. Only signature-verified ADVERTs count: an unsigned one
+    -- could name any pubkey.
+    ez.bus.subscribe("mesh/node_discovered", function(_topic, node)
+        if not node or node.sig_valid ~= true or not node.pub_key_hex then return end
+        if pending.count == 0 then return end
+        spawn(function()
+            local promoted = retry_pending_for_pubkey(node.pub_key_hex)
+            if promoted > 0 then
+                ez.log("[DM] Retroactively delivered " .. promoted
+                    .. " DM(s) from " .. node.pub_key_hex:sub(1, 8))
+            end
+        end)
+    end)
+
     ez.bus.subscribe("contacts/changed", function(_topic, pub_key_hex)
         if pub_key_hex and contacts_svc.is_contact(pub_key_hex) then
             spawn(function()
@@ -893,7 +1054,7 @@ function dm.init()
 
     -- Periodic TTL sweep so the pending buffer can't accumulate silently.
     ez.system.set_interval(PENDING_SWEEP_MS, function()
-        prune_expired_pending()
+        dm_pending.prune(pending, ez.system.millis())
     end)
 
     -- TTL sweep for the return-path cache. Drop any entry whose
@@ -940,6 +1101,7 @@ function dm.init()
                     -- ADVERT clobbers our follow-up TX. See
                     -- POST_ADVERT_WAIT_MS.
                     local pk, txt, att = pending.pub_key_hex, pending.text, pending.attempt
+                    local pending_wire_ts = pending.wire_ts
                     local entry = pending
                     local need_advert = not contacts_svc.is_known_by(pk)
                     spawn(function()
@@ -947,10 +1109,11 @@ function dm.init()
                             ez.mesh.send_announce()
                             wait_ms(POST_ADVERT_WAIT_MS)
                         end
-                        local ok, new_ack, direct = transmit(pk, txt, att)
+                        local ok, new_ack, direct = transmit(pk, txt, att, pending_wire_ts)
                         if ok and new_ack then
                             entry.expected_ack = new_ack
                             entry.used_direct = direct
+                            remember_ack(entry.msg_ref, new_ack)
                         end
                     end)
                     ez.bus.post("dm/status", { pub_key_hex = pending.pub_key_hex, status = "retry", attempt = pending.attempt })
@@ -983,9 +1146,16 @@ function dm.init()
 end
 
 function dm.send(pub_key_hex, text, opts)
+    pub_key_hex = norm_key(pub_key_hex)
     if not text or #text == 0 then return false end
     if #text > MAX_TEXT then text = text:sub(1, MAX_TEXT) end
     if not ez.mesh.is_initialized() then return false end
+    -- opts.meta = true sends without producing a visible bubble or
+    -- queueing an ACK retry. Used by services.reactions to ship its
+    -- rxn/v1 URL through the same crypto + flood path as a regular
+    -- DM while the receiver's try_handle_inbound suppresses display
+    -- on its side.
+    local meta = opts and opts.meta == true
 
     -- Create the local bubble FIRST and notify the UI so the chat
     -- screen paints the "pending" message on the next frame. Then
@@ -993,21 +1163,45 @@ function dm.send(pub_key_hex, text, opts)
     -- (first send only), AES + HMAC, packet assembly. Every crypto
     -- step yields onto the AsyncIO worker thread, so the main loop
     -- stays free to draw and handle input while the worker grinds.
+    -- Stash the wire timestamp (Unix seconds) the receiver will see
+    -- in the inner plaintext alongside the display timestamp. ACK and
+    -- reaction match paths both hash against `wire_ts` so the digest
+    -- agrees across peers; the millis-based `timestamp` is kept for
+    -- ordering / display / dedup.
+    local wire_ts = 0
+    if ez.system.get_time_unix then
+        wire_ts = ez.system.get_time_unix() or 0
+    elseif ez.system.get_time then
+        local t = ez.system.get_time()
+        wire_ts = (t and t.epoch) or 0
+    end
+    local protocol = opts and opts.protocol or nil
     local msg = {
         sender_key  = ez.mesh.get_public_key_hex(),
         sender_name = ez.mesh.get_node_name() or "Me",
         text        = text,
         timestamp   = ez.system.millis(),
+        wire_ts     = wire_ts,
         is_self     = true,
         status      = "pending",
         -- `opts.protocol` stamps the outbound carrier (e.g. signal
         -- tester pingpong). Stamping at the send seam means the chat
         -- filters in sharing.is_protocol_message can rely on a real
         -- intent signal instead of guessing from the text.
-        protocol    = opts and opts.protocol or nil,
+        protocol    = protocol,
     }
-    local stored = store_message(pub_key_hex, msg)
-    ez.bus.post("dm/message", msg)
+    -- Read-receipt acks (`opts.protocol == "ack"`) and reaction meta
+    -- carriers (`opts.meta == true`) both ride the same crypto / flood
+    -- path as a normal DM but produce no visible local bubble; skip
+    -- storage + bus post entirely so the sender's own conversation
+    -- isn't littered with one outgoing URL per inbound interaction.
+    local stored
+    if protocol == "ack" or meta then
+        stored = msg
+    else
+        stored = store_message(pub_key_hex, msg)
+        ez.bus.post("dm/message", msg)
+    end
 
     spawn(function()
         -- Auto-advert for first-contact DMs. send_announce itself is
@@ -1027,15 +1221,32 @@ function dm.send(pub_key_hex, text, opts)
             end
         end
 
-        local sent, expected_ack, used_direct = transmit(pub_key_hex, text, 0)
+        local sent, expected_ack, used_direct = transmit(pub_key_hex, text, 0, wire_ts)
         if not sent then
-            stored.status = "failed"
-            ez.bus.post("dm/status", {
-                pub_key_hex = pub_key_hex, status = "failed",
-            })
-            schedule_save()
+            if stored then
+                stored.status = "failed"
+                ez.bus.post("dm/status", {
+                    pub_key_hex = pub_key_hex, status = "failed",
+                })
+                schedule_save()
+            end
             return
         end
+
+        -- Fire after the radio queue has accepted the packet; callers
+        -- use this to stamp "I have actually attempted delivery" state
+        -- they can't safely persist before the spawn started (e.g.
+        -- read-receipt dedup). MeshCore ACKs are still asynchronous;
+        -- this is "queued for TX", not "delivered". Wrapped in pcall
+        -- so a buggy callback can't poison the retry path.
+        if opts and type(opts.on_success) == "function" then
+            pcall(opts.on_success)
+        end
+
+        -- Meta sends (reactions) and ack carriers (read-receipts): no
+        -- bubble to update, no ACK retry queued. The radio took the
+        -- packet; that's all we report.
+        if meta or protocol == "ack" then return end
 
         local ack_setting = contacts_svc.is_ack_enabled(pub_key_hex)
         if ack_setting == false then
@@ -1055,7 +1266,9 @@ function dm.send(pub_key_hex, text, opts)
                 msg_ref      = stored,
                 expected_ack = expected_ack,
                 used_direct  = used_direct,
+                wire_ts      = wire_ts,
             }
+            remember_ack(stored, expected_ack)
         end
     end)
 
@@ -1065,14 +1278,17 @@ function dm.send(pub_key_hex, text, opts)
 end
 
 function dm.get_history(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     return conversations[pub_key_hex] or {}
 end
 
 function dm.get_unread(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     return unread[pub_key_hex] or 0
 end
 
 function dm.delete_message(pub_key_hex, index)
+    pub_key_hex = norm_key(pub_key_hex)
     local h = conversations[pub_key_hex]
     if not h or not h[index] then return end
     table.remove(h, index)
@@ -1082,11 +1298,85 @@ function dm.delete_message(pub_key_hex, index)
     schedule_save()
 end
 
+-- Emit a read receipt for every inbound message in this conversation
+-- whose hash hasn't been receipt-sent before. Coalesces multiple
+-- unread messages into a single round (one TXT_MSG per unique hash).
+--
+-- Dedup state lives on the inbound message itself (`msg.receipt_sent`
+-- bool, persisted via do_save). The earlier in-RAM-only `_G` cache
+-- was reset by every reboot, which re-flooded the channel with one
+-- ack per historical inbound message on the next mark_read after
+-- boot. Stamping the message + schedule_save survives reboots and
+-- still lets repeated mark_read calls (re-entering the conversation)
+-- skip cheaply.
+--
+-- Gated by a global "send_read_rcpt" pref (default off -- read
+-- receipts are privacy-sensitive). When off, mark_read is a no-op on
+-- the wire -- the existing local "unread = 0" still happens.
+local function maybe_send_read_receipts(pub_key_hex)
+    if ez.storage.get_pref("send_read_rcpt", "0") ~= "1" then return end
+    local h = conversations[pub_key_hex]
+    if not h then return end
+
+    local sharing_svc = require("services.sharing")
+
+    -- We need the sender's pubkey (== pub_key_hex for inbound msgs) to
+    -- recompute the same hash they'd use locally. Mirrors the formula
+    -- used elsewhere for stable per-message tags: first 4 bytes of
+    -- sha256([sender_pubkey:32][timestamp:4 LE][text]).
+    local function compute_msg_hash(sender_pub_hex, timestamp, text)
+        if not sender_pub_hex or #sender_pub_hex ~= 64 then return nil end
+        local pk = ez.crypto.hex_to_bytes(sender_pub_hex)
+        if not pk or #pk ~= 32 then return nil end
+        local ts = math.floor(timestamp or 0)
+        if ts < 0 then ts = ts + 0x100000000 end
+        local ts_bytes = string.char(ts & 0xFF, (ts >> 8) & 0xFF,
+                                     (ts >> 16) & 0xFF, (ts >> 24) & 0xFF)
+        local digest = ez.crypto.sha256(pk .. ts_bytes .. (text or ""))
+        return digest and digest:sub(1, 4) or nil
+    end
+
+    for _, msg in ipairs(h) do
+        if not msg.is_self and not msg.receipt_sent then
+            local target_hash = compute_msg_hash(
+                pub_key_hex, msg.timestamp, msg.text or "")
+            if target_hash then
+                local url = sharing_svc.encode_ack(target_hash,
+                    sharing_svc.ACK_READ)
+                if url then
+                    -- Stamp + persist receipt_sent only once dm.send
+                    -- confirms the packet was queued on the radio.
+                    -- Stamping upfront would burn the slot on a
+                    -- mesh-not-initialized cold-boot open (dm.send
+                    -- bails synchronously) and never re-attempt.
+                    local target = msg
+                    spawn(function()
+                        dm.send(pub_key_hex, url, {
+                            protocol = "ack",
+                            on_success = function()
+                                target.receipt_sent = true
+                                schedule_save()
+                            end,
+                        })
+                    end)
+                end
+            end
+        end
+    end
+end
+
 function dm.mark_read(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     if (unread[pub_key_hex] or 0) > 0 then
         unread[pub_key_hex] = 0
         schedule_save()
     end
+    -- Read-receipt emission is independent of the unread counter: a
+    -- conversation re-opened with zero unread (the user scrolling
+    -- through old messages) still emits receipts for messages that
+    -- haven't been receipt-sent before. The in-RAM cache prevents
+    -- re-sending on every open.
+    maybe_send_read_receipts(pub_key_hex)
 end
 
 function dm.get_total_unread()
@@ -1102,7 +1392,7 @@ end
 -- ADVERT or contact add reveals the sender's pubkey, at which point they
 -- auto-promote into the normal conversation store.
 function dm.get_pending_count()
-    return pending_count
+    return pending.count
 end
 
 -- Return-path diagnostics: a snapshot of every cached ROUTE_DIRECT
@@ -1122,7 +1412,7 @@ function dm.get_return_paths()
         out[#out + 1] = {
             pub_key_hex = pk,
             name        = contact and contact.name or pk:sub(1, 8),
-            hop_count   = #rp.bytes,
+            hop_count   = #rp.bytes // (rp.hash_size or 1),
             path_hex    = hex:gsub("%s+$", ""),
             age_ms      = now - (rp.learned_at_ms or now),
         }
@@ -1134,16 +1424,20 @@ end
 -- Force-drop the cached return path for a peer — handy when testing or
 -- when a user wants to manually force the next DM back to FLOOD.
 function dm.clear_return_path(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     return_paths[pub_key_hex] = nil
 end
 
 -- Raw-bytes accessor for sibling services (custom_packets) that want
 -- to route their own datagrams through the same cached path. Returns
--- the byte string for ez.mesh.build_packet's `path` argument, or nil
--- if no path is cached.
+-- the byte string for ez.mesh.build_packet's `path` argument plus the
+-- per-hop hash size for its `path_hash_size` argument, or nil if no
+-- path is cached.
 function dm.get_return_path_bytes(pub_key_hex)
+    pub_key_hex = norm_key(pub_key_hex)
     local rp = return_paths[pub_key_hex]
-    return rp and rp.bytes or nil
+    if not rp then return nil end
+    return rp.bytes, rp.hash_size or 1
 end
 
 -- Internal helpers exposed for sibling services (notably the
@@ -1165,7 +1459,7 @@ dm._internal = {
 -- identifying info we have before decryption.
 function dm.get_pending_summary()
     local buckets = {}
-    for _, p in pairs(pending_ciphertexts) do
+    for _, p in pairs(pending.entries) do
         local b = buckets[p.src_hash]
         if not b then
             b = { src_hash = p.src_hash, count = 0, latest_ms = 0 }

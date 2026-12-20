@@ -3,6 +3,14 @@
 #include "../config.h"
 #include <SD.h>
 #include <SPI.h>
+
+// USB MSC needs the OTG peripheral driven by TinyUSB (ARDUINO_USB_MODE=0).
+// ezOS builds with ARDUINO_USB_MODE=1, where the PHY belongs to the
+// USB-Serial-JTAG controller that the remote-control protocol uses, so
+// MSC can never enumerate. Compiling it out also keeps TinyUSB out of the
+// link: on Arduino-ESP32 3.x referencing USB.begin() drags in every
+// TinyUSB device class (~30 KiB of internal-RAM endpoint buffers).
+#if ARDUINO_USB_MODE == 0
 #include <USB.h>
 #include <USBMSC.h>
 
@@ -160,3 +168,16 @@ bool SDCardUSB::isSDAvailable() {
     if (SD.exists("/")) return true;
     return SDManager::remount();
 }
+
+#else  // ARDUINO_USB_MODE != 0: MSC unavailable, report it as such.
+
+bool SDCardUSB::_initialized = false;
+bool SDCardUSB::_active = false;
+
+bool SDCardUSB::init() { return false; }
+bool SDCardUSB::start() { return false; }
+void SDCardUSB::stop() {}
+bool SDCardUSB::isActive() { return false; }
+bool SDCardUSB::isSDAvailable() { return false; }
+
+#endif

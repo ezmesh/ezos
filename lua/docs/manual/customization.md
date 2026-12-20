@@ -17,38 +17,41 @@ there).
 
 ## Custom accent color
 
-Settings -> Display -> Accent colour gives you eight presets. To set
-any RGB565 value:
+Settings -> Display -> Accent gives you six presets and a "Custom
+colour" picker. From Lua, pass any 24-bit hex value:
+
+    ezui.theme.set_accent_hex(0xFFC0E0)
+
+or an RGB565 value:
 
     ezui.theme.save_accent(0xFC18)
 
-That repaints every focus highlight, button, and accent-tagged text
-in the same frame, and writes the value to NVS so it survives reboot.
+Either repaints every focus ring, button, toggle, counter and section
+label, recolours the contour wallpaper and boot logo, and writes the
+value to NVS (`accent_color`, RGB565) so it survives reboot. A custom
+colour is lightened until it reaches 7:1 against the background; its
+deep shade and the dark "ink" drawn on top of it are derived for you.
 
 Look up the saved pref:
 
     return ez.storage.get_pref("accent_color", 0)
 
-To return to a preset, pass its hex value:
+To return to the default (Mint), save 0:
 
-    ezui.theme.save_accent(0x2C9F)  -- Blue (default)
+    ezui.theme.save_accent(0)
 
-The eight built-in presets are:
+The six built-in presets are:
 
-| Name   | RGB565 |
-|--------|--------|
-| Blue   | 0x2C9F |
-| Teal   | 0x07F0 |
-| Green  | 0x07E0 |
-| Purple | 0x881F |
-| Red    | 0xF800 |
-| Orange | 0xFBE0 |
-| Pink   | 0xF81F |
-| Yellow | 0xFFE0 |
+| Name   | Accent  | Deep    | Ink     |
+|--------|---------|---------|---------|
+| Mint   | #7FE3C4 | #1F8A7A | #05231D |
+| Sky    | #82C8FF | #1F6FA8 | #04182A |
+| Iris   | #ABA6FF | #5148C2 | #120F33 |
+| Orchid | #E7A3F7 | #8A3FA3 | #2A0B33 |
+| Lime   | #C2E870 | #5E8A1F | #1A2605 |
+| Frost  | #D3E1E8 | #5F7480 | #111A1F |
 
-Tip: `save_accent` also derives `ACCENT_DIM` and `SELECTION` for you.
-If you want different dim/selection colors, write directly to the
-palette table (see "Direct palette tweaks" below).
+Amber (warnings) and red (destructive actions) never change.
 
 ## RGB565 encoding
 

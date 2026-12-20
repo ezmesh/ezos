@@ -1,3 +1,5 @@
+// Temporary buffers are Lua-owned userdata: Lua OOM longjmp skips C++ destructors.
+// They remain rooted on the stack until return and are reclaimed by GC on errors.
 // ez.crypto module bindings
 // Provides cryptographic primitives for Lua
 
@@ -15,11 +17,8 @@
 // @end
 
 // mbedTLS includes
-#include "mbedtls/aes.h"
-#include "mbedtls/md.h"
-#include "mbedtls/sha256.h"
-#include "mbedtls/sha512.h"
 #include "mbedtls/base64.h"
+#include "../../util/ez_crypto.h"
 
 // Ed25519 from rweather/Crypto -- already linked for MeshCore identity.
 #include <Ed25519.h>
@@ -46,13 +45,7 @@ LUA_FUNCTION(l_crypto_sha256) {
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
     uint8_t hash[32];
-    mbedtls_sha256_context ctx;
-
-    mbedtls_sha256_init(&ctx);
-    mbedtls_sha256_starts(&ctx, 0);  // 0 = SHA-256 (not SHA-224)
-    mbedtls_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(data), dataLen);
-    mbedtls_sha256_finish(&ctx, hash);
-    mbedtls_sha256_free(&ctx);
+    ezcrypto::sha256(reinterpret_cast<const uint8_t*>(data), dataLen, hash);
 
     lua_pushlstring(L, reinterpret_cast<char*>(hash), 32);
     return 1;
@@ -76,13 +69,7 @@ LUA_FUNCTION(l_crypto_sha512) {
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
     uint8_t hash[64];
-    mbedtls_sha512_context ctx;
-
-    mbedtls_sha512_init(&ctx);
-    mbedtls_sha512_starts(&ctx, 0);  // 0 = SHA-512 (not SHA-384)
-    mbedtls_sha512_update(&ctx, reinterpret_cast<const uint8_t*>(data), dataLen);
-    mbedtls_sha512_finish(&ctx, hash);
-    mbedtls_sha512_free(&ctx);
+    ezcrypto::sha512(reinterpret_cast<const uint8_t*>(data), dataLen, hash);
 
     lua_pushlstring(L, reinterpret_cast<char*>(hash), 64);
     return 1;
@@ -112,47 +99,9 @@ LUA_FUNCTION(l_crypto_hmac_sha256) {
     const char* data = luaL_checklstring(L, 2, &dataLen);
 
     uint8_t mac[32];
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-
-    const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!info) {
-        mbedtls_md_free(&ctx);
+    if (!ezcrypto::hmacSha256(reinterpret_cast<const uint8_t*>(key), keyLen, reinterpret_cast<const uint8_t*>(data), dataLen, mac)) {
         lua_pushnil(L);
-        lua_pushstring(L, "SHA256 not available");
-        return 2;
-    }
-
-    int ret = mbedtls_md_setup(&ctx, info, 1);  // 1 = use HMAC
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        lua_pushnil(L);
-        lua_pushstring(L, "HMAC setup failed");
-        return 2;
-    }
-
-    ret = mbedtls_md_hmac_starts(&ctx, reinterpret_cast<const uint8_t*>(key), keyLen);
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        lua_pushnil(L);
-        lua_pushstring(L, "HMAC start failed");
-        return 2;
-    }
-
-    ret = mbedtls_md_hmac_update(&ctx, reinterpret_cast<const uint8_t*>(data), dataLen);
-    if (ret != 0) {
-        mbedtls_md_free(&ctx);
-        lua_pushnil(L);
-        lua_pushstring(L, "HMAC update failed");
-        return 2;
-    }
-
-    ret = mbedtls_md_hmac_finish(&ctx, mac);
-    mbedtls_md_free(&ctx);
-
-    if (ret != 0) {
-        lua_pushnil(L);
-        lua_pushstring(L, "HMAC finish failed");
+        lua_pushstring(L, "HMAC failed");
         return 2;
     }
 
@@ -192,42 +141,22 @@ LUA_FUNCTION(l_crypto_aes128_ecb_encrypt) {
     if (paddedLen == 0) paddedLen = AES_BLOCK_SIZE;
 
     // Allocate padded buffer
-    uint8_t* padded = new uint8_t[paddedLen];
-    uint8_t* output = new uint8_t[paddedLen];
+    uint8_t* padded = static_cast<uint8_t*>(lua_newuserdata(L, paddedLen));
+    uint8_t* output = static_cast<uint8_t*>(lua_newuserdata(L, paddedLen));
     memset(padded, 0, paddedLen);
     memcpy(padded, plaintext, plaintextLen);
 
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
+    bool ok = ezcrypto::aes128EcbEncrypt(reinterpret_cast<const uint8_t*>(key), padded, output, paddedLen);
 
-    int ret = mbedtls_aes_setkey_enc(&ctx, reinterpret_cast<const uint8_t*>(key), 128);
-    if (ret != 0) {
-        mbedtls_aes_free(&ctx);
-        delete[] padded;
-        delete[] output;
+    if (!ok) {
+
         lua_pushnil(L);
-        lua_pushstring(L, "AES setkey failed");
+        lua_pushstring(L, "AES encrypt failed");
         return 2;
     }
 
-    // Encrypt block by block
-    for (size_t i = 0; i < paddedLen; i += AES_BLOCK_SIZE) {
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, padded + i, output + i);
-        if (ret != 0) {
-            mbedtls_aes_free(&ctx);
-            delete[] padded;
-            delete[] output;
-            lua_pushnil(L);
-            lua_pushstring(L, "AES encrypt failed");
-            return 2;
-        }
-    }
-
-    mbedtls_aes_free(&ctx);
-    delete[] padded;
-
     lua_pushlstring(L, reinterpret_cast<char*>(output), paddedLen);
-    delete[] output;
+
     return 1;
 }
 
@@ -264,38 +193,16 @@ LUA_FUNCTION(l_crypto_aes128_ecb_decrypt) {
         return 2;
     }
 
-    uint8_t* output = new uint8_t[ciphertextLen];
+    uint8_t* output = static_cast<uint8_t*>(lua_newuserdata(L, ciphertextLen));
 
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
+    if (!ezcrypto::aes128EcbDecrypt(reinterpret_cast<const uint8_t*>(key), reinterpret_cast<const uint8_t*>(ciphertext), output, ciphertextLen)) {
 
-    int ret = mbedtls_aes_setkey_dec(&ctx, reinterpret_cast<const uint8_t*>(key), 128);
-    if (ret != 0) {
-        mbedtls_aes_free(&ctx);
-        delete[] output;
         lua_pushnil(L);
-        lua_pushstring(L, "AES setkey failed");
+        lua_pushstring(L, "AES decrypt failed");
         return 2;
     }
-
-    // Decrypt block by block
-    for (size_t i = 0; i < ciphertextLen; i += AES_BLOCK_SIZE) {
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_DECRYPT,
-                                     reinterpret_cast<const uint8_t*>(ciphertext) + i,
-                                     output + i);
-        if (ret != 0) {
-            mbedtls_aes_free(&ctx);
-            delete[] output;
-            lua_pushnil(L);
-            lua_pushstring(L, "AES decrypt failed");
-            return 2;
-        }
-    }
-
-    mbedtls_aes_free(&ctx);
-
     lua_pushlstring(L, reinterpret_cast<char*>(output), ciphertextLen);
-    delete[] output;
+
     return 1;
 }
 
@@ -321,11 +228,56 @@ LUA_FUNCTION(l_crypto_random_bytes) {
         return 2;
     }
 
-    uint8_t* buffer = new uint8_t[count];
+    uint8_t* buffer = static_cast<uint8_t*>(lua_newuserdata(L, count));
     esp_fill_random(buffer, count);
 
     lua_pushlstring(L, reinterpret_cast<char*>(buffer), count);
-    delete[] buffer;
+
+    return 1;
+}
+
+// @lua ez.crypto.random_int(min, max) -> integer
+// @brief Generate a cryptographically secure random integer in [min, max]
+// @description Wraps esp_fill_random() and rejection-samples so the
+// result is uniformly distributed across the inclusive range. Use for
+// any id / nonce / dedup value where math.random's weak seeding could
+// hand a peer a guessable token. min and max must both be non-negative
+// 64-bit values with min <= max.
+// @param min Lower bound (inclusive)
+// @param max Upper bound (inclusive)
+// @return Random integer in [min, max], or nil + error on invalid args
+// @example
+// local xfer_id = ez.crypto.random_int(1, 0x7FFFFFFF)
+// local seq    = ez.crypto.random_int(0, 0xFFFFFFFF)
+// @end
+LUA_FUNCTION(l_crypto_random_int) {
+    LUA_CHECK_ARGC(L, 2);
+    lua_Integer lo = luaL_checkinteger(L, 1);
+    lua_Integer hi = luaL_checkinteger(L, 2);
+    if (lo < 0 || hi < lo) {
+        lua_pushnil(L);
+        lua_pushstring(L, "min must be >= 0 and <= max");
+        return 2;
+    }
+    // Unsigned range so we can express up to 2^63 - 1 without sign
+    // surprises. Lua 5.4 integers are 64 bits in our build (LUA_32BITS=1
+    // for luac, but the runtime is 64-bit-aware), so lo/hi already fit.
+    uint64_t range = (uint64_t)(hi - lo) + 1ULL;
+    if (range == 0ULL) {
+        // hi - lo overflowed: caller asked for the entire uint64 space.
+        uint64_t r;
+        esp_fill_random(&r, sizeof(r));
+        lua_pushinteger(L, (lua_Integer)(lo + (lua_Integer)r));
+        return 1;
+    }
+    // Rejection sampling: largest multiple of `range` that fits in 64
+    // bits, retry if we land above it. Keeps the distribution uniform.
+    uint64_t limit = UINT64_MAX - (UINT64_MAX % range);
+    uint64_t r;
+    do {
+        esp_fill_random(&r, sizeof(r));
+    } while (r >= limit);
+    lua_pushinteger(L, (lua_Integer)(lo + (lua_Integer)(r % range)));
     return 1;
 }
 
@@ -349,13 +301,7 @@ LUA_FUNCTION(l_crypto_channel_hash) {
     const char* key = luaL_checklstring(L, 1, &keyLen);
 
     uint8_t hash[32];
-    mbedtls_sha256_context ctx;
-
-    mbedtls_sha256_init(&ctx);
-    mbedtls_sha256_starts(&ctx, 0);
-    mbedtls_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(key), keyLen);
-    mbedtls_sha256_finish(&ctx, hash);
-    mbedtls_sha256_free(&ctx);
+    ezcrypto::sha256(reinterpret_cast<const uint8_t*>(key), keyLen, hash);
 
     lua_pushinteger(L, hash[0]);
     return 1;
@@ -382,13 +328,7 @@ LUA_FUNCTION(l_crypto_derive_channel_key) {
     const char* input = luaL_checklstring(L, 1, &inputLen);
 
     uint8_t hash[32];
-    mbedtls_sha256_context ctx;
-
-    mbedtls_sha256_init(&ctx);
-    mbedtls_sha256_starts(&ctx, 0);
-    mbedtls_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(input), inputLen);
-    mbedtls_sha256_finish(&ctx, hash);
-    mbedtls_sha256_free(&ctx);
+    ezcrypto::sha256(reinterpret_cast<const uint8_t*>(input), inputLen, hash);
 
     // Return first 16 bytes as AES-128 key
     lua_pushlstring(L, reinterpret_cast<char*>(hash), 16);
@@ -436,14 +376,14 @@ LUA_FUNCTION(l_crypto_bytes_to_hex) {
     size_t dataLen;
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
-    char* hex = new char[dataLen * 2 + 1];
+    char* hex = static_cast<char*>(lua_newuserdata(L, dataLen * 2 + 1));
     for (size_t i = 0; i < dataLen; i++) {
         sprintf(hex + i * 2, "%02x", (uint8_t)data[i]);
     }
     hex[dataLen * 2] = '\0';
 
     lua_pushstring(L, hex);
-    delete[] hex;
+
     return 1;
 }
 
@@ -471,7 +411,7 @@ LUA_FUNCTION(l_crypto_hex_to_bytes) {
     }
 
     size_t byteLen = hexLen / 2;
-    uint8_t* bytes = new uint8_t[byteLen];
+    uint8_t* bytes = static_cast<uint8_t*>(lua_newuserdata(L, byteLen));
 
     for (size_t i = 0; i < byteLen; i++) {
         char high = hex[i * 2];
@@ -485,7 +425,7 @@ LUA_FUNCTION(l_crypto_hex_to_bytes) {
                      (low >= 'A' && low <= 'F') ? low - 'A' + 10 : -1;
 
         if (highVal < 0 || lowVal < 0) {
-            delete[] bytes;
+
             lua_pushnil(L);
             lua_pushstring(L, "Invalid hex character");
             return 2;
@@ -495,7 +435,7 @@ LUA_FUNCTION(l_crypto_hex_to_bytes) {
     }
 
     lua_pushlstring(L, reinterpret_cast<char*>(bytes), byteLen);
-    delete[] bytes;
+
     return 1;
 }
 
@@ -518,7 +458,7 @@ LUA_FUNCTION(l_crypto_base64_encode) {
 
     // Calculate output size (4 bytes per 3 input bytes, rounded up)
     size_t outLen = ((dataLen + 2) / 3) * 4 + 1;
-    char* output = new char[outLen];
+    char* output = static_cast<char*>(lua_newuserdata(L, outLen));
     size_t writtenLen = 0;
 
     int ret = mbedtls_base64_encode(
@@ -527,14 +467,14 @@ LUA_FUNCTION(l_crypto_base64_encode) {
         reinterpret_cast<const unsigned char*>(data), dataLen);
 
     if (ret != 0) {
-        delete[] output;
+
         lua_pushnil(L);
         lua_pushstring(L, "Base64 encode failed");
         return 2;
     }
 
     lua_pushlstring(L, output, writtenLen);
-    delete[] output;
+
     return 1;
 }
 
@@ -557,7 +497,7 @@ LUA_FUNCTION(l_crypto_base64_decode) {
 
     // Output is at most 3/4 the size of input
     size_t outLen = (encodedLen * 3) / 4 + 1;
-    unsigned char* output = new unsigned char[outLen];
+    unsigned char* output = static_cast<unsigned char*>(lua_newuserdata(L, outLen));
     size_t writtenLen = 0;
 
     int ret = mbedtls_base64_decode(
@@ -565,14 +505,14 @@ LUA_FUNCTION(l_crypto_base64_decode) {
         reinterpret_cast<const unsigned char*>(encoded), encodedLen);
 
     if (ret != 0) {
-        delete[] output;
+
         lua_pushnil(L);
         lua_pushstring(L, "Base64 decode failed");
         return 2;
     }
 
     lua_pushlstring(L, reinterpret_cast<char*>(output), writtenLen);
-    delete[] output;
+
     return 1;
 }
 
@@ -605,6 +545,197 @@ static int l_crypto_ed25519_verify(lua_State* L) {
     return 1;
 }
 
+// @lua ez.crypto.pbkdf2_sha256(password, salt, iterations, length) -> string
+// @brief PBKDF2 key derivation with HMAC-SHA256
+// @description Derives a key from a passphrase using PBKDF2 with HMAC-SHA256
+// as the underlying PRF. Used to wrap the identity private key behind a user
+// passphrase (issue #118). Iteration count is picked at the call site to
+// trade unlock latency against brute-force resistance -- on the ESP32-S3,
+// 100,000 iterations is ~1 s. Salt should be at least 16 random bytes.
+// @param password Passphrase (any length, treated as UTF-8 bytes)
+// @param salt Per-key random salt (>= 1 byte; recommended 16-32 bytes)
+// @param iterations PBKDF2 iteration count (>= 1)
+// @param length Output key length in bytes (1..512)
+// @return Derived key as binary string, or nil and error on failure
+// @example
+// local salt = ez.crypto.random_bytes(16)
+// local kek = ez.crypto.pbkdf2_sha256("hunter2", salt, 100000, 32)
+// @end
+LUA_FUNCTION(l_crypto_pbkdf2_sha256) {
+    LUA_CHECK_ARGC(L, 4);
+
+    size_t pwLen, saltLen;
+    const char* password = luaL_checklstring(L, 1, &pwLen);
+    const char* salt     = luaL_checklstring(L, 2, &saltLen);
+    int iterations       = luaL_checkinteger(L, 3);
+    int length           = luaL_checkinteger(L, 4);
+
+    if (iterations < 1) {
+        lua_pushnil(L);
+        lua_pushstring(L, "iterations must be >= 1");
+        return 2;
+    }
+    if (length < 1 || length > 512) {
+        lua_pushnil(L);
+        lua_pushstring(L, "length must be 1..512");
+        return 2;
+    }
+    if (saltLen < 1) {
+        lua_pushnil(L);
+        lua_pushstring(L, "salt must be non-empty");
+        return 2;
+    }
+
+    uint8_t* out = static_cast<uint8_t*>(lua_newuserdata(L, length));
+
+    bool ok = ezcrypto::pbkdf2Sha256(reinterpret_cast<const uint8_t*>(password), pwLen, reinterpret_cast<const uint8_t*>(salt), saltLen,
+                                     static_cast<uint32_t>(iterations), out, length);
+
+    if (!ok) {
+
+        lua_pushnil(L);
+        lua_pushstring(L, "pbkdf2 failed");
+        return 2;
+    }
+
+    lua_pushlstring(L, reinterpret_cast<char*>(out), length);
+    // Best-effort scrub of the derived key from this transient buffer
+    // so a heap snapshot taken right after the call doesn't expose it.
+    memset(out, 0, length);
+
+    return 1;
+}
+
+// @lua ez.crypto.aes_gcm_encrypt(key, nonce, plaintext [, aad]) -> string
+// @brief Encrypt with AES-GCM (authenticated)
+// @description Encrypts and authenticates `plaintext` with AES-GCM using the
+// given `key` (16, 24, or 32 bytes -> AES-128/192/256) and `nonce` (1..16
+// bytes; 12 bytes is the recommended default). Optional `aad` is associated
+// data covered by the auth tag but not encrypted. Returns ciphertext || tag
+// where the 16-byte tag is appended at the end. Nonces MUST be unique per
+// key -- prefer a fresh random nonce for each encryption.
+// @param key 16/24/32 bytes
+// @param nonce 1..16 bytes (12 recommended)
+// @param plaintext Bytes to encrypt
+// @param aad Optional associated data (default empty)
+// @return Ciphertext + 16-byte tag, or nil + error
+// @example
+// local key = ez.crypto.pbkdf2_sha256(pass, salt, 100000, 32)
+// local nonce = ez.crypto.random_bytes(12)
+// local ct = ez.crypto.aes_gcm_encrypt(key, nonce, "secret")
+// @end
+LUA_FUNCTION(l_crypto_aes_gcm_encrypt) {
+    int argc = lua_gettop(L);
+    if (argc < 3 || argc > 4) {
+        lua_pushnil(L);
+        lua_pushstring(L, "expected 3 or 4 args (key, nonce, plaintext [, aad])");
+        return 2;
+    }
+
+    size_t keyLen, nonceLen, ptLen, aadLen = 0;
+    const char* key    = luaL_checklstring(L, 1, &keyLen);
+    const char* nonce  = luaL_checklstring(L, 2, &nonceLen);
+    const char* pt     = luaL_checklstring(L, 3, &ptLen);
+    const char* aad    = nullptr;
+    if (argc == 4 && !lua_isnil(L, 4)) {
+        aad = luaL_checklstring(L, 4, &aadLen);
+    }
+
+    if (keyLen != 16 && keyLen != 24 && keyLen != 32) {
+        lua_pushnil(L);
+        lua_pushstring(L, "key must be 16/24/32 bytes");
+        return 2;
+    }
+    if (nonceLen < 1 || nonceLen > 16) {
+        lua_pushnil(L);
+        lua_pushstring(L, "nonce must be 1..16 bytes");
+        return 2;
+    }
+
+    size_t outLen = ptLen + 16;   // ciphertext || tag
+    uint8_t* out = static_cast<uint8_t*>(lua_newuserdata(L, outLen));
+
+    bool ok = ezcrypto::aesGcmEncrypt(reinterpret_cast<const uint8_t*>(key), keyLen, reinterpret_cast<const uint8_t*>(nonce), nonceLen,
+                                      reinterpret_cast<const uint8_t*>(aad), aadLen, reinterpret_cast<const uint8_t*>(pt), ptLen, out);
+
+    if (!ok) {
+        memset(out, 0, outLen);
+
+        lua_pushnil(L);
+        lua_pushstring(L, "gcm encrypt failed");
+        return 2;
+    }
+
+    lua_pushlstring(L, reinterpret_cast<char*>(out), outLen);
+    memset(out, 0, outLen);
+
+    return 1;
+}
+
+// @lua ez.crypto.aes_gcm_decrypt(key, nonce, ciphertext_and_tag [, aad]) -> string
+// @brief Decrypt + verify AES-GCM
+// @description Inverse of aes_gcm_encrypt. The input is ciphertext || 16-byte
+// tag concatenated; the tag is verified before any plaintext is returned. On
+// auth failure returns nil (no error message -- avoid leaking which key /
+// nonce / tag combination failed via timing). The `aad` must match the value
+// passed at encryption or auth will fail.
+// @param key 16/24/32 bytes
+// @param nonce 1..16 bytes
+// @param ciphertext_and_tag Output of aes_gcm_encrypt (ct || 16-byte tag)
+// @param aad Optional associated data (default empty)
+// @return Plaintext, or nil on auth failure / malformed input
+// @example
+// local pt = ez.crypto.aes_gcm_decrypt(key, nonce, ct)
+// if not pt then error("unlock failed") end
+// @end
+LUA_FUNCTION(l_crypto_aes_gcm_decrypt) {
+    int argc = lua_gettop(L);
+    if (argc < 3 || argc > 4) {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    size_t keyLen, nonceLen, ctLen, aadLen = 0;
+    const char* key   = luaL_checklstring(L, 1, &keyLen);
+    const char* nonce = luaL_checklstring(L, 2, &nonceLen);
+    const char* ct    = luaL_checklstring(L, 3, &ctLen);
+    const char* aad   = nullptr;
+    if (argc == 4 && !lua_isnil(L, 4)) {
+        aad = luaL_checklstring(L, 4, &aadLen);
+    }
+
+    if (keyLen != 16 && keyLen != 24 && keyLen != 32) {
+        lua_pushnil(L);
+        return 1;
+    }
+    if (nonceLen < 1 || nonceLen > 16) {
+        lua_pushnil(L);
+        return 1;
+    }
+    if (ctLen < 16) {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    size_t ptLen = ctLen - 16;
+
+    uint8_t* out = static_cast<uint8_t*>(lua_newuserdata(L, ptLen ? ptLen : 1));
+    bool ok = ezcrypto::aesGcmDecrypt(reinterpret_cast<const uint8_t*>(key), keyLen, reinterpret_cast<const uint8_t*>(nonce), nonceLen,
+                                      reinterpret_cast<const uint8_t*>(aad), aadLen, reinterpret_cast<const uint8_t*>(ct), ctLen, out);
+
+    if (!ok) {
+        memset(out, 0, ptLen ? ptLen : 1);
+
+        lua_pushnil(L);
+        return 1;
+    }
+
+    lua_pushlstring(L, reinterpret_cast<char*>(out), ptLen);
+    memset(out, 0, ptLen ? ptLen : 1);
+
+    return 1;
+}
+
 // Function table for ez.crypto
 static const luaL_Reg crypto_funcs[] = {
     {"sha256",              l_crypto_sha256},
@@ -612,7 +743,11 @@ static const luaL_Reg crypto_funcs[] = {
     {"hmac_sha256",         l_crypto_hmac_sha256},
     {"aes128_ecb_encrypt",  l_crypto_aes128_ecb_encrypt},
     {"aes128_ecb_decrypt",  l_crypto_aes128_ecb_decrypt},
+    {"aes_gcm_encrypt",     l_crypto_aes_gcm_encrypt},
+    {"aes_gcm_decrypt",     l_crypto_aes_gcm_decrypt},
+    {"pbkdf2_sha256",       l_crypto_pbkdf2_sha256},
     {"random_bytes",        l_crypto_random_bytes},
+    {"random_int",          l_crypto_random_int},
     {"channel_hash",        l_crypto_channel_hash},
     {"derive_channel_key",  l_crypto_derive_channel_key},
     {"public_channel_key",  l_crypto_public_channel_key},

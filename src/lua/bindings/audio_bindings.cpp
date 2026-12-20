@@ -7,7 +7,7 @@
 #include "../../audio/mic.h"
 #include "bus_bindings.h"
 #include <Arduino.h>
-#include <driver/i2s.h>
+#include <driver/i2s_std.h>
 #include <cmath>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -26,7 +26,7 @@
 // @end
 
 // I2S configuration
-static constexpr i2s_port_t I2S_PORT = I2S_NUM_0;
+static i2s_chan_handle_t i2sTx = nullptr;  // Speaker TX channel on I2S_NUM_0
 static constexpr int SAMPLE_RATE = 44100;
 static constexpr int SAMPLE_RATE_PCM = 22050;  // PCM files are at 22050Hz
 static constexpr int AMPLITUDE = 16000;
@@ -67,37 +67,40 @@ static volatile uint32_t asyncSampleRate = 22050;
 static bool initI2S() {
     if (i2sInitialized) return true;
 
-    i2s_config_t i2s_config = {
-        .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
-        .sample_rate = SAMPLE_RATE,
-        .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
-        .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
-        .communication_format = I2S_COMM_FORMAT_STAND_I2S,
-        .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-        .dma_buf_count = 8,
-        .dma_buf_len = 256,
-        .use_apll = false,
-        .tx_desc_auto_clear = true,
-        .fixed_mclk = 0
-    };
+    // auto_clear: feed silence when the DMA ring underruns so a stalled
+    // writer produces quiet rather than a looping buzz.
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    chan_cfg.dma_desc_num = 8;
+    chan_cfg.dma_frame_num = 256;
+    chan_cfg.auto_clear = true;
 
-    i2s_pin_config_t pin_config = {
-        .bck_io_num = I2S_BCK_PIN,
-        .ws_io_num = I2S_WS_PIN,
-        .data_out_num = I2S_DATA_OUT,
-        .data_in_num = I2S_PIN_NO_CHANGE
-    };
-
-    esp_err_t err = i2s_driver_install(I2S_PORT, &i2s_config, 0, NULL);
+    esp_err_t err = i2s_new_channel(&chan_cfg, &i2sTx, nullptr);
     if (err != ESP_OK) {
-        Serial.printf("[Audio] I2S driver install failed: %d\n", err);
+        Serial.printf("[Audio] I2S channel alloc failed: %d\n", err);
         return false;
     }
 
-    err = i2s_set_pin(I2S_PORT, &pin_config);
+    // Mono 16-bit Philips I2S. Mono mode duplicates each sample into
+    // both slots, which the single-channel class-D amp accepts.
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+        .gpio_cfg = {
+            .mclk = I2S_GPIO_UNUSED,
+            .bclk = (gpio_num_t)I2S_BCK_PIN,
+            .ws = (gpio_num_t)I2S_WS_PIN,
+            .dout = (gpio_num_t)I2S_DATA_OUT,
+            .din = I2S_GPIO_UNUSED,
+            .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+        },
+    };
+
+    err = i2s_channel_init_std_mode(i2sTx, &std_cfg);
+    if (err == ESP_OK) err = i2s_channel_enable(i2sTx);
     if (err != ESP_OK) {
-        Serial.printf("[Audio] I2S set pin failed: %d\n", err);
-        i2s_driver_uninstall(I2S_PORT);
+        Serial.printf("[Audio] I2S init failed: %d\n", err);
+        i2s_del_channel(i2sTx);
+        i2sTx = nullptr;
         return false;
     }
 
@@ -137,13 +140,13 @@ static void audioTask(void* param) {
             }
 
             size_t bytes_written;
-            i2s_write(I2S_PORT, samples, sizeof(samples), &bytes_written, portMAX_DELAY);
+            i2s_channel_write(i2sTx, samples, sizeof(samples), &bytes_written, portMAX_DELAY);
         } else if (mode == AudioMode::Sample) {
             if (!asyncSampleData || asyncSamplePos >= asyncSampleLen) {
                 audioMode = AudioMode::Off;
                 int16_t silence[256] = {0};
                 size_t written;
-                i2s_write(I2S_PORT, silence, sizeof(silence), &written, 10);
+                i2s_channel_write(i2sTx, silence, sizeof(silence), &written, 10);
                 continue;
             }
 
@@ -157,7 +160,7 @@ static void audioTask(void* param) {
                 }
                 asyncSamplePos += chunk;
                 size_t written;
-                i2s_write(I2S_PORT, samples, chunk * 2, &written, portMAX_DELAY);
+                i2s_channel_write(i2sTx, samples, chunk * 2, &written, portMAX_DELAY);
             } else {
                 // 22050Hz source — duplicate each sample for 2x upsample to 44100Hz.
                 size_t chunk = remain < 128 ? remain : 128;
@@ -169,7 +172,7 @@ static void audioTask(void* param) {
                 }
                 asyncSamplePos += chunk;
                 size_t written;
-                i2s_write(I2S_PORT, up, chunk * 4, &written, portMAX_DELAY);
+                i2s_channel_write(i2sTx, up, chunk * 4, &written, portMAX_DELAY);
             }
         } else if (mode == AudioMode::Synth) {
             // Render directly into the I2S DMA chunk and push it.
@@ -177,7 +180,7 @@ static void audioTask(void* param) {
             // doesn't touch any audio_bindings state.
             synth::g.render(samples, 256);
             size_t written;
-            i2s_write(I2S_PORT, samples, sizeof(samples), &written, portMAX_DELAY);
+            i2s_channel_write(i2sTx, samples, sizeof(samples), &written, portMAX_DELAY);
 
             // Auto-park: if every voice has gone Idle since the last
             // buffer (e.g. a one-shot SFX finished its release), drop
@@ -225,7 +228,7 @@ static void stopAudio() {
     if (i2sInitialized) {
         int16_t silence[256] = {0};
         size_t bytes_written;
-        i2s_write(I2S_PORT, silence, sizeof(silence), &bytes_written, 10);
+        i2s_channel_write(i2sTx, silence, sizeof(silence), &bytes_written, 10);
     }
 }
 
@@ -485,7 +488,7 @@ LUA_FUNCTION(l_audio_play_sample) {
 
         // Write to I2S
         size_t bytesWritten;
-        i2s_write(I2S_PORT, playBuf, samplesRead * 4, &bytesWritten, portMAX_DELAY);
+        i2s_channel_write(i2sTx, playBuf, samplesRead * 4, &bytesWritten, portMAX_DELAY);
     }
 
     file.close();
@@ -493,7 +496,7 @@ LUA_FUNCTION(l_audio_play_sample) {
     // Write silence to flush
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_write(I2S_PORT, silence, sizeof(silence), &bytesWritten, 10);
+    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -704,7 +707,7 @@ LUA_FUNCTION(l_audio_play_wav) {
         // Write to I2S
         if (playPos > 0) {
             size_t bytesWritten;
-            i2s_write(I2S_PORT, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2s_channel_write(i2sTx, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
         }
     }
 
@@ -713,7 +716,7 @@ LUA_FUNCTION(l_audio_play_wav) {
     // Flush with silence
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_write(I2S_PORT, silence, sizeof(silence), &bytesWritten, 10);
+    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -773,7 +776,7 @@ static void mp3DataCallback(MP3FrameInfo& info, short* pcm_buffer, size_t len, v
                 scaledBuf[i] = (int16_t)(pcm_buffer[i] * volumeScale);
             }
             size_t bytesWritten;
-            i2s_write(I2S_PORT, scaledBuf, len * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2s_channel_write(i2sTx, scaledBuf, len * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
             free(scaledBuf);
         }
     } else {
@@ -800,7 +803,7 @@ static void mp3DataCallback(MP3FrameInfo& info, short* pcm_buffer, size_t len, v
 
         if (playPos > 0) {
             size_t bytesWritten;
-            i2s_write(I2S_PORT, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2s_channel_write(i2sTx, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
         }
     }
 }
@@ -879,7 +882,7 @@ LUA_FUNCTION(l_audio_play_mp3) {
     // Flush with silence
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_write(I2S_PORT, silence, sizeof(silence), &bytesWritten, 10);
+    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -1008,7 +1011,7 @@ LUA_FUNCTION(l_audio_preload) {
         size_t pos = 0;
 
         while (file.available() && pos < numSamples) {
-            size_t toRead = min((size_t)sizeof(readBuf), dataSize);
+            size_t toRead = min((size_t)sizeof(readBuf), (size_t)dataSize);
             size_t bytesRead = file.read(readBuf, toRead);
             size_t frames = bytesRead / bytesPerFrame;
 
@@ -1111,14 +1114,14 @@ LUA_FUNCTION(l_audio_play_preloaded) {
 
         if (playPos > 0) {
             size_t bytesWritten;
-            i2s_write(I2S_PORT, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2s_channel_write(i2sTx, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
         }
     }
 
     // Flush with silence
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_write(I2S_PORT, silence, sizeof(silence), &bytesWritten, 10);
+    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;

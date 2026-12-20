@@ -5,39 +5,10 @@
 #include "../hardware/radio.h"
 #include "packet.h"
 #include "identity.h"
+#include "node_store.h"
+#include "relay_logic.h"
 
-// Node role constants (matches MeshCore ADV_TYPE values)
-enum NodeRole : uint8_t {
-    ROLE_UNKNOWN = 0,
-    ROLE_CLIENT = 1,    // ADV_TYPE_CHAT (0x81)
-    ROLE_REPEATER = 2,  // ADV_TYPE_REPEATER (0x82)
-    ROLE_ROUTER = 3,    // ADV_TYPE_ROOM (0x83)
-    ROLE_SENSOR = 4,    // ADV_TYPE_SENSOR (0x84)
-    ROLE_GATEWAY = 5
-};
-
-// MeshCore ADV_TYPE values in app_data first byte
-constexpr uint8_t ADV_TYPE_CHAT = 0x81;
-constexpr uint8_t ADV_TYPE_REPEATER = 0x82;
-constexpr uint8_t ADV_TYPE_ROOM = 0x83;
-constexpr uint8_t ADV_TYPE_SENSOR = 0x84;
-
-// Known node information
-struct NodeInfo {
-    uint8_t pathHash;                            // 1-byte path hash (first byte of pubkey)
-    char name[MAX_NODE_NAME + 1];
-    uint8_t publicKey[ED25519_PUBLIC_KEY_SIZE];  // Node's public key
-    bool hasPublicKey;                           // True if we've received their public key
-    uint32_t lastSeen;                           // millis() timestamp
-    uint32_t advertTimestamp;                    // Unix timestamp from ADVERT packet
-    float lastRssi;
-    float lastSnr;
-    uint8_t hopCount;                            // Hops to reach this node
-    uint8_t role;                                // Node role (client, repeater, etc.)
-    bool hasLocation;                            // True if node has GPS location
-    float latitude;                              // GPS latitude (degrees)
-    float longitude;                             // GPS longitude (degrees)
-};
+#include "node_info.h"
 
 // Received direct message
 struct Message {
@@ -53,7 +24,8 @@ struct ParsedPacket {
     uint8_t routeType;      // FLOOD, DIRECT, etc.
     uint8_t payloadType;    // ADVERT, GRP_TXT, TXT_MSG, etc.
     uint8_t version;
-    uint8_t pathLen;
+    uint8_t pathLen;        // Path length in bytes
+    uint8_t pathHashSize;   // Bytes per hop hash (hops = pathLen / pathHashSize)
     const uint8_t* path;    // Path hashes (first is originator)
     uint16_t payloadLen;
     const uint8_t* payload; // Raw payload bytes
@@ -66,8 +38,8 @@ struct ParsedPacket {
 using MessageCallback = std::function<void(const Message&)>;
 using NodeCallback = std::function<void(const NodeInfo&)>;
 // Raw group packet callback for Lua - receives encrypted data before
-// decryption. hopCount is the outer mesh packet's pathLen (with
-// PATH_HASH_SIZE=1 every hop is a single byte, so pathLen == hops);
+// decryption. hopCount is the outer mesh packet's hop count
+// (path bytes / per-hop hash size);
 // surfaced so services/channels.lua can fold per-receipt hop range
 // into a duplicate-collapsed message.
 using GroupPacketCallback = std::function<void(uint8_t channelHash, const uint8_t* data, size_t dataLen,
@@ -76,11 +48,32 @@ using GroupPacketCallback = std::function<void(uint8_t channelHash, const uint8_
 // Generic packet callback - returns true if Lua handled it (skip C++ handling),
 // second bool is whether to rebroadcast
 using PacketCallback = std::function<std::pair<bool, bool>(const ParsedPacket& packet)>;
+// Repeater-mode bridge hooks (home-node LAN link). RfHeardHook sees every
+// packet heard over RF for the first time, as received, before any
+// handling. LocalTxHook sees every packet this node originates.
+using RfHeardHook = std::function<void(const uint8_t* raw, size_t len, const MeshPacket& packet,
+                                       const RxMetadata& meta)>;
+using LocalTxHook = std::function<void(const uint8_t* raw, size_t len)>;
+// Home-node mailbox tap: every valid packet on its first sighting, from
+// RF or the LAN, before routing (so DIRECT packets relayed toward the
+// owner are seen too). With repeating off there is no seen-table and
+// duplicates reach the hook; the mailbox dedups by content id.
+using FirstSeenHook = std::function<void(const uint8_t* raw, size_t len, const MeshPacket& packet,
+                                         bool fromLan)>;
 
 // Main MeshCore protocol handler
 class MeshCore {
+    bool _rfMute = false;
 public:
+    static constexpr size_t kInMemoryCap = 128;
+    static constexpr size_t kMaxPendingRebroadcasts = 32;
+    size_t getRebroadcastDepth() const { return _pendingRebroadcasts.size(); }
     MeshCore(Radio& radio);
+    // Bench aid (home node): ignore every packet heard over RF while still
+    // transmitting, so a test can prove delivery over the LAN link alone.
+    // In-memory only; a reboot clears it.
+    void setRfMute(bool on) { _rfMute = on; }
+    bool rfMute() const { return _rfMute; }
     ~MeshCore() = default;
 
     // Initialize the mesh protocol
@@ -89,8 +82,17 @@ public:
     // Call in loop - processes radio RX/TX
     void update();
 
-    // Send node announcement
-    bool sendAnnounce();
+    // Send node announcement. flood=false sends a zero-hop ADVERT
+    // (DIRECT route, empty path) that only direct neighbours hear.
+    bool sendAnnounce(bool flood = true);
+
+    // Transmit a locally built packet with the path exactly as the caller
+    // set it, as upstream MeshCore originates: FLOOD packets start with an
+    // empty path (repeaters append their hashes), DIRECT packets carry the
+    // remaining hops. Unlike sendPacket(), this does not add our own hash,
+    // so a stock node's return path never names us as a relay. Used by the
+    // home-node companion protocol.
+    bool sendLocal(MeshPacket& packet);
 
     // Send raw group packet (for Lua channel handling)
     bool sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen);
@@ -128,12 +130,57 @@ public:
     void setAnnounceInterval(uint32_t ms) { _announceInterval = ms; }
     uint32_t getAnnounceInterval() const { return _announceInterval; }
 
+    // Repeater mode: advertise with the repeater role (0x02), suppress
+    // duplicate packets via a seen-table, and relay DIRECT packets whose
+    // next hop is this node. Off on the T-Deck (Lua handles routing).
+    void setRepeaterMode(bool enabled) { _repeaterMode = enabled; }
+    bool isRepeaterMode() const { return _repeaterMode; }
+
+    // LAN-link bridge (repeater mode only). Packets injected here go
+    // through the same seen-table as RF packets, are never passed to the
+    // RfHeardHook (so they cannot loop back to the LAN), and a FLOOD repeat
+    // waits txDelayMs and is dropped if the same packet is heard over RF
+    // in the meantime.
+    void setRfHeardHook(RfHeardHook cb) { _onRfHeard = cb; }
+    void setLocalTxHook(LocalTxHook cb) { _onLocalTx = cb; }
+    void setFirstSeenHook(FirstSeenHook cb) { _onFirstSeen = cb; }
+    void injectLanPacket(const uint8_t* data, size_t len, const RxMetadata& meta,
+                         uint32_t txDelayMs);
+    uint32_t getLanRxCount() const { return _lanRxCount; }
+    uint32_t getLanSuppressedCount() const { return _lanTx.cancelledCount(); }
+    uint32_t getLanExpiredCount() const { return _lanTx.expiredCount(); }
+
 private:
     Radio& _radio;
+
+    bool _repeaterMode = false;
+    relay::SeenTable<128> _seen;
+    relay::DelayedTxQueue<8, 256> _lanTx;
+    RfHeardHook _onRfHeard;
+    FirstSeenHook _onFirstSeen;
+    LocalTxHook _onLocalTx;
+    uint32_t _lanRxCount = 0;
+
+    // Seen-table key: SHA-256(payload type || payload), first 8 bytes.
+    static bool seenKey(const MeshPacket& packet, uint8_t key[relay::kKeyLen]);
+    // Returns true if the packet was already in the seen-table; records it otherwise.
+    bool checkAndMarkSeen(const MeshPacket& packet);
+    void forwardDirect(const MeshPacket& packet);
     Identity _identity;
 
     std::vector<NodeInfo> _nodes;
     std::vector<Message> _messages;
+
+    // Persistence: see node_store.h. _nodesDirty flips true the moment
+    // updateNode() makes a user-visible change to a persisted field;
+    // _nodesDirtyAt records when that happened so the 30 s debounce
+    // window is measured from the *first* unsaved change, not the
+    // latest one. Without that, a steady stream of ADVERTs could
+    // re-arm the timer indefinitely and we'd never save.
+    NodeStore _nodeStore;
+    bool _nodesDirty = false;
+    uint32_t _nodesDirtyAt = 0;
+    static constexpr uint32_t kNodesSaveDebounceMs = 30 * 1000;
 
     MessageCallback _onMessage;
     NodeCallback _onNode;
@@ -155,7 +202,10 @@ private:
     std::vector<PendingRebroadcast> _pendingRebroadcasts;
 
     // Process received packet
-    void handlePacket(const uint8_t* data, size_t len, const RxMetadata& meta);
+    // fromLan marks packets injected by the LAN link; lanDelayMs is the
+    // transmit delay for their FLOOD repeat.
+    void handlePacket(const uint8_t* data, size_t len, const RxMetadata& meta,
+                      bool fromLan = false, uint32_t lanDelayMs = 0);
 
     // Handle specific payload types
     void handleAdvertPacket(const MeshPacket& packet, const RxMetadata& meta);
@@ -163,7 +213,9 @@ private:
     void handleGroupTextPacket(const MeshPacket& packet, const RxMetadata& meta);
 
     // Schedule packet for rebroadcast (flood routing)
-    void scheduleRebroadcast(const MeshPacket& packet);
+    // lanKey != nullptr queues the repeat in the cancellable LAN queue.
+    void scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanKey = nullptr,
+                             uint32_t lanDelayMs = 0);
 
     // Process pending rebroadcasts
     void processRebroadcasts();
@@ -172,7 +224,8 @@ private:
     void updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
                    const RxMetadata& meta, uint8_t hops, uint8_t role = ROLE_UNKNOWN,
                    uint32_t advertTimestamp = 0, bool hasLocation = false,
-                   float latitude = 0.0f, float longitude = 0.0f);
+                   float latitude = 0.0f, float longitude = 0.0f,
+                   bool sigValid = false);
 
     // Find node by path hash
     NodeInfo* findNodeByHash(uint8_t hash);

@@ -32,7 +32,7 @@ local theme    = require("ezui.theme")
 local node_mod = require("ezui.node")
 local async    = require("ezui.async")
 
-local Editor = { title = "Text Editor" }
+local Editor = { title = "Text Editor", text_entry = true }
 
 local EDITOR_FONT = "tiny"   -- Spleen 6x12 — dense enough for ~50 cols
 
@@ -308,8 +308,8 @@ if not node_mod.handler("completion_strip") then
                 if cx + pw > x + w then break end
 
                 if i == sel then
-                    d.fill_round_rect(cx, py, pw, fh + 2, 3, theme.color("ACCENT"))
-                    d.draw_text(cx + pad, py + 1, label, theme.color("BG"))
+                    require("ezui.dl").box(d, cx, py, pw, fh + 2, 1, theme.color("ACCENT"))
+                    d.draw_text(cx + pad, py + 1, label, theme.color("ACCENT_INK"))
                 else
                     d.draw_text(cx + pad, py + 1, label, theme.color("TEXT_SEC"))
                 end
@@ -385,7 +385,7 @@ function Editor:build(state)
     else
         body = ui.padding({ 16, 10, 10, 10 },
             ui.text_widget("Loading...", {
-                font = "small_aa", color = "TEXT_MUTED",
+                font = "ark12", color = "TEXT_MUTED",
             })
         )
         body.grow = 1

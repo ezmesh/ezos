@@ -43,7 +43,7 @@ local theme  = require("ezui.theme")
 local focus  = require("ezui.focus")
 local dialog = require("ezui.dialog")
 
-local Editor = { title = "Editor" }
+local Editor = { title = "Editor", text_entry = true }
 
 -- ---------------------------------------------------------------------------
 -- Editor view node
@@ -210,7 +210,7 @@ if not node.handler("text_editor") then
 
             -- Help line at the bottom.
             local hint = "Alt+S save  Alt+O open  Alt+N new  Alt+Z undo  Back quit"
-            theme.set_font("tiny_aa")
+            theme.set_font("ark10")
             d.draw_text(x + 4, y + h - theme.font_height() - 1,
                 hint, num_color)
             theme.set_font("small")

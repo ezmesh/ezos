@@ -150,6 +150,19 @@ local function boot_sequence()
         ez.mesh.set_tx_throttle(tx_throttle)
     end
 
+    -- Hardware-defect fallbacks and input accessibility (touch off,
+    -- trackball off, key remapping, sticky modifiers). Applied before
+    -- the touch bridge subscribes and before any screen is pushed, so a
+    -- device pre-seeded by the flasher never acts on a ghost touch or a
+    -- noisy trackball, onboarding and the passphrase screen included.
+    local acc_ok, acc = pcall(require, "services.accessibility")
+    if acc_ok then
+        local ok, err = pcall(acc.apply)
+        if not ok then ez.log("[Boot] accessibility apply failed: " .. tostring(err)) end
+    else
+        ez.log("[Boot] accessibility load failed: " .. tostring(acc))
+    end
+
     local ui = require("ezui")
 
     -- Touch -> widget bridge. Subscribes to the touch/down/move/up
@@ -174,14 +187,18 @@ local function boot_sequence()
     local log_persist = require("services.log_persist")
     log_persist.init()
 
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_log_persist") end
+
     local contacts_svc = require("services.contacts")
     contacts_svc.init()
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_contacts") end
 
     local channels_svc = require("services.channels")
     channels_svc.init()
 
     local dm_svc = require("services.direct_messages")
     dm_svc.init()
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_dm") end
 
     -- Sharing: encode/decode for ezme.sh share URLs that ride inside
     -- DM bubbles (contact pubkeys, channel-invite tokens). Must come
@@ -190,6 +207,14 @@ local function boot_sequence()
     -- loaded here from NVS.
     local sharing_svc = require("services.sharing")
     sharing_svc.init()
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_sharing") end
+
+    -- Reminders: 30-second sweep that fires "in 10 min" / "starting
+    -- now" notifications for cal/v1 share cards the user accepted.
+    -- Persisted to NVS so they survive a reboot. See
+    -- services/reminders.lua for the storage shape.
+    local reminders_svc = require("services.reminders")
+    reminders_svc.init()
 
     -- Custom packets: P2P extension layer on RAW_CUSTOM. Subscribes
     -- after dm_svc so the DM internals it borrows are ready.
@@ -199,6 +224,14 @@ local function boot_sequence()
     custom.init()
     custom.register_demos()
 
+    -- Chat reactions: tiny-emoji ACKs that ride inside a normal DM
+    -- TXT_MSG as a sharing-service `https://ezme.sh/#rxn/v1` URL.
+    -- direct_messages intercepts inbound reaction URLs before they
+    -- bubble, so reactions inherit flood routing + MeshCore retries
+    -- without cluttering the conversation as visible messages.
+    local reactions_svc = require("services.reactions")
+    reactions_svc.init()
+
     -- File transfer rides on custom_packets+ACK. Registers its "FILE"
     -- subtype and listens for delivered/undelivered events so the
     -- sender pipeline advances chunk by chunk.
@@ -207,6 +240,7 @@ local function boot_sequence()
 
     local ui_sounds = require("services.ui_sounds")
     ui_sounds.init()
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_files_sounds") end
 
     -- Notifications service + integrations. The service is just an
     -- in-memory queue; the toast overlay in ezui.screen subscribes to
@@ -214,6 +248,7 @@ local function boot_sequence()
     -- seconds. Hooking events here means they announce themselves
     -- wherever the user happens to be.
     local notifications = require("services.notifications")
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_notifications") end
 
     -- ---- OTA ----
     ez.bus.subscribe("ota/progress", function(_topic, data)
@@ -269,6 +304,36 @@ local function boot_sequence()
             return inst._state and inst._state.contact_key == key
         end)
     end)
+    -- Chat reactions: surface inbound reactions as a separate toast
+    -- source (`rxn`) so muting reactions doesn't have to mute DM
+    -- traffic. Suppress when the conversation is already on top -- the
+    -- chat bubble updates itself via its own subscriber and a toast on
+    -- the same screen would just clutter.
+    ez.bus.subscribe("chat/reaction", function(_topic, info)
+        if type(info) ~= "table" or info.is_self then return end
+        local emoji = info.emoji_index
+            and require("services.reactions").EMOJI_PALETTE[info.emoji_index]
+            or "?"
+        local who = info.sender_name
+            or (info.sender_pub and info.sender_pub:sub(1, 8)) or "someone"
+        notifications.post_unless_focused({
+            title  = "Reaction " .. emoji,
+            body   = "From " .. who,
+            source = "rxn",
+            action = {
+                label    = "Open",
+                on_press = function()
+                    local screen = require("ezui.screen")
+                    local DMConv = require("screens.chat.dm_conversation")
+                    screen.push(screen.create(DMConv,
+                        { contact_key = info.target_pub }))
+                end,
+            },
+        }, function(inst)
+            return inst._state and inst._state.contact_key == info.target_pub
+        end)
+    end)
+
     ez.bus.subscribe("dm/status", function(_topic, data)
         if type(data) ~= "table" then return end
         if data.status ~= "unconfirmed" then return end
@@ -314,6 +379,24 @@ local function boot_sequence()
             title  = "File transfer failed",
             body   = data.error or data.reason,
             source = "file",
+        })
+    end)
+
+    -- ---- GPS shares over custom packets ----
+    -- The binary GPS\0 custom-packet path (services/custom_packets)
+    -- fires custom/gps_fix when a peer pushes us their location. The
+    -- chat-bubble share-card flow covers the URL-shaped variant; this
+    -- handler surfaces the binary one as a toast so the user still
+    -- knows. Mute via `notify_gps` pref ("0" = silent).
+    ez.bus.subscribe("custom/gps_fix", function(_topic, data)
+        if type(data) ~= "table" then return end
+        local who  = data.name or (data.sender_pub
+                        and data.sender_pub:sub(1, 8)) or "peer"
+        local body = string.format("%.4f, %.4f", data.lat or 0, data.lon or 0)
+        notifications.post({
+            title  = "Location from " .. who,
+            body   = body,
+            source = "gps",
         })
     end)
 
@@ -434,18 +517,26 @@ local function boot_sequence()
         if not name then return end
         local mode = channels_svc.get_notify_mode(name)
         if mode == "none" then return end
-        if mode == "mentions" then
-            local my = ez.mesh and ez.mesh.get_node_name and ez.mesh.get_node_name()
-            if not my or my == "" then return end
-            local hit = msg.text and msg.text:lower():find(my:lower(), 1, true)
-            if not hit then return end
+        local my = ez.mesh and ez.mesh.get_node_name and ez.mesh.get_node_name()
+        local is_mention = false
+        if my and my ~= "" and msg.text then
+            is_mention = msg.text:lower():find(my:lower(), 1, true) ~= nil
         end
+        if not is_mention and msg.text then
+            -- Trigger-word list from Settings -> Notifications.
+            is_mention = notifications.matches_trigger_words(msg.text)
+        end
+        if mode == "mentions" and not is_mention then return end
         notifications.post_unless_focused({
             title  = name,
             body   = string.format("%s: %s",
                                    msg.sender_name or "?",
                                    (msg.text or ""):sub(1, 80)),
             source = "channel",
+            -- Pass the mention hint through to the DND evaluator so a
+            -- user with "Allow channel mentions during quiet hours"
+            -- on still hears the ping.
+            dnd_mention = is_mention,
             action = {
                 label    = "Open",
                 on_press = function()
@@ -496,6 +587,21 @@ local function boot_sequence()
         end,
     })
 
+    -- Installed packages (.ezpkg, issue #206): register the pkg.*
+    -- require searcher and repair any install interrupted mid-swap.
+    -- Opening an .ezpkg in the file manager goes to the same install
+    -- confirmation as Settings -> Apps.
+    local pk_ok, pk_err = pcall(function() require("services.packages").init() end)
+    if not pk_ok then ez.log("[boot] packages init failed: " .. tostring(pk_err)) end
+    apps.register({
+        id    = "pkg_install",
+        label = "Install package",
+        exts  = { "ezpkg" },
+        open  = function(path)
+            require("screens.settings.apps").confirm_install(path)
+        end,
+    })
+
     -- Engage raw matrix mode. The C3 keyboard controller sometimes
     -- refuses the mode-switch command during the first ~200 ms after
     -- cold boot, so we retry with a short sleep between attempts.
@@ -517,8 +623,39 @@ local function boot_sequence()
     -- "never / at boot / hourly" preference; does nothing if GPS is disabled.
     local gps_svc = require("services.gps")
     gps_svc.start_sync_loop()
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_gps") end
+
+    -- Reap any track recording session that didn't finalise its file
+    -- (power loss / hard reset). The reaper just sets the closed bit so
+    -- the track viewer doesn't keep showing "(in progress)" forever.
+    -- Cheap operation: it only touches files under /sd/tracks/.
+    spawn(function()
+        local gps_track = require("services.gps_track")
+        gps_track.reap_unfinalised()
+    end)
+
+    -- Per-peer RSSI ring buffer (issue #121). Subscribes to
+    -- mesh/node_discovered; the map's coverage overlay reads it via
+    -- link_quality.get_quality(pub_key_hex). Passive; in-memory only.
+    local link_quality = require("services.link_quality")
+    link_quality.init()
+
+    -- Power policy: poll battery every 30 s and back off radio / GPS /
+    -- NTP / display in two tiers as the battery drains. See
+    -- lua/services/power.lua for the truth table. Starts after the
+    -- services it gates (gps, ntp, custom_packets) so the predicates
+    -- have someone listening from the first evaluation.
+    local power_svc = require("services.power")
+    power_svc.start()
+
+    -- Home node client (issue #185): admin channel to a paired Heltec
+    -- home node, contact sync, away/back check-ins and mailbox
+    -- collection. Idle until a node is paired.
+    local hn_ok, home_node = pcall(require, "services.home_node")
+    if hn_ok then home_node.init() end
 
     ez.log("[Boot] Services started")
+    if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end
 
     -- Run version migrations before applying settings. Migrations may
     -- rename or transform prefs, so they must run before anything reads
@@ -604,6 +741,62 @@ local function boot_sequence()
     if theme_name ~= "dark" and theme_name ~= "light" then theme_name = "dark" end
     ui.start({ theme = theme_name })
 
+    -- Identity lock (issue #118): if the device booted with a wrapped
+    -- private key, push the unlock screen on top of whatever else is
+    -- on the stack. C++ Identity::init() loaded the public key but
+    -- left _hasKeypair=false, so any mesh signing path is inert until
+    -- ez.identity.unlock() lands the unwrapped bytes. The unlock
+    -- screen swallows all back / cancel keys -- there is no way to
+    -- dismiss it from the user side except by entering the right
+    -- passphrase.
+    if ez.identity and ez.identity.is_locked and ez.identity.is_locked() then
+        ez.log("[Boot] Identity locked -- pushing unlock screen")
+        local screen_mod  = require("ezui.screen")
+        local Passphrase  = require("screens.onboarding.passphrase")
+        local def_state = Passphrase.initial_state({
+            mode = "unlock",
+            on_done = function()
+                -- After unlock, the mesh layer regains signing
+                -- capability via the C++ Identity::unlock() call. No
+                -- service re-init is required: the running services
+                -- were already polling / subscribing and start
+                -- working as keys appear in RAM. We pop the unlock
+                -- screen so the desktop / onboarding wizard shows.
+                screen_mod.pop()
+                ez.log("[Boot] Identity unlocked")
+                -- Kick a fresh ADVERT so the mesh re-announces us.
+                if ez.mesh and ez.mesh.send_announce then
+                    ez.mesh.send_announce()
+                end
+            end,
+            -- No on_cancel: this screen is the only path forward.
+        })
+        screen_mod.push(screen_mod.create(Passphrase, def_state))
+    end
+
+    -- Session lockscreen (issue #119). Two-way wiring: a bus topic
+    -- pushes the lockscreen screen when something locks the session,
+    -- and the boot-time arm runs immediately if a mode is configured.
+    do
+        local lock_ok, lock = pcall(require, "services.lockscreen")
+        if lock_ok and lock then
+            local screen_mod = require("ezui.screen")
+            ez.bus.subscribe("lockscreen/locked", function()
+                local def = require("screens.tools.lockscreen")
+                local init = def.initial_state and def.initial_state() or {}
+                screen_mod.push(screen_mod.create(def, init))
+            end)
+            if lock.is_armed() then
+                -- Boot resets the retry-wait timer because the
+                -- persisted deadline is a millis() snapshot from the
+                -- previous boot session; the fail count survives so
+                -- a power-cycle attack still pays the backoff.
+                lock.reset_cooldown()
+                lock.lock()  -- emits lockscreen/locked
+            end
+        end
+    end
+
     -- After a fresh OTA the new image boots in the "pending verify"
     -- state — the bootloader auto-rolls back if we crash too many
     -- times before marking it good. Defer the mark_valid() by a few
@@ -615,6 +808,7 @@ local function boot_sequence()
     end
 
     ez.log("[Boot] Boot complete")
+    if ez.bench and ez.bench.mark then ez.bench.mark("boot_complete") end
 end
 
 -- Run boot in a coroutine — async_read needs coroutine context for filesystem I/O

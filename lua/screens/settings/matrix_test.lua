@@ -8,6 +8,7 @@ local ui = require("ezui")
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
+local dl = require("ezui.dl")
 
 local Matrix = { title = "Key Matrix" }
 
@@ -24,7 +25,7 @@ if not node_mod.handler("matrix_view") then
             d.fill_rect(x, y, w, h, theme.color("BG"))
 
             if not raw_ok then
-                theme.set_font("medium_aa")
+                theme.set_font("ark12")
                 local msg = "Raw mode not available"
                 local tw = theme.text_width(msg)
                 d.draw_text(x + math.floor((w - tw) / 2),
@@ -33,10 +34,11 @@ if not node_mod.handler("matrix_view") then
                 return
             end
 
-            theme.set_font("small_aa")
+            -- Indices are machine data: mono, in the accent.
+            theme.set_font("mono")
             local fh = theme.font_height()
             local cell_w = 28
-            local cell_h = 22
+            local cell_h = math.min(22, (h - 8) // (ROWS + 1))
             local grid_w = (COLS + 1) * cell_w
             local grid_h = (ROWS + 1) * cell_h
             local ox = x + math.floor((w - grid_w) / 2)
@@ -61,21 +63,18 @@ if not node_mod.handler("matrix_view") then
                 for col = 0, COLS - 1 do
                     local cx = ox + (col + 1) * cell_w
                     local pressed = (matrix_bytes[col + 1] & (1 << row)) ~= 0
+                    -- Pressed keys fill with the accent; idle keys are a
+                    -- 1 px LINE outline on ink, both with stepped corners.
                     if pressed then
-                        d.fill_round_rect(cx + 2, ry + 2, cell_w - 4, cell_h - 4, 3,
-                                          theme.color("SUCCESS"))
+                        dl.box(d, cx + 2, ry + 2, cell_w - 4, cell_h - 4, 2,
+                               dl.c("ACCENT"))
                     else
-                        d.draw_round_rect(cx + 2, ry + 2, cell_w - 4, cell_h - 4, 3,
-                                          theme.color("BORDER"))
+                        dl.ring(d, cx + 2, ry + 2, cell_w - 4, cell_h - 4, 2,
+                                dl.c("LINE"), dl.c("INK"), 1)
                     end
                 end
             end
 
-            -- Hint
-            theme.set_font("small_aa")
-            local hint = "Press any key. q to quit."
-            d.draw_text(x + math.floor((w - theme.text_width(hint)) / 2),
-                        y + h - fh - 4, hint, theme.color("TEXT_MUTED"))
         end,
     })
 end
@@ -84,6 +83,7 @@ function Matrix:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Key Matrix", { back = true }),
         { type = "matrix_view", grow = 1 },
+        ui.hint_bar({ { "enter", "quit" }, { "back", "quit" } }),
     })
 end
 

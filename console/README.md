@@ -2,7 +2,7 @@
 
 Hosted web app for flashing and configuring an ezOS T-Deck Plus from a
 Chromium-based browser. Deployed by `.github/workflows/docs.yml` to
-`https://ezmesh.github.io/ezos/console/` alongside the manual and API
+`https://ezme.sh/console/` alongside the manual and API
 reference. Tracking issue: [#24](https://github.com/ezmesh/ezos/issues/24).
 
 ## What it does
@@ -41,7 +41,7 @@ trust flows from the signing key, not from TLS to GitHub.
 ```sh
 cd console
 npm install
-npm run dev      # http://localhost:5173/ezos/console/
+npm run dev      # http://localhost:5173/console/
 npm run build    # writes docs/console/, picked up by the Pages workflow
 ```
 
@@ -63,7 +63,7 @@ CI; see the acceptance criteria on #24.
 ```
 console/
 |-- index.html
-|-- vite.config.ts     # base = /ezos/console/, outDir = ../docs/console
+|-- vite.config.ts     # base = /console/, outDir = ../docs/console
 |-- src/
 |   |-- main.ts        # entry point
 |   |-- style.css
@@ -118,3 +118,17 @@ boot, so the device skips the wizard and lands on the desktop.
 - PWA / offline cache.
 - Auth-gated GitHub release fetching (currently unauthenticated, 60
   req/hour per IP).
+
+## Flash safety regression test
+
+Run `node tests/flash-smoke.mjs` from `console/` after installing dependencies.
+It exercises controller navigation and all image/seed/erase combinations with
+simulated downloads and a recording flasher, checking the queued write ranges.
+App-only disables seeding and erasing to preserve existing NVS. Full images
+replace NVS even without a whole-chip erase; both Options and Flash warn of this.
+
+On-device check: record the identity, contacts, channel configuration, and a
+setting on an existing device. Select App only, navigate back through Release
+and Options (also try Full -> Configure -> Back -> App only), then flash.
+After reboot, verify those values are unchanged. Verify full-image warnings
+with erase and seed both unchecked; only test a full flash on a disposable setup.

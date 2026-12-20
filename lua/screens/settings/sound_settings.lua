@@ -16,7 +16,7 @@ function Sound:build(state)
     local content = {}
 
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("UI feedback", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("UI feedback", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
@@ -35,11 +35,11 @@ function Sound:build(state)
         ui.text_widget(
             "Taps, toggles, and screen transitions play SND01 samples " ..
             "(Yasuhiro Tsuchiya / snd.dev - see About).",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Master volume", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Master volume", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -58,6 +58,7 @@ function Sound:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Sound", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

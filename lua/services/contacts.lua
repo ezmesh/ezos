@@ -9,6 +9,27 @@ local MAX_CONTACTS = 64
 -- State
 local store = {}       -- { [pub_key_hex] = { name, pub_key_hex, path_hash, notes, added_at } }
 local initialized = false
+local committed = {}
+local active_bank
+
+local function snapshot()
+    local result = {}
+    for key, c in pairs(store) do
+        result[key] = {}
+        for k, v in pairs(c) do result[key][k] = v end
+    end
+    return result
+end
+
+local function escape(value)
+    return (value:gsub("[%%|;%z]", function(c)
+        return string.format("%%%02X", c:byte())
+    end))
+end
+
+local function unescape(value)
+    return (value:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
 
 -- Compute path_hash from pub_key_hex (first byte of the public key)
 local function hash_from_hex(hex)
@@ -26,19 +47,68 @@ end
 local function save()
     local parts = {}
     for _, c in pairs(store) do
-        local name = (c.name or ""):gsub("|", "")
-        local notes = (c.notes or ""):gsub("|", "")
+        local name = escape(c.name or "")
+        local notes = escape(c.notes or "")
         local ack = c.ack_enabled and "1" or "0"
         local known = c.known_by and "1" or "0"
         parts[#parts + 1] = c.pub_key_hex
             .. "|" .. name .. "|" .. notes
             .. "|" .. ack .. "|" .. known
     end
-    ez.storage.set_pref(PREF_KEY, table.concat(parts, ";"))
+    -- Write the inactive bank first; only the pointer publishes the snapshot.
+    -- Each chunk stays below the NVS string limit, including its terminator.
+    local raw = "2;" .. table.concat(parts, ";")
+    local bank = active_bank == "a" and "b" or "a"
+    local count = math.max(1, math.ceil(#raw / 3000))
+    local function failed()
+        store = committed
+        committed = snapshot()
+        ez.log("[Contacts] Save failed")
+        local ok, notifications = pcall(require, "services.notifications")
+        if ok then notifications.post({title = "Contacts save failed", source = "system"}) end
+        return false
+    end
+    for i = 1, count do
+        if not ez.storage.set_pref("ct2_" .. bank .. i,
+            raw:sub((i - 1) * 3000 + 1, i * 3000)) then return failed() end
+    end
+    if not ez.storage.set_pref("contacts_v2", bank .. ":" .. count) then
+        return failed()
+    end
+    -- The new snapshot is live; drop the previous bank and the v1 string
+    -- so steady-state NVS use is one copy (the partition is only 20 KiB).
+    local stale = active_bank
+    active_bank = bank
+    committed = snapshot()
+    if stale then
+        local i = 1
+        while ez.storage.get_pref("ct2_" .. stale .. i, "") ~= "" do
+            ez.storage.remove_pref("ct2_" .. stale .. i)
+            i = i + 1
+        end
+    end
+    -- Stale chunks of the new bank beyond `count` (left by a larger save)
+    local i = count + 1
+    while ez.storage.get_pref("ct2_" .. bank .. i, "") ~= "" do
+        ez.storage.remove_pref("ct2_" .. bank .. i)
+        i = i + 1
+    end
+    if ez.storage.get_pref(PREF_KEY, "") ~= "" then ez.storage.remove_pref(PREF_KEY) end
+    return true
 end
 
 local function load_saved()
     local raw = ez.storage.get_pref(PREF_KEY, "")
+    local marker = ez.storage.get_pref("contacts_v2", "")
+    local bank, count = marker:match("^([ab]):(%d+)$")
+    if bank then
+        active_bank = bank
+        local chunks = {}
+        for i = 1, tonumber(count) do
+            chunks[i] = ez.storage.get_pref("ct2_" .. bank .. i, "")
+        end
+        raw = table.concat(chunks)
+    end
     if raw == "" then return end
     for entry in raw:gmatch("[^;]+") do
         -- Tolerate both the 4-field (legacy) and 5-field layouts so
@@ -48,9 +118,9 @@ local function load_saved()
         if hex and #hex == 64 then
             store[hex] = {
                 pub_key_hex = hex,
-                name = name or hex:sub(1, 8),
+                name = bank and unescape(name) or name or hex:sub(1, 8),
                 path_hash = hash_from_hex(hex),
-                notes = notes or "",
+                notes = bank and unescape(notes) or notes or "",
                 ack_enabled = ack_str == "1" or nil,
                 known_by = known_str == "1" or nil,
                 added_at = 0,
@@ -67,14 +137,18 @@ function contacts.init()
     if initialized then return end
     initialized = true
     load_saved()
+    committed = snapshot()
 
-    -- Sync contact names when a node re-advertises with a different name
-    ez.bus.subscribe("mesh/node_discovered", function(node)
+    -- Sync contact names when a node re-advertises with a different name.
+    -- Only signature-verified ADVERTs may rename a contact: an unsigned
+    -- ADVERT can carry any pubkey and name.
+    ez.bus.subscribe("mesh/node_discovered", function(_topic, node)
+        if not node or node.sig_valid ~= true then return end
         if not node.pub_key_hex or not node.name then return end
         local c = store[node.pub_key_hex]
         if c and c.name ~= node.name then
             c.name = node.name
-            save()
+            if not save() then return end
             ez.bus.post("contacts/changed", node.pub_key_hex)
         end
     end)
@@ -96,7 +170,7 @@ function contacts.add(pub_key_hex, name, notes)
         ack_enabled = nil,
         added_at = ez.system.get_time_unix() or 0,
     }
-    save()
+    if not save() then return false end
     ez.bus.post("contacts/changed", pub_key_hex)
     return true
 end
@@ -104,7 +178,7 @@ end
 function contacts.remove(pub_key_hex)
     if not store[pub_key_hex] then return false end
     store[pub_key_hex] = nil
-    save()
+    if not save() then return false end
     ez.bus.post("contacts/changed", pub_key_hex)
     return true
 end
@@ -115,7 +189,7 @@ function contacts.update(pub_key_hex, fields)
     if fields.name then c.name = fields.name end
     if fields.notes then c.notes = fields.notes end
     if fields.ack_enabled ~= nil then c.ack_enabled = fields.ack_enabled end
-    save()
+    if not save() then return false end
     ez.bus.post("contacts/changed", pub_key_hex)
     return true
 end
@@ -125,7 +199,7 @@ function contacts.set_ack_enabled(pub_key_hex, enabled)
     if not c then return false end
     if c.ack_enabled == enabled then return true end
     c.ack_enabled = enabled
-    save()
+    if not save() then return false end
     return true
 end
 
@@ -147,7 +221,7 @@ function contacts.set_known_by(pub_key_hex, known)
     local next_val = known and true or false
     if current == next_val then return false end
     c.known_by = next_val
-    save()
+    if not save() then return false end
     return true
 end
 

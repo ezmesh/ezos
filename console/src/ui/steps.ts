@@ -7,8 +7,12 @@ import {
     TX_THROTTLES,
     TIMEZONES,
     ACCENT_PRESETS,
+    KEY_MAP_MAX_LEN,
+    KEY_MAP_TARGETS,
+    validateKeyMap,
 } from "../nvs/schema";
-import type { AppState, Variant } from "./state";
+import type { AppState, Variant, WizardValues } from "./state";
+import { describeInputRoutes } from "./state";
 import type { Release, FlashImage } from "../github/releases";
 import { pickImages, isSigned } from "../github/releases";
 
@@ -224,7 +228,8 @@ export function renderVariant(
                 el("input", {
                     type: "checkbox",
                     id: "chk-seed",
-                    checked: seedPrefs,
+                    checked: seedPrefs && variant === "full",
+                    disabled: variant !== "full" ? true : null,
                 }),
                 el("label", { for: "chk-seed" }, [
                     "Pre-seed first-boot settings (recommended for a fresh device)",
@@ -243,12 +248,12 @@ export function renderVariant(
             ]),
             variant !== "full"
                 ? el("div", { class: "hint" }, [
-                      "Disabled in app-only mode: erasing the whole chip without rewriting the bootloader and partition table would brick the device. Switch to the full image to combine with a factory erase.",
+                      "App-only updates preserve NVS. Seeding settings and erasing flash are disabled. Switch to the full image for a fresh setup.",
                   ])
                 : null,
-            eraseAll && variant === "full"
+            variant === "full"
                 ? el("div", { class: "banner warn" }, [
-                      "Full erase wipes the device's Ed25519 identity, channel keys, and contacts. Only do this for a fresh setup or when you really mean it.",
+                      "The full image replaces NVS, wiping identity, contacts, channel keys, and settings even without erasing the entire flash. Use App only to preserve existing data.",
                   ])
                 : null,
             el("div", { class: "btn-row" }, [
@@ -261,7 +266,7 @@ export function renderVariant(
                         id: "btn-next",
                         disabled: signed ? null : true,
                     },
-                    [seedPrefs ? "Configure" : "Skip to flash"],
+                    [seedPrefs && variant === "full" ? "Configure" : "Skip to flash"],
                 ),
             ]),
         ]),
@@ -377,6 +382,14 @@ export function renderWizard(s: AppState): HTMLElement {
             ),
         ),
     );
+    const textSize = el(
+        "select",
+        { id: "f-textsize" },
+        [
+            el("option", { value: "normal", selected: w.text_size !== "large" }, ["Normal"]),
+            el("option", { value: "large", selected: w.text_size === "large" }, ["Large"]),
+        ],
+    );
     const bright = el("input", {
         type: "number",
         id: "f-bright",
@@ -438,6 +451,7 @@ export function renderWizard(s: AppState): HTMLElement {
         section("Display", [
             field("Theme", theme),
             field("Accent colour", accent),
+            field("Text size", textSize),
             field("Brightness", bright, "10 - 255"),
         ]),
         section("Audio", [
@@ -447,11 +461,84 @@ export function renderWizard(s: AppState): HTMLElement {
                 el("label", { for: "f-sounds" }, ["UI feedback sounds"]),
             ]),
         ]),
+        renderAccessibility(w),
         el("div", { class: "btn-row" }, [
             el("button", { class: "btn secondary", id: "btn-back" }, ["Back"]),
             el("span", { class: "spacer" }, []),
             el("button", { class: "btn", id: "btn-next" }, ["Connect and flash"]),
         ]),
+    ]);
+}
+
+function checkbox(id: string, checked: boolean, label: string): HTMLElement {
+    return el("div", { class: "checkbox" }, [
+        el("input", { type: "checkbox", id, checked }),
+        el("label", { for: id }, [label]),
+    ]);
+}
+
+// Accessibility & input hardware: pre-seeds the prefs read by
+// lua/services/accessibility.lua at boot, before the first screen, so a
+// device with a broken trackball or ghost-touching screen is usable from
+// its very first boot.
+function renderAccessibility(w: WizardValues): HTMLElement {
+    const nav = el(
+        "select",
+        { id: "f-nav-keys" },
+        [
+            ["auto", "Auto (W A S D when the trackball is off)"],
+            ["off", "Off"],
+            ["wasd", "W A S D (E next, Q previous)"],
+            ["ijkl", "I J K L (O next, U previous)"],
+        ].map(([v, label]) =>
+            el("option", { value: v, selected: w.nav_keys === v }, [label]),
+        ),
+    );
+    const keyMap = el("input", {
+        type: "text",
+        id: "f-key-map",
+        value: w.key_map,
+        maxlength: KEY_MAP_MAX_LEN,
+        placeholder: "e.g. $=ENTER 0=BACK",
+    });
+    const toast = el(
+        "select",
+        { id: "f-toast" },
+        [
+            [-1, "Default (4 s, 8 s for important ones)"],
+            [10, "10 seconds"],
+            [30, "30 seconds"],
+            [0, "Until dismissed"],
+        ].map(([v, label]) =>
+            el("option", { value: String(v), selected: w.toast_secs === v }, [
+                String(label),
+            ]),
+        ),
+    );
+    return section("Accessibility & input hardware", [
+        el("p", { class: "hint" }, [
+            "For devices with a broken trackball, a dead or ghost-touching screen, or dead keys. Everything here can be changed later in Settings > Accessibility.",
+        ]),
+        checkbox("f-touch-off", w.touch_off === 1, "Touchscreen is broken: ignore it"),
+        checkbox("f-tb-off", w.tb_off === 1, "Trackball is broken: ignore it"),
+        field(
+            "Keyboard navigation",
+            nav,
+            "Letter keys that move focus like the trackball, outside text fields.",
+        ),
+        field(
+            "Remap keys",
+            keyMap,
+            `Space-separated key=target pairs, for dead keys. Target is a character or one of ${KEY_MAP_TARGETS.join(" ")}. ALT / SHIFT latch for the next key.`,
+        ),
+        el("div", { class: "hint", id: "key-map-error" }, [
+            validateKeyMap(w.key_map.trim()) ?? "",
+        ]),
+        checkbox("f-sticky", w.sticky_mods === 1, "Sticky Shift / Alt / Sym (tap instead of hold)"),
+        checkbox("f-contrast", w.hi_contrast === 1, "High contrast colours"),
+        checkbox("f-focus", w.focus_strong === 1, "Strong focus outline"),
+        field("Notification popups", toast),
+        el("div", { class: "banner", id: "a11y-summary" }, [describeInputRoutes(w)]),
     ]);
 }
 
@@ -471,6 +558,11 @@ export function renderFlash(s: AppState, fu: FlashUiState): HTMLElement {
         stepsBar("flash"),
         el("div", { class: "card" }, [
             el("h1", {}, ["Flashing"]),
+            s.variant === "full"
+                ? el("div", { class: "banner warn" }, [
+                      "The full image replaces NVS and wipes identity, contacts, channel keys, and settings, even without a full-chip erase.",
+                  ])
+                : null,
             fu.error
                 ? el("div", { class: "banner err" }, [fu.error])
                 : el("p", { class: "lead" }, [
@@ -529,7 +621,9 @@ export function renderDone(s: AppState): HTMLElement {
             el("div", { class: "banner ok" }, [
                 "Flash completed. Unplug and replug the device to boot the new firmware.",
             ]),
-            s.seedPrefs
+            s.variant === "app"
+                ? el("p", {}, ["Your existing identity, contacts, and settings were preserved."])
+                : s.seedPrefs
                 ? el("p", {}, [
                       "Your settings were pre-seeded, so the device should boot straight to the desktop without going through the onboarding wizard.",
                   ])

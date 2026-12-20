@@ -3,8 +3,9 @@
 -- services.gps; the hardware UART itself is always running (see main.cpp),
 -- so disabling is a UI-level gate for now.
 
-local ui      = require("ezui")
-local gps_svc = require("services.gps")
+local ui        = require("ezui")
+local gps_svc   = require("services.gps")
+local gps_track = require("services.gps_track")
 
 local GPS = { title = "GPS" }
 
@@ -55,7 +56,7 @@ function GPS:build(state)
 
     -- Section: Power
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Power", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Power", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -70,12 +71,12 @@ function GPS:build(state)
     content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
         ui.text_widget(
             "When off, the map hides your position and screens see no fix.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     -- Section: Clock sync
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Clock sync", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Clock sync", { color = "ACCENT", font = "ark12" })
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -93,7 +94,7 @@ function GPS:build(state)
         ui.text_widget(
             "At boot: sync once on first fix after boot. Hourly: re-sync every hour. "
             .. "The GPS clock is satellite-accurate, useful when no NTP server is available.",
-            { wrap = true, color = "TEXT_MUTED", font = "small_aa" })
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     -- Section: Chip + constellations
@@ -106,16 +107,16 @@ function GPS:build(state)
     -- shown — the MIA-M10Q's capability table doesn't list GLONASS,
     -- so its row never appears.
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Chip", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Chip", { color = "ACCENT", font = "ark12" })
     )
     if state.chip == nil then
         content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-            ui.text_widget("Detecting...", { font = "small_aa", color = "TEXT_MUTED" })
+            ui.text_widget("Detecting...", { font = "ark12", color = "TEXT_MUTED" })
         )
     elseif state.chip.unsupported then
         content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
             ui.text_widget("No UBX response (L76K variant?)",
-                { font = "small_aa", color = "TEXT_MUTED" })
+                { font = "ark12", color = "TEXT_MUTED" })
         )
     else
         local caps = state.chip.capabilities or {}
@@ -123,25 +124,25 @@ function GPS:build(state)
             ui.text_widget(string.format("%s  (hw %s)",
                 caps.name or "Unknown",
                 state.chip.hw or "?"),
-                { font = "small_aa", color = "TEXT_SEC" })
+                { font = "ark12", color = "TEXT_SEC" })
         )
         content[#content + 1] = ui.padding({ 0, 8, 2, 8 },
             ui.text_widget(state.chip.sw or "",
-                { font = "tiny_aa", color = "TEXT_MUTED" })
+                { font = "ark10", color = "TEXT_MUTED" })
         )
         if caps.unknown then
             content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
                 ui.text_widget(
-                    "Unknown chip — toggles below are best-effort. "
+                    "Unknown chip -- toggles below are best-effort. "
                     .. "If a toggle won't stick, the chip doesn't support that signal.",
-                    { wrap = true, font = "tiny_aa", color = "WARNING" })
+                    { wrap = true, font = "ark10", color = "WARNING" })
             )
         end
 
         -- Per-constellation toggles
         if state.constellations and caps.constellations then
             content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-                ui.text_widget("Constellations", { color = "ACCENT", font = "small_aa" })
+                ui.text_widget("Constellations", { color = "ACCENT", font = "ark12" })
             )
             for _, c in ipairs(caps.constellations) do
                 local cur = state.constellations[c.id]
@@ -150,8 +151,8 @@ function GPS:build(state)
                     -- interactive toggle so the user can't bump them.
                     content[#content + 1] = ui.padding({ 2, 8, 0, 8 },
                         ui.text_widget(
-                            string.format("%s — always on", c.label),
-                            { font = "medium_aa", color = "TEXT" })
+                            string.format("%s -- always on", c.label),
+                            { font = "ark12", color = "TEXT" })
                     )
                 else
                     content[#content + 1] = ui.padding({ 2, 8, 0, 8 },
@@ -179,14 +180,14 @@ function GPS:build(state)
                 if c.hint then
                     content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
                         ui.text_widget(c.hint,
-                            { wrap = true, font = "tiny_aa", color = "TEXT_MUTED" })
+                            { wrap = true, font = "ark10", color = "TEXT_MUTED" })
                     )
                 end
             end
             if state.toggle_error then
                 content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
                     ui.text_widget(state.toggle_error,
-                        { wrap = true, font = "small_aa", color = "WARNING" })
+                        { wrap = true, font = "ark12", color = "WARNING" })
                 )
             end
         end
@@ -194,7 +195,7 @@ function GPS:build(state)
 
     -- Section: Status (live)
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Status", { color = "ACCENT", font = "small_aa" })
+        ui.text_widget("Status", { color = "ACCENT", font = "ark12" })
     )
 
     local loc = ez.gps.get_location()
@@ -206,14 +207,14 @@ function GPS:build(state)
         fix_line = "Fix: none"
     end
     content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.text_widget(fix_line, { font = "small_aa", color = "TEXT_SEC" })
+        ui.text_widget(fix_line, { font = "ark12", color = "TEXT_SEC" })
     )
 
     if sats then
         content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
             ui.text_widget(
                 string.format("Satellites: %d  |  HDOP: %.1f", sats.count or 0, sats.hdop or 99.9),
-                { font = "small_aa", color = "TEXT_SEC" })
+                { font = "ark12", color = "TEXT_SEC" })
         )
     end
 
@@ -223,11 +224,11 @@ function GPS:build(state)
     if stats then
         local function stat_line(text)
             return ui.padding({ 1, 8, 0, 8 },
-                ui.text_widget(text, { font = "small_aa", color = "TEXT_SEC" }))
+                ui.text_widget(text, { font = "ark12", color = "TEXT_SEC" }))
         end
         local function hint_line(text)
             return ui.padding({ 0, 8, 3, 8 },
-                ui.text_widget(text, { font = "tiny_aa", color = "TEXT_MUTED" }))
+                ui.text_widget(text, { font = "ark10", color = "TEXT_MUTED" }))
         end
 
         local last_rx
@@ -287,6 +288,52 @@ function GPS:build(state)
         end,
     })
 
+    -- Section: Track recording. The recorder is started/stopped from
+    -- the Map screen; this panel only configures the sampling rule.
+    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
+        ui.text_widget("Track recording", { color = "ACCENT", font = "ark12" })
+    )
+
+    local track_prefs = gps_track.get_prefs()
+    local INTERVAL_LABELS = { "1 s", "2 s", "5 s", "10 s", "30 s" }
+    local INTERVAL_VALUES = { 1, 2, 5, 10, 30 }
+    local DISTANCE_LABELS = { "Off", "2 m", "5 m", "10 m", "25 m" }
+    local DISTANCE_VALUES = { 0, 2, 5, 10, 25 }
+
+    local function index_for(arr, want)
+        for i, v in ipairs(arr) do if v == want then return i end end
+        return 1
+    end
+
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.dropdown(INTERVAL_LABELS, {
+            label    = "Min interval",
+            value    = index_for(INTERVAL_VALUES, track_prefs.min_interval_s),
+            on_change = function(idx)
+                gps_track.set_prefs({ min_interval_s = INTERVAL_VALUES[idx] })
+            end,
+        })
+    )
+
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.dropdown(DISTANCE_LABELS, {
+            label    = "Min distance",
+            value    = index_for(DISTANCE_VALUES, track_prefs.min_distance_m),
+            on_change = function(idx)
+                gps_track.set_prefs({ min_distance_m = DISTANCE_VALUES[idx] })
+            end,
+        })
+    )
+
+    content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
+        ui.text_widget(
+            "A point is recorded only when BOTH thresholds clear. "
+            .. "Tighter rules grow the file faster; looser rules can "
+            .. "lose corners on a winding track. Start/stop via Map "
+            .. "-> Alt+M.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
+    )
+
     content[#content + 1] = ui.list_item({
         title = "Sync clock now",
         subtitle = "Requires a valid GPS time",
@@ -301,6 +348,7 @@ function GPS:build(state)
         ui.title_bar("GPS", { back = true }),
         ui.scroll({ grow = 1, scroll_offset = state._scroll or 0 },
             ui.vbox({ gap = 0 }, content)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

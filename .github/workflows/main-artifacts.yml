@@ -15,28 +15,33 @@ on:
       - 'platformio.ini'
   workflow_dispatch:
 
+# Only one publisher per channel at a time. cancel-in-progress is false so
+# a run that is already pushing the release commit or uploading assets is
+# never killed halfway; a newer queued run replaces any older queued one.
+concurrency:
+  group: rolling-main
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Untrusted half: installs npm/pip/PlatformIO packages and runs build
+  # hooks, so it gets no secrets and a read-only token. It prepares the
+  # release commit + tag locally and hands them to `publish` as a git
+  # bundle together with the firmware artifacts.
   build:
+    # workflow_dispatch lets the caller pick any ref, but this job always
+    # publishes to the fixed rolling-main channel. Refuse other refs.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.changelog.outputs.version }}
     steps:
-      # Use the deploy key for the checkout so that `git push` later in
-      # the changelog step also goes over SSH using the same key. Branch
-      # rulesets exempt deploy-key pushes, which is the only way the
-      # auto-release commit can land on a protected branch on a free
-      # org plan (no GitHub App / bypass actor available in the picker).
-      - name: Set up deploy key
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.RELEASE_PUSH_KEY }}
-
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ssh-key: ${{ secrets.RELEASE_PUSH_KEY }}
-          persist-credentials: true
+          persist-credentials: false
           # xtr-changelog reads the latest `v*` tag locally to pick
           # `previousVersion`; without this the action fetches
           # depth=1 with no tags and falls back to package.json
@@ -47,29 +52,38 @@ jobs:
           fetch-tags: true
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
+      # Key on platformio.ini minus the `custom_version` line, which the
+      # release workflows rewrite on every build. Hashing the whole file
+      # made every release a cache miss without any dependency change.
+      # No restore-keys: a partial match would restore packages from a
+      # different dependency set.
+      - name: Compute PlatformIO cache key
+        id: pio_key
+        run: echo "hash=$(grep -v '^custom_version' platformio.ini | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
       - name: Cache PlatformIO
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.platformio
             ~/.cache/pip
-          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
-          restore-keys: |
-            ${{ runner.os }}-pio-
+          key: ${{ runner.os }}-pio-py3.11-${{ steps.pio_key.outputs.hash }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
+          # Caches ~/.npm keyed on the root package-lock.json.
+          cache: npm
 
-      - name: Install PlatformIO, esptool, and PyNaCl
+      - name: Install PlatformIO and esptool
         run: |
           python -m pip install --upgrade pip
-          pip install platformio esptool pynacl
+          pip install platformio esptool
 
       - name: Fetch PlatformIO dependencies
         run: pio pkg install -e t-deck-plus
@@ -79,42 +93,42 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Generate changelog, sync version, and push back
+      - name: Generate changelog and create the release commit + tag locally
         id: changelog
         run: |
+          set -euo pipefail
           npm ci
-          # --push pushes the release commit + tag back to main so the
-          # next run sees the freshly-created `vX.Y.Z` tag, which is
-          # how xtr-changelog picks `previousVersion` (it greps local
-          # tags, hence the `fetch-tags: true` on checkout). Without
-          # the tag fetch, every run falls back to package.json#version
-          # and re-stamps the same patch number.
+          # Commit + tag locally only. The `publish` job pushes them
+          # (atomically, with the deploy key) once the firmware has built
+          # and the signed manifest validates, so a failed build no
+          # longer leaves a release commit or orphan tag on origin.
           #
           # [skip ci] in the message keeps the resulting push from
-          # re-triggering this workflow (paths-ignore above is the
-          # primary loop-break; this is defense in depth).
-          #
-          # No retry on push race: if origin advances during the run,
-          # xtr-changelog --push fails non-FF and the workflow errors
-          # out. The next push (manual or otherwise) will produce a
-          # fresh release. xtr-changelog's --push isn't atomic, so a
-          # rejected branch push may still leave a tag on origin; if
-          # that happens, delete the orphan tag manually
-          # (`git push origin :refs/tags/vX.Y.Z`). Tracked upstream as
-          # https://github.com/xtr-dev/changelog/issues/1.
+          # re-triggering this workflow. The commit also touches
+          # package.json, which is not in paths-ignore, so the marker is
+          # what actually breaks the loop; paths-ignore covers the rest.
           npx xtr-changelog release \
-            --execute --commit --tag --push \
+            --execute --commit --tag \
             --message '[skip ci] chore(release): {version}'
+
+          VERSION=$(node -e "const v=require('./changelog/versions.json'); console.log(v.versions[0].version)")
+          if ! git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            echo "::error::xtr-changelog did not create tag v${VERSION}" >&2
+            exit 1
+          fi
+
+          # Everything the release commit + tag add on top of the
+          # triggering commit, for `publish` to push.
+          mkdir -p release-meta
+          git bundle create release-meta/release.bundle "refs/tags/v${VERSION}" --not "$GITHUB_SHA"
 
           cp changelog/versions.json lua/docs/changelog.json
           # Stamp the just-released version into platformio.ini so the
           # built binary reports the same version string. Note: this
           # edit is local to the runner -- it is not committed back to
           # the branch (nor needs to be: the version is derivable from
-          # versions.json[0]). If you want platformio.ini's checked-in
-          # version to track too, amend the release commit before
-          # --push above. Today it lags by exactly one release.
-          VERSION=$(node -e "const v=require('./changelog/versions.json'); console.log(v.versions[0].version)")
+          # versions.json[0]). Today the checked-in value lags by
+          # exactly one release.
           sed -i "s/^custom_version *= *.*/custom_version = ${VERSION}/" platformio.ini
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -163,53 +177,139 @@ jobs:
             0x8000  artifacts/partitions.bin \
             0x10000 artifacts/firmware.bin
 
-      - name: Build signed manifest
+      - name: Build unsigned manifest
+        env:
+          VERSION: ${{ steps.changelog.outputs.version }}
+          BUILT_AT: ${{ steps.build_stamp.outputs.built_at }}
+          TAG: rolling-main
+        run: |
+          set -euo pipefail
+          # Signed in the `publish` job, which also re-checks every field
+          # against the binaries (tools/ota/verify_release.py).
+          python - <<'EOF'
+          import hashlib, json, os
+          def digest(p):
+              with open(p, 'rb') as f:
+                  return hashlib.sha256(f.read()).hexdigest()
+          tag = os.environ['TAG']
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}"
+          sha = os.environ['GITHUB_SHA']
+          m = {
+              'tag': tag,
+              'sha': sha,
+              'short_sha': sha[:7],
+              'version': os.environ['VERSION'],
+              'built_at': os.environ['BUILT_AT'],
+              'size': os.path.getsize('artifacts/firmware.bin'),
+              'sha256': digest('artifacts/firmware.bin'),
+              'bin_url': f'{base}/firmware.bin',
+              'full_size': os.path.getsize('artifacts/firmware-full.bin'),
+              'full_sha256': digest('artifacts/firmware-full.bin'),
+              'full_bin_url': f'{base}/firmware-full.bin',
+          }
+          with open('artifacts/manifest.json', 'w') as f:
+              json.dump(m, f, sort_keys=True, separators=(',', ':'))
+          EOF
+
+      - name: Upload release commit bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-meta-${{ github.sha }}
+          path: release-meta/release.bundle
+          retention-days: 7
+
+      - name: Upload unsigned build artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-main-${{ github.sha }}
+          path: artifacts/*
+          retention-days: 7
+
+  # Trusted half: the only job that sees RELEASE_PUSH_KEY and
+  # OTA_SIGNING_PRIVKEY. It runs no npm/PlatformIO code -- just the
+  # checked-in signing/verify scripts (PyNaCl) against the artifacts
+  # of this exact run.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Require the OTA signing secret
+        env:
+          OTA_SIGNING_PRIVKEY: ${{ secrets.OTA_SIGNING_PRIVKEY }}
+        run: |
+          if [ -z "${OTA_SIGNING_PRIVKEY:-}" ]; then
+            echo "::error::OTA_SIGNING_PRIVKEY secret is not set. Refusing to publish an unsigned manifest that every device would reject." >&2
+            exit 1
+          fi
+
+      # The checkout goes over SSH with the deploy key so the release
+      # push below uses it too. Branch rulesets have a DeployKey bypass
+      # actor, which is the only way the release commit can land on the
+      # protected branch on a free org plan. See CLAUDE.md "Rolling OTA
+      # updates" and scripts/branch-protection.sh.
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ssh-key: ${{ secrets.RELEASE_PUSH_KEY }}
+          persist-credentials: true
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Install PyNaCl
+        run: python -m pip install 'pynacl==1.5.0'
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned-main-${{ github.sha }}
+          path: artifacts
+
+      - name: Download release commit bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-meta-${{ github.sha }}
+          path: release-meta
+
+      - name: Sign and validate manifest
         env:
           OTA_SIGNING_PRIVKEY: ${{ secrets.OTA_SIGNING_PRIVKEY }}
         run: |
           set -euo pipefail
-          FIRMWARE_BIN=artifacts/firmware.bin
-          FULL_BIN=artifacts/firmware-full.bin
-          SIZE=$(stat -c%s "$FIRMWARE_BIN")
-          SHA256=$(sha256sum "$FIRMWARE_BIN" | awk '{print $1}')
-          FULL_SIZE=$(stat -c%s "$FULL_BIN")
-          FULL_SHA256=$(sha256sum "$FULL_BIN" | awk '{print $1}')
-          VERSION='${{ steps.changelog.outputs.version }}'
-          BUILT_AT='${{ steps.build_stamp.outputs.built_at }}'
-          BIN_URL="https://github.com/${{ github.repository }}/releases/download/rolling-main/firmware.bin"
-          FULL_BIN_URL="https://github.com/${{ github.repository }}/releases/download/rolling-main/firmware-full.bin"
+          python tools/ota/sign_manifest.py artifacts/manifest.json
+          python tools/ota/verify_release.py artifacts rolling-main
 
-          python -c "
-          import json
-          m = {
-              'tag': 'rolling-main',
-              'sha': '${{ github.sha }}',
-              'short_sha': '${{ github.sha }}'[:7],
-              'version': '$VERSION',
-              'built_at': '$BUILT_AT',
-              'size': $SIZE,
-              'sha256': '$SHA256',
-              'bin_url': '$BIN_URL',
-              'full_size': $FULL_SIZE,
-              'full_sha256': '$FULL_SHA256',
-              'full_bin_url': '$FULL_BIN_URL',
-          }
-          with open('artifacts/manifest.json', 'w') as f:
-              json.dump(m, f, sort_keys=True, separators=(',', ':'))
-          "
-
-          if [ -n "${OTA_SIGNING_PRIVKEY:-}" ]; then
-            python tools/ota/sign_manifest.py artifacts/manifest.json
-          else
-            echo "::warning::OTA_SIGNING_PRIVKEY secret not set; skipping signature. Devices will refuse this manifest."
-          fi
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - name: Upload signed build artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: firmware-${{ github.sha }}
+          name: firmware-main-${{ github.sha }}
           path: artifacts/*
           retention-days: 90
+
+      - name: Push release commit and tag
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          git fetch release-meta/release.bundle "refs/tags/${TAG}:refs/tags/${TAG}"
+          RELEASE_COMMIT=$(git rev-parse "${TAG}^{commit}")
+          if [ "$(git rev-parse "${RELEASE_COMMIT}^")" != "$GITHUB_SHA" ]; then
+            echo "::error::release commit is not a child of ${GITHUB_SHA}" >&2
+            exit 1
+          fi
+          # --atomic: the branch and the tag land together or not at
+          # all. If main advanced during the build the branch update is
+          # non-fast-forward, the whole push is rejected, and the
+          # existing rolling-main release is left untouched. The next
+          # push to main produces a fresh release.
+          git push --atomic origin "${RELEASE_COMMIT}:refs/heads/main" "refs/tags/${TAG}"
 
       - name: Publish rolling-main release
         env:
@@ -228,54 +328,63 @@ jobs:
 
           - firmware.bin -- application image (use this for OTA)
           - firmware-full.bin -- bootloader + partitions + app for fresh flashing
-          - manifest.json + manifest.sig -- consumed by the on-device firmware-update screen
+          - manifest.json + manifest.json.sig -- consumed by the on-device firmware-update screen
           EOF
 
           # Move the tag to the current commit (force-update both ref + tag).
           git tag -f "$TAG" "$GITHUB_SHA"
           git push -f origin "refs/tags/${TAG}"
 
-          # Wipe any existing release at this tag, then recreate it with
-          # the freshly built assets. Easier than diffing assets.
+          # The release is named after the version stamped by the build
+          # job, so the GitHub Releases UI shows e.g. "ezOS v0.0.92". The
+          # tag stays `rolling-main` because the on-device OTA updater
+          # hard-codes that tag in the manifest URL.
+          #
+          # The existing release is updated in place rather than deleted
+          # and recreated, so a failed upload never leaves the channel
+          # without a release. Binaries go first and the manifest +
+          # signature last: a device that reads a half-updated release
+          # sees either the old manifest (still matching sizes/hashes it
+          # checks after download) or a new manifest whose SHA-256
+          # rejects a stale binary -- never an accepted mismatch.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release delete "$TAG" --yes --cleanup-tag=false
+            gh release upload "$TAG" --clobber \
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/versions.json
+            gh release upload "$TAG" --clobber \
+              artifacts/manifest.json artifacts/manifest.json.sig
+            gh release edit "$TAG" \
+              --title "ezOS v${VERSION}" \
+              --notes-file "$NOTES_FILE" \
+              --prerelease=false \
+              --latest
+          else
+            gh release create "$TAG" \
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/versions.json \
+              artifacts/manifest.json artifacts/manifest.json.sig \
+              --title "ezOS v${VERSION}" \
+              --notes-file "$NOTES_FILE" \
+              --latest
           fi
-
-          ASSETS=(artifacts/firmware.bin artifacts/firmware-full.bin artifacts/manifest.json artifacts/versions.json)
-          if [ -f artifacts/manifest.json.sig ]; then
-            ASSETS+=(artifacts/manifest.json.sig)
-          fi
-
-          # Promote to a full release (not pre-release) and name it after
-          # the version stamped by the changelog step above, so the
-          # GitHub Releases UI shows e.g. "ezOS v0.0.92" instead of the
-          # opaque "Rolling main (<short-sha>)". The tag stays
-          # `rolling-main` because the on-device OTA updater hard-codes
-          # that tag in the manifest URL; only the display title and the
-          # prerelease flag change.
-          VERSION='${{ steps.changelog.outputs.version }}'
-          gh release create "$TAG" "${ASSETS[@]}" \
-            --title "ezOS v${VERSION}" \
-            --notes-file "$NOTES_FILE" \
-            --latest
 
   prune:
-    needs: build
+    needs: publish
     runs-on: ubuntu-latest
     # actions: write lives only on this job (the one that calls
     # deleteArtifact) so a supply-chain compromise during the build
     # job's npm/pip installs can't silently delete other workflow
-    # artifacts. contents: write is inherited from the workflow
-    # level but isn't used here.
+    # artifacts. Explicit job permissions disable every scope not
+    # listed, so this job has no contents access.
     permissions:
       actions: write
     steps:
       - name: Keep only the 3 most recent main builds
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const KEEP = 3;
-            const PREFIX = 'firmware-';
+            // Channel-specific prefix: plain 'firmware-' also matched the
+            // test channel's firmware-test-* artifacts and pruned them.
+            const PREFIX = 'firmware-main-';
 
             const artifacts = await github.paginate(
               github.rest.actions.listArtifactsForRepo,

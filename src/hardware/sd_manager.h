@@ -38,6 +38,21 @@ bool ensureMounted();
 // is genuinely gone.
 bool remount();
 
+// Result of formatUnreadable().
+enum class FormatResult {
+    Formatted,        // card had no readable FAT filesystem; now FAT and mounted
+    AlreadyReadable,  // card mounts fine; nothing was touched
+    NoCard,           // no card answered, or formatting / remounting failed
+};
+
+// Create a FAT filesystem on a card that has none FatFs can read (blank,
+// exFAT, or a corrupted boot sector), then mount it. Refuses to touch a
+// card that already mounts, so it can never wipe a working card -- unless
+// `force` is set, which first blanks sector 0 (MBR / boot sector) so the
+// card reads as unformatted. force is for the remote tool and recovery,
+// not for UI paths.
+FormatResult formatUnreadable(bool force = false);
+
 // Cheap "is the wrapper currently in a believed-mounted state". Used
 // by isSDAvailable()-style probes that don't want to trigger a remount
 // on every call. NOT a guarantee that the next open() succeeds; that's

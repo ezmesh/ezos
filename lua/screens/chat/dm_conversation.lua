@@ -8,9 +8,26 @@ local contacts_svc = require("services.contacts")
 local channels_svc = require("services.channels")
 local sharing_svc = require("services.sharing")
 local time_share = require("screens.chat.time_share")
-require("screens.chat.chat_common")  -- registers chat_bubble node type
+local reactions_svc = require("services.reactions")
+local gps_share = require("screens.chat.gps_share")
+local gps_svc = require("services.gps")
+local cal_share = require("screens.chat.cal_share")
+local chat = require("screens.chat.chat_common")  -- registers chat_bubble
 
 local screen_mod = require("ezui.screen")
+
+-- Returns the unix-seconds timestamp the *peer* will hash against. Self-
+-- sent bubbles store the radio's millis() value in `msg.timestamp` for
+-- ordering / display / dedup, but the wire plaintext (and therefore the
+-- receiver's stored `msg.timestamp`) carries unix seconds in `wire_ts`.
+-- Reactions hash over the wire value so both peers agree; inbound bubbles
+-- don't have `wire_ts` because `msg.timestamp` already IS the wire value.
+local function reaction_ts(msg)
+    if msg.is_self and msg.wire_ts and msg.wire_ts > 0 then
+        return msg.wire_ts
+    end
+    return msg.timestamp
+end
 
 -- Build the share-specific menu items for an inbound message whose
 -- text contains an ezme.sh share URL. Returns a list of list_item
@@ -125,8 +142,6 @@ local function show_context_menu(self, key, msg, msg_index)
         local preview = msg.text or ""
         if #preview > 30 then preview = preview:sub(1, 27) .. "..." end
 
-        items[#items + 1] = ui.title_bar(preview, { back = true })
-
         local actions = {}
 
         -- Share actions are shown first because they're the user's
@@ -142,6 +157,40 @@ local function show_context_menu(self, key, msg, msg_index)
         end
 
         for _, item in ipairs(time_share.build_actions(msg)) do
+            actions[#actions + 1] = item
+        end
+
+        -- React to this message. Picker pops itself before invoking
+        -- reactions.send, so the user lands back on this conversation
+        -- with the freshly recorded reaction already painted on the
+        -- target bubble. The target message's hash is computed from
+        -- the sender's pubkey (theirs if inbound, ours if self-sent)
+        -- + timestamp + text -- both peers can reproduce it without
+        -- extra wire bits.
+        do
+            local target_sender = msg.is_self
+                and ez.mesh.get_public_key_hex() or key
+            local target_hash = reactions_svc.compute_msg_hash(
+                target_sender, reaction_ts(msg), msg.text)
+            if target_hash then
+                actions[#actions + 1] = ui.list_item({
+                    title = "React...",
+                    subtitle = "Send a quick reaction",
+                    on_press = function()
+                        local Picker = require("screens.chat.reactions_picker")
+                        local state = Picker.initial_state(key, target_hash, msg.text)
+                        screen_mod.pop()  -- close context menu first
+                        screen_mod.push(screen_mod.create(Picker, state))
+                    end,
+                })
+            end
+        end
+
+        for _, item in ipairs(gps_share.build_actions(msg, share_sender_key)) do
+            actions[#actions + 1] = item
+        end
+
+        for _, item in ipairs(cal_share.build_actions(msg)) do
             actions[#actions + 1] = item
         end
 
@@ -233,11 +282,12 @@ local function show_context_menu(self, key, msg, msg_index)
         local content = ui.vbox({ gap = 0 }, actions)
         items[#items + 1] = ui.scroll({ grow = 1 }, content)
 
-        return ui.vbox({ gap = 0, bg = "BG" }, items)
+        items[#items + 1] = ui.hint_bar({ { "enter", "select" }, { "back", "back" } })
+        return ui.vbox({ gap = 0, bg = "INK" }, items)
     end
 
     function MenuDef:handle_key(k)
-        if k.character == "q" or k.special == "ESCAPE" then
+        if k.special == "BACKSPACE" or k.special == "ESCAPE" then
             return "pop"
         end
         return nil
@@ -286,6 +336,12 @@ function DMConversation:_share_for_message(msg, sender_pub_key_hex)
     -- Time shares don't need sender key decryption
     local ts_card = time_share.card_for_message(msg)
     if ts_card then return ts_card end
+
+    local gps_card = gps_share.card_for_message(msg, sender_pub_key_hex)
+    if gps_card then return gps_card end
+
+    local cal_card = cal_share.card_for_message(msg)
+    if cal_card then return cal_card end
 
     local share = sharing_svc.parse(msg.text or "")
     if not share then return nil end
@@ -364,7 +420,8 @@ function DMConversation:build(state)
     local name = contact and contact.name or key:sub(1, 8)
     local items = {}
 
-    items[#items + 1] = ui.title_bar(name, { back = true })
+    -- The global top bar shows the instance title: the peer's name.
+    self.title = chat.ascii_title(name)
 
     local msgs = dm_svc.get_history(key)
     local content_items = {}
@@ -383,19 +440,10 @@ function DMConversation:build(state)
     end
 
     if #visible_msgs == 0 then
-        content_items[#content_items + 1] = ui.padding({ 20, 10, 10, 10 },
-            ui.text_widget("No messages yet", {
-                color = "TEXT_MUTED",
-                text_align = "center",
-            })
-        )
-        content_items[#content_items + 1] = ui.padding({ 4, 10, 10, 10 },
-            ui.text_widget("Type a message below to start chatting.", {
-                color = "TEXT_MUTED",
-                font = "small_aa",
-                text_align = "center",
-            })
-        )
+        content_items[#content_items + 1] = chat.empty({
+            icon = "msg", title = "No messages yet",
+            body = "Type below to start chatting",
+        })
     else
         -- Sender pubkey for invite decryption: our own for self-sent,
         -- the chat partner's for inbound. (build_share_actions in the
@@ -404,6 +452,15 @@ function DMConversation:build(state)
         content_items[#content_items + 1] = { type = "spacer", h = 2, grow = 0 }
         for vi, msg in ipairs(visible_msgs) do
             local share_sender = msg.is_self and self_pub or key
+            local target_sender = msg.is_self and self_pub or key
+            local target_hash = reactions_svc.compute_msg_hash(
+                target_sender, reaction_ts(msg), msg.text)
+            local reaction_list = target_hash
+                and reactions_svc.compress(key, target_hash) or nil
+            -- Drop the array when empty so the bubble renderer's
+            -- `if n.reactions and #n.reactions > 0` short-circuit holds
+            -- without painting a 0-height footer block.
+            if reaction_list and #reaction_list == 0 then reaction_list = nil end
             -- Preserve the real history index for the context menu's
             -- delete action; SIGT entries change the mapping.
             local orig_index = visible_indexes[vi]
@@ -411,6 +468,7 @@ function DMConversation:build(state)
                 type = "chat_bubble",
                 msg = msg,
                 share = self:_share_for_message(msg, share_sender),
+                reactions = reaction_list,
                 on_press = function()
                     show_context_menu(self, key, msg, orig_index)
                 end,
@@ -419,13 +477,15 @@ function DMConversation:build(state)
     end
 
     local content = ui.vbox({ gap = 0 }, content_items)
-    items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 99999 }, content)
+    items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 99999,
+        hide_partial_top = true }, content)
 
     -- Text input bar at bottom
-    items[#items + 1] = ui.padding({ 4, 4, 4, 4 },
+    items[#items + 1] = ui.divider()
+    items[#items + 1] = ui.padding({ 3, 4, 3, 4 },
         ui.text_input({
             value = state.input or "",
-            placeholder = "Type a message...",
+            placeholder = "Message",
             on_change = function(val)
                 state.input = val
             end,
@@ -439,7 +499,7 @@ function DMConversation:build(state)
         })
     )
 
-    return ui.vbox({ gap = 0, bg = "BG" }, items)
+    return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
 
 -- Push a sub-menu that lists candidate items and dispatches `on_pick`
@@ -557,6 +617,69 @@ function DMConversation:menu()
         end,
     }
 
+    -- Location share. Encrypted to the recipient so only they can
+    -- decode the coordinates from the URL. Uses the current GPS fix
+    -- when available; otherwise falls back to the broadcast-home pref
+    -- (the user already explicitly accepted that this point is
+    -- public-grade, per the Map screen's home setter). If neither is
+    -- available, surface why through a chat-bubble system message.
+    items[#items + 1] = {
+        title = "Share my location",
+        subtitle = "Send current GPS fix (encrypted to recipient)",
+        on_press = function()
+            local lat, lon, why
+            local loc = gps_svc.get_location()
+            if loc and loc.valid then
+                lat, lon = loc.lat, loc.lon
+            else
+                local hlat = tonumber(ez.storage.get_pref("adv_home_lat", ""))
+                local hlon = tonumber(ez.storage.get_pref("adv_home_lon", ""))
+                if hlat and hlon then
+                    lat, lon = hlat / 1e6, hlon / 1e6
+                else
+                    why = "no GPS fix and no broadcast home set"
+                end
+            end
+            if why then
+                ez.bus.post("dm/message", {
+                    sender_key  = key,
+                    sender_name = "system",
+                    text        = "Location share failed: " .. why,
+                    timestamp   = ez.system.millis(),
+                    is_self     = false,
+                })
+                return
+            end
+            local url, err = sharing_svc.encode_gps_dm(key, lat, lon, nil)
+            if url then
+                dm_svc.send(key, url)
+            else
+                ez.bus.post("dm/message", {
+                    sender_key  = key,
+                    sender_name = "system",
+                    text        = "Location share failed: " .. (err or "unknown"),
+                    timestamp   = ez.system.millis(),
+                    is_self     = false,
+                })
+            end
+        end,
+    }
+
+    items[#items + 1] = {
+        title = "Attach event...",
+        subtitle = "Build a cal/v1 meetup invite",
+        on_press = function()
+            local Compose = require("screens.chat.event_compose")
+            local inst = screen_mod.create(Compose,
+                Compose.initial_state({
+                    on_submit = function(url)
+                        dm_svc.send(key, url)
+                    end,
+                }))
+            screen_mod.push(inst)
+        end,
+    }
+
     return items
 end
 
@@ -613,6 +736,16 @@ function DMConversation:on_enter()
             screen.invalidate()
         end
     end)
+
+    -- Refresh on reaction events (inbound or self). Filter on the
+    -- conversation partner so reactions in other DMs don't trigger a
+    -- rebuild here.
+    self._reaction_sub = ez.bus.subscribe("chat/reaction", function(_topic, info)
+        if info and info.target_pub == key then
+            self:_rebuild()
+            screen.invalidate()
+        end
+    end)
 end
 
 -- Keep screen redrawing while messages have pending status (for spinner animation)
@@ -630,6 +763,9 @@ end
 function DMConversation:on_leave()
     if self._sub then ez.bus.unsubscribe(self._sub); self._sub = nil end
     if self._status_sub then ez.bus.unsubscribe(self._status_sub); self._status_sub = nil end
+    if self._reaction_sub then
+        ez.bus.unsubscribe(self._reaction_sub); self._reaction_sub = nil
+    end
 end
 
 function DMConversation:on_exit()
