@@ -336,6 +336,19 @@ function power.set_cpu_idle_low(on)
     if ez.system.set_cpu_scaling then ez.system.set_cpu_scaling(on and true or false) end
 end
 
+--- Whether the loop may light-sleep while the panel is off (pref
+--- `light_sleep`, default off; issue #309). ezui.screen reads the pref
+--- itself and opens the sleep window at idle stage 3.
+--- @function light_sleep_on()
+function power.light_sleep_on() return pref_bool("light_sleep", false) end
+
+--- Persist the light-sleep setting; takes effect within a second.
+--- @function set_light_sleep(on)
+--- @param on true to allow light sleep while the panel is off
+function power.set_light_sleep(on)
+    set_pref_bool("light_sleep", on and true or false)
+end
+
 --- Spawn the polling loop. Idempotent.
 --- Re-apply the advert interval for the current tier. Called at start
 --- (the tier begins as "normal", so no transition fires to set it); also
@@ -374,6 +387,9 @@ end
 
 --- @pref cpu_idle_low
 --- String 0/1, default 1; run the CPU at 80 MHz while the main loop idles.
+
+--- @pref light_sleep
+--- String 0/1, default 0; light-sleep between deadlines while the panel is off.
 
 --- @pref pwr_force_surv
 --- String 0/1, default 0; force survival. Mutually exclusive with always-normal.

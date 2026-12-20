@@ -1069,6 +1069,23 @@ LUA_FUNCTION(l_system_set_cpu_scaling) {
     return 0;
 }
 
+// @lua ez.system.set_light_sleep(allowed)
+// @brief Allow the main loop to light-sleep between deadlines
+// @description Called by ezui.screen while the `light_sleep` pref is on and
+// the panel is off (idle stage 3) with GPS, audio and recording idle. The
+// loop then light-sleeps instead of blocking, except while USB is connected
+// to a host, WiFi is on or the radio is transmitting. Wake sources: timer,
+// SX1262 DIO1, touch INT, trackball. The keyboard has no interrupt line and
+// is polled after each timed wake (at most 10 ms).
+// @param allowed  true inside an allowed window, false to stop sleeping
+// @example
+// ez.system.set_light_sleep(false)
+// @end
+LUA_FUNCTION(l_system_set_light_sleep) {
+    loop_pacer::setLightSleepWindow(lua_toboolean(L, 1));
+    return 0;
+}
+
 // @lua ez.system.get_cpu_mhz() -> integer
 // @brief Current CPU clock in MHz
 // @return 80 or 240 (other values only if set elsewhere)
@@ -1298,6 +1315,7 @@ static const luaL_Reg system_funcs[] = {
     {"set_loop_delay",     l_system_set_loop_delay},
     {"set_cpu_scaling",    l_system_set_cpu_scaling},
     {"get_cpu_mhz",        l_system_get_cpu_mhz},
+    {"set_light_sleep",    l_system_set_light_sleep},
     {"get_loop_delay",     l_system_get_loop_delay},
     // Power management
     {"deep_sleep",         l_system_deep_sleep},

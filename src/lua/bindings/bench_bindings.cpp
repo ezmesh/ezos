@@ -432,7 +432,7 @@ static uint32_t idleRunTime(int core) {
 // under an hour.
 // @param reset  true to reset the counters after reading
 // @return { window_ms, passes, passes_per_s, waits, busy_ms, waited_ms,
-//   lua_passes, scaling, low_clock_pct, clock_switches, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing }
+//   lua_passes, sleeps, slept_pct, ls_block_usb/wifi/radio/pin, ls_last_pin, wake_timer/gpio/other, sleep_asked_ms, scaling, low_clock_pct, clock_switches, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing }
 // @end
 LUA_FUNCTION(l_bench_loop_stats) {
     bool reset = lua_toboolean(L, 1);
@@ -463,6 +463,20 @@ LUA_FUNCTION(l_bench_loop_stats) {
     lua_pushboolean(L, loop_pacer::scaling()); lua_setfield(L, -2, "scaling");
     lua_pushnumber(L, 100.0 * double(st.low_us) / windowUs); lua_setfield(L, -2, "low_clock_pct");
     lua_pushinteger(L, st.switches); lua_setfield(L, -2, "clock_switches");
+    lua_pushinteger(L, st.sleeps); lua_setfield(L, -2, "sleeps");
+    lua_pushinteger(L, st.ls_usb); lua_setfield(L, -2, "ls_block_usb");
+    lua_pushinteger(L, st.ls_wifi); lua_setfield(L, -2, "ls_block_wifi");
+    lua_pushinteger(L, st.ls_radio); lua_setfield(L, -2, "ls_block_radio");
+    lua_pushinteger(L, st.ls_pin); lua_setfield(L, -2, "ls_block_pin");
+    lua_pushinteger(L, st.ls_last_pin); lua_setfield(L, -2, "ls_last_pin");
+    lua_pushinteger(L, st.wake_timer); lua_setfield(L, -2, "wake_timer");
+    lua_pushinteger(L, st.wake_gpio); lua_setfield(L, -2, "wake_gpio");
+    lua_pushinteger(L, st.wake_other); lua_setfield(L, -2, "wake_other");
+    lua_pushinteger(L, st.last_other_cause); lua_setfield(L, -2, "last_other_cause");
+    lua_pushinteger(L, st.sleep_errors); lua_setfield(L, -2, "sleep_errors");
+    lua_pushinteger(L, st.last_sleep_err); lua_setfield(L, -2, "last_sleep_err");
+    lua_pushinteger(L, (lua_Integer)(st.asked_us / 1000)); lua_setfield(L, -2, "sleep_asked_ms");
+    lua_pushnumber(L, 100.0 * double(st.slept_us) / windowUs); lua_setfield(L, -2, "slept_pct");
     if (reset) {
         loop_pacer::resetStats();
         for (int c = 0; c < 2; c++) s_idleRunAtReset[c] = idleRunTime(c);
@@ -492,7 +506,22 @@ LUA_FUNCTION(l_bench_micros) {
     return 1;
 }
 
+// @lua ez.bench.light_sleep_ignore_usb(ms)
+// @brief Treat USB as disconnected for ms milliseconds (test-only)
+// @description Lets the light-sleep path run while the remote tool is
+// attached. The USB link stops while the CPU sleeps, so keep it short.
+// @param ms  Duration, capped at 30000
+// @end
+LUA_FUNCTION(l_bench_light_sleep_ignore_usb) {
+    lua_Integer ms = luaL_checkinteger(L, 1);
+    if (ms < 0) ms = 0;
+    if (ms > 30000) ms = 30000;
+    loop_pacer::ignoreUsbFor(uint32_t(ms));
+    return 0;
+}
+
 static const luaL_Reg bench_funcs[] = {
+    {"light_sleep_ignore_usb", l_bench_light_sleep_ignore_usb},
     {"micros",       l_bench_micros},
     {"loop_stats",   l_bench_loop_stats},
     {"loop_pacing",  l_bench_loop_pacing},
