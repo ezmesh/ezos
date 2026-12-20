@@ -494,6 +494,20 @@ Status bar surfacing: `power.short_indicator()` returns `""` / `"lp"` /
 `screen.status.power_tag`. The `status_bar` widget renders the tag in
 `AMBER` left of the battery glyph.
 
+### Screensaver (mesh radar)
+
+`lua/ezui/screensaver.lua` is the stage-2 screen of the idle ladder (prefs
+`ss_timeout`, `ss_autodim`, `ss_bright` unchanged). It is opaque and
+replaces the screen content in `screen.render()`; it is not an overlay.
+It draws a radar with the neighbours from `ez.mesh.get_nodes()` (12 most
+recent, hop clamped to 3, angle from the pubkey), a packet animation from
+the `mesh/packet` bus (display only, subscribed while active), clock/date,
+node count and `direct_messages` unread, and a full-screen beam sweep every
+10 min for burn-in. Colours are theme tokens. Redraw is paced by
+`wants_frame()` (1 fps idle, 8 fps while animating); `screen.update()` only
+sets `dirty` when it is due. Test: `require("ezui.screensaver").start()` /
+`.begin_sweep()` from the remote tool; any input stops it.
+
 ### Touch input and the screensaver wake gate
 
 `lua/ezui/touch_input.lua` is the global touch-to-widget bridge. It
@@ -507,7 +521,7 @@ in the screensaver wake-event flow:
 - **`screen.notify_input()`** (`lua/ezui/screen.lua`) -- bumps
   `last_input_time` and, if the idle ladder is anywhere past stage 0
   (pre-dim, screensaver-active, or panel-off), unwinds it: restores the
-  LCD backlight, dismisses the screensaver overlay if drawn, and resets
+  LCD backlight, stops the screensaver if running, and resets
   the stage to 0. Returns `true` when the call cleared a non-zero stage
   (dim, screensaver, OR panel-off) so the caller can swallow the
   originating event -- a tap that wakes the device should not also click

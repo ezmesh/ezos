@@ -777,7 +777,7 @@ function screen.notify_input()
         screen.dirty = true
     end
     screen.idle_stage = 0
-    local ss_ok, ss = pcall(require, "screens.tools.screensaver")
+    local ss_ok, ss = pcall(require, "ezui.screensaver")
     if ss_ok and ss.is_active() then
         ss.stop()
         screen.dirty = true
@@ -1031,6 +1031,22 @@ function screen.render()
     screen.last_render = now
 
     local d = ez.display
+
+    -- Screensaver: the radar is opaque and covers the whole screen, so it
+    -- replaces the screen content instead of drawing over it. Its own
+    -- frame timer decides when to redraw (screensaver.wants_frame()).
+    local ss_ok, ss = pcall(require, "ezui.screensaver")
+    if ss_ok and ss.is_active() then
+        -- Dirty may come from elsewhere (toast, a screen's update()); only
+        -- redraw the radar when its own timer is due.
+        if not ss.wants_frame(now) then return end
+        ss.draw(d)
+        screen._draw_toast(d)
+        screen._draw_lock_overlay(d)
+        d.flush()
+        return
+    end
+
     local inst = screen.peek()
     if not inst then
         d.fill_rect(0, 0, theme.SCREEN_W, theme.SCREEN_H, theme.color("BG"))
@@ -1059,13 +1075,6 @@ function screen.render()
             if ok then extras = res end
         end
         screen._draw_status_bar(d, inst.title, translucent, extras)
-    end
-
-    -- Screensaver overlay (drawn on top of the screen content)
-    local ss_ok, ss = pcall(require, "screens.tools.screensaver")
-    if ss_ok and ss.is_active() then
-        ss.draw(d)
-        screen.dirty = true  -- keep animating
     end
 
     -- Enlarged focused-control readout (accessibility focus_detail).
@@ -1143,7 +1152,7 @@ function screen.update()
             local off_at_s = (off_delay_min > 0)
                 and (timeout + off_delay_min * 60) or nil
 
-            local ss_ok2, ss2 = pcall(require, "screens.tools.screensaver")
+            local ss_ok2, ss2 = pcall(require, "ezui.screensaver")
 
             -- Stage 3: panel off (latest, so check first).
             if off_at_s and idle_s >= off_at_s then
@@ -1210,6 +1219,14 @@ function screen.update()
     local inst = screen.peek()
     if inst and inst.update then
         inst:update()
+    end
+
+    -- Saver frame timer: ~1 fps idle, ~8 fps while something animates.
+    do
+        local ss_ok3, ss3 = pcall(require, "ezui.screensaver")
+        if ss_ok3 and ss3.is_active() and ss3.wants_frame(ez.system.millis()) then
+            screen.dirty = true
+        end
     end
 
     -- Stage 3: backlight is off, skip the render path entirely so the
