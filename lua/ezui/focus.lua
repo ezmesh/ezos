@@ -155,6 +155,50 @@ function focus._auto_scroll(item, scroll)
     end
 end
 
+--- Describe a focusable node for the enlarged focus readout
+--- (focus_detail): its label, current value and the primary action.
+--- Returns a table { label, value, action } of printable strings; any
+--- field may be empty.
+--- @function describe(n)
+function focus.describe(n)
+    local t = n.type
+    local function s(v) return v ~= nil and tostring(v) or "" end
+    local label, value, action = "", "", "Enter: activate"
+    if t == "button" then
+        label = s(n.label)
+        action = "Enter: press"
+    elseif t == "toggle" then
+        label = s(n.label)
+        value = n.value and "On" or "Off"
+        action = "Enter: switch"
+    elseif t == "list_item" then
+        label = s(n.title)
+        value = s(n.subtitle)
+        action = "Enter: open"
+    elseif t == "text_input" then
+        label = s(n.label ~= nil and n.label or n.placeholder)
+        value = s(n.value)
+        action = focus.editing and "Enter: done" or "Enter: edit"
+    elseif t == "dropdown" then
+        label = s(n.label)
+        local opt = n.options and n.options[n.value]
+        if type(opt) == "table" then opt = opt.label end
+        value = s(opt)
+        action = "Enter: choose"
+    elseif t == "slider" then
+        label = s(n.label)
+        value = s(n.value)
+        action = "Left/Right: adjust"
+    else
+        label = s(n.label or n.title or n.text)
+        if label == "" then label = "(" .. s(t) .. ")" end
+    end
+    -- Keep the readout printable ASCII like every other on-device string.
+    label = label:gsub("[^\32-\126]", "?")
+    value = value:gsub("[^\32-\126]", "?")
+    return { label = label, value = value, action = action }
+end
+
 --- Route a key event through the focus system.
 --- Returns: "handled", "pop", "exit", or nil (unhandled)
 --- @function handle_key(key, screen)

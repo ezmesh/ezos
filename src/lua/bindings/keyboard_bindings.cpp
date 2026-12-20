@@ -625,6 +625,55 @@ LUA_FUNCTION(l_keyboard_set_key_map) {
     return 1;
 }
 
+// @lua ez.keyboard.set_input_guard(enabled)
+// @brief Enable or disable the keyboard fault filter
+// @description When enabled, a key that chatters (more than 8 presses in one
+// second) is ignored for 30 seconds and a key held longer than 10 seconds
+// stops auto-repeating. Enabling or disabling also clears the fault state.
+// The trackball is not guarded; it has its own enable switch.
+// @param enabled true to filter faulty keys
+// @example
+// ez.keyboard.set_input_guard(true)
+// @end
+LUA_FUNCTION(l_keyboard_set_input_guard) {
+    LUA_CHECK_ARGC(L, 1);
+    if (keyboard) keyboard->setInputGuard(lua_toboolean(L, 1));
+    return 0;
+}
+
+// @lua ez.keyboard.get_input_guard() -> table
+// @brief Input guard status
+// @description Returns { enabled = bool, trips = integer, keys = string }.
+// `trips` counts faults since boot or the last reset; `keys` lists the
+// base-layer characters of the keys currently ignored or stuck.
+// @return Status table
+// @example
+// local g = ez.keyboard.get_input_guard()
+// print(g.enabled, g.trips, g.keys)
+// @end
+LUA_FUNCTION(l_keyboard_get_input_guard) {
+    lua_newtable(L);
+    lua_pushboolean(L, keyboard && keyboard->getInputGuard());
+    lua_setfield(L, -2, "enabled");
+    lua_pushinteger(L, keyboard ? keyboard->getGuardTrips() : 0);
+    lua_setfield(L, -2, "trips");
+    char buf[16];
+    uint8_t n = keyboard ? keyboard->getGuardedKeys(buf, sizeof(buf)) : 0;
+    lua_pushlstring(L, buf, n);
+    lua_setfield(L, -2, "keys");
+    return 1;
+}
+
+// @lua ez.keyboard.reset_input_guard()
+// @brief Clear every ignored key and the trip counter
+// @example
+// ez.keyboard.reset_input_guard()
+// @end
+LUA_FUNCTION(l_keyboard_reset_input_guard) {
+    if (keyboard) keyboard->resetGuard();
+    return 0;
+}
+
 // @lua ez.keyboard.read_raw_matrix() -> table|nil
 // @brief Read raw key matrix state
 // @description Reads the complete keyboard matrix state. Returns 7 bytes, one per
@@ -798,6 +847,9 @@ static const luaL_Reg keyboard_funcs[] = {
     {"engage_raw",               l_keyboard_engage_raw},
     {"is_raw",                   l_keyboard_is_raw},
     {"set_key_map",              l_keyboard_set_key_map},
+    {"set_input_guard",          l_keyboard_set_input_guard},
+    {"get_input_guard",          l_keyboard_get_input_guard},
+    {"reset_input_guard",        l_keyboard_reset_input_guard},
     {"read_raw_matrix",          l_keyboard_read_raw_matrix},
     {"is_key_pressed",           l_keyboard_is_key_pressed},
     {"get_raw_matrix_bits",      l_keyboard_get_raw_matrix_bits},

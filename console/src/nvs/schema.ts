@@ -93,6 +93,12 @@ export const PREFS: PrefDef[] = [
       description: "High-contrast colours" },
     { key: "focus_strong",   type: "int8",   default: 0, min: 0, max: 1,
       description: "Outline the focused control" },
+    { key: "input_guard",    type: "int8",   default: 0, min: 0, max: 1,
+      description: "Ignore chattering / stuck keyboard keys" },
+    { key: "osk_on",         type: "int8",   default: 0, min: 0, max: 1,
+      description: "On-screen action palette (Shift+Alt+O)" },
+    { key: "focus_detail",   type: "int8",   default: 0, min: 0, max: 1,
+      description: "Enlarged readout of the focused control" },
     { key: "toast_secs",     type: "int32",  default: -1, min: -1, max: 600,
       description: "Toast duration (-1 default, 0 until dismissed)" },
 
@@ -211,7 +217,7 @@ export const ACCENT_PRESETS: Array<{ label: string; rgb565: number }> = [
 // character; <dst> is one printable character or a target name.
 export const KEY_MAP_TARGETS = [
     "ENTER", "BACK", "UP", "DOWN", "LEFT", "RIGHT",
-    "SPACE", "ALT", "SHIFT", "SYM", "MENU", "NEXT", "PREV",
+    "SPACE", "ALT", "SHIFT", "SYM", "MENU", "NEXT", "PREV", "PALETTE",
 ] as const;
 export const KEY_MAP_MAX_ENTRIES = 32;
 export const KEY_MAP_MAX_LEN = 200;
