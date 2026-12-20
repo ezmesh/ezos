@@ -1598,7 +1598,18 @@ the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
 persist in NVS. Locally built packets go out via `MeshCore::sendLocal()`,
 which, unlike `sendPacket()`, leaves the path as given (upstream
 originator behaviour). A `status rx= tx= nodes= rssi= snr= up= link= fw=`
-line is printed every 10 s.
+line is printed every 10 s; it ends with `cpu=<MHz> busy=<core0>/<core1>%`
+(idle-task run time since the previous line).
+
+Power (issue #312): the CPU runs at 80 MHz (`setCpuFrequencyMhz`; the
+prebuilt core has no esp_pm). `loop()` blocks up to 10 ms per pass on a
+task notification instead of `delay(1)`; `Radio::setIrqHook()` (called
+from the DIO1 ISR) and UART RX (`Serial.onReceive`) end the wait early.
+The OLED turns off (`setPowerSave`) after `oled_to` seconds without
+activity (NVS string, UART `oled <secs>`, default 60, 0 = always on).
+UART commands and the PRG button count as activity (PRG also opens the
+pairing window, as before); it stays on while a pairing code is pending
+or the radio / mesh failed. Light sleep in a no-WiFi mode is not done.
 
 Version: `scripts/build_version.py` (pre-script of every env) defines
 `EZOS_VERSION` and `EZOS_BUILD_SHA`. CI passes them in; local builds

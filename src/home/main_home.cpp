@@ -10,6 +10,8 @@
 #include <SPI.h>
 #include <Wire.h>
 #include <U8g2lib.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "../hardware/radio.h"
 #include "../mesh/meshcore.h"
@@ -34,6 +36,23 @@ constexpr uint32_t kAnnounceIntervalMs = 120 * 1000;
 constexpr uint32_t kFirstAnnounceDelayMs = 5 * 1000;
 constexpr uint32_t kOledRefreshMs = 1000;
 constexpr uint32_t kStatusLineMs = 10 * 1000;
+// Power (issue #312): a repeater needs little compute, so the CPU runs at
+// 80 MHz (APB, and with it SPI, UART and WiFi, is 80 MHz either way). The
+// loop blocks for up to kLoopWaitMs per pass instead of delay(1); the
+// SX1262 DIO1 interrupt and UART RX end the wait early.
+constexpr uint32_t kCpuMhz = 80;
+constexpr uint32_t kLoopWaitMs = 10;
+constexpr int PIN_PRG = 0;   // PRG button, active low (handled in admin.cpp)
+
+TaskHandle_t loopTask = nullptr;
+bool oledOn = true;
+
+void IRAM_ATTR onRadioIrq() {
+    if (!loopTask) return;
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(loopTask, &woken);
+    if (woken) portYIELD_FROM_ISR();
+}
 
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, PIN_OLED_RST, PIN_OLED_SCL, PIN_OLED_SDA);
 
@@ -144,9 +163,30 @@ void drawStatus() {
 
 }  // namespace
 
+// Turn the OLED off after the configured idle time. It stays on while a
+// pairing code is pending (the code must be readable on the node) and
+// while the radio or mesh failed to start (the error is the only signal).
+void updateOledPower() {
+    bool forceOn = !radioOk || !mesh || homeadmin::pendingCode() >= 0;
+    if (forceOn || digitalRead(PIN_PRG) == LOW) homecfg::noteActivity();
+    uint32_t to = homecfg::oledTimeoutS();
+    bool want = forceOn || to == 0
+        || millis() - homecfg::lastActivityMs() < to * 1000UL;
+    if (want == oledOn) return;
+    oledOn = want;
+    oled.setPowerSave(want ? 0 : 1);
+    if (want) drawStatus();
+}
+
 void setup() {
     Serial.begin(115200);
     delay(200);
+    setCpuFrequencyMhz(kCpuMhz);
+    loopTask = xTaskGetCurrentTaskHandle();
+    // UART line commands end the loop wait at once.
+    Serial.onReceive([]() { if (loopTask) xTaskNotifyGive(loopTask); });
+    Radio::setIrqHook(onRadioIrq);
+    homecfg::noteActivity();
     Serial.printf("ezOS home node (Heltec V3) %s booting\n", homecfg::firmwareVersion());
     ezcrypto::init();
 
@@ -203,9 +243,10 @@ void loop() {
         lastStatusLine = now;
         homecfg::printStatusLine();
     }
-    if (now - lastOledRefresh >= kOledRefreshMs) {
+    updateOledPower();
+    if (oledOn && now - lastOledRefresh >= kOledRefreshMs) {
         lastOledRefresh = now;
         drawStatus();
     }
-    delay(1);
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kLoopWaitMs));
 }

@@ -1,6 +1,9 @@
 #include "home_config.h"
 
 #include <Preferences.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
 #include <WiFi.h>
 #include <time.h>
 
@@ -175,6 +178,7 @@ void printHelp() {
     Serial.println("  region put|remove <name>   add / delete a region (saved)");
     Serial.println("  region allowf|denyf <name|*>  allow / deny flood forwarding (saved)");
     Serial.println("  region default <name|<null>>  scope for floods we originate (saved)");
+    Serial.println("  oled [secs]          OLED off after secs idle, 0 = always on (saved)");
     Serial.println("  pair                 open pairing window (or press PRG)");
     Serial.println("  pair ok | pair no    accept / reject the pending pairing");
     Serial.println("  admins               list admin keys");
@@ -264,6 +268,21 @@ void cmdOnOff(const char* args, const char* what, bool (*setter)(bool)) {
     Serial.printf("%s %s=%s\n", ok ? "ok" : "err", what, v.c_str());
 }
 
+void cmdOled(const char* args) {
+    String v = args; v.trim();
+    if (v.length() == 0) {
+        Serial.printf("oled timeout=%lu s%s\n", (unsigned long)oledTimeoutS(),
+                      oledTimeoutS() == 0 ? " (always on)" : "");
+        return;
+    }
+    long secs = v.toInt();
+    if ((secs == 0 && v != "0") || secs < 0 || secs > 86400) {
+        Serial.println("err usage: oled <seconds 0..86400, 0 = always on>");
+        return;
+    }
+    Serial.println(setOledTimeout(uint32_t(secs)) ? "ok oled timeout saved" : "err could not save to NVS");
+}
+
 void cmdPair(const char* args) {
     String v = args; v.trim();
     if (v.length() == 0) {
@@ -314,6 +333,7 @@ void handleLine(char* line) {
     else if (cmd == "region") cmdRegion(args);
     else if (cmd == "pathhash") cmdPathHash(args);
     else if (cmd == "pair") cmdPair(args);
+    else if (cmd == "oled") cmdOled(args);
     else if (cmd == "admins") homeadmin::printAdmins();
     else if (cmd == "unpair") { homeadmin::unpairAll(); Serial.println("ok unpaired"); }
     else if (cmd == "mbox") mailbox::printDetails();
@@ -331,6 +351,7 @@ void pollSerial() {
                 Serial.println("err line too long");
             } else if (g_lineLen > 0) {
                 g_line[g_lineLen] = '\0';
+                noteActivity();
                 handleLine(g_line);
             }
             g_lineLen = 0;
@@ -430,6 +451,34 @@ bool setTxPower(int dbm) {
     return putString("txpower", String(dbm));
 }
 
+static uint32_t g_oledTimeoutS = kOledTimeoutDefaultS;
+static bool g_oledLoaded = false;
+static volatile uint32_t g_lastActivity = 0;
+
+uint32_t oledTimeoutS() {
+    if (!g_oledLoaded) {
+        g_oledLoaded = true;
+        Preferences prefs;
+        if (prefs.begin(kNs, true)) {
+            String v = prefs.getString("oled_to", "");
+            if (v.length() > 0) g_oledTimeoutS = uint32_t(v.toInt());
+            prefs.end();
+        }
+    }
+    return g_oledTimeoutS;
+}
+
+bool setOledTimeout(uint32_t secs) {
+    if (!putString("oled_to", String(secs))) return false;
+    g_oledTimeoutS = secs;
+    g_oledLoaded = true;
+    noteActivity();
+    return true;
+}
+
+void noteActivity() { g_lastActivity = millis(); }
+uint32_t lastActivityMs() { return g_lastActivity; }
+
 int txPower() { return g_mesh ? g_mesh->getRadio()->getConfig().txPower : 0; }
 
 bool setRfMute(bool on) {
@@ -491,10 +540,27 @@ void printStatusLine() {
         return;
     }
     const Radio* r = g_mesh->getRadio();
-    Serial.printf("status rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu link=%s fw=%s\n",
+    // CPU busy % per core since the previous status line, from the
+    // FreeRTOS idle-task run time (microseconds, 32-bit).
+    static uint32_t lastIdle[2] = {0, 0};
+    static int64_t lastUs = 0;
+    int64_t nowUs = esp_timer_get_time();
+    float busy[2] = {0, 0};
+    for (int c = 0; c < 2; c++) {
+        uint32_t idle = (uint32_t)ulTaskGetIdleRunTimeCounterForCore(c);
+        if (lastUs > 0) {
+            float b = 100.0f * (1.0f - float(idle - lastIdle[c]) / float(nowUs - lastUs));
+            busy[c] = b < 0 ? 0 : b;
+        }
+        lastIdle[c] = idle;
+    }
+    lastUs = nowUs;
+    Serial.printf("status rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu link=%s fw=%s"
+                  " cpu=%luMHz busy=%.0f/%.0f%%\n",
                   (unsigned long)g_mesh->getRxCount(), (unsigned long)g_mesh->getTxCount(),
                   (unsigned)g_mesh->getNodes().size(), r->getLastRSSI(), r->getLastSNR(),
-                  (unsigned long)(millis() / 1000), lanlink::summary().c_str(), firmwareVersion());
+                  (unsigned long)(millis() / 1000), lanlink::summary().c_str(), firmwareVersion(),
+                  (unsigned long)getCpuFrequencyMhz(), busy[0], busy[1]);
 }
 
 }  // namespace homecfg

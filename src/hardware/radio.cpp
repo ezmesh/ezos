@@ -7,6 +7,7 @@
 // Static member initialization
 volatile bool Radio::_rxFlag = false;
 volatile bool Radio::_txDone = false;
+void (*volatile Radio::_irqHook)() = nullptr;
 
 void applyRadioProfile(RadioConfig& cfg, RadioProfile profile) {
     cfg.profile = profile;
@@ -76,6 +77,7 @@ void IRAM_ATTR Radio::onInterrupt() {
         _txDone = true;
     }
     _rxFlag = true;
+    if (_irqHook) _irqHook();
 }
 
 Radio::Radio() {
