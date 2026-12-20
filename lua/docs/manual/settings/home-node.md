@@ -3,7 +3,13 @@
 A home node is a small LoRa board (Heltec WiFi LoRa 32 V3) running the
 ezOS home-node firmware. It repeats mesh traffic, serves MeshCore apps
 over WiFi, and keeps your DMs while you are away. This screen pairs
-your T-Deck with one home node and manages it.
+your T-Deck with one or more home nodes and manages them.
+
+The screen opens on the list of paired nodes. Each line shows the
+node's address, your role on it (owner or admin), stored messages and
+LAN link peers. Select a node to manage it; Back returns to the list.
+**Refresh all** asks every node for its status, **Collect from all**
+fetches stored DMs from every node you own.
 
 Open it from Menu -> System -> Home node.
 
@@ -11,7 +17,7 @@ Open it from Menu -> System -> Home node.
 
 1. Put the home node on your WiFi (serial: `wifi <ssid> <pass>`), or
    keep the T-Deck within radio range of it.
-2. Choose **Find home nodes**. The T-Deck asks over the LAN and the
+2. Choose **Add a home node**, then **Find home nodes**. The T-Deck asks over the LAN and the
    mesh. If the LAN search finds nothing, choose **Enter LAN address**
    and type the node's IP (shown on its screen).
 3. Select the node. Both the T-Deck and the node's screen show a
@@ -23,7 +29,9 @@ A new node accepts a pairing request at any time, but only you can
 accept it, at the node. Once paired, more devices can pair only after
 someone opens the pairing window on the node: press PRG once (or type
 `pair`), then pair within 2 minutes. The first device paired is the
-owner; later devices and PC keys are admins.
+owner; later devices and PC keys are admins. A node holds at most 4
+keys. Nodes you are already paired with show "yours" in the search
+results.
 
 ## What you can do once paired
 
@@ -39,8 +47,10 @@ owner; later devices and PC keys are admins.
   over the radio.
 - **TX power**: -9 to 22 dBm. Saved on the node.
 - **Collect now** / **Sync contacts**: see Mailbox below.
-- **Reboot node**, **Unpair** (the node forgets every admin key and
-  stored message), **Forget locally** (when the node is gone).
+- **Reboot node**, **Unpair** (owner only: the node forgets every admin
+  key, including other devices, and every stored message), **Forget
+  locally** (this T-Deck stops using the node; the node keeps its admin
+  list).
 
 The node also answers coverage-walk pings from you, your admins and
 your synced contacts (see Maps -> Coverage walk).
@@ -51,8 +61,9 @@ travel over the mesh, which is slower.
 
 ## Mailbox
 
-While you are away, the node stores DMs addressed to you from your
-contacts. It only ever sees the encrypted message, never its text.
+While you are away, the node stores DMs addressed to its owner from
+the owner's contacts. Mailbox actions only work on nodes you own; on
+nodes where you are an admin they are skipped. It only ever sees the encrypted message, never its text.
 
 - The T-Deck sends the node a list of your contacts' 1-byte hashes when
   you pair and whenever your contacts change. Nothing secret is sent.
@@ -66,8 +77,9 @@ contacts. It only ever sees the encrypted message, never its text.
   per request; long messages need the LAN).
 - Up to 512 messages are kept for at most 7 days; the oldest are
   dropped first.
-- Home nodes linked on the same LAN share stored messages, so you can
-  collect from either; both delete them once collected.
+- Home nodes linked on the same LAN share stored messages. The T-Deck
+  collects from every node it owns, shows each message once, and tells
+  each node to delete it.
 
 Senders using stock MeshCore may show the message as failed, because
 their app stopped waiting before you collected it.

@@ -1,5 +1,5 @@
 -- Home node client (issue #185): pairing, authenticated admin commands
--- and mailbox collection for an ezOS home node (Heltec V3).
+-- and mailbox collection for one or more ezOS home nodes (Heltec V3).
 --
 -- Wire format: src/home/admin_proto.h. Frames go to UDP port 5002 when
 -- WiFi is up and the node's LAN address is known, otherwise as the
@@ -7,19 +7,28 @@
 -- with AES-128-GCM under a key derived from the MeshCore ECDH shared
 -- secret between this device and the node, so only this identity can
 -- produce it, and carries a counter the node requires to increase.
+-- Each node tracks its own counter per admin, so the client keeps one
+-- counter per node.
 --
 -- Prefs (all <= 15 chars):
---   hn_node  "<node pubkey hex>|<lan ip or empty>|<name>"
---   hn_ctr   last request counter used (decimal)
+--   hn_nodes     paired nodes, ";"-separated "<pubkey hex>|<lan ip>|<name>|<role>"
+--                records (role "o" owner, "a" admin, "" unknown)
+--   hc_<8 hex>   last request counter used with the node whose pubkey
+--                starts with those 8 hex digits (decimal)
+--   hn_node / hn_ctr  single-node prefs of older builds; migrated into
+--                hn_nodes / hc_<id> on first load, then cleared
 --
--- Mailbox: while paired the service pushes the contact bitmap
--- (`contacts`) on pair and on every contacts/changed, sends `back` every
--- 5 minutes while the node is reachable over the LAN (and `away` over
--- the mesh when WiFi drops), and collects stored DMs when the node
--- reports any. Collected packets are posted on mesh/packet exactly as a
--- received TXT_MSG, so services.direct_messages decrypts them and sends
--- the (late) ACK to the original sender; then the node is told to
--- delete them.
+-- Mailbox (owner only, the node refuses it for admins): the service
+-- pushes the contact bitmap (`contacts`) on pair and on every
+-- contacts/changed, sends `back` every 5 minutes to each node reachable
+-- over the LAN (and `away` over the mesh when WiFi drops), and collects
+-- stored DMs when a node reports any. Linked nodes store the same
+-- packet under the same mailbox id, so collected ids are remembered and
+-- a packet already injected from one node is only acked on the next.
+-- Collected packets are posted on mesh/packet exactly as a received
+-- TXT_MSG, so services.direct_messages decrypts them (its replay guard
+-- drops anything already shown) and sends the (late) ACK to the
+-- original sender; then the node is told to delete them.
 --
 -- Bus: home_node/changed (no payload) whenever pairing or status changes.
 
@@ -38,17 +47,24 @@ local HEARTBEAT_MS = 5 * 60 * 1000
 -- Entries per LAN collect: ez.net.udp_recv reads at most 1024 bytes and
 -- an entry can be 264 bytes.
 local COLLECT_LAN = 3
+-- Admin slots on a node are capped at 4; a T-Deck pairs with at most
+-- this many nodes so hn_nodes stays well inside one NVS string.
+M.MAX_NODES = 8
+-- Mailbox ids remembered across nodes (and collections) for dedup.
+local SEEN_IDS_MAX = 128
 
-local node = nil        -- { pub, pub_hex, ip, name }
+-- Paired nodes, in pairing order. Each record:
+-- { pub, pub_hex, ip, name, role ("o"/"a"/nil), status (parsed table or nil),
+--   collecting (bool) }
+local nodes = {}
 local udp = nil
-local pending = {}      -- counter -> { cb, key, deadline, tries, text, pair }
+local pending = {}      -- "<node pub prefix 4>" .. counter -> request
 local discover_cb = nil
 local discovered = {}
 local key_cache = {}
-local last_status = nil -- table from parse_status()
 local poll_timer = nil
 local was_wifi = false
-local collecting = false
+local seen_ids, seen_order = {}, {}
 
 M.last_error = nil
 
@@ -69,29 +85,62 @@ local function changed()
     ez.bus.post("home_node/changed", "")
 end
 
-local function save_node()
-    if node then
-        ez.storage.set_pref("hn_node", node.pub_hex .. "|" .. (node.ip or "") .. "|" .. (node.name or ""))
-    else
-        ez.storage.set_pref("hn_node", "")
+local function find(pub_hex)
+    for i, n in ipairs(nodes) do
+        if n.pub_hex == pub_hex then return n, i end
     end
+    return nil
 end
 
-local function load_node()
-    local v = ez.storage.get_pref("hn_node", "")
-    local pub_hex, ip, name = v:match("^(%x+)|([^|]*)|(.*)$")
+local function save_nodes()
+    local recs = {}
+    for _, n in ipairs(nodes) do
+        -- "|" and ";" separate fields and records; names come from the node.
+        local name = (n.name or ""):gsub("[|;]", "?")
+        recs[#recs + 1] = n.pub_hex .. "|" .. (n.ip or "") .. "|" .. name .. "|" .. (n.role or "")
+    end
+    ez.storage.set_pref("hn_nodes", table.concat(recs, ";"))
+end
+
+local function ctr_key(pub_hex) return "hc_" .. pub_hex:sub(1, 8) end
+
+local function parse_record(rec)
+    local pub_hex, ip, name, role = rec:match("^(%x+)|([^|]*)|([^|]*)|?([oa]?)$")
     local pub = unhex(pub_hex)
-    if pub and #pub == 32 then
-        node = { pub = pub, pub_hex = pub_hex, ip = ip ~= "" and ip or nil, name = name }
+    if not pub or #pub ~= 32 then return nil end
+    return { pub = pub, pub_hex = pub_hex:lower(), ip = ip ~= "" and ip or nil, name = name,
+             role = role ~= "" and role or nil }
+end
+
+local function load_nodes()
+    nodes = {}
+    for rec in ez.storage.get_pref("hn_nodes", ""):gmatch("[^;]+") do
+        local n = parse_record(rec)
+        if n and not find(n.pub_hex) and #nodes < M.MAX_NODES then nodes[#nodes + 1] = n end
+    end
+    -- Migrate the single-node prefs of older builds. The old global
+    -- counter becomes this node's counter.
+    local old = ez.storage.get_pref("hn_node", "")
+    if old ~= "" then
+        local n = parse_record(old)
+        if n and not find(n.pub_hex) then
+            table.insert(nodes, 1, n)
+            local c = ez.storage.get_pref("hn_ctr", "")
+            if c ~= "" then ez.storage.set_pref(ctr_key(n.pub_hex), c) end
+        end
+        save_nodes()
+        ez.storage.remove_pref("hn_node")
+        ez.storage.remove_pref("hn_ctr")
     end
 end
 
-local function next_counter(at_least)
-    local last = tonumber(ez.storage.get_pref("hn_ctr", "0")) or 0
+local function next_counter(pub_hex, at_least)
+    local k = ctr_key(pub_hex)
+    local last = tonumber(ez.storage.get_pref(k, "0")) or 0
     local now = (ez.system.get_time_unix() or 0)
     now = now > 1577836800 and now * 1000 or 0
     local c = math.max(last + 1, now, at_least or 0)
-    ez.storage.set_pref("hn_ctr", tostring(c))
+    ez.storage.set_pref(k, tostring(c))
     return c
 end
 
@@ -128,6 +177,13 @@ local function send_frame(frame, ip)
     return send_mesh(frame), "mesh"
 end
 
+-- Accepts a node record, a pubkey hex string or nil (first paired node).
+local function resolve(target)
+    if target == nil then return nodes[1] end
+    if type(target) == "string" then return find(target:lower()) end
+    return target
+end
+
 --- Parses "k=v k=v" status text into a table.
 --- @function parse_kv(text)
 function M.parse_kv(text)
@@ -154,26 +210,31 @@ local function handle_info(buf, ip)
         local prev = discovered[info.pub_hex]
         if not prev or (ip and not prev.ip) then discovered[info.pub_hex] = info end
     end
-    -- Learn a new LAN address of our own node.
-    if node and info.pub_hex == node.pub_hex and ip and node.ip ~= ip then
-        node.ip = ip
-        save_node()
+    -- Learn a new LAN address of one of our nodes.
+    local n = find(info.pub_hex)
+    if n and ip and n.ip ~= ip then
+        n.ip = ip
+        save_nodes()
     end
+end
+
+local function pending_key(node_pub, counter)
+    return node_pub:sub(1, 4) .. string.pack("<I8", counter)
 end
 
 local function handle_resp(buf)
     if #buf < 52 then return end
     local my = ez.mesh.get_public_key()
     if not my or buf:sub(5, 12) ~= my:sub(1, 8) then return end
-    local counter = string.unpack("<I8", buf, 17)
-    local p = pending[counter]
-    if not p or buf:sub(13, 16) ~= p.node_pub:sub(1, 4) then return end
+    local pk = buf:sub(13, 16) .. buf:sub(17, 24)
+    local p = pending[pk]
+    if not p then return end
     local plain = ez.crypto.aes_gcm_decrypt(p.key, buf:sub(25, 36), buf:sub(37), buf:sub(1, 24))
     if not plain or #plain < 1 then return end
-    pending[counter] = nil
+    pending[pk] = nil
     local status, body = plain:byte(1), plain:sub(2)
     if status == M.ST_REPLAY and #body == 8 and not p.resynced then
-        -- Our counter store is behind the node's; retry once above it.
+        -- Our counter for this node is behind its record; retry once above it.
         local last = string.unpack("<I8", body)
         p.resynced = true
         M._send(p, last + 1)
@@ -198,16 +259,18 @@ local function poll()
         end
     end
     local now = ez.system.millis()
-    for c, p in pairs(pending) do
-        if now >= p.deadline then
-            if p.tries > 0 then
-                p.tries = p.tries - 1
-                pending[c] = nil
-                M._send(p)
-            else
-                pending[c] = nil
-                p.cb(nil, "no answer from the home node")
-            end
+    local expired = {}
+    for k, p in pairs(pending) do
+        if now >= p.deadline then expired[#expired + 1] = k end
+    end
+    for _, k in ipairs(expired) do
+        local p = pending[k]
+        pending[k] = nil
+        if p.tries > 0 then
+            p.tries = p.tries - 1
+            M._send(p)
+        else
+            p.cb(nil, "no answer from the home node")
         end
     end
 end
@@ -216,7 +279,7 @@ end
 -- Requests
 
 function M._send(p, at_least)
-    local counter = next_counter(at_least)
+    local counter = next_counter(hex(p.node_pub), at_least)
     local my = ez.mesh.get_public_key()
     local nonce = ez.crypto.random_bytes(12)
     local aad
@@ -233,14 +296,11 @@ function M._send(p, at_least)
     end
     p.via = via
     p.deadline = ez.system.millis() + (via == "lan" and LAN_TIMEOUT_MS or MESH_TIMEOUT_MS)
-    pending[counter] = p
+    pending[pending_key(p.node_pub, counter)] = p
 end
 
---- Sends one admin command line to `target` (default: the paired node).
---- cb(status, body): status nil on timeout / send error (body = reason).
---- @function request(text, cb, target)
-function M.request(text, cb, target)
-    target = target or node
+-- Sends one sealed frame; `pair` selects the PAIR_REQ frame type.
+local function send_request(text, cb, target, pair)
     if not target then cb(nil, "not paired"); return end
     if ez.identity and ez.identity.is_locked and ez.identity.is_locked() then
         cb(nil, "identity locked"); return
@@ -250,15 +310,26 @@ function M.request(text, cb, target)
     local ip = lan_ok() and target.ip or nil
     M._send({
         cb = cb, key = key, text = text, node_pub = target.pub, ip = ip,
-        pair = text == "pair" and target ~= node, tries = ip and 2 or 0,
+        pair = pair, tries = ip and 2 or 0,
     })
+end
+
+--- Sends one admin command line to `target`: a node record from
+--- get_nodes(), a pubkey hex string, or nil for the first paired node.
+--- cb(status, body): status nil on timeout / send error (body = reason).
+--- @function request(text, cb, target)
+function M.request(text, cb, target)
+    local n = resolve(target)
+    if target ~= nil and not n and type(target) == "table" then n = target end
+    send_request(text, cb, n, false)
 end
 
 -- ---------------------------------------------------------------------------
 -- Discovery and pairing
 
 --- Asks every home node in reach (LAN broadcast and the mesh) to identify
---- itself. cb(list) after `ms` (default 2500).
+--- itself. cb(list) after `ms` (default 2500). Each entry has
+--- `mine = true` when this device is already paired with it.
 --- @function discover(cb, ms)
 function M.discover(cb, ms)
     discovered = {}
@@ -266,12 +337,17 @@ function M.discover(cb, ms)
     local req = MAGIC .. string.char(T_INFO_REQ)
     if ensure_udp() then
         ez.net.udp_send(udp, "255.255.255.255", PORT, req)
-        if node and node.ip then ez.net.udp_send(udp, node.ip, PORT, req) end
+        for _, n in ipairs(nodes) do
+            if n.ip then ez.net.udp_send(udp, n.ip, PORT, req) end
+        end
     end
     send_mesh(req)
     ez.system.set_timer(ms or 2500, function()
         local list = {}
-        for _, n in pairs(discovered) do list[#list + 1] = n end
+        for _, n in pairs(discovered) do
+            n.mine = find(n.pub_hex) ~= nil
+            list[#list + 1] = n
+        end
         table.sort(list, function(a, b) return a.name < b.name end)
         discover_cb = nil
         cb(list)
@@ -286,7 +362,10 @@ function M.probe(ip, cb)
     if ensure_udp() then ez.net.udp_send(udp, ip, PORT, MAGIC .. string.char(T_INFO_REQ)) end
     ez.system.set_timer(1500, function()
         local list = {}
-        for _, n in pairs(discovered) do list[#list + 1] = n end
+        for _, n in pairs(discovered) do
+            n.mine = find(n.pub_hex) ~= nil
+            list[#list + 1] = n
+        end
         discover_cb = nil
         cb(list)
     end)
@@ -300,45 +379,78 @@ function M.confirm_code(node_pub)
     return string.format("%06d", v % 1000000)
 end
 
---- One pairing attempt. cb(state, text): state "paired", "pending" (text
---- = code), or "error". The caller repeats while pending.
+local function role_from(body)
+    if body:find("owner", 1, true) then return "o" end
+    if body:find("admin", 1, true) then return "a" end
+    return nil
+end
+
+--- One pairing attempt with a discovered node (adds it to the list on
+--- success; also works for a node already in the list). cb(state, text):
+--- state "paired", "pending" (text = code), or "error". The caller
+--- repeats while pending.
 --- @function pair_step(info, cb)
 function M.pair_step(info, cb)
-    local target = { pub = info.pub, pub_hex = info.pub_hex, ip = info.ip, name = info.name }
-    M.request("pair", function(status, body)
+    local existing = find(info.pub_hex)
+    if not existing and #nodes >= M.MAX_NODES then
+        cb("error", "too many home nodes paired"); return
+    end
+    local target = existing or { pub = info.pub, pub_hex = info.pub_hex, ip = info.ip, name = info.name }
+    send_request("pair", function(status, body)
         if status == M.ST_OK then
-            node = target
-            save_node()
+            body = ascii(body)
+            target.role = role_from(body) or target.role
+            if info.ip then target.ip = info.ip end
+            if not find(target.pub_hex) then nodes[#nodes + 1] = target end
+            save_nodes()
             changed()
             cb("paired", body)
-            M.sync_contacts()
+            M.sync_contacts(nil, target)
         elseif status == M.ST_PENDING then
             cb("pending", body)
         else
             cb("error", ascii(body))
         end
-    end, target)
+    end, target, true)
 end
 
---- Forget the node locally (and ask it to unpair when `remote`).
---- @function forget(remote, cb)
-function M.forget(remote, cb)
+--- Forget one node locally (and ask it to unpair when `remote`; the
+--- node then forgets every admin key, so only the owner may do that).
+--- `target` as in request(); nil = first node.
+--- @function forget(remote, cb, target)
+function M.forget(remote, cb, target)
+    local n = resolve(target)
     local function done()
-        node = nil
-        last_status = nil
-        save_node()
+        if n then
+            local _, i = find(n.pub_hex)
+            if i then table.remove(nodes, i) end
+            ez.storage.remove_pref(ctr_key(n.pub_hex))
+        end
+        save_nodes()
         changed()
         if cb then cb() end
     end
-    if remote and node then M.request("unpair", function() done() end) else done() end
+    if remote and n then send_request("unpair", function() done() end, n, false) else done() end
 end
 
---- Return the paired node record {pub, pub_hex, ip, name} or nil; treat as read-only.
---- @function get_node()
-function M.get_node() return node end
---- Return the last parsed status table or nil before refresh.
---- @function get_status()
-function M.get_status() return last_status end
+--- Paired node records { pub, pub_hex, ip, name, role, status }, in
+--- pairing order. Treat as read-only.
+--- @function get_nodes()
+function M.get_nodes() return nodes end
+
+--- First paired node record or nil (callers that need any one node).
+--- @function get_node(pub_hex)
+function M.get_node(pub_hex)
+    if pub_hex then return find(pub_hex:lower()) end
+    return nodes[1]
+end
+
+--- Last parsed status table of `target` (default first node) or nil.
+--- @function get_status(target)
+function M.get_status(target)
+    local n = resolve(target)
+    return n and n.status or nil
+end
 
 --- Firmware build of this T-Deck, "<version>+<sha7>", same shape the home
 --- node reports. nil when the build has no version stamp.
@@ -353,27 +465,65 @@ function M.own_version()
     return info.version
 end
 
---- Request paired-node status and version asynchronously; update cached status. cb receives numeric status (nil on transport failure), raw body.
---- @function refresh(cb)
-function M.refresh(cb)
-    M.request("status", function(status, body)
+-- Runs fn(node, done) for each node in turn; final() after the last.
+local function each_node(list, fn, final)
+    local i = 0
+    local function nxt()
+        i = i + 1
+        if i > #list then if final then final() end return end
+        fn(list[i], nxt)
+    end
+    nxt()
+end
+
+local function copy_nodes()
+    local t = {}
+    for i, n in ipairs(nodes) do t[i] = n end
+    return t
+end
+
+local function refresh_one(n, cb)
+    send_request("status", function(status, body)
         if status == M.ST_OK then
-            last_status = M.parse_kv(ascii(body))
+            n.status = M.parse_kv(ascii(body))
             changed()
             -- Firmware before the `version` command answers with an error;
             -- fw then stays "old" so the screen can say so.
-            M.request("version", function(vst, vbody)
-                if not last_status then return end
-                if vst == M.ST_OK then
-                    last_status.fw = M.parse_kv(ascii(vbody)).fw
-                elseif vst ~= nil then
-                    last_status.fw = "old"
+            send_request("version", function(vst, vbody)
+                if n.status then
+                    if vst == M.ST_OK then
+                        n.status.fw = M.parse_kv(ascii(vbody)).fw
+                    elseif vst ~= nil then
+                        n.status.fw = "old"
+                    end
+                    changed()
                 end
-                changed()
-            end)
+                if cb then cb(status, body) end
+            end, n, false)
+            return
         end
+        n.status_error = ascii(body)
+        changed()
         if cb then cb(status, body) end
-    end)
+    end, n, false)
+end
+
+--- Request status and version of `target` (default: every paired node,
+--- one after the other) and cache it on the node record. cb receives
+--- the numeric status (nil on transport failure) and raw body of the
+--- last node asked.
+--- @function refresh(cb, target)
+function M.refresh(cb, target)
+    if target ~= nil then
+        local n = resolve(target)
+        if not n then if cb then cb(nil, "not paired") end return end
+        refresh_one(n, cb)
+        return
+    end
+    local last_st, last_body = nil, "not paired"
+    each_node(copy_nodes(), function(n, nxt)
+        refresh_one(n, function(st, body) last_st, last_body = st, body; nxt() end)
+    end, function() if cb then cb(last_st, last_body) end end)
 end
 
 -- ---------------------------------------------------------------------------
@@ -398,17 +548,34 @@ local function contact_bitmap()
     return table.concat(out)
 end
 
---- Send the saved-contact bitmap to the paired node. Optional cb receives numeric status and raw body.
---- @function sync_contacts(cb)
-function M.sync_contacts(cb)
-    if not node then return end
-    M.request("contacts " .. contact_bitmap(), function(status, body)
-        if status ~= M.ST_OK then
-            M.last_error = "contact sync: " .. ascii(body)
-            ez.log("[home] " .. M.last_error)
+-- Mailbox commands are owner-only on the node; a "denied" reply marks
+-- the node as one we administer but do not own.
+local function note_denied(n, status)
+    if status == M.ST_DENIED and n.role ~= "a" then
+        n.role = "a"
+        save_nodes()
+        changed()
+    end
+end
+
+--- Send the saved-contact bitmap to `target` (default: every node we
+--- own or whose role is unknown). Optional cb(status, body) per node.
+--- @function sync_contacts(cb, target)
+function M.sync_contacts(cb, target)
+    local list = target ~= nil and { resolve(target) } or copy_nodes()
+    local bitmap = contact_bitmap()
+    for _, n in ipairs(list) do
+        if target ~= nil or n.role ~= "a" then
+            send_request("contacts " .. bitmap, function(status, body)
+                note_denied(n, status)
+                if status ~= M.ST_OK and status ~= M.ST_DENIED then
+                    M.last_error = "contact sync: " .. ascii(body)
+                    ez.log("[home] " .. M.last_error)
+                end
+                if cb then cb(status, body, n) end
+            end, n, false)
         end
-        if cb then cb(status, body) end
-    end)
+    end
 end
 
 -- Feeds one stored raw MeshCore packet into the normal receive path.
@@ -437,6 +604,15 @@ local function inject(raw)
     return true
 end
 
+-- Returns true the first time a mailbox id is seen.
+local function first_seen(id)
+    if seen_ids[id] then return false end
+    seen_ids[id] = true
+    seen_order[#seen_order + 1] = id
+    if #seen_order > SEEN_IDS_MAX then seen_ids[table.remove(seen_order, 1)] = nil end
+    return true
+end
+
 local function parse_collect(body)
     if #body < 3 then return 0, {} end
     local remaining, n = string.unpack("<I2B", body)
@@ -451,76 +627,121 @@ local function parse_collect(body)
     return remaining, entries
 end
 
---- Collects every stored DM. cb(count, err) when done.
---- @function collect(cb)
-function M.collect(cb)
-    if not node then if cb then cb(0, "not paired") end return end
-    if collecting then if cb then cb(0, "already collecting") end return end
-    collecting = true
+-- Collects every stored DM from one node. cb(injected, err).
+local function collect_one(n, cb)
+    if n.collecting then cb(0, "already collecting"); return end
+    n.collecting = true
     local total = 0
     local function finish(err)
-        collecting = false
-        if err then M.last_error = err end
+        n.collecting = false
         changed()
-        if cb then cb(total, err) end
+        cb(total, err)
     end
     local function step()
-        local n = (lan_ok() and node.ip) and COLLECT_LAN or 1
-        M.request("collect " .. n, function(status, body)
+        local count = (lan_ok() and n.ip) and COLLECT_LAN or 1
+        send_request("collect " .. count, function(status, body)
+            note_denied(n, status)
             if status ~= M.ST_OK then finish(ascii(body)); return end
             local remaining, entries = parse_collect(body)
             if #entries == 0 then finish(nil); return end
             local ids = {}
             for _, e in ipairs(entries) do
-                inject(e.raw)
+                -- A linked node may hand over a packet another node
+                -- already delivered; ack it without showing it twice.
+                if first_seen(e.id) and inject(e.raw) then total = total + 1 end
                 ids[#ids + 1] = e.id
             end
-            total = total + #entries
-            M.request("ack " .. table.concat(ids, " "), function(st2, b2)
+            send_request("ack " .. table.concat(ids, " "), function(st2, b2)
                 if st2 ~= M.ST_OK then finish(ascii(b2)); return end
-                if last_status then last_status.mbox = tostring(remaining) end
+                if n.status then n.status.mbox = tostring(remaining) end
                 if remaining > 0 then step() else finish(nil) end
-            end)
-        end)
+            end, n, false)
+        end, n, false)
     end
     step()
 end
 
---- Tell the node we are around (or not). `back` returns the stored count
---- and starts a collection when there is anything waiting.
---- @function set_away(away, cb)
-function M.set_away(away, cb)
-    M.request(away and "away" or "back", function(status, body)
+--- Collects every stored DM from `target`, or from every node we own
+--- (or whose role is unknown) when target is nil, one node after the
+--- other. cb(count, err): count of new DMs; err is the last per-node
+--- error, prefixed with the node name when collecting from several.
+--- @function collect(cb, target)
+function M.collect(cb, target)
+    local list
+    if target ~= nil then
+        list = { resolve(target) }
+    else
+        list = {}
+        for _, n in ipairs(nodes) do if n.role ~= "a" then list[#list + 1] = n end end
+    end
+    if #list == 0 then if cb then cb(0, "no owned home node") end return end
+    local total, err = 0, nil
+    each_node(list, function(n, nxt)
+        collect_one(n, function(c, e)
+            total = total + c
+            if e then
+                err = (target == nil and #list > 1) and ((n.name or "?") .. ": " .. e) or e
+                M.last_error = err
+            end
+            nxt()
+        end)
+    end, function() if cb then cb(total, err) end end)
+end
+
+local function set_away_one(n, away, cb)
+    send_request(away and "away" or "back", function(status, body)
+        note_denied(n, status)
         if status == M.ST_OK then
             local kv = M.parse_kv(ascii(body))
-            last_status = last_status or {}
-            last_status.away = kv.away
-            last_status.mbox = kv.mbox
+            n.status = n.status or {}
+            n.status.away = kv.away
+            n.status.mbox = kv.mbox
             changed()
-            if not away and (tonumber(kv.mbox or "0") or 0) > 0 then M.collect() end
+            if not away and (tonumber(kv.mbox or "0") or 0) > 0 then M.collect(nil, n) end
         end
-        if cb then cb(status, body) end
-    end)
+        if cb then cb(status, body, n) end
+    end, n, false)
+end
+
+--- Tell `target` (default: every node we own or whose role is unknown)
+--- that we are around (or not). `back` returns the stored count and
+--- starts a collection from that node when there is anything waiting.
+--- cb(status, body, node) per node.
+--- @function set_away(away, cb, target)
+function M.set_away(away, cb, target)
+    if target ~= nil then
+        local n = resolve(target)
+        if n then set_away_one(n, away, cb) elseif cb then cb(nil, "not paired") end
+        return
+    end
+    for _, n in ipairs(copy_nodes()) do
+        if n.role ~= "a" then set_away_one(n, away, cb) end
+    end
 end
 
 local function heartbeat()
-    if not node then return end
+    if #nodes == 0 then return end
     local wifi = lan_ok()
-    if wifi and node.ip then
-        M.set_away(false)
-    elseif was_wifi and not wifi then
-        -- Leaving home: say so over the mesh while still in range. The
-        -- node's 15-minute timeout covers the case where this is lost.
-        M.set_away(true)
+    for _, n in ipairs(copy_nodes()) do
+        if n.role ~= "a" then
+            if wifi and n.ip then
+                set_away_one(n, false)
+            elseif was_wifi and not wifi then
+                -- Leaving home: say so over the mesh while still in range.
+                -- The node's 15-minute timeout covers the case where this
+                -- is lost.
+                set_away_one(n, true)
+            end
+        end
     end
     was_wifi = wifi
 end
 
---- Load pairing, install transport handlers and start periodic check-in/mailbox work. Called once at boot.
+--- Load pairings, install transport handlers and start periodic check-in/mailbox work. Called once at boot.
 --- @function init()
 function M.init()
     if poll_timer then return end
-    load_node()
+    load_nodes()
     poll_timer = ez.system.set_interval(100, poll)
     ez.bus.subscribe("mesh/packet", function(_, pkt)
         if pkt and pkt.payload_type == PAYLOAD_RAW_CUSTOM and pkt.payload
@@ -531,7 +752,7 @@ function M.init()
     -- Debounced: an import can fire contacts/changed many times.
     local sync_timer = nil
     ez.bus.subscribe("contacts/changed", function()
-        if not node then return end
+        if #nodes == 0 then return end
         if sync_timer then ez.system.cancel_timer(sync_timer) end
         sync_timer = ez.system.set_timer(3000, function()
             sync_timer = nil
@@ -543,16 +764,25 @@ function M.init()
     ez.system.set_timer(20000, heartbeat)
 end
 
+-- Test hook: reload pairings from prefs (exercises the migration).
+function M._reload() load_nodes(); changed() end
+
+
+--- @pref hn_nodes
+--- Paired nodes, ";"-separated pubkey|ip|name|role records; managed by pairing/forget.
+
+--- @pref hc_<id>
+--- Decimal request counter per node (id = first 8 hex of its pubkey); monotonically increased.
 
 --- @pref hn_node
---- Paired node pubkey|ip|name; managed by pairing/forget.
+--- Legacy single-node pairing; migrated into hn_nodes on first load, then cleared.
 
 --- @pref hn_ctr
---- Decimal request counter; monotonically increased and persisted.
+--- Legacy request counter; migrated into hc_<id> on first load, then cleared.
 
 --- @bus home_node/changed
 --- Pairing, status or mailbox state changed.
---- @payload Empty string; query get_node/get_status
+--- @payload Empty string; query get_nodes/get_status
 
 --- @bus mesh/packet
 --- A collected mailbox packet enters normal receive handling. This is not an authenticated-message event.

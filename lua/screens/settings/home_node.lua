@@ -1,12 +1,14 @@
 -- Settings -> Home node (issue #185).
 --
--- Unpaired: find home nodes (LAN broadcast + mesh) or probe a LAN
+-- List: every paired node with a one-line status, Collect from all,
+-- and Add a home node: find nodes (LAN broadcast + mesh) or probe a LAN
 -- address, then pair. Pairing shows a 6-digit code that must match the
 -- node's OLED; the user accepts on the node (PRG button) and this
 -- screen keeps asking until the node confirms.
 --
--- Paired: node status, repeat / RF-mute toggles, TX power, stored
--- message count, Collect now, Sync contacts, Unpair. All changes go
+-- Node detail (state.selected = pubkey hex): status, repeat / RF-mute
+-- toggles, TX power, stored message count, Collect now, Sync contacts,
+-- Unpair, Forget locally. Back returns to the list. All changes go
 -- through services.home_node's authenticated admin channel.
 
 local ui     = require("ezui")
@@ -23,6 +25,8 @@ function HomeNode.initial_state()
         message = nil,   -- result of the last action
         found   = nil,   -- discovery results
         pairing = nil,   -- { info, code, started }
+        selected = nil,  -- pubkey hex of the node shown in detail
+        adding  = nil,   -- true while the add-node section is open
     }
 end
 
@@ -36,7 +40,7 @@ function HomeNode:on_enter()
     self._sub = ez.bus.subscribe("home_node/changed", function()
         self:_set({})
     end)
-    if hn.get_node() and not hn.get_status() then self:_refresh() end
+    if hn.get_node() then self:_refresh() end
 end
 
 function HomeNode:on_exit()
@@ -49,21 +53,22 @@ local function reason(status, body)
     return (body or ""):gsub("[^\32-\126]", "?")
 end
 
-function HomeNode:_refresh()
-    self:_set({ busy = "Asking the node..." })
+-- Refreshes `target` (nil = every node).
+function HomeNode:_refresh(target)
+    self:_set({ busy = target and "Asking the node..." or "Asking the nodes..." })
     hn.refresh(function(status, body)
         self:_set({ busy = false,
                     message = status == hn.ST_OK and "Updated" or reason(status, body) })
-    end)
+    end, target)
 end
 
-function HomeNode:_command(text, label)
+function HomeNode:_command(target, text, label)
     self:_set({ busy = label or "Sending..." })
     hn.request(text, function(status, body)
         local msg = reason(status, body)
         self:_set({ busy = false, message = msg })
-        if status == hn.ST_OK then hn.refresh() end
-    end)
+        if status == hn.ST_OK then hn.refresh(nil, target) end
+    end, target)
 end
 
 function HomeNode:_discover()
@@ -97,8 +102,9 @@ function HomeNode:_pair_loop()
     hn.pair_step(p.info, function(state, text)
         if not self._alive or not self._state.pairing then return end
         if state == "paired" then
-            self:_set({ pairing = false, found = nil, message = "Paired with " .. p.info.name })
-            hn.refresh()
+            self:_set({ pairing = false, found = nil, adding = false,
+                        message = "Paired with " .. p.info.name })
+            hn.refresh(nil, p.info.pub_hex)
         elseif state == "pending" then
             p.code = text
             self:_set({ pairing = p })
@@ -124,7 +130,7 @@ local function note(text)
         ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 end
 
-function HomeNode:_build_unpaired(state, c)
+function HomeNode:_build_add(state, c)
     if state.pairing then
         local p = state.pairing
         c[#c + 1] = heading("Pairing with " .. p.info.name)
@@ -143,8 +149,7 @@ function HomeNode:_build_unpaired(state, c)
         end })
         return
     end
-    c[#c + 1] = note("Pair this device with an ezOS home node to manage it " ..
-        "and to collect DMs it stored while you were away.")
+    c[#c + 1] = heading("Add a home node")
     c[#c + 1] = ui.list_item({ title = "Find home nodes",
         subtitle = "LAN broadcast and mesh", on_press = function() self:_discover() end })
     c[#c + 1] = ui.list_item({ title = "Enter LAN address...",
@@ -153,18 +158,65 @@ function HomeNode:_build_unpaired(state, c)
         c[#c + 1] = heading("Found")
         for _, n in ipairs(state.found) do
             local sub = (n.ip or "via mesh") ..
-                (n.paired and (n.pair_window and " | pairing open" or " | paired") or " | unpaired")
+                (n.mine and " | yours" or
+                 n.paired and (n.pair_window and " | pairing open" or " | paired") or " | unpaired")
             c[#c + 1] = ui.list_item({ title = n.name ~= "" and n.name or n.pub_hex:sub(1, 8),
                 subtitle = sub, on_press = function() self:_start_pair(n) end })
         end
     end
 end
 
-function HomeNode:_build_paired(state, c)
-    local node = hn.get_node()
-    local st = hn.get_status() or {}
+local function role_text(node)
+    return node.role == "o" and "owner" or node.role == "a" and "admin" or "role ?"
+end
+
+function HomeNode:_build_list(state, c)
+    local nodes = hn.get_nodes()
+    if #nodes == 0 then
+        c[#c + 1] = note("Pair this device with one or more ezOS home nodes to " ..
+            "manage them and to collect DMs they stored while you were away.")
+    else
+        c[#c + 1] = heading("Paired nodes")
+        for _, n in ipairs(nodes) do
+            local st = n.status
+            local sub = (n.ip or "mesh only") .. " | " .. role_text(n)
+            if st and st.rx then
+                sub = sub .. " | mbox " .. (st.mbox or "?") .. " | link " .. (st.link or "?")
+            elseif n.status_error then
+                sub = sub .. " | " .. n.status_error
+            end
+            local pub_hex = n.pub_hex
+            c[#c + 1] = ui.list_item({ title = n.name ~= "" and n.name or pub_hex:sub(1, 8),
+                subtitle = sub, on_press = function()
+                    self:_set({ selected = pub_hex, message = nil })
+                end })
+        end
+        c[#c + 1] = ui.list_item({ title = "Refresh all", on_press = function() self:_refresh() end })
+        c[#c + 1] = ui.list_item({ title = "Collect from all", subtitle = "Fetch stored DMs",
+            on_press = function()
+                self:_set({ busy = "Collecting..." })
+                hn.collect(function(n, err)
+                    self:_set({ busy = false, message = err and ("Collect: " .. err) or
+                        (n .. " message(s) collected") })
+                    hn.refresh()
+                end)
+            end })
+    end
+    if state.adding or state.pairing or #nodes == 0 then
+        self:_build_add(state, c)
+    elseif #nodes < hn.MAX_NODES then
+        c[#c + 1] = ui.list_item({ title = "Add a home node", on_press = function()
+            self:_set({ adding = true, message = nil })
+        end })
+    end
+end
+
+function HomeNode:_build_node(state, c, node)
+    local target = node.pub_hex
+    local st = node.status or {}
     c[#c + 1] = heading(node.name ~= "" and node.name or node.pub_hex:sub(1, 8))
-    c[#c + 1] = note(string.format("%s | id %s", node.ip or "mesh only", node.pub_hex:sub(1, 8)))
+    c[#c + 1] = note(string.format("%s | id %s | %s", node.ip or "mesh only",
+        node.pub_hex:sub(1, 8), role_text(node)))
     if st.rx then
         c[#c + 1] = note(string.format("rx %s  tx %s  nodes %s  rssi %s  link %s  wifi %s",
             st.rx, st.tx or "?", st.nodes or "?", st.rssi or "?", st.link or "?", st.wifi or "?"))
@@ -191,8 +243,8 @@ function HomeNode:_build_paired(state, c)
             hn.collect(function(n, err)
                 self:_set({ busy = false, message = err and ("Collect: " .. err) or
                     (n .. " message(s) collected") })
-                hn.refresh()
-            end)
+                hn.refresh(nil, target)
+            end, target)
         end })
     c[#c + 1] = ui.list_item({ title = "Sync contacts",
         subtitle = "Send contact hashes for the mailbox filter",
@@ -200,44 +252,50 @@ function HomeNode:_build_paired(state, c)
             self:_set({ busy = "Syncing..." })
             hn.sync_contacts(function(status, body)
                 self:_set({ busy = false, message = reason(status, body) })
-            end)
+            end, target)
         end })
 
     c[#c + 1] = heading("Radio")
     c[#c + 1] = ui.padding({ 2, 6, 2, 6 }, ui.toggle("Repeat", st["repeat"] ~= "off", {
-        on_change = function(v) self:_command(v and "repeat on" or "repeat off") end }))
+        on_change = function(v) self:_command(target, v and "repeat on" or "repeat off") end }))
     c[#c + 1] = ui.padding({ 2, 6, 2, 6 }, ui.toggle("Mute RF receive (bench)", st.rfmute == "on", {
-        on_change = function(v) self:_command(v and "rfmute on" or "rfmute off") end }))
+        on_change = function(v) self:_command(target, v and "rfmute on" or "rfmute off") end }))
     c[#c + 1] = ui.list_item({ title = "TX power", subtitle = (st.txpower or "?") .. " dBm",
         on_press = function()
             dialog.prompt({ title = "TX power", message = "dBm, -9 to 22",
                             value = st.txpower or "22" }, function(v)
                 local n = tonumber(v)
-                if n then self:_command("txpower " .. math.floor(n)) end
+                if n then self:_command(target, "txpower " .. math.floor(n)) end
             end)
         end })
 
     c[#c + 1] = heading("Node")
-    c[#c + 1] = ui.list_item({ title = "Refresh status", on_press = function() self:_refresh() end })
+    c[#c + 1] = ui.list_item({ title = "Refresh status", on_press = function() self:_refresh(target) end })
     c[#c + 1] = ui.list_item({ title = "Reboot node", on_press = function()
         dialog.confirm({ title = "Reboot node?", message = "The node restarts in a few seconds." },
-            function() self:_command("reboot") end)
+            function() self:_command(target, "reboot") end)
     end })
-    c[#c + 1] = ui.list_item({ title = "Unpair", subtitle = "Forget this node and clear its mailbox",
-        on_press = function()
-            dialog.confirm({ title = "Unpair?", message =
-                "The node forgets all admin keys and stored messages." }, function()
-                self:_set({ busy = "Unpairing..." })
-                hn.forget(true, function()
-                    self:_set({ busy = false, message = "Unpaired" })
+    if node.role ~= "a" then
+        c[#c + 1] = ui.list_item({ title = "Unpair", subtitle = "Node forgets ALL admins and mail",
+            on_press = function()
+                dialog.confirm({ title = "Unpair?", message =
+                    "The node forgets every admin key (also other devices) " ..
+                    "and stored messages." }, function()
+                    self:_set({ busy = "Unpairing..." })
+                    hn.forget(true, function()
+                        self:_set({ busy = false, selected = false, message = "Unpaired" })
+                    end, target)
                 end)
-            end)
-        end })
+            end })
+    end
     c[#c + 1] = ui.list_item({ title = "Forget locally",
-        subtitle = "Use when the node is gone or was reset",
+        subtitle = "Remove from this T-Deck only",
         on_press = function()
-            hn.forget(false)
-            self:_set({ message = "Forgotten" })
+            dialog.confirm({ title = "Forget node?", message =
+                "This T-Deck stops using the node. The node keeps its admin list." }, function()
+                hn.forget(false, nil, target)
+                self:_set({ selected = false, message = "Forgotten" })
+            end)
         end })
 end
 
@@ -250,19 +308,34 @@ function HomeNode:build(state)
         c[#c + 1] = ui.padding({ 6, 8, 2, 8 },
             ui.text_widget(state.message, { wrap = true, font = "ark12" }))
     end
-    if hn.get_node() then
-        self:_build_paired(state, c)
+    local node = state.selected and hn.get_node(state.selected)
+    if node then
+        self:_build_node(state, c, node)
     else
-        self:_build_unpaired(state, c)
+        self:_build_list(state, c)
     end
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Home node", { back = true }),
+        ui.title_bar(node and "Home node" or "Home nodes", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, c)),
     })
 end
 
 function HomeNode:handle_key(key)
-    if key.special == "BACKSPACE" or key.special == "ESCAPE" then return "pop" end
+    if key.special == "BACKSPACE" or key.special == "ESCAPE" then
+        -- Back steps out of the node detail, a running pairing or the
+        -- add section before leaving the screen.
+        if self._state.selected and hn.get_node(self._state.selected) then
+            self:set_state({ selected = false, message = nil })
+            return "handled"
+        elseif self._state.pairing then
+            self:set_state({ pairing = false, message = "Pairing cancelled" })
+            return "handled"
+        elseif self._state.adding then
+            self:set_state({ adding = false, found = false })
+            return "handled"
+        end
+        return "pop"
+    end
     return nil
 end
 
