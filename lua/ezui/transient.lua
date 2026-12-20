@@ -16,22 +16,29 @@ local transient = {}
 
 local _store = {}
 
+--- Save.
+--- @function save(key, data)
 function transient.save(key, data)
     _store[key] = data
 end
 
+--- Load.
+--- @function load(key, default)
 function transient.load(key, default)
     local v = _store[key]
     if v == nil then return default end
     return v
 end
 
+--- Clear.
+--- @function clear(key)
 function transient.clear(key)
     _store[key] = nil
 end
 
--- Drop every cached entry — useful during development / from tests
--- where the module ends up reloaded via hot-reload.
+--- Drop every cached entry — useful during development / from tests
+--- where the module ends up reloaded via hot-reload.
+--- @function reset()
 function transient.reset()
     _store = {}
 end

@@ -109,6 +109,8 @@ local TOAST_DURATION_MS         = 4000
 local TOAST_STICKY_DURATION_MS  = 8000
 local TOAST_HEIGHT_DEFAULT      = 36
 
+--- Show toast.
+--- @function show_toast(notif)
 function screen.show_toast(notif)
     if not notif or not notif.title then return end
     local now = ez.system.millis()
@@ -133,6 +135,8 @@ function screen.show_toast(notif)
     screen.dirty = true
 end
 
+--- Dismiss toast.
+--- @function dismiss_toast()
 function screen.dismiss_toast()
     if screen.toast then
         screen.toast = nil
@@ -288,14 +292,17 @@ end
 -- Status polling
 -- ---------------------------------------------------------------------------
 
--- Returns the usable screen area (minus global status bar) for the given
--- screen instance. Screens can opt out via a truthy `fullscreen` field.
+--- Returns the usable screen area (minus global status bar) for the given
+--- screen instance. Screens can opt out via a truthy `fullscreen` field.
+--- @function content_area(inst)
 function screen.content_area(inst)
     local top = theme.STATUS_H
     if inst and inst._def and inst._def.fullscreen then top = 0 end
     return 0, top, theme.SCREEN_W, theme.SCREEN_H - top
 end
 
+--- Update status.
+--- @function update_status()
 function screen.update_status()
     local now = ez.system.millis()
     if now - screen.status_last < screen.status_interval then return end
@@ -412,8 +419,9 @@ end
 -- Screen instance creation
 -- ---------------------------------------------------------------------------
 
--- Create a screen instance. screen_def is the screen's module table.
--- initial_state is the starting state table.
+--- Create a screen instance. screen_def is the screen's module table.
+--- initial_state is the starting state table.
+--- @function create(screen_def, initial_state)
 function screen.create(screen_def, initial_state)
     local inst = {
         title   = screen_def.title or "",
@@ -434,6 +442,9 @@ function screen.create(screen_def, initial_state)
     -- immediately. Widget-internal state (scroll offset, cursor, dropdown
     -- open flag) is carried over by _persist_state, so rebuilding while
     -- editing is safe.
+--- Merge partial state, rebuild the tree and schedule redraw.
+--- @function instance:set_state(partial)
+--- @param partial Table of fields to merge; omitted fields remain unchanged
     function inst:set_state(partial)
         for k, v in pairs(partial) do
             self._state[k] = v
@@ -443,6 +454,9 @@ function screen.create(screen_def, initial_state)
     end
 
     -- Get current state
+--- Return the live state table.
+--- @function instance:get_state()
+--- @return Current state table
     function inst:get_state()
         return self._state
     end
@@ -487,6 +501,8 @@ local function play_transition(event)
     if ok then ui_sounds.play(event) end
 end
 
+--- Push.
+--- @function push(inst)
 function screen.push(inst)
     if not inst then
         ez.log("[Screen] Error: push nil")
@@ -512,6 +528,8 @@ function screen.push(inst)
     play_transition("transition_up")
 end
 
+--- Pop.
+--- @function pop()
 function screen.pop()
     if #screen.stack <= 1 then return end  -- Never pop the last (root) screen
     local inst = table.remove(screen.stack)
@@ -536,6 +554,8 @@ function screen.pop()
     screen.dirty = true
 end
 
+--- Replace.
+--- @function replace(inst)
 function screen.replace(inst)
     if #screen.stack > 0 then
         local old = table.remove(screen.stack)
@@ -547,15 +567,21 @@ function screen.replace(inst)
     screen.push(inst)
 end
 
+--- Peek.
+--- @function peek()
 function screen.peek()
     if #screen.stack == 0 then return nil end
     return screen.stack[#screen.stack]
 end
 
+--- Depth.
+--- @function depth()
 function screen.depth()
     return #screen.stack
 end
 
+--- Invalidate.
+--- @function invalidate()
 function screen.invalidate()
     screen.dirty = true
 end
@@ -571,10 +597,11 @@ end
 screen.last_pop_time = 0
 screen.pop_cooldown_ms = 500
 
--- Wakelock API: any non-nil tag in screen._wakelocks pins the idle
--- ladder at stage 0. Use this for foreground actions that need the
--- display alive (file transfers in progress, audio recording, etc.).
--- Releasing the same tag clears it; the next idle tick re-evaluates.
+--- Wakelock API: any non-nil tag in screen._wakelocks pins the idle
+--- ladder at stage 0. Use this for foreground actions that need the
+--- display alive (file transfers in progress, audio recording, etc.).
+--- Releasing the same tag clears it; the next idle tick re-evaluates.
+--- @function acquire_wakelock(tag)
 function screen.acquire_wakelock(tag)
     if not tag then return end
     screen._wakelocks[tag] = true
@@ -585,6 +612,8 @@ function screen.acquire_wakelock(tag)
     end
 end
 
+--- Release wakelock.
+--- @function release_wakelock(tag)
 function screen.release_wakelock(tag)
     if not tag then return end
     -- Releasing a tag that was never acquired must be a no-op: file
@@ -635,12 +664,13 @@ local function _restore_brightness()
     end
 end
 
--- Reset the idle timer and, if the screensaver is currently up,
--- dismiss it. Returns true when the screensaver was just dismissed
--- so the caller can swallow the originating event (key or touch) --
--- a tap that wakes the device should not also activate whatever sat
--- under the overlay. Called from the keyboard path here and from
--- ezui/touch_input.lua's on_down/move/up.
+--- Reset the idle timer and, if the screensaver is currently up,
+--- dismiss it. Returns true when the screensaver was just dismissed
+--- so the caller can swallow the originating event (key or touch) --
+--- a tap that wakes the device should not also activate whatever sat
+--- under the overlay. Called from the keyboard path here and from
+--- ezui/touch_input.lua's on_down/move/up.
+--- @function notify_input()
 function screen.notify_input()
     screen.last_input_time = ez.system.millis()
     -- Any non-zero stage clamped the LCD backlight (stage 1 dim,
@@ -667,6 +697,8 @@ function screen.notify_input()
     return was_dim_or_off
 end
 
+--- Handle input.
+--- @function handle_input()
 function screen.handle_input()
     local key = ez.keyboard.read()
     if not key or not key.valid then return false end
@@ -839,6 +871,8 @@ end
 -- Rendering
 -- ---------------------------------------------------------------------------
 
+--- Render.
+--- @function render()
 function screen.render()
     if not screen.dirty then return end
 
@@ -912,6 +946,8 @@ end
 -- Main loop step (called every frame)
 -- ---------------------------------------------------------------------------
 
+--- Update.
+--- @function update()
 function screen.update()
     -- Wire up the notifications -> toast subscription on the first
     -- frame, when ez.bus is guaranteed to be live.

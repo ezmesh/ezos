@@ -120,8 +120,9 @@ local MAP_PALETTES = {
     },
 }
 
--- Returns the map palette/ink struct for the active theme. Falls back to dark
--- when a custom theme has been registered without a matching map palette.
+--- Returns the map palette/ink struct for the active theme. Falls back to dark
+--- when a custom theme has been registered without a matching map palette.
+--- @function map_palette()
 function theme.map_palette()
     return MAP_PALETTES[theme.name] or MAP_PALETTES.dark
 end
@@ -140,7 +141,8 @@ theme.ACCENT_PRESETS = {
 }
 for _, p in ipairs(theme.ACCENT_PRESETS) do p.color = c565(p.hex) end
 
--- Darken an RGB565 color by a factor (0-1)
+--- Darken an RGB565 color by a factor (0-1)
+--- @function darken_rgb565(color, factor)
 function theme.darken_rgb565(color, factor)
     factor = factor or 0.5
     local r = math.floor(math.floor(color / 2048) % 32 * factor)
@@ -149,9 +151,10 @@ function theme.darken_rgb565(color, factor)
     return r * 2048 + g * 32 + b
 end
 
--- Brighten an RGB565 color by a factor (>1). Channels clamp at their max
--- (31 for R/B, 63 for G) so strong factors won't wrap around into dim
--- colours.
+--- Brighten an RGB565 color by a factor (>1). Channels clamp at their max
+--- (31 for R/B, 63 for G) so strong factors won't wrap around into dim
+--- colours.
+--- @function brighten_rgb565(color, factor)
 function theme.brighten_rgb565(color, factor)
     factor = factor or 1.2
     local r = math.floor(math.floor(color / 2048) % 32 * factor)
@@ -163,11 +166,12 @@ function theme.brighten_rgb565(color, factor)
     return r * 2048 + g * 32 + b
 end
 
--- Resolve an RGB565 accent to { accent, deep, ink } in RGB565. Presets
--- use their exact board values; a custom colour gets a deep shade (55 %
--- of the way from INK) and an ink (accent hue at ~12 % brightness), then
--- the accent is lightened until it reaches 7:1 on INK and the ink is
--- darkened until it reaches 7:1 on the accent.
+--- Resolve an RGB565 accent to { accent, deep, ink } in RGB565. Presets
+--- use their exact board values; a custom colour gets a deep shade (55 %
+--- of the way from INK) and an ink (accent hue at ~12 % brightness), then
+--- the accent is lightened until it reaches 7:1 on INK and the ink is
+--- darkened until it reaches 7:1 on the accent.
+--- @function accent_triple(color)
 function theme.accent_triple(color)
     color = tonumber(color) or 0
     if color == 0 then color = theme.ACCENT_PRESETS[1].color end
@@ -189,8 +193,9 @@ function theme.accent_triple(color)
     return acc, deep, ink, nil
 end
 
--- Write the accent triple into the active palette, including every
--- legacy token that used to be blue/mint.
+--- Write the accent triple into the active palette, including every
+--- legacy token that used to be blue/mint.
+--- @function apply_accent(color)
 function theme.apply_accent(color)
     local acc, deep, ink = theme.accent_triple(color)
     if theme.name == "light" then
@@ -221,13 +226,15 @@ function theme.apply_accent(color)
     end
 end
 
--- Compatibility entry point: apply an RGB565 accent without saving it.
+--- Compatibility entry point: apply an RGB565 accent without saving it.
+--- @function set_accent(color)
 function theme.set_accent(color)
     theme.apply_accent(color)
 end
 
--- Save accent color preference and apply it everywhere: palette,
--- high-contrast pass and the contour wallpaper / boot splash colours.
+--- Save accent color preference and apply it everywhere: palette,
+--- high-contrast pass and the contour wallpaper / boot splash colours.
+--- @function save_accent(color)
 function theme.save_accent(color)
     ez.storage.set_pref("accent_color", color)
     theme.init(theme.name)
@@ -236,7 +243,8 @@ function theme.save_accent(color)
     if ok and screen.invalidate then screen.invalidate() end
 end
 
--- Pick an accent from a 24-bit hex value (e.g. 0x82C8FF) and persist it.
+--- Pick an accent from a 24-bit hex value (e.g. 0x82C8FF) and persist it.
+--- @function set_accent_hex(hex)
 function theme.set_accent_hex(hex)
     theme.save_accent(c565(hex))
 end
@@ -258,7 +266,8 @@ local function luminance(c)
     return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
 end
 
--- WCAG contrast ratio between two RGB565 colours (1..21).
+--- WCAG contrast ratio between two RGB565 colours (1..21).
+--- @function contrast(a, b)
 function theme.contrast(a, b)
     local la, lb = luminance(a), luminance(b)
     if la < lb then la, lb = lb, la end
@@ -279,9 +288,10 @@ local function blend(c, toward_white, t)
     return r * 2048 + g * 32 + b
 end
 
--- Move `fg` away from `bg` in small steps until the pair reaches
--- `ratio`. Keeps the hue recognisable where possible: a dark-theme
--- purple is lightened, a light-theme yellow is darkened.
+--- Move `fg` away from `bg` in small steps until the pair reaches
+--- `ratio`. Keeps the hue recognisable where possible: a dark-theme
+--- purple is lightened, a light-theme yellow is darkened.
+--- @function ensure_contrast(fg, bg, ratio)
 function theme.ensure_contrast(fg, bg, ratio)
     if theme.contrast(fg, bg) >= ratio then return fg end
     local toward_white = luminance(bg) < 0.5
@@ -324,7 +334,8 @@ local function apply_high_contrast()
     end
 end
 
--- Initialize with a palette name
+--- Initialize with a palette name
+--- @function init(name)
 function theme.init(name)
     name = name or "dark"
     local p = palettes[name]
@@ -340,22 +351,26 @@ function theme.init(name)
     if theme.hi_contrast then apply_high_contrast() end
 end
 
--- Get a color by semantic name
+--- Get a color by semantic name
+--- @function color(name)
 function theme.color(name)
     return palette[name] or 0xF81F -- Magenta = missing color
 end
 
--- Get the full palette table (for direct access)
+--- Get the full palette table (for direct access)
+--- @function colors()
 function theme.colors()
     return palette
 end
 
--- Register a custom palette
+--- Register a custom palette
+--- @function register(name, colors)
 function theme.register(name, colors)
     palettes[name] = colors
 end
 
--- Switch to a different palette at runtime
+--- Switch to a different palette at runtime
+--- @function set(name)
 function theme.set(name)
     theme.init(name)
 end
@@ -363,34 +378,41 @@ end
 -- Font helpers
 theme.FONT = FONTS
 
--- Measure text width in current font
+--- Measure text width in current font
+--- @function text_width(text)
 function theme.text_width(text)
     return ez.display.text_width(text)
 end
 
--- Get current font metrics
+--- Get current font metrics
+--- @function font_height()
 function theme.font_height()
     return ez.display.get_font_height()
 end
 
+--- Font width.
+--- @function font_width()
 function theme.font_width()
     return ez.display.get_font_width()
 end
 
--- Set the active font size, resetting the style axis to regular unless
--- a specific style is requested.
+--- Set the active font size, resetting the style axis to regular unless
+--- a specific style is requested.
+--- @function set_font(size, style)
 function theme.set_font(size, style)
     ez.display.set_font_size(size or "medium")
     ez.display.set_font_style(style or "regular")
 end
 
--- Set the style axis without touching size. Useful for rich-text runs that
--- share a size but flip between regular/bold/italic.
+--- Set the style axis without touching size. Useful for rich-text runs that
+--- share a size but flip between regular/bold/italic.
+--- @function set_font_style(style)
 function theme.set_font_style(style)
     ez.display.set_font_style(style or "regular")
 end
 
--- Create an RGB565 color from 0-255 components
+--- Create an RGB565 color from 0-255 components
+--- @function rgb(r, g, b)
 function theme.rgb(r, g, b)
     return ez.display.rgb(r, g, b)
 end
@@ -413,7 +435,8 @@ theme.METRICS = {
 theme.M = theme.METRICS.normal
 theme.text_size = "normal"
 
--- Apply "normal" or "large" without persisting.
+--- Apply "normal" or "large" without persisting.
+--- @function apply_text_size(size)
 function theme.apply_text_size(size)
     if size ~= "large" then size = "normal" end
     theme.text_size = size
@@ -424,7 +447,8 @@ function theme.apply_text_size(size)
     end
 end
 
--- Persist the text size (pref text_size) and apply it.
+--- Persist the text size (pref text_size) and apply it.
+--- @function set_text_size(size)
 function theme.set_text_size(size)
     ez.storage.set_pref("text_size", size == "large" and "large" or "normal")
     theme.apply_text_size(size)

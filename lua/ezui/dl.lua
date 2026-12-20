@@ -37,6 +37,8 @@ end })
 
 local ALIAS = { MINT = "ACCENT", MINT_INK = "ACCENT_INK", MINT_DEEP = "ACCENT_DEEP" }
 
+--- C.
+--- @function c(name)
 function dl.c(name)
     return theme.color(ALIAS[name] or name)
 end
@@ -56,6 +58,8 @@ local ROLES = {
     clock  = { "large", "regular" },  -- Spleen 16x32
 }
 
+--- Font.
+--- @function font(role)
 function dl.font(role)
     local r = ROLES[role] or ROLES.body
     theme.set_font(r[1], r[2])
@@ -65,8 +69,9 @@ end
 -- as missing glyphs. See util.charset for the mapping policy.
 dl.ascii = require("util.charset").ascii
 
--- Cozette (or Spleen 8x16 in Large text) drawn twice, 1 px apart, for
--- the 2 px "bold" strokes the counters use.
+--- Cozette (or Spleen 8x16 in Large text) drawn twice, 1 px apart, for
+--- the 2 px "bold" strokes the counters use.
+--- @function mono_bold(d, x, y, s, color)
 function dl.mono_bold(d, x, y, s, color)
     d.draw_text(x, y, s, color)
     d.draw_text(x + 1, y, s, color)
@@ -80,13 +85,16 @@ local LARGE_MONO_SUBS = {
     ["\u{2014}"] = "-", ["\u{2019}"] = "'", ["\u{00D7}"] = "x",
     ["\u{2039}"] = "<", ["\u{203A}"] = ">",
 }
+--- Mono text.
+--- @function mono_text(s)
 function dl.mono_text(s)
     if theme.text_size ~= "large" then return s end
     for k, v in pairs(LARGE_MONO_SUBS) do s = s:gsub(k, v) end
     return s
 end
 
--- Width of a mono string in the active size.
+--- Width of a mono string in the active size.
+--- @function mono_w(s)
 function dl.mono_w(s)
     dl.font("mono")
     return theme.text_width(s)
@@ -110,7 +118,8 @@ local function cut_for(r)
     return CUTS[1]
 end
 
--- Filled box with stepped corners. `r` is 0, 1, 2 or 5.
+--- Filled box with stepped corners. `r` is 0, 1, 2 or 5.
+--- @function box(d, x, y, w, h, r, color)
 function dl.box(d, x, y, w, h, r, color)
     local cut = cut_for(r)
     if not cut or w < 12 or h < 12 then
@@ -141,11 +150,12 @@ local function box_insets(w, h, r)
     end
 end
 
--- Stepped outline of thickness `t` (1 or 2): outer box in `color`,
--- interior in `fill`. The interior is the outer shape eroded by `t` px
--- (4-connected), so every corner step keeps a `t` px border in `color`;
--- insetting a second stepped box by `t` instead left the 5 px corner
--- with rows where the fill touched the background.
+--- Stepped outline of thickness `t` (1 or 2): outer box in `color`,
+--- interior in `fill`. The interior is the outer shape eroded by `t` px
+--- (4-connected), so every corner step keeps a `t` px border in `color`;
+--- insetting a second stepped box by `t` instead left the 5 px corner
+--- with rows where the fill touched the background.
+--- @function ring(d, x, y, w, h, r, color, fill, t)
 function dl.ring(d, x, y, w, h, r, color, fill, t)
     t = t or 2
     dl.box(d, x, y, w, h, r, color)
@@ -178,7 +188,8 @@ function dl.ring(d, x, y, w, h, r, color, fill, t)
     end
 end
 
--- The one focus style: raised fill (S2) plus a 2 px accent ring.
+--- The one focus style: raised fill (S2) plus a 2 px accent ring.
+--- @function focus_box(d, x, y, w, h, r)
 function dl.focus_box(d, x, y, w, h, r)
     dl.ring(d, x, y, w, h, r or 2, dl.c("ACCENT"), dl.c("S2"), 2)
 end
@@ -197,6 +208,8 @@ local function checker_row(w, phase)
     return s
 end
 
+--- Checker.
+--- @function checker(d, x, y, w, h, color)
 function dl.checker(d, x, y, w, h, color)
     local bw = ((w + 7) // 8) * 8
     for i = 0, h - 1 do
@@ -234,20 +247,24 @@ local ICON_ALIAS = {
     wasteland = "skull", logs = "log",
 }
 
--- Resolve an icon name to its bitmap, or nil.
+--- Resolve an icon name to its bitmap, or nil.
+--- @function icon_bits(name)
 function dl.icon_bits(name)
     icon_data = icon_data or require("ezui.pixel_icons")
     if type(name) ~= "string" then return nil end
     return icon_data[name] or icon_data[ICON_ALIAS[name] or ""]
 end
 
+--- Has icon.
+--- @function has_icon(name)
 function dl.has_icon(name)
     return dl.icon_bits(name) ~= nil
 end
 
--- Draw icon `name` (16x16) with its top-left at (x, y) in `fg`. The
--- background is left untouched (the `bg` argument is accepted for the
--- older signature and ignored). Returns 16, or nil for unknown names.
+--- Draw icon `name` (16x16) with its top-left at (x, y) in `fg`. The
+--- background is left untouched (the `bg` argument is accepted for the
+--- older signature and ignored). Returns 16, or nil for unknown names.
+--- @function icon(d, name, x, y, fg, bg)
 function dl.icon(d, name, x, y, fg, bg)
     local bits = dl.icon_bits(name)
     if not bits then return nil end
@@ -255,8 +272,9 @@ function dl.icon(d, name, x, y, fg, bg)
     return 16
 end
 
--- Icon on a square tile (20 px, 28 px in Large text). `focused` uses the
--- accent fill with the accent ink, otherwise S2 with an accent glyph.
+--- Icon on a square tile (20 px, 28 px in Large text). `focused` uses the
+--- accent fill with the accent ink, otherwise S2 with an accent glyph.
+--- @function icon_tile(d, name, x, y, focused, size)
 function dl.icon_tile(d, name, x, y, focused, size)
     size = size or theme.M.TILE
     local fill = focused and dl.c("ACCENT") or dl.c("S2")
@@ -270,8 +288,9 @@ end
 -- Indicators
 -- ---------------------------------------------------------------------------
 
--- Outlined battery, 18 x 8 including the nub. Fill is accent normally,
--- amber at or below 20 %, red at or below 10 %.
+--- Outlined battery, 18 x 8 including the nub. Fill is accent normally,
+--- amber at or below 20 %, red at or below 10 %.
+--- @function battery(d, x, y, pct)
 function dl.battery(d, x, y, pct)
     local line = dl.c("MUTED")
     d.draw_rect(x, y, 16, 8, line)
@@ -286,7 +305,8 @@ function dl.battery(d, x, y, pct)
     return 18
 end
 
--- Three rising 2 px bars, 10 px wide. `bars` 0..3.
+--- Three rising 2 px bars, 10 px wide. `bars` 0..3.
+--- @function bars(d, x, y_bottom, bars)
 function dl.bars(d, x, y_bottom, bars)
     for i = 1, 3 do
         local h = 2 + i * 3
@@ -296,14 +316,16 @@ function dl.bars(d, x, y_bottom, bars)
     return 10
 end
 
--- Mesh mark: 6 x 6 accent square.
+--- Mesh mark: 6 x 6 accent square.
+--- @function mesh_mark(d, x, y)
 function dl.mesh_mark(d, x, y)
     d.fill_rect(x, y, 6, 6, dl.c("ACCENT"))
     return 6
 end
 
--- Hop legend: three 4 px squares, the first `hops` in accent and the
--- rest in LINE (all grey = heard directly). Returns the width.
+--- Hop legend: three 4 px squares, the first `hops` in accent and the
+--- rest in LINE (all grey = heard directly). Returns the width.
+--- @function hops(d, x, y, hops)
 function dl.hops(d, x, y, hops)
     for i = 1, 3 do
         d.fill_rect(x + (i - 1) * 6, y, 4, 4,
@@ -312,7 +334,8 @@ function dl.hops(d, x, y, hops)
     return 16
 end
 
--- Node tile: first three characters of a node ID on S2 (amber = own node).
+--- Node tile: first three characters of a node ID on S2 (amber = own node).
+--- @function node_tile(d, x, y, id, own)
 function dl.node_tile(d, x, y, id, own)
     local size = theme.M.TILE + 2
     dl.box(d, x, y, size + 4, size, 2, own and dl.c("AMBER") or dl.c("S2"))
@@ -324,8 +347,9 @@ function dl.node_tile(d, x, y, id, own)
     return size + 4
 end
 
--- Badge: a short status word in mono capitals on a 1 px outline.
--- `tone` is "accent" (default), "amber", "red" or "muted".
+--- Badge: a short status word in mono capitals on a 1 px outline.
+--- `tone` is "accent" (default), "amber", "red" or "muted".
+--- @function badge(d, x, y, word, tone)
 function dl.badge(d, x, y, word, tone)
     local col = ({ amber = "AMBER", red = "RED", muted = "MUTED" })[tone] or "ACCENT"
     col = dl.c(col)
@@ -339,16 +363,19 @@ function dl.badge(d, x, y, word, tone)
     return w
 end
 
--- Counter pill: numbers only, 1..99 then "99+". `quiet` uses grey digits
--- instead of accent. `fill` is the pill colour (S2 by default). With
--- `cutout` a 2 px ring in that colour is drawn first so the pill reads
--- as cut out of the tile it overlaps. Returns its width.
+--- Counter pill: numbers only, 1..99 then "99+". `quiet` uses grey digits
+--- instead of accent. `fill` is the pill colour (S2 by default). With
+--- `cutout` a 2 px ring in that colour is drawn first so the pill reads
+--- as cut out of the tile it overlaps. Returns its width.
+--- @function counter_width(n)
 function dl.counter_width(n)
     local s = n > 99 and "99+" or tostring(n)
     dl.font("mono")
     return theme.text_width(s) + 1 + 6, s
 end
 
+--- Counter.
+--- @function counter(d, x, y, n, opts)
 function dl.counter(d, x, y, n, opts)
     opts = opts or {}
     local w, s = dl.counter_width(n)
@@ -363,7 +390,8 @@ function dl.counter(d, x, y, n, opts)
     return w
 end
 
--- Section label: mono capitals in the accent, optional count after it.
+--- Section label: mono capitals in the accent, optional count after it.
+--- @function section_label(d, x, y, text, count)
 function dl.section_label(d, x, y, text, count)
     dl.font("mono")
     local s = dl.ascii(text):upper()
@@ -373,7 +401,8 @@ function dl.section_label(d, x, y, text, count)
     end
 end
 
--- Chevron ">" for navigating rows: 3 x 5 px, 2 px stroke.
+--- Chevron ">" for navigating rows: 3 x 5 px, 2 px stroke.
+--- @function chevron(d, x, y, color)
 function dl.chevron(d, x, y, color)
     for i = 0, 2 do
         d.fill_rect(x + i, y + i, 2, 1, color)
@@ -381,7 +410,8 @@ function dl.chevron(d, x, y, color)
     end
 end
 
--- Back chevron "<" (5 x 9, 2 px stroke).
+--- Back chevron "<" (5 x 9, 2 px stroke).
+--- @function back_chevron(d, x, y, color)
 function dl.back_chevron(d, x, y, color)
     for i = 0, 4 do
         d.fill_rect(x + 4 - i, y + i, 2, 1, color)
@@ -418,12 +448,16 @@ local function draw_symbol(d, k, x, y, fg, bg)
     end
 end
 
+--- Keycap width.
+--- @function keycap_width(k)
 function dl.keycap_width(k)
     if SYMBOL_W[k] then return SYMBOL_W[k] + 6 end
     dl.font("mono")
     return theme.text_width(k) + 5
 end
 
+--- Keycap.
+--- @function keycap(d, x, y, k)
 function dl.keycap(d, x, y, k)
     local w = dl.keycap_width(k)
     local h = theme.M.KEYCAP_H
@@ -444,6 +478,8 @@ end
 -- every screen and available as node type "dl_top_bar".
 -- ---------------------------------------------------------------------------
 
+--- Draw top bar.
+--- @function draw_top_bar(d, x, y, w, h, n, st)
 function dl.draw_top_bar(d, x, y, w, h, n, st)
     st = st or require("ezui.screen").status
     d.fill_rect(x, y, w, h, dl.c("INK"))
@@ -554,6 +590,8 @@ node.register("dl_top_bar", {
 -- `hints` is a list of { key, label } pairs.
 -- ---------------------------------------------------------------------------
 
+--- Draw hint bar.
+--- @function draw_hint_bar(d, x, y, w, h, hints)
 function dl.draw_hint_bar(d, x, y, w, h, hints)
     d.fill_rect(x, y, w, h, dl.c("INK"))
     d.fill_rect(x, y, w, 1, dl.c("LINE"))
