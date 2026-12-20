@@ -2,10 +2,9 @@
 -- and mailbox collection for an ezOS home node (Heltec V3).
 --
 -- Wire format: src/home/admin_proto.h. Frames go to UDP port 5002 when
--- WiFi is up and the node's LAN address is known, otherwise as the
--- payload of an ezOS REQ (type 0xE2, services/mesh_req) to a node whose
--- capability record says it understands one, else of a FLOOD RAW_CUSTOM
--- mesh packet (older home-node firmware). Every request is sealed
+-- WiFi is up and the node's LAN address is known, otherwise as the data
+-- of an ezOS REQ (type 0xE2, services/mesh_req) with the reply in the
+-- RESPONSE. Every request is sealed
 -- with AES-128-GCM under a key derived from the MeshCore ECDH shared
 -- secret between this device and the node, so only this identity can
 -- produce it, and carries a counter the node requires to increase.
@@ -31,9 +30,9 @@ local PORT = 5002
 local MAGIC = "EA\1"
 local T_INFO_REQ, T_INFO_RESP, T_REQ, T_RESP, T_PAIR_REQ = 1, 2, 3, 4, 5
 M.ST_OK, M.ST_ERR, M.ST_REPLAY, M.ST_PENDING, M.ST_DENIED = 0, 1, 2, 3, 4
-local PAYLOAD_RAW_CUSTOM = 0x0F
+local MESH_MAX_REQ = 170      -- mesh_req.MAX_DATA
+local DISCOVER_MESH_MAX = 8  -- repeaters asked per mesh discovery
 local PAYLOAD_TXT_MSG = 0x02
-local ROUTE_FLOOD = 1
 local LAN_TIMEOUT_MS = 1500
 local MESH_TIMEOUT_MS = 10000
 local HEARTBEAT_MS = 5 * 60 * 1000
@@ -117,17 +116,29 @@ local function ensure_udp()
     return udp
 end
 
-local function send_mesh(frame)
-    if not ez.mesh.is_initialized() or #frame > 184 then return false end
-    local pkt = ez.mesh.build_packet(ROUTE_FLOOD, PAYLOAD_RAW_CUSTOM, frame)
-    return pkt and ez.mesh.queue_send(pkt) or false
+local on_frame  -- defined below; replies arrive through it
+
+-- Sends an admin frame to the node `node_hex` as an ezOS REQ (type 0xE2,
+-- services/mesh_req); the node's reply frame comes back as the RESPONSE.
+local function send_mesh(frame, node_hex)
+    if not ez.mesh.is_initialized() or #frame > MESH_MAX_REQ or not node_hex then
+        return false
+    end
+    local mesh_req = require("services.mesh_req")
+    spawn(function()
+        mesh_req.request(node_hex, mesh_req.TYPE.ADMIN, frame, {
+            timeout_ms = MESH_TIMEOUT_MS,
+            on_response = function(data) on_frame(data, nil) end,
+        })
+    end)
+    return true
 end
 
-local function send_frame(frame, ip)
+local function send_frame(frame, ip, node_hex)
     if ip and ensure_udp() then
         return ez.net.udp_send(udp, ip, PORT, frame) ~= nil, "lan"
     end
-    return send_mesh(frame), "mesh"
+    return send_mesh(frame, node_hex), "mesh"
 end
 
 --- Parses "k=v k=v" status text into a table.
@@ -184,7 +195,7 @@ local function handle_resp(buf)
     p.cb(status, body)
 end
 
-local function on_frame(buf, ip)
+on_frame = function(buf, ip)
     if #buf < 4 or buf:sub(1, 3) ~= MAGIC then return end
     local t = buf:byte(4)
     if t == T_INFO_RESP then handle_info(buf, ip)
@@ -228,29 +239,8 @@ function M._send(p, at_least)
         aad = MAGIC .. string.char(T_REQ) .. p.node_pub:sub(1, 4) .. my:sub(1, 8) .. string.pack("<I8", counter)
     end
     local ct = ez.crypto.aes_gcm_encrypt(p.key, nonce, p.text, aad)
-    local frame = aad .. nonce .. ct
-    local ok, via
-    if not (p.ip and lan_ok()) then
-        -- Over the mesh, prefer an ezOS REQ (type 0xE2, relayed by stock
-        -- repeaters) once the node has said it supports it; the reply
-        -- comes back as the RESPONSE. Older home-node firmware only knows
-        -- the RAW_CUSTOM frame, and a probe is started for next time.
-        local node_hex = ez.crypto.bytes_to_hex(p.node_pub):lower()
-        local caps = require("services.peer_caps")
-        if caps.supports(node_hex, "ADMIN") and #frame <= 170 then
-            local mesh_req = require("services.mesh_req")
-            spawn(function()
-                mesh_req.request(node_hex, mesh_req.TYPE.ADMIN, frame, {
-                    timeout_ms = MESH_TIMEOUT_MS,
-                    on_response = function(data) on_frame(data, nil) end,
-                })
-            end)
-            ok, via = true, "mesh"
-        else
-            caps.ensure(node_hex)
-        end
-    end
-    if not ok then ok, via = send_frame(frame, p.ip) end
+    local ok, via = send_frame(aad .. nonce .. ct, p.ip,
+        ez.crypto.bytes_to_hex(p.node_pub):lower())
     if not ok then
         p.cb(nil, "could not send (no WiFi and mesh unavailable)")
         return
@@ -292,7 +282,15 @@ function M.discover(cb, ms)
         ez.net.udp_send(udp, "255.255.255.255", PORT, req)
         if node and node.ip then ez.net.udp_send(udp, node.ip, PORT, req) end
     end
-    send_mesh(req)
+    -- Over the mesh INFO_REQ needs a destination: ask the most recently
+    -- heard repeaters (home nodes advertise as repeaters). Stock
+    -- repeaters ignore the ezOS request type.
+    local reps = {}
+    for _, n in ipairs(ez.mesh.is_initialized() and ez.mesh.get_nodes() or {}) do
+        if n.role == 2 and n.pub_key_hex then reps[#reps + 1] = n end
+    end
+    table.sort(reps, function(a, b) return (a.last_seen or 0) > (b.last_seen or 0) end)
+    for i = 1, math.min(#reps, DISCOVER_MESH_MAX) do send_mesh(req, reps[i].pub_key_hex:lower()) end
     ez.system.set_timer(ms or 2500, function()
         local list = {}
         for _, n in pairs(discovered) do list[#list + 1] = n end
@@ -546,12 +544,6 @@ function M.init()
     if poll_timer then return end
     load_node()
     poll_timer = ez.system.set_interval(100, poll)
-    ez.bus.subscribe("mesh/packet", function(_, pkt)
-        if pkt and pkt.payload_type == PAYLOAD_RAW_CUSTOM and pkt.payload
-                and pkt.payload:sub(1, 3) == MAGIC then
-            on_frame(pkt.payload, nil)
-        end
-    end)
     -- Debounced: an import can fire contacts/changed many times.
     local sync_timer = nil
     ez.bus.subscribe("contacts/changed", function()

@@ -1,7 +1,7 @@
 // Pairing and authenticated admin commands for the home node (issue
 // #185, phase 3). Wire format: admin_proto.h. Transports: UDP port 5002
 // on the LAN (INFO_REQ may be broadcast for discovery) and MeshCore
-// RAW_CUSTOM packets over the mesh (fed in by companion.cpp).
+// ezOS REQ datagrams over the mesh (fed in by companion.cpp).
 //
 // Pairing: a PAIR_REQ is only considered when the node is unpaired or
 // the pairing window is open (`pair` on the UART or a press of the PRG
@@ -31,9 +31,6 @@ void begin(MeshCore* mesh);
 // UDP, PRG button, pending-pair expiry, deferred reboot.
 void loop();
 
-// RAW_CUSTOM payload heard over the mesh. Returns true if it was an
-// admin frame for this node (the caller should not relay it).
-bool onMeshFrame(const uint8_t* payload, size_t len);
 
 // Sends an admin reply frame back as the RESPONSE to the ezOS REQ that
 // carried the request. Returns false when it cannot (too large), and the

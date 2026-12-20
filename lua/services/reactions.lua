@@ -1,17 +1,15 @@
--- services/reactions: tiny-emoji reactions over a DM TXT_MSG URI.
+-- services/reactions: tiny-emoji reactions sent as ezOS META requests.
 --
--- Reactions ride inside the same TXT_MSG transport as a normal DM, but
--- the payload is a sharing-service URL (`https://ezme.sh/#rxn/v1?h=...&e=...`)
--- rather than free-text. Using TXT_MSG buys us flood routing, MeshCore
--- retries / ACKs, and the same end-to-end crypto path -- the reaction is
--- as reliably delivered as the message it acks.
+-- The payload is a sharing-service URL (`https://ezme.sh/#rxn/v1?h=...&e=...`)
+-- carried in a MeshCore REQ (services/mesh_req, type 0xE3) via
+-- dm.send(..., {meta = true}). REQ is relayed like a DM and encrypted the
+-- same way, but stock clients never display it. Delivery is best effort.
 --
--- On the receive side, services.direct_messages calls
--- `reactions.try_handle_inbound` before bubbling the message. If the
--- text parses as a reaction URL the reactions store is updated, a
--- `chat/reaction` bus event fires, and the message is NOT stored as a
--- visible bubble -- the reaction surfaces as a footer pill on the
--- target bubble (or as a toast when the conversation isn't on top).
+-- On the receive side, the META handler in services.direct_messages calls
+-- `reactions.try_handle_inbound`. If the text parses as a reaction URL
+-- the reactions store is updated and a `chat/reaction` bus event fires;
+-- the reaction surfaces as a footer pill on the target bubble (or as a
+-- toast when the conversation isn't on top).
 --
 -- Storage shape (in-RAM, not persisted across reboots in v1):
 --   reactions[target_pub_hex][target_msg_hash] = {
@@ -171,10 +169,8 @@ function M.compress(target_pub_hex, target_msg_hash)
 end
 
 --- Send a reaction to `target_pub_hex` about the message whose hash is
---- `target_msg_hash`. The reaction rides inside a normal DM TXT_MSG so
---- it inherits flood routing, MeshCore retries, and end-to-end
---- encryption -- delivery is as reliable as the message it acks. The
---- local record is updated synchronously so the UI can refresh without
+--- `target_msg_hash`. The reaction goes out as an ezOS META request
+--- (multi-hop, end-to-end encrypted, best effort). The local record is updated synchronously so the UI can refresh without
 --- waiting on the radio.
 --- @function send(target_pub_hex, target_msg_hash, emoji_index)
 function M.send(target_pub_hex, target_msg_hash, emoji_index)
@@ -240,8 +236,8 @@ local initialized = false
 function M.init()
     if initialized then return end
     initialized = true
-    -- Transport is just dm.send / direct_messages.lua's TXT_MSG path;
-    -- no separate packet handler to register.
+    -- Transport is dm.send{meta=true}; direct_messages owns the META
+    -- request handler, so there is nothing to register here.
 end
 
 

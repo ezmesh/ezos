@@ -469,7 +469,7 @@ size_t decryptFromPeer(const ParsedPacket& in, uint8_t* plain, const NodeInfo** 
 // peer. Each reply carries how this node heard the ping (RSSI, SNR x10, hops).
 //   DM:     https://ezme.sh/#sigt/v1?k=P&n=<nonce>
 //        -> https://ezme.sh/#sigt/v1?k=R&n=<nonce>&r=<rssi>&s=<snr10>&h=<hops>
-//   Direct: RAW_CUSTOM, custom_packets frame [len:2 LE][flags:1]["SIGT"][data]
+//   Direct: zero-hop ezOS REQ 0xE0, custom_packets frame [flags:1]["SIGT"][data]
 //           data "P<nonce>" -> "R<nonce>;<rssi>;<snr10>;<hops>"
 
 bool sendPlainText(const NodeInfo* to, uint32_t ts, uint8_t attempt, const uint8_t* text,
@@ -533,45 +533,6 @@ int sigtReplyBody(const NodeInfo* from, const ParsedPacket& in, const char* data
     int n = snprintf(body, cap, "R%s;%d;%d;%u", nonce, (int)lroundf(in.rssi),
                      (int)lroundf(in.snr * 10), (unsigned)hopsOf(in));
     return (n > 0 && (size_t)n < cap) ? n : 0;
-}
-
-// Legacy RAW_CUSTOM signal-test ping from older T-Deck firmware. Returns
-// true when the packet was a signal-test frame for us.
-bool onSigtDirect(const ParsedPacket& in) {
-    uint8_t plain[MAX_PACKET_PAYLOAD];
-    const NodeInfo* from = nullptr;
-    size_t len = decryptFromPeer(in, plain, &from);
-    if (len < 8) return false;
-    size_t frameLen = plain[0] | (plain[1] << 8);
-    if (frameLen < 8 || frameLen > len || memcmp(plain + 3, "SIGT", 4) != 0) return false;
-    char body[48];
-    int n = sigtReplyBody(from, in, (const char*)plain + 7, frameLen - 7, body, sizeof(body));
-    if (n == 0) return true;
-    uint8_t frame[64];
-    size_t fl = 7 + (size_t)n;
-    frame[0] = fl & 0xFF;
-    frame[1] = fl >> 8;
-    frame[2] = 0;  // flags: no ACK requested
-    memcpy(frame + 3, "SIGT", 4);
-    memcpy(frame + 7, body, n);
-
-    PeerState& p = peerFor(from->publicKey);
-    const uint8_t* secret = secretFor(p);
-    if (!secret) return true;
-    MeshPacket pkt;
-    pkt.clear();
-    pkt.payload[0] = from->publicKey[0];
-    pkt.payload[1] = selfHash();
-    size_t enc = encryptThenMac(secret, frame, fl, pkt.payload + 2);
-    if (enc == 0) return true;
-    pkt.payloadLen = 2 + enc;
-    // Zero-hop flood: repeaters don't relay RAW_CUSTOM, so this measures
-    // the direct radio link only, like the ping.
-    pkt.header = makeHeader(RouteType::FLOOD, PayloadType::RAW_CUSTOM);
-    g_deferMs = kReplyDelayMs;
-    sendOut(pkt);
-    g_deferMs = 0;
-    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -841,10 +802,6 @@ std::pair<bool, bool> onPacket(const ParsedPacket& in) {
             return {false, false};
         case PayloadType::REQ:
             return {onEzReq(in), false};
-        case PayloadType::RAW_CUSTOM:
-            // Legacy (pre-REQ) admin frames (admin.h) addressed to this node.
-            if (homeadmin::onMeshFrame(in.payload, in.payloadLen)) return {true, false};
-            return {onSigtDirect(in), false};
         case PayloadType::GRP_TXT:
             onGroupText(in);
             return {false, false};

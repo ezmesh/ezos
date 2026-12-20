@@ -246,10 +246,10 @@ Services init in order in `lua/boot.lua`:
    over MeshCore REQ / RESPONSE, the capability handshake, and the
    per-subtype custom-packet layer on top (see "ezOS REQ transport")
 8. **reactions** -- tiny-emoji reactions. Inbound `rxn/v1` share URLs
-   are intercepted by `direct_messages` before they surface as chat
+   arrive as ezOS META requests handled by `direct_messages`, never as chat
    bubbles; outbound reactions go through `dm.send(..., {meta=true})`,
-   which sends an ezOS META request to peers whose capability record
-   has `META` and falls back to a TXT_MSG carrier otherwise. Must come after `sharing` and
+   which sends an ezOS META request (skipped for peers whose capability
+   probe found no ezOS). Must come after `sharing` and
    `direct_messages`.
 9. **file_transfer** -- mesh-based file send/receive
 10. **ui_sounds** -- UI SFX via the audio engine
@@ -282,7 +282,7 @@ Services init in order in `lua/boot.lua`:
     "Power policy" below.
 
 17. **home_node** -- client for a paired ezOS home node (Heltec V3):
-    sealed admin requests over UDP 5002, an ezOS REQ or RAW_CUSTOM, contact-bitmap
+    sealed admin requests over UDP 5002 or an ezOS REQ, contact-bitmap
     sync on `contacts/changed`, 5-minute `back` check-ins on WiFi,
     `away` when WiFi drops, and mailbox collection. See the Home node
     section.
@@ -1202,8 +1202,7 @@ Source-of-truth split:
   and signed, or swap its pubkey. `sigValid` is not persisted by the
   Node Store, so restored nodes read false until they re-advertise.
 - Subscriber inventory: `mesh/packet` -> `services.direct_messages`,
-  `services.mesh_req`, `services.custom_packets` (legacy RAW_CUSTOM),
-  `services.home_node`, `screens/tools/packet_sniffer`.
+  `services.mesh_req`, `screens/tools/packet_sniffer`.
   `mesh/node_discovered` -> `services.contacts` (gated on `sig_valid`),
   `services.direct_messages` (gated), `services.link_quality` (RSSI only).
   `mesh/group_packet` -> `screens/tools/channel_sniffer` (display only).
@@ -1269,8 +1268,10 @@ Source-of-truth split:
   Answer: `[proto:1][features:4 LE][len:1][version]`. Silence after 25 s
   is cached as "not ezOS" for 24 h. Cache `/fs/peer_caps.txt` (64 peers).
   Bus `peer_caps/changed`.
-- custom_packets sends only REQ; incoming RAW_CUSTOM frames from older
-  ezOS firmware are still accepted and acked the old way.
+- No backward compatibility: custom packets, META carriers and home-node
+  admin frames are sent and accepted only as REQ. ezOS no longer sends or
+  handles RAW_CUSTOM, and TXT_MSGs that look like reaction / receipt /
+  live-location carriers are shown as ordinary text.
 
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
@@ -1460,8 +1461,8 @@ admin `version` command; the T-Deck Home node screen compares it with
 its own.
 
 Signal-test responder (`companion.cpp`): the node answers
-`services/signal_test` pings (DM `sigt/v1` link, zero-hop REQ CUSTOM
-`SIGT` frame, and the legacy RAW_CUSTOM `SIGT` frame) from admins and contacts in the mailbox bitmap, once per 3 s per
+`services/signal_test` pings (DM `sigt/v1` link and zero-hop REQ CUSTOM
+`SIGT` frame) from admins and contacts in the mailbox bitmap, once per 3 s per
 peer, adding how it heard the ping: `&r=<rssi>&s=<snr x10>&h=<hops>` on
 the DM link, `;<rssi>;<snr x10>;<hops>` after the nonce in the frame.
 
@@ -1480,12 +1481,12 @@ the shared secret).
 
 Admin (phase 3, `src/home/admin.{h,cpp}`, wire format and
 `AdminList` in `src/home/admin_proto.h`): frames on UDP 5002 and over
-the mesh, either as the data of an ezOS REQ type 0xE2 (reply in the
-RESPONSE when it fits 171 bytes, else as a RAW_CUSTOM flood) or as a
-legacy RAW_CUSTOM payload (magic `EA`); both routed in by `companion.cpp`.
-The home node answers CAPS probes with `CUSTOM|ADMIN|HOME_NODE`, and the
-T-Deck uses REQ only after such an answer (which needs the node to have
-heard our ADVERT). Discovery (INFO_REQ, no destination) stays RAW_CUSTOM.
+the mesh as the data of an ezOS REQ type 0xE2, routed in by
+`companion.cpp`, with the reply frame in the RESPONSE (`kMeshMaxFrame` =
+171; larger replies get "use the LAN"). Requests are limited to 170
+bytes. The node must have heard the client's ADVERT to decrypt the REQ.
+Mesh discovery sends INFO_REQ to the 8 most recently heard repeaters.
+The home node answers CAPS probes with `CUSTOM|ADMIN|HOME_NODE`.
 Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
 X25519(admin, node))[0..16]` -- the MeshCore DM ECDH, so a valid tag
 proves the admin key; no Ed25519 signatures on the wire. Random 12-byte
@@ -1697,9 +1698,10 @@ The global status bar shows LIVE throughout an enabled session.
 
 Carrier: `[EZLIVE1]<session:16 lower hex>,<unix>,<expires>,<lat>,<lon>`
 with six decimal coordinates, inside the existing encrypted DM or channel
-transport. Session IDs use `ez.crypto.random_bytes`. Both DM receive paths
-(live and pending promotion) and the channel decrypt path consume carriers
-before chat storage. DM sends use `meta=true`; `channels.send` accepts
+transport. Session IDs use `ez.crypto.random_bytes`. DM carriers travel as
+ezOS META requests (`dm.send{meta=true}`, handled by the META handler in
+`direct_messages`); the channel decrypt path consumes channel carriers
+before chat storage. `channels.send` accepts
 `{live=true}` to skip local history. No extra encryption or C++ bindings.
 Channel pins represent a group member, not an authenticated individual.
 

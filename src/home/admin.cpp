@@ -116,10 +116,9 @@ bool parseHex(const char* s, uint8_t* out, size_t n) {
 
 // --- replies ---------------------------------------------------------------
 
-// Lan: UDP 5002. Mesh: RAW_CUSTOM flood (legacy). Req: the request came
-// in an ezOS REQ datagram (companion.cpp); the reply goes back as its
-// RESPONSE through `reqSend` when it fits, else as a RAW_CUSTOM flood.
-enum class Via { Lan, Mesh, Req };
+// Lan: UDP 5002. Req: the request came in an ezOS REQ datagram
+// (companion.cpp); the reply goes back as its RESPONSE through `reqSend`.
+enum class Via { Lan, Req };
 
 struct Reply {
     Via via;
@@ -136,14 +135,7 @@ void sendRaw(const Reply& r, const uint8_t* buf, size_t len) {
         g_udp.endPacket();
         return;
     }
-    if (r.via == Via::Req && r.reqSend && r.reqSend(buf, len, r.reqCtx)) return;
-    if (len > MAX_PACKET_PAYLOAD) return;
-    MeshPacket pkt;
-    pkt.clear();
-    pkt.header = makeHeader(RouteType::FLOOD, PayloadType::RAW_CUSTOM);
-    memcpy(pkt.payload, buf, len);
-    pkt.payloadLen = len;
-    g_mesh->sendLocal(pkt);
+    if (r.reqSend) r.reqSend(buf, len, r.reqCtx);
 }
 
 // Largest reply body for a transport. The plaintext is [status:1][body], and
@@ -450,19 +442,6 @@ void loop() {
         if (n <= 0 || n != size) continue;
         handleFrame(buf, (size_t)n, r);
     }
-}
-
-bool onMeshFrame(const uint8_t* payload, size_t len) {
-    uint8_t t = ezadmin::frameType(payload, len);
-    if (t == 0) return false;
-    if (t == ezadmin::kTypeInfoResp || t == ezadmin::kTypeResp) return false;
-    if (t != ezadmin::kTypeInfoReq &&
-        (len < 8 || memcmp(payload + 4, selfPub(), ezadmin::kNodeIdLen) != 0)) {
-        return false;  // for another home node
-    }
-    Reply r{Via::Mesh, IPAddress(), 0};
-    handleFrame(payload, len, r);
-    return true;
 }
 
 bool onReqFrame(const uint8_t* frame, size_t len, ReqReplyFn send, void* ctx) {

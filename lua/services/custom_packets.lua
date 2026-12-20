@@ -13,38 +13,21 @@
 --                       frame gets no answer and the sender reports
 --                       custom/undelivered after its retries.
 --
--- Transition: older ezOS firmware sent the same frame as RAW_CUSTOM
--- (0x0F): [dest_hash:1][src_hash:1][MAC:2][ciphertext] with plaintext
--- [frame_len:2 LE][flags:1][subtype:4][app_data] and flags 0x02 IS_ACK
--- for ACK frames carrying a 4-byte hash of the acked frame. Those are
--- still received and acked the old way, but nothing new is sent as
--- RAW_CUSTOM.
---
 -- `subtype` is four ASCII bytes chosen by the app (examples: "PING",
 -- "PONG", "GPS\0", "FILE", "SIGT"). Handlers are registered per-subtype.
 --
 -- Reliability is opt-in per send(): {ack = true} retries twice on a
 -- 15 s timeout and fires custom/delivered or custom/undelivered.
 
-local dm = require("services.direct_messages")
 local mesh_req = require("services.mesh_req")
 
 local M = {}
 
-local PAYLOAD_RAW_CUSTOM = 0x0F
-local ROUTE_FLOOD  = 1
-local ROUTE_DIRECT = 2
-local HEADER_SIZE  = 2           -- dest_hash + src_hash
-local MAC_SIZE     = 2
-local LEN_SIZE     = 2           -- uint16 LE frame length prefix
 local FLAGS_SIZE   = 1
 local SUBTYPE_SIZE = 4
-local MIN_FRAME    = LEN_SIZE + FLAGS_SIZE + SUBTYPE_SIZE  -- 7
 local MAX_DATA     = 165         -- mesh_req.MAX_DATA - flags - subtype
 
 local FLAG_REQ_ACK    = 0x01
-local FLAG_IS_ACK     = 0x02
-local ACK_HASH_SIZE   = 4
 local ACK_TIMEOUT_MS  = 15000
 local ACK_MAX_RETRIES = 2
 
@@ -54,15 +37,6 @@ local ACK_MAX_RETRIES = 2
 local handlers = {}
 local initialized = false
 
-
--- Stable 4-byte hash tag over the exact inner bytes both sender and
--- receiver see (before AES-ECB padding on send, after strip-to-
--- frame_len on receive). Unkeyed SHA-256 truncated — the hash only
--- needs to be unique-enough within the peer+timeout window, which a
--- few minutes of traffic from one node isn't going to collide.
-local function compute_ack_hash(inner_bytes)
-    return ez.crypto.sha256(inner_bytes):sub(1, ACK_HASH_SIZE)
-end
 
 local function assert_subtype(s)
     assert(type(s) == "string" and #s == SUBTYPE_SIZE,
@@ -98,29 +72,6 @@ function M.list()
     local out = {}
     for _, h in pairs(handlers) do out[#out + 1] = h end
     return out
-end
-
--- Legacy RAW_CUSTOM sender, kept only to ACK frames from older ezOS
--- firmware (IS_ACK). Yields on crypto; must run inside a coroutine.
-local function legacy_send(pub_key_hex, subtype, data, flags)
-    if not ez.mesh.is_initialized() then return false end
-    local enc = dm._internal.get_enc_key(pub_key_hex)
-    if not enc then return false end
-
-    data = data or ""
-    local frame_len = LEN_SIZE + FLAGS_SIZE + SUBTYPE_SIZE + #data
-    local inner = string.char(frame_len & 0xFF, (frame_len >> 8) & 0xFF, flags) .. subtype .. data
-
-    local encrypted = dm._internal.encrypt_then_mac(enc.secret, enc.key, inner)
-    if not encrypted then return false end
-    local pub = dm._internal.hex_to_bytes(pub_key_hex)
-    if not pub then return false end
-    local payload = string.char(pub:byte(1), ez.mesh.get_path_hash()) .. encrypted
-
-    local path, hash_size = dm.get_return_path_bytes(pub_key_hex)
-    local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_RAW_CUSTOM, payload, path, hash_size)
-    return pkt ~= nil and ez.mesh.queue_send(pkt)
 end
 
 local function tag_bytes(tag)
@@ -194,7 +145,7 @@ end
 --- @function send(pub_key_hex, subtype, data, opts)
 function M.send(pub_key_hex, subtype, data, opts)
     assert_subtype(subtype)
-    -- Power policy: in survival tier, all RAW_CUSTOM senders (ping,
+    -- Power policy: in survival tier, all custom-packet senders (ping,
     -- gps share, signal-test, etc.) are blocked to preserve airtime.
     -- DM TXT_MSG traffic is NOT routed through here so the user can
     -- still send / receive direct messages at 4 % battery.
@@ -233,45 +184,9 @@ local function dispatch(peer_hex, subtype, data, meta)
     return result ~= false
 end
 
--- Legacy RAW_CUSTOM frame from older ezOS firmware. MAC-verified against
--- each candidate sender before dispatch; ACK requests are answered with
--- a RAW_CUSTOM IS_ACK frame, which is what that firmware waits for.
-local function on_legacy_packet(pkt)
-    if #pkt.payload < HEADER_SIZE + MAC_SIZE + 16 then return end
-    if pkt.payload:byte(1) ~= ez.mesh.get_path_hash() then return end
-    local enc_block  = pkt.payload:sub(HEADER_SIZE + 1)
-    local candidates = dm._internal.build_candidates(pkt.payload:byte(2))
-    if #candidates == 0 then return end
-    spawn(function()
-        for _, cand in ipairs(candidates) do
-            local enc = dm._internal.get_enc_key(cand.pub_key_hex)
-            local pt = enc and dm._internal.mac_then_decrypt(enc.secret, enc.key, enc_block)
-            if pt and #pt >= MIN_FRAME then
-                -- frame_len (LE uint16) excludes the AES zero padding.
-                local frame_len = pt:byte(1) + pt:byte(2) * 256
-                if frame_len < MIN_FRAME or frame_len > #pt then return end
-                local flags   = pt:byte(LEN_SIZE + 1)
-                if (flags & FLAG_IS_ACK) ~= 0 then return end  -- we never send legacy acked frames
-                local subtype = pt:sub(LEN_SIZE + FLAGS_SIZE + 1, LEN_SIZE + FLAGS_SIZE + SUBTYPE_SIZE)
-                local data    = pt:sub(LEN_SIZE + FLAGS_SIZE + SUBTYPE_SIZE + 1, frame_len)
-                local accepted = dispatch(cand.pub_key_hex, subtype, data, {
-                    rssi = pkt.rssi, snr = pkt.snr, hop_count = pkt.hop_count,
-                    name = cand.name, legacy = true,
-                })
-                if accepted and (flags & FLAG_REQ_ACK) ~= 0 then
-                    legacy_send(cand.pub_key_hex, subtype,
-                        compute_ack_hash(pt:sub(1, frame_len)), FLAG_IS_ACK)
-                end
-                return
-            end
-        end
-    end)
-end
-
---- Register the REQ handler for custom frames and keep receiving legacy
---- RAW_CUSTOM frames from older ezOS firmware. Both paths MAC-verify
---- with the sender's shared secret before dispatching to the subtype
---- handler; frames without a handler are dropped silently.
+--- Register the REQ handler for custom frames. mesh_req MAC-verifies
+--- with the sender's shared secret before the frame is dispatched to the
+--- subtype handler; frames without a handler are dropped silently.
 --- @function init()
 function M.init()
     if initialized then return end
@@ -286,12 +201,6 @@ function M.init()
         })
         if accepted and (flags & FLAG_REQ_ACK) ~= 0 then return "\1" end
         return nil
-    end)
-
-    ez.bus.subscribe("mesh/packet", function(_topic, pkt)
-        if pkt and pkt.payload and pkt.payload_type == PAYLOAD_RAW_CUSTOM then
-            on_legacy_packet(pkt)
-        end
     end)
 
     ez.log("[CustomPackets] Service initialized")
