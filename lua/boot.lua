@@ -248,6 +248,7 @@ local function boot_sequence()
     -- seconds. Hooking events here means they announce themselves
     -- wherever the user happens to be.
     local notifications = require("services.notifications")
+    require("services.clock").init()
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_notifications") end
 
     -- ---- OTA ----

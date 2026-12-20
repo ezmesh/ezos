@@ -1,0 +1,160 @@
+-- Background timers, daily local-time alarms and a monotonic stopwatch.
+local M = {}
+local alarms, timers, laps = {}, {}, {}
+local next_id, elapsed, last_ms, remainder = 1, 0, nil, 0
+local running, started = false, false
+local total, watch_ms = 0, 0
+local function now()
+    local ms = ez.system.millis()
+    if last_ms then
+        -- Subtraction wraps as an integer on the 32-bit device VM; the
+        -- modulo also makes host Lua behave the same at unsigned wrap.
+        local delta = math.tointeger((ms - last_ms) % 4294967296)
+        if running then
+            watch_ms = watch_ms + delta
+            total = total + watch_ms // 1000
+            watch_ms = watch_ms % 1000
+        end
+        remainder = remainder + delta
+        elapsed = elapsed + remainder // 1000
+        remainder = remainder % 1000
+    end
+    last_ms = ms
+    return elapsed
+end
+local function integer(v, lo, hi)
+    return type(v) == "number" and v == math.floor(v) and v >= lo and v <= hi
+end
+local function save()
+    local rows = { "1" }
+    for _, a in ipairs(alarms) do
+        rows[#rows + 1] = string.format("%d,%d,%d", a.minute, a.enabled and 1 or 0, a.day)
+    end
+    return ez.storage.set_pref("clock_alarms", table.concat(rows, ";"))
+end
+function M.respect_dnd() return ez.storage.get_pref("clock_dnd", "0") == "1" end
+function M.set_respect_dnd(v)
+    return ez.storage.set_pref("clock_dnd", v and "1" or "0")
+end
+local function fire(title)
+    local n = require("services.notifications")
+    local respect = M.respect_dnd()
+    local id = n.post({ title = title, body = "Open Notifications to dismiss",
+        source = "clock", sticky = true, bypass_dnd = not respect })
+    if id and not (respect and n.dnd_active()) then
+        ez.audio.play_tone(880, 1500)
+    end
+end
+function M.tick()
+    local ms = now()
+    for i = #timers, 1, -1 do
+        if ms > timers[i].due or (ms == timers[i].due and remainder >= timers[i].fraction) then
+            local id = timers[i].id
+            table.remove(timers, i)
+            fire("Timer " .. id .. " finished")
+        end
+    end
+    local t = ez.system.get_time()
+    if not t or not t.year or t.year < 2020 then return end
+    local day = t.year * 10000 + t.month * 100 + t.day
+    local minute = t.hour * 60 + t.minute
+    for _, a in ipairs(alarms) do
+        if a.enabled and minute == a.minute and day > a.day then
+            local previous = a.day
+            a.day = day
+            if save() then
+                fire("Alarm " .. M.hhmm(a.minute))
+            else
+                a.day = previous
+                ez.log("[Clock] Cannot persist alarm delivery")
+            end
+        end
+    end
+end
+function M.init()
+    if started then return end
+    local raw = ez.storage.get_pref("clock_alarms", "1")
+    if type(raw) == "string" and (raw == "1" or raw:sub(1, 2) == "1;") then
+        for m, enabled, day in raw:gmatch(";(%d+),([01]),(%d+)") do
+            m, day = tonumber(m), tonumber(day)
+            if #alarms < 8 and integer(m, 0, 1439) and integer(day, 0, 99991231) then
+                alarms[#alarms + 1] = { minute = m, enabled = enabled == "1", day = day }
+            end
+        end
+    end
+    now()
+    ez.system.set_interval(250, M.tick)
+    started = true
+end
+function M.hhmm(m) return string.format("%02d:%02d", m // 60, m % 60) end
+function M.format(s)
+    s = math.floor(s)
+    return string.format("%02d:%02d:%02d", s // 3600, s // 60 % 60, s % 60)
+end
+function M.add_timer(seconds)
+    if not integer(seconds, 1, 86400) then return nil, "Use 1-86400 seconds" end
+    if #timers >= 8 then return nil, "Maximum 8 timers" end
+    local id = next_id
+    next_id = next_id + 1
+    local due = now() + seconds
+    timers[#timers + 1] = { id = id, due = due, fraction = remainder }
+    return id
+end
+function M.cancel_timer(id)
+    for i, t in ipairs(timers) do
+        if t.id == id then table.remove(timers, i); return true end
+    end
+end
+function M.timers()
+    local out, ms = {}, now()
+    for _, t in ipairs(timers) do
+        out[#out + 1] = { id = t.id, remaining = math.max(0, t.due - ms + (t.fraction > remainder and 1 or 0)) }
+    end
+    return out
+end
+function M.alarms()
+    local out = {}
+    for i, a in ipairs(alarms) do
+        out[i] = { minute = a.minute, enabled = a.enabled }
+    end
+    return out
+end
+function M.add_alarm(minute)
+    if not integer(minute, 0, 1439) then return nil, "Use HH:MM (00:00-23:59)" end
+    if #alarms >= 8 then return nil, "Maximum 8 alarms" end
+    alarms[#alarms + 1] = { minute = minute, enabled = true, day = 0 }
+    if not save() then table.remove(alarms); return nil, "Could not save alarm" end
+    return true
+end
+function M.toggle_alarm(i)
+    local a = alarms[i]
+    if not a then return nil, "Alarm not found" end
+    a.enabled = not a.enabled
+    if not save() then a.enabled = not a.enabled; return nil, "Could not save alarm" end
+    return true
+end
+function M.remove_alarm(i)
+    local a = table.remove(alarms, i)
+    if not a then return nil, "Alarm not found" end
+    if not save() then table.insert(alarms, i, a); return nil, "Could not save alarm" end
+    return true
+end
+function M.stopwatch()
+    now()
+    return total, running, laps
+end
+function M.start_stop()
+    now()
+    running = not running
+end
+function M.reset()
+    now()
+    total, watch_ms, laps = 0, 0, {}
+end
+function M.lap()
+    if not running then return nil, "Start stopwatch first" end
+    if #laps >= 32 then return nil, "Maximum 32 laps" end
+    laps[#laps + 1] = M.stopwatch()
+    return true
+end
+return M
