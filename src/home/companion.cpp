@@ -326,6 +326,43 @@ uint8_t encodePathLen(uint8_t pathBytes, uint8_t hashSize) {
     return (uint8_t)(((hs - 1) << 6) | ((pathBytes / hs) & 0x3F));
 }
 
+// Signal-test replies wait before going on air, plus up to 300 ms jitter:
+// the pinging T-Deck only re-arms its receiver at its next mesh update after
+// transmitting, so an immediate reply arrives while it is not listening.
+// Replies to a flooded DM ping wait longer, until repeaters have
+// re-broadcast the ping, or the two transmissions collide at the T-Deck.
+struct DelayedPacket {
+    bool used = false;
+    uint32_t due = 0;
+    MeshPacket pkt;
+};
+constexpr uint32_t kReplyDelayMs = 500;
+constexpr uint32_t kFloodReplyDelayMs = 2500;
+DelayedPacket g_delayed[4];
+uint32_t g_deferMs = 0;  // nonzero while building a reply that must wait
+
+bool sendOut(MeshPacket& pkt) {
+    if (g_deferMs == 0) return g_mesh->sendLocal(pkt);
+    for (auto& d : g_delayed) {
+        if (d.used) continue;
+        d.used = true;
+        d.due = millis() + g_deferMs + esp_random() % 300;
+        d.pkt = pkt;
+        return true;
+    }
+    return false;  // queue full: drop rather than reply into a busy receiver
+}
+
+void flushDelayed() {
+    uint32_t now = millis();
+    for (auto& d : g_delayed) {
+        if (d.used && (int32_t)(now - d.due) >= 0) {
+            d.used = false;
+            g_mesh->sendLocal(d.pkt);
+        }
+    }
+}
+
 // Route `pkt` DIRECT over the peer's learned path, or FLOOD if none.
 bool sendToPeer(MeshPacket& pkt, const PeerState& p, uint8_t payloadType) {
     if (p.outPathLenByte != kOutPathUnknown) {
@@ -338,7 +375,7 @@ bool sendToPeer(MeshPacket& pkt, const PeerState& p, uint8_t payloadType) {
     } else {
         pkt.header = makeHeader(RouteType::FLOOD, payloadType);
     }
-    return g_mesh->sendLocal(pkt);
+    return sendOut(pkt);
 }
 
 // Reply to a flood-routed datagram with a PATH packet that tells the sender
@@ -370,7 +407,7 @@ bool sendPathReturn(PeerState& p, const ParsedPacket& in, uint8_t extraType,
     pkt.payloadLen = 2 + enc;
     if (direct) return sendToPeer(pkt, p, PayloadType::PATH);
     pkt.header = makeHeader(RouteType::FLOOD, PayloadType::PATH);
-    return g_mesh->sendLocal(pkt);
+    return sendOut(pkt);
 }
 
 void sendAck(PeerState& p, const ParsedPacket& in, uint32_t ack) {
@@ -434,7 +471,7 @@ size_t decryptFromPeer(const ParsedPacket& in, uint8_t* plain, const NodeInfo** 
 //           data "P<nonce>" -> "R<nonce>;<rssi>;<snr10>;<hops>"
 
 bool sendPlainText(const NodeInfo* to, uint32_t ts, uint8_t attempt, const uint8_t* text,
-                   size_t textLen, uint32_t* ackOut, bool* floodOut);
+                   size_t textLen, uint32_t* ackOut, bool* floodOut, bool forceFlood = false);
 
 constexpr uint32_t kSigtMinGapMs = 3000;
 constexpr char kSigtPing[] = "https://ezme.sh/#sigt/v1?k=P&n=";
@@ -478,7 +515,9 @@ void sigtReplyDm(const NodeInfo* from, const ParsedPacket& in, const char* text,
     uint32_t ts = (uint32_t)time(nullptr);
     if (ts <= g_lastSigtTs) ts = g_lastSigtTs + 1;
     g_lastSigtTs = ts;
-    sendPlainText(from, ts, 0, (const uint8_t*)reply, (size_t)n, nullptr, nullptr);
+    // Flood like the ping, rather than along a learned route: this is the
+    // "does it get through the mesh" half of the test.
+    sendPlainText(from, ts, 0, (const uint8_t*)reply, (size_t)n, nullptr, nullptr, true);
 }
 
 // Returns true when the packet was a signal-test frame for us.
@@ -519,7 +558,9 @@ bool onSigtDirect(const ParsedPacket& in) {
     // Zero-hop flood: repeaters don't relay RAW_CUSTOM, so this measures
     // the direct radio link only, like the ping.
     pkt.header = makeHeader(RouteType::FLOOD, PayloadType::RAW_CUSTOM);
-    g_mesh->sendLocal(pkt);
+    g_deferMs = kReplyDelayMs;
+    sendOut(pkt);
+    g_deferMs = 0;
     return true;
 }
 
@@ -558,8 +599,17 @@ bool onTextMsg(const ParsedPacket& in) {
     ezcrypto::sha256(hashIn, h + 32, digest);
     uint32_t ack;
     memcpy(&ack, digest, 4);
+    // A signal-test ping's ACK and reply both wait (see sendOut); the
+    // reply is queued after the ACK, so it never overtakes it.
+    bool isPing = textLen > sizeof(kSigtPing) - 1 &&
+                  memcmp(plain + 5, kSigtPing, sizeof(kSigtPing) - 1) == 0;
+    if (isPing) g_deferMs = flood ? kFloodReplyDelayMs : kReplyDelayMs;
     sendAck(peerFor(from->publicKey), in, ack);
-    sigtReplyDm(from, in, (const char*)plain + 5, textLen);
+    if (isPing) {
+        g_deferMs += 400;  // jitter is < 300 ms, so the reply stays behind the ACK
+        sigtReplyDm(from, in, (const char*)plain + 5, textLen);
+    }
+    g_deferMs = 0;
     return true;
 }
 
@@ -738,7 +788,7 @@ void cmdGetContacts(const uint8_t* cmd, size_t len) {
 // Encrypt and send a plain TXT_MSG to `to`. Returns false when the secret or
 // the send fails; *ackOut gets the ACK hash the recipient will answer with.
 bool sendPlainText(const NodeInfo* to, uint32_t ts, uint8_t attempt, const uint8_t* text,
-                   size_t textLen, uint32_t* ackOut, bool* floodOut) {
+                   size_t textLen, uint32_t* ackOut, bool* floodOut, bool forceFlood) {
     PeerState& p = peerFor(to->publicKey);
     const uint8_t* secret = secretFor(p);
     if (!secret) return false;
@@ -759,7 +809,11 @@ bool sendPlainText(const NodeInfo* to, uint32_t ts, uint8_t attempt, const uint8
     size_t enc = encryptThenMac(secret, plain, 5 + textLen, pkt.payload + 2);
     if (enc == 0) return false;
     pkt.payloadLen = 2 + enc;
-    if (floodOut) *floodOut = p.outPathLenByte == kOutPathUnknown;
+    if (floodOut) *floodOut = forceFlood || p.outPathLenByte == kOutPathUnknown;
+    if (forceFlood) {
+        pkt.header = makeHeader(RouteType::FLOOD, PayloadType::TXT_MSG);
+        return sendOut(pkt);
+    }
     return sendToPeer(pkt, p, PayloadType::TXT_MSG);
 }
 
@@ -990,6 +1044,7 @@ void startServer() {
 }
 
 void loop() {
+    if (g_mesh) flushDelayed();
     if (!g_serverStarted) return;
     WiFiClient incoming = g_server.accept();
     if (incoming) {
