@@ -208,6 +208,29 @@ C++ `loop()` calls `_G.main_loop()` (set by `ui.start()`):
 Timers and bus messages are processed by C++ `LuaRuntime::update()`
 before the Lua main loop runs.
 
+Pacing (issue #308, `src/loop_pacer.{h,cpp}`): `main_loop()` returns
+how many ms the loop may idle (`screen.update()` returns 0 when the pass
+read a key or flushed a frame, else the time until a pending frame is
+due; capped by the next mesh update; 0 while a `wait_ms` fallback
+coroutine is queued). `loop()` then blocks on a task notification for
+`min(that, next Lua timer, loop_pacer::kMaxWaitMs = 5)`, unless bus
+messages are queued. USB serial RX (`HWCDC` RX event) ends the wait
+early; keyboard and touch are still polled once per pass, so they gain
+at most 5 ms. Rules that follow from this:
+- Screens whose `update()` advances one fixed step per call (Breakout,
+  Wasteland, Pixel Fix) set `continuous = true` in their def; the loop
+  never idles under them. New animations should use a timer or
+  `screen.invalidate()` instead.
+- Don't sleep with `while millis() < t do defer() end`: a deferred
+  coroutine counts as a due timer and stops the loop idling. Use
+  `wait_ms(ms)`, which parks the coroutine on a one-shot timer.
+- Per-pass code must not `pcall(require, ...)` or read NVS prefs:
+  `screen.lua` caches modules (`mod()`) and re-reads the idle-ladder
+  prefs once per second.
+Test-only counters: `ez.bench.loop_stats(reset)` (passes/s, loop busy
+%, per-core CPU busy % from the idle-task run time, skips) and
+`ez.bench.loop_pacing(on)` (switch pacing off to compare).
+
 ### Module loading
 
 ```lua

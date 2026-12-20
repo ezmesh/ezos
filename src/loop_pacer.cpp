@@ -1,0 +1,63 @@
+#include "loop_pacer.h"
+
+#include <Arduino.h>
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+namespace loop_pacer {
+
+static TaskHandle_t s_loopTask = nullptr;
+static volatile bool s_enabled = true;
+static Stats s_stats = {};
+
+static void onSerialRx(void*, esp_event_base_t, int32_t, void*) {
+    wake();
+}
+
+void begin() {
+    s_loopTask = xTaskGetCurrentTaskHandle();
+    s_stats.since_us = esp_timer_get_time();
+#if ARDUINO_USB_MODE == 1 && ARDUINO_USB_CDC_ON_BOOT == 1
+    // HWCDC (USB-Serial-JTAG) posts this from the Arduino event task
+    // whenever bytes arrive, so a remote-tool request ends the wait.
+    Serial.onEvent(ARDUINO_HW_CDC_RX_EVENT, onSerialRx);
+#endif
+}
+
+void wake() {
+    if (s_loopTask) xTaskNotifyGive(s_loopTask);
+}
+
+void wait(uint32_t ms) {
+    if (ms == 0 || !s_enabled || !s_loopTask) return;
+    if (ms > kMaxWaitMs) ms = kMaxWaitMs;
+    // Bytes that arrived during the pass already sent a notification;
+    // checking here as well covers data queued before begin().
+    if (Serial.available() > 0) return;
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
+}
+
+void recordPass(uint32_t busy_us, uint32_t waited_us) {
+    s_stats.passes++;
+    s_stats.busy_us += busy_us;
+    s_stats.waited_us += waited_us;
+    if (waited_us >= 500) s_stats.waits++;
+}
+
+void noteSkip(Skip why) {
+    if (why == Skip::Bus) s_stats.skip_bus++;
+    else s_stats.skip_timer++;
+}
+
+void setEnabled(bool on) { s_enabled = on; }
+bool enabled() { return s_enabled; }
+
+Stats stats() { return s_stats; }
+
+void resetStats() {
+    s_stats = {};
+    s_stats.since_us = esp_timer_get_time();
+}
+
+}  // namespace loop_pacer

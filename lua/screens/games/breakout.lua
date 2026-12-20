@@ -10,7 +10,10 @@ local highscores = require("engine.highscores")
 
 local HS_KEY = "breakout"
 
-local Breakout = { title = "Breakout", fixed_text = true, fullscreen = true }
+local Breakout = { title = "Breakout", fixed_text = true, fullscreen = true,
+    -- update() advances the simulation one step per call, so the main
+    -- loop must not idle while this screen is on top (issue #308).
+    continuous = true }
 
 -- ---------------------------------------------------------------------------
 -- Geometry

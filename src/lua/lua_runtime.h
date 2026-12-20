@@ -43,6 +43,12 @@ public:
     // Call a global Lua function with no arguments
     bool callGlobalFunction(const char* name);
 
+    // Call a global function with no arguments and read its first
+    // result as a non-negative integer number of milliseconds. Returns 0
+    // when the function is missing, errors, or returns a non-number,
+    // so a main_loop that returns nothing keeps the loop spinning.
+    uint32_t callGlobalFunctionIdleMs(const char* name);
+
     // Call a method on a Lua table (e.g., screen:render())
     // tableRef is a registry reference to the table
     bool callTableMethod(int tableRef, const char* method);

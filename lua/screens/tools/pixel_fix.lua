@@ -6,7 +6,9 @@ local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 
-local PixelFix = { title = "Pixel Fix", fullscreen = true }
+local PixelFix = { title = "Pixel Fix", fullscreen = true,
+    -- update() counts frames to cycle patterns, so keep the loop running.
+    continuous = true }
 
 local floor = math.floor
 local random = math.random

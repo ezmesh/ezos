@@ -1447,6 +1447,22 @@ void registerSystemModule(lua_State* L) {
 }
 
 // Process pending timers and deferred coroutines (called from LuaRuntime::update())
+// Milliseconds until the earliest active Lua timer fires (0 if one is
+// already due, UINT32_MAX if none). Deferred coroutines count as due.
+// Used by loop() to bound its idle wait.
+uint32_t luaTimersMsUntilDue() {
+    if (deferredCount > 0) return 0;
+    uint32_t now = millis();
+    uint32_t best = UINT32_MAX;
+    for (int i = 0; i < MAX_TIMERS; i++) {
+        if (!timers[i].active) continue;
+        int32_t d = int32_t(timers[i].nextTrigger - now);
+        if (d <= 0) return 0;
+        if (uint32_t(d) < best) best = uint32_t(d);
+    }
+    return best;
+}
+
 void processLuaTimers() {
     static uint32_t lastChargeSample = 0;
     static bool sampled = false;

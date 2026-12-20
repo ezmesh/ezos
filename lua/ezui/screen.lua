@@ -9,6 +9,36 @@ local async = require("ezui.async")
 
 local screen = {}
 
+-- Optional modules looked up from per-pass code (update, render, status).
+-- A successful require is cached here so the main loop does not pay a
+-- pcall + package.loaded lookup for each of them on every pass. A
+-- failed lookup is retried next time, since some services load late.
+local _mods = {}
+local function mod(name)
+    local m = _mods[name]
+    if m then return m end
+    local ok, r = pcall(require, name)
+    if ok and r then
+        _mods[name] = r
+        return r
+    end
+    return nil
+end
+
+-- Idle-ladder prefs (ss_timeout, ss_autodim, disp_off_delay). Each is an
+-- NVS read, so they are re-read at most once per second instead of on
+-- every loop pass; settings screens changing them take effect within 1 s.
+local _ladder = { at = -100000 }
+local function ladder_prefs(now)
+    if now - _ladder.at >= 1000 then
+        _ladder.at = now
+        _ladder.timeout = tonumber(ez.storage.get_pref("ss_timeout", 0)) or 0
+        _ladder.autodim = (ez.storage.get_pref("ss_autodim", "1") == "1")
+        _ladder.off_delay = tonumber(ez.storage.get_pref("disp_off_delay", 5)) or 5
+    end
+    return _ladder
+end
+
 -- Screen stack
 screen.stack = {}
 screen.dirty = true
@@ -118,7 +148,8 @@ function screen.show_toast(notif)
     -- Accessibility override (pref `toast_secs`): 0 keeps the toast up
     -- until a key press or a newer toast replaces it; a positive value
     -- is an explicit duration; -1 (default) keeps the 4 s / 8 s split.
-    local acc_ok, acc = pcall(require, "services.accessibility")
+    local acc = mod("services.accessibility")
+    local acc_ok = acc ~= nil
     local secs = acc_ok and acc.toast_secs() or -1
     if secs == 0 then
         dur = math.huge
@@ -152,7 +183,8 @@ local function ensure_toast_subscribed()
     if _toast_subscribed then return end
     if not (ez and ez.bus and ez.bus.subscribe) then return end
     ez.bus.subscribe("notifications/changed", function(_topic, _data)
-        local ok, svc = pcall(require, "services.notifications")
+        local svc = mod("services.notifications")
+        local ok = svc ~= nil
         if not ok then return end
         local list = svc.list()
         local top = list and list[1]
@@ -220,7 +252,8 @@ end
 -- who cannot read the small widget text. Drawn above the screen content,
 -- below toasts.
 function screen._draw_focus_detail(d)
-    local acc_ok, acc = pcall(require, "services.accessibility")
+    local acc = mod("services.accessibility")
+    local acc_ok = acc ~= nil
     if not (acc_ok and acc.focus_detail()) then return end
     local n = focus.current()
     if not n then return end
@@ -321,7 +354,8 @@ end
 -- exactly what unlocks the device so the user isn't left wondering
 -- why nothing responds.
 function screen._draw_lock_overlay(d)
-    local ok, lock_svc = pcall(require, "services.input_lock")
+    local lock_svc = mod("services.input_lock")
+    local ok = lock_svc ~= nil
     if not ok or not lock_svc.is_locked() then return end
 
     theme.set_font("ark12")
@@ -417,7 +451,8 @@ function screen.update_status()
     -- GPS: only show when the user has the service enabled. Use satellite
     -- count to gauge quality (>=8 → 3, >=5 → 2, fix → 1, searching → 0).
     local gps_bars = nil
-    local gps_ok, gps_svc = pcall(require, "services.gps")
+    local gps_svc = mod("services.gps")
+    local gps_ok = gps_svc ~= nil
     if gps_ok and gps_svc.is_enabled() then
         local sats = ez.gps and ez.gps.get_satellites and ez.gps.get_satellites() or nil
         local loc = ez.gps and ez.gps.get_location and ez.gps.get_location() or nil
@@ -438,7 +473,8 @@ function screen.update_status()
     if live_tag ~= s.live_tag then s.live_tag = live_tag; changed = true end
     local repeating = ez.mesh.repeater()
     local power_tag = nil
-    local pwr_ok, power_svc = pcall(require, "services.power")
+    local power_svc = mod("services.power")
+    local pwr_ok = power_svc ~= nil
     if pwr_ok and power_svc.short_indicator then
         local t = power_svc.short_indicator()
         if t and t ~= "" then power_tag = t end
@@ -562,7 +598,8 @@ end
 -- Play a transition sound without hard-requiring ui_sounds. pcall so the
 -- screen stack keeps working even if the service module failed to load.
 local function play_transition(event)
-    local ok, ui_sounds = pcall(require, "services.ui_sounds")
+    local ui_sounds = mod("services.ui_sounds")
+    local ok = ui_sounds ~= nil
     if ok then ui_sounds.play(event) end
 end
 
@@ -777,7 +814,8 @@ function screen.notify_input()
         screen.dirty = true
     end
     screen.idle_stage = 0
-    local ss_ok, ss = pcall(require, "ezui.screensaver")
+    local ss = mod("ezui.screensaver")
+    local ss_ok = ss ~= nil
     if ss_ok and ss.is_active() then
         ss.stop()
         screen.dirty = true
@@ -811,7 +849,8 @@ end
 function screen.open_palette()
     local acc = require("services.accessibility")
     if not acc.osk_on() then return false end
-    local lk_ok, lk = pcall(require, "services.lockscreen")
+    local lk = mod("services.lockscreen")
+    local lk_ok = lk ~= nil
     if lk_ok and lk and lk.is_locked() then return false end
     local inst = screen.peek()
     local def = require("screens.dialog.action_palette")
@@ -886,7 +925,8 @@ local function handle_key_event(key)
             -- Some actions (DM open, OTA restart) would otherwise let
             -- a notification bypass the lockscreen invariant that
             -- only the input path is gated.
-            local lk_ok, lk = pcall(require, "services.lockscreen")
+            local lk = mod("services.lockscreen")
+            local lk_ok = lk ~= nil
             if lk_ok and lk and lk.is_locked() then
                 return true  -- consumed; swallow without firing
             end
@@ -912,7 +952,8 @@ local function handle_key_event(key)
     -- lock toggle uses Shift+Alt+L / Shift+Alt+U, hence K here).
     if key.alt and key.shift and key.character
            and (key.character == "k" or key.character == "K") then
-        local lk_ok, lk = pcall(require, "services.lockscreen")
+        local lk = mod("services.lockscreen")
+        local lk_ok = lk ~= nil
         if lk_ok and lk and lk.is_armed() and not lk.is_locked() then
             lk.lock()
             return true
@@ -927,7 +968,8 @@ local function handle_key_event(key)
            and (key.character == "a" or key.character == "A") then
         -- Never open it over a locked session: the lockscreen must stay
         -- the only thing reachable until it is unlocked.
-        local lk_ok, lk = pcall(require, "services.lockscreen")
+        local lk = mod("services.lockscreen")
+        local lk_ok = lk ~= nil
         local locked = lk_ok and lk and lk.is_locked()
         local def = require("screens.settings.accessibility_settings")
         if not locked and inst._def ~= def then
@@ -1003,6 +1045,7 @@ function screen.handle_input()
         key = ez.keyboard.read()
     end
     if not key or not key.valid then return false end
+    screen._pass_busy = true
     local handled = handle_key_event(key)
     if after then
         local ok, err = pcall(after)
@@ -1035,7 +1078,8 @@ function screen.render()
     -- Screensaver: the radar is opaque and covers the whole screen, so it
     -- replaces the screen content instead of drawing over it. Its own
     -- frame timer decides when to redraw (screensaver.wants_frame()).
-    local ss_ok, ss = pcall(require, "ezui.screensaver")
+    local ss = mod("ezui.screensaver")
+    local ss_ok = ss ~= nil
     if ss_ok and ss.is_active() then
         -- Dirty may come from elsewhere (toast, a screen's update()); only
         -- redraw the radar when its own timer is due.
@@ -1044,6 +1088,7 @@ function screen.render()
         screen._draw_toast(d)
         screen._draw_lock_overlay(d)
         d.flush()
+        screen._pass_busy = true
         return
     end
 
@@ -1051,6 +1096,7 @@ function screen.render()
     if not inst then
         d.fill_rect(0, 0, theme.SCREEN_W, theme.SCREEN_H, theme.color("BG"))
         d.flush()
+        screen._pass_busy = true
         return
     end
 
@@ -1085,7 +1131,8 @@ function screen.render()
 
     -- Mouse-mode cursor: rendered last so it floats above every
     -- screen. No-op when the mode is off.
-    local ok_ti, touch_input = pcall(require, "ezui.touch_input")
+    local touch_input = mod("ezui.touch_input")
+    local ok_ti = touch_input ~= nil
     if ok_ti and touch_input.render_cursor then
         touch_input.render_cursor(d)
     end
@@ -1096,15 +1143,23 @@ function screen.render()
     screen._draw_lock_overlay(d)
 
     d.flush()
+    screen._pass_busy = true
 end
 
 -- ---------------------------------------------------------------------------
 -- Main loop step (called every frame)
 -- ---------------------------------------------------------------------------
 
---- Update.
+--- Run one pass of the screen manager: input, idle ladder, status bar,
+--- the top screen's update() and rendering. Returns how many ms the
+--- caller may wait before the next pass: 0 when this pass read input or
+--- drew a frame, otherwise the time until the next frame is due when a
+--- redraw is pending, or a large value when nothing is pending (the C++
+--- loop caps the wait).
 --- @function update()
+--- @return Milliseconds the main loop may idle before the next pass
 function screen.update()
+    screen._pass_busy = false
     -- Wire up the notifications -> toast subscription on the first
     -- frame, when ez.bus is guaranteed to be live.
     ensure_toast_subscribed()
@@ -1116,7 +1171,8 @@ function screen.update()
     -- Accessibility status tag. Polled every frame (not in the 5 s
     -- status poll) because a sticky-modifier tap changes the latch
     -- without producing a key event.
-    local acc_ok, acc = pcall(require, "services.accessibility")
+    local acc = mod("services.accessibility")
+    local acc_ok = acc ~= nil
     if acc_ok then
         acc.poll_guard()
         local tag = acc.status_tag()
@@ -1141,18 +1197,19 @@ function screen.update()
     -- doesn't get blanked mid-transfer.
     local panel_off = false
     do
-        local timeout = tonumber(ez.storage.get_pref("ss_timeout", 0)) or 0
+        local lp = ladder_prefs(ez.system.millis())
+        local timeout = lp.timeout
         if timeout > 0 and screen.last_input_time > 0
                 and not _wakelocks_held() then
             local idle_s = (ez.system.millis() - screen.last_input_time) / 1000
-            local autodim = (ez.storage.get_pref("ss_autodim", "1") == "1")
-            local predim_lead = autodim and screen.predim_lead_default or 0
-            local off_delay_min = tonumber(
-                ez.storage.get_pref("disp_off_delay", 5)) or 5
+            local predim_lead = lp.autodim and screen.predim_lead_default or 0
+            local off_delay_min = lp.off_delay
             local off_at_s = (off_delay_min > 0)
                 and (timeout + off_delay_min * 60) or nil
 
-            local ss_ok2, ss2 = pcall(require, "ezui.screensaver")
+            local ss2 = mod("ezui.screensaver")
+
+            local ss_ok2 = ss2 ~= nil
 
             -- Stage 3: panel off (latest, so check first).
             if off_at_s and idle_s >= off_at_s then
@@ -1184,7 +1241,8 @@ function screen.update()
                     -- as soon as the screensaver starts. The
                     -- lockscreen sits under the screensaver overlay
                     -- so the user wakes into the unlock prompt.
-                    local lk_ok, lk = pcall(require, "services.lockscreen")
+                    local lk = mod("services.lockscreen")
+                    local lk_ok = lk ~= nil
                     if lk_ok and lk then lk.maybe_lock("idle") end
                 end
                 screen.idle_stage = 2
@@ -1219,11 +1277,16 @@ function screen.update()
     local inst = screen.peek()
     if inst and inst.update then
         inst:update()
+        -- Screens whose update() advances one fixed step per call
+        -- (games) set `continuous = true`, so the loop never idles
+        -- under them and their speed stays what it was.
+        if inst._def and inst._def.continuous then screen._pass_busy = true end
     end
 
     -- Saver frame timer: ~1 fps idle, ~8 fps while something animates.
     do
-        local ss_ok3, ss3 = pcall(require, "ezui.screensaver")
+        local ss3 = mod("ezui.screensaver")
+        local ss_ok3 = ss3 ~= nil
         if ss_ok3 and ss3.is_active() and ss3.wants_frame(ez.system.millis()) then
             screen.dirty = true
         end
@@ -1235,6 +1298,13 @@ function screen.update()
     if not panel_off then
         screen.render()
     end
+
+    if screen._pass_busy then return 0 end
+    if screen.dirty and not panel_off then
+        local wait = screen.frame_interval - (ez.system.millis() - screen.last_render)
+        return wait > 0 and wait or 0
+    end
+    return 1000
 end
 
 return screen

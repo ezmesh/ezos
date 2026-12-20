@@ -240,8 +240,7 @@ local function try_sync_once(max_wait_ms)
             end
         end
         -- Sleep in small chunks so toggling the enable flag takes effect quickly.
-        local wake = ez.system.millis() + POLL_MS
-        while ez.system.millis() < wake do defer() end
+        wait_ms(POLL_MS)
     end
     return false
 end
@@ -260,20 +259,17 @@ function gps.start_sync_loop()
                 -- After a successful or failed boot sync, park forever —
                 -- user can re-sync by toggling the mode in settings.
                 while gps.get_sync_mode() == "boot" do
-                    local wake = ez.system.millis() + 30 * 1000
-                    while ez.system.millis() < wake do defer() end
+                    wait_ms(30 * 1000)
                 end
             elseif mode == "hourly" then
                 try_sync_once(2 * 60 * 1000)
                 local next_sync = ez.system.millis() + HOUR_MS
                 while ez.system.millis() < next_sync and gps.get_sync_mode() == "hourly" do
-                    local wake = ez.system.millis() + 30 * 1000
-                    while ez.system.millis() < wake do defer() end
+                    wait_ms(30 * 1000)
                 end
             else
                 -- "never" — poll the mode occasionally in case the user enables it.
-                local wake = ez.system.millis() + 30 * 1000
-                while ez.system.millis() < wake do defer() end
+                wait_ms(30 * 1000)
             end
         end
     end)
