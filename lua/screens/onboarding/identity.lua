@@ -7,9 +7,7 @@
 -- explicitly wipes prefs.
 --
 -- This screen does not back up the private key. SD-based identity
--- backup/restore is tracked separately. A QR rendering of the pubkey
--- is also out of scope here (no QR encoder is present in the firmware
--- yet); a future change can add the QR overlay alongside the hex.
+-- backup/restore is tracked separately. Alt+M opens the public contact QR.
 
 local ui = require("ezui")
 local M  = require("screens.onboarding")
@@ -74,13 +72,19 @@ function Identity:build(state)
                 ui.vbox({ gap = 6 }, rows)
             )
         ),
-        ui.hint_bar({ { "enter", "next" }, { "back", "back" } }),
+        ui.hint_bar({ { "enter", "next" }, { "M", "actions" }, { "back", "back" } }),
     })
 end
 
 function Identity:handle_key(key)
     if key.special == "BACKSPACE" or key.special == "ESCAPE" then return "pop" end
     return nil
+end
+
+function Identity.menu()
+    return {{ title = "Show my QR", on_press = function()
+        require("screens.chat.contact_qr").open()
+    end }}
 end
 
 return Identity
