@@ -104,7 +104,8 @@ local function collect()
         local nm = ez.mesh.get_node_name and ez.mesh.get_node_name() or ""
         if nm == "" and ez.mesh.get_short_id then nm = ez.mesh.get_short_id() or "" end
         nm = dl.ascii(nm)
-        if #nm > 10 then nm = nm:sub(1, 10) end
+        -- Own line, right-aligned: 24 mono glyphs (144 px) fit beside the clock.
+        if #nm > 24 then nm = nm:sub(1, 24) end
         r.name = nm
         r.count = ez.mesh.get_node_count and ez.mesh.get_node_count() or 0
         local list = {}
