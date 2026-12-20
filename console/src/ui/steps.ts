@@ -529,7 +529,7 @@ function renderAccessibility(w: WizardValues): HTMLElement {
         field(
             "Remap keys",
             keyMap,
-            `Space-separated key=target pairs, for dead keys. Target is a character or one of ${KEY_MAP_TARGETS.join(" ")}. ALT / SHIFT latch for the next key.`,
+            `Space-separated key=target pairs, for dead keys. Target is a character or one of ${KEY_MAP_TARGETS.join(" ")}. ALT / SHIFT / SYM latch for the next key.`,
         ),
         el("div", { class: "hint", id: "key-map-error" }, [
             validateKeyMap(w.key_map.trim()) ?? "",

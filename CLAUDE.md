@@ -390,11 +390,22 @@ any screen, and pushes the hardware switches into C++:
 `ez.touch.set_enabled()` (drops samples in `touch_bindings::update()`
 and `read()`), `ez.keyboard.set_trackball_enabled()` (movement, click
 and `has_key_activity` wake), `ez.keyboard.set_sticky_modifiers()`
-(one-shot latch in `Keyboard::scanMatrix`, raw mode only).
+(one-shot latch in `Keyboard::scanMatrix`).
+
+The keyboard is supported in raw-matrix mode only (`ez.keyboard.engage_raw()`
+from `boot.lua`, retried; there is no legacy/normal keyboard mode, and a
+C3 that refuses raw mode leaves only the trackball working until it is
+reflashed). Physical key remapping therefore lives in the C++ scan:
+`apply()` sends `key_map` entries whose target is a character, `ENTER`,
+`BACK`, `SHIFT`, `ALT` or `SYM` to `ez.keyboard.set_key_map()`, which
+resolves the source key to a matrix position (`KeyRemap`) and applies it
+before layer translation; modifier targets latch one-shot in `_latched`
+(shown in the status tag via `get_latched_modifiers()`). Remote-injected
+keys bypass the remap.
 
 Key translation happens in `screen.handle_input` in two stages:
-`translate_raw()` right after `ez.keyboard.read()` (key_map + Lua-side
-ALT/SHIFT latches), and `translate_nav()` just before
+`translate_raw()` right after `ez.keyboard.read()` (the Lua-side
+`key_map` targets `UP/DOWN/LEFT/RIGHT/SPACE/MENU/NEXT/PREV`), and `translate_nav()` just before
 `focus.handle_key` (letter-key navigation, skipped while
 `focus.editing` or when the screen def sets `text_entry = true`).
 NEXT/PREV become pseudo specials `FOCUS_NEXT`/`FOCUS_PREV`, handled in

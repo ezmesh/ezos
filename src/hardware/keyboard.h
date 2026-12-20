@@ -26,10 +26,20 @@ enum class SpecialKey : uint8_t {
     MIC         // Microphone key
 };
 
-// Keyboard input mode
-enum class KeyboardMode : uint8_t {
-    NORMAL = 0,  // Keyboard firmware processes keys, sends character codes
-    RAW = 1      // Keyboard sends raw matrix state, host processes keys
+// Physical-key remap entry. The key at (col, row) produces `kind`
+// instead of its own character. Applied inside the matrix scan, before
+// layer/character translation, so a dead Enter/Back/Alt/Shift/Sym can be
+// recovered by a surviving key. The modifier kinds latch one-shot.
+struct KeyRemap {
+    enum Kind : uint8_t { CHAR = 0, ENTER, BACK, SHIFT, ALT, SYM };
+    uint8_t col = 0;
+    uint8_t row = 0;
+    Kind kind = CHAR;
+    char ch = 0;  // replacement character when kind == CHAR
+
+    bool isModifier() const { return kind == SHIFT || kind == ALT || kind == SYM; }
+    // Bit in Keyboard::getLatchedModifiers(): 1 = shift, 2 = alt, 4 = sym.
+    uint8_t modBit() const { return kind == SHIFT ? 1 : kind == ALT ? 2 : kind == SYM ? 4 : 0; }
 };
 
 // Trackball input mode
@@ -114,9 +124,6 @@ public:
     // Blocking read with timeout (returns invalid if timeout)
     KeyEvent readBlocking(uint32_t timeoutMs = 0);  // 0 = wait forever
 
-    // Get raw key code (for debugging)
-    uint8_t readRaw();
-
     // Inject a synthetic key event (for remote control)
     void injectEvent(const KeyEvent& event);
 
@@ -130,11 +137,21 @@ public:
     bool isAltHeld() const { return _altHeld; }
     bool isFnHeld() const { return _fnHeld; }
 
-    // Keyboard mode (normal vs raw)
-    KeyboardMode getMode() const { return _mode; }
-    bool setMode(KeyboardMode mode);
+    // Switch the keyboard controller into raw-matrix mode. The keyboard is
+    // only supported in raw mode: key events are derived on the host from
+    // the matrix. Returns false if the controller NAKs the command (the
+    // C3 sometimes does within ~200 ms of cold boot, so callers retry).
+    bool engageRaw();
+    bool isRawEngaged() const { return _rawEngaged; }
 
-    // Raw mode functions - only valid when mode is RAW
+    // Physical-key remapping (accessibility fallback for dead keys).
+    // `src` is any character printed on the surviving key (either layer,
+    // case-insensitive). Returns false if the key does not exist, is a
+    // modifier, or the table is full.
+    static constexpr uint8_t MAX_REMAPS = 32;
+    void clearKeyMap();
+    bool addKeyRemap(char src, KeyRemap::Kind kind, char dstChar);
+
     // T-Deck keyboard is 5 columns × 7 rows
     // Space is at [0][5], Mic is at [0][6]
     static constexpr uint8_t MATRIX_COLS = 5;
@@ -219,8 +236,12 @@ private:
     bool _trackballFound = false;
     uint8_t _trackballAddr = 0;
 
-    // Keyboard mode
-    KeyboardMode _mode = KeyboardMode::NORMAL;
+    bool _rawEngaged = false;
+
+    KeyRemap _remap[MAX_REMAPS];
+    uint8_t _remapCount = 0;
+    static bool findPosition(char c, uint8_t& col, uint8_t& row);
+    const KeyRemap* findRemap(uint8_t col, uint8_t row) const;
 
     // Cached raw matrix state (updated on each read in raw mode)
     uint8_t _rawMatrix[MATRIX_COLS] = {0};
@@ -297,12 +318,6 @@ private:
     KeyEvent _eventQueue[MATRIX_EVENT_QUEUE];
     uint8_t _eventHead = 0;
     uint8_t _eventTail = 0;
-
-    // Convert raw keycode to KeyEvent (legacy inject-queue path only).
-    KeyEvent translateKeycode(uint8_t code);
-
-    // Handle modifier key updates (legacy).
-    void updateModifiers(uint8_t code, bool pressed);
 
     // Read and process trackball.
     KeyEvent readTrackball();

@@ -42,46 +42,10 @@ static void IRAM_ATTR ISR_trackball_click() {
     tb_int_click_time = millis();
 }
 
-// T-Deck keyboard key codes
-// The keyboard controller sends single bytes for key events
-// Upper bit (0x80) indicates key release, lower 7 bits are the key code
-
-// Special key codes from T-Deck keyboard
-namespace KeyCodes {
-    constexpr uint8_t KEY_NONE       = 0x00;
-
-    // Arrow keys and navigation
-    constexpr uint8_t KEY_UP         = 0xB5;
-    constexpr uint8_t KEY_DOWN       = 0xB6;
-    constexpr uint8_t KEY_LEFT       = 0xB4;
-    constexpr uint8_t KEY_RIGHT      = 0xB7;
-
-    // Control keys
-    constexpr uint8_t KEY_ENTER      = 0x0D;  // Carriage return
-    constexpr uint8_t KEY_BACKSPACE  = 0x08;
-    constexpr uint8_t KEY_TAB        = 0x09;
-    constexpr uint8_t KEY_ESCAPE     = 0x1B;
-    constexpr uint8_t KEY_DELETE     = 0x7F;
-
-    // Modifier keys (reported as key codes when pressed)
-    constexpr uint8_t KEY_SHIFT      = 0x81;
-    constexpr uint8_t KEY_CTRL       = 0x82;
-    constexpr uint8_t KEY_ALT        = 0x83;
-    constexpr uint8_t KEY_FN         = 0x84;
-
-    // Special function keys
-    constexpr uint8_t KEY_SPEAKER    = 0x85;
-    constexpr uint8_t KEY_MIC        = 0x86;
-
-    // Key release flag
-    constexpr uint8_t KEY_RELEASE    = 0x80;
-}
-
 // Keyboard commands (from T-Deck keyboard firmware)
 namespace KBCommands {
     constexpr uint8_t CMD_BRIGHTNESS = 0x01;
     constexpr uint8_t CMD_MODE_RAW = 0x03;     // Raw mode - sends matrix state
-    constexpr uint8_t CMD_MODE_NORMAL = 0x04;  // Disable raw mode (return to normal)
 }
 
 Keyboard::Keyboard() : _wire(nullptr) {}
@@ -179,16 +143,6 @@ bool Keyboard::available() {
     return false;
 }
 
-uint8_t Keyboard::readRaw() {
-    if (!_initialized) return 0;
-
-    _wire->requestFrom((uint8_t)KB_I2C_ADDR, (uint8_t)1);
-    if (_wire->available()) {
-        return _wire->read();
-    }
-    return 0;
-}
-
 void Keyboard::injectEvent(const KeyEvent& event) {
     // Add event to circular queue (thread-safe with single producer)
     size_t nextHead = (_injectHead + 1) % INJECT_QUEUE_SIZE;
@@ -231,12 +185,11 @@ KeyEvent Keyboard::read() {
     KeyEvent queued;
     if (popEvent(queued)) return queued;
 
-    // Scan the matrix for new edges when we're actually in raw mode.
-    // If the keyboard firmware didn't accept raw mode at boot we fall
-    // through to trackball handling only — character input is unavail-
-    // able in that case, which is noisy but self-healing after a
-    // re-flash of the C3.
-    if (_mode == KeyboardMode::RAW) {
+    // Scan the matrix for new edges. The keyboard is only supported in
+    // raw mode: if the C3 firmware never accepted the raw-mode command
+    // (engageRaw() failed), we fall through to trackball handling only
+    // and character input is unavailable until the C3 is reflashed.
+    if (_rawEngaged) {
         scanMatrix();
         if (popEvent(queued)) return queued;
     }
@@ -487,83 +440,6 @@ KeyEvent Keyboard::readBlocking(uint32_t timeoutMs) {
     }
 }
 
-void Keyboard::updateModifiers(uint8_t code, bool pressed) {
-    KB_LOG("Modifier: code=0x%02X pressed=%d\n", code, pressed);
-    switch (code) {
-        case KeyCodes::KEY_SHIFT:
-            _shiftHeld = pressed;
-            break;
-        case KeyCodes::KEY_CTRL:
-            _ctrlHeld = pressed;
-            break;
-        case KeyCodes::KEY_ALT:
-            _altHeld = pressed;
-            break;
-        case KeyCodes::KEY_FN:
-            _fnHeld = pressed;
-            break;
-    }
-}
-
-KeyEvent Keyboard::translateKeycode(uint8_t code) {
-    // Check for key release
-    bool isRelease = (code & KeyCodes::KEY_RELEASE) != 0;
-    uint8_t keyCode = code & 0x7F;
-
-    // Handle modifier key state tracking
-    if (keyCode >= KeyCodes::KEY_SHIFT && keyCode <= KeyCodes::KEY_FN) {
-        updateModifiers(keyCode, !isRelease);
-        // Don't generate event for modifier key changes
-        return KeyEvent::invalid();
-    }
-
-    // Only generate events on key press, not release
-    if (isRelease) {
-        return KeyEvent::invalid();
-    }
-
-    // Map special keys
-    switch (code) {
-        case KeyCodes::KEY_UP:
-            return KeyEvent::fromSpecial(SpecialKey::UP, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_DOWN:
-            return KeyEvent::fromSpecial(SpecialKey::DOWN, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_LEFT:
-            return KeyEvent::fromSpecial(SpecialKey::LEFT, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_RIGHT:
-            return KeyEvent::fromSpecial(SpecialKey::RIGHT, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_ENTER:
-            return KeyEvent::fromSpecial(SpecialKey::ENTER, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_BACKSPACE:
-            return KeyEvent::fromSpecial(SpecialKey::BACKSPACE, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_TAB:
-            return KeyEvent::fromSpecial(SpecialKey::TAB, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_ESCAPE:
-            return KeyEvent::fromSpecial(SpecialKey::ESCAPE, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_DELETE:
-            return KeyEvent::fromSpecial(SpecialKey::DELETE, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_SPEAKER:
-            return KeyEvent::fromSpecial(SpecialKey::SPEAKER, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-        case KeyCodes::KEY_MIC:
-            return KeyEvent::fromSpecial(SpecialKey::MIC, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-    }
-
-    // Regular printable characters
-    if (code >= 32 && code < 127) {
-        char c = static_cast<char>(code);
-
-        // Apply shift modifier for letters
-        if (_shiftHeld && c >= 'a' && c <= 'z') {
-            c = c - 'a' + 'A';  // Convert to uppercase
-        }
-
-        return KeyEvent::fromChar(c, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
-    }
-
-    // Unknown key code
-    return KeyEvent::invalid();
-}
-
 void Keyboard::setBacklight(uint8_t level) {
     if (!_initialized || !_wire) return;
 
@@ -582,27 +458,24 @@ void Keyboard::setBacklight(uint8_t level) {
     }
 }
 
-bool Keyboard::setMode(KeyboardMode mode) {
+bool Keyboard::engageRaw() {
     if (!_initialized || !_wire) return false;
 
-    uint8_t cmd = (mode == KeyboardMode::RAW) ? KBCommands::CMD_MODE_RAW : KBCommands::CMD_MODE_NORMAL;
-
     // Issue the mode-switch command and trust the keyboard to honour
-    // it. We used to do a verify read here, but the C3's first post-
-    // switch read sometimes returns only partial bytes (it was still
-    // finishing the mode change), and treating that as failure left
-    // the host stuck in NORMAL even though the C3 had actually moved
-    // to RAW. Scans that happen before the C3 is truly ready just
-    // return no edges — the next scan self-heals.
+    // it. A verify read is unreliable: the C3's first post-switch read
+    // can return partial bytes while it finishes the change, and
+    // treating that as failure would leave the host not scanning even
+    // though the C3 had switched. Scans that happen before the C3 is
+    // ready just return no edges; the next scan self-heals.
     _wire->beginTransmission(KB_I2C_ADDR);
-    _wire->write(cmd);
+    _wire->write(KBCommands::CMD_MODE_RAW);
     uint8_t error = _wire->endTransmission();
     if (error != 0) {
-        Serial.printf("[Keyboard] Mode switch wire error %d\n", error);
+        Serial.printf("[Keyboard] Raw mode switch wire error %d\n", error);
         return false;
     }
 
-    _mode = mode;
+    _rawEngaged = true;
     memset(_rawMatrix, 0, sizeof(_rawMatrix));
     memset(_prevMatrix, 0, sizeof(_prevMatrix));
 
@@ -673,6 +546,48 @@ void Keyboard::setTrackballEnabled(bool enabled) {
     _trackballY = 0;
 }
 
+bool Keyboard::findPosition(char c, uint8_t& col, uint8_t& row) {
+    char lc = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    for (int layer = 0; layer < 2; layer++) {
+        for (uint8_t cc = 0; cc < kb_matrix::COLS; cc++) {
+            for (uint8_t rr = 0; rr < kb_matrix::ROWS; rr++) {
+                if (kb_matrix::isModifierPosition(cc, rr)) continue;
+                char k = layer == 0 ? kb_matrix::BASE[cc][rr] : kb_matrix::SYM[cc][rr];
+                if (k && k == lc) { col = cc; row = rr; return true; }
+            }
+        }
+    }
+    return false;
+}
+
+void Keyboard::clearKeyMap() {
+    _remapCount = 0;
+    _latched = 0;
+}
+
+bool Keyboard::addKeyRemap(char src, KeyRemap::Kind kind, char dstChar) {
+    uint8_t col, row;
+    if (!findPosition(src, col, row)) return false;
+    // Replace an existing entry for the same position.
+    for (uint8_t i = 0; i < _remapCount; i++) {
+        if (_remap[i].col == col && _remap[i].row == row) {
+            _remap[i].kind = kind;
+            _remap[i].ch = dstChar;
+            return true;
+        }
+    }
+    if (_remapCount >= MAX_REMAPS) return false;
+    _remap[_remapCount++] = KeyRemap{col, row, kind, dstChar};
+    return true;
+}
+
+const KeyRemap* Keyboard::findRemap(uint8_t col, uint8_t row) const {
+    for (uint8_t i = 0; i < _remapCount; i++) {
+        if (_remap[i].col == col && _remap[i].row == row) return &_remap[i];
+    }
+    return nullptr;
+}
+
 void Keyboard::setStickyModifiers(bool enabled) {
     _stickyMods = enabled;
     _latched = 0;
@@ -732,8 +647,27 @@ void Keyboard::setTrackballMode(TrackballMode mode) {
 // position is a modifier or unused.
 static KeyEvent eventForPosition(uint8_t col, uint8_t row,
                                  bool shift, bool alt, bool sym,
-                                 bool ctrl, bool fn) {
+                                 bool ctrl, bool fn,
+                                 const KeyRemap* remap = nullptr) {
     if (kb_matrix::isModifierPosition(col, row)) return KeyEvent::invalid();
+    // A remapped position produces the replacement key instead of its
+    // own. This happens before the layer lookup so the modifiers in
+    // effect still apply to the replacement.
+    if (remap) {
+        switch (remap->kind) {
+            case KeyRemap::ENTER:
+                return KeyEvent::fromSpecial(SpecialKey::ENTER, shift, ctrl, alt, fn);
+            case KeyRemap::BACK:
+                return KeyEvent::fromSpecial(SpecialKey::BACKSPACE, shift, ctrl, alt, fn);
+            case KeyRemap::CHAR: {
+                char c = remap->ch;
+                if (shift && c >= 'a' && c <= 'z') c = c - 'a' + 'A';
+                return KeyEvent::fromChar(c, shift, ctrl, alt, fn);
+            }
+            default:
+                return KeyEvent::invalid();  // modifiers never reach here
+        }
+    }
     if (col == kb_matrix::ENTER_COL && row == kb_matrix::ENTER_ROW)
         return KeyEvent::fromSpecial(SpecialKey::ENTER, shift, ctrl, alt, fn);
     if (col == kb_matrix::BACKSPACE_COL && row == kb_matrix::BACKSPACE_ROW)
@@ -777,8 +711,16 @@ void Keyboard::scanMatrix() {
             bool lShift = shift || (_latched & 1);
             bool lAlt   = alt   || (_latched & 2);
             bool lSym   = sym   || (_latched & 4);
+            const KeyRemap* remap = findRemap(col, row);
+            if (remap && remap->isModifier()) {
+                // A surviving key standing in for a dead modifier: its
+                // press latches that modifier for the next key, whether
+                // or not sticky_mods is on. Pressing it again clears it.
+                _latched ^= remap->modBit();
+                continue;
+            }
             KeyEvent evt = eventForPosition(col, row, lShift, lAlt, lSym,
-                                            _ctrlHeld, _fnHeld);
+                                            _ctrlHeld, _fnHeld, remap);
             if (!evt.valid) continue;
             // Any real key consumes the one-shot latch, including keys
             // pressed while a modifier is physically held: that modifier
@@ -811,13 +753,15 @@ void Keyboard::scanMatrix() {
                     _heldLastRepeat = now;
                     pushEvent(eventForPosition(_heldCol, _heldRow,
                                                shift, alt, sym,
-                                               _ctrlHeld, _fnHeld));
+                                               _ctrlHeld, _fnHeld,
+                                               findRemap(_heldCol, _heldRow)));
                 }
             } else if (now - _heldLastRepeat >= _keyRepeatRate) {
                 _heldLastRepeat = now;
                 pushEvent(eventForPosition(_heldCol, _heldRow,
                                            shift, alt, sym,
-                                           _ctrlHeld, _fnHeld));
+                                           _ctrlHeld, _fnHeld,
+                                           findRemap(_heldCol, _heldRow)));
             }
         }
     }

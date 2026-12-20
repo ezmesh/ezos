@@ -112,7 +112,7 @@ ALLOW: dict[str, set[str]] = {
         "is_shift_held", "is_ctrl_held", "is_alt_held", "is_fn_held",
         "has_trackball", "get_trackball_sensitivity", "get_trackball_mode",
         "get_last_trackball_ms", "get_backlight", "get_repeat_enabled",
-        "get_repeat_delay", "get_repeat_rate", "get_mode", "has_key_activity",
+        "get_repeat_delay", "get_repeat_rate", "is_raw", "has_key_activity",
     },
     "wifi": {
         "is_connected", "get_ip", "get_rssi", "get_ssid", "get_mac", "get_status",
@@ -166,7 +166,7 @@ DENY_PATTERNS = [
     "record*", "stop_record", "play*", "beep", "start", "stop", "preload*",
     "unload", "note_on", "note_off", "silence", "set_volume", "set_frequency",
     # display state and input
-    "set_brightness", "set_backlight", "set_font_*", "set_clip_rect", "set_mode",
+    "set_brightness", "set_backlight", "set_font_*", "set_clip_rect", "set_mode", "engage_raw",
     "set_trackball_*", "set_repeat_*", "read", "read_*", "inject*", "scene_*",
     # bus, timers
     "post", "subscribe", "unsubscribe", "set_timer", "set_interval", "cancel_timer",

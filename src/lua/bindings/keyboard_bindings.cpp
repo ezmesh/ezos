@@ -3,6 +3,7 @@
 
 #include "../lua_bindings.h"
 #include "../../hardware/keyboard.h"
+#include <strings.h>
 
 // @module ez.keyboard
 // @brief Physical keyboard and trackball input handling
@@ -548,60 +549,89 @@ LUA_FUNCTION(l_keyboard_set_repeat_rate) {
 }
 
 
-// @lua ez.keyboard.get_mode() -> string
-// @brief Get current keyboard input mode
-// @description Returns the keyboard processing mode. "normal" provides translated
-// key events with character values. "raw" gives direct matrix access for custom
-// key handling or chording.
-// @return "normal" or "raw"
+// @lua ez.keyboard.engage_raw() -> boolean
+// @brief Switch the keyboard controller into raw-matrix mode
+// @description The T-Deck keyboard is only supported in raw mode: the host
+// derives key events from the key matrix. boot.lua calls this (with retries,
+// since the controller can NAK it shortly after cold boot). Until it succeeds
+// ez.keyboard.read() returns trackball events only.
+// @return true if the controller accepted the command
 // @example
-// print("Keyboard mode:", ez.keyboard.get_mode())
+// ez.keyboard.engage_raw()
+// local matrix = ez.keyboard.read_raw_matrix()
 // @end
-LUA_FUNCTION(l_keyboard_get_mode) {
-    const char* mode = "normal";
-    if (keyboard && keyboard->getMode() == KeyboardMode::RAW) {
-        mode = "raw";
-    }
-    lua_pushstring(L, mode);
+LUA_FUNCTION(l_keyboard_engage_raw) {
+    lua_pushboolean(L, keyboard && keyboard->engageRaw());
     return 1;
 }
 
-// @lua ez.keyboard.set_mode(mode) -> boolean
-// @brief Set keyboard input mode
-// @description Switches between normal and raw keyboard modes. Raw mode provides
-// direct access to the key matrix for custom input handling, chording, or
-// implementing custom keyboard layouts.
-// @param mode "normal" for translated keys, "raw" for matrix access
-// @return true if mode was set successfully
+// @lua ez.keyboard.is_raw() -> boolean
+// @brief Whether raw-matrix scanning is active
+// @return true once engage_raw() has succeeded
 // @example
-// ez.keyboard.set_mode("raw")
-// local matrix = ez.keyboard.read_raw_matrix()
-// ez.keyboard.set_mode("normal")
+// print(ez.keyboard.is_raw())
 // @end
-LUA_FUNCTION(l_keyboard_set_mode) {
-    LUA_CHECK_ARGC(L, 1);
-    const char* modeStr = luaL_checkstring(L, 1);
+LUA_FUNCTION(l_keyboard_is_raw) {
+    lua_pushboolean(L, keyboard && keyboard->isRawEngaged());
+    return 1;
+}
 
-    KeyboardMode mode = KeyboardMode::NORMAL;
-    if (strcmp(modeStr, "raw") == 0) {
-        mode = KeyboardMode::RAW;
-    } else if (strcmp(modeStr, "normal") != 0) {
-        return luaL_error(L, "Invalid mode: %s (expected 'normal' or 'raw')", modeStr);
+// @lua ez.keyboard.set_key_map(entries) -> integer
+// @brief Remap surviving physical keys to stand in for dead ones
+// @description Replaces the physical-key remap table. Each entry names the
+// surviving key by a character printed on it (either layer, case-insensitive)
+// and what it should produce: "ENTER", "BACK", "SHIFT", "ALT", "SYM" or a
+// single printable character. The remap is applied inside the matrix scan,
+// before layer and character translation, so a dead Shift, Alt or Sym is
+// recovered properly. A modifier entry latches that modifier one-shot for the
+// next key press (press again to clear). An empty table clears the remap.
+// @param entries Array of { src = "x", dst = "ENTER" } tables (at most 32)
+// @return Number of entries accepted
+// @example
+// ez.keyboard.set_key_map({ { src = "$", dst = "ENTER" }, { src = "z", dst = "ALT" } })
+// @end
+LUA_FUNCTION(l_keyboard_set_key_map) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    if (!keyboard) { lua_pushinteger(L, 0); return 1; }
+    keyboard->clearKeyMap();
+    int accepted = 0;
+    int n = (int)lua_rawlen(L, 1);
+    for (int i = 1; i <= n; i++) {
+        lua_rawgeti(L, 1, i);
+        if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "src");
+            lua_getfield(L, -2, "dst");
+            size_t sl = 0, dl = 0;
+            const char* src = lua_isstring(L, -2) ? lua_tolstring(L, -2, &sl) : nullptr;
+            const char* dst = lua_isstring(L, -1) ? lua_tolstring(L, -1, &dl) : nullptr;
+            if (src && dst && sl == 1 && dl > 0) {
+                KeyRemap::Kind kind = KeyRemap::CHAR;
+                char ch = 0;
+                bool ok = true;
+                if (!strcasecmp(dst, "ENTER")) kind = KeyRemap::ENTER;
+                else if (!strcasecmp(dst, "BACK")) kind = KeyRemap::BACK;
+                else if (!strcasecmp(dst, "SHIFT")) kind = KeyRemap::SHIFT;
+                else if (!strcasecmp(dst, "ALT")) kind = KeyRemap::ALT;
+                else if (!strcasecmp(dst, "SYM")) kind = KeyRemap::SYM;
+                else if (dl == 1 && dst[0] >= 0x20 && dst[0] < 0x7F) ch = dst[0];
+                else ok = false;
+                if (ok && keyboard->addKeyRemap(src[0], kind, ch)) accepted++;
+            }
+            lua_pop(L, 2);
+        }
+        lua_pop(L, 1);
     }
-
-    bool success = keyboard && keyboard->setMode(mode);
-    lua_pushboolean(L, success);
+    lua_pushinteger(L, accepted);
     return 1;
 }
 
 // @lua ez.keyboard.read_raw_matrix() -> table|nil
-// @brief Read raw key matrix state (only works in raw mode)
+// @brief Read raw key matrix state
 // @description Reads the complete keyboard matrix state. Returns 7 bytes, one per
 // column, with each bit representing a row (1 = pressed). Only works when keyboard
 // is in "raw" mode. Use for detecting multiple simultaneous key presses (chording).
 // @return Table of 7 bytes (one per column, 7 bits = rows), or nil on error
 // @example
-// ez.keyboard.set_mode("raw")
 // local matrix = ez.keyboard.read_raw_matrix()
 // if matrix then
 //     for col, val in ipairs(matrix) do
@@ -668,34 +698,6 @@ LUA_FUNCTION(l_keyboard_get_raw_matrix_bits) {
     uint64_t bits = keyboard ? keyboard->getRawMatrixBits() : 0;
     // Lua 5.4 supports 64-bit integers, but we need to be careful
     lua_pushinteger(L, (lua_Integer)bits);
-    return 1;
-}
-
-// @lua ez.keyboard.read_raw_code() -> integer|nil
-// @brief Read raw key code byte directly from I2C (no translation)
-// @description Reads the raw byte from the keyboard I2C controller without any
-// translation. Useful for debugging or implementing custom keyboard handling.
-// Returns nil if no key data is available.
-// @return Raw byte (0x00-0xFF) or nil if no key available
-// @example
-// local code = ez.keyboard.read_raw_code()
-// if code then
-//     print("Raw key code:", string.format("0x%02X", code))
-// end
-// @end
-LUA_FUNCTION(l_keyboard_read_raw_code) {
-    if (!keyboard) {
-        lua_pushnil(L);
-        return 1;
-    }
-
-    uint8_t code = keyboard->readRaw();
-    if (code == 0) {
-        lua_pushnil(L);
-        return 1;
-    }
-
-    lua_pushinteger(L, code);
     return 1;
 }
 
@@ -793,10 +795,10 @@ static const luaL_Reg keyboard_funcs[] = {
     {"get_repeat_rate",          l_keyboard_get_repeat_rate},
     {"set_repeat_rate",          l_keyboard_set_repeat_rate},
     // Raw mode functions
-    {"get_mode",                 l_keyboard_get_mode},
-    {"set_mode",                 l_keyboard_set_mode},
+    {"engage_raw",               l_keyboard_engage_raw},
+    {"is_raw",                   l_keyboard_is_raw},
+    {"set_key_map",              l_keyboard_set_key_map},
     {"read_raw_matrix",          l_keyboard_read_raw_matrix},
-    {"read_raw_code",            l_keyboard_read_raw_code},
     {"is_key_pressed",           l_keyboard_is_key_pressed},
     {"get_raw_matrix_bits",      l_keyboard_get_raw_matrix_bits},
     {"has_key_activity",         l_keyboard_has_key_activity},
