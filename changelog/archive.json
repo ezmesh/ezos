@@ -3,6 +3,24 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.0.86",
+      "date": "2026-05-11",
+      "commit": "a0e097e",
+      "breaking": false,
+      "groups": {
+        "other": [
+          {
+            "type": "docs",
+            "scope": "manual",
+            "description": "regenerate menu + settings pages from current sources (#91)",
+            "commit": "a0e097e",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.0.85",
       "date": "2026-05-11",
       "commit": "b628ef6",

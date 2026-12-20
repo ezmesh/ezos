@@ -3,6 +3,25 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.1.1",
+      "date": "2026-12-20",
+      "commit": "100f0a3",
+      "breaking": false,
+      "groups": {
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": "brand",
+            "description": "render logo, app icons and favicons from the redesign logo",
+            "commit": "100f0a3",
+            "hash": "100f0a3d2eb06ff6a8fd874ba16ec25bd8aa1415",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.0",
       "date": "2026-12-20",
       "commit": "6251f6b",
@@ -2159,24 +2178,6 @@
             "scope": "claude",
             "description": "add /next, /work-issue, /autopilot skills (#92)",
             "commit": "61e4ff1",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.0.86",
-      "date": "2026-05-11",
-      "commit": "a0e097e",
-      "breaking": false,
-      "groups": {
-        "other": [
-          {
-            "type": "docs",
-            "scope": "manual",
-            "description": "regenerate menu + settings pages from current sources (#91)",
-            "commit": "a0e097e",
             "breaking": false,
             "notes": []
           }

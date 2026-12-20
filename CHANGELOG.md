@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.1](https://github.com/ezmesh/ezos/compare/v0.1.0...v0.1.1) - 2026-12-20
+
+### Fixes
+- **brand:** render logo, app icons and favicons from the redesign logo ([100f0a3](https://github.com/ezmesh/ezos/commit/100f0a3d2eb06ff6a8fd874ba16ec25bd8aa1415))
+
 ## [0.1.0](https://github.com/ezmesh/ezos/compare/v0.0.113...v0.1.0) - 2026-12-20
 
 ### Features
