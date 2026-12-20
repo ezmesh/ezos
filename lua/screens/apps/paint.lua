@@ -1211,6 +1211,52 @@ end
 function Paint:menu()
     local items = {}
     local me = self
+    local st = self._state
+
+    -- Toolbar parity: every toolbar button and palette swatch is also
+    -- reachable here, so painting works without a touchscreen or the
+    -- digit / letter shortcuts (digits need the Alt layer).
+    for _, t in ipairs({
+        { "pencil", "Tool: Pencil" }, { "eraser", "Tool: Eraser" },
+        { "spray", "Tool: Spray" }, { "select", "Tool: Select" },
+    }) do
+        if st.tool ~= t[1] then
+            items[#items + 1] = { title = t[2], on_press = function()
+                st.tool = t[1]
+                if t[1] ~= "select" then me._drag_sel = nil end
+                me:set_state({})
+            end }
+        end
+    end
+    items[#items + 1] = { title = "Next brush size",
+        subtitle = "Currently " .. tostring(BRUSH_SIZES[st.brush_idx] or "?") .. " px",
+        on_press = function()
+            st.brush_idx = (st.brush_idx % #BRUSH_SIZES) + 1
+            me:set_state({})
+        end }
+    items[#items + 1] = { title = "Colour...",
+        subtitle = "Slot " .. tostring(st.color_idx) .. " of " .. #self._palette,
+        on_press = function() me:_show_palette_picker() end }
+    items[#items + 1] = { title = "Zoom in",
+        on_press = function() me:_set_zoom(st.zoom + 1); me:set_state({}) end }
+    items[#items + 1] = { title = "Zoom out",
+        on_press = function() me:_set_zoom(st.zoom - 1); me:set_state({}) end }
+    items[#items + 1] = { title = "Fill area at cursor",
+        on_press = function() me:_flood_fill(st.cursor_x, st.cursor_y); me:set_state({}) end }
+    items[#items + 1] = { title = "Clear canvas",
+        on_press = function() me:_clear(); me:set_state({}) end }
+    items[#items + 1] = { title = "Paint at cursor", subtitle = "Same as Space",
+        on_press = function()
+            me:_begin_action()
+            me:_paint_at(st.cursor_x, st.cursor_y)
+            me:_end_action()
+            me:set_state({})
+        end }
+    items[#items + 1] = { title = "Toggle mouse cursor mode",
+        on_press = function()
+            require("ezui.touch_input").toggle_mouse_mode()
+            me:set_state({})
+        end }
 
     if self._undo and #self._undo > 0 then
         items[#items + 1] = {
@@ -1259,6 +1305,27 @@ function Paint:menu()
         end,
     }
     return items
+end
+
+-- Pick a palette slot from a list (the swatches are otherwise tap-only or
+-- need the digit keys).
+function Paint:_show_palette_picker()
+    local items = {}
+    local me = self
+    for idx = 1, #self._palette do
+        items[#items + 1] = {
+            title    = "Colour " .. idx,
+            subtitle = (idx == self._state.color_idx) and "Current" or nil,
+            on_press = function()
+                me._state.color_idx = idx
+                if me._state.tool ~= "select" then me._state.tool = "pencil" end
+                me:set_state({})
+            end,
+        }
+    end
+    local MenuDef = require("screens.dialog.menu")
+    screen_mod.push(screen_mod.create(MenuDef,
+        MenuDef.initial_state(items, "Colour")))
 end
 
 function Paint:_show_size_picker()

@@ -256,6 +256,9 @@ export class App {
         bindCheck("#f-sticky", "sticky_mods");
         bindCheck("#f-contrast", "hi_contrast");
         bindCheck("#f-focus", "focus_strong");
+        bindCheck("#f-guard", "input_guard");
+        bindCheck("#f-osk", "osk_on");
+        bindCheck("#f-detail", "focus_detail");
         bindSelect("#f-toast", "toast_secs", true);
         for (const id of ["#f-touch-off", "#f-tb-off", "#f-nav-keys", "#f-key-map", "#f-sticky"]) {
             this.root.querySelector(id)?.addEventListener("input", refreshA11y);

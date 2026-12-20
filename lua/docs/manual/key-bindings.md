@@ -16,6 +16,7 @@ listed in each app's section.
 | Shift+Alt+U     | Unlock input                            |
 | Shift+Alt+K     | Lock session (PIN / passphrase, if set) |
 | Shift+Alt+A     | Open Settings > Accessibility           |
+| Shift+Alt+O     | Open the on-screen action palette (if enabled) |
 
 Without a working trackball, turn on keyboard navigation (W A S D
 by default) in Settings > Accessibility. See "Accessibility and

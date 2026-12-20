@@ -72,6 +72,7 @@ target is a single character or one of these names:
 | NEXT, PREV | Next or previous control             |
 | SPACE  | Space                                    |
 | ALT, SHIFT, SYM | Latch that modifier for the next key |
+| PALETTE | Open the on-screen action palette       |
 | MENU   | Alt+M, the actions menu                  |
 
 Examples:
@@ -86,11 +87,34 @@ status bar shows the latched modifier. A remapped key no longer types
 its own character. A letter on the
 left matches both lower and upper case. Pick keys you rarely type.
 
+## Faulty keys
+
+Turn on "Ignore faulty keys" if a key chatters or sticks. A key that
+registers more than 8 presses in one second is ignored for 30 seconds
+and a notification names it. A key held down for 10 seconds stops
+repeating. "Reset ignored keys" clears the list. The trackball is not
+filtered; use "Ignore trackball" for it.
+
+## Action palette
+
+If keys such as Enter or Backspace are dead, turn on "On-screen action
+palette" and open it with Shift+Alt+O (or map a working key to
+PALETTE). It lists Select, Back, Delete character, Next / Previous
+control, the four directions, Space, the actions menu (Alt+M), the
+notification action (Alt+Enter) and "Type a character...". Back and
+Delete are separate entries: while typing, "Done editing" leaves the
+text field without deleting anything. The character picker has four
+pages (abc, ABC, 123, symbols); move with the trackball or navigation
+keys, press Enter or tap a character to type it.
+
 ## Visibility
 
 - High contrast: raises secondary text, borders, the accent colour
   and status colours to at least 4.5:1 against the background. Your
   accent choice is kept, but made lighter or darker where needed.
+- Large readout of focused item: shows the label, value and main
+  action of the focused control in large text at the bottom of the
+  screen.
 - Strong focus outline: draws a white (black in light mode) frame
   around the focused control, so focus does not rely on colour.
 
@@ -111,3 +135,12 @@ and clear the setting with the remote tool, for example:
 
 Then reboot. Keys sent by the remote tool are never blocked by these
 settings.
+
+## Screens with extra controls
+
+Every action on these screens can be reached from the actions menu
+(Alt+M, or "Actions menu" in the palette), without the touchscreen,
+punctuation keys or digit keys:
+
+- Paint: tool, brush size, colour, zoom, fill, clear, paint at cursor.
+- Map: zoom in / out, labels, centre on my position.

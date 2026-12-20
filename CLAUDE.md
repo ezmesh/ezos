@@ -378,7 +378,7 @@ next section.
 
 `services/accessibility` (issue #215) owns the hardware-defect and
 input-accessibility prefs: `touch_off`, `tb_off`, `nav_keys`
-(`auto`/`off`/`wasd`/`ijkl`), `key_map`, `sticky_mods`, `toast_secs`.
+(`auto`/`off`/`wasd`/`ijkl`), `key_map`, `sticky_mods`, `input_guard`, `osk_on`, `toast_secs`.
 `hi_contrast` and `focus_strong` are read by `ezui.theme.init()`
 directly. All are registered in `prefs_registry.lua` and mirrored in
 `console/src/nvs/schema.ts` (the flasher's "Accessibility & input
@@ -402,6 +402,25 @@ resolves the source key to a matrix position (`KeyRemap`) and applies it
 before layer translation; modifier targets latch one-shot in `_latched`
 (shown in the status tag via `get_latched_modifiers()`). Remote-injected
 keys bypass the remap.
+
+`input_guard` runs in the same scan (`Keyboard::guardRejectsEdge`): a key
+with more than 8 presses/s is ignored for 30 s, a key held 10 s stops
+repeating; `ez.keyboard.get_input_guard()` reports trips and the affected
+keys and `accessibility.poll_guard()` (called each frame by
+`screen.update`) posts one notification per trip. Only matrix keys are
+guarded (the trackball has `tb_off`), so the last usable input is never
+disabled silently.
+
+`osk_on` enables the action palette (`screens/dialog/action_palette.lua`,
+character grid in `osk_chars.lua`), opened by Shift+Alt+O, the `PALETTE`
+`key_map` target, or Settings -> Accessibility. Palette actions close the
+sheet and queue a synthetic key with `screen.inject_key(key, after)`;
+`handle_input` drains that queue before the keyboard. Back (exit edit or
+Backspace-as-back) and Delete are separate rows. `focus_detail` draws a
+large label/value/action readout of `focus.current()` via
+`focus.describe()` in `screen._draw_focus_detail`. Custom screens must
+expose every touch-only or punctuation-only action in their `menu()`
+(Alt+M); Paint and Map were brought to parity in #215.
 
 Key translation happens in `screen.handle_input` in two stages:
 `translate_raw()` right after `ez.keyboard.read()` (the Lua-side

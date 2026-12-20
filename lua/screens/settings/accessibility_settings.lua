@@ -55,6 +55,9 @@ function Acc.initial_state()
         map_msg     = nil,
         hi_contrast = pref_on(acc.PREF_CONTRAST),
         focus       = pref_on(acc.PREF_FOCUS),
+        detail      = pref_on(acc.PREF_DETAIL),
+        guard       = pref_on(acc.PREF_GUARD),
+        osk         = pref_on(acc.PREF_OSK),
         toast       = index_of_toast(acc.toast_secs()),
     }
 end
@@ -112,6 +115,46 @@ function Acc:build(state)
     hint(content, "Tap a modifier, then the key, instead of holding both. "
         .. "Tap the modifier again to cancel.")
 
+    toggle(content, "Ignore faulty keys", state.guard, function(val)
+        state.guard = val
+        acc.set(acc.PREF_GUARD, val)
+        self:set_state({})
+    end)
+    hint(content, "Keys that chatter (8+ presses a second) are ignored for "
+        .. "30 s and a notification names them; a key held for 10 s stops "
+        .. "repeating.")
+    if state.guard and ez.keyboard.get_input_guard then
+        local g = ez.keyboard.get_input_guard()
+        content[#content + 1] = ui.padding({ 2, 8, 2, 8 }, ui.text_widget(
+            string.format("Faults so far: %d  Ignored now: %s", g.trips,
+                g.keys ~= "" and g.keys or "none"),
+            { color = "TEXT", font = "ark10" }))
+        content[#content + 1] = ui.button("Reset ignored keys", {
+            on_press = function()
+                ez.keyboard.reset_input_guard()
+                self:set_state({})
+            end,
+        })
+    end
+
+    section(content, "Action palette")
+    toggle(content, "On-screen action palette", state.osk, function(val)
+        state.osk = val
+        acc.set(acc.PREF_OSK, val)
+        self:set_state({})
+    end)
+    hint(content, "A list of Enter, Back, Delete, arrows, Next/Previous "
+        .. "control, the actions menu and a character picker, for when "
+        .. "keys are dead. Open it with Shift+Alt+O or map a surviving "
+        .. "key to PALETTE.")
+    if state.osk then
+        content[#content + 1] = ui.button("Open palette now", {
+            on_press = function()
+                require("ezui.screen").open_palette()
+            end,
+        })
+    end
+
     section(content, "Remap keys")
     content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
         ui.text_input({
@@ -136,7 +179,7 @@ function Acc:build(state)
     end
     hint(content, "Space-separated key=target pairs. Target is a character "
         .. "or one of: " .. table.concat(acc.KEY_MAP_TARGETS, " ")
-        .. ". ALT / SHIFT latch for the next key. Press Enter to save.")
+        .. ". ALT / SHIFT / SYM latch for the next key. Press Enter to save.")
 
     section(content, "Visibility")
     toggle(content, "High contrast", state.hi_contrast, function(val)
@@ -148,6 +191,10 @@ function Acc:build(state)
         state.focus = val
         acc.set(acc.PREF_FOCUS, val)
         theme.init(theme.name)
+    end)
+    toggle(content, "Large readout of focused item", state.detail, function(val)
+        state.detail = val
+        acc.set(acc.PREF_DETAIL, val)
     end)
 
     section(content, "Timing")

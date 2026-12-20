@@ -216,6 +216,26 @@ public:
     // Bitmask of currently latched modifiers: 1 = shift, 2 = alt, 4 = sym.
     uint8_t getLatchedModifiers() const { return _latched; }
 
+    // Input guard (opt-in fault filter). A key that registers more than
+    // GUARD_MAX_EDGES presses within GUARD_WINDOW_MS (contact chatter /
+    // ghost key) is ignored for GUARD_QUARANTINE_MS; a key held longer
+    // than GUARD_STUCK_MS stops auto-repeating. Quarantine lapses on its
+    // own and can be cleared with resetGuard(). Only matrix keys are
+    // guarded: the trackball has its own enable switch, and the last
+    // usable input is never disabled silently.
+    static constexpr uint32_t GUARD_WINDOW_MS = 1000;
+    static constexpr uint8_t  GUARD_MAX_EDGES = 8;
+    static constexpr uint32_t GUARD_QUARANTINE_MS = 30000;
+    static constexpr uint32_t GUARD_STUCK_MS = 10000;
+    void setInputGuard(bool enabled);
+    bool getInputGuard() const { return _guard; }
+    // Total number of times the guard tripped since boot / reset.
+    uint16_t getGuardTrips() const { return _guardTrips; }
+    // Fill `out` with the printable base-layer char (or '?') of each
+    // currently quarantined or stuck key; returns the count (max `cap`).
+    uint8_t getGuardedKeys(char* out, uint8_t cap) const;
+    void resetGuard();
+
     // Key repeat settings
     bool getKeyRepeatEnabled() const { return _keyRepeatEnabled; }
     void setKeyRepeatEnabled(bool enabled) { _keyRepeatEnabled = enabled; }
@@ -238,9 +258,21 @@ private:
 
     bool _rawEngaged = false;
 
+    struct GuardCell {
+        uint32_t winStart = 0;
+        uint32_t quarantineUntil = 0;
+        uint32_t downSince = 0;
+        uint8_t edges = 0;
+        bool stuck = false;
+    };
+    bool _guard = false;
+    uint16_t _guardTrips = 0;
+    GuardCell _guardCells[MATRIX_COLS][MATRIX_ROWS];
+
     KeyRemap _remap[MAX_REMAPS];
     uint8_t _remapCount = 0;
     static bool findPosition(char c, uint8_t& col, uint8_t& row);
+    bool guardRejectsEdge(uint8_t col, uint8_t row);
     const KeyRemap* findRemap(uint8_t col, uint8_t row) const;
 
     // Cached raw matrix state (updated on each read in raw mode)
