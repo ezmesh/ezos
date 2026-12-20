@@ -141,6 +141,15 @@ bool Radio::init(const RadioConfig& config) {
         return false;
     }
 
+    // RadioLib 8 falls back to the crystal when TCXO setup fails and
+    // clears tcxoVoltage, so begin() succeeds. Both boards have a TCXO;
+    // running without it drifts off frequency, so treat it as an init
+    // failure (shows !RF) instead of a silently deaf radio.
+    if (_radio->tcxoVoltage == VoltageNone) {
+        Serial.println("Radio init failed: TCXO did not start");
+        return false;
+    }
+
     // Configure additional settings
     // Enable CRC for packet integrity
     state = _radio->setCRC(true);
@@ -223,6 +232,9 @@ void Radio::reArmAfterSetter() {
 RadioResult Radio::setFrequency(float mhz) {
     if (!_initialized) return RadioResult::ERROR_INIT;
 
+    // Range-check in float: mhzToHz() rounds into a 32-bit long, so an
+    // out-of-range or NaN value would wrap before RadioLib could reject it.
+    if (!(mhz >= 150.0f && mhz <= 960.0f)) return RadioResult::ERROR_PARAM;
     int state = _radio->setFrequency(mhzToHz(mhz));
     if (state == RADIOLIB_ERR_NONE) {
         _config.frequency = mhz;
@@ -234,6 +246,7 @@ RadioResult Radio::setFrequency(float mhz) {
 RadioResult Radio::setBandwidth(float khz) {
     if (!_initialized) return RadioResult::ERROR_INIT;
 
+    if (!(khz > 0.0f && khz <= 500.0f)) return RadioResult::ERROR_PARAM;
     int state = _radio->setBandwidth(khzToHz(khz));
     if (state == RADIOLIB_ERR_NONE) {
         _config.bandwidth = khz;
@@ -256,6 +269,9 @@ RadioResult Radio::setSpreadingFactor(uint8_t sf) {
 RadioResult Radio::setCodingRate(uint8_t cr) {
     if (!_initialized) return RadioResult::ERROR_INIT;
 
+    // RadioLib 8 also accepts 4 (no FEC), which no MeshCore or Meshtastic
+    // peer uses; keep the 6.x contract of 5..8.
+    if (cr < 5 || cr > 8) return RadioResult::ERROR_PARAM;
     int state = _radio->setCodingRate(cr);
     if (state == RADIOLIB_ERR_NONE) {
         _config.codingRate = cr;
