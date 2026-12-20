@@ -26,6 +26,7 @@ end
 --   title   string  required
 --   body    string  optional
 --   source  string  short tag, e.g. "ota" / "dm" / "system"
+--   bypass_dnd bool  explicit user-controlled exemption (Clock alerts)
 --   sticky  bool    if true, mark_all_read leaves it unread
 --   action  table   { label, on_press } -- shown in the center
 --   read    bool    initial read state (default false)
@@ -203,6 +204,7 @@ end
 -- Either gate is opt-in; the post-site decides whether the event
 -- qualifies. DND code only consults the user's allow-through prefs.
 local function dnd_exempt(opts)
+    if opts.bypass_dnd then return true end
     if opts.dnd_fav and pref_bool("dnd_favs", false) then return true end
     if opts.dnd_mention and pref_bool("dnd_mentions", false) then return true end
     return false

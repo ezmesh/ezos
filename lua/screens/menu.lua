@@ -80,6 +80,8 @@ local CATEGORIES = {
         label = "Tools",
         title = "Tools",
         entries = {
+            { title = "Clock", subtitle = "Timers, stopwatch and daily alarms",
+              icon = "bell", mod = "screens.tools.clock" },
             { title = "Search", subtitle = "Find contacts, messages, settings",
               icon = "search", mod = "screens.tools.search" },
             { title = "Notifications", subtitle = "Recent system events",
