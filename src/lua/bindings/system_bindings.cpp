@@ -6,6 +6,7 @@
 #include "../embedded_scripts.h"
 #include "../../hardware/usb_msc.h"
 #include "../../util/log.h"
+#include "../../loop_pacer.h"
 #include "ota_bindings.h"
 #include <Arduino.h>
 #include "../../util/charging_trend.h"
@@ -1483,6 +1484,7 @@ void processLuaTimers() {
         if (!timers[i].active) continue;
 
         if (now >= timers[i].nextTrigger) {
+            loop_pacer::noteWork();
             // Get callback from registry
             lua_rawgeti(L, LUA_REGISTRYINDEX, timers[i].callbackRef);
 
@@ -1506,6 +1508,7 @@ void processLuaTimers() {
 
     // Resume deferred coroutines (from defer() calls)
     if (deferredCount > 0) {
+        loop_pacer::noteWork();
         int count = deferredCount;
         // Copy and reset before resuming (coroutines may defer again)
         int refs[MAX_DEFERRED];

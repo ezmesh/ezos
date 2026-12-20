@@ -647,6 +647,8 @@ local function location_at(sx, sy)
 end
 
 local function on_tap(_, data)
+    -- No per-frame redraw on this screen: every input redraws itself.
+    screen_mod.invalidate()
     if game_won or type(data) ~= "table" then return end
     local loc = location_at(data.x, data.y)
     if not loc then return end
@@ -676,9 +678,6 @@ function Solitaire:on_exit()
     self._sub_tap = nil
 end
 
-function Solitaire:update()
-    screen_mod.invalidate()
-end
 
 function Solitaire:handle_key(key)
     -- Quit with 'q' or Escape when nothing is selected

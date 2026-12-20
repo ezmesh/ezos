@@ -10,6 +10,15 @@ namespace loop_pacer {
 static TaskHandle_t s_loopTask = nullptr;
 static volatile bool s_enabled = true;
 static Stats s_stats = {};
+static volatile bool s_work = false;
+
+void noteWork() { s_work = true; }
+
+bool takeWork() {
+    bool w = s_work;
+    s_work = false;
+    return w;
+}
 
 static void onSerialRx(void*, esp_event_base_t, int32_t, void*) {
     wake();
@@ -38,8 +47,9 @@ void wait(uint32_t ms) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
 }
 
-void recordPass(uint32_t busy_us, uint32_t waited_us) {
+void recordPass(uint32_t busy_us, uint32_t waited_us, bool ranLua) {
     s_stats.passes++;
+    if (ranLua) s_stats.lua_passes++;
     s_stats.busy_us += busy_us;
     s_stats.waited_us += waited_us;
     if (waited_us >= 500) s_stats.waits++;

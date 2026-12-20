@@ -9,6 +9,7 @@
  * @lua ez.http
  */
 
+#include "../../loop_pacer.h"
 #include "http_bindings.h"
 #include "../../util/log.h"
 #include "../async.h"
@@ -813,6 +814,7 @@ void update(lua_State* L) {
     if (g_lua_serve_q) {
         LuaServeReq* d = nullptr;
         while (xQueueReceive(g_lua_serve_q, &d, 0) == pdTRUE) {
+            loop_pacer::noteWork();
             dispatchLuaServeOnMain(d);
         }
     }
@@ -821,6 +823,7 @@ void update(lua_State* L) {
 
     HttpResponse* presp = nullptr;
     while (xQueueReceive(responseQueue, &presp, 0) == pdTRUE) {
+        loop_pacer::noteWork();
         if (!presp) continue;
         HttpResponse& resp = *presp;
         if (resp.coroRef == LUA_NOREF) {
