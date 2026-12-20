@@ -1519,3 +1519,22 @@ GPS-equipped), `0x03` room server.
 - [`src/Identity.h`](https://github.com/ripplebiz/MeshCore/blob/main/src/Identity.h) -- Ed25519 identity class
 - [`src/MeshCore.h`](https://github.com/ripplebiz/MeshCore/blob/main/src/MeshCore.h) -- main constants
 - [`src/helpers/AdvertDataHelpers.h`](https://github.com/ripplebiz/MeshCore/blob/main/src/helpers/AdvertDataHelpers.h) -- ADVERT appdata parsing
+
+### Clock (issue #268)
+
+`services.clock` starts at boot with one 250 ms interval. It owns up to
+8 elapsed-time timers (1-86400 seconds), a stopwatch with 32 cumulative
+laps, and 8 daily local-time alarms. The Tools -> Clock screen reads
+snapshots and refreshes once per second; leaving it does not stop timing.
+Timers/stopwatch are RAM-only. A wrap-aware millis accumulator keeps them
+independent of wall-clock changes.
+
+NVS `clock_alarms`: `1;minute,enabled,last_date;...`, where last_date is
+YYYYMMDD (0 before first delivery). Writes roll back on failure. Alarm
+delivery saves its date before posting, once per date during the matching
+minute; missed minutes are not caught up. `clock_dnd` (string 0/1,
+default 0) opts into quiet hours. Notifications accept `bypass_dnd` for
+these explicitly user-controlled clock alerts; normal posts retain the
+existing DND behavior. Alerts use source `clock`, sticky notifications
+and a nonblocking 1.5 s tone at the current volume. No new C++ bindings.
+Host coverage: `lua tools/tests/clock.lua`.
