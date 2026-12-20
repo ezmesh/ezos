@@ -10,9 +10,9 @@
 -- messages. Every 10 minutes a beam sweeps once around the screen so each
 -- pixel is lit at least once, which counters burn-in on a static layout.
 --
--- Redraw rate: ~1 fps while nothing moves, ~8 fps while a packet or the
+-- Redraw rate: ~2 fps while nothing moves, ~15 fps while a packet or the
 -- sweep animates. screen.update() asks wants_frame() each tick and only
--- then marks the screen dirty, so the idle saver costs one frame a second.
+-- then marks the screen dirty, so the idle saver costs two frames a second.
 -- Any key or touch dismisses it (screen.notify_input() calls stop()).
 
 local theme = require("ezui.theme")
@@ -31,8 +31,8 @@ local ROT_RATE = 0.00004          -- rad per ms, sign alternates per hop
 local MAX_NODES = 12
 local STALE_S = 6 * 3600          -- not heard for this long = stale
 local DATA_REFRESH_MS = 10000     -- node list / unread poll period
-local IDLE_FRAME_MS = 1000
-local ANIM_FRAME_MS = 125
+local IDLE_FRAME_MS = 500
+local ANIM_FRAME_MS = 66
 local SEGMENT_MS = 900            -- packet hop duration per segment
 local FLASH_MS = 400
 local SWEEP_EVERY_MS = 10 * 60 * 1000

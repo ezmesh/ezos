@@ -199,26 +199,23 @@ local icon_defs = {
 
 -- Animated contour wallpaper (pref wall_anim). Cached
 -- here and refreshed in on_enter so draw() doesn't hit NVS every frame.
--- Contour wallpaper frame rate. The lines drift slowly, so a few frames a
--- second looks nearly as smooth as 12 fps at a fraction of the CPU cost.
--- Pref `wall_fps` (1..12), default 4.
--- Contour clock. The field moves by the elapsed time between frames, so at
--- a low frame rate each frame would jump further. Slow the clock in
--- proportion (12 fps is the design's reference frame rate) so every frame moves
--- the same small step; the drift is slower but stays smooth. The clock
--- is shared with the boot splash (contours::wallpaperTimeMs), so the
--- splash drifts at the same speed and the Desktop continues from it.
+-- Contour wallpaper frame rate: pref `wall_fps` (1..12), default 8.
+-- The frame rate only sets smoothness. The drift speed is fixed at 1/12
+-- of the design's reference speed, and the boot splash uses the same
+-- clock (contours::wallpaperTimeMs), so the Desktop continues from it.
 local function contour_time()
-    local fps = tonumber(ez.storage.get_pref("wall_fps", "4")) or 4
-    if fps < 0 then fps = 0 end
-    -- 1/12 of the design's reference speed at the default 4 fps: a calm
-    -- drift reads better as a wallpaper and keeps each step tiny.
-    return (ez.system.millis() * math.min(fps, 12)) // 48
+    return ez.system.millis() // 12
 end
 
+-- Frugal halves the frame rate and survival caps it at 2 fps; the drift
+-- speed does not depend on it, so the wallpaper only gets less smooth.
 local function anim_ms()
-    local fps = tonumber(ez.storage.get_pref("wall_fps", "4")) or 4
+    local fps = tonumber(ez.storage.get_pref("wall_fps", "8")) or 8
     if fps < 1 then fps = 1 elseif fps > 12 then fps = 12 end
+    local ok, power = pcall(require, "services.power")
+    local mode = ok and power.current_mode and power.current_mode() or "normal"
+    if mode == "frugal" then fps = math.max(1, fps // 2)
+    elseif mode == "survival" then fps = math.min(fps, 2) end
     return math.floor(1000 / fps)
 end
 local anim_on = false
@@ -595,6 +592,11 @@ local function start_anim()
         end
     end)
 end
+
+-- Re-time the wallpaper when the power tier changes while it runs.
+ez.bus.subscribe("power/mode_changed", function()
+    if anim_timer then start_anim() end
+end)
 
 function Desktop:on_leave() stop_refresh(); stop_anim() end
 function Desktop:on_exit() stop_refresh(); stop_anim() end
