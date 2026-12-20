@@ -240,7 +240,7 @@ function theme.save_accent(color)
     theme.init(theme.name)
     if ez.display.contour_accent then ez.display.contour_accent() end
     local ok, screen = pcall(require, "ezui.screen")
-    if ok and screen.invalidate then screen.invalidate() end
+    if ok and screen.rebuild_all then screen.rebuild_all() end
 end
 
 --- Pick an accent from a 24-bit hex value (e.g. 0x82C8FF) and persist it.
@@ -418,8 +418,10 @@ function theme.rgb(r, g, b)
 end
 
 -- ---------------------------------------------------------------------------
--- Text size (Display > Text size). Picks the C++ font table and a metrics
--- table; layout code reads theme.M instead of constants.
+-- Text size. Picks the C++ font step (ez.display.set_text_step) and a metrics
+-- table; layout code reads theme.M and theme.SP instead of constants, so rows,
+-- bars and buttons follow the font height. Sizes: "normal" (step 0), "large"
+-- (step 1) and "xlarge" (step 2).
 -- ---------------------------------------------------------------------------
 
 theme.METRICS = {
@@ -431,29 +433,57 @@ theme.METRICS = {
         TOP_H = 26, HINT_H = 20, ROW_H = 34, ROW2_H = 46,
         BTN_H = 34, FIELD_H = 32, COUNTER_H = 20, TILE = 28, KEYCAP_H = 16,
     },
+    xlarge = {
+        TOP_H = 32, HINT_H = 26, ROW_H = 42, ROW2_H = 62,
+        BTN_H = 42, FIELD_H = 38, COUNTER_H = 26, TILE = 36, KEYCAP_H = 22,
+    },
 }
+
+--- Spacing tokens (pixels) per size: s = tight gaps between related items,
+--- m = default padding, l = section gaps and outer margins.
+theme.SPACING = {
+    normal = { s = 4, m = 8,  l = 12 },
+    large  = { s = 5, m = 10, l = 14 },
+    xlarge = { s = 6, m = 12, l = 16 },
+}
+
+theme.TEXT_STEPS = { normal = 0, large = 1, xlarge = 2 }
 theme.M = theme.METRICS.normal
+theme.SP = theme.SPACING.normal
 theme.text_size = "normal"
 
---- Apply "normal" or "large" without persisting.
+--- Apply "normal", "large" or "xlarge" without persisting. Unknown values
+--- fall back to "normal".
 --- @function apply_text_size(size)
 function theme.apply_text_size(size)
-    if size ~= "large" then size = "normal" end
+    if not theme.TEXT_STEPS[size] then size = "normal" end
     theme.text_size = size
     theme.M = theme.METRICS[size]
+    theme.SP = theme.SPACING[size]
     theme.STATUS_H = theme.M.TOP_H
-    if ez.display.set_text_large then
-        ez.display.set_text_large(size == "large")
+    if ez.display.set_text_step then
+        ez.display.set_text_step(theme.TEXT_STEPS[size])
     end
 end
 
 --- Persist the text size (pref text_size) and apply it.
 --- @function set_text_size(size)
 function theme.set_text_size(size)
-    ez.storage.set_pref("text_size", size == "large" and "large" or "normal")
+    if not theme.TEXT_STEPS[size] then size = "normal" end
+    ez.storage.set_pref("text_size", size)
     theme.apply_text_size(size)
     local ok, screen = pcall(require, "ezui.screen")
-    if ok and screen.invalidate then screen.invalidate() end
+    if ok and screen.rebuild_all then screen.rebuild_all() end
+end
+
+--- Test hook: apply a text size for this session only (the saved pref is
+--- untouched, so a reboot restores it) and repaint. Lets every screen be
+--- checked at each size through tools/remote without changing settings.
+--- @function force_text_size(size)
+function theme.force_text_size(size)
+    theme.apply_text_size(size)
+    local ok, screen = pcall(require, "ezui.screen")
+    if ok and screen.rebuild_all then screen.rebuild_all() end
 end
 
 theme.init("dark")

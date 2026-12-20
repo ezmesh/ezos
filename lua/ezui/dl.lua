@@ -15,7 +15,7 @@
 --     "dl_top_bar" and "dl_hint_bar".
 --
 -- Geometry comes from theme.M (20 px top bar + 204 content + 16 px hint
--- bar in Normal text; 26 + 20 in Large text).
+-- bar in Normal text; 26 + 20 in Large, 32 + 26 in Extra large).
 
 local theme = require("ezui.theme")
 local node  = require("ezui.node")
@@ -88,7 +88,7 @@ local LARGE_MONO_SUBS = {
 --- Mono text.
 --- @function mono_text(s)
 function dl.mono_text(s)
-    if theme.text_size ~= "large" then return s end
+    if theme.text_size == "normal" then return s end
     for k, v in pairs(LARGE_MONO_SUBS) do s = s:gsub(k, v) end
     return s
 end

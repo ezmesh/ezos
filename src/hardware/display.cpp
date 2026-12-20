@@ -22,7 +22,8 @@
 // to the Ark sizes so callers written for the old AA packs keep working.
 //
 // Large text (Display > Text size) moves every word size one step up
-// (10 -> 12, 12 -> 16) and swaps Cozette 6x13 for Spleen 8x16.
+// (10 -> 12, 12 -> 16) and swaps Cozette 6x13 for Spleen 8x16; Extra large
+// moves them two steps (up to Spleen 12x24).
 struct BitmapFace {
     const lgfx::GFXfont* font;
     uint8_t height;   // cell height (ascent + descent of the ASCII set)
@@ -32,6 +33,7 @@ static const BitmapFace ARK12 = { &ArkPixel12, 12 };
 static const BitmapFace ARK16 = { &ArkPixel16, 16 };
 static const BitmapFace COZETTE = { &Cozette6x13, 13 };
 static const BitmapFace SPLEEN16 = { &Spleen8x16, 16 };
+static const BitmapFace SPLEEN24 = { &Spleen12x24, 24 };
 
 // Font metrics for each bitmap size slot. All four bitmap mono sizes
 // are now Spleen (Frederic Cambus, BSD-2), pixel-native with no TTF
@@ -410,25 +412,37 @@ void Display::setFont(FontSize size, FontStyle style) {
     // upright.
     const BitmapFace* face = nullptr;
     switch (size) {
+        // Each text step moves a word font one rung up the ladder
+        // ark10 -> ark12 -> ark16 -> Spleen 12x24. ark16 keeps its size at
+        // step 1 so Large text only grows the smaller fonts; step 2 (Extra
+        // large) reaches the 24 px rung from ark12 and ark16.
         case FontSize::TINY_AA:
         case FontSize::NEXT11:
-        case FontSize::ARK10:
-            face = _textLarge ? &ARK12 : &ARK10; break;
+        case FontSize::ARK10: {
+            static const BitmapFace* const k[] = { &ARK10, &ARK12, &ARK16 };
+            face = k[_textStep]; break;
+        }
         case FontSize::SMALL_AA:
         case FontSize::MEDIUM_AA:
         case FontSize::NEXT13:
-        case FontSize::ARK12:
-            face = _textLarge ? &ARK16 : &ARK12; break;
+        case FontSize::ARK12: {
+            static const BitmapFace* const k[] = { &ARK12, &ARK16, &SPLEEN24 };
+            face = k[_textStep]; break;
+        }
         case FontSize::LARGE_AA:
         case FontSize::NEXT17:
-        case FontSize::ARK16:
-            face = &ARK16; break;
-        case FontSize::MONO:
-            face = _textLarge ? &SPLEEN16 : &COZETTE; break;
+        case FontSize::ARK16: {
+            static const BitmapFace* const k[] = { &ARK16, &ARK16, &SPLEEN24 };
+            face = k[_textStep]; break;
+        }
+        case FontSize::MONO: {
+            static const BitmapFace* const k[] = { &COZETTE, &SPLEEN16, &SPLEEN24 };
+            face = k[_textStep]; break;
+        }
         default: break;
     }
     if (face) {
-        _proportional = (face != &COZETTE && face != &SPLEEN16);
+        _proportional = (face != &COZETTE && face != &SPLEEN16 && face != &SPLEEN24);
         _fakeBold = _proportional &&
             (style == FontStyle::BOLD || style == FontStyle::BOLD_ITALIC);
         _buffer.setFont(face->font);
@@ -448,9 +462,11 @@ void Display::setFont(FontSize size, FontStyle style) {
     _buffer.setFont(FONT_METRICS[idx].font);
 }
 
-void Display::setTextLarge(bool large) {
-    if (_textLarge == large) return;
-    _textLarge = large;
+void Display::setTextStep(int step) {
+    if (step < 0) step = 0;
+    if (step > 2) step = 2;
+    if (_textStep == step) return;
+    _textStep = step;
     setFont(_fontSize, _fontStyle);
 }
 
