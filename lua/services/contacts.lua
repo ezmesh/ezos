@@ -264,4 +264,14 @@ function contacts.count()
     return n
 end
 
+-- Restore one validated snapshot with the existing atomic bank commit.
+function contacts.restore_backup(entries)
+    store = {}
+    for key,c in pairs(entries) do
+        store[key]={pub_key_hex=key,name=c.name,notes=c.notes,ack_enabled=c.ack,
+            known_by=false,path_hash=hash_from_hex(key),added_at=0}
+    end
+    return save()
+end
+
 return contacts

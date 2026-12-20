@@ -26,6 +26,7 @@ Identity::Identity() {
 }
 
 bool Identity::init() {
+    if (!applyBackupIdentity()) return false;
     // Inconsistent-state recovery: if BOTH the plaintext private key
     // and the wrapped blob exist, a previous wrap operation was
     // interrupted between writing the wrapped copy and deleting the
@@ -472,4 +473,55 @@ bool Identity::calcSharedSecret(const uint8_t* otherEd25519PubKey, uint8_t* shar
     clean(hash, 64);
 
     return success;
+}
+
+// Import remains authoritative until all legacy NVS fields have been committed.
+// A power cut retries this exact record; it cannot create a mixed keypair.
+bool Identity::validBackupIdentity(const uint8_t* b, size_t n) {
+    if (!b || n < 36 || (b[0] != 0 && b[0] != 1)) return false;
+    size_t secret = b[33] | (size_t(b[34]) << 8);
+    if (secret > 256 || n < 35 + secret || n > 35 + secret + MAX_NODE_NAME) return false;
+    for (size_t i = 35 + secret; i < n; ++i) if (b[i] < 32 || b[i] > 126) return false;
+    if (b[0] == 0) {
+        if (secret != 64) return false;
+        uint8_t pub[32]; Ed25519::derivePublicKey(pub,b+35);
+        bool ok = memcmp(pub,b+1,32) == 0; clean(pub,32); return ok;
+    }
+    // The existing at-rest wrapper is retained verbatim, never unwrapped here.
+    const uint8_t* w=b+35;
+    if (secret != 122 || memcmp(w,"EZL1",4) || w[4]!=1 || w[5]!=1 ||
+        w[10]!=16 || w[27]!=12 || w[40]!=80 || w[41]!=0) return false;
+    uint32_t iterations=uint32_t(w[6]) | (uint32_t(w[7])<<8) |
+        (uint32_t(w[8])<<16) | (uint32_t(w[9])<<24);
+    return iterations>0 && iterations<=0x7fffffff;
+}
+
+bool Identity::stageBackupIdentity(const uint8_t* b, size_t n) {
+    if (!validBackupIdentity(b,n)) return false;
+    Preferences p;
+    if (!p.begin(NVS_NAMESPACE,false)) return false;
+    bool ok = p.putBytes("id_import",b,n) == n;
+    p.end(); return ok;
+}
+
+bool Identity::applyBackupIdentity() {
+    Preferences p;
+    if (!p.begin(NVS_NAMESPACE,false)) return false;
+    if (!p.isKey("id_import")) { p.end(); return true; }
+    uint8_t b[35+256+MAX_NODE_NAME];
+    size_t n = p.getBytesLength("id_import");
+    if (n > sizeof(b) || p.getBytes("id_import",b,n) != n || !validBackupIdentity(b,n)) {
+        clean(b,sizeof(b)); p.end(); return false;
+    }
+    size_t len = b[33] | (size_t(b[34]) << 8);
+    const char* secretKey = b[0] ? KEY_WRAPPED_KEY : KEY_PRIVATE_KEY;
+    const char* removeKey = b[0] ? KEY_PRIVATE_KEY : KEY_WRAPPED_KEY;
+    char name[MAX_NODE_NAME+1] = {};
+    memcpy(name,b+35+len,n-35-len);
+    bool ok = p.putBytes(secretKey,b+35,len) == len &&
+              (!p.isKey(removeKey) || p.remove(removeKey)) &&
+              p.putBytes(KEY_PUBLIC_KEY,b+1,32) == 32;
+    if (ok) { p.putString(KEY_NODE_NAME,name); ok = p.getString(KEY_NODE_NAME,"") == name; }
+    if (ok) ok = p.remove("id_import");
+    clean(b,sizeof(b)); p.end(); return ok;
 }

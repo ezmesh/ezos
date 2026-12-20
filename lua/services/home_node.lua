@@ -121,6 +121,14 @@ local function send_mesh(frame)
     return pkt and ez.mesh.queue_send(pkt) or false
 end
 
+-- A retired/restoring source must not collect or acknowledge the replacement's
+-- mailbox over LAN while its LoRa radio is held.
+local function backup_paused()
+    if not (ez.identity and ez.identity.backup_status) then return false end
+    local s=ez.identity.backup_status()
+    return s.held or s.retired or (s.pending and s.pending~="")
+end
+
 local function send_frame(frame, ip)
     if ip and ensure_udp() then
         return ez.net.udp_send(udp, ip, PORT, frame) ~= nil, "lan"
@@ -182,6 +190,7 @@ local function handle_resp(buf)
 end
 
 local function on_frame(buf, ip)
+    if backup_paused() then return end
     if #buf < 4 or buf:sub(1, 3) ~= MAGIC then return end
     local t = buf:byte(4)
     if t == T_INFO_RESP then handle_info(buf, ip)
@@ -215,6 +224,7 @@ end
 -- Requests
 
 function M._send(p, at_least)
+    if backup_paused() then p.cb(nil,"backup/retirement paused home link"); return end
     local counter = next_counter(at_least)
     local my = ez.mesh.get_public_key()
     local nonce = ez.crypto.random_bytes(12)
@@ -238,6 +248,7 @@ end
 -- Sends one admin command line to `target` (default: the paired node).
 -- cb(status, body): status nil on timeout / send error (body = reason).
 function M.request(text, cb, target)
+    if backup_paused() then cb(nil,"backup/retirement paused home link"); return end
     target = target or node
     if not target then cb(nil, "not paired"); return end
     if ez.identity and ez.identity.is_locked and ez.identity.is_locked() then
@@ -486,6 +497,7 @@ function M.set_away(away, cb)
 end
 
 local function heartbeat()
+    if backup_paused() then return end
     if not node then return end
     local wifi = lan_ok()
     if wifi and node.ip then

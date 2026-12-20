@@ -1658,3 +1658,49 @@ Priority is ascending bounds area, descending max zoom, then path. Picker
 selection supplies initial bounds and saved-view key; zoom limits span all
 archives. Indexes and labels remain resident per archive (RAM-limited).
 No format, binding or preference changes.
+
+### SD backup (issue #120)
+
+System -> Backup uses `services.backup` / `util.backup_format` and the
+masked `screens.settings.backup` prompt. It preserves wrapped identity
+records verbatim (the original identity passphrase remains required).
+`backup.PREFS` is an explicit allowlist; Wi-Fi, home pairing, OTA, lock,
+hardware accessibility and one-shot prefs are not copied. Contacts use
+the existing atomic bank saver; restored `known_by` flags are cleared.
+
+EZBKP1 v1: magic[6], version u8, created u32 LE, label_len u8,
+ASCII label[0..16], raw CBOR length u32 LE, memory_KiB u32 LE (=1024),
+passes u32 LE (=3), salt[16], nonce[24], secretbox tag[16]+ciphertext.
+Plaintext is the exact header followed by zlib(CBOR). Header repetition
+binds metadata with secretbox (which has no AAD). Argon2id v19, one lane,
+32-byte key uses the fixed constrained-device 1 MiB / 3 pass profile;
+other costs are rejected before allocation. Monocypher 4.0.2 and TweetNaCl
+20140427 are vendored unmodified in `src/util/backup_crypto`. The Lua
+writer emits zlib stored blocks; standard compressed input is accepted.
+The bounded CBOR subset has byte strings, string-keyed maps, booleans and
+32-bit integers; no executable serialization. Limits and paths are in
+`lua/docs/manual/backup.md`.
+
+Lifecycle namespace `ezbackup`: `retired` bool, `restore` encrypted source
+path, `keep` bool. `Radio` refuses RX/TX/queue/wake/CW while held, including
+on boot. Home-node admin requests and mailbox responses are also paused,
+so a retired source cannot consume the replacement's LAN mailbox. No transient radio setting can lift that hold. A restore journal
+persists before writes, and failed/partial restores require the same file,
+passphrase and identity choice to resume. No plaintext archive or passphrase
+is persisted. The UI loop is paused during apply; pending restore suppresses
+DM history timers. Completion reboots before old RAM state can save over
+restored state. Atomic `meshcore.id_import` identity staging is replayed
+before identity init; any failure stops mesh initialization. Wrapped imports
+do not call or bypass the plaintext export trapdoor.
+
+Ordinary create does not retire. Transfer verifies the encrypted file and
+matching identity before persisting retirement; unretire is explicit and
+requires reboot. Recovery warns that the unavailable source cannot be
+retired remotely. Channel snapshots use `/fs/channel_backup.json` for a
+one-boot import into the existing RAM-only channel history.
+
+Host tests: `sh tools/tests/backup/run.sh` (Lua, C compiler, PyNaCl), plus
+`sh tools/tests/home_link/run.sh` for shared radio/identity changes. Hardware
+tests must not restore/retire the owner's daily-use identity: use host fake
+storage for mutations and hardware for encrypted readback, known vectors,
+UI/back paths, and no-write validation.

@@ -15,6 +15,8 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <cstring>
+#include "../../hardware/radio.h"
+extern Radio* radio;
 
 extern MeshCore* mesh;  // defined in main.cpp
 
@@ -186,7 +188,91 @@ LUA_FUNCTION(l_identity_write_plain_privkey) {
     return 1;
 }
 
+// @lua ez.identity.backup_record() -> string | nil
+// @brief Export identity for an encrypted SD backup; wrapped keys stay wrapped.
+// @description Binary record: mode (0 plain, 1 wrapped), pubkey[32], secret length
+// (u16 LE), secret, ASCII node name. Never returns an unlocked wrapped private key.
+LUA_FUNCTION(l_identity_backup_record) {
+    Identity* id = getIdentity();
+    if (!id) { lua_pushnil(L); return 1; }
+    uint8_t b[35+256+MAX_NODE_NAME] = {};
+    memcpy(b+1,id->getPublicKey(),32);
+    size_t n = 64;
+    if (Identity::hasWrappedBlob()) {
+        b[0]=1;
+        if (!Identity::readWrappedBlob(b+35,&n,256)) { lua_pushnil(L); return 1; }
+    } else if (!id->getPrivateKeyForWrap(b+35)) { lua_pushnil(L); return 1; }
+    b[33]=n&255; b[34]=n>>8;
+    size_t nameLen = strlen(id->getNodeName());
+    memcpy(b+35+n,id->getNodeName(),nameLen);
+    lua_pushlstring(L,reinterpret_cast<char*>(b),35+n+nameLen);
+    clean(b,sizeof(b)); return 1;
+}
+// @lua ez.identity.validate_backup(record) -> boolean
+// @brief Validate identity record framing and plaintext keypair consistency without writing.
+LUA_FUNCTION(l_identity_validate_backup) {
+    size_t n; auto b = luaL_checklstring(L,1,&n);
+    lua_pushboolean(L,Identity::validBackupIdentity(reinterpret_cast<const uint8_t*>(b),n)); return 1;
+}
+// @lua ez.identity.stage_backup(record) -> boolean
+// @brief Stage an identity for next boot; requires a pending backup restore journal.
+// @description Atomic id_import blob is replayed into identity NVS before mesh init.
+LUA_FUNCTION(l_identity_stage_backup) {
+    size_t n; auto b=luaL_checklstring(L,1,&n);
+    Preferences p;
+    bool allowed=false;
+    if (p.begin("ezbackup",true)) { allowed=p.getString("restore","").length()>0; p.end(); }
+    lua_pushboolean(L,allowed && Identity::stageBackupIdentity(reinterpret_cast<const uint8_t*>(b),n)); return 1;
+}
+// @lua ez.identity.backup_status() -> table
+// @brief Return retired, pending (restore path), and held (radio stopped) backup state.
+LUA_FUNCTION(l_identity_backup_status) {
+    Preferences p;
+    lua_newtable(L);
+    if (p.begin("ezbackup",true)) {
+        lua_pushboolean(L,p.getBool("retired",false)); lua_setfield(L,-2,"retired");
+        lua_pushboolean(L,p.getBool("keep",false)); lua_setfield(L,-2,"keep");
+        String path=p.getString("restore",""); lua_pushstring(L,path.c_str()); lua_setfield(L,-2,"pending"); p.end();
+    }
+    lua_pushboolean(L,radio && radio->backupHeld()); lua_setfield(L,-2,"held"); return 1;
+}
+// @lua ez.identity.backup_control(action [, path, keep_identity]) -> boolean
+// @brief Persist backup lifecycle state: begin, finish, retire, or unretire.
+// @description begin requires a /sd/backups/*.ezbkp path. All actions keep the
+// radio held for this session; finish/unretire take effect only after reboot.
+// Never writes key material. Caller must verify the backup before retire.
+LUA_FUNCTION(l_identity_backup_control) {
+    const char* action=luaL_checkstring(L,1);
+    Preferences p;
+    if (!p.begin("ezbackup",false)) { lua_pushboolean(L,false); return 1; }
+    bool ok=false;
+    if (!strcmp(action,"begin")) {
+        size_t n; const char* path=luaL_checklstring(L,2,&n);
+        if (n>12 && n<160 && !strncmp(path,"/sd/backups/",12) && !strstr(path,"..") &&
+            !strcmp(path+n-6,".ezbkp")) {
+            bool keep=lua_toboolean(L,3);
+            String pending=p.getString("restore","");
+            if (!pending.length() || (pending==path && p.getBool("keep",false)==keep))
+                ok=p.putBool("keep",keep)>0 && p.putString("restore",path)==n;
+        }
+    } else if (!strcmp(action,"finish")) {
+        ok=!p.isKey("restore") || p.remove("restore");
+    } else if (!strcmp(action,"retire")) {
+        ok=p.putBool("retired",true)>0;
+    } else if (!strcmp(action,"unretire")) {
+        ok=!p.isKey("retired") || p.remove("retired");
+    }
+    p.end();
+    if (ok && radio) radio->holdForBackup();
+    lua_pushboolean(L,ok); return 1;
+}
+
 static const luaL_Reg identity_funcs[] = {
+    {"backup_record", l_identity_backup_record},
+    {"validate_backup", l_identity_validate_backup},
+    {"stage_backup", l_identity_stage_backup},
+    {"backup_status", l_identity_backup_status},
+    {"backup_control", l_identity_backup_control},
     {"is_locked",            l_identity_is_locked},
     {"is_wrapped",           l_identity_is_wrapped},
     {"unlock",               l_identity_unlock},

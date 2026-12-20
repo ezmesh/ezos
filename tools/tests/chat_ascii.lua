@@ -13,7 +13,7 @@ assert(ascii.text(nil) == nil)
 local callback, event, plaintext
 _G.ez = {
     log = function() end,
-    storage = { get_pref = function(_, default) return default end },
+    storage = { get_pref = function(_, default) return default end, read_file = function() return nil end },
     crypto = {
         public_channel_key = function() return string.rep('k', 16) end,
         channel_hash = function() return 7 end,

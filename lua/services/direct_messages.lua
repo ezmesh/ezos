@@ -181,7 +181,7 @@ end
 -- Persistence
 -- =========================================================================
 
-local function do_save()
+local function encode_history()
     local data = { conversations = {}, unread = {} }
     for key, msgs in pairs(conversations) do
         local saved = {}
@@ -229,10 +229,21 @@ local function do_save()
         end
     end
     local json = ez.storage.json_encode(data)
-    if json then
-        ez.storage.write_file(SAVE_PATH, json)
-    end
+    return json
 end
+
+local function do_save()
+    -- A pending restore owns the on-disk snapshot, including after a failed
+    -- apply. Do not let an already scheduled history timer overwrite it.
+    if ez.identity and ez.identity.backup_status then
+        local pending=ez.identity.backup_status().pending
+        if pending and pending~="" then return end
+    end
+    local json=encode_history()
+    if json then ez.storage.write_file(SAVE_PATH,json) end
+end
+
+function dm.backup_history() return encode_history() end
 
 local function schedule_save()
     save_dirty = true

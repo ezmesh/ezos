@@ -188,6 +188,8 @@ local CATEGORIES = {
               mod = "screens.settings.notifications" },
             { title = "Privacy", subtitle = "Read receipts and other outbound signals",
               icon = "lock", mod = "screens.settings.privacy_settings" },
+            { title = "Backup", subtitle = "Encrypted SD backup, restore, transfer",
+              icon = "lock", mod = "screens.settings.backup" },
             { title = "Security", subtitle = "Encrypt identity key at rest",
               icon = "lock",
               mod = "screens.settings.security" },

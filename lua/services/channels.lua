@@ -409,6 +409,26 @@ function channels.init()
 
     -- Load saved channels from storage
     load_channels()
+    -- Optional SD restore snapshot. Normal channel history is RAM-only.
+    local saved=ez.storage.read_file('/fs/channel_backup.json')
+    if saved then
+        local ok, decoded=pcall(ez.storage.json_decode,saved)
+        if ok and type(decoded)=='table' then
+            for name,msgs in pairs(decoded) do
+                if joined[name] and type(msgs)=='table' then
+                    local restored={}
+                    for _,msg in ipairs(msgs) do
+                        if type(msg)=='table' and type(msg.text)=='string' then
+                            chat_ascii.message(msg); restored[#restored+1]=msg
+                        end
+                    end
+                    while #restored>get_history_limit(name) do table.remove(restored,1) end
+                    history[name]=restored
+                end
+            end
+        end
+        ez.storage.remove('/fs/channel_backup.json')
+    end
 
     -- Register the group packet callback to enable reception
     ez.mesh.on_group_packet(function(pkt)
@@ -542,6 +562,10 @@ function channels.init()
     end)
 
     ez.log("[Channels] Service initialized, " .. #channels.get_list() .. " channel(s)")
+end
+
+function channels.backup_history()
+    return ez.storage.json_encode(history)
 end
 
 return channels
