@@ -386,6 +386,11 @@ void GPS::handleUbxFrame(uint8_t cls, uint8_t id, const uint8_t* payload, uint16
         _hasAck       = true;
         return;
     }
+    // MGA-ACK-DATA0: [type:1 1=accepted][version][infoCode][msgId]...
+    if (cls == 0x13 && id == 0x60 && len >= 4) {
+        if (payload[0] == 1) _mgaAcked++; else _mgaNaked++;
+        return;
+    }
     // MON-VER: 30B sw + 10B hw, both null-terminated, plus optional
     // 30B extension blocks we ignore.
     if (cls == 0x0A && id == 0x04 && len >= 40) {
@@ -448,9 +453,17 @@ bool GPS::restoreDatabase(const uint8_t* frames, size_t len) {
     }
     if (!_restoreBuf) _restoreBuf = (uint8_t*)ps_malloc(DBD_CAP);
     if (!_restoreBuf) return false;
+    // CFG-VALSET (RAM layer) CFG-NAVSPG-ACKAIDING = 1, so every frame
+    // gets an MGA-ACK and the caller can see whether the data was taken.
+    const uint8_t ackAiding[] = { 0x00, 0x01, 0x00, 0x00,
+                                  0x25, 0x00, 0x11, 0x10, 0x01 };
+    sendUbx(0x06, 0x8A, ackAiding, sizeof(ackAiding));
+    _serial->flush();
+    delay(50);
     memcpy(_restoreBuf, frames, len);
     _restoreLen = len;
     _restorePos = 0;
+    _mgaAcked = _mgaNaked = 0;
     return true;
 }
 

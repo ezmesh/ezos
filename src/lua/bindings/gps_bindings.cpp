@@ -399,6 +399,19 @@ static int l_gps_restore_db(lua_State* L) {
     return 1;
 }
 
+// @lua ez.gps.restore_result() -> table
+// @brief Frames the receiver accepted / rejected since the last restore_database()
+// @return { accepted = n, rejected = n, pending = bool } (pending while bytes are still queued)
+// @end
+static int l_gps_restore_result(lua_State* L) {
+    GPS& g = GPS::instance();
+    lua_newtable(L);
+    lua_pushinteger(L, g.restoreAccepted()); lua_setfield(L, -2, "accepted");
+    lua_pushinteger(L, g.restoreRejected()); lua_setfield(L, -2, "rejected");
+    lua_pushboolean(L, g.databaseRestoring()); lua_setfield(L, -2, "pending");
+    return 1;
+}
+
 // @lua ez.gps.send_command(body) -> boolean
 // @brief Send a proprietary NMEA command to the GPS module
 // @description Accepts the body of an NMEA sentence — everything between
@@ -529,6 +542,7 @@ static const luaL_Reg gps_funcs[] = {
     {"database_state",    l_gps_db_state},
     {"take_database",     l_gps_take_db},
     {"restore_database",  l_gps_restore_db},
+    {"restore_result",    l_gps_restore_result},
     {nullptr, nullptr}
 };
 
