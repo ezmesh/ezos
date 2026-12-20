@@ -147,7 +147,8 @@ function M.receive(text, source)
         if expires == ts and ts == old.ts then pins[key] = nil end
         return true
     end
-    if expires <= now then pins[key] = nil; return true end
+    -- A stop marker is an empty lifetime, even if the sender clock is ahead.
+    if expires == ts or expires <= now then pins[key] = nil; return true end
     local count = 0
     for k, p in pairs(pins) do
         if p.expires <= now or clock()-p.received >= p.ttl then pins[k] = nil else count = count+1 end

@@ -85,6 +85,9 @@ local source={key='alice',name='Alice'}
 for _,text in ipairs({wire(1,ts+31,ts+120),wire(1,ts-3601,ts+120),wire(1,ts,ts+3601),wire(1,ts,ts-1),wire(1,ts,ts+120,91), '[EZLIVE1]'..string.rep('x',121)}) do
     m.receive(text,source);assert(#m.peers()==0)
 end
+-- A slightly fast sender clock must not turn its stop marker into a (0,0) pin.
+m.receive(wire(1,ts,ts+120),source);assert(#m.peers()==1)
+m.receive(wire(1,ts+10,ts+10,0,0),source);assert(#m.peers()==0)
 for i=1,40 do m.receive(wire(i,ts,ts+120),source) end
 assert(#m.peers()==32)
 -- Duplicate/stale updates do not extend expiry. Monotonic expiry survives clock rollback.
