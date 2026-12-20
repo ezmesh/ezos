@@ -76,11 +76,11 @@ function Calculator:build(s)
         rows[#rows + 1] = ui.hbox({ gap = 2 }, children)
     end
     return ui.vbox({ gap = 4, padding = 4 }, {
-        ui.text_widget({ text = '> ' .. (#s.input > 36 and ('...' .. s.input:sub(-33)) or s.input) }),
-        ui.text_widget({ text = s.output, color = 'ACCENT' }),
-        ui.text_widget({ text = 'Up/Down: history | Left/Right: keys', font = 'tiny' }),
+        ui.text_widget('> ' .. (#s.input > 36 and ('...' .. s.input:sub(-33)) or s.input)),
+        ui.text_widget(s.output, { color = 'ACCENT' }),
+        ui.text_widget('Up/Down: history | Left/Right: keys', { font = 'tiny' }),
         ui.vbox({ gap = 4 }, rows),
-        ui.text_widget({ text = 'Enter: selected key | Back: delete/exit', font = 'tiny' }),
+        ui.text_widget('Enter: selected key | Back: delete/exit', { font = 'tiny' }),
     })
 end
 function Calculator:handle_key(key)
