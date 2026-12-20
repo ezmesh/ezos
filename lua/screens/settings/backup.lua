@@ -55,6 +55,7 @@ function M:run(fn,done)
             if self._cancelled then error('Cancelled',0) end
         end)
         self:set_state({busy=false,message=ok and 'Done' or tostring(result)})
+        self:on_enter() -- Surface a restore journal immediately after an apply failure.
         if ok and done then done(result) end
     end)
 end
