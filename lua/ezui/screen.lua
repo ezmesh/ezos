@@ -645,10 +645,9 @@ end
 local _prev_recording = false
 local function _wakelocks_held()
     for _ in pairs(screen._wakelocks) do return true end
-    -- Implicit wakelock: audio recording in progress. The voice-notes
-    -- and signal-test screens flip ez.audio.is_recording() and may
-    -- run unattended; blanking the panel mid-capture is confusing
-    -- (and stops the user from seeing the "Recording... N s" timer).
+    -- Implicit wakelock: audio recording in progress (ez.audio.record,
+    -- e.g. from a package). A capture may run unattended, and blanking
+    -- the panel mid-capture would hide its progress.
     local recording = ez.audio and ez.audio.is_recording and ez.audio.is_recording() or false
     -- Falling edge: capture just ended. Restart the idle countdown so
     -- the next update() tick doesn't see an idle_s already past

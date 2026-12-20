@@ -70,8 +70,6 @@ local CATEGORIES = {
               icon = "folder", mod = "screens.tools.file_manager" },
             { title = "Map", subtitle = "Offline maps",
               icon = "map", mod = "screens.tools.map_loader" },
-            { title = "Voice notes", subtitle = "Record clips with the onboard mic",
-              icon = "volume", mod = "screens.tools.voice_notes" },
         },
     },
     {

@@ -492,8 +492,8 @@ in the screensaver wake-event flow:
   `last_input_time` so a long-held wakelock (e.g. a multi-minute file
   transfer) doesn't make the next idle tick jump straight to panel-off.
   There is one implicit wakelock built in: `_wakelocks_held()` polls
-  `ez.audio.is_recording()`, so the voice-notes / signal-test capture
-  paths stay lit without their screens having to acquire anything.
+  `ez.audio.is_recording()`, so an `ez.audio.record` capture
+  stays lit without their screens having to acquire anything.
   Prefer wakelocks over per-frame `notify_input()` pings when a
   background activity needs the display alive for an unbounded duration
   -- they don't fight the user's chosen `ss_timeout` for the *next* idle
