@@ -45,3 +45,8 @@ decoder as the Audio app, so any 16-bit PCM WAV under
 A one-minute clip at 16 kHz / 16-bit mono is roughly 1.9 MB. Delete
 old recordings from the list (M -> Delete) or via the Files app under
 the `/sd/recordings/` folder.
+
+## Sending a memo
+
+Voice notes stays local. To send a memo to a contact, use Alt+M ->
+Voice memo... inside a DM; see the Sharing page.

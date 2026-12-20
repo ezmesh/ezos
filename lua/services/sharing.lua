@@ -13,6 +13,7 @@
 --   https://ezme.sh/#gps/v1?t=<base64url(nonce8 || aes128_ecb(secret, blob))> (DM)
 --   https://ezme.sh/#cal/v1?ts=<unix>&dur=<secs>&n=<title>[&lat=<e6>&lon=<e6>]
 --   https://ezme.sh/#sigt/v1?k=<P|R>&n=<nonce hex>
+--   https://ezme.sh/#vm/v1?i=<8-hex memo id>&d=<secs>               (voice memo)
 -- ```
 --
 -- The fragment-only design means non-ezOS receivers see a normal
@@ -57,6 +58,11 @@ local REACTION_VERB = "rxn/v1"
 local GPS_VERB = "gps/v1"
 local CAL_VERB = "cal/v1"
 local SIGT_VERB = "sigt/v1"
+local VOICE_VERB = "vm/v1"
+
+-- Longest voice memo a receiver will render, in seconds. Matches the
+-- sender cap in services/voice_memo.lua with headroom.
+local VOICE_DUR_MAX = 60
 
 -- Read-receipt / delivery-ack kinds carried inside an ACK URI.
 local ACK_KIND_DELIVERED = 1
@@ -441,6 +447,22 @@ function sharing.encode_cal(ts, dur, title, lat, lon)
     return URL_PREFIX .. CAL_VERB .. "?" .. table.concat(parts, "&")
 end
 
+--- Encode a voice-memo announcement. The audio itself travels as a file
+--- transfer named vm_<id>.ezvm; this URL is the chat bubble that points
+--- at it. `id_hex` is 8 lowercase hex chars, `dur_s` whole seconds.
+--- @function encode_voice(id_hex, dur_s)
+function sharing.encode_voice(id_hex, dur_s)
+    if type(id_hex) ~= "string" or not id_hex:match("^%x%x%x%x%x%x%x%x$") then
+        return nil, "bad memo id"
+    end
+    dur_s = tonumber(dur_s)
+    if not dur_s or dur_s < 1 or dur_s > VOICE_DUR_MAX then
+        return nil, "bad duration"
+    end
+    return URL_PREFIX .. VOICE_VERB .. "?i=" .. id_hex:lower()
+        .. "&d=" .. tostring(math.floor(dur_s))
+end
+
 --- Parse arbitrary text and return a structured share descriptor if it
 --- contains a recognised share URL, or nil otherwise. Looks for the
 --- URL prefix anywhere in the text -- bubbles can have leading words
@@ -451,6 +473,7 @@ end
 ---   { kind = "channel_invite", token = "<base64url>" }
 ---   { kind = "time", timestamp = <unix_ts> }
 ---   { kind = "cal", timestamp, duration, title, lat?, lon? }
+---   { kind = "voice", id = "<8 hex>", duration = <secs> }
 ---   { kind = "sigt", sigt_kind = "P"|"R", nonce = "..." }
 --- @function parse(text)
 function sharing.parse(text)
@@ -566,6 +589,12 @@ function sharing.parse(text)
             end
         end
         return out
+    elseif verb == VOICE_VERB then
+        local id = params.i
+        local dur = tonumber(params.d)
+        if not id or not id:match("^%x%x%x%x%x%x%x%x$") then return nil end
+        if not dur or dur < 1 or dur > VOICE_DUR_MAX then return nil end
+        return { kind = "voice", id = id:lower(), duration = math.floor(dur) }
     elseif verb == SIGT_VERB then
         local k = params.k
         local n = params.n
