@@ -8,6 +8,8 @@ on:
       - 'src/lua/bindings/**'
       - 'src/hardware/**'
       - 'tools/generate_lua_docs.py'
+      - 'tools/lua_module_docs.py'
+      - 'lua/ezui/**'
       - 'tools/docs_site.py'
       - 'tools/docs_site/**'
       - 'tools/requirements-docs.txt'
@@ -26,6 +28,8 @@ on:
       - 'src/lua/bindings/**'
       - 'src/hardware/**'
       - 'tools/generate_lua_docs.py'
+      - 'tools/lua_module_docs.py'
+      - 'lua/ezui/**'
       - 'tools/docs_site.py'
       - 'tools/docs_site/**'
       - 'tools/requirements-docs.txt'
@@ -81,7 +85,7 @@ jobs:
         run: python -m pip install -r tools/requirements-docs.txt
 
       - name: Test Markdown rendering
-        run: python -m unittest discover -s tools/tests -p 'docs_site_test.py'
+        run: python -m unittest discover -s tools/tests -p 'docs_site*test.py'
 
       - name: Generate Lua API documentation
         run: python tools/generate_lua_docs.py

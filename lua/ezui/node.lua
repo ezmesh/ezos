@@ -10,12 +10,14 @@ local node = {}
 -- Registry of node type handlers: { [type_name] = { measure=fn, draw=fn, focusable=bool } }
 local types = {}
 
--- Register a node type
+--- Register a node type
+--- @function register(name, handler)
 function node.register(name, handler)
     types[name] = handler
 end
 
--- Get handler for a node type
+--- Get handler for a node type
+--- @function handler(name)
 function node.handler(name)
     return types[name]
 end
@@ -24,8 +26,9 @@ end
 -- Tree traversal
 -- ---------------------------------------------------------------------------
 
--- Measure a node. Sets node._w, node._h.
--- max_w, max_h are the constraints from the parent.
+--- Measure a node. Sets node._w, node._h.
+--- max_w, max_h are the constraints from the parent.
+--- @function measure(n, max_w, max_h)
 function node.measure(n, max_w, max_h)
     if not n or not n.type then return 0, 0 end
     local h = types[n.type]
@@ -40,8 +43,9 @@ function node.measure(n, max_w, max_h)
     return 0, 0
 end
 
--- Draw a node at the given position and size.
--- The node's allocated region is (x, y, w, h).
+--- Draw a node at the given position and size.
+--- The node's allocated region is (x, y, w, h).
+--- @function draw(n, d, x, y, w, h)
 function node.draw(n, d, x, y, w, h)
     if not n or not n.type then return end
     -- Store layout position for focus/hit testing
@@ -69,9 +73,10 @@ end
 -- Focus helpers
 -- ---------------------------------------------------------------------------
 
--- Collect all focusable nodes in tree order (depth-first).
--- Also records the nearest scroll ancestor for each focusable node.
--- Returns a flat list of nodes (each with _scroll_parent set if inside a scroll).
+--- Collect all focusable nodes in tree order (depth-first).
+--- Also records the nearest scroll ancestor for each focusable node.
+--- Returns a flat list of nodes (each with _scroll_parent set if inside a scroll).
+--- @function collect_focusable(root)
 function node.collect_focusable(root)
     local result = {}
     node._walk_focusable(root, result, nil)

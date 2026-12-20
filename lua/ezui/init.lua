@@ -52,6 +52,8 @@ ui.hint_bar    = widgets.hint_bar
 -- Markdown renderer (exposes ui.markdown). Loaded lazily so screens that
 -- don't use it don't pay the parser's load cost.
 local _markdown
+--- Markdown.
+--- @function markdown(source, opts)
 function ui.markdown(source, opts)
     if not _markdown then _markdown = require("ezui.markdown") end
     return _markdown.render(source, opts)
@@ -62,14 +64,16 @@ ui.push    = screen.push
 ui.pop     = screen.pop
 ui.replace = screen.replace
 
--- Create a screen instance from a screen definition + initial state
+--- Create a screen instance from a screen definition + initial state
+--- @function create_screen(def, state)
 function ui.create_screen(def, state)
     return screen.create(def, state)
 end
 
--- Convenience: load a screen module, create an instance, and push it.
--- Uses async.task so the status-bar spinner reflects LittleFS reads
--- on cold-loaded screen definitions.
+--- Convenience: load a screen module, create an instance, and push it.
+--- Uses async.task so the status-bar spinner reflects LittleFS reads
+--- on cold-loaded screen definitions.
+--- @function push_screen(path, ...)
 function ui.push_screen(path, ...)
     local args = { ... }
     async.task(function()
@@ -102,6 +106,8 @@ local mesh_interval = 50
 local gc_last = 0
 local gc_interval = 2000
 
+--- Start.
+--- @function start(opts)
 function ui.start(opts)
     opts = opts or {}
 
@@ -143,6 +149,8 @@ function ui.start(opts)
     ez.log("[ezui] Started")
 end
 
+--- Stop.
+--- @function stop()
 function ui.stop()
     running = false
     _G.main_loop = nil

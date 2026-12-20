@@ -1006,7 +1006,7 @@ The docs site (https://ezme.sh) is generated in CI by
   `lua/docs/manual/` are rendered to HTML only, since they already ship
   in firmware.
 - `docs/api/` -- Lua API reference, **generated from C++ binding
-  annotations** by `tools/generate_lua_docs.py`.
+  annotations and Lua doc comments** by `tools/generate_lua_docs.py`.
 
 ### Annotation conventions
 
@@ -1036,6 +1036,15 @@ generator's docstring has the full grammar; common cases:
 
 `@bus`, `@param`, `@return`, and `@example` all flow into the published
 API page.
+
+### Lua module comments
+
+Public functions in `lua/ezui/` use contiguous `---` doc comments with
+an explicit `@function name(args)` line. Prose, `@param name description`
+and `@return description` are rendered by `tools/lua_module_docs.py` into
+`docs/api/ezui/`. Keep these comments alongside API changes; underscore
+helpers are private. The shared site renderer includes these pages in its
+navigation. The getting-started source is `lua/docs/manual/ezui.md`.
 
 ### Regenerating
 

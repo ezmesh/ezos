@@ -1510,6 +1510,11 @@ def main():
         pages[path] = (content, source, anchors or {})
 
     add("api/index.md", generate_index_markdown(modules, all_bus_messages))
+    from lua_module_docs import module_pages
+    for path, (content, source) in module_pages(project_root).items():
+        add(path, content, source)
+    content, source, anchors = pages["api/index.md"]
+    add("api/index.md", content + "\n## Lua framework\n\n[ezui reference](./ezui/)\n", source, anchors)
     bus_anchors = {m.topic: m.anchor for m in all_bus_messages}
     for name, module in sorted(modules.items()):
         messages = [m for m in all_bus_messages if m.related_module == name]

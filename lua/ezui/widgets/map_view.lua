@@ -104,6 +104,8 @@ end
 --
 -- Also exported on the module for screens that want to drive it from
 -- their own input path (long-press menu, programmatic recenter).
+--- Recenter the map using a point in screen pixel coordinates.
+--- @function recenter_on_screen_point(n, sx, sy)
 local function recenter_on_screen_point(n, sx, sy)
     if not n._draw_x then return false end
     local x, y, w, h = n._draw_x, n._draw_y, n._draw_w, n._draw_h
@@ -363,6 +365,9 @@ node.register("map_view", {
 })
 
 -- Convenience constructor for screens that prefer function-style composition.
+--- Construct a map node; props contains archive, center and zoom settings.
+--- @function map_view(props)
+--- @return Map node (the supplied props table)
 local function map_view(props)
     props.type = "map_view"
     return props
