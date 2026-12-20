@@ -1,4 +1,4 @@
--- Map loader: pick a .tdmap archive from /sd/maps before opening the viewer.
+-- Map loader: choose initial bounds; the viewer combines all /sd/maps archives.
 --
 -- Behavior:
 --   * If a default archive pref is set, on_enter immediately replaces this
@@ -202,7 +202,7 @@ function Loader:build(state)
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows))
 
-    items[#items + 1] = ui.hint_bar({ { "enter", "open" }, { "M", "actions" },
+    items[#items + 1] = ui.hint_bar({ { "enter", "start here" }, { "M", "actions" },
         { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
