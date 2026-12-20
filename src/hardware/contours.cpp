@@ -60,26 +60,10 @@ uint16_t phaseForMillis(uint32_t ms) {
 
 uint32_t wallpaperTimeMs(uint32_t ms) {
     // Same clock as the Desktop's contour_time() in lua/screens/desktop.lua:
-    // real time scaled by min(wall_fps, 12) / 48, so the boot splash drifts
-    // at the Desktop's speed and the Desktop's first frame continues it.
-    static int32_t fps = -1;
-    if (fps < 0) {
-        fps = 4;
-        Preferences p;
-        if (p.begin("lua_storage", true)) {
-            if (p.isKey("wall_fps")) {
-                if (p.getType("wall_fps") == PT_STR) {
-                    fps = p.getString("wall_fps", "4").toInt();
-                } else if (p.getType("wall_fps") == PT_I32) {
-                    fps = p.getInt("wall_fps", 4);
-                }
-            }
-            p.end();
-        }
-        if (fps < 0) fps = 0;
-        if (fps > 12) fps = 12;
-    }
-    return (uint32_t)((uint64_t)ms * fps / 48);
+    // a fixed 1/12 of real time, independent of the wall_fps frame rate, so
+    // the boot splash drifts at the Desktop's speed and the Desktop's first
+    // frame continues it.
+    return ms / 12;
 }
 
 void setAccent(uint32_t acc, uint32_t deep) {
