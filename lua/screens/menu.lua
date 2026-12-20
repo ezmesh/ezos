@@ -142,9 +142,9 @@ local CATEGORIES = {
               icon = "ball", mod = "screens.tools.touch_test" },
             { title = "Pixel Fix", subtitle = "Clear screen ghosting",
               icon = "monitor", mod = "screens.tools.pixel_fix" },
-            { title = "Screensaver", subtitle = "Animated pixel exerciser",
+            { title = "Screensaver", subtitle = "Mesh radar with clock and unread count",
               icon = "monitor", action = function()
-                  local ss = require("screens.tools.screensaver")
+                  local ss = require("ezui.screensaver")
                   ss.start()
               end },
         },
