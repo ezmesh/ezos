@@ -1110,6 +1110,8 @@ node.register("tabs", {
             dl.box(d, x + 4, y, w - 8, h, 2, dl.c("S1"))
         end
         local seg_w = (w - 8) // cnt
+        -- Remembered for on_touch_up, which maps a tap to a segment.
+        n._seg_x0, n._seg_w = x + 4, seg_w
         for i, it in ipairs(items) do
             local sx = x + 4 + (i - 1) * seg_w
             local active = i == cur
@@ -1166,6 +1168,21 @@ node.register("tabs", {
     end,
     on_activate = function(n, key)
         return "handled"
+    end,
+    -- Tapping a segment selects it. Owning the touch (on_touch_down)
+    -- keeps the bridge from treating the tap as a plain activate,
+    -- which tabs ignore. A drag wider than a third of a segment is
+    -- not a tap.
+    on_touch_down = function(n, x, y) end,
+    on_touch_up = function(n, x, y, dx, dy)
+        if not n._seg_w or n._seg_w <= 0 then return end
+        if math.abs(dx) > n._seg_w // 3 or math.abs(dy) > 12 then return end
+        local cnt = #(n.items or {})
+        local i = (x - n._seg_x0) // n._seg_w + 1
+        if i < 1 or i > cnt or i == (n.value or 1) then return end
+        n.value = i
+        play_sound("select")
+        if n.on_change then n.on_change(i) end
     end,
 })
 

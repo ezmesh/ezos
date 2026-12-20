@@ -579,21 +579,22 @@ local function boot_sequence()
         end,
     })
 
-    -- Engage raw matrix mode. The C3 keyboard controller sometimes
-    -- refuses the mode-switch command during the first ~200 ms after
-    -- cold boot, so we retry with a short sleep between attempts.
-    _G._BOOT_KB_STATE = { attempts = 0, ok = false, final_mode = "?" }
+    -- Engage raw matrix mode (the only supported keyboard mode). The C3
+    -- keyboard controller sometimes refuses the mode-switch command during
+    -- the first ~200 ms after cold boot, so we retry with a short sleep
+    -- between attempts. If it never accepts, character input stays
+    -- unavailable until the C3 is reflashed; the trackball still works.
+    _G._BOOT_KB_STATE = { attempts = 0, ok = false }
     for attempt = 1, 8 do
         _G._BOOT_KB_STATE.attempts = attempt
-        if ez.keyboard.set_mode("raw") then
+        if ez.keyboard.engage_raw() then
             _G._BOOT_KB_STATE.ok = true
             break
         end
         ez.system.delay(60)
     end
-    _G._BOOT_KB_STATE.final_mode = ez.keyboard.get_mode()
     if not _G._BOOT_KB_STATE.ok then
-        ez.log("[boot] Keyboard raw mode unavailable, using legacy path")
+        ez.log("[boot] Keyboard raw mode unavailable: reflash the keyboard controller")
     end
 
     -- GPS: start the background clock-sync loop. Respects the user's

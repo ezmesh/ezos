@@ -62,35 +62,29 @@ def test_get_pin_states(device):
 # ---------------------------------------------------------------------------
 
 
-def test_mode_round_trip(device):
-    original = device.lua_exec("return ez.keyboard.get_mode()")
-    assert original in ("normal", "raw")
+def test_raw_mode_engaged(device):
+    assert device.lua_exec("return ez.keyboard.is_raw()") is True
+    assert device.lua_exec("return ez.keyboard.engage_raw()") is True
+
+    # read_raw_matrix returns a table once raw mode is engaged.
+    m = device.lua_exec("return ez.keyboard.read_raw_matrix()")
+    assert m is None or isinstance(m, (dict, list))
+
+    assert isinstance(
+        device.lua_exec("return ez.keyboard.is_key_pressed(0, 0)"), bool
+    )
+
+
+def test_set_key_map_counts_usable_entries(device):
+    """Unknown source keys are rejected; the table is cleared afterwards."""
     try:
-        ok = device.lua_exec("return ez.keyboard.set_mode('raw')")
-        assert ok is True
-        assert device.lua_exec("return ez.keyboard.get_mode()") == "raw"
-
-        # In raw mode, read_raw_matrix returns a table; in normal, nil.
-        m = device.lua_exec("return ez.keyboard.read_raw_matrix()")
-        assert m is None or isinstance(m, (dict, list))
-
-        # is_key_pressed(col, row) is callable in either mode.
-        assert isinstance(
-            device.lua_exec("return ez.keyboard.is_key_pressed(0, 0)"), bool
+        n = device.lua_exec(
+            "return ez.keyboard.set_key_map({{src='z',dst='ALT'},"
+            "{src='\\x01',dst='ENTER'},{src='q',dst='BOGUS'}})"
         )
-
-        # read_raw_code returns nil when no key is pressed.
-        rc = device.lua_exec("return ez.keyboard.read_raw_code()")
-        assert rc is None or isinstance(rc, int)
+        assert n == 1
     finally:
-        device.lua_exec(f"ez.keyboard.set_mode('{original}')")
-
-
-def test_set_mode_rejects_unknown(device):
-    """Invalid mode string raises a Lua error."""
-    import pytest
-    with pytest.raises(RuntimeError, match="[Ii]nvalid mode"):
-        device.lua_exec("return ez.keyboard.set_mode('quantum')")
+        device.lua_exec("ez.keyboard.set_key_map({})")
 
 
 # ---------------------------------------------------------------------------

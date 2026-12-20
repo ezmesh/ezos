@@ -91,8 +91,7 @@ function Matrix:on_enter()
     -- The shell already runs in raw mode; on_enter is a no-op now, but
     -- we still confirm and stash the result so the widget's "raw not
     -- supported" error message fires if something flipped us back.
-    raw_ok = (ez.keyboard.get_mode() == "raw")
-         or ez.keyboard.set_mode("raw")
+    raw_ok = ez.keyboard.is_raw() or ez.keyboard.engage_raw()
 end
 
 function Matrix:on_exit()

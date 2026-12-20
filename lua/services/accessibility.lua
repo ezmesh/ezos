@@ -10,8 +10,12 @@
 --                       Letter keys that stand in for the trackball
 --                       outside text entry. "auto" = "wasd" while the
 --                       trackball is off, otherwise off.
---   key_map      string Remap surviving keys, e.g. "v1 $=ENTER 0=BACK".
---                       See parse_key_map() for the grammar.
+--   key_map      string Remap surviving keys, e.g. "v1 $=ENTER 0=BACK z=SYM".
+--                       See parse_key_map() for the grammar. Targets that
+--                       are a character, ENTER, BACK, SHIFT, ALT or SYM
+--                       are applied in C++ by physical key position,
+--                       before layer translation (ez.keyboard.set_key_map);
+--                       the navigation targets are applied in Lua.
 --   sticky_mods  int8   1 = one-shot Shift / Alt / Sym (C++ latch)
 --   toast_secs   int32  -1 = default 4 s / 8 s, 0 = until dismissed,
 --                       N = N seconds
@@ -46,11 +50,15 @@ M.NAV_PRESETS = {
 -- Logical targets a key_map entry may name, besides a single character.
 local TARGETS = {
     ENTER = true, BACK = true, UP = true, DOWN = true, LEFT = true,
-    RIGHT = true, SPACE = true, ALT = true, SHIFT = true, MENU = true,
-    NEXT = true, PREV = true,
+    RIGHT = true, SPACE = true, ALT = true, SHIFT = true, SYM = true,
+    MENU = true, NEXT = true, PREV = true,
 }
 M.KEY_MAP_TARGETS = { "ENTER", "BACK", "UP", "DOWN", "LEFT", "RIGHT",
-                      "SPACE", "ALT", "SHIFT", "MENU", "NEXT", "PREV" }
+                      "SPACE", "ALT", "SHIFT", "SYM", "MENU", "NEXT", "PREV" }
+-- Targets the C++ matrix scan resolves by physical position. Everything
+-- else (arrows, menu, focus next/prev) is a post-translation Lua target.
+local NATIVE_TARGETS = { ENTER = true, BACK = true, ALT = true,
+                         SHIFT = true, SYM = true }
 M.KEY_MAP_MAX_ENTRIES = 32
 M.KEY_MAP_MAX_LEN     = 200
 
@@ -58,15 +66,10 @@ local cfg = {
     touch_off = false,
     tb_off    = false,
     nav       = "auto",
-    key_map   = {},
+    key_map   = {},   -- Lua-side (navigation) targets only
     sticky    = false,
     toast     = -1,
 }
-
--- Lua-side one-shot modifiers produced by key_map ALT / SHIFT targets.
--- Separate from the C++ sticky latch so they work even when the physical
--- modifier is dead and sticky_mods is off.
-local latch_alt, latch_shift = false, false
 
 local function pref_on(key)
     local v = ez.storage.get_pref(key, 0)
@@ -138,7 +141,26 @@ function M.apply()
         ez.log("[Access] ignoring key_map: " .. tostring(err))
         map = {}
     end
-    cfg.key_map = map
+
+    -- Split the map: character / ENTER / BACK / modifier targets go to
+    -- the C++ scan (position based, before layer translation); the rest
+    -- stays here and is applied to the translated key.
+    local native, lua_map = {}, {}
+    for src, dst in pairs(map) do
+        if #dst == 1 or NATIVE_TARGETS[dst] then
+            native[#native + 1] = { src = src, dst = dst }
+        else
+            lua_map[src] = dst
+        end
+    end
+    cfg.key_map = lua_map
+    if ez.keyboard.set_key_map then
+        local accepted = ez.keyboard.set_key_map(native)
+        if accepted < #native then
+            ez.log(string.format("[Access] key_map: %d of %d entries name no usable key",
+                accepted, #native))
+        end
+    end
 
     cfg.toast = tonumber(ez.storage.get_pref(M.PREF_TOAST, -1)) or -1
 
@@ -155,7 +177,6 @@ function M.apply()
     if ez.keyboard.set_sticky_modifiers then
         ez.keyboard.set_sticky_modifiers(cfg.sticky)
     end
-    latch_alt, latch_shift = false, false
 end
 
 --- Persist one pref and re-apply. Booleans are stored as integer 0/1,
@@ -218,20 +239,16 @@ local function retarget(key, target)
         k.special = SPECIAL_FOR[target]
     elseif target == "SPACE" then
         k.character, k.special = " ", nil
-    elseif target == "MENU" then
+    else  -- MENU
         k.character, k.special, k.alt, k.shift = "m", nil, true, false
-    else
-        local c = target
-        if k.shift and c:match("%l") then c = c:upper() end
-        k.character, k.special = c, nil
     end
     return k
 end
 
 --- First input stage, applied to every key straight after
---- ez.keyboard.read(): key_map remapping and Lua-side one-shot
---- modifiers. Returns the (possibly new) key, or nil when the key was
---- consumed (e.g. it latched a modifier).
+--- ez.keyboard.read(): the Lua-side key_map targets (arrows, space, menu,
+--- focus next/previous). Character / ENTER / BACK / modifier targets were
+--- already resolved by position in the C++ matrix scan.
 --- @function translate_raw(key)
 function M.translate_raw(key)
     if key.character and next(cfg.key_map) then
@@ -240,26 +257,7 @@ function M.translate_raw(key)
         if not target and ch:match("%a") then
             target = cfg.key_map[ch:lower()] or cfg.key_map[ch:upper()]
         end
-        if target == "ALT" then
-            latch_alt = not latch_alt
-            return nil
-        elseif target == "SHIFT" then
-            latch_shift = not latch_shift
-            return nil
-        elseif target then
-            key = retarget(key, target)
-        end
-    end
-    if latch_alt or latch_shift then
-        key = copy_key(key)
-        if latch_alt then key.alt = true end
-        if latch_shift then
-            key.shift = true
-            if key.character and key.character:match("%l") then
-                key.character = key.character:upper()
-            end
-        end
-        latch_alt, latch_shift = false, false
+        if target then return retarget(key, target) end
     end
     return key
 end
@@ -289,12 +287,10 @@ end
 function M.status_tag()
     local parts = ""
     if M.nav_preset() then parts = "nav" end
-    local a, s, y = latch_alt, latch_shift, false
-    if cfg.sticky and ez.keyboard.get_latched_modifiers then
+    local a, s, y = false, false, false
+    if ez.keyboard.get_latched_modifiers then
         local m = ez.keyboard.get_latched_modifiers()
-        a = a or m.alt
-        s = s or m.shift
-        y = m.sym
+        a, s, y = m.alt, m.shift, m.sym
     end
     local mods = (s and "S" or "") .. (a and "A" or "") .. (y and "Y" or "")
     if mods ~= "" then
