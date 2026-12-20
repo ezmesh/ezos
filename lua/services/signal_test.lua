@@ -120,7 +120,7 @@ local function on_custom_receive(sender_pub, data, meta)
     if kind == "P" then
         post_sample("P")
         spawn(function()
-            cp.send(sender_pub, SUBTYPE, "R" .. nonce)
+            cp.send(sender_pub, SUBTYPE, "R" .. nonce, { zero_hop = true })
         end)
     elseif kind == "R" then
         post_sample("R")
@@ -191,7 +191,7 @@ end
 
 function M.ping_direct(pub_key_hex, nonce)
     spawn(function()
-        cp.send(pub_key_hex, SUBTYPE, "P" .. nonce)
+        cp.send(pub_key_hex, SUBTYPE, "P" .. nonce, { zero_hop = true })
     end)
 end
 

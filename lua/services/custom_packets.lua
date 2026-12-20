@@ -125,7 +125,7 @@ end
 -- (ok, inner) where `inner` is the plaintext frame bytes so the
 -- caller can compute its ack_hash if this send is to be tracked.
 -- Yields on crypto; must run inside a coroutine.
-local function do_send(pub_key_hex, subtype, data, flags)
+local function do_send(pub_key_hex, subtype, data, flags, zero_hop)
     if not ez.mesh.is_initialized() then return false end
     local enc = dm._internal.get_enc_key(pub_key_hex)
     if not enc then return false end
@@ -146,7 +146,8 @@ local function do_send(pub_key_hex, subtype, data, flags)
     local our_hash  = ez.mesh.get_path_hash()
     local payload   = string.char(dest_hash) .. string.char(our_hash) .. encrypted
 
-    local path, hash_size = dm.get_return_path_bytes(pub_key_hex)
+    local path, hash_size = nil, nil
+    if not zero_hop then path, hash_size = dm.get_return_path_bytes(pub_key_hex) end
     local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
 
     local pkt = ez.mesh.build_packet(route, PAYLOAD_RAW_CUSTOM, payload, path, hash_size)
@@ -168,6 +169,10 @@ end
 --               when resolved. Returns (true, ack_hash) on success.
 --   Otherwise the send is fire-and-forget — PING / GPS share / game
 --   moves don't pay the handshake cost.
+--   zero_hop = true  Always FLOOD with an empty path, ignoring a learned
+--               DIRECT route, so only nodes in radio range hear it
+--               (repeaters don't relay RAW_CUSTOM floods). For tests of
+--               the direct radio link.
 --
 -- Route selection: ROUTE_DIRECT with a cached path when available
 -- (learned via DM's PATH_RETURN), else ROUTE_FLOOD. Stock MeshCore
@@ -177,7 +182,7 @@ end
 local function send_in_coroutine(pub_key_hex, subtype, data, opts)
     opts = opts or {}
     local flags = opts.ack and FLAG_REQ_ACK or 0
-    local ok, inner = do_send(pub_key_hex, subtype, data, flags)
+    local ok, inner = do_send(pub_key_hex, subtype, data, flags, opts.zero_hop)
     if not ok then return false end
     if not opts.ack then return true end
 
