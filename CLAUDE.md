@@ -1593,3 +1593,17 @@ Reads bounded 2048-byte sections with `read_bytes`, renders Markdown per
 section, and replaces non-ASCII bytes. `reader_pos` keeps eight recent paths,
 section offsets and pixel scroll positions in NVS JSON. Large text follows
 Display settings. EPUB and the optional offline wiki index are deferred.
+
+### SOS (issue #261)
+
+`services.sos` starts at boot, polls once per second, and sends ordinary
+DMs to up to four saved contacts. Tools -> SOS and Alt+Shift+S open its
+screen; a separate confirmation starts transmission. Activation is RAM-only;
+Back leaves the screen, Stop SOS cancels, reboot stops. NVS `sos_contacts`,
+`sos_interval` (1-60 minutes), `sos_message` (40 ASCII bytes) store settings.
+The GPS service enable gate is overridden only while active; hardware GPS
+already parses continuously and survival does not gate position reads or
+DMs. No prefs are changed for this override. Wire text is `SOS/v1 ` followed
+by coordinates with `age=<seconds>s`, or `no position`, then the message.
+Saved-contact DMs with this prefix get sticky DND-exempt notifications.
+No new C++ bindings. Host coverage: `lua tools/tests/sos.lua`.

@@ -80,6 +80,7 @@ local CATEGORIES = {
         label = "Tools",
         title = "Tools",
         entries = {
+            { title = "SOS", subtitle = "Emergency contact alerts", icon = "bell", mod = "screens.tools.sos" },
             { title = "Clock", subtitle = "Timers, stopwatch and daily alarms",
               icon = "bell", mod = "screens.tools.clock" },
             { title = "Search", subtitle = "Find contacts, messages, settings",

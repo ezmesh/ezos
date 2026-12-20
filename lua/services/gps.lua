@@ -33,7 +33,7 @@ local function pref_bool(key, default)
 end
 
 function gps.is_enabled()
-    return pref_bool(PREF_ENABLED, DEFAULTS.enabled)
+    return (package.loaded["services.sos"] and package.loaded["services.sos"].active()) or pref_bool(PREF_ENABLED, DEFAULTS.enabled)
 end
 
 function gps.set_enabled(v)
