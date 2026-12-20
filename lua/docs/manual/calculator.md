@@ -17,11 +17,16 @@ Constants: `pi`, `e`. Functions require parentheses:
 Trigonometry uses radians. `log` is base 10; `ln` is natural logarithm.
 `round` rounds ties away from zero.
 
+Number keys type numbers without Alt: the calculator swaps the keyboard
+layers, so W is 1, Z is 7, O is + and so on. Hold Alt to type a letter
+(for sqrt, sin, pi, ans).
+
 The keypad provides the awkward symbols, `ans`, delete and equals.
-Touch a key, or move Left/Right with the trackball and press Enter to
-activate the selected key. Typing selects equals again, so Enter after
-typing evaluates the expression. Up/Down recalls earlier expressions;
-Down past the newest restores your draft.
+Touch a key, or move with the trackball (Left/Right along a row, Up/Down
+between rows) and press Enter to activate the selected key. Typing
+selects equals again, so Enter after typing evaluates the expression.
+Alt+Up/Down recalls earlier expressions, as does Up from the top row or
+Down from the bottom row; Down past the newest restores your draft.
 
 Backspace deletes one character; on an empty input it exits. Errors keep
 the expression for correction and leave `ans` unchanged. The last 50
