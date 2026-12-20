@@ -464,6 +464,8 @@ On a tier transition the service:
   exit. Frugal leaves NTP alone -- lwIP's SNTP cadence is not
   reachable from Lua, so we can stop NTP cleanly but cannot slow it
   down without a new binding.
+- Lowers the Desktop contour wallpaper frame rate (half in frugal, at most
+  2 fps in survival; `lua/screens/desktop.lua` `anim_ms()`).
 - Clamps display brightness to <= 80 / 255 in survival (caches the
   pre-clamp value so it's restored when leaving the tier; the user's
   saved `screen_bright` pref is not touched).
@@ -660,7 +662,8 @@ calls `ez.display.draw_contours("desk")` when `wall_anim` is on and
 requests redraws at pref `wall_fps` (1..12, default 8) while it is the
 top screen and the idle ladder is at stage 0. The drift speed is fixed
 (`millis() / 12`, shared with the splash via `contours::wallpaperTimeMs`);
-`wall_fps` only changes smoothness. Timing: `ez.display.contour_stats()`.
+`wall_fps` only changes smoothness. Frugal halves it and survival caps it
+at 2 fps (re-timed on `power/mode_changed`). Timing: `ez.display.contour_stats()`.
 ## Display flush
 
 `Display::flush()` (`src/hardware/display.cpp`) sends the 320x240 PSRAM

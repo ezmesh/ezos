@@ -207,9 +207,15 @@ local function contour_time()
     return ez.system.millis() // 12
 end
 
+-- Frugal halves the frame rate and survival caps it at 2 fps; the drift
+-- speed does not depend on it, so the wallpaper only gets less smooth.
 local function anim_ms()
     local fps = tonumber(ez.storage.get_pref("wall_fps", "8")) or 8
     if fps < 1 then fps = 1 elseif fps > 12 then fps = 12 end
+    local ok, power = pcall(require, "services.power")
+    local mode = ok and power.current_mode and power.current_mode() or "normal"
+    if mode == "frugal" then fps = math.max(1, fps // 2)
+    elseif mode == "survival" then fps = math.min(fps, 2) end
     return math.floor(1000 / fps)
 end
 local anim_on = false
@@ -586,6 +592,11 @@ local function start_anim()
         end
     end)
 end
+
+-- Re-time the wallpaper when the power tier changes while it runs.
+ez.bus.subscribe("power/mode_changed", function()
+    if anim_timer then start_anim() end
+end)
 
 function Desktop:on_leave() stop_refresh(); stop_anim() end
 function Desktop:on_exit() stop_refresh(); stop_anim() end
