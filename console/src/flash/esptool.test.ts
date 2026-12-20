@@ -21,7 +21,7 @@ for (const seed of [false, true]) {
             const reset = written.fileArray.at(-1);
             assert(reset.address === 0xe000, "reset follows app and settings writes");
             assert(reset.data.length === 0x2000, "both OTA sectors cleared");
-            assert([...reset.data].every((c: any) => c.charCodeAt(0) === 255), "selectors blank");
+            assert(reset.data instanceof Uint8Array && reset.data.every((b: number) => b === 255), "selectors blank");
             assert(reset.address + reset.data.length === APP_OFFSET, "reset stops before app0");
         }
     }

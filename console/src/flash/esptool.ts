@@ -2,7 +2,7 @@
 // Web Serial. We do this in a separate file so the rest of the UI never
 // has to know the esptool-js types directly.
 
-import { ESPLoader, Transport } from "esptool-js";
+import { ESPLoader, Transport, type FlashOptions as EspFlashOptions } from "esptool-js";
 
 // NVS partition offset, per partitions_16MB.csv.
 export const NVS_OFFSET = 0x9000;
@@ -37,21 +37,6 @@ export interface FlashOptions {
     eraseAll?: boolean;
 }
 
-function uint8ToBinaryString(buf: Uint8Array): string {
-    // esptool-js expects a string where each char is a byte (0-255).
-    // String.fromCharCode in a chunked loop avoids the call-stack limit
-    // that the spread operator would hit on big buffers.
-    let out = "";
-    const CHUNK = 0x8000;
-    for (let i = 0; i < buf.length; i += CHUNK) {
-        out += String.fromCharCode.apply(
-            null,
-            Array.from(buf.subarray(i, Math.min(i + CHUNK, buf.length))),
-        );
-    }
-    return out;
-}
-
 export async function requestPort(): Promise<SerialPort> {
     if (!("serial" in navigator)) {
         throw new Error(
@@ -81,7 +66,7 @@ export class Flasher {
             baudrate: 921600,
             romBaudrate: 115200,
             terminal,
-        } as any); // ESPLoader's constructor type drifts between releases.
+        });
 
         const chip = await this.loader.main();
         return { chip };
@@ -100,17 +85,16 @@ export class Flasher {
                 label: "OTA boot selection",
             });
         }
-        const fileArray = files.map((f) => ({
-            data: uint8ToBinaryString(f.data),
-            address: f.address,
-        }));
+        // esptool-js >= 0.6 takes image data as Uint8Array (it used to
+        // take a binary string with one char per byte).
+        const fileArray = files.map((f) => ({ data: f.data, address: f.address }));
 
         if (opts.eraseAll) {
             opts.onLog("Erasing flash...");
             await this.loader.eraseFlash();
         }
 
-        await this.loader.writeFlash({
+        const writeOpts: EspFlashOptions = {
             fileArray,
             flashSize: "keep",
             flashMode: "keep",
@@ -121,8 +105,8 @@ export class Flasher {
                 const label = files[fileIndex]?.label ?? `image #${fileIndex}`;
                 opts.onProgress(label, written, total);
             },
-            calculateMD5Hash: () => "",
-        } as any);
+        };
+        await this.loader.writeFlash(writeOpts);
     }
 
     async hardReset(): Promise<void> {
