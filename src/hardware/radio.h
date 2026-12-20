@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <deque>
 #include <RadioLib.h>
+#include "radio_monitor.h"
 #include "../config.h"
 
 // Radio operation result codes
@@ -66,6 +67,7 @@ struct RxMetadata {
 
 class Radio {
 public:
+    RadioMonitor monitor;
     Radio();
     ~Radio();
 
@@ -175,6 +177,7 @@ private:
     // for the full reasoning.
     void reArmAfterSetter();
 
+    uint32_t _noiseAt = 0, _txAirtime = 0;
     float _lastRssi = 0;
     float _lastSnr = 0;
 

@@ -1558,3 +1558,18 @@ these explicitly user-controlled clock alerts; normal posts retain the
 existing DND behavior. Alerts use source `clock`, sticky notifications
 and a nonblocking 1.5 s tone at the current volume. No new C++ bindings.
 Host coverage: `lua tools/tests/clock.lua`.
+
+### Passive radio monitor (issue #265)
+
+`Radio::monitor` keeps 60 minute buckets in fixed RAM via
+`hardware/radio_monitor.h`. `processQueue()` advances history and samples
+instantaneous RSSI once per second while listening. Successful RX and
+completed TX add RadioLib estimated airtime, split across minute boundaries.
+`ez.radio.monitor()` returns oldest-first snapshots and cumulative RX
+MeshCore type/hop counts before authentication/deduplication. Tools ->
+Radio monitor renders graphs and counts. No prefs, traffic or persisted data.
+RSSI can include in-progress packets; airtime excludes undecoded traffic.
+
+The fixed Lua system timer pool has 32 slots; boot services can exceed the
+old 16-slot capacity before UI startup. The radio monitor uses screen update
+callbacks and allocates no timers.
