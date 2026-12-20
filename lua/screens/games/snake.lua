@@ -172,13 +172,8 @@ node.register("snake_field", {
             local pad = 8
             local panel_x = fx + floor((FIELD_W - mw) / 2) - pad
             local panel_y = fy + floor((FIELD_H - mh) / 2) - pad
-            if d.fill_rect_alpha then
-                d.fill_rect_alpha(panel_x, panel_y, mw + pad * 2, mh + pad * 2,
-                    theme.color("BG"), 200)
-            else
-                d.fill_rect(panel_x, panel_y, mw + pad * 2, mh + pad * 2,
-                    theme.color("BG"))
-            end
+            d.fill_rect_alpha(panel_x, panel_y, mw + pad * 2, mh + pad * 2,
+                theme.color("BG"), 200)
             d.draw_rect(panel_x, panel_y, mw + pad * 2, mh + pad * 2,
                 theme.color("ACCENT"))
             d.draw_text(panel_x + pad, panel_y + pad, msg,

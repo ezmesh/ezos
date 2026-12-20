@@ -557,7 +557,7 @@ are **not** affected -- those are synthesised inside the bridge's
 - Drawing kit `lua/ezui/dl.lua`: stepped-corner boxes (`dl.box`,
   `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), `dl.dim` backdrop,
   pixel icons, battery/bars/hops/node tile/badge/counter/keycap, and the
-  top bar / hint bar. Nothing is antialiased. Alpha (`ez.display.fill_rect_alpha`) is used only for things drawn once per change: `dl.dim` backdrops, `dl.shadow`, translucent `dl.box(..., alpha)` toasts and Desktop cards, and the Desktop's see-through top and hint bars (`glass = true`, `dl.vfade`). `dl.vgrad` draws the primary button's accent gradient. Every helper falls back to solid fills without the binding. Every
+  top bar / hint bar. Nothing is antialiased. Alpha (`ez.display.fill_rect_alpha`) is used only for things drawn once per change: `dl.dim` backdrops, `dl.shadow`, translucent `dl.box(..., alpha)` toasts and Desktop cards, and the Desktop's see-through top and hint bars (`glass = true`, `dl.vfade`). `dl.vgrad` draws the primary button's accent gradient. Every
   ezui widget draws through it; the global status bar is the design top
   bar (node name on the root screen, back chevron + title elsewhere), so
   `ui.title_bar` only renders when given `right` text. A single-line

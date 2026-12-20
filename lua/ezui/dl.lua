@@ -6,8 +6,8 @@
 --   * font roles mapped onto the 1-bit firmware fonts (Ark Pixel 10/12
 --     for words, Cozette 6x13 for machine data, Spleen 16x32 clock). The
 --     C++ side swaps them for the Large text sizes;
---   * stepped-corner boxes and 2 px focus rings: nothing is antialiased
---     or alpha-blended, corners are cut 1, 2 or 5 px;
+--   * stepped-corner boxes and 2 px focus rings: nothing is antialiased,
+--     corners are cut 1, 2 or 5 px; alpha only for dims, shadows and glass;
 --   * 16x16 1-bit pixel icons (ezui.pixel_icons) blitted in one call;
 --   * indicators: battery, signal bars, mesh mark, hop dots, node tiles,
 --     counters, badges, keycaps;
@@ -120,12 +120,11 @@ end
 
 --- Filled box with stepped corners. `r` is 0, 1, 2 or 5.
 --- With `alpha` (0-255) the box is blended over what is already drawn
---- (`ez.display.fill_rect_alpha`); without it, or on firmware without the
---- binding, it is a solid fill.
+--- (`ez.display.fill_rect_alpha`); without it, it is a solid fill.
 --- @function box(d, x, y, w, h, r, color, alpha)
 function dl.box(d, x, y, w, h, r, color, alpha)
     local fill = d.fill_rect
-    if alpha and alpha < 255 and d.fill_rect_alpha then
+    if alpha and alpha < 255 then
         local fa = d.fill_rect_alpha
         fill = function(fx, fy, fw, fh, c) fa(fx, fy, fw, fh, c, alpha) end
     end
@@ -144,12 +143,6 @@ function dl.box(d, x, y, w, h, r, color, alpha)
     fill(x, y + n, w, h - n * 2, color)
 end
 
---- True when the firmware can alpha-blend (ez.display.fill_rect_alpha).
---- @function can_blend(d)
-function dl.can_blend(d)
-    return d.fill_rect_alpha ~= nil
-end
-
 --- Mix two RGB565 colours: t = 0 gives `a`, t = 1 gives `b`.
 --- @function mix(a, b, t)
 function dl.mix(a, b, t)
@@ -163,10 +156,9 @@ end
 
 --- Soft drop shadow under a box: `size` stacked translucent black boxes,
 --- each 1 px further out and wider. `up` casts it upward (bottom sheets).
---- Draw it before the box. No-op without alpha support.
+--- Draw it before the box.
 --- @function shadow(d, x, y, w, h, r, size, up)
 function dl.shadow(d, x, y, w, h, r, size, up)
-    if not d.fill_rect_alpha then return end
     size = size or 3
     local dir = up and -1 or 1
     for i = size, 1, -1 do
@@ -189,11 +181,10 @@ function dl.vgrad(d, x, y, w, h, r, top, bottom)
 end
 
 --- Translucent vertical fade: `color` blended at `a_top` on the first row
---- to `a_bottom` on the last. Falls back to a solid fill without alpha.
+--- to `a_bottom` on the last.
 --- @function vfade(d, x, y, w, h, color, a_top, a_bottom)
 function dl.vfade(d, x, y, w, h, color, a_top, a_bottom)
     local fa = d.fill_rect_alpha
-    if not fa then d.fill_rect(x, y, w, h, color); return end
     for i = 0, h - 1 do
         local t = h > 1 and i / (h - 1) or 0
         fa(x, y + i, w, 1, color, math.floor(a_top + (a_bottom - a_top) * t + 0.5))
@@ -258,40 +249,11 @@ function dl.focus_box(d, x, y, w, h, r)
     dl.ring(d, x, y, w, h, r or 2, dl.c("ACCENT"), dl.c("S2"), 2)
 end
 
--- 1-pixel checker over a region (fallback for dl.dim on older firmware).
--- and sheets. One 1-bit blit per row.
-local _checker = {}
-local function checker_row(w, phase)
-    local key = w * 2 + phase
-    local s = _checker[key]
-    if not s then
-        local nbytes = (w + 7) // 8
-        s = string.rep(string.char(phase == 0 and 0xAA or 0x55), nbytes)
-        _checker[key] = s
-    end
-    return s
-end
-
---- Checker.
---- @function checker(d, x, y, w, h, color)
-function dl.checker(d, x, y, w, h, color)
-    local bw = ((w + 7) // 8) * 8
-    for i = 0, h - 1 do
-        local row = checker_row(bw, (y + i) % 2)
-        d.draw_bitmap_1bit(x, y + i, bw, 1, row, 1, color)
-    end
-end
-
 --- Dim a region with a translucent black backdrop (dialogs and sheets).
---- Falls back to the 1-pixel checker on firmware without fill_rect_alpha.
 --- @function dim(d, x, y, w, h, alpha)
 --- @param alpha  opacity 0-255, default 150
 function dl.dim(d, x, y, w, h, alpha)
-    if d.fill_rect_alpha then
-        d.fill_rect_alpha(x, y, w, h, 0x0000, alpha or 150)
-    else
-        dl.checker(d, x, y, w, h, dl.c("INK"))
-    end
+    d.fill_rect_alpha(x, y, w, h, 0x0000, alpha or 150)
 end
 
 -- ---------------------------------------------------------------------------

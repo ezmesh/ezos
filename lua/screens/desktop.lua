@@ -417,13 +417,9 @@ node.register("desk_info", {
         end
         local pw = 8 + 6 + 6 + count_w + (detail and (6 + detail_w) or 0) + 8
         local px = lx - 3
-        if dl.can_blend(d) then
-            -- Translucent card with a soft shadow over the wallpaper.
-            dl.shadow(d, px, py, pw, ph, 5, 3)
-            dl.box(d, px, py, pw, ph, 5, dl.c("S1"), 185)
-        else
-            dl.ring(d, px, py, pw, ph, 5, dl.c("LINE"), dl.c("S1"), 1)
-        end
+        -- Translucent card with a soft shadow over the wallpaper.
+        dl.shadow(d, px, py, pw, ph, 5, 3)
+        dl.box(d, px, py, pw, ph, 5, dl.c("S1"), 185)
         local ix = px + 8
         local mid = py + ph // 2
         if r.radio_ok then

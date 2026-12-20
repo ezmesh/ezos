@@ -1540,17 +1540,8 @@ local function render(d)
     draw_boss_banner(d)
 
     if game_state == "paused" then
-        -- Dim the playfield so the pause menu reads as the focused
-        -- element; a stipple of black dots on firmware without alpha.
-        if d.fill_rect_alpha then
-            d.fill_rect_alpha(0, 0, SW, SH, 0x0000, 140)
-        else
-            for sy = 0, SH - 1, 2 do
-                for sx = (sy % 4 == 0 and 0 or 2), SW - 1, 4 do
-                    d.draw_pixel(sx, sy, rgb(0, 0, 0))
-                end
-            end
-        end
+        -- Dim the playfield so the pause menu reads as the focused element.
+        d.fill_rect_alpha(0, 0, SW, SH, 0x0000, 140)
 
         local box_w, box_h = 220, 130
         local box_x = floor((SW - box_w) / 2)

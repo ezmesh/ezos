@@ -356,15 +356,10 @@ end
 
 local function draw_banner(d, title, subtitle)
     -- Band across the middle third of the playfield with a title +
-    -- subtitle stack. Translucent where the firmware blends, so the
-    -- bricks stay faintly visible; solid otherwise.
+    -- subtitle stack, translucent so the bricks stay faintly visible.
     local band_h = 60
     local band_y = PLAYFIELD_TOP + (PLAYFIELD_H - band_h) // 2
-    if d.fill_rect_alpha then
-        d.fill_rect_alpha(0, band_y, SCREEN_W, band_h, BANNER_BG, 215)
-    else
-        d.fill_rect(0, band_y, SCREEN_W, band_h, BANNER_BG)
-    end
+    d.fill_rect_alpha(0, band_y, SCREEN_W, band_h, BANNER_BG, 215)
 
     theme.set_font("ark12")
     local fh = theme.font_height()
