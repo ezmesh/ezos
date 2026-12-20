@@ -36,6 +36,7 @@ ui.toggle      = widgets.toggle
 ui.text_input  = widgets.text_input
 ui.dropdown    = widgets.dropdown
 ui.list_item   = widgets.list_item
+ui.info_row    = widgets.info_row
 ui.progress    = widgets.progress
 ui.status_bar  = widgets.status_bar
 ui.title_bar   = widgets.title_bar
