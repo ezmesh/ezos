@@ -1,6 +1,6 @@
 {
   "name": "ezos",
-  "version": "0.0.113",
+  "version": "0.0.70",
   "description": "A complete embedded operating system for the **LilyGo T-Deck Plus** (ESP32-S3 with LoRa), featuring encrypted mesh networking, offline maps, and a Lua-scripted user interface.",
   "main": "index.js",
   "directories": {
@@ -22,6 +22,6 @@
   },
   "homepage": "https://github.com/ezmesh/ezos#readme",
   "devDependencies": {
-    "@xtr-dev/changelog": "^0.0.5"
+    "@xtr-dev/changelog": "^0.1.0"
   }
 }
