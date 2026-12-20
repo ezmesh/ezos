@@ -1,4 +1,5 @@
 #include "identity.h"
+#include <Crypto.h>  // clean(): wipe that the compiler cannot elide
 #include <Preferences.h>
 #include <cstring>
 #include <Arduino.h>
@@ -467,8 +468,8 @@ bool Identity::calcSharedSecret(const uint8_t* otherEd25519PubKey, uint8_t* shar
     bool success = Curve25519::eval(sharedSecret, x25519Private, x25519OtherPub);
 
     // Clear sensitive data
-    memset(x25519Private, 0, 32);
-    memset(hash, 0, 64);
+    clean(x25519Private, 32);
+    clean(hash, 64);
 
     return success;
 }

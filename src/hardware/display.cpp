@@ -233,7 +233,7 @@ void Display::pushBandsDMA(const Band* bands, int n) {
             uint16_t* dst = _bounce[which];
             const uint16_t* src = fb + y * TFT_WIDTH + b.x0;
             if (w == TFT_WIDTH) {
-                memcpy(dst, src, rows * w * 2);
+                memcpy(dst, src, (size_t)rows * w * 2);
             } else {
                 for (int r = 0; r < rows; r++) {
                     memcpy(dst + r * w, src + r * TFT_WIDTH, w * 2);
