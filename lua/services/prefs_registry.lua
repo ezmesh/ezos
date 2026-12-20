@@ -23,6 +23,8 @@
 local registry = {}
 
 local ENTRIES = {
+    { key = "reader_pos", type = "string", default = "[]",
+      description = "Reader positions for eight recent files (JSON)" },
     { key="sos_contacts", type="string", default="", description="Up to four SOS contact public keys" },
     { key="sos_interval", type="string", default="5", description="SOS repeat interval, 1-60 minutes" },
     { key="sos_message", type="string", default="Please help", description="SOS message, up to 40 ASCII characters" },
