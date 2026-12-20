@@ -7,6 +7,7 @@
 #include "../../boot_splash.h"
 #include "../../util/log.h"
 #include <esp_heap_caps.h>
+#include "../../util/qrcode/qrcodegen.h"
 
 // @module ez.display
 // @brief 2D drawing primitives and text rendering for the 320x240 LCD
@@ -3423,7 +3424,34 @@ LUA_FUNCTION(l_scene_render_z) {
 // ============================================================================
 
 // Function table for ez.display
+// @lua ez.display.qr_encode(text) -> table | nil, error
+// @brief Encode up to 512 bytes as an ECC-M byte-mode QR matrix.
+// @return Array of rows, each a string of 0/1 modules; no quiet zone.
+// @end
+LUA_FUNCTION(l_display_qr_encode) {
+    size_t len;
+    const char* text = luaL_checklstring(L, 1, &len);
+    if (len > 512) { lua_pushnil(L); lua_pushliteral(L, "QR text too long"); return 2; }
+    uint8_t data[qrcodegen_BUFFER_LEN_FOR_VERSION(17)] = {};
+    uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(17)] = {};
+    memcpy(data, text, len);
+    if (!qrcodegen_encodeBinary(data, len, qr, qrcodegen_Ecc_MEDIUM,
+            1, 17, qrcodegen_Mask_AUTO, false)) {
+        lua_pushnil(L); lua_pushliteral(L, "QR encoding failed"); return 2;
+    }
+    int size = qrcodegen_getSize(qr);
+    lua_createtable(L, size, 0);
+    for (int y = 0; y < size; ++y) {
+        char row[85];
+        for (int x = 0; x < size; ++x) row[x] = qrcodegen_getModule(qr, x, y) ? '1' : '0';
+        lua_pushlstring(L, row, size);
+        lua_rawseti(L, -2, y + 1);
+    }
+    return 1;
+}
+
 static const luaL_Reg display_funcs[] = {
+    {"qr_encode", l_display_qr_encode},
     {"clear",             l_display_clear},
     {"flush",             l_display_flush},
     {"draw_contours",     l_display_draw_contours},
