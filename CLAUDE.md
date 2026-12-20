@@ -555,9 +555,9 @@ are **not** affected -- those are synthesised inside the bridge's
   `BTN_H`, `FIELD_H`, `COUNTER_H`, `TILE`). Layout code reads `theme.M`
   instead of constants; `theme.STATUS_H` follows `TOP_H`.
 - Drawing kit `lua/ezui/dl.lua`: stepped-corner boxes (`dl.box`,
-  `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), checker dim,
+  `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), `dl.dim` backdrop,
   pixel icons, battery/bars/hops/node tile/badge/counter/keycap, and the
-  top bar / hint bar. Nothing is antialiased or alpha-blended. Every
+  top bar / hint bar. Nothing is antialiased; the only alpha blend is `dl.dim` (`ez.display.fill_rect_alpha`). Every
   ezui widget draws through it; the global status bar is the design top
   bar (node name on the root screen, back chevron + title elsewhere), so
   `ui.title_bar` only renders when given `right` text. A single-line
@@ -572,7 +572,7 @@ are **not** affected -- those are synthesised inside the bridge's
   drawn file and regenerate.
 - Dialogs (`ezui.dialog.confirm` / `prompt`, `screens/dialog/menu`) are
   bottom sheets drawn by `screens/dialog/sheet.lua`: the screen below is
-  redrawn and dimmed with `dl.checker`. Confirm's OK is red when its
+  redrawn and dimmed with `dl.dim` (black at alpha 150). Confirm's OK is red when its
   label starts with a destructive verb (Delete, Forget, Discard...),
   otherwise the accent button; pass `ok_variant` to override.
 - **Map palette**: `theme.map_palette()` returns the 8-color tile

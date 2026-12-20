@@ -90,7 +90,7 @@ node_mod.register("wifi_inert", {
     end,
 })
 
--- Forget confirmation: 1 px checker dim over the screen and a bottom
+-- Forget confirmation: translucent dim (dl.dim) over the screen and a bottom
 -- sheet with Cancel / Forget. Left/Right move between the buttons;
 -- Enter presses; Backspace (handled by the screen) cancels.
 node_mod.register("wifi_forget_sheet", {
@@ -99,7 +99,7 @@ node_mod.register("wifi_forget_sheet", {
         return max_w, max_h
     end,
     draw = function(n, d, x, y, w, h)
-        dl.checker(d, x, y, w, h, dl.c("INK"))
+        dl.dim(d, x, y, w, h)
         dl.font("dialog")
         local tfh = theme.font_height()
         dl.font("sec")

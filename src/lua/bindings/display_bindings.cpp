@@ -736,6 +736,32 @@ LUA_FUNCTION(l_display_draw_rect) {
     return 0;
 }
 
+// @lua ez.display.fill_rect_alpha(x, y, w, h, color, alpha)
+// @brief Blend a solid colour over a rectangle of the frame
+// @description Software alpha blend into the frame buffer: each pixel becomes
+// color * alpha + pixel * (255 - alpha). Used for the dim backdrop behind dialogs.
+// @param x X position in pixels
+// @param y Y position in pixels
+// @param w Width in pixels
+// @param h Height in pixels
+// @param color RGB565 colour to blend in
+// @param alpha Opacity 0-255 (0 = no change, 255 = solid fill)
+// @example
+// ez.display.fill_rect_alpha(0, 0, 320, 240, 0x0000, 160)
+// @end
+LUA_FUNCTION(l_display_fill_rect_alpha) {
+    LUA_CHECK_ARGC(L, 6);
+    int x = luaL_checkinteger(L, 1);
+    int y = luaL_checkinteger(L, 2);
+    int w = luaL_checkinteger(L, 3);
+    int h = luaL_checkinteger(L, 4);
+    uint16_t color = luaL_checkinteger(L, 5);
+    lua_Integer a = luaL_checkinteger(L, 6);
+    if (a < 0) a = 0; if (a > 255) a = 255;
+    if (display) display->fillRectAlpha(x, y, w, h, color, (uint8_t)a);
+    return 0;
+}
+
 // @lua ez.display.fill_rect_dithered(x, y, w, h, color, density)
 // @brief Fill a rectangle with dithered pattern (simulates transparency)
 // @description Fills a rectangle with a dithered pattern to simulate semi-transparency
@@ -3475,6 +3501,7 @@ static const luaL_Reg display_funcs[] = {
     {"fill_rect",         l_display_fill_rect},
     {"draw_rect",         l_display_draw_rect},
     {"fill_rect_dithered", l_display_fill_rect_dithered},
+    {"fill_rect_alpha",   l_display_fill_rect_alpha},
     {"fill_rect_hlines",  l_display_fill_rect_hlines},
     {"fill_rect_vlines",  l_display_fill_rect_vlines},
     {"draw_pixel",        l_display_draw_pixel},

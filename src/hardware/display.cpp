@@ -759,6 +759,34 @@ void Display::drawRect(int x, int y, int w, int h, uint16_t color) {
     _buffer.drawRect(x, y, w, h, color);
 }
 
+void Display::fillRectAlpha(int x, int y, int w, int h, uint16_t color, uint8_t alpha) {
+    if (alpha == 0) return;
+    if (alpha == 255) { fillRect(x, y, w, h, color); return; }
+    uint16_t* buf = (uint16_t*)_buffer.getBuffer();
+    if (!buf) return;
+    const int bw = _buffer.width(), bh = _buffer.height();
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > bw ? bw : x + w, y1 = y + h > bh ? bh : y + h;
+    if (x0 >= x1 || y0 >= y1) return;
+    // Pre-multiply the source; the sprite stores byte-swapped RGB565.
+    const uint32_t ia = 255 - alpha;
+    const uint32_t sr = ((color >> 11) & 0x1F) * alpha;
+    const uint32_t sg = ((color >> 5) & 0x3F) * alpha;
+    const uint32_t sb = (color & 0x1F) * alpha;
+    for (int py = y0; py < y1; py++) {
+        uint16_t* row = buf + py * bw;
+        for (int px = x0; px < x1; px++) {
+            uint16_t d = row[px];
+            d = (uint16_t)((d >> 8) | (d << 8));
+            uint32_t r = (sr + ((d >> 11) & 0x1F) * ia) / 255;
+            uint32_t g = (sg + ((d >> 5) & 0x3F) * ia) / 255;
+            uint32_t b = (sb + (d & 0x1F) * ia) / 255;
+            uint16_t o = (uint16_t)((r << 11) | (g << 5) | b);
+            row[px] = (uint16_t)((o >> 8) | (o << 8));
+        }
+    }
+}
+
 void Display::fillRectDithered(int x, int y, int w, int h, uint16_t color, int density) {
     // Clamp density to 0-100
     if (density <= 0) return;

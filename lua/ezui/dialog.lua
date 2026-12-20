@@ -4,7 +4,7 @@
 -- `on_submit(value)` or `on_cancel()`; dialog.confirm pushes a two-button
 -- confirm. Both are full screens in the stack (so the back key and focus
 -- work as usual) but draw as a sheet over the caller: the caller's last
--- frame is redrawn under a 1-pixel checker dim and the dialog sits in a
+-- frame is redrawn under a translucent dim (dl.dim) and the dialog sits in a
 -- stepped-corner panel above the hint bar (screens.dialog.sheet).
 --
 -- Example:

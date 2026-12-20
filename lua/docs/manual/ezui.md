@@ -80,7 +80,7 @@ Use `require("ezui.theme").color(name)` with INK, S1, S2, LINE, TEXT,
  MUTED, AMBER, RED, ACCENT, ACCENT_DEEP and ACCENT_INK. Read `theme.M`
  at build/draw time: TOP_H, HINT_H, ROW_H, ROW2_H, BTN_H, FIELD_H,
  COUNTER_H and TILE follow text size. Avoid cached pixel constants.
- `ezui.dl` draws boxes, rings, focus boxes, checker dimming, icons, badges
+ `ezui.dl` draws boxes, rings, focus boxes, the dialog backdrop dim, icons, badges
  and bars through the display argument. `dl.icon(d, name, x, y, color)`
  uses generated pixel icons; add artwork to tools/icons and regenerate.
 
