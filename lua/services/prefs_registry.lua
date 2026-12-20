@@ -23,6 +23,8 @@
 local registry = {}
 
 local ENTRIES = {
+    { key = "live_in", type = "string", default = "0", options = { "0", "1" },
+      description = "Accept live location pins from contacts and private channels" },
     { key = "reader_pos", type = "string", default = "[]",
       description = "Reader positions for eight recent files (JSON)" },
     { key="sos_contacts", type="string", default="", description="Up to four SOS contact public keys" },

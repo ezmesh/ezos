@@ -74,7 +74,7 @@ jobs:
           (cd "$LUA_SRC" && cc -O2 -DLUA_32BITS=1 -o "$GITHUB_WORKSPACE/tools/bin/luac32" \
               luac.c $(ls l*.c | grep -vE '^(lua|luac)\.c$') -lm)
 
-      - name: Test clock and calculator with firmware Lua numeric types
+      - name: Test Lua services with firmware numeric types
         env:
           PIO_ENV: ${{ matrix.env }}
         run: |
@@ -84,6 +84,8 @@ jobs:
           tools/bin/lua32 tools/tests/calculator.lua
           tools/bin/lua32 tools/tests/sos.lua
           tools/bin/lua32 tools/tests/clock.lua
+          tools/bin/lua32 tools/tests/live_location.lua
+
           tools/bin/lua32 tools/tests/navigation.lua
 
       - name: Build firmware

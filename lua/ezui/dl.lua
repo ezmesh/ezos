@@ -509,6 +509,11 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
         dl.battery(d, rx, mid - 4, st.battery)
         rx = rx - 6
     end
+    if st.live_tag then
+        rx = rx - theme.text_width(st.live_tag)
+        d.draw_text(rx, ty, st.live_tag, dl.c("AMBER"))
+        rx = rx - 6
+    end
     if n.power_tag or st.power_tag then
         local s = n.power_tag or st.power_tag
         rx = rx - theme.text_width(s)

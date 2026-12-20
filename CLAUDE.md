@@ -1571,6 +1571,36 @@ existing DND behavior. Alerts use source `clock`, sticky notifications
 and a nonblocking 1.5 s tone at the current volume. No new C++ bindings.
 Host coverage: `lua tools/tests/clock.lua`.
 
+### Live location (issue #264)
+
+`services.live_location.update()` is called by the existing UI loop and
+ticks once per second without allocating a firmware timer. Sharing sessions and
+up to 32 received pins are RAM-only. Tools -> Live location and Map's
+Alt+M menu select up to 8 contacts OR one joined private channel, interval,
+duration and movement threshold. NVS `live_in` (string 0/1, default 0)
+gates incoming pins; incoming messages never enable outbound sharing.
+The global status bar shows LIVE throughout an enabled session.
+
+Carrier: `[EZLIVE1]<session:16 lower hex>,<unix>,<expires>,<lat>,<lon>`
+with six decimal coordinates, inside the existing encrypted DM or channel
+transport. Session IDs use `ez.crypto.random_bytes`. Both DM receive paths
+(live and pending promotion) and the channel decrypt path consume carriers
+before chat storage. DM sends use `meta=true`; `channels.send` accepts
+`{live=true}` to skip local history. No extra encryption or C++ bindings.
+Channel pins represent a group member, not an authenticated individual.
+
+Elapsed-time session deadlines are wrap-aware and independent of clock
+changes. Frugal doubles intervals; survival blocks sends unless
+`services.sos.active()` is true. SOS never starts a live session or changes
+its selected recipients.
+Only valid GPS fixes <=5 s old are sent. Received expiry is capped at two
+intervals / 1 h and the remaining session duration, with a monotonic
+fallback against clock rollback. Stop sends a zero-coordinate expiry
+marker best-effort outside survival (or during active SOS). Already queued
+sends cannot be recalled.
+Host coverage: `lua tools/tests/live_location.lua`. User guide:
+`lua/docs/manual/live-location.md`.
+
 ### Point navigation (issue #263)
 
 Map Alt+M opens `screens.tools.navigation`; `services.navigation` owns a

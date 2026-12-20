@@ -153,6 +153,7 @@ LUA_FUNCTION(l_system_delay) {
 
 // @lua ez.system.set_timer(ms, callback) -> integer
 // @brief Schedule a one-shot callback
+// @description Shares a pool of 32 active timers with set_interval; raises an error when full.
 // @param ms Delay before callback fires
 // @param callback Function to call
 // @return Timer ID for cancellation
@@ -195,6 +196,7 @@ LUA_FUNCTION(l_system_set_timer) {
 
 // @lua ez.system.set_interval(ms, callback) -> integer
 // @brief Schedule a repeating callback
+// @description Shares a pool of 32 active timers with set_timer; raises an error when full.
 // @param ms Interval between calls (minimum 10ms)
 // @param callback Function to call repeatedly
 // @return Timer ID for cancellation
