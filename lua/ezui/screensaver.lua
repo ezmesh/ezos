@@ -418,6 +418,18 @@ function M.wants_frame(now)
     return active and now >= next_due
 end
 
+--- Milliseconds until the saver wants its next frame, or nil while it
+--- is not active. screen.update() reports this to the main loop so the
+--- loop can sleep until then.
+--- @function next_frame_in(now)
+--- @param now ez.system.millis() value
+--- @return ms until the next frame (0 = due), or nil
+function M.next_frame_in(now)
+    if not active then return nil end
+    local w = next_due - now
+    return w > 0 and w or 0
+end
+
 --- Draw one full frame (opaque; covers the screen).
 --- @function draw(d)
 function M.draw(d)

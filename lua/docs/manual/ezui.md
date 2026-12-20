@@ -31,6 +31,15 @@ ui.push(ui.create_screen(Screen, {}))
  `ui.replace(instance)` replaces the top screen; `ui.pop()` returns to its
  parent. `ui.push_screen(path)` asynchronously loads a screen definition.
 
+The main loop sleeps when nothing happens, so a screen is only redrawn
+when something asks for it: `set_state()`, a handled key, or
+`screen.invalidate()` from a timer or bus callback. An optional
+`update()` method is polled about every frame (33 ms); set
+`update_ms = 250` in the definition to poll it less often. A game whose
+`update()` advances one step per call sets `continuous = true`, which
+keeps the loop running at full speed while it is on top. For animation,
+prefer `ez.system.set_interval` plus `screen.invalidate()`.
+
 ## List screen
 
 Replace the build method above with:

@@ -18,6 +18,7 @@
 #include "hardware/gps.h"
 #include "hardware/touch.h"
 #include "lua/bindings/touch_bindings.h"
+#include "lua/bindings/keyboard_bindings.h"
 #include "lua/bindings/mesh_bindings.h"
 #include "mesh/meshcore.h"
 #include "lua/async.h"
@@ -394,7 +395,9 @@ void loop() {
 
     uint32_t frameStart = millis();
 
-    // Process remote control commands (non-blocking)
+    // Process remote control commands (non-blocking). A request can run
+    // Lua or inject keys, so it counts as work for main_loop.
+    if (Serial.available() > 0) loop_pacer::noteWork();
     RemoteControl::instance().update();
 
     // Update GPS (reads serial data, auto-syncs time on first fix)
@@ -418,11 +421,28 @@ void loop() {
     extern void wifiUdpPump();
     wifiUdpPump();
 
-    // Call Lua main loop (if defined). It returns how many ms it can
-    // wait before the next pass (0 = it did work, run again now).
-    uint32_t idleMs = 0;
+    // Read the keyboard and trackball into the prefetch queue so this
+    // pass knows whether there is input without running Lua.
+    keyboard_bindings::poll();
+
+    // Call the Lua main loop. It returns how many ms it can wait before
+    // it next needs to run (0 = it did work, run again now). Between
+    // deadlines it is skipped unless something happened that Lua must
+    // see: queued keys, bus messages, or Lua callbacks that ran this
+    // pass (timers, async results, HTTP, remote requests). Issue #308.
+    static uint32_t luaDueAt = 0;
+    bool ranLua = false;
     if (luaOk) {
-        idleMs = LuaRuntime::instance().callGlobalFunctionIdleMs("main_loop");
+        bool work = loop_pacer::takeWork()
+            || keyboard_bindings::pending()
+            || MessageBus::instance().getPendingCount() > 0;
+        if (work || !loop_pacer::enabled()
+                || int32_t(millis() - luaDueAt) >= 0) {
+            uint32_t idleMs =
+                LuaRuntime::instance().callGlobalFunctionIdleMs("main_loop");
+            luaDueAt = millis() + idleMs;
+            ranLua = true;
+        }
     }
 
     // Keep mesh alive if Lua isn't doing it
@@ -438,23 +458,25 @@ void loop() {
         }
     }
 
-    // Pacing (issue #308): when the pass found nothing to do, block
-    // until the next Lua timer, the Lua-reported deadline or
-    // loop_pacer::kMaxWaitMs, whichever is first. Pending bus messages
-    // mean work for the next pass, so no wait then.
+    // Pacing (issue #308): block until the Lua deadline, the next Lua
+    // timer or loop_pacer::kMaxWaitMs, whichever is first. Keyboard and
+    // touch are polled once per pass, so kMaxWaitMs bounds their latency.
+    // No wait when work is already queued for the next pass.
     const int64_t busyEndUs = esp_timer_get_time();
-    if (luaOk && idleMs > 0) {
+    if (luaOk) {
         extern uint32_t luaTimersMsUntilDue();
+        int32_t untilLua = int32_t(luaDueAt - millis());
         uint32_t t = luaTimersMsUntilDue();
-        if (MessageBus::instance().getPendingCount() > 0) {
+        if (MessageBus::instance().getPendingCount() > 0
+                || keyboard_bindings::pending()) {
             loop_pacer::noteSkip(loop_pacer::Skip::Bus);
-        } else if (t == 0) {
+        } else if (t == 0 || untilLua <= 0) {
             loop_pacer::noteSkip(loop_pacer::Skip::Timer);
         } else {
-            loop_pacer::wait(t < idleMs ? t : idleMs);
+            loop_pacer::wait(t < uint32_t(untilLua) ? t : uint32_t(untilLua));
         }
     }
     const int64_t endUs = esp_timer_get_time();
     loop_pacer::recordPass(uint32_t(busyEndUs - passStartUs),
-                           uint32_t(endUs - busyEndUs));
+                           uint32_t(endUs - busyEndUs), ranLua);
 }
