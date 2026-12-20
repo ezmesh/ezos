@@ -51,14 +51,12 @@ Each setting has a `desc` field for documentation:
      desc = "Enable or disable the WiFi radio..."},
 """
 
-import os
 import re
 import sys
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Set, Tuple
-import html
-import json
+from docs_site import build_site
 
 # Configuration
 BINDING_DIRS = [
@@ -68,13 +66,6 @@ BINDING_DIRS = [
 
 # Functions to exclude from documentation
 EXCLUDED_FUNCTIONS: Set[str] = set()
-
-# Version history for changelog
-VERSION_HISTORY = [
-    ("0.1.0", "2024-01-15", "Initial release"),
-    ("0.2.0", "2024-03-01", "Added GPS, mesh networking"),
-    ("0.3.0", "2024-06-01", "Added sprites, audio synthesis"),
-]
 
 @dataclass
 class LuaParam:
@@ -181,95 +172,6 @@ class MenuCategory:
     label: str          # short label shown in the tab strip
     title: str          # heading text used inside that tab
     entries: List[MenuItem] = field(default_factory=list)
-
-# Introduction content for the documentation (HTML format)
-INTRODUCTION = """
-<h2>Introduction</h2>
-
-<p>ezOS provides a comprehensive Lua API for building applications on the T-Deck Plus hardware.
-This reference documents all available functions, organized by module.</p>
-
-<h3>Memory Model</h3>
-
-<ul>
-<li><strong>Lua allocations use PSRAM</strong> — The Lua VM allocates all memory from the 8MB PSRAM, not the limited 320KB internal SRAM</li>
-<li><strong>Strings are immutable</strong> — Each string operation creates a new string; avoid concatenation in loops</li>
-<li><strong>Tables use memory</strong> — Empty tables take ~40 bytes; consider reusing tables in performance-critical code</li>
-<li><strong>Garbage collection</strong> — Runs automatically, but you can trigger it with <code>ez.system.gc()</code></li>
-</ul>
-
-<h3>Coroutines and Yielding</h3>
-
-<p>Many ezOS APIs are designed for coroutine-based async programming:</p>
-
-<pre><code><span class="kw">local</span> <span class="kw">function</span> <span class="fn">load_async</span>()
-    <span class="kw">local</span> data = <span class="fn">load_module</span>(<span class="str">"/scripts/heavy_module.lua"</span>)  <span class="cmt">-- Yields while loading</span>
-    <span class="fn">process</span>(data)
-<span class="kw">end</span>
-<span class="fn">spawn</span>(load_async)</code></pre>
-
-<p>Functions that yield are noted in their documentation. Don't call yielding functions
-outside of a coroutine context.</p>
-
-<h3>Error Handling</h3>
-
-<p>Most functions return <code>nil</code> on error rather than throwing. Check return values:</p>
-
-<pre><code><span class="kw">local</span> file = ez.storage.<span class="fn">read_file</span>(<span class="str">"/path"</span>)
-<span class="kw">if not</span> file <span class="kw">then</span>
-    <span class="fn">print</span>(<span class="str">"Failed to read file"</span>)
-    <span class="kw">return</span>
-<span class="kw">end</span></code></pre>
-
-<h3>Color Format</h3>
-
-<p>Display functions use <strong>RGB565</strong> format (16-bit color). Use <code>ez.display.rgb(r, g, b)</code> to
-convert from 8-bit RGB, or use predefined colors from <code>ez.display.colors</code>:</p>
-
-<pre><code><span class="kw">local</span> red = ez.display.colors.RED
-<span class="kw">local</span> custom = ez.display.<span class="fn">rgb</span>(<span class="num">128</span>, <span class="num">64</span>, <span class="num">255</span>)</code></pre>
-
-<h3>Coordinate Systems</h3>
-
-<ul>
-<li><strong>Pixel coordinates</strong> start at (0, 0) in the top-left corner</li>
-<li><strong>Character cells</strong> are used by text-mode functions like <code>draw_box()</code></li>
-<li>Display size: 320×240 pixels, typically 40×15 character cells with medium font</li>
-</ul>
-
-<h3>Best Practices</h3>
-
-<ol>
-<li><strong>Prefer local variables</strong> — Globals are slower and use more memory</li>
-<li><strong>Reuse tables</strong> — Clear and reuse instead of creating new ones</li>
-<li><strong>Batch drawing</strong> — Draw everything, then call <code>flush()</code> once per frame</li>
-<li><strong>Unload unused modules</strong> — Use <code>unload_module()</code> to free memory</li>
-<li><strong>Check memory</strong> — Use <code>ez.system.get_lua_memory()</code> to monitor usage</li>
-</ol>
-"""
-
-BUS_INTRO = """
-<h2>Message Bus</h2>
-
-<p>The message bus provides publish/subscribe communication between components.
-Use <code>ez.bus.subscribe()</code> to listen for events and <code>ez.bus.post()</code> to publish them.</p>
-
-<h3>Subscribing to Messages</h3>
-
-<pre><code><span class="kw">local</span> sub_id = ez.bus.<span class="fn">subscribe</span>(<span class="str">"channel/message"</span>, <span class="kw">function</span>(data)
-    <span class="fn">print</span>(<span class="str">"New message:"</span>, data.text)
-<span class="kw">end</span>)
-
-<span class="cmt">-- Later, to unsubscribe:</span>
-ez.bus.<span class="fn">unsubscribe</span>(sub_id)</code></pre>
-
-<h3>Publishing Messages</h3>
-
-<pre><code>ez.bus.<span class="fn">post</span>(<span class="str">"settings/changed"</span>, <span class="str">"brightness=200"</span>)
-ez.bus.<span class="fn">post</span>(<span class="str">"custom/event"</span>, { value = <span class="num">42</span>, name = <span class="str">"test"</span> })</code></pre>
-
-<h3>Available Topics</h3>
-"""
 
 def parse_binding_file(filepath: Path) -> Tuple[List[LuaFunction], List[BusMessage], List[ModuleInfo]]:
     """Parse a C++ binding file for Lua documentation comments."""
@@ -522,6 +424,7 @@ def format_markdown_table(headers: List[str], rows: List[List[str]], min_width: 
     Returns:
         Formatted markdown table string
     """
+    rows = [[cell.replace("|", r"\|") for cell in row] for row in rows]
     # Calculate column widths
     col_widths = [max(min_width, len(h)) for h in headers]
     for row in rows:
@@ -851,30 +754,6 @@ def create_bus_message_index(bus_messages: List[BusMessage]) -> Dict[str, BusMes
                 index[short_name] = msg
     return index
 
-def linkify_references(text: str, func_index: Dict[str, LuaFunction],
-                       bus_index: Dict[str, BusMessage] = None,
-                       current_func: Optional[LuaFunction] = None) -> str:
-    """Convert function references in text to clickable HTML links."""
-    bus_index = bus_index or {}
-
-    # Pattern to find function references like function_name() or module.function()
-    pattern = r'\b((?:ez\.)?(?:\w+\.)*\w+)\(\)'
-
-    def replace_ref(match):
-        ref = match.group(1)
-        # Remove ez. prefix for lookup
-        lookup = ref.replace('ez.', '')
-
-        if lookup in func_index:
-            func = func_index[lookup]
-            # Don't link to self
-            if current_func and func.fqn == current_func.fqn:
-                return match.group(0)
-            return f'<a href="#{func.anchor}" class="func-ref">{match.group(0)}</a>'
-        return match.group(0)
-
-    return re.sub(pattern, replace_ref, text)
-
 def linkify_markdown(text: str, func_index: Dict[str, LuaFunction], modules: Dict[str, LuaModule],
                      bus_index: Dict[str, BusMessage] = None,
                      current_module: Optional[str] = None) -> str:
@@ -903,33 +782,6 @@ def linkify_markdown(text: str, func_index: Dict[str, LuaFunction], modules: Dic
 
     return re.sub(pattern, replace_ref, text)
 
-def format_see_also_html(see_also: List[str], func_index: Dict[str, LuaFunction],
-                         bus_index: Dict[str, BusMessage], current_module: str = "") -> str:
-    """Format see_also list as HTML links."""
-    links = []
-    for ref in see_also:
-        ref = ref.strip()
-        # Check if it's a bus message reference (with or without "bus:" prefix)
-        bus_ref = ref[4:] if ref.startswith("bus:") else ref
-        if bus_ref in bus_index:
-            msg = bus_index[bus_ref]
-            links.append(f'<a href="#{msg.anchor}" class="bus-ref">{html.escape(msg.topic)}</a>')
-        # Check if it's a function reference
-        elif ref.replace('()', '') in func_index or ref in func_index:
-            lookup = ref.replace('()', '').replace('ez.', '')
-            if lookup in func_index:
-                func = func_index[lookup]
-                display = f"{func.name}()"
-                if current_module and func.module == current_module:
-                    links.append(f'<a href="#{func.name.lower()}" class="func-ref">{display}</a>')
-                else:
-                    links.append(f'<a href="../{func.module}/#{func.name.lower()}" class="func-ref">{display}</a>')
-            else:
-                links.append(html.escape(ref))
-        else:
-            links.append(html.escape(ref))
-    return ', '.join(links)
-
 def format_see_also_markdown(see_also: List[str], func_index: Dict[str, LuaFunction],
                              bus_index: Dict[str, BusMessage], modules: Dict[str, LuaModule],
                              current_module: str = "") -> str:
@@ -943,9 +795,9 @@ def format_see_also_markdown(see_also: List[str], func_index: Dict[str, LuaFunct
             msg = bus_index[bus_ref]
             # Link to bus message in the _messages section or same page if in module
             if current_module:
-                links.append(f"[`{msg.topic}`](#{msg.anchor})")
+                links.append(f"[`{msg.topic}`](../_messages/#{msg.anchor})")
             else:
-                links.append(f"[`{msg.topic}`](./_messages/#{msg.anchor})")
+                links.append(f"[`{msg.topic}`](#{msg.anchor})")
         # Check if it's a function reference
         elif ref.replace('()', '') in func_index or ref in func_index:
             lookup = ref.replace('()', '').replace('ez.', '')
@@ -961,1002 +813,6 @@ def format_see_also_markdown(see_also: List[str], func_index: Dict[str, LuaFunct
         else:
             links.append(f"`{ref}`")
     return ', '.join(links)
-
-def generate_lua_syntax_highlight(code: str) -> str:
-    """Apply basic Lua syntax highlighting."""
-    # Escape HTML first
-    code = html.escape(code)
-
-    # Keywords
-    keywords = ['local', 'function', 'end', 'if', 'then', 'else', 'elseif',
-                'for', 'while', 'do', 'repeat', 'until', 'return', 'break',
-                'in', 'and', 'or', 'not', 'nil', 'true', 'false']
-    for kw in keywords:
-        code = re.sub(rf'\b({kw})\b', r'<span class="kw">\1</span>', code)
-
-    # Strings (single and double quotes)
-    code = re.sub(r'(&quot;[^&]*?&quot;|\'[^\']*?\')', r'<span class="str">\1</span>', code)
-
-    # Comments
-    code = re.sub(r'(--.*?)$', r'<span class="cmt">\1</span>', code, flags=re.MULTILINE)
-
-    # Numbers
-    code = re.sub(r'\b(\d+\.?\d*)\b', r'<span class="num">\1</span>', code)
-
-    # Function calls (but not keywords)
-    code = re.sub(r'\b([a-zA-Z_]\w*)\s*\(', r'<span class="fn">\1</span>(', code)
-
-    return code
-
-def generate_html(modules: Dict[str, LuaModule], bus_messages: List[BusMessage]) -> str:
-    """Generate HTML documentation with professional styling."""
-    all_funcs = []
-    for module in modules.values():
-        all_funcs.extend(module.functions)
-    all_funcs.sort(key=lambda f: f.fqn)
-
-    func_index = create_function_index(all_funcs)
-    deprecated_count = sum(1 for f in all_funcs if f.is_deprecated)
-
-    html_parts = ['''<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ezOS Lua API Reference</title>
-    <style>
-        :root {
-            --bg-primary: #ffffff;
-            --bg-secondary: #f8fafc;
-            --bg-code: #f1f5f9;
-            --text-primary: #1e293b;
-            --text-secondary: #475569;
-            --text-muted: #64748b;
-            --accent: #0ea5e9;
-            --accent-hover: #0284c7;
-            --border: #e2e8f0;
-            --shadow: rgba(0, 0, 0, 0.05);
-            --code-text: #0f172a;
-            --func-border: #0ea5e9;
-            --deprecated-bg: #fef3c7;
-            --deprecated-border: #f59e0b;
-            --since-bg: #dbeafe;
-            --since-text: #1e40af;
-            --bus-border: #10b981;
-        }
-
-        [data-theme="dark"] {
-            --bg-primary: #0f172a;
-            --bg-secondary: #1e293b;
-            --bg-code: #1e293b;
-            --text-primary: #f1f5f9;
-            --text-secondary: #cbd5e1;
-            --text-muted: #94a3b8;
-            --accent: #38bdf8;
-            --accent-hover: #7dd3fc;
-            --border: #334155;
-            --shadow: rgba(0, 0, 0, 0.3);
-            --code-text: #e2e8f0;
-            --func-border: #38bdf8;
-            --deprecated-bg: #422006;
-            --deprecated-border: #d97706;
-            --since-bg: #1e3a5f;
-            --since-text: #93c5fd;
-            --bus-border: #34d399;
-        }
-
-        * { box-sizing: border-box; }
-
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: var(--bg-primary);
-            color: var(--text-primary);
-            line-height: 1.7;
-            margin: 0;
-            padding: 0;
-        }
-
-        .header {
-            background: var(--bg-secondary);
-            border-bottom: 1px solid var(--border);
-            padding: 24px 0;
-            position: sticky;
-            top: 0;
-            z-index: 100;
-        }
-
-        .header-content {
-            max-width: 1100px;
-            margin: 0 auto;
-            padding: 0 24px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .logo {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .logo-icon {
-            width: 40px;
-            height: 40px;
-            background: linear-gradient(135deg, var(--accent), #6366f1);
-            border-radius: 10px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: white;
-            font-weight: bold;
-            font-size: 18px;
-        }
-
-        .logo-text h1 { margin: 0; font-size: 20px; font-weight: 600; }
-        .logo-text span { font-size: 12px; color: var(--text-muted); }
-
-        .header-controls {
-            display: flex;
-            gap: 12px;
-            align-items: center;
-        }
-
-        .search-box {
-            padding: 8px 16px;
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            background: var(--bg-primary);
-            color: var(--text-primary);
-            font-size: 14px;
-            width: 220px;
-        }
-
-        .theme-toggle {
-            background: var(--bg-code);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            padding: 8px 16px;
-            cursor: pointer;
-            color: var(--text-primary);
-            font-size: 14px;
-        }
-
-        .container { max-width: 1100px; margin: 0 auto; padding: 32px 24px; }
-
-        /* Navigation tabs */
-        .nav-tabs {
-            display: flex;
-            gap: 8px;
-            margin-bottom: 24px;
-            border-bottom: 1px solid var(--border);
-            padding-bottom: 12px;
-        }
-
-        .nav-tab {
-            padding: 8px 20px;
-            border: 1px solid var(--border);
-            border-radius: 8px 8px 0 0;
-            background: var(--bg-secondary);
-            color: var(--text-secondary);
-            cursor: pointer;
-            font-weight: 500;
-            text-decoration: none;
-        }
-
-        .nav-tab.active, .nav-tab:hover {
-            background: var(--accent);
-            color: white;
-            border-color: var(--accent);
-        }
-
-        /* Introduction section */
-        .intro {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 24px;
-            margin-bottom: 32px;
-        }
-
-        .intro h2 { margin-top: 0; color: var(--accent); }
-        .intro h3 { margin-top: 24px; color: var(--text-primary); }
-
-        .intro pre {
-            background: var(--bg-code);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            padding: 16px;
-            overflow-x: auto;
-        }
-
-        /* Quick Reference */
-        .quick-ref {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 24px;
-            margin-bottom: 32px;
-        }
-
-        .quick-ref-title {
-            font-size: 16px;
-            font-weight: 600;
-            margin-bottom: 16px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .quick-ref-title span {
-            background: var(--accent);
-            color: white;
-            font-size: 12px;
-            padding: 2px 8px;
-            border-radius: 12px;
-        }
-
-        .quick-ref-list {
-            column-count: 3;
-            column-gap: 16px;
-        }
-
-        .quick-ref-item {
-            display: block;
-            font-family: 'SF Mono', Consolas, monospace;
-            font-size: 11px;
-            padding: 2px 4px;
-            color: var(--text-secondary);
-            text-decoration: none;
-        }
-
-        .quick-ref-item:hover { background: var(--bg-code); color: var(--accent); }
-        .quick-ref-item.deprecated { text-decoration: line-through; opacity: 0.6; }
-
-        /* TOC */
-        .toc {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 24px;
-            margin-bottom: 40px;
-        }
-
-        .toc-title {
-            font-size: 14px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            color: var(--text-muted);
-            margin-bottom: 16px;
-        }
-
-        .toc-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-            gap: 12px;
-        }
-
-        .toc a {
-            display: block;
-            padding: 10px 16px;
-            background: var(--bg-primary);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            color: var(--text-primary);
-            text-decoration: none;
-            font-weight: 500;
-            font-size: 14px;
-        }
-
-        .toc a:hover { border-color: var(--accent); color: var(--accent); }
-
-        /* Module grid for index page */
-        .module-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-            gap: 16px;
-        }
-
-        .module-card {
-            display: block;
-            background: var(--bg-secondary);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 20px;
-            text-decoration: none;
-            transition: border-color 0.2s, box-shadow 0.2s;
-        }
-
-        .module-card:hover {
-            border-color: var(--accent);
-            box-shadow: 0 4px 16px var(--shadow);
-        }
-
-        .module-card-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 8px;
-        }
-
-        .module-card-name {
-            font-size: 16px;
-            font-weight: 600;
-            color: var(--accent);
-        }
-
-        .module-card-count {
-            background: var(--accent);
-            color: white;
-            font-size: 12px;
-            padding: 2px 8px;
-            border-radius: 12px;
-        }
-
-        .module-card-desc {
-            margin: 0;
-            font-size: 14px;
-            color: var(--text-secondary);
-            line-height: 1.5;
-        }
-
-        /* Module */
-        .module { margin-bottom: 48px; }
-
-        .module-header {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            margin-bottom: 24px;
-            padding-bottom: 12px;
-            border-bottom: 2px solid var(--border);
-        }
-
-        .module-header h2 { margin: 0; font-size: 24px; color: var(--accent); }
-
-        .module-link {
-            font-size: 13px;
-            color: var(--text-muted);
-            text-decoration: none;
-            padding: 4px 10px;
-            border: 1px solid var(--border);
-            border-radius: 6px;
-            margin-left: auto;
-        }
-
-        .module-link:hover {
-            color: var(--accent);
-            border-color: var(--accent);
-        }
-
-        .func-count {
-            background: var(--accent);
-            color: white;
-            font-size: 12px;
-            padding: 4px 10px;
-            border-radius: 20px;
-        }
-
-        /* Module intro */
-        .module-intro {
-            background: var(--bg-code);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            padding: 16px 20px;
-            margin-bottom: 24px;
-        }
-
-        .module-brief {
-            margin: 0 0 8px 0;
-            font-size: 15px;
-            font-weight: 500;
-            color: var(--text-primary);
-        }
-
-        .module-desc {
-            margin: 0;
-            font-size: 14px;
-            color: var(--text-secondary);
-            line-height: 1.6;
-        }
-
-        /* Function card */
-        .func {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border);
-            border-left: 4px solid var(--func-border);
-            border-radius: 8px;
-            padding: 20px;
-            margin-bottom: 16px;
-            scroll-margin-top: 100px;
-        }
-
-        .func:hover { box-shadow: 0 4px 16px var(--shadow); }
-
-        .func.deprecated {
-            border-left-color: var(--deprecated-border);
-            background: var(--deprecated-bg);
-        }
-
-        .func-header {
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-            gap: 12px;
-            flex-wrap: wrap;
-        }
-
-        .sig {
-            font-family: 'SF Mono', Consolas, monospace;
-            font-size: 15px;
-            color: var(--accent);
-            font-weight: 600;
-            word-break: break-word;
-        }
-
-        .badges { display: flex; gap: 8px; flex-wrap: wrap; }
-
-        .badge {
-            font-size: 11px;
-            padding: 2px 8px;
-            border-radius: 4px;
-            font-weight: 500;
-        }
-
-        .badge-since {
-            background: var(--since-bg);
-            color: var(--since-text);
-        }
-
-        .badge-deprecated {
-            background: var(--deprecated-border);
-            color: white;
-        }
-
-        .deprecated-note {
-            margin-top: 12px;
-            padding: 10px 14px;
-            background: rgba(245, 158, 11, 0.1);
-            border: 1px solid var(--deprecated-border);
-            border-radius: 6px;
-            font-size: 14px;
-        }
-
-        .deprecated-note strong { color: var(--deprecated-border); }
-
-        .desc { margin-top: 12px; color: var(--text-secondary); font-size: 15px; }
-
-        .desc-detail {
-            margin-top: 12px;
-            padding: 12px 16px;
-            background: var(--bg-code);
-            border-left: 3px solid var(--border);
-            border-radius: 0 6px 6px 0;
-            color: var(--text-secondary);
-            font-size: 14px;
-        }
-
-        .params { margin-top: 16px; }
-        .params-title {
-            font-size: 13px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            color: var(--text-muted);
-            margin-bottom: 8px;
-        }
-
-        .params-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-
-        .params-table th {
-            text-align: left;
-            padding: 10px 12px;
-            background: var(--bg-code);
-            border: 1px solid var(--border);
-            color: var(--text-muted);
-            font-weight: 600;
-            font-size: 12px;
-            text-transform: uppercase;
-        }
-
-        .params-table td {
-            padding: 10px 12px;
-            border: 1px solid var(--border);
-            background: var(--bg-primary);
-        }
-
-        .params-table td:first-child {
-            font-family: 'SF Mono', Consolas, monospace;
-            color: var(--accent);
-            font-weight: 600;
-            white-space: nowrap;
-            width: 120px;
-        }
-
-        .returns {
-            margin-top: 12px;
-            padding: 10px 14px;
-            background: var(--bg-code);
-            border-radius: 6px;
-            font-size: 14px;
-        }
-
-        .returns strong { color: var(--text-muted); }
-
-        .see-also {
-            margin-top: 12px;
-            font-size: 13px;
-            color: var(--text-muted);
-        }
-
-        .see-also a { color: var(--accent); }
-
-        /* Code blocks with syntax highlighting */
-        pre {
-            background: var(--bg-code);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            padding: 16px;
-            overflow-x: auto;
-            margin-top: 12px;
-        }
-
-        pre code {
-            font-family: 'SF Mono', 'Fira Code', Consolas, monospace;
-            font-size: 13px;
-            color: var(--code-text);
-            background: none;
-            padding: 0;
-        }
-
-        /* Lua syntax highlighting */
-        .kw { color: #c678dd; }  /* keywords */
-        .str { color: #98c379; } /* strings */
-        .cmt { color: #5c6370; font-style: italic; } /* comments */
-        .num { color: #d19a66; } /* numbers */
-        .fn { color: #61afef; }  /* function names */
-
-        [data-theme="dark"] .kw { color: #c678dd; }
-        [data-theme="dark"] .str { color: #98c379; }
-        [data-theme="dark"] .cmt { color: #7f848e; }
-        [data-theme="dark"] .num { color: #d19a66; }
-        [data-theme="dark"] .fn { color: #61afef; }
-
-        code {
-            font-family: 'SF Mono', Consolas, monospace;
-            background: var(--bg-code);
-            padding: 2px 6px;
-            border-radius: 4px;
-            font-size: 13px;
-        }
-
-        .func-ref {
-            color: var(--accent);
-            text-decoration: none;
-            border-bottom: 1px dashed var(--accent);
-        }
-
-        .func-ref:hover { border-bottom-style: solid; }
-
-        /* Bus messages section */
-        .bus-msg {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border);
-            border-left: 4px solid var(--bus-border);
-            border-radius: 8px;
-            padding: 20px;
-            margin-bottom: 16px;
-            scroll-margin-top: 100px;
-        }
-
-        .bus-topic {
-            font-family: 'SF Mono', Consolas, monospace;
-            font-size: 15px;
-            color: #10b981;
-            font-weight: 600;
-        }
-
-        .payload {
-            margin-top: 12px;
-            padding: 10px 14px;
-            background: var(--bg-code);
-            border-radius: 6px;
-            font-size: 14px;
-        }
-
-        .payload strong { color: var(--text-muted); }
-
-        /* Collapsible cards */
-        details.func { background: var(--bg-secondary); border: 1px solid var(--border);
-                       border-left: 4px solid var(--accent); border-radius: 8px;
-                       margin-bottom: 12px; scroll-margin-top: 100px; }
-        details.func > summary { padding: 16px 20px; cursor: pointer; list-style: none;
-                                 display: flex; align-items: flex-start; gap: 8px; }
-        details.func > summary::-webkit-details-marker { display: none; }
-        details.func > summary::before { content: '▶'; flex-shrink: 0; margin-top: 4px;
-                                         font-size: 10px; transition: transform 0.2s; color: var(--text-muted); }
-        details.func[open] > summary::before { transform: rotate(90deg); }
-        details.func > .func-body { padding: 0 20px 20px 20px; border-top: 1px solid var(--border); }
-        details.func.bus { border-left-color: var(--bus-border); }
-
-        .func-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; flex: 1; }
-        .func-name { font-family: 'SF Mono', Consolas, monospace; font-weight: 600;
-                     font-size: 15px; color: var(--text-primary); }
-        .func-returns-hint { font-size: 13px; color: var(--text-muted); }
-        .func-brief { font-size: 14px; color: var(--text-secondary); width: 100%; margin-top: 2px; }
-
-        .footer {
-            text-align: center;
-            padding: 32px 24px;
-            border-top: 1px solid var(--border);
-            color: var(--text-muted);
-            font-size: 14px;
-        }
-
-        /* Section visibility */
-        .section { display: none; }
-        .section.active { display: block; }
-
-        @media (max-width: 640px) {
-            .header-content { flex-direction: column; gap: 16px; }
-            .toc-grid { grid-template-columns: 1fr; }
-            .quick-ref-list { column-count: 2; }
-            .func-header { flex-direction: column; }
-        }
-    </style>
-</head>
-<body>
-<nav class="nav" style="padding: 12px 24px; background: var(--bg-secondary); border-bottom: 1px solid var(--border);">
-    <a href="../manual/" style="color: var(--accent); text-decoration: none;">← ezOS Manual</a>
-</nav>
-<header class="header">
-    <div class="header-content">
-        <div class="logo">
-            <div class="logo-icon">ez</div>
-            <div class="logo-text">
-                <h1>ezOS</h1>
-                <span>Lua API Reference</span>
-            </div>
-        </div>
-        <div class="header-controls">
-            <button class="theme-toggle" onclick="toggleTheme()">
-                <span id="theme-icon">&#9790;</span>
-            </button>
-        </div>
-    </div>
-</header>
-
-<div class="container">
-
-<div class="nav-tabs">
-    <a href="#" class="nav-tab active" onclick="showSection('intro-section', this); return false;">Introduction</a>
-    <a href="#" class="nav-tab" onclick="showSection('api-section', this); return false;">API Reference</a>
-    <a href="#" class="nav-tab" onclick="showSection('bus-section', this); return false;">Message Bus</a>
-</div>
-
-<!-- Introduction Section -->
-<div id="intro-section" class="section active">
-<div class="intro">
-''' + INTRODUCTION.replace('\n```lua\n', '\n<pre><code>').replace('\n```\n', '</code></pre>\n').replace('```lua', '<pre><code>').replace('```', '</code></pre>') + '''
-</div>
-</div>
-
-<!-- API Reference Section -->
-<div id="api-section" class="section">
-
-<p style="color: var(--text-secondary); margin-bottom: 24px;">
-    ''' + str(len(all_funcs)) + f''' functions across {len(modules)} modules. Click a module to view its documentation.
-</p>
-
-<div class="module-grid">
-''']
-
-    # Module cards with links to per-module pages
-    for name in sorted(modules.keys()):
-        module = modules[name]
-        func_count = len(module.functions)
-        brief = html.escape(module.brief) if module.brief else ''
-        html_parts.append(f'''
-    <a href="./{name}/" class="module-card">
-        <div class="module-card-header">
-            <span class="module-card-name">ez.{name}</span>
-            <span class="module-card-count">{func_count}</span>
-        </div>
-        <p class="module-card-desc">{brief}</p>
-    </a>
-''')
-
-    html_parts.append('</div>\n')
-    html_parts.append('</div>\n')  # End API section
-
-    # Bus Messages Section
-    html_parts.append('''
-<!-- Message Bus Section -->
-<div id="bus-section" class="section">
-<div class="intro">
-''' + BUS_INTRO + '''
-</div>
-''')
-
-    if bus_messages:
-        for msg in sorted(bus_messages, key=lambda m: m.topic):
-            # Build collapsible card
-            html_parts.append(f'<details class="func bus" id="{msg.anchor}">\n')
-            html_parts.append('<summary>\n<div class="func-summary">\n')
-            html_parts.append(f'<span class="func-name">{html.escape(msg.topic)}</span>\n')
-            if msg.payload:
-                html_parts.append(f'<span class="func-returns-hint">→ {html.escape(msg.payload)}</span>\n')
-            if msg.brief:
-                html_parts.append(f'<span class="func-brief">{html.escape(msg.brief)}</span>\n')
-            html_parts.append('</div>\n</summary>\n')
-            html_parts.append('<div class="func-body">\n')
-            if msg.description:
-                html_parts.append(f'<div class="desc-detail">{html.escape(msg.description)}</div>\n')
-            if msg.payload:
-                html_parts.append(f'<div class="payload"><strong>Payload:</strong> <code>{html.escape(msg.payload)}</code></div>\n')
-            if msg.example:
-                highlighted = generate_lua_syntax_highlight(msg.example)
-                html_parts.append(f'<pre><code>{highlighted}</code></pre>\n')
-            html_parts.append('</div>\n</details>\n')
-    else:
-        html_parts.append('<p style="color: var(--text-muted);">Bus message documentation not yet available. Add @bus comments to source files.</p>\n')
-
-    html_parts.append('</div>\n')  # End bus section
-
-    html_parts.append('''
-</div>
-
-<footer class="footer">
-    ezOS Lua API Documentation &middot; Auto-generated from source
-</footer>
-
-<script>
-    function toggleTheme() {
-        const html = document.documentElement;
-        const isDark = html.getAttribute('data-theme') === 'dark';
-        html.setAttribute('data-theme', isDark ? 'light' : 'dark');
-        document.getElementById('theme-icon').innerHTML = isDark ? '&#9790;' : '&#9788;';
-        localStorage.setItem('theme', isDark ? 'light' : 'dark');
-    }
-
-    function showSection(sectionId, tab) {
-        document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
-        document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
-        document.getElementById(sectionId).classList.add('active');
-        tab.classList.add('active');
-    }
-
-    // Load saved theme
-    (function() {
-        const saved = localStorage.getItem('theme');
-        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        const theme = saved || (prefersDark ? 'dark' : 'light');
-        if (theme === 'dark') {
-            document.documentElement.setAttribute('data-theme', 'dark');
-            document.getElementById('theme-icon').innerHTML = '&#9788;';
-        }
-    })();
-
-    // Handle anchor links
-    if (window.location.hash) {
-        const hash = window.location.hash.substring(1);
-        if (hash.startsWith('bus-')) {
-            showSection('bus-section', document.querySelectorAll('.nav-tab')[2]);
-        } else {
-            showSection('api-section', document.querySelectorAll('.nav-tab')[1]);
-        }
-    }
-</script>
-</body>
-</html>''')
-
-    return ''.join(html_parts)
-
-def generate_module_html(module: LuaModule, bus_messages: List[BusMessage],
-                         func_index: Dict[str, LuaFunction],
-                         bus_index: Dict[str, BusMessage] = None,
-                         all_modules: Dict[str, LuaModule] = None) -> str:
-    """Generate standalone HTML for a single module."""
-    all_modules = all_modules or {}
-    bus_index = bus_index or {}
-
-    html_parts = [f'''<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ez.{module.name} - ezOS Lua API</title>
-    <style>
-        :root {{
-            --bg-primary: #ffffff; --bg-secondary: #f8fafc; --bg-code: #f1f5f9;
-            --text-primary: #1e293b; --text-secondary: #475569; --text-muted: #64748b;
-            --accent: #0ea5e9; --border: #e2e8f0; --func-border: #0ea5e9; --bus-border: #10b981;
-        }}
-        [data-theme="dark"] {{
-            --bg-primary: #0f172a; --bg-secondary: #1e293b; --bg-code: #1e293b;
-            --text-primary: #f1f5f9; --text-secondary: #cbd5e1; --text-muted: #94a3b8;
-            --accent: #38bdf8; --border: #334155; --func-border: #38bdf8; --bus-border: #34d399;
-        }}
-        * {{ box-sizing: border-box; }}
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-               background: var(--bg-primary); color: var(--text-primary);
-               line-height: 1.7; margin: 0; padding: 24px; max-width: 900px; margin: 0 auto; }}
-        a {{ color: var(--accent); text-decoration: none; }}
-        a:hover {{ text-decoration: underline; }}
-        h1 {{ color: var(--accent); border-bottom: 2px solid var(--border); padding-bottom: 12px; margin-top: 0; }}
-        h2 {{ margin-top: 32px; color: var(--text-primary); }}
-        code {{ background: var(--bg-code); padding: 2px 6px; border-radius: 4px; font-size: 14px; }}
-        .page-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }}
-        .theme-toggle {{ background: var(--bg-code); border: 1px solid var(--border); border-radius: 8px;
-                        padding: 8px 12px; cursor: pointer; color: var(--text-primary); font-size: 16px; }}
-        .module-nav {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px;
-                      padding: 12px; background: var(--bg-secondary); border-radius: 8px; }}
-        .module-nav a {{ padding: 4px 10px; border-radius: 4px; font-size: 13px;
-                        background: var(--bg-code); border: 1px solid var(--border); }}
-        .module-nav a:hover {{ background: var(--accent); color: white; border-color: var(--accent); }}
-        .module-nav a.current {{ background: var(--accent); color: white; border-color: var(--accent); }}
-        pre {{ background: var(--bg-code); border: 1px solid var(--border); border-radius: 8px;
-               padding: 16px; overflow-x: auto; }}
-        pre code {{ background: none; padding: 0; }}
-        .module-intro {{ background: var(--bg-secondary); border: 1px solid var(--border);
-                        border-radius: 8px; padding: 16px 20px; margin-bottom: 24px; }}
-        .module-brief {{ margin: 0 0 8px 0; font-size: 15px; font-weight: 500; }}
-        .module-desc {{ margin: 0; font-size: 14px; color: var(--text-secondary); }}
-        /* Collapsible function cards */
-        details.func {{ background: var(--bg-secondary); border: 1px solid var(--border);
-                       border-left: 4px solid var(--func-border); border-radius: 8px;
-                       margin-bottom: 16px; scroll-margin-top: 20px; }}
-        details.func > summary {{ padding: 16px 20px; cursor: pointer; list-style: none;
-                                  display: flex; align-items: flex-start; gap: 8px; }}
-        details.func > summary::-webkit-details-marker {{ display: none; }}
-        details.func > summary::before {{ content: '▶'; flex-shrink: 0; margin-top: 4px;
-                                         font-size: 10px; transition: transform 0.2s; color: var(--text-muted); }}
-        details.func[open] > summary::before {{ transform: rotate(90deg); }}
-        details.func > .func-body {{ padding: 0 20px 20px 20px; border-top: 1px solid var(--border); }}
-        details.func.bus {{ border-left-color: var(--bus-border); }}
-        .func-summary {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; flex: 1; }}
-        .func-name {{ font-family: 'SF Mono', Consolas, monospace; font-size: 15px;
-                     color: var(--accent); font-weight: 600; }}
-        .func-returns-hint {{ font-size: 13px; color: var(--text-muted); }}
-        .func-brief {{ font-size: 14px; color: var(--text-secondary); width: 100%; margin-top: 2px; }}
-        .sig {{ font-family: 'SF Mono', Consolas, monospace; font-size: 15px;
-               color: var(--accent); font-weight: 600; margin-bottom: 12px; }}
-        .desc {{ margin-top: 12px; color: var(--text-secondary); }}
-        .params-table {{ width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 12px; }}
-        .params-table th {{ text-align: left; padding: 8px; background: var(--bg-code);
-                          border: 1px solid var(--border); font-size: 12px; }}
-        .params-table td {{ padding: 8px; border: 1px solid var(--border); }}
-        .params-table td:first-child {{ font-family: monospace; color: var(--accent); }}
-        .returns {{ margin-top: 12px; padding: 10px 14px; background: var(--bg-code); border-radius: 6px; }}
-        .see-also {{ margin-top: 12px; font-size: 14px; color: var(--text-muted); }}
-        .see-also a {{ color: var(--accent); }}
-        .bus-ref {{ color: #10b981; border-bottom: 1px dashed #10b981; }}
-        .func-ref {{ border-bottom: 1px dashed var(--accent); }}
-        .nav {{ margin-bottom: 24px; }}
-        .kw {{ color: #7c3aed; }} .str {{ color: #059669; }} .cmt {{ color: #6b7280; }} .num {{ color: #0891b2; }} .fn {{ color: #2563eb; }}
-    </style>
-</head>
-<body>
-<nav class="nav"><a href="../">← Back to API Reference</a></nav>
-<div class="page-header">
-    <h1>ez.{module.name}</h1>
-    <button class="theme-toggle" onclick="toggleTheme()"><span id="theme-icon">&#9790;</span></button>
-</div>
-''']
-
-    # Module quick links
-    if all_modules:
-        html_parts.append('<div class="module-nav">\n')
-        for name in sorted(all_modules.keys()):
-            if name == module.name:
-                html_parts.append(f'<a href="../{name}/" class="current">{name}</a>\n')
-            else:
-                html_parts.append(f'<a href="../{name}/">{name}</a>\n')
-        html_parts.append('</div>\n')
-
-    if module.brief or module.description:
-        html_parts.append('<div class="module-intro">\n')
-        if module.brief:
-            html_parts.append(f'<p class="module-brief">{html.escape(module.brief)}</p>\n')
-        if module.description:
-            desc_text = ' '.join(module.description.split())
-            html_parts.append(f'<p class="module-desc">{html.escape(desc_text)}</p>\n')
-        html_parts.append('</div>\n')
-
-    # Functions - collapsible cards
-    html_parts.append('<h2>Functions</h2>\n')
-    for func in sorted(module.functions, key=lambda f: f.name):
-        # Extract return type hint from signature if available
-        returns_hint = ""
-        if '->' in func.signature:
-            returns_hint = func.signature.split('->')[-1].strip()
-
-        html_parts.append(f'<details class="func" id="{func.name.lower()}">\n')
-        html_parts.append('<summary>\n<div class="func-summary">\n')
-        html_parts.append(f'<span class="func-name">{html.escape(func.name)}()</span>\n')
-        if returns_hint:
-            html_parts.append(f'<span class="func-returns-hint">→ {html.escape(returns_hint)}</span>\n')
-        if func.brief:
-            html_parts.append(f'<span class="func-brief">{html.escape(func.brief)}</span>\n')
-        html_parts.append('</div>\n</summary>\n')
-
-        html_parts.append('<div class="func-body">\n')
-        html_parts.append(f'<div class="sig">{html.escape(func.signature)}</div>\n')
-
-        if func.description:
-            desc_text = ' '.join(func.description.split())
-            desc_linked = linkify_references(html.escape(desc_text), func_index, bus_index, func)
-            html_parts.append(f'<div class="desc">{desc_linked}</div>\n')
-
-        if func.params:
-            html_parts.append('<table class="params-table"><tr><th>Parameter</th><th>Description</th></tr>\n')
-            for param in func.params:
-                html_parts.append(f'<tr><td>{html.escape(param.name)}</td><td>{html.escape(param.description)}</td></tr>\n')
-            html_parts.append('</table>\n')
-
-        if func.returns:
-            html_parts.append(f'<div class="returns"><strong>Returns:</strong> {html.escape(func.returns)}</div>\n')
-
-        if func.see_also:
-            see_html = format_see_also_html(func.see_also, func_index, bus_index, module.name)
-            html_parts.append(f'<div class="see-also"><strong>See also:</strong> {see_html}</div>\n')
-
-        if func.example:
-            highlighted = generate_lua_syntax_highlight(func.example)
-            html_parts.append(f'<pre><code>{highlighted}</code></pre>\n')
-
-        html_parts.append('</div>\n</details>\n')
-
-    # Bus messages - collapsible cards
-    if bus_messages:
-        html_parts.append('<h2 id="bus-messages">Bus Messages</h2>\n')
-        for msg in sorted(bus_messages, key=lambda m: m.topic):
-            html_parts.append(f'<details class="func bus" id="{msg.anchor}">\n')
-            html_parts.append('<summary>\n<div class="func-summary">\n')
-            html_parts.append(f'<span class="func-name" style="color: #10b981;">{html.escape(msg.topic)}</span>\n')
-            if msg.payload:
-                html_parts.append(f'<span class="func-returns-hint">payload: {html.escape(msg.payload[:50])}{"..." if len(msg.payload) > 50 else ""}</span>\n')
-            if msg.brief:
-                html_parts.append(f'<span class="func-brief">{html.escape(msg.brief)}</span>\n')
-            html_parts.append('</div>\n</summary>\n')
-
-            html_parts.append('<div class="func-body">\n')
-            if msg.description:
-                html_parts.append(f'<div class="desc">{html.escape(" ".join(msg.description.split()))}</div>\n')
-            if msg.payload:
-                html_parts.append(f'<div class="returns"><strong>Payload:</strong> <code>{html.escape(msg.payload)}</code></div>\n')
-            if msg.see_also:
-                see_html = format_see_also_html(msg.see_also, func_index, bus_index, module.name)
-                html_parts.append(f'<div class="see-also"><strong>See also:</strong> {see_html}</div>\n')
-            if msg.example:
-                highlighted = generate_lua_syntax_highlight(msg.example)
-                html_parts.append(f'<pre><code>{highlighted}</code></pre>\n')
-            html_parts.append('</div>\n</details>\n')
-
-    html_parts.append('''
-<script>
-    function toggleTheme() {
-        const html = document.documentElement;
-        const isDark = html.getAttribute('data-theme') === 'dark';
-        html.setAttribute('data-theme', isDark ? 'light' : 'dark');
-        document.getElementById('theme-icon').innerHTML = isDark ? '&#9790;' : '&#9788;';
-        localStorage.setItem('theme', isDark ? 'light' : 'dark');
-    }
-
-    // Load saved theme or use system preference
-    (function() {
-        const saved = localStorage.getItem('theme');
-        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        const theme = saved || (prefersDark ? 'dark' : 'light');
-        if (theme === 'dark') {
-            document.documentElement.setAttribute('data-theme', 'dark');
-            document.getElementById('theme-icon').innerHTML = '&#9788;';
-        }
-    })();
-</script>
-</body></html>''')
-    return ''.join(html_parts)
 
 def generate_module_markdown(module: LuaModule, bus_messages: List[BusMessage],
                              func_index: Dict[str, LuaFunction] = None,
@@ -2085,7 +941,7 @@ def generate_index_markdown(modules: Dict[str, LuaModule], bus_messages: List[Bu
     total_funcs = sum(len(m.functions) for m in modules.values())
 
     lines = [
-        "[← ezOS Manual](../../manual/)",
+        "[← ezOS Manual](../manual/)",
         "",
         "# ezOS Lua API Reference",
         "",
@@ -2116,6 +972,34 @@ def generate_index_markdown(modules: Dict[str, LuaModule], bus_messages: List[Bu
         "- **Strings are immutable** — Each operation creates a new string; avoid concatenation in loops",
         "- **Tables use memory** — Empty tables take ~40 bytes; reuse tables in performance-critical code",
         "- **Garbage collection** — Runs automatically, or trigger with `ez.system.gc()`",
+        "",
+        "### Coroutines and Yielding",
+        "",
+        "Some APIs yield while doing asynchronous work. Call yielding APIs inside a coroutine:",
+        "",
+        "```lua",
+        "spawn(function()",
+        '    local data = load_module("/scripts/heavy_module.lua")',
+        "    process(data)",
+        "end)",
+        "```",
+        "",
+        "### Error Handling",
+        "",
+        "Check return values: many functions return `nil` on failure rather than throwing.",
+        "",
+        "```lua",
+        'local file = ez.storage.read_file("/path")',
+        "if not file then",
+        '    print("Failed to read file")',
+        "    return",
+        "end",
+        "```",
+        "",
+        "### Coordinate Systems",
+        "",
+        "Pixel coordinates start at (0, 0) in the top-left corner of the 320 x 240 display.",
+        "Text-mode APIs may use character cells instead; check the function's parameters.",
         "",
         "### Color Format",
         "",
@@ -2152,7 +1036,7 @@ def generate_index_markdown(modules: Dict[str, LuaModule], bus_messages: List[Bu
             bus_rows.append([f"`{msg.topic}`", brief])
 
         lines.append(format_markdown_table(["Topic", "Description"], bus_rows))
-        lines.extend(["", "See individual module pages for bus message details.", ""])
+        lines.extend(["", "See the [Message Bus Reference](./_messages/) for payloads and examples.", ""])
 
     return '\n'.join(lines)
 
@@ -2453,108 +1337,6 @@ def generate_menu_reference(menu_categories: List[MenuCategory]) -> str:
 
     return '\n'.join(lines)
 
-def markdown_to_simple_html(markdown_content: str, title: str) -> str:
-    """Convert markdown to simple HTML with consistent styling."""
-    # Basic markdown to HTML conversion
-    content = html.escape(markdown_content)
-
-    # Headers
-    content = re.sub(r'^### (.+)$', r'<h3>\1</h3>', content, flags=re.MULTILINE)
-    content = re.sub(r'^## (.+)$', r'<h2>\1</h2>', content, flags=re.MULTILINE)
-    content = re.sub(r'^# (.+)$', r'<h1>\1</h1>', content, flags=re.MULTILINE)
-
-    # Bold and italic
-    content = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', content)
-    content = re.sub(r'\*(.+?)\*', r'<em>\1</em>', content)
-
-    # Code blocks (must be before inline code to avoid partial matching)
-    content = re.sub(r'```(\w*)\n(.*?)```', r'<pre><code>\2</code></pre>', content, flags=re.DOTALL)
-
-    # Inline code
-    content = re.sub(r'`([^`]+)`', r'<code>\1</code>', content)
-
-    # Links
-    content = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', r'<a href="\2">\1</a>', content)
-
-    # Tables
-    def convert_table(match):
-        lines = match.group(0).strip().split('\n')
-        if len(lines) < 2:
-            return match.group(0)
-
-        html_lines = ['<table>']
-        for i, line in enumerate(lines):
-            if '---' in line:
-                continue
-            cells = [c.strip() for c in line.split('|')[1:-1]]
-            tag = 'th' if i == 0 else 'td'
-            row = ''.join(f'<{tag}>{c}</{tag}>' for c in cells)
-            html_lines.append(f'<tr>{row}</tr>')
-        html_lines.append('</table>')
-        return '\n'.join(html_lines) + '\n'
-
-    content = re.sub(r'(\|.+\|[\n\r]+)+', convert_table, content)
-
-    # Lists
-    content = re.sub(r'^- (.+)$', r'<li>\1</li>', content, flags=re.MULTILINE)
-    content = re.sub(r'(<li>.*</li>\n)+', r'<ul>\g<0></ul>', content)
-
-    # Horizontal rules (before paragraph wrapping)
-    content = re.sub(r'^---+$', '<hr>', content, flags=re.MULTILINE)
-
-    # Paragraphs (lines not already wrapped, skip content in pre blocks)
-    lines = content.split('\n')
-    result = []
-    in_pre = False
-    for line in lines:
-        if '<pre>' in line:
-            in_pre = True
-        if '</pre>' in line:
-            in_pre = False
-        if in_pre or not line.strip() or line.strip().startswith('<'):
-            result.append(line)
-        else:
-            result.append(f'<p>{line}</p>')
-    content = '\n'.join(result)
-
-    return f'''<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{html.escape(title)} - ezOS</title>
-    <style>
-        :root {{
-            --bg: #ffffff; --bg-alt: #f8fafc; --text: #1e293b;
-            --text-muted: #64748b; --accent: #0ea5e9; --border: #e2e8f0;
-        }}
-        @media (prefers-color-scheme: dark) {{
-            :root {{
-                --bg: #0f172a; --bg-alt: #1e293b; --text: #f1f5f9;
-                --text-muted: #94a3b8; --accent: #38bdf8; --border: #334155;
-            }}
-        }}
-        body {{ font-family: -apple-system, sans-serif; background: var(--bg);
-               color: var(--text); max-width: 900px; margin: 0 auto; padding: 24px; line-height: 1.6; }}
-        h1, h2, h3 {{ color: var(--accent); }}
-        a {{ color: var(--accent); }}
-        code {{ background: var(--bg-alt); padding: 2px 6px; border-radius: 4px; font-size: 14px; }}
-        pre {{ background: var(--bg-alt); padding: 16px; border-radius: 8px; overflow-x: auto; }}
-        pre code {{ background: none; padding: 0; }}
-        table {{ width: 100%; border-collapse: collapse; margin: 16px 0; }}
-        th, td {{ padding: 10px; border: 1px solid var(--border); text-align: left; }}
-        th {{ background: var(--bg-alt); }}
-        hr {{ border: none; border-top: 1px solid var(--border); margin: 24px 0; }}
-        ul {{ padding-left: 24px; }}
-        .nav {{ margin-bottom: 24px; }}
-    </style>
-</head>
-<body>
-<nav class="nav"><a href="../">← Back</a></nav>
-{content}
-</body>
-</html>'''
-
 def generate_maps_guide() -> str:
     """Generate the offline maps documentation."""
     return """# Offline Maps Guide
@@ -2640,15 +1422,14 @@ the bounding box.
 
 ## See Also
 
-- [tools/maps/README.md](../../tools/maps/README.md) - Conversion tool documentation
-- [Settings Reference](./settings/) - Map viewer settings
+- [tools/maps/README.md](https://github.com/ezmesh/ezos/blob/main/tools/maps/README.md) - Conversion tool documentation
+- [Settings Reference](../settings/) - Map viewer settings
 """
 
 def main():
     script_dir = Path(__file__).parent
     project_root = script_dir.parent
     src_dir = project_root / 'src'
-    data_dir = project_root / 'data'
     docs_dir = project_root / 'docs' / 'api'
     user_docs_dir = project_root / 'docs' / 'manual'
 
@@ -2712,102 +1493,58 @@ def main():
     docs_dir.mkdir(parents=True, exist_ok=True)
     user_docs_dir.mkdir(parents=True, exist_ok=True)
 
-    # ==========================================
-    # Generate Development API Documentation
-    # ==========================================
-    print("\n--- Development Documentation ---")
+    # Markdown is also copied to SD for the device reader. HTML uses one
+    # shared renderer; the web template/assets live under tools/docs_site/.
+    pages = {}
 
-    # Generate main index markdown
-    index_md_path = docs_dir / 'index.md'
-    with open(index_md_path, 'w') as f:
-        f.write(generate_index_markdown(modules, all_bus_messages))
-    print(f"Generated {index_md_path}")
+    def add(path, content, source="tools/generate_lua_docs.py", anchors=None):
+        output = project_root / "docs" / path
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(content, encoding="utf-8")
+        pages[path] = (content, source, anchors or {})
 
-    # Generate per-module markdown and HTML in subdirs
-    for name in sorted(modules.keys()):
-        module = modules[name]
-        module_dir = docs_dir / name
-        module_dir.mkdir(parents=True, exist_ok=True)
-
-        # Find bus messages for this module based on related_module property
-        module_bus_msgs = [m for m in all_bus_messages if m.related_module == name]
-
-        # Markdown with cross-references
-        md_path = module_dir / 'index.md'
-        with open(md_path, 'w') as f:
-            f.write(generate_module_markdown(module, module_bus_msgs, func_index, bus_index, modules))
-        print(f"Generated {md_path}")
-
-        # Per-module HTML with navigation to other modules
-        html_path = module_dir / 'index.html'
-        with open(html_path, 'w') as f:
-            f.write(generate_module_html(module, module_bus_msgs, func_index, bus_index, modules))
-        print(f"Generated {html_path}")
-
-    # Generate bus messages markdown (in _messages to avoid conflict with bus module)
-    messages_dir = docs_dir / '_messages'
-    messages_dir.mkdir(parents=True, exist_ok=True)
-    bus_md_path = messages_dir / 'index.md'
-    with open(bus_md_path, 'w') as f:
-        f.write(generate_bus_markdown(all_bus_messages, func_index, bus_index, modules))
-    print(f"Generated {bus_md_path}")
-
-    # Generate main HTML (all-in-one for easy viewing)
-    html_path = docs_dir / 'index.html'
-    with open(html_path, 'w') as f:
-        f.write(generate_html(modules, all_bus_messages))
-    print(f"Generated {html_path}")
-
-    # ==========================================
-    # Generate User-Facing Shell Documentation
-    # ==========================================
-    print("\n--- User Documentation ---")
-
-    # Main shell guide index
-    shell_content = generate_shell_guide_index(settings_categories, modules, menu_categories)
-    shell_index_path = user_docs_dir / 'index.md'
-    with open(shell_index_path, 'w') as f:
-        f.write(shell_content)
-    print(f"Generated {shell_index_path}")
-    with open(user_docs_dir / 'index.html', 'w') as f:
-        f.write(markdown_to_simple_html(shell_content, "ezOS Shell Guide"))
-    print(f"Generated {user_docs_dir / 'index.html'}")
-
-    # Menu reference
-    menu_dir = user_docs_dir / 'menu'
-    menu_dir.mkdir(parents=True, exist_ok=True)
-    menu_content = generate_menu_reference(menu_categories)
-    menu_md_path = menu_dir / 'index.md'
-    with open(menu_md_path, 'w') as f:
-        f.write(menu_content)
-    print(f"Generated {menu_md_path}")
-    with open(menu_dir / 'index.html', 'w') as f:
-        f.write(markdown_to_simple_html(menu_content, "Menu Reference"))
-    print(f"Generated {menu_dir / 'index.html'}")
-
-    # Settings reference
-    settings_dir = user_docs_dir / 'settings'
-    settings_dir.mkdir(parents=True, exist_ok=True)
-    settings_content = generate_settings_reference(settings_categories)
-    settings_md_path = settings_dir / 'index.md'
-    with open(settings_md_path, 'w') as f:
-        f.write(settings_content)
-    print(f"Generated {settings_md_path}")
-    with open(settings_dir / 'index.html', 'w') as f:
-        f.write(markdown_to_simple_html(settings_content, "Settings Reference"))
-    print(f"Generated {settings_dir / 'index.html'}")
-
-    # Maps guide
-    maps_dir = user_docs_dir / 'maps'
-    maps_dir.mkdir(parents=True, exist_ok=True)
-    maps_content = generate_maps_guide()
-    maps_md_path = maps_dir / 'index.md'
-    with open(maps_md_path, 'w') as f:
-        f.write(maps_content)
-    print(f"Generated {maps_md_path}")
-    with open(maps_dir / 'index.html', 'w') as f:
-        f.write(markdown_to_simple_html(maps_content, "Offline Maps Guide"))
-    print(f"Generated {maps_dir / 'index.html'}")
+    add("api/index.md", generate_index_markdown(modules, all_bus_messages))
+    bus_anchors = {m.topic: m.anchor for m in all_bus_messages}
+    for name, module in sorted(modules.items()):
+        messages = [m for m in all_bus_messages if m.related_module == name]
+        source = next((f.source_file for f in module.functions if f.source_file), "")
+        source = next((str(p.relative_to(project_root)) for p in binding_files
+                       if p.name == Path(source).name), "tools/generate_lua_docs.py")
+        add(f"api/{name}/index.md",
+            generate_module_markdown(module, messages, func_index, bus_index, modules),
+            source, bus_anchors)
+    add("api/_messages/index.md",
+        generate_bus_markdown(all_bus_messages, func_index, bus_index, modules),
+        anchors=bus_anchors)
+    manual_index = generate_shell_guide_index(settings_categories, modules, menu_categories)
+    guide_links = ["## Device guides", "", "The hand-written manual also ships on your device for offline reading.", ""]
+    for guide in sorted((project_root / "lua/docs/manual").rglob("*.md")):
+        if guide.name == "index.md":
+            continue
+        title = re.search(r"^# (.+)$", guide.read_text(encoding="ascii"), re.M).group(1)
+        guide_links.append(f"- [{title}](./{guide.relative_to(project_root / 'lua/docs/manual').as_posix()})")
+    manual_index = manual_index.replace("## Quick Start", "\n".join(guide_links) + "\n\n## Quick Start")
+    add("manual/index.md", manual_index)
+    add("manual/menu/index.md", generate_menu_reference(menu_categories), "lua/screens/menu.lua")
+    add("manual/settings/index.md", generate_settings_reference(settings_categories),
+        "lua/services/prefs_registry.lua", {c.title: c.key for c in settings_categories})
+    add("manual/maps/index.md", generate_maps_guide())
+    for source in sorted((project_root / "lua/docs/manual").rglob("*.md")):
+        relative = source.relative_to(project_root / "lua/docs/manual")
+        # Preserve the generated reference URLs; prose has its own .html URL.
+        target = "overview.md" if str(relative) == "index.md" else relative.as_posix()
+        add("manual/" + target, source.read_text(encoding="ascii"), str(source.relative_to(project_root)))
+    for name in ("meshcore-protocol", "remote-control", "offline-maps"):
+        path = f"{name}.md"
+        pages[path] = ((project_root / "docs" / path).read_text(), "docs/" + path, {})
+    # These two directories are wholly generated. Remove pages whose source
+    # disappeared so removed modules/guides do not survive in the publication.
+    expected = set(pages) | {p.removesuffix(".md") + ".html" for p in pages}
+    for directory in (docs_dir, user_docs_dir):
+        for old in directory.rglob("*"):
+            if old.suffix in (".md", ".html") and old.relative_to(project_root / "docs").as_posix() not in expected:
+                old.unlink()
+    build_site(project_root, pages)
 
     print(f"\n✓ Documentation generated successfully!")
     print(f"  Development docs: {docs_dir}")

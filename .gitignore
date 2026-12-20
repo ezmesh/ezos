@@ -37,10 +37,18 @@ tools/maps/*.checkpoint
 !/assets/**/*.png
 node_modules/
 
-# Generated docs
+# Generated docs site (tools/generate_lua_docs.py). Built in CI and
+# deployed by .github/workflows/docs.yml; not committed, because pages
+# carry the release version and would go stale on every release commit.
 /docs/api/
 /docs/manual/
+/docs/assets/
 /docs/index.html
+/docs/CNAME
+/docs/.nojekyll
+/docs/meshcore-protocol.html
+/docs/offline-maps.html
+/docs/remote-control.html
 
 # Generated web console (built by .github/workflows/docs.yml via `npm run
 # build` in console/; output goes here and is uploaded as part of the
