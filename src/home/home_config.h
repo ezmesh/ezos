@@ -49,6 +49,9 @@ bool setRepeat(bool on);
 bool setLinkSecret(const String& secret);
 int txPower();
 
+// Firmware build, "<version>+<sha7>" (scripts/build_version.py).
+const char* firmwareVersion();
+
 // One-line key=value status used by the admin `status` command.
 String statusText();
 

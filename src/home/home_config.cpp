@@ -86,6 +86,7 @@ void printHelp() {
     Serial.println("  admins               list admin keys");
     Serial.println("  unpair               forget admins, contacts and mail");
     Serial.println("  mbox                 mailbox state");
+    Serial.println("  version              firmware version");
     Serial.println("  status               show status");
 }
 
@@ -214,6 +215,7 @@ void handleLine(char* line) {
     else if (cmd == "unpair") { homeadmin::unpairAll(); Serial.println("ok unpaired"); }
     else if (cmd == "mbox") mailbox::printDetails();
     else if (cmd == "help") printHelp();
+    else if (cmd == "version") Serial.printf("version %s\n", firmwareVersion());
     else Serial.println("err unknown command (try help)");
 }
 
@@ -333,6 +335,21 @@ bool setRepeat(bool on) {
 
 bool setLinkSecret(const String& secret) { return lanlink::setSecret(secret); }
 
+const char* firmwareVersion() {
+#ifdef EZOS_BUILD_SHA
+    static char buf[40];
+    if (!buf[0]) {
+        bool dirty = strstr(EZOS_BUILD_SHA, "-dirty") != nullptr;
+        snprintf(buf, sizeof(buf), "%s+%.7s%s", EZOS_VERSION, EZOS_BUILD_SHA, dirty ? "-dirty" : "");
+    }
+    return buf;
+#elif defined(EZOS_VERSION)
+    return EZOS_VERSION;
+#else
+    return "unknown";
+#endif
+}
+
 String statusText() {
     if (!g_mesh) return "radio=fail";
     char buf[240];
@@ -363,10 +380,10 @@ void printStatusLine() {
         return;
     }
     const Radio* r = g_mesh->getRadio();
-    Serial.printf("status rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu link=%s\n",
+    Serial.printf("status rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu link=%s fw=%s\n",
                   (unsigned long)g_mesh->getRxCount(), (unsigned long)g_mesh->getTxCount(),
                   (unsigned)g_mesh->getNodes().size(), r->getLastRSSI(), r->getLastSNR(),
-                  (unsigned long)(millis() / 1000), lanlink::summary().c_str());
+                  (unsigned long)(millis() / 1000), lanlink::summary().c_str(), firmwareVersion());
 }
 
 }  // namespace homecfg

@@ -25,7 +25,10 @@
 --     protocol carrier, not user-readable chatter).
 --
 -- The `signal_test/sample` bus event fires with:
---   { mode, pub_key_hex, nonce, rssi, snr, t_ms, name }
+--   { mode, kind, pub_key_hex, nonce, rssi, snr, hops, t_ms, name,
+--     up_rssi?, up_snr?, up_hops? }
+-- rssi/snr/hops describe how this device heard the packet; the up_*
+-- fields are how the responder heard our ping, when it reports them.
 -- regardless of which transport produced the reply, so the chart screen
 -- can treat both modes uniformly.
 
@@ -56,7 +59,8 @@ local function parse_dm(text)
     if type(text) ~= "string" or text == "" then return nil end
     local share = sharing.parse(text)
     if share and share.kind == "sigt" then
-        return { kind = share.sigt_kind, nonce = share.nonce }
+        return { kind = share.sigt_kind, nonce = share.nonce, up_rssi = share.up_rssi,
+                 up_snr = share.up_snr, up_hops = share.up_hops }
     end
     if text:sub(1, #LEGACY_DM_PREFIX) == LEGACY_DM_PREFIX then
         local tag = text:sub(#LEGACY_DM_PREFIX + 1, #LEGACY_DM_PREFIX + 2)
@@ -90,10 +94,13 @@ end
 -- Both measure a radio link between the same two nodes; the values are
 -- just sampled at different ends. With a single initiator pinging every
 -- PING_INTERVAL_MS the two traces advance in lock-step.
+-- A reply's data may carry the responder's view of the ping after the
+-- nonce: "R<nonce>;<rssi>;<snr x10>;<hops>" (ezOS home nodes do this).
 local function on_custom_receive(sender_pub, data, meta)
     if #data < 1 then return end
     local kind  = data:sub(1, 1)
-    local nonce = data:sub(2)
+    local nonce, extra = data:sub(2):match("^([^;]*);?(.*)$")
+    local up_rssi, up_snr, up_hops = extra:match("^(-?%d+);(-?%d+);(%d+)")
     local post_sample = function(k)
         ez.bus.post("signal_test/sample", {
             mode        = "direct",
@@ -102,6 +109,10 @@ local function on_custom_receive(sender_pub, data, meta)
             nonce       = nonce,
             rssi        = meta.rssi,
             snr         = meta.snr,
+            hops        = meta.hop_count,
+            up_rssi     = tonumber(up_rssi),
+            up_snr      = up_snr and tonumber(up_snr) / 10 or nil,
+            up_hops     = tonumber(up_hops),
             name        = meta.name,
             t_ms        = ez.system.millis(),
         })
@@ -109,7 +120,7 @@ local function on_custom_receive(sender_pub, data, meta)
     if kind == "P" then
         post_sample("P")
         spawn(function()
-            cp.send(sender_pub, SUBTYPE, "R" .. nonce)
+            cp.send(sender_pub, SUBTYPE, "R" .. nonce, { zero_hop = true })
         end)
     elseif kind == "R" then
         post_sample("R")
@@ -128,6 +139,10 @@ local function on_dm_message(_topic, msg)
         nonce       = parsed.nonce,
         rssi        = msg.rssi,
         snr         = msg.snr,
+        hops        = msg.hop_count,
+        up_rssi     = parsed.up_rssi,
+        up_snr      = parsed.up_snr,
+        up_hops     = parsed.up_hops,
         name        = msg.sender_name,
         t_ms        = ez.system.millis(),
     })
@@ -139,10 +154,15 @@ local function on_dm_message(_topic, msg)
     end
 end
 
--- Install receive hooks. Idempotent — calling start() while already
--- active is a no-op so the screen can safely call it from on_enter even
--- if a prior exit path somehow skipped stop().
-function M.start()
+-- Install receive hooks. Each user (the Signal test screen, the coverage
+-- walk) holds a named claim, and the hooks stay installed while any claim
+-- is held, so one leaving cannot cut the other off. Claiming twice under
+-- the same name is a no-op, so the screen can call start() from every
+-- on_enter.
+local claims = {}
+
+function M.start(owner)
+    claims[owner or "screen"] = true
     if active then return end
     active = true
     cp.register({
@@ -155,8 +175,9 @@ function M.start()
     ez.log("[SignalTest] responder active")
 end
 
-function M.stop()
-    if not active then return end
+function M.stop(owner)
+    claims[owner or "screen"] = nil
+    if next(claims) ~= nil or not active then return end
     active = false
     cp.unregister(SUBTYPE)
     if dm_sub_id then
@@ -176,7 +197,7 @@ end
 
 function M.ping_direct(pub_key_hex, nonce)
     spawn(function()
-        cp.send(pub_key_hex, SUBTYPE, "P" .. nonce)
+        cp.send(pub_key_hex, SUBTYPE, "P" .. nonce, { zero_hop = true })
     end)
 end
 

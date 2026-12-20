@@ -130,6 +130,49 @@ Peers with fewer than four RSSI samples in the last hour are hidden,
 so a single stale ADVERT will not paint a misleading ring. The overlay
 is off by default and requires a current GPS fix to anchor the rings.
 
+## Coverage walk
+
+Menu -> Diagnostics -> Coverage walk maps where you can reach a fixed
+node, normally your paired home node (pick another contact with the
+Node row). Start the walk and carry the T-Deck around; the walk keeps
+running when you leave the screen or the display turns off.
+
+Every 20 seconds it sends one ping, alternating between two kinds:
+
+- **Direct**: a packet repeaters never forward. A reply means the node
+  is in radio range from where you stand.
+- **Via mesh**: an encrypted DM, which repeaters do forward. A reply
+  means messages get through, possibly over several hops.
+
+Each ping is placed at your GPS fix when it was sent. The GPS updates
+about once a second, so 20 seconds always has a fresh position when
+there is a fix; pings without a fix still count but get no map point.
+A home node also reports how strongly it heard your ping, so both
+directions are logged.
+
+On the Map, each ping is a square: accent for a direct reply, amber for
+a reply through the mesh only, red for no reply. Where pings overlap,
+the best result is drawn on top. The map shows the running or last
+walk; Alt+M -> "Open coverage walk..." shows a saved one.
+
+Walks are saved on the SD card as `/sd/coverage/<date>-<time>.csv`,
+one row per ping: time, mode, reply, position, fix age, satellites,
+signal and hops both ways, and round-trip time. Open them in a
+spreadsheet or map tool for a closer look.
+
+The pings are small and go only to the chosen node: about 3 packets a
+minute, half of them flooded through repeaters.
+
+The walk sends no pings until the GPS has a fix. Start it under open
+sky (or at a window) and wait for the GPS line to show a fix before
+you put the T-Deck in a pocket. Once it has had a fix it keeps
+pinging, also when the fix drops out for a while.
+
+The T-Deck saves the GPS receiver's satellite data to
+`/sd/gps/nav.dbd` every 10 minutes while it has a fix, and loads it
+back at boot. Within a few hours of the last save the next fix takes
+seconds instead of minutes.
+
 ## Sharing a one-off location
 
 Two share paths exist alongside the broadcast home. Both ride inside

@@ -169,6 +169,18 @@ function HomeNode:_build_paired(state, c)
         c[#c + 1] = note(string.format("rx %s  tx %s  nodes %s  rssi %s  link %s  wifi %s",
             st.rx, st.tx or "?", st.nodes or "?", st.rssi or "?", st.link or "?", st.wifi or "?"))
     end
+    if st.fw then
+        local own = hn.own_version()
+        local line
+        if st.fw == "old" then
+            line = "Firmware: older build without a version, update it"
+        elseif own and own ~= st.fw then
+            line = "Firmware " .. st.fw .. " | this T-Deck " .. own
+        else
+            line = "Firmware " .. st.fw .. (own and " (same as this T-Deck)" or "")
+        end
+        c[#c + 1] = note(line)
+    end
 
     c[#c + 1] = heading("Mailbox")
     c[#c + 1] = note(string.format("Stored messages: %s | away: %s",

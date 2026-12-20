@@ -386,4 +386,6 @@ void onPeerDel(const uint8_t* payload, size_t len) {
     }
 }
 
+bool isContactHash(uint8_t h) { return (g_contacts[h >> 3] >> (h & 7)) & 1; }
+
 }  // namespace mailbox

@@ -39,6 +39,8 @@ bool paired();
 size_t adminCount();
 // Owner public key (32 bytes) or nullptr when unpaired.
 const uint8_t* ownerPub();
+// True when pub is the owner or an admin key.
+bool isAdmin(const uint8_t pub[32]);
 bool pairWindowOpen();
 // Pending pairing confirm code, or -1 if there is none.
 long pendingCode();

@@ -288,7 +288,15 @@ Services init in order in `lua/boot.lua`:
 After services start: `migrations.run()` runs version migrations, then
 `ntp` kicks a sync. `packages.init()` (see "Packages" below) runs
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
-`map_archive`, `prefs_registry`, `signal_test`) load on demand.
+`map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
+on demand. `coverage_walk` pings one peer every 20 s, alternating the
+signal-test direct (RAW_CUSTOM) and DM transports, and appends one CSV
+row per ping to `/sd/coverage/` (columns in the file header comment). Pinging starts at the first GPS fix.
+`services.gps.start_db_backup()` (boot) writes `/sd/gps/nav.dbd` back
+into the u-blox M10 (`ez.gps.restore_database`) and re-saves it every
+10 min while there is a fix (`dump_database` / `database_state` /
+`take_database`, raw UBX-MGA-DBD frames). The receiver has no backup
+battery, so without it every boot is a cold start.
 
 ### Notifications service
 
@@ -1355,8 +1363,23 @@ companion protocol on TCP 5000 (`src/home/companion.cpp`, `meshcli -t
 the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
 persist in NVS. Locally built packets go out via `MeshCore::sendLocal()`,
 which, unlike `sendPacket()`, leaves the path as given (upstream
-originator behaviour). A `status rx= tx= nodes= rssi= snr= up= link=`
+originator behaviour). A `status rx= tx= nodes= rssi= snr= up= link= fw=`
 line is printed every 10 s.
+
+Version: `scripts/build_version.py` (pre-script of every env) defines
+`EZOS_VERSION` and `EZOS_BUILD_SHA`. CI passes them in; local builds
+take the newest release whose code HEAD contains (release tags sit on a
+main-only release commit, so it checks the merged branch instead) and
+`git rev-parse`, plus `-dirty`. Firmware shows `<version>+<sha7>`: the
+home node on the OLED for 15 s after boot, in `status`, the UART and
+admin `version` command; the T-Deck Home node screen compares it with
+its own.
+
+Signal-test responder (`companion.cpp`): the node answers
+`services/signal_test` pings (DM `sigt/v1` link and RAW_CUSTOM `SIGT`
+frame) from admins and contacts in the mailbox bitmap, once per 3 s per
+peer, adding how it heard the ping: `&r=<rssi>&s=<snr x10>&h=<hops>` on
+the DM link, `;<rssi>;<snr x10>;<hops>` after the nonce in the frame.
 
 LAN link (phase 5, `src/home/lan_link.cpp`): home nodes sharing a secret
 (`link <secret>` on the UART) bridge packets over UDP 5001, found via

@@ -226,6 +226,7 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
     a.trim();
 
     if (cmd == "status") { text(homecfg::statusText()); return ezadmin::kStOk; }
+    if (cmd == "version") { text(String("fw=") + homecfg::firmwareVersion()); return ezadmin::kStOk; }
     if (cmd == "pair") { text("already paired"); return ezadmin::kStOk; }
     if (cmd == "admins") { text(adminsText()); return ezadmin::kStOk; }
     if (cmd == "name") {
@@ -506,5 +507,7 @@ void printAdmins() {
         Serial.printf("pending pair code %06lu\n", (unsigned long)g_pending.code);
     }
 }
+
+bool isAdmin(const uint8_t pub[32]) { return g_admins.findByPub(pub) != nullptr; }
 
 }  // namespace homeadmin

@@ -29,6 +29,11 @@ owner; later devices and PC keys are admins.
 
 - **Status**: packets heard and sent, known nodes, last signal, LAN
   link peers and WiFi address.
+- **Firmware**: the node's build, for example `0.1.2+c060838`, next to
+  this T-Deck's when they differ. "older build without a version" means
+  the node runs firmware from before version reporting: update it. The
+  node also shows its build on the OLED for 15 seconds after boot and in
+  the `status` and `version` UART commands.
 - **Repeat**: turn mesh repeating on or off.
 - **Mute RF receive**: bench aid; the node ignores everything it hears
   over the radio.
@@ -36,6 +41,9 @@ owner; later devices and PC keys are admins.
 - **Collect now** / **Sync contacts**: see Mailbox below.
 - **Reboot node**, **Unpair** (the node forgets every admin key and
   stored message), **Forget locally** (when the node is gone).
+
+The node also answers coverage-walk pings from you, your admins and
+your synced contacts (see Maps -> Coverage walk).
 
 Commands are encrypted and authenticated with your device's identity
 key and cannot be replayed. Over WiFi they use the LAN; otherwise they

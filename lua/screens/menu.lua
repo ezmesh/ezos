@@ -118,6 +118,8 @@ local CATEGORIES = {
         label = "Diagnostics",
         title = "Diagnostics",
         entries = {
+            { title = "Coverage walk", subtitle = "Map where your home node can be reached",
+              icon = "map", mod = "screens.tools.coverage_walk" },
             { title = "Signal Test", subtitle = "RSSI pingpong vs time",
               icon = "signal", mod = "screens.tools.signal_test" },
             { title = "WiFi Test", subtitle = "SoftAP host + join UDP RTT",

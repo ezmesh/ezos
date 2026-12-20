@@ -336,6 +336,69 @@ static int l_gps_is_valid(lua_State* L) {
     return 1;
 }
 
+// @lua ez.gps.time_to_first_fix() -> integer
+// @brief Milliseconds from GPS init to the first valid position, 0 until then
+// @return Time to first fix in ms, or 0 without a fix since boot
+// @end
+static int l_gps_ttff(lua_State* L) {
+    lua_pushinteger(L, GPS::instance().getTimeToFirstFix());
+    return 1;
+}
+
+// @lua ez.gps.dump_database() -> boolean
+// @brief Ask a u-blox M10 for its navigation database (UBX-MGA-DBD)
+// @description Starts the dump; poll database_state() until it is "done"
+// (or "failed"), then fetch the frames with take_database(). Writing them
+// back with restore_database() after a power cycle saves the receiver from
+// downloading ephemeris again (warm start instead of cold start).
+// @return true if the poll was sent
+// @end
+static int l_gps_dump_db(lua_State* L) {
+    lua_pushboolean(L, GPS::instance().startDatabaseDump());
+    return 1;
+}
+
+// @lua ez.gps.database_state() -> string
+// @brief State of the database dump: "idle", "running", "done" or "failed"
+// @return State string
+// @end
+static int l_gps_db_state(lua_State* L) {
+    static const char* names[] = {"idle", "running", "done", "failed"};
+    int s = GPS::instance().databaseDumpState();
+    lua_pushstring(L, names[(s >= 0 && s <= 3) ? s : 0]);
+    return 1;
+}
+
+// @lua ez.gps.take_database() -> string|nil
+// @brief Return the finished dump as raw UBX frames and reset to idle
+// @return Binary string, or nil when no finished dump is waiting
+// @end
+static int l_gps_take_db(lua_State* L) {
+    GPS& g = GPS::instance();
+    size_t n = g.databaseDumpSize();
+    if (g.databaseDumpState() != 2 || n == 0) { g.takeDatabaseDump(nullptr, 0); lua_pushnil(L); return 1; }
+    uint8_t* buf = (uint8_t*)ps_malloc(n);
+    if (!buf) { lua_pushnil(L); return 1; }
+    n = g.takeDatabaseDump(buf, n);
+    lua_pushlstring(L, (const char*)buf, n);
+    free(buf);
+    return 1;
+}
+
+// @lua ez.gps.restore_database(frames) -> boolean
+// @brief Send a saved MGA-DBD dump back to the receiver
+// @description Every frame is checked (class, id, length, checksum) before
+// anything is queued; the bytes go out in the background from update().
+// @param frames  Binary string from take_database()
+// @return true if the dump was valid and queued
+// @end
+static int l_gps_restore_db(lua_State* L) {
+    size_t n = 0;
+    const char* p = luaL_checklstring(L, 1, &n);
+    lua_pushboolean(L, GPS::instance().restoreDatabase((const uint8_t*)p, n));
+    return 1;
+}
+
 // @lua ez.gps.send_command(body) -> boolean
 // @brief Send a proprietary NMEA command to the GPS module
 // @description Accepts the body of an NMEA sentence — everything between
@@ -461,6 +524,11 @@ static const luaL_Reg gps_funcs[] = {
         lua_pushboolean(L, gps.getLastAckOk());  lua_setfield(L, -2, "ok");
         return 1;
     }},
+    {"time_to_first_fix", l_gps_ttff},
+    {"dump_database",     l_gps_dump_db},
+    {"database_state",    l_gps_db_state},
+    {"take_database",     l_gps_take_db},
+    {"restore_database",  l_gps_restore_db},
     {nullptr, nullptr}
 };
 
