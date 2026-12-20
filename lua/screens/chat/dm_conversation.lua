@@ -124,6 +124,7 @@ local function build_share_actions(msg, sender_pub_key_hex)
                 }, function()
                     channels_svc.join(invite.name, invite.password)
                     screen_mod.pop()
+                    require("screens.chat.ask_save_history").ask(invite.name)
                 end)
             end,
         })

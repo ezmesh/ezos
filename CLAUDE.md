@@ -1247,6 +1247,44 @@ Source-of-truth split:
   `services.direct_messages` (gated), `services.link_quality` (RSSI only).
   `mesh/group_packet` -> `screens/tools/channel_sniffer` (display only).
 
+### Message history (encrypted, `EZH1`)
+- `services/history_store` keeps one JSON document per store
+  (`{ v = 1, gen, lists = { [key] = {msg...} }, extra }`): store `dm`
+  (lists keyed by peer pubkey hex, `extra.unread`) and `ch/<name>` per
+  saved channel (list `msgs`). DMs are saved by default; channels only
+  with pref `ch_p_<name>` = "1" (asked after joining via
+  `screens/chat/ask_save_history`, toggle in channel settings). Note
+  `ch_s_<name>` is the channel scope, not history.
+- Tiers: flash `/fs/hist/<file>.ezh` always (lists cut to 50, or the
+  channel limit if lower); SD `/sd/ezos/hist/<file>.ezh` while mounted
+  (DM 500 per conversation, channels up to `ch_h_<name>`). File names:
+  `dm.ezh`, `ch_<name sanitized, 12>_<sha256(store name) hex 8>.ezh`.
+  Writes go to `<file>.tmp`, then remove + rename; reads fall back to
+  `.tmp`. `gen` rises on every save. `util/history_merge.combine()`:
+  SD wins when its gen >= flash gen, otherwise each flash list is
+  joined onto the SD messages before its first message, and lists
+  missing from the newer flash file stay deleted. The first save after
+  a card appears (`storage/sd_changed`, posted by the boot SD poll)
+  merges the card's archive in before overwriting it.
+- Seal format: `[magic:4 "EZH1"][version:1 = 1][nonce:12][ct][tag:16]`,
+  AES-256-GCM, AAD = magic || version || store name (binds a file to
+  its store). Nonce from `esp_fill_random` per write. Key =
+  HKDF-SHA256(ikm = identity private key, empty salt, info
+  `ezos-history-v1`) via `Identity::deriveKey` (`src/util/hkdf.h`); it
+  never reaches Lua. Bindings `ez.identity.history_seal/open/available`
+  (`src/util/history_seal.{h,cpp}`, pure). While the identity is
+  passphrase-locked nothing loads or saves (`save()` refuses until
+  `load()` ran); `identity_lock.unlock()` posts `identity/unlocked` and
+  DM / channel services load then, keeping messages received meanwhile.
+- Migration: plaintext `/fs/dm_history.json` from older firmware is
+  loaded, saved sealed, read back, and deleted only when the message
+  count matches.
+- Settings > Storage (`screens/settings/storage.lua`,
+  `services/storage_usage`): coroutine walk of `/fs` and `/sd` with a
+  `defer()` every 8 entries, cached until Rescan.
+- Host tests: `sh tools/tests/history/run.sh` (HKDF RFC 5869 vectors,
+  seal round trip, tamper / wrong key / wrong store name, merge rules).
+
 ### Direct messages (TXT_MSG)
 - ECDH shared secret (X25519); first 16 bytes = AES key, full 32 = HMAC
   key.

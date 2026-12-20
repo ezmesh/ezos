@@ -75,6 +75,11 @@ export const PREFS: PrefDef[] = [
       options: ["pool", "google", "cloudflare", "nist", "windows", "custom"],
       description: "NTP server preset" },
 
+    // Saved channel history (lua/services/channels.lua, ch_p_<name>).
+    // Only #Public has a fixed key; other channels are opted in on device.
+    { key: "ch_p__Public",   type: "string", default: "0", options: ["0", "1"],
+      description: "Save #Public history encrypted across reboots" },
+
     // Accessibility / hardware-defect input fallbacks
     // (lua/services/accessibility.lua). key_map is validated separately by
     // validateKeyMap() below because its grammar is more than an enum.

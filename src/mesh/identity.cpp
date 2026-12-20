@@ -8,6 +8,7 @@
 #include <SHA512.h>
 #include <RNG.h>
 #include "mbedtls/bignum.h"
+#include "../util/hkdf.h"
 
 // NVS namespace and keys
 static const char* NVS_NAMESPACE = "meshcore";
@@ -145,6 +146,13 @@ bool Identity::getPrivateKeyForWrap(uint8_t* out) const {
     if (!out) return false;
     memcpy(out, _privateKey, ED25519_PRIVATE_KEY_SIZE);
     return true;
+}
+
+bool Identity::deriveKey(const char* info, uint8_t out[32]) const {
+    if (!_hasKeypair || _locked || !info || !out) return false;
+    return ezcrypto::hkdfSha256(nullptr, 0, _privateKey, ED25519_PRIVATE_KEY_SIZE,
+                                reinterpret_cast<const uint8_t*>(info), strlen(info),
+                                out, 32);
 }
 
 bool Identity::hasWrappedBlob() {

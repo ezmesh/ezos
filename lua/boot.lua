@@ -446,6 +446,8 @@ local function boot_sequence()
         end
         if now == sd_state.present then return end
         sd_state.present = now
+        -- History stores merge into / extend onto the card on this.
+        ez.bus.post("storage/sd_changed", { present = now })
         if now then
             notifications.post({
                 title  = "SD card connected",

@@ -251,6 +251,8 @@ function lock.unlock(passphrase, node_name)
     if not ez.identity.unlock(priv, pub, node_name) then
         return false, "identity unlock binding failed"
     end
+    -- Encrypted message history (services/history_store) loads on this.
+    ez.bus.post("identity/unlocked", true)
     return true
 end
 
@@ -325,5 +327,10 @@ end
 
 --- @pref id_wrap
 --- Wrapped identity blob; use wrap/remove/change rather than writing it directly.
+
+--- @bus identity/unlocked
+--- The passphrase-wrapped identity was unlocked; encrypted message
+--- history loads on this.
+--- @payload true
 
 return lock

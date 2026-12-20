@@ -15,6 +15,8 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <cstring>
+#include <esp_random.h>
+#include "../../util/history_seal.h"
 
 extern MeshCore* mesh;  // defined in main.cpp
 
@@ -186,7 +188,136 @@ LUA_FUNCTION(l_identity_write_plain_privkey) {
     return 1;
 }
 
+// ---------------------------------------------------------------------------
+// Message-history sealing. The key is derived from the identity private
+// key inside C++ (Identity::deriveKey) and wiped after each call, so Lua
+// only ever sees sealed blobs and plaintext it already had.
+// ---------------------------------------------------------------------------
+
+// Largest plaintext / blob accepted, well above the biggest history file
+// (1000 channel messages of JSON).
+static constexpr size_t kHistoryMaxBytes = 1024 * 1024;
+
+static void* historyAlloc(size_t n) {
+    void* p = ps_malloc(n ? n : 1);
+    return p ? p : malloc(n ? n : 1);
+}
+
+static void historyWipe(void* p, size_t n) {
+    if (p && n) clean(p, n);
+}
+
+static bool historyKey(uint8_t key[ezhist::kKeyLen]) {
+    Identity* id = getIdentity();
+    return id && id->deriveKey(ezhist::kHistoryKeyInfo, key);
+}
+
+// @lua ez.identity.history_available() -> boolean
+// @brief True when the message-history key can be derived
+// @description False while the identity is passphrase-locked (issue
+// #118) or has no keypair; history must not be loaded or saved then.
+LUA_FUNCTION(l_identity_history_available) {
+    uint8_t key[ezhist::kKeyLen];
+    bool ok = historyKey(key);
+    clean(key, sizeof(key));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+// @lua ez.identity.history_seal(name, plaintext) -> string | nil
+// @brief Seal a history file with the identity-derived history key
+// @description Returns an "EZH1" blob: magic, version, 12-byte random
+// nonce, AES-256-GCM ciphertext and tag, with the store name bound in
+// as AAD. The key is HKDF-SHA256 of the identity private key with info
+// "ezos-history-v1". Returns nil while locked or on bad input.
+// @param name Logical store name, 1..64 bytes (e.g. "dm", "ch/#test")
+// @param plaintext Bytes to seal, at most 1 MiB
+// @return Sealed blob, or nil
+// @example
+// local blob = ez.identity.history_seal("dm", json)
+// @end
+LUA_FUNCTION(l_identity_history_seal) {
+    size_t nameLen, ptLen;
+    const char* name = luaL_checklstring(L, 1, &nameLen);
+    const char* pt = luaL_checklstring(L, 2, &ptLen);
+    if (nameLen == 0 || nameLen > ezhist::kMaxNameLen || ptLen > kHistoryMaxBytes) {
+        lua_pushnil(L);
+        return 1;
+    }
+    uint8_t key[ezhist::kKeyLen];
+    if (!historyKey(key)) {
+        clean(key, sizeof(key));
+        lua_pushnil(L);
+        return 1;
+    }
+    uint8_t nonce[ezhist::kNonceLen];
+    esp_fill_random(nonce, sizeof(nonce));
+    size_t outLen = ptLen + ezhist::kOverhead;
+    uint8_t* out = static_cast<uint8_t*>(historyAlloc(outLen));
+    bool ok = out && ezhist::seal(key, name, nameLen, nonce,
+                                  reinterpret_cast<const uint8_t*>(pt), ptLen, out);
+    clean(key, sizeof(key));
+    if (ok) lua_pushlstring(L, reinterpret_cast<char*>(out), outLen);
+    else lua_pushnil(L);
+    free(out);
+    return 1;
+}
+
+// @lua ez.identity.history_open(name, blob) -> string | nil, string
+// @brief Open an "EZH1" history blob sealed by history_seal
+// @description Verifies magic, version and the GCM tag (which covers
+// the store name). On failure returns nil plus a reason: "locked",
+// "too short", "bad magic", "unsupported version", "bad name" or
+// "authentication failed" (tampered, wrong store name or other identity).
+// @param name Store name the blob was sealed under
+// @param blob Sealed bytes
+// @return Plaintext, or nil and an error string
+LUA_FUNCTION(l_identity_history_open) {
+    size_t nameLen, blobLen;
+    const char* name = luaL_checklstring(L, 1, &nameLen);
+    const char* blob = luaL_checklstring(L, 2, &blobLen);
+    if (blobLen > kHistoryMaxBytes + ezhist::kOverhead) {
+        lua_pushnil(L);
+        lua_pushstring(L, "too large");
+        return 2;
+    }
+    uint8_t key[ezhist::kKeyLen];
+    if (!historyKey(key)) {
+        clean(key, sizeof(key));
+        lua_pushnil(L);
+        lua_pushstring(L, "locked");
+        return 2;
+    }
+    size_t cap = blobLen > ezhist::kOverhead ? blobLen - ezhist::kOverhead : 0;
+    uint8_t* out = static_cast<uint8_t*>(historyAlloc(cap));
+    if (!out) {
+        clean(key, sizeof(key));
+        lua_pushnil(L);
+        lua_pushstring(L, "out of memory");
+        return 2;
+    }
+    size_t outLen = 0;
+    ezhist::OpenResult r = ezhist::open(key, name, nameLen,
+                                        reinterpret_cast<const uint8_t*>(blob), blobLen,
+                                        out, &outLen);
+    clean(key, sizeof(key));
+    if (r == ezhist::OpenResult::Ok) {
+        lua_pushlstring(L, reinterpret_cast<char*>(out), outLen);
+        historyWipe(out, cap);
+        free(out);
+        return 1;
+    }
+    historyWipe(out, cap);
+    free(out);
+    lua_pushnil(L);
+    lua_pushstring(L, ezhist::resultName(r));
+    return 2;
+}
+
 static const luaL_Reg identity_funcs[] = {
+    {"history_available",    l_identity_history_available},
+    {"history_seal",         l_identity_history_seal},
+    {"history_open",         l_identity_history_open},
     {"is_locked",            l_identity_is_locked},
     {"is_wrapped",           l_identity_is_wrapped},
     {"unlock",               l_identity_unlock},

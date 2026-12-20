@@ -82,6 +82,7 @@ function ChannelAdd:build(state)
                 channels_svc.join(name, password)
                 local screen = require("ezui.screen")
                 screen.pop()
+                require("screens.chat.ask_save_history").ask(name)
             end,
         })
     )

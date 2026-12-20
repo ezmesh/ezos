@@ -210,6 +210,14 @@ Security page (Settings -- Security on the device, or
 `settings/security.md` in the manual) for the full set / change /
 remove ceremonies and the trust model notes.
 
+## Storage
+
+Flash and SD card usage, split by category (DM and channel history,
+maps, tracks, apps, logs, node store), plus Clear DM history and
+clear-history actions per channel. DMs are saved encrypted by
+default; channels only when Save history is on. See the Storage
+settings page (`settings/storage.md` in the manual).
+
 ## Apps
 
 Installed app packages (`.ezpkg`): list, open, uninstall, install
