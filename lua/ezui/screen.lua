@@ -367,7 +367,9 @@ function screen.update_status()
 
     -- Power tier indicator. Empty string from short_indicator() is
     -- normalised to nil so the bar renderer can skip the slot.
-    local live_tag = require("services.live_location").status().active and "LIVE" or nil
+    -- False must be copied into the reused status node when sharing stops.
+    -- Nil disappears from pairs(s), leaving the old LIVE label in that node.
+    local live_tag = require("services.live_location").status().active and "LIVE" or false
     if live_tag ~= s.live_tag then s.live_tag = live_tag; changed = true end
     local power_tag = nil
     local pwr_ok, power_svc = pcall(require, "services.power")
