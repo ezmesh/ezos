@@ -440,7 +440,7 @@ node.register("desk_info", {
 
 local TILE = 40        -- dock tile edge (px)
 local TILE_SLOT = 60   -- slot width incl. label
--- Dock tile: 40 x 40 with 5 px stepped corners, 16 px pixel icon. Resting: surface 1 with
+-- Dock tile: 40 x 40 with 5 px stepped corners, 24 px pixel icon. Resting: surface 1 with
 -- a 1 px line ring and an accent icon. Focused: accent fill and an
 -- accent-ink icon (tiles change fill only, no ring). Label below in
 -- Ark 10, muted at rest, bold/text when focused. Messages shows
@@ -464,7 +464,7 @@ node.register("desk_tile", {
             dl.ring(d, tx, ty, TILE, TILE, 5, dl.c("LINE"), dl.c("S1"), 1)
         end
         if n.solid then
-            dl.icon(d, n.solid, tx + 12, ty + 12,
+            dl.icon24(d, n.solid, tx + 8, ty + 8,
                 focused and dl.c("MINT_INK") or mint)
         end
 
@@ -472,9 +472,9 @@ node.register("desk_tile", {
         if unread > 0 then
             -- Hang the pill off the top-right corner. The Large-text
             -- counter (Spleen 8x16, 20 px tall) is lifted so its bottom,
-            -- plus the 2 px cut-out, stays above the icon at ty + 12.
+            -- plus the 2 px cut-out, stays above the icon at ty + 8.
             local cw = dl.counter_width(unread)
-            local cy = math.min(ty - 5, ty + 9 - theme.M.COUNTER_H)
+            local cy = math.min(ty - 5, ty + 5 - theme.M.COUNTER_H)
             dl.counter(d, tx + TILE - cw + 4, cy, unread,
                 { cutout = dl.c("INK") })
         end
