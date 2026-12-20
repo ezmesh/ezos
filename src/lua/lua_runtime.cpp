@@ -504,6 +504,30 @@ bool LuaRuntime::callGlobalFunction(const char* name) {
     return true;
 }
 
+uint32_t LuaRuntime::callGlobalFunctionIdleMs(const char* name) {
+    if (_state == nullptr) return 0;
+    lua_pushcfunction(_state, errorHandler);
+    int errfunc = lua_gettop(_state);
+    lua_getglobal(_state, name);
+    if (!lua_isfunction(_state, -1)) {
+        lua_pop(_state, 2);
+        return 0;
+    }
+    if (lua_pcall(_state, 0, 1, errfunc) != LUA_OK) {
+        const char* err = lua_tostring(_state, -1);
+        reportError(err ? err : "Call error");
+        lua_pop(_state, 2);
+        return 0;
+    }
+    uint32_t ms = 0;
+    if (lua_isnumber(_state, -1)) {
+        lua_Integer v = lua_tointeger(_state, -1);
+        if (v > 0) ms = v > 60000 ? 60000 : uint32_t(v);
+    }
+    lua_pop(_state, 2);
+    return ms;
+}
+
 bool LuaRuntime::callTableMethod(int tableRef, const char* method) {
     if (_state == nullptr) return false;
 

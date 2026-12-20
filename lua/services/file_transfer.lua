@@ -211,14 +211,13 @@ local function fetch_file(xfer_id)
     end
 
     -- Give the sender AP_SETTLE_MS to get its AP up and broadcasting
-    -- before we try to associate. We use a defer-based yield loop
+    -- before we try to associate. We use a timer-based yield (wait_ms)
     -- rather than ez.system.delay() because delay() blocks the entire
     -- main loop in C — which would stall the async workers that still
     -- need to finish crunching the ACK crypto for this very OFFER. The
     -- ACK needs to actually reach the sender for it to bring its AP
     -- up, so blocking here would deadlock both sides.
-    local wake_at = ez.system.millis() + AP_SETTLE_MS
-    while ez.system.millis() < wake_at do defer() end
+    wait_ms(AP_SETTLE_MS)
 
     ez.bus.post("file/progress", {
         xfer_id      = xfer_id,
@@ -243,8 +242,7 @@ local function fetch_file(xfer_id)
         up = ez.wifi.wait_connected(per_attempt)
         if up then break end
         ez.wifi.disconnect()
-        local again_at = ez.system.millis() + 1500
-        while ez.system.millis() < again_at do defer() end
+        wait_ms(1500)
     end
     if not up then
         ez.wifi.disconnect()

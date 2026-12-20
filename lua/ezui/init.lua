@@ -101,6 +101,8 @@ end
 -- ---------------------------------------------------------------------------
 
 local running = false
+-- Resolved once at ui.start() instead of a require() on every pass.
+local live_location, repeater
 local mesh_last = 0
 local mesh_interval = 50
 local gc_last = 0
@@ -115,6 +117,8 @@ function ui.start(opts)
     if opts.theme then theme.set(opts.theme) end
 
     running = true
+    live_location = require("services.live_location")
+    repeater = require("services.repeater")
 
     -- Set the global main_loop that C++ calls every frame
     _G.main_loop = function()
@@ -122,12 +126,12 @@ function ui.start(opts)
 
         local now = ez.system.millis()
 
-        require("services.live_location").update()
+        live_location.update()
 
         -- Mesh networking update
         if now - mesh_last >= mesh_interval then
             if ez.mesh.is_initialized() then
-                require("services.repeater").update()
+                repeater.update()
                 ez.mesh.update()
             end
             mesh_last = now
@@ -139,14 +143,26 @@ function ui.start(opts)
         -- Cheap no-op when nothing is pending.
         if _G.tick_coroutines then _G.tick_coroutines() end
 
-        -- Screen manager update (input + render)
-        screen.update()
+        -- Screen manager update (input + render). Returns how long the
+        -- loop may idle before the screen needs another pass.
+        local idle_ms = screen.update()
 
         -- Incremental garbage collection
         if now - gc_last >= gc_interval then
             run_gc("step", nil, 10)
             gc_last = now
         end
+
+        -- Tell C++ loop() how long it may block (issue #308). Pending
+        -- cooperative coroutines (wait_ms) are polled each pass, so they
+        -- keep the wait short; mesh housekeeping caps it at its interval.
+        if _G.has_pending_coroutines and _G.has_pending_coroutines() then
+            idle_ms = 0
+        end
+        local mesh_wait = mesh_interval - (ez.system.millis() - mesh_last)
+        if mesh_wait < 0 then mesh_wait = 0 end
+        if (idle_ms or 0) > mesh_wait then idle_ms = mesh_wait end
+        return idle_ms or 0
     end
 
     ez.log("[ezui] Started")

@@ -26,6 +26,9 @@
 #include "remote/remote_control.h"
 #include "boot_splash.h"
 #include "boot_profile.h"
+#include "loop_pacer.h"
+#include "lua/bindings/bus_bindings.h"
+#include "esp_timer.h"
 
 
 // Track initialization status
@@ -385,7 +388,9 @@ void loop() {
     if (firstLoop) {
         firstLoop = false;
         bootProfileMark("main_loop");
+        loop_pacer::begin();
     }
+    const int64_t passStartUs = esp_timer_get_time();
 
     uint32_t frameStart = millis();
 
@@ -413,9 +418,11 @@ void loop() {
     extern void wifiUdpPump();
     wifiUdpPump();
 
-    // Call Lua main loop (if defined)
+    // Call Lua main loop (if defined). It returns how many ms it can
+    // wait before the next pass (0 = it did work, run again now).
+    uint32_t idleMs = 0;
     if (luaOk) {
-        LuaRuntime::instance().callGlobalFunction("main_loop");
+        idleMs = LuaRuntime::instance().callGlobalFunctionIdleMs("main_loop");
     }
 
     // Keep mesh alive if Lua isn't doing it
@@ -430,4 +437,24 @@ void loop() {
             delay(g_loopDelayMs - elapsed);
         }
     }
+
+    // Pacing (issue #308): when the pass found nothing to do, block
+    // until the next Lua timer, the Lua-reported deadline or
+    // loop_pacer::kMaxWaitMs, whichever is first. Pending bus messages
+    // mean work for the next pass, so no wait then.
+    const int64_t busyEndUs = esp_timer_get_time();
+    if (luaOk && idleMs > 0) {
+        extern uint32_t luaTimersMsUntilDue();
+        uint32_t t = luaTimersMsUntilDue();
+        if (MessageBus::instance().getPendingCount() > 0) {
+            loop_pacer::noteSkip(loop_pacer::Skip::Bus);
+        } else if (t == 0) {
+            loop_pacer::noteSkip(loop_pacer::Skip::Timer);
+        } else {
+            loop_pacer::wait(t < idleMs ? t : idleMs);
+        }
+    }
+    const int64_t endUs = esp_timer_get_time();
+    loop_pacer::recordPass(uint32_t(busyEndUs - passStartUs),
+                           uint32_t(endUs - busyEndUs));
 }

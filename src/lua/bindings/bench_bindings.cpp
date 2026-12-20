@@ -28,6 +28,10 @@
 
 #include "bench_bindings.h"
 #include "../lua_bindings.h"
+#include "../../loop_pacer.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "../../boot_splash.h"
 #include "../../boot_profile.h"
 
@@ -411,7 +415,83 @@ LUA_FUNCTION(l_bench_boot_profile) {
     return 1;
 }
 
+// Idle-task run time per core at the last loop_stats reset, so busy %
+// covers every task (radio, WiFi, async I/O), not only the loop task.
+static uint32_t s_idleRunAtReset[2] = {0, 0};
+
+static uint32_t idleRunTime(int core) {
+    return (uint32_t)ulTaskGetIdleRunTimeCounterForCore(core);
+}
+
+// @lua ez.bench.loop_stats(reset) -> table
+// @brief Main-loop pacing counters since the last reset (test-only)
+// @description Counts loop() passes and the time each pass spent working
+// versus blocked in the idle wait (issue #308), plus per-core CPU busy
+// percent from the FreeRTOS idle-task run time. Pass true to reset after
+// reading. The run-time counter is 32-bit microseconds, so keep windows
+// under an hour.
+// @param reset  true to reset the counters after reading
+// @return { window_ms, passes, passes_per_s, waits, busy_ms, waited_ms,
+//   skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing }
+// @end
+LUA_FUNCTION(l_bench_loop_stats) {
+    bool reset = lua_toboolean(L, 1);
+    loop_pacer::Stats st = loop_pacer::stats();
+    int64_t nowUs = esp_timer_get_time();
+    double windowUs = double(nowUs - (int64_t)st.since_us);
+    if (windowUs < 1) windowUs = 1;
+    lua_newtable(L);
+    lua_pushinteger(L, (lua_Integer)(windowUs / 1000)); lua_setfield(L, -2, "window_ms");
+    lua_pushinteger(L, st.passes); lua_setfield(L, -2, "passes");
+    lua_pushnumber(L, st.passes * 1e6 / windowUs); lua_setfield(L, -2, "passes_per_s");
+    lua_pushinteger(L, st.waits); lua_setfield(L, -2, "waits");
+    lua_pushinteger(L, st.skip_bus); lua_setfield(L, -2, "skip_bus");
+    lua_pushinteger(L, st.skip_timer); lua_setfield(L, -2, "skip_timer");
+    lua_pushinteger(L, (lua_Integer)(st.busy_us / 1000)); lua_setfield(L, -2, "busy_ms");
+    lua_pushinteger(L, (lua_Integer)(st.waited_us / 1000)); lua_setfield(L, -2, "waited_ms");
+    lua_pushnumber(L, 100.0 * double(st.busy_us) / windowUs); lua_setfield(L, -2, "loop_busy_pct");
+    for (int c = 0; c < 2; c++) {
+        uint32_t idle = idleRunTime(c) - s_idleRunAtReset[c];
+        double busy = 100.0 * (1.0 - double(idle) / windowUs);
+        if (busy < 0) busy = 0;
+        lua_pushnumber(L, busy);
+        lua_setfield(L, -2, c == 0 ? "cpu0_busy_pct" : "cpu1_busy_pct");
+    }
+    lua_pushinteger(L, getCpuFrequencyMhz()); lua_setfield(L, -2, "cpu_mhz");
+    lua_pushboolean(L, loop_pacer::enabled()); lua_setfield(L, -2, "pacing");
+    if (reset) {
+        loop_pacer::resetStats();
+        for (int c = 0; c < 2; c++) s_idleRunAtReset[c] = idleRunTime(c);
+    }
+    return 1;
+}
+
+// @lua ez.bench.loop_pacing(on) -> boolean
+// @brief Switch main-loop pacing on or off (test-only, not persisted)
+// @description Off restores the old spin loop so before/after numbers can
+// be taken on one build. Returns the new state; no argument just reads it.
+// @param on  true to pace (default at boot), false to spin
+// @return Whether pacing is on
+// @end
+LUA_FUNCTION(l_bench_loop_pacing) {
+    if (!lua_isnoneornil(L, 1)) loop_pacer::setEnabled(lua_toboolean(L, 1));
+    lua_pushboolean(L, loop_pacer::enabled());
+    return 1;
+}
+
+// @lua ez.bench.micros() -> integer
+// @brief Microseconds since boot (esp_timer), for profiling Lua (test-only)
+// @return Microseconds since boot
+// @end
+LUA_FUNCTION(l_bench_micros) {
+    lua_pushinteger(L, (lua_Integer)esp_timer_get_time());
+    return 1;
+}
+
 static const luaL_Reg bench_funcs[] = {
+    {"micros",       l_bench_micros},
+    {"loop_stats",   l_bench_loop_stats},
+    {"loop_pacing",  l_bench_loop_pacing},
     {"list",         l_bench_list},
     {"run",          l_bench_run},
     {"run_all",      l_bench_run_all},

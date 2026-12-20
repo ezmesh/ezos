@@ -125,6 +125,12 @@ function _G.tick_coroutines()
     end
 end
 
+-- True while a wait_ms() coroutine is queued for the next tick. The main
+-- loop does not idle then, since wait_ms polls the clock once per pass.
+function _G.has_pending_coroutines()
+    return #_pending_coros > 0
+end
+
 -- Internal: register the running coroutine for the next tick. Used
 -- by wait_ms() before each yield so the scheduler knows to pick it
 -- up. Stays out of the public surface to discourage callers from
@@ -134,17 +140,41 @@ local function _enqueue_self()
     if co then _pending_coros[#_pending_coros + 1] = co end
 end
 
--- Cooperative sleep usable inside a spawn()'d coroutine. Yields the
--- coroutine repeatedly until `ms` milliseconds have elapsed, so the
--- main loop continues to render frames and process input while the
--- caller waits. Replaces ez.system.delay() in async code paths --
--- that one blocks the whole Lua runtime.
+-- Cooperative sleep usable inside a spawn()'d coroutine. The main loop
+-- keeps rendering frames and processing input while the caller waits.
+-- Replaces ez.system.delay() in async code paths -- that one blocks the
+-- whole Lua runtime.
+--
+-- The coroutine is parked on a one-shot ez.system timer, so a sleeping
+-- coroutine costs nothing per loop pass and lets the main loop idle
+-- (issue #308). If the timer pool is full it falls back to yielding once
+-- per pass until the deadline.
 function _G.wait_ms(ms)
-    local deadline = ez.system.millis() + (ms or 0)
-    while ez.system.millis() < deadline do
+    ms = ms or 0
+    local co, is_main = coroutine.running()
+    if ms > 0 and co and not is_main then
+        local fired = false
+        local ok = pcall(ez.system.set_timer, ms, function()
+            fired = true
+            if coroutine.status(co) == "suspended" then
+                local rok, err = coroutine.resume(co)
+                if not rok and ez and ez.log then
+                    ez.log("[coro] error: " .. tostring(err))
+                end
+            end
+        end)
+        if ok then
+            -- Only the timer resumes this coroutine; loop in case some
+            -- other driver resumes it early.
+            repeat coroutine.yield() until fired
+            return
+        end
+    end
+    local deadline = ez.system.millis() + ms
+    repeat
         _enqueue_self()
         coroutine.yield()
-    end
+    until ez.system.millis() >= deadline
 end
 
 -- Spawn and push a screen to the ScreenManager
