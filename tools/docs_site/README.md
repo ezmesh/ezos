@@ -107,3 +107,14 @@ and [HTTPS instructions](https://docs.github.com/en/pages/getting-started-with-g
 No DNS or repository settings are changed by the generator. Browser checks do
 not flash hardware. npm ci reports existing console dependency advisories;
 upgrading the flasher's dependencies is outside this documentation change.
+
+Manual screenshots are web-only: `screenshots.json` places figures after an
+HTML marker in the specified page. The build fails if a placement disappears.
+Neither embedded manuals nor generated SD Markdown receives image markup.
+Original captures live in `screenshots/`, copied to `docs/assets/screenshots/`.
+Capture with `tools/remote/ez_remote.py /dev/ttyACM0 -s capture.bmp`, then save
+as an optimized PNG with Pillow. Review captures for private content before
+committing. These captures show Menu, Display and Calculator on a real T-Deck;
+no preferences were changed. Keep alt text and captions meaningful and update
+placements when guide structure changes. The sidebar SVG is copied unchanged
+from `assets/brand/ezos-logo-transparent.svg`.

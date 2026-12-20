@@ -1,0 +1,34 @@
+{
+  "manual/calculator.md": [
+    {
+      "file": "calculator.png",
+      "after": "</p>",
+      "alt": "Calculator with two rows of operator keys and history navigation hints",
+      "caption": "Use Left/Right to select an operator; Up/Down recalls expressions."
+    }
+  ],
+  "manual/settings.md": [
+    {
+      "file": "display.png",
+      "after": "</h2>",
+      "alt": "Display settings showing accent, text size, animated wallpaper, dark mode and brightness controls",
+      "caption": "Display groups theme options above the backlight controls."
+    }
+  ],
+  "manual/settings/index.md": [
+    {
+      "file": "display.png",
+      "after": "</p>",
+      "alt": "Display panel with theme choices and a screen brightness slider",
+      "caption": "Open Display to adjust the theme, text size and backlight."
+    }
+  ],
+  "manual/menu/index.md": [
+    {
+      "file": "menu.png",
+      "after": "</p>",
+      "alt": "Menu Comms tab with Messages, Contacts and Network; Messages is selected",
+      "caption": "Move left or right between tabs, then open a selected row with Enter."
+    }
+  ]
+}
