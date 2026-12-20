@@ -2,6 +2,8 @@
   <img src="assets/brand/ezos-logo-transparent.svg" alt="ezOS" width="400">
 </p>
 
+> 🚧 **Early development.** APIs, on-disk formats, and the UI framework change between commits. Expect breaking changes, missing features, and rough edges. Not yet suitable for daily-driver or production use. Pin to a released tag if you want a stable build.
+
 A complete embedded operating system for the **LilyGo T-Deck Plus** (ESP32-S3 with LoRa), featuring encrypted mesh networking, offline maps, and a Lua-scripted user interface.
 
 <p align="center">
@@ -14,8 +16,6 @@ A complete embedded operating system for the **LilyGo T-Deck Plus** (ESP32-S3 wi
   <img src="docs/screenshots/settings.png" alt="Display settings" width="200"/>
   <img src="docs/screenshots/map.png" alt="Map" width="200"/>
 </p>
-
-> 🚧 **Early development.** APIs, on-disk formats, and the UI framework change between commits. Expect breaking changes, missing features, and rough edges. Not yet suitable for daily-driver or production use. Pin to a released tag if you want a stable build.
 
 ## Download & Flash
 
