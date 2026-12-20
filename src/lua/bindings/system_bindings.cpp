@@ -8,6 +8,8 @@
 #include "../../util/log.h"
 #include "ota_bindings.h"
 #include <Arduino.h>
+#include "../../util/charging_trend.h"
+static ChargingTrend chargingTrend;
 #include "../../config.h"
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
@@ -334,23 +336,19 @@ LUA_FUNCTION(l_system_get_battery_voltage) {
 }
 
 // @lua ez.system.is_charging() -> boolean
-// @brief Check if device is likely charging (USB power connected)
-// @description Estimates charging state from battery voltage. When USB power is
-// connected the charge IC pushes voltage above ~4.1V; a LiPo on battery drops
-// below that within seconds. This is a heuristic -- no dedicated charge status
-// pin is wired to the ESP32 on the T-Deck Plus.
-// @return true if voltage suggests USB power is connected
+// @brief Return the shared voltage-trend charging estimate
+// @description Samples every 30 seconds; requires >=4.1 V and a flat/rising
+// three-minute window (15 mV noise tolerance). A falling trend disables charging.
+// Startup confirmation takes three minutes. This is not a USB power sensor;
+// a full unplugged battery can still look like charging.
+// @return Shared charging estimate used by power policy and status indicator
 // @example
 // if ez.system.is_charging() then
 //     print("Plugged in")
 // end
 // @end
 LUA_FUNCTION(l_system_is_charging) {
-    int raw = analogRead(BATTERY_ADC);
-    float voltage = (raw / 4095.0f) * 3.3f * BATTERY_DIVIDER_RATIO;
-    // 4.1V threshold: a fully charged LiPo is 4.2V under charge,
-    // and drops to ~4.05V within seconds after USB disconnect.
-    lua_pushboolean(L, voltage >= 4.1f);
+    lua_pushboolean(L, chargingTrend.charging());
     return 1;
 }
 
@@ -1450,6 +1448,16 @@ void registerSystemModule(lua_State* L) {
 
 // Process pending timers and deferred coroutines (called from LuaRuntime::update())
 void processLuaTimers() {
+    static uint32_t lastChargeSample = 0;
+    static bool sampled = false;
+    const uint32_t chargeNow = millis();
+    if (!sampled || uint32_t(chargeNow - lastChargeSample) >= 30000) {
+        sampled = true;
+        lastChargeSample = chargeNow;
+        unsigned total = 0;
+        for (int i = 0; i < 16; ++i) total += analogRead(BATTERY_ADC);
+        chargingTrend.update(chargeNow, (total / (16.0f * 4095.0f)) * 3.3f * BATTERY_DIVIDER_RATIO);
+    }
     lua_State* L = LUA_STATE;
     if (L == nullptr) return;
 

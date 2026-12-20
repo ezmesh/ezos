@@ -35,6 +35,7 @@ enum class RadioProfile {
 struct QueuedTxPacket {
     uint8_t data[256];
     size_t len;
+    bool relay = false;
     uint32_t queuedAt;  // When packet was queued (for stats/debugging)
 };
 
@@ -104,7 +105,8 @@ public:
     RadioResult send(const uint8_t* data, size_t len);
 
     // Queued transmission (non-blocking, respects throttle)
-    RadioResult queueSend(const uint8_t* data, size_t len);
+    RadioResult queueSend(const uint8_t* data, size_t len, bool relay = false);
+    void cancelRelays();
 
     // Process the transmit queue and TX completion (call from main loop)
     void processQueue();

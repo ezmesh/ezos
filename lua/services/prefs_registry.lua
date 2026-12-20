@@ -23,6 +23,7 @@
 local registry = {}
 
 local ENTRIES = {
+    { key = "repeat_mode", type = "string", default = "off", options = { "off", "charging", "always" }, description = "Mesh repeater power gate" },
     { key = "live_in", type = "string", default = "0", options = { "0", "1" },
       description = "Accept live location pins from contacts and private channels" },
     { key = "reader_pos", type = "string", default = "[]",

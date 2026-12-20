@@ -11,6 +11,8 @@ program = '''
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
+uint32_t millis() { return 1000; }
 struct NodeInfo { unsigned lastSeen; bool hasPublicKey; unsigned key; };
 constexpr size_t kInMemoryCap = 128;
 int main() {
@@ -34,7 +36,7 @@ with tempfile.TemporaryDirectory() as d:
 print('mesh node limit: PASS')
 
 # Exercise the exact admission guard from each production scheduling path.
-for name in ('scheduleRebroadcast', 'scheduleRawRebroadcast'):
+for name in ('scheduleRebroadcast', 'scheduleRawRebroadcast', 'forwardDirect'):
     start = source.index('void MeshCore::' + name + '(')
     guard_start = source.index('    if (_pendingRebroadcasts.size()', start)
     guard = source[guard_start:source.index('\n', guard_start)]

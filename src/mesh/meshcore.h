@@ -132,8 +132,16 @@ public:
 
     // Repeater mode: advertise with the repeater role (0x02), suppress
     // duplicate packets via a seen-table, and relay DIRECT packets whose
-    // next hop is this node. Off on the T-Deck (Lua handles routing).
-    void setRepeaterMode(bool enabled) { _repeaterMode = enabled; }
+    // next hop is this node. T-Deck power policy controls this; default off.
+    void setRepeaterMode(bool enabled) {
+        _repeaterMode = enabled;
+        if (!enabled) {
+            _pendingRebroadcasts.clear();
+            _lanTx = {};
+            _radio.cancelRelays();
+        }
+    }
+    uint32_t getRelayCount() const { return _relayCount; }
     bool isRepeaterMode() const { return _repeaterMode; }
 
     // LAN-link bridge (repeater mode only). Packets injected here go
@@ -188,6 +196,7 @@ private:
     PacketCallback _onPacket;
 
     uint32_t _txCount = 0;
+    uint32_t _relayCount = 0;
     uint32_t _rxCount = 0;
     uint32_t _lastAnnounce = 0;
     uint32_t _announceInterval = 0;  // Auto-announce interval in ms (0 = disabled)

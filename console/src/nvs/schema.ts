@@ -39,6 +39,7 @@ export const TZ_POSIX_PREF = "tz_posix";
 export const NODE_NAME_PREF = "nodename";
 
 export const PREFS: PrefDef[] = [
+    { key: "repeat_mode", type: "string", default: "off", options: ["off", "charging", "always"], description: "Mesh repeater power gate" },
     // Display
     { key: "screen_bright", type: "int32", default: 200, min: 10, max: 255,
       description: "LCD backlight brightness" },

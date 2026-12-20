@@ -371,11 +371,16 @@ function screen.update_status()
     -- Nil disappears from pairs(s), leaving the old LIVE label in that node.
     local live_tag = require("services.live_location").status().active and "LIVE" or false
     if live_tag ~= s.live_tag then s.live_tag = live_tag; changed = true end
+    local repeating = require("services.repeater").update()
     local power_tag = nil
     local pwr_ok, power_svc = pcall(require, "services.power")
     if pwr_ok and power_svc.short_indicator then
         local t = power_svc.short_indicator()
         if t and t ~= "" then power_tag = t end
+    end
+    if repeating.active then
+        local count = repeating.relayed > 999 and "999+" or tostring(repeating.relayed)
+        power_tag = (power_tag and power_tag .. " " or "") .. "R" .. count
     end
     if power_tag ~= s.power_tag then s.power_tag = power_tag; changed = true end
 
