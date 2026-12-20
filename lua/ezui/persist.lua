@@ -52,6 +52,8 @@ local function ensure_dir()
     _dir_ready = true
 end
 
+--- Save.
+--- @function save(key, data)
 function persist.save(key, data)
     ensure_dir()
     local ok, err = pcall(ez.storage.json_write, path_for(key), data)
@@ -62,9 +64,10 @@ function persist.save(key, data)
     return ok
 end
 
--- Return the loaded table or `default` on any miss (missing file,
--- invalid JSON, empty blob). pcall guards against partial writes
--- from an earlier crash leaving malformed JSON on disk.
+--- Return the loaded table or `default` on any miss (missing file,
+--- invalid JSON, empty blob). pcall guards against partial writes
+--- from an earlier crash leaving malformed JSON on disk.
+--- @function load(key, default)
 function persist.load(key, default)
     local p = path_for(key)
     if not ez.storage.exists(p) then return default end
@@ -73,6 +76,8 @@ function persist.load(key, default)
     return data
 end
 
+--- Clear.
+--- @function clear(key)
 function persist.clear(key)
     local p = path_for(key)
     if ez.storage.exists(p) then

@@ -30,36 +30,46 @@ local function notify()
     for i = 1, #_listeners do _listeners[i](_pending) end
 end
 
+--- Begin.
+--- @function begin()
 function async.begin()
     _pending = _pending + 1
     if _pending == 1 then notify() end
 end
 
+--- Done.
+--- @function done()
 function async.done()
     if _pending > 0 then _pending = _pending - 1 end
     if _pending == 0 then notify() end
 end
 
+--- Pending count.
+--- @function pending_count()
 function async.pending_count()
     return _pending
 end
 
+--- Is busy.
+--- @function is_busy()
 function async.is_busy()
     return _pending > 0
 end
 
--- Register a listener invoked whenever the busy state edges (0→1 or 1→0).
--- Used by the screen renderer to wake on async activity.
+--- Register a listener invoked whenever the busy state edges (0→1 or 1→0).
+--- Used by the screen renderer to wake on async activity.
+--- @function on_busy_change(cb)
 function async.on_busy_change(cb)
     _listeners[#_listeners + 1] = cb
 end
 
--- Spawn `fn` as a coroutine with automatic busy-counter bookkeeping:
--- begin() fires before the body, done() fires after regardless of
--- success or error. Use this for user-visible work (file reads,
--- downloads, parsing) where the status-bar spinner should appear.
--- Background services with "while true" loops should keep using
--- plain spawn() so they don't pin the spinner on forever.
+--- Spawn `fn` as a coroutine with automatic busy-counter bookkeeping:
+--- begin() fires before the body, done() fires after regardless of
+--- success or error. Use this for user-visible work (file reads,
+--- downloads, parsing) where the status-bar spinner should appear.
+--- Background services with "while true" loops should keep using
+--- plain spawn() so they don't pin the spinner on forever.
+--- @function task(fn)
 function async.task(fn)
     async.begin()
     spawn(function()
@@ -82,6 +92,8 @@ local REJECTED = 2
 local Promise = {}
 Promise.__index = Promise
 
+--- New.
+--- @function Promise.new(executor)
 function Promise.new(executor)
     local self = setmetatable({
         _state = PENDING,
@@ -125,6 +137,8 @@ function Promise:_dispatch(handler)
     end
 end
 
+--- And then.
+--- @function Promise:and_then(on_resolve, on_reject)
 function Promise:and_then(on_resolve, on_reject)
     local p = Promise.new()
     local h = { on_resolve, on_reject, p }
@@ -136,23 +150,30 @@ function Promise:and_then(on_resolve, on_reject)
     return p
 end
 
+--- Catch.
+--- @function Promise:catch(on_reject)
 function Promise:catch(on_reject)
     return self:and_then(nil, on_reject)
 end
 
+--- Resolve.
+--- @function Promise.resolve(value)
 function Promise.resolve(value)
     local p = Promise.new()
     p:_settle(RESOLVED, value)
     return p
 end
 
+--- Reject.
+--- @function Promise.reject(err)
 function Promise.reject(err)
     local p = Promise.new()
     p:_settle(REJECTED, err)
     return p
 end
 
--- Wait for all promises to resolve. Rejects on first rejection.
+--- Wait for all promises to resolve. Rejects on first rejection.
+--- @function Promise.all(promises)
 function Promise.all(promises)
     return Promise.new(function(resolve, reject)
         local n = #promises
@@ -178,7 +199,8 @@ function Promise.all(promises)
     end)
 end
 
--- Return first promise to settle
+--- Return first promise to settle
+--- @function Promise.race(promises)
 function Promise.race(promises)
     return Promise.new(function(resolve, reject)
         local settled = false
@@ -197,8 +219,9 @@ async.Promise = Promise
 -- async() / await() / await_all()
 -- ---------------------------------------------------------------------------
 
--- Wrap a function so it runs in a coroutine and returns a Promise.
--- Inside the function, use the raw coroutine-yield async_* functions directly.
+--- Wrap a function so it runs in a coroutine and returns a Promise.
+--- Inside the function, use the raw coroutine-yield async_* functions directly.
+--- @function fn(func)
 function async.fn(func)
     return function(...)
         local args = { ... }
@@ -217,8 +240,9 @@ function async.fn(func)
     end
 end
 
--- Await a Promise from within a coroutine.
--- If the value is not a Promise, returns it immediately.
+--- Await a Promise from within a coroutine.
+--- If the value is not a Promise, returns it immediately.
+--- @function await(promise_or_value)
 function async.await(promise_or_value)
     if type(promise_or_value) ~= "table" or getmetatable(promise_or_value) ~= Promise then
         return promise_or_value
@@ -237,9 +261,10 @@ function async.await(promise_or_value)
     error(p._value)
 end
 
--- Run multiple async functions in parallel, wait for all results.
--- Each element is a function that will be spawned as a coroutine.
--- Returns a list of results in order.
+--- Run multiple async functions in parallel, wait for all results.
+--- Each element is a function that will be spawned as a coroutine.
+--- Returns a list of results in order.
+--- @function all(fns)
 function async.all(fns)
     local n = #fns
     local results = {}
@@ -271,35 +296,50 @@ end
 -- These return Promises and can be used from any context.
 -- ---------------------------------------------------------------------------
 
+--- Read.
+--- @function read(path)
 function async.read(path)
     return async.fn(function() return async_read(path) end)()
 end
 
+--- Write.
+--- @function write(path, data)
 function async.write(path, data)
     return async.fn(function() return async_write(path, data) end)()
 end
 
+--- Append.
+--- @function append(path, data)
 function async.append(path, data)
     return async.fn(function() return async_append(path, data) end)()
 end
 
+--- Exists.
+--- @function exists(path)
 function async.exists(path)
     return async.fn(function() return async_exists(path) end)()
 end
 
+--- Read bytes.
+--- @function read_bytes(path, offset, length)
 function async.read_bytes(path, offset, length)
     return async.fn(function() return ez.storage.async_read_bytes(path, offset, length) end)()
 end
 
+--- Json read.
+--- @function json_read(path)
 function async.json_read(path)
     return async.fn(function() return async_json_read(path) end)()
 end
 
+--- Json write.
+--- @function json_write(path, data)
 function async.json_write(path, data)
     return async.fn(function() return async_json_write(path, data) end)()
 end
 
--- Schedule a delay that resolves after ms milliseconds
+--- Schedule a delay that resolves after ms milliseconds
+--- @function sleep(ms)
 function async.sleep(ms)
     return Promise.new(function(resolve)
         ez.system.set_timer(ms, function() resolve(true) end)

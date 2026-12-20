@@ -37,7 +37,8 @@ function focus._find_scroll(node)
     return nil
 end
 
--- Rebuild the focus chain from a node tree
+--- Rebuild the focus chain from a node tree
+--- @function rebuild(root)
 function focus.rebuild(root)
     focus.chain = node_mod.collect_focusable(root)
     -- Clamp index
@@ -51,7 +52,8 @@ function focus.rebuild(root)
     focus._update_marks()
 end
 
--- Get the currently focused node (or nil)
+--- Get the currently focused node (or nil)
+--- @function current()
 function focus.current()
     if focus.index >= 1 and focus.index <= #focus.chain then
         return focus.chain[focus.index]
@@ -59,9 +61,10 @@ function focus.current()
     return nil
 end
 
--- Move focus forward (clamp at end, don't wrap). Fires a scroll/swipe
--- sound so the user gets audible feedback while moving through lists or
--- icon rows; ui_sounds itself gates on the user's pref.
+--- Move focus forward (clamp at end, don't wrap). Fires a scroll/swipe
+--- sound so the user gets audible feedback while moving through lists or
+--- icon rows; ui_sounds itself gates on the user's pref.
+--- @function next()
 function focus.next()
     if #focus.chain == 0 then return end
     if focus.index < #focus.chain then
@@ -71,7 +74,8 @@ function focus.next()
     end
 end
 
--- Move focus backward (clamp at start, don't wrap)
+--- Move focus backward (clamp at start, don't wrap)
+--- @function prev()
 function focus.prev()
     if #focus.chain == 0 then return end
     if focus.index > 1 then
@@ -81,7 +85,8 @@ function focus.prev()
     end
 end
 
--- Set focus to a specific node
+--- Set focus to a specific node
+--- @function set(target)
 function focus.set(target)
     for i, n in ipairs(focus.chain) do
         if n == target then
@@ -93,11 +98,14 @@ function focus.set(target)
     return false
 end
 
--- Enter/exit edit mode (for text inputs)
+--- Enter/exit edit mode (for text inputs)
+--- @function enter_edit()
 function focus.enter_edit()
     focus.editing = true
 end
 
+--- Exit edit.
+--- @function exit_edit()
 function focus.exit_edit()
     focus.editing = false
 end
@@ -147,8 +155,9 @@ function focus._auto_scroll(item, scroll)
     end
 end
 
--- Route a key event through the focus system.
--- Returns: "handled", "pop", "exit", or nil (unhandled)
+--- Route a key event through the focus system.
+--- Returns: "handled", "pop", "exit", or nil (unhandled)
+--- @function handle_key(key, screen)
 function focus.handle_key(key, screen)
     -- If editing, all keys go to the focused widget
     if focus.editing then
@@ -241,8 +250,9 @@ function focus.handle_key(key, screen)
     return nil
 end
 
--- Ensure focused item is visible in a scroll container.
--- Call after focus changes. Adjusts scroll_offset on the scroll node.
+--- Ensure focused item is visible in a scroll container.
+--- Call after focus changes. Adjusts scroll_offset on the scroll node.
+--- @function ensure_visible(scroll_node, viewport_h)
 function focus.ensure_visible(scroll_node, viewport_h)
     local n = focus.current()
     if not n or not scroll_node then return end

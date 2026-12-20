@@ -353,6 +353,8 @@ node.register("divider", {
 -- Constructor helpers
 -- ---------------------------------------------------------------------------
 
+--- Stack children vertically with gap and grow space distribution.
+--- @function vbox(props, children)
 function layout.vbox(props, children)
     props = props or {}
     props.type = "vbox"
@@ -360,6 +362,8 @@ function layout.vbox(props, children)
     return props
 end
 
+--- Stack children horizontally with gap and grow space distribution.
+--- @function hbox(props, children)
 function layout.hbox(props, children)
     props = props or {}
     props.type = "hbox"
@@ -367,6 +371,8 @@ function layout.hbox(props, children)
     return props
 end
 
+--- Overlay children in order within the same bounds.
+--- @function zstack(props, children)
 function layout.zstack(props, children)
     props = props or {}
     props.type = "zstack"
@@ -374,6 +380,8 @@ function layout.zstack(props, children)
     return props
 end
 
+--- Wrap child with padding; opts.bg optionally fills the background.
+--- @function padding(pad, child, opts)
 function layout.padding(pad, child, opts)
     -- Backwards-compatible signature: padding(pad, child) still works
     -- and ignores any background; pass `{ bg = "ACCENT" }` as the
@@ -385,6 +393,8 @@ function layout.padding(pad, child, opts)
     return n
 end
 
+--- Wrap a single child with a clipped, keyboard/touch scroll viewport.
+--- @function scroll(props, child)
 function layout.scroll(props, child)
     props = props or {}
     props.type = "scroll"
@@ -392,6 +402,8 @@ function layout.scroll(props, child)
     return props
 end
 
+--- Consume remaining layout space; grow defaults to 1.
+--- @function spacer(props)
 function layout.spacer(props)
     props = props or {}
     props.type = "spacer"
@@ -399,6 +411,8 @@ function layout.spacer(props)
     return props
 end
 
+--- Draw a separator using the theme line color.
+--- @function divider(props)
 function layout.divider(props)
     props = props or {}
     props.type = "divider"

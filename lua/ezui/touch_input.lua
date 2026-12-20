@@ -215,28 +215,29 @@ end
 
 M._wake_until_ms = 0
 
--- Did a recent touch event just wake the device from the
--- screensaver? Per-screen `touch/*` subscribers should check this
--- and bail before treating the event as a real interaction.
+--- Did a recent touch event just wake the device from the
+--- screensaver? Per-screen `touch/*` subscribers should check this
+--- and bail before treating the event as a real interaction.
+--- @function is_wake_event()
 function M.is_wake_event()
     return ez.system.millis() < M._wake_until_ms
 end
 
--- True when the global input lock is engaged. The touch bridge has
--- to consult this on every touch/* event because the input lock is
--- meant to swallow taps and drags too, not just keypresses; without
--- this, a locked device in a pocket would still let stray finger
--- presses scroll lists or activate buttons.
---
--- Exported as M.is_locked so every direct `touch/down`/`touch/move`/
--- `touch/up` subscriber on a screen can opt in to the same gate --
--- the bus broadcasts to every subscriber, so this bridge can't
--- suppress them on its own. Mirrors how is_wake_event opt-in works
--- for the screensaver wake gate (see CLAUDE.md "Touch input and
--- the screensaver wake gate"). `touch/tap` and `touch/long_press`
--- are synthesised inside the bridge's own on_up, which already
--- returns early while locked, so they're covered transitively
--- without per-subscriber changes.
+--- True when the global input lock is engaged. The touch bridge has
+--- to consult this on every touch/* event because the input lock is
+--- meant to swallow taps and drags too, not just keypresses; without
+--- this, a locked device in a pocket would still let stray finger
+--- presses scroll lists or activate buttons.
+--- Exported as M.is_locked so every direct `touch/down`/`touch/move`/
+--- `touch/up` subscriber on a screen can opt in to the same gate --
+--- the bus broadcasts to every subscriber, so this bridge can't
+--- suppress them on its own. Mirrors how is_wake_event opt-in works
+--- for the screensaver wake gate (see CLAUDE.md "Touch input and
+--- the screensaver wake gate"). `touch/tap` and `touch/long_press`
+--- are synthesised inside the bridge's own on_up, which already
+--- returns early while locked, so they're covered transitively
+--- without per-subscriber changes.
+--- @function is_locked()
 function M.is_locked()
     local ok, lock_svc = pcall(require, "services.input_lock")
     if ok and lock_svc.is_locked() then return true end
@@ -499,11 +500,12 @@ local function on_up(_topic, data)
     fire_activate(p.node)
 end
 
--- Claim the in-flight gesture. Cancels any pending tap so the global
--- bridge won't fire on touch/up. Screens that own a custom gesture
--- (tab-strip drag, paint canvas, map pan) should call this from
--- their own touch/down subscriber once they decide to handle the
--- touch. Safe to call when there is no pending gesture.
+--- Claim the in-flight gesture. Cancels any pending tap so the global
+--- bridge won't fire on touch/up. Screens that own a custom gesture
+--- (tab-strip drag, paint canvas, map pan) should call this from
+--- their own touch/down subscriber once they decide to handle the
+--- touch. Safe to call when there is no pending gesture.
+--- @function claim()
 function M.claim()
     if _pending then _pending.cancelled = true end
 end
@@ -515,11 +517,12 @@ end
 M.MIN_TARGET_H = MIN_TARGET_H
 M.TAP_SLOP     = TAP_SLOP
 
--- True if the touch panel is initialised and the user has not turned
--- touch off (Settings -> Accessibility, pref `touch_off`). Hardware
--- presence is cached because it can't change after boot; the user
--- switch is a cheap C call, re-read each time so layouts drop their
--- touch-sized row floors as soon as touch is disabled.
+--- True if the touch panel is initialised and the user has not turned
+--- touch off (Settings -> Accessibility, pref `touch_off`). Hardware
+--- presence is cached because it can't change after boot; the user
+--- switch is a cheap C call, re-read each time so layouts drop their
+--- touch-sized row floors as soon as touch is disabled.
+--- @function touch_enabled()
 function M.touch_enabled()
     if M._touch_cached == nil then
         M._touch_cached = (ez and ez.touch and ez.touch.is_initialized
@@ -530,14 +533,17 @@ function M.touch_enabled()
     return true
 end
 
--- Forget any half-finished tap, long-press or mouse-mode gesture.
--- Called when touch is disabled so a contact that was in progress
--- can never complete as an activation later.
+--- Forget any half-finished tap, long-press or mouse-mode gesture.
+--- Called when touch is disabled so a contact that was in progress
+--- can never complete as an activation later.
+--- @function reset_gesture()
 function M.reset_gesture()
     _pending = nil
     _mouse_pending = nil
 end
 
+--- Init.
+--- @function init()
 function M.init()
     if M._initialised then return end
     M._initialised = true
@@ -554,10 +560,11 @@ function M.init()
     end
 end
 
--- Toggle the relative-cursor mode. Persists the choice to NVS so it
--- survives reboots; pass nil for the second arg to suppress the
--- write (useful if a screen wants to flip the mode without touching
--- the saved preference).
+--- Toggle the relative-cursor mode. Persists the choice to NVS so it
+--- survives reboots; pass nil for the second arg to suppress the
+--- write (useful if a screen wants to flip the mode without touching
+--- the saved preference).
+--- @function set_mouse_mode(enabled, persist)
 function M.set_mouse_mode(enabled, persist)
     enabled = enabled and true or false
     M.mouse_mode = enabled
@@ -577,6 +584,8 @@ function M.set_mouse_mode(enabled, persist)
     require("ezui.screen").invalidate()
 end
 
+--- Toggle mouse mode.
+--- @function toggle_mouse_mode()
 function M.toggle_mouse_mode()
     M.set_mouse_mode(not M.mouse_mode)
 end
@@ -605,9 +614,10 @@ local CURSOR_SHAPE = {
     "......BB....",
 }
 
--- Render the mouse cursor on top of the active screen. Called from
--- screen.render() after the toast pass so it sits above everything.
--- No-op when mouse mode is off.
+--- Render the mouse cursor on top of the active screen. Called from
+--- screen.render() after the toast pass so it sits above everything.
+--- No-op when mouse mode is off.
+--- @function render_cursor(d)
 function M.render_cursor(d)
     if not M.mouse_mode then return end
     local cx, cy = M.cursor_x, M.cursor_y

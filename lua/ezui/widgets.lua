@@ -1231,6 +1231,10 @@ node.register("empty_state", {
 -- Constructor helpers (shorthand for creating node tables)
 -- ---------------------------------------------------------------------------
 
+--- Construct a text node; value is the displayed string.
+--- @param props Options including font and theme color token
+--- @return Node table (props is modified in place)
+--- @function text(value, props)
 function W.text(value, props)
     props = props or {}
     props.type = "text"
@@ -1238,6 +1242,10 @@ function W.text(value, props)
     return props
 end
 
+--- Construct a focusable button; on_press runs when activated.
+--- @param props Options including on_press, disabled, variant and grow
+--- @return Node table (props is modified in place)
+--- @function button(label, props)
 function W.button(label, props)
     props = props or {}
     props.type = "button"
@@ -1245,6 +1253,8 @@ function W.button(label, props)
     return props
 end
 
+--- Toggle.
+--- @function toggle(label, value, props)
 function W.toggle(label, value, props)
     props = props or {}
     props.type = "toggle"
@@ -1253,6 +1263,10 @@ function W.toggle(label, value, props)
     return props
 end
 
+--- Construct an editable field with value, placeholder and on_change.
+--- @param props Field options; value defaults to an empty string
+--- @return Node table
+--- @function text_input(props)
 function W.text_input(props)
     props = props or {}
     props.type = "text_input"
@@ -1260,6 +1274,8 @@ function W.text_input(props)
     return props
 end
 
+--- Dropdown.
+--- @function dropdown(options, props)
 function W.dropdown(options, props)
     props = props or {}
     props.type = "dropdown"
@@ -1268,12 +1284,18 @@ function W.dropdown(options, props)
     return props
 end
 
+--- Construct a focusable row with title, subtitle, icon and on_press.
+--- @param props Row options; disabled prevents activation
+--- @return Node table
+--- @function list_item(props)
 function W.list_item(props)
     props = props or {}
     props.type = "list_item"
     return props
 end
 
+--- Progress.
+--- @function progress(value, props)
 function W.progress(value, props)
     props = props or {}
     props.type = "progress"
@@ -1281,12 +1303,16 @@ function W.progress(value, props)
     return props
 end
 
+--- Status bar.
+--- @function status_bar(props)
 function W.status_bar(props)
     props = props or {}
     props.type = "status_bar"
     return props
 end
 
+--- Title bar.
+--- @function title_bar(title, props)
 function W.title_bar(title, props)
     props = props or {}
     props.type = "title_bar"
@@ -1294,18 +1320,24 @@ function W.title_bar(title, props)
     return props
 end
 
+--- Spinner.
+--- @function spinner(props)
 function W.spinner(props)
     props = props or {}
     props.type = "spinner"
     return props
 end
 
+--- Slider.
+--- @function slider(props)
 function W.slider(props)
     props = props or {}
     props.type = "slider"
     return props
 end
 
+--- Section label.
+--- @function section_label(text, props)
 function W.section_label(text, props)
     props = props or {}
     props.type = "section_label"
@@ -1313,6 +1345,8 @@ function W.section_label(text, props)
     return props
 end
 
+--- Tabs.
+--- @function tabs(items, props)
 function W.tabs(items, props)
     props = props or {}
     props.type = "tabs"
@@ -1321,6 +1355,8 @@ function W.tabs(items, props)
     return props
 end
 
+--- Counter.
+--- @function counter(value, props)
 function W.counter(value, props)
     props = props or {}
     props.type = "counter"
@@ -1328,6 +1364,8 @@ function W.counter(value, props)
     return props
 end
 
+--- Badge.
+--- @function badge(text, props)
 function W.badge(text, props)
     props = props or {}
     props.type = "badge"
@@ -1335,13 +1373,16 @@ function W.badge(text, props)
     return props
 end
 
+--- Empty state.
+--- @function empty_state(props)
 function W.empty_state(props)
     props = props or {}
     props.type = "empty_state"
     return props
 end
 
--- Key-hint bar: { { "enter", "open" }, { "back", "back" }, { "M", "menu" } }.
+--- Key-hint bar: { { "enter", "open" }, { "back", "back" }, { "M", "menu" } }.
+--- @function hint_bar(hints, props)
 function W.hint_bar(hints, props)
     props = props or {}
     props.type = "dl_hint_bar"
@@ -1349,6 +1390,8 @@ function W.hint_bar(hints, props)
     return props
 end
 
+--- Rich text.
+--- @function rich_text(runs, props)
 function W.rich_text(runs, props)
     props = props or {}
     props.type = "rich_text"

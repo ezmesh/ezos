@@ -3,9 +3,10 @@
 
 local text = {}
 
--- Wrap text to fit within max_width pixels.
--- Returns a list of lines (strings).
--- Uses word-break with character-break fallback for long words.
+--- Wrap text to fit within max_width pixels.
+--- Returns a list of lines (strings).
+--- Uses word-break with character-break fallback for long words.
+--- @function wrap(str, max_width)
 function text.wrap(str, max_width)
     if not str or str == "" then return { "" } end
 
@@ -89,7 +90,8 @@ function text._char_break(word, max_width, tw, lines)
     end
 end
 
--- Truncate text to fit max_width pixels, adding ellipsis if needed.
+--- Truncate text to fit max_width pixels, adding ellipsis if needed.
+--- @function truncate(str, max_width)
 function text.truncate(str, max_width)
     if not str then return "" end
     local tw = ez.display.text_width
@@ -111,7 +113,8 @@ function text.truncate(str, max_width)
     return buf .. ellipsis
 end
 
--- Count the number of lines text would wrap to at max_width
+--- Count the number of lines text would wrap to at max_width
+--- @function line_count(str, max_width)
 function text.line_count(str, max_width)
     return #text.wrap(str, max_width)
 end

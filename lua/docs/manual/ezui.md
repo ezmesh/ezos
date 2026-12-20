@@ -1,0 +1,105 @@
+# Building an ezui screen
+
+Require `ezui` for constructors and stack operations. Nodes are plain Lua
+ tables; build a fresh tree in `build(state)`. Use printable ASCII text.
+
+## Minimal screen
+
+```lua
+local ui = require("ezui")
+local Screen = { title = "Example" }
+function Screen:build(state)
+    return ui.vbox({ gap = 4 }, {
+        ui.text_widget(state.message or "Hello"),
+        ui.button("Change", { on_press = function()
+            self:set_state({ message = "Changed" })
+        end }),
+    })
+end
+function Screen:handle_key(key)
+    if key.special == "BACKSPACE" then ui.pop(); return true end
+end
+ui.push(ui.create_screen(Screen, {}))
+```
+
+`set_state(partial)` merges fields and immediately rebuilds and invalidates
+ rendering. `get_state()` returns the live table. `on_enter()` runs when
+ activated, including return from a child; `on_leave()` runs when covered;
+ `on_exit()` runs when popped. Release subscriptions and timers you own.
+ `handle_key(key)` handles keys not consumed by focus. Use Alt shortcuts;
+ the physical keyboard has no Ctrl or Escape. Backspace must always exit.
+ `ui.replace(instance)` replaces the top screen; `ui.pop()` returns to its
+ parent. `ui.push_screen(path)` asynchronously loads a screen definition.
+
+## List screen
+
+Replace the build method above with:
+
+```lua
+function Screen:build(state)
+    local rows = {}
+    for _, label in ipairs({ "One", "Two", "Three" }) do
+        rows[#rows + 1] = ui.button(label, { on_press = function()
+            self:set_state({ message = label })
+        end })
+    end
+    return ui.scroll({ grow = 1 }, ui.vbox({ gap = 4 }, rows))
+end
+```
+
+Focusable nodes follow tree order. The focus module handles navigation,
+ activation and scrolling focused rows into view. Give stateful widgets
+ stable IDs when rebuilding. Layout constructors take properties and
+ children: vbox stacks vertically, hbox horizontally, zstack overlays.
+ padding wraps one child; spacer consumes space; divider draws a rule.
+ Constructors modify the supplied properties table: do not share it.
+ Widget callbacks include `on_press` for buttons. Text uses `value`, buttons
+ use `label`. `ui.text_widget` is the exported text constructor.
+
+## Dialog
+
+```lua
+require("ezui.dialog").confirm({
+    title = "Continue?", message = "Apply this choice?",
+    ok_label = "Apply", cancel_label = "Cancel",
+}, function() self:set_state({ message = "Applied" }) end)
+```
+
+Call this inside a screen method or callback where `self` is the instance.
+ Confirm and prompt are sheets on the screen stack. Confirm callbacks run
+ after the sheet pops. `dialog.prompt(opts, on_submit, on_cancel)` accepts
+ title, message, value and placeholder; submit receives the entered string.
+ Menu sheets use `screens.dialog.menu`: call
+ `initial_state(items, caller_title)`, with items containing title, optional
+ subtitle, on_press and disabled. Do not trigger destructive actions on a tap
+ without a confirmation or action menu.
+
+## Theme and custom drawing
+
+Use `require("ezui.theme").color(name)` with INK, S1, S2, LINE, TEXT,
+ MUTED, AMBER, RED, ACCENT, ACCENT_DEEP and ACCENT_INK. Read `theme.M`
+ at build/draw time: TOP_H, HINT_H, ROW_H, ROW2_H, BTN_H, FIELD_H,
+ COUNTER_H and TILE follow text size. Avoid cached pixel constants.
+ `ezui.dl` draws boxes, rings, focus boxes, checker dimming, icons, badges
+ and bars through the display argument. `dl.icon(d, name, x, y, color)`
+ uses generated pixel icons; add artwork to tools/icons and regenerate.
+
+## Touch, background work and state
+
+Every direct touch/down, touch/move or touch/up subscriber must return
+ early when `ezui.touch_input.is_locked()` or `is_wake_event()` is true.
+ Synthesized touch/tap and touch/long_press already apply these guards.
+ Pair `screen.acquire_wakelock(tag)` with `release_wakelock(tag)` so a
+ long operation keeps the display awake without changing preferences.
+
+`ezui.async.task(fn)` runs a coroutine with spinner bookkeeping, including
+ error cleanup. Use plain spawn for endless background loops. `async.fn`
+ returns a Promise-producing wrapper; `async.await` belongs in a coroutine.
+ `async.all` waits for functions; `async.Promise.all` waits for promises.
+
+`ezui.transient.save(key, table)` stores a reference for this boot only.
+ `load(key, default)` returns it; mutations remain visible. `ezui.persist`
+ stores JSON in /fs/state and survives reboot. Choose a unique stable key;
+ sanitization can map different names to the same file. Persist only fields
+ that should survive, and handle save failures. Neither helper automatically
+ saves screen state.
