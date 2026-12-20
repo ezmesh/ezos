@@ -1038,7 +1038,7 @@ function dm.init()
                                 local sender_pub = hex_to_bytes(candidate.pub_key_hex)
                                 if sender_pub then
                                     local ack_hash = compute_ack_hash(plaintext, sender_pub)
-                                    if pkt.route_type == ROUTE_FLOOD then
+                                    if pkt.route_type == ROUTE_FLOOD or pkt.route_type == 0 then  -- 0 = TRANSPORT_FLOOD (scoped)
                                         send_path_return(
                                             candidate.pub_key_hex,
                                             enc,

@@ -78,6 +78,20 @@ isolates you from the rest of the network.
 - Band: regional preset (EU 869, US 915, AS 433, AU 915). Re-tunes
   the radio immediately. All nodes in your mesh must use the same
   band.
+- MeshCore settings: the defaults are the Dutch MeshCore community
+  settings (869.618 MHz, bandwidth 62.5 kHz, SF7, coding rate 4/5,
+  2-byte path hashes, region "nl"). "Apply MeshCore NL preset" sets
+  all of them at once. Below it you can change each value:
+  - Bandwidth, Spreading factor, Coding rate: every node in your mesh
+    must use the same values.
+  - Path hash: bytes per hop in the path of packets this device
+    starts (1, 2 or 3). Packets you only pass on keep the size their
+    sender chose.
+  - Region: the scope your floods are tagged with. Repeaters only
+    forward regions they carry, so pick the one your local repeaters
+    use. Leave it empty to send untagged floods. Each channel can use
+    another region, see "Channel scope" in Mesh basics.
+  All of these are saved and applied again at boot.
 - Protocol: switches the air-protocol profile between MeshCore (the
   default) and Meshtastic. The radio is single-tuner, so this is a
   hard switch -- while Meshtastic is selected the device cannot see

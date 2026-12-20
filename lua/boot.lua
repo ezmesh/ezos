@@ -113,26 +113,11 @@ local function boot_sequence()
         ez.mesh.set_announce_interval(adv_ms)
     end
 
-    -- Apply the saved LoRa carrier frequency. The onboarding wizard
-    -- writes this on the region step; without persistence, every reboot
-    -- would fall back to whatever the radio driver defaults to, which
-    -- would silently take the device out of the user's chosen mesh.
-    -- The value is persisted as a string because set_pref(float) lands
-    -- in NVS as a blob with no matching float reader on the get side.
-    local freq_mhz = tonumber(ez.storage.get_pref("radio_freq_mhz", "")) or 0
-    if freq_mhz > 0 and ez.radio and ez.radio.set_frequency then
-        ez.radio.set_frequency(freq_mhz)
-    end
-
-    -- Apply the saved radio protocol profile (meshcore | meshtastic).
-    -- The chip is single-tuner so this is a real re-tune of modulation
-    -- params + sync word; without it the device would always come up on
-    -- the firmware default. Apply *after* set_frequency so the profile
-    -- switch keeps the user's band choice.
-    local profile = ez.storage.get_pref("radio_profile", "meshcore")
-    if profile and profile ~= "meshcore" and ez.radio and ez.radio.set_profile then
-        ez.radio.set_profile(profile)
-    end
+    -- Apply the saved radio settings: frequency, protocol profile,
+    -- bandwidth / SF / CR, path hash size and default flood scope
+    -- (services/radio_params.lua; defaults are the Dutch MeshCore set).
+    local rp_ok, radio_params = pcall(require, "services.radio_params")
+    if rp_ok then radio_params.apply() end
 
     -- Apply the saved TX throttle interval (queue send spacing). The
     -- driver default is 200 ms; the Settings UI and onboarding offer

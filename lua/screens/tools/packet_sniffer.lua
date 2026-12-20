@@ -105,9 +105,10 @@ if not node.handler("packet_sniffer_view") then
                     d.fill_rect(x, row_y, w, row_h, theme.color("S2"))
                 end
                 local line1 = string.format(
-                    "%-8s  %-7s  RSSI %3d  %3dB",
+                    "%-8s %-7s h%d%s RSSI %3d %3dB",
                     payload_label(e.payload_type),
                     route_label(e.route_type),
+                    e.hash_size or 1, (e.scope_code or 0) ~= 0 and "s" or " ",
                     math.floor(e.rssi or 0),
                     e.size or 0)
                 d.draw_text(x + 6, row_y + 1, line1, theme.color("TEXT"))
@@ -142,6 +143,8 @@ function Sniffer:on_enter()
         local entry = {
             ms           = ez.system.millis(),
             route_type   = data.route_type or 0,
+            hash_size    = data.path_hash_size or 1,
+            scope_code   = data.transport_code or 0,
             payload_type = data.payload_type or 0,
             rssi         = data.rssi or 0,
             snr          = data.snr or 0,

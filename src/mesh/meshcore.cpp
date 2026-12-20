@@ -157,6 +157,46 @@ void MeshCore::injectLanPacket(const uint8_t* data, size_t len, const RxMetadata
     handlePacket(data, len, meta, true, txDelayMs);
 }
 
+// Upstream simple_repeater allowPacketForward / onRecvPacket: a flood is
+// relayed only when its scope is allowed by the region table (unscoped
+// FLOOD follows the wildcard entry). Non-flood routes never qualify.
+static bool floodForwardAllowedImpl(const scope::RegionTable<16>& regions,
+                                    const MeshPacket& packet) {
+    uint8_t rt = packet.getRouteType();
+    if (rt != RouteType::FLOOD && rt != RouteType::TRANSPORT_FLOOD) return false;
+    return regions.floodAllowed(ezcrypto::hmacSha256, rt, packet.transportCodes[0],
+                                packet.getPayloadType(), packet.payload, packet.payloadLen);
+}
+#define floodForwardAllowed(p) floodForwardAllowedImpl(_regions, (p))
+
+bool MeshCore::setDefaultScope(const char* name) {
+    if (!name || !*name) {
+        _defaultScopeName[0] = 0;
+        return true;
+    }
+    scope::Key key;
+    if (!scope::deriveKey(ezcrypto::sha256, name, key)) return false;
+    if (*name == '#') name++;
+    if (!_regions.put(ezcrypto::sha256, name, true)) return false;
+    _defaultScope = key;
+    strncpy(_defaultScopeName, name, scope::kMaxName);
+    _defaultScopeName[scope::kMaxName] = 0;
+    return true;
+}
+
+void MeshCore::prepareOrigin(MeshPacket& packet, const scope::Key* key) const {
+    uint8_t rt = packet.getRouteType();
+    if ((rt != RouteType::FLOOD && rt != RouteType::TRANSPORT_FLOOD) || packet.pathLen != 0) return;
+    packet.pathHashSize = _originHashSize;
+    uint16_t code = key ? scope::transportCode(ezcrypto::hmacSha256, *key, packet.getPayloadType(),
+                                               packet.payload, packet.payloadLen)
+                        : 0;
+    uint8_t newRoute = code ? RouteType::TRANSPORT_FLOOD : RouteType::FLOOD;
+    packet.header = (uint8_t)((packet.header & ~0x03) | newRoute);
+    packet.transportCodes[0] = code;
+    packet.transportCodes[1] = 0;
+}
+
 void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& meta,
                             bool fromLan, uint32_t lanDelayMs) {
     MeshPacket packet;
@@ -227,6 +267,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
         parsed.version = packet.getVersion();
         parsed.pathLen = packet.pathLen;
         parsed.pathHashSize = packet.pathHashSize;
+        parsed.transportCode = packet.hasTransportCodes() ? packet.transportCodes[0] : 0;
         parsed.path = packet.path;
         parsed.payloadLen = packet.payloadLen;
         parsed.payload = packet.payload;
@@ -241,7 +282,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
 
     // If Lua handled it completely, just do rebroadcast if requested
     if (luaHandled) {
-        if (luaWantsRebroadcast && packet.getRouteType() == RouteType::FLOOD) {
+        if (luaWantsRebroadcast && floodForwardAllowed(packet)) {
             scheduleRebroadcast(packet, lanKeyPtr, lanDelayMs);
         }
         return;
@@ -280,7 +321,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     // airtime and — more importantly — contends with our own response
     // packets when the receiving app wants to reply. Keep the floor
     // clear for app-initiated sends.
-    if (packet.getRouteType() == RouteType::FLOOD
+    if (floodForwardAllowed(packet)
             && payloadType != PayloadType::RAW_CUSTOM) {
         scheduleRebroadcast(packet, lanKeyPtr, lanDelayMs);
     }
@@ -731,6 +772,7 @@ bool MeshCore::sendPacket(MeshPacket& packet) {
 }
 
 bool MeshCore::sendLocal(MeshPacket& packet) {
+    prepareOrigin(packet, defaultScopeKey());
     uint8_t buffer[MeshPacket::MAX_SIZE];
     size_t len = packet.serialize(buffer, sizeof(buffer));
     if (len == 0) {
@@ -867,10 +909,12 @@ bool MeshCore::sendAnnounce(bool flood) {
     MESH_LOG("Sending ADVERT (pathHash=%02X, name=%s, loc=%s, %d bytes)\n",
                   _identity.getPathHash(), name, hasHome ? "yes" : "no",
                   (int)offset);
+    if (flood) prepareOrigin(packet, defaultScopeKey());
     return flood ? sendPacket(packet) : sendLocal(packet);
 }
 
-bool MeshCore::sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen) {
+bool MeshCore::sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen,
+                                const scope::Key* scopeKey) {
     if (!encryptedData || dataLen == 0) {
         return false;
     }
@@ -889,6 +933,7 @@ bool MeshCore::sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData
     memcpy(packet.payload + 1, encryptedData, dataLen);
     packet.payloadLen = 1 + dataLen;
 
+    prepareOrigin(packet, scopeKey);
     MESH_LOG("Sending raw GRP_TXT (hash=%02X, %d bytes)\n", channelHash, (int)dataLen);
     return sendPacket(packet);
 }
