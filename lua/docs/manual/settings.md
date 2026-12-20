@@ -31,7 +31,7 @@ under `ez.storage.set_pref`, so changes survive reboots.
   hop count, labelled with the first three characters of their key
   (grey = not heard for 6 hours). When a packet arrives, a dot hops
   inward along its path and your box flashes. Bottom left: time and
-  date. Bottom right: node count and unread messages. Every 10
+  date. Bottom right: your node name, node count and unread messages. Every 10
   minutes a beam sweeps once around the screen so every pixel is lit,
   which protects the panel from burn-in. Any key or touch wakes the
   device (the wake press is not passed on). Setting the timeout to

@@ -300,14 +300,6 @@ local function draw_you(d, now)
     d.fill_rect(CX - 7, CY - 7, 14, 14, flash and dl.c("ACCENT") or dl.c("LINE"))
     d.fill_rect(CX - 5, CY - 5, 10, 10, ink)
     d.fill_rect(CX - 3, CY - 3, 6, 6, dl.c("AMBER"))
-    local name = data.name
-    if name ~= "" then
-        dl.font("mono")
-        local w, fh = theme.text_width(name), theme.font_height()
-        local x = CX - w // 2
-        d.fill_rect(x - 1, CY + 9, w + 2, fh, ink)
-        d.draw_text(x, CY + 9, name, dl.c("AMBER"))
-    end
 end
 
 local function draw_footer(d, dim)
@@ -340,6 +332,12 @@ local function draw_footer(d, dim)
     dl.counter(d, right - cw, cy, data.unread)
     local ix = right - cw - 6 - 16
     d.draw_bitmap_1bit(ix, cy + (ch - 16) // 2, 16, 16, icon_bits(), 1, dl.c("ACCENT"))
+    -- Own node name, right-aligned on its own line above the counters.
+    if data.name ~= "" then
+        dl.font("mono")
+        local w = theme.text_width(data.name)
+        d.draw_text(right - w, cy - theme.font_height() - 4, data.name, dl.c("AMBER"))
+    end
     local ns = string.format("%d node%s", data.count, data.count == 1 and "" or "s")
     dl.font("mono")
     d.draw_text(ix - 8 - theme.text_width(ns), cy + (ch - theme.font_height()) // 2, ns, dim)
