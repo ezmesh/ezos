@@ -23,6 +23,10 @@
 local registry = {}
 
 local ENTRIES = {
+    -- ---- Messages ---------------------------------------------------
+    { key = "late_ack_days", type = "string", default = "7",
+      options = { "1", "3", "7", "30" },
+      description = "Days an unconfirmed DM still accepts a late ACK" },
     -- ---- Display ----------------------------------------------------
     { key = "screen_bright", type = "int32", default = 200, min = 10, max = 255,
       description = "LCD backlight brightness (10-255)" },

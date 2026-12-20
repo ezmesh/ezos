@@ -46,6 +46,12 @@ local function compute_ack_hash(inner_plaintext, sender_pubkey_bytes)
 end
 local MAX_RETRIES = 2
 local RETRY_INTERVAL = 10000  -- 10 seconds between retries
+-- Days an unconfirmed bubble still accepts a late ACK: pref
+-- late_ack_days (Settings > Privacy), default 7.
+local function late_ack_window_s()
+    local d = tonumber(ez.storage.get_pref("late_ack_days", "7")) or 7
+    return math.max(1, d) * 86400
+end
 local ACK_TIMEOUT = 15000     -- Give up after 15 seconds with no ACK
 local SAVE_PATH = "/fs/dm_history.json"
 local SAVE_DELAY = 2000       -- Debounce: write at most every 2 seconds
@@ -207,6 +213,11 @@ local function do_save()
                 -- saved outbound bubble silently un-matchable and the
                 -- "read" status never lands.
                 wire_ts      = msg.wire_ts,
+                -- ACK hashes of every attempt of an unconfirmed send,
+                -- so a confirmation that arrives late (after a reboot,
+                -- or via a home node's mailbox) can still mark it
+                -- delivered. Cleared once delivered or expired.
+                acks         = msg.acks,
             }
         end
         data.conversations[key] = saved
@@ -640,11 +651,67 @@ end
 
 -- Forward-declare so the mesh/packet subscriber can reach both the
 -- plain-ACK handler and the PATH_RETURN path without duplicating logic.
+-- Remember an attempt's ACK hash on the stored bubble for late matching.
+local function remember_ack(msg, ack_hash)
+    if not msg or not ack_hash or msg.protocol or msg.status == "sent" then return end
+    msg.acks = msg.acks or {}
+    local hex = ez.crypto.bytes_to_hex(ack_hash)
+    for _, h in ipairs(msg.acks) do if h == hex then return end end
+    -- 1 + MAX_RETRIES attempts produce distinct hashes; cap anyway.
+    if #msg.acks < 8 then msg.acks[#msg.acks + 1] = hex end
+end
+
+-- An ACK that matches no in-flight send may belong to an earlier
+-- attempt of a bubble still retrying, or to one that already timed out
+-- to "unconfirmed": the message reached the peer
+-- late, e.g. collected from a home node's mailbox hours later. Match
+-- it against the remembered hashes of recent unconfirmed bubbles.
+local function process_late_ack(ack_hash)
+    local hex = ez.crypto.bytes_to_hex(ack_hash)
+    local now = ez.system.get_time_unix and ez.system.get_time_unix() or 0
+    local window = late_ack_window_s()
+    for pub_key_hex, msgs in pairs(conversations) do
+        for i = #msgs, 1, -1 do
+            local m = msgs[i]
+            if m.acks then
+                local expired = now > 1577836800 and (m.wire_ts or 0) > 0
+                    and now - m.wire_ts > window
+                local open = m.status == "unconfirmed" or m.status == "pending"
+                if expired or not open then
+                    m.acks = nil
+                    schedule_save()
+                else
+                    for _, h in ipairs(m.acks) do
+                        if h == hex then
+                            -- A pending bubble matched an earlier attempt's
+                            -- hash: stop retrying it.
+                            for id, p in pairs(pending_acks) do
+                                if p.msg_ref == m then pending_acks[id] = nil end
+                            end
+                            m.status = "delivered"
+                            m.acks = nil
+                            contacts_svc.set_known_by(pub_key_hex, true)
+                            ez.bus.post("dm/status", {
+                                pub_key_hex = pub_key_hex,
+                                status      = "delivered",
+                            })
+                            schedule_save()
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
 local function process_ack_hash(ack_hash)
     for id, pending in pairs(pending_acks) do
         if pending.expected_ack == ack_hash then
             if pending.msg_ref then
                 pending.msg_ref.status = "delivered"
+                pending.msg_ref.acks = nil
             end
             pending_acks[id] = nil
             -- ACK proves the peer has our pubkey (they decrypted our
@@ -660,6 +727,7 @@ local function process_ack_hash(ack_hash)
             return  -- expected_ack is ~unique per outbound; one match is enough
         end
     end
+    process_late_ack(ack_hash)
 end
 
 -- Conversations, secrets and return paths are keyed by the uppercase hex
@@ -1045,6 +1113,7 @@ function dm.init()
                         if ok and new_ack then
                             entry.expected_ack = new_ack
                             entry.used_direct = direct
+                            remember_ack(entry.msg_ref, new_ack)
                         end
                     end)
                     ez.bus.post("dm/status", { pub_key_hex = pending.pub_key_hex, status = "retry", attempt = pending.attempt })
@@ -1199,6 +1268,7 @@ function dm.send(pub_key_hex, text, opts)
                 used_direct  = used_direct,
                 wire_ts      = wire_ts,
             }
+            remember_ack(stored, expected_ack)
         end
     end)
 

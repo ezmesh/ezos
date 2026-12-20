@@ -30,9 +30,18 @@ notification mute toggle.
 
 ## Delivery acks
 
-DMs already use MeshCore's protocol-level ACK to confirm delivery --
-that path is always on and isn't user-tunable. The status dot on
-your sent bubble flips to green once the ACK lands. Delivery acks
-are independent of the read-receipt feature above: a delivered
-message that the recipient never opens shows green but never paints
-the "read" ring.
+DMs use MeshCore's protocol-level ACK to confirm delivery; that is
+always on. The square on your sent bubble turns the accent colour
+once the ACK lands. If none arrives within the retries (about a
+minute) it turns amber: "unconfirmed", meaning it may still have
+arrived. Delivery acks are independent of read receipts: a delivered
+message the recipient never opens never shows the second "read"
+square.
+
+### Accept late ACKs for
+
+An unconfirmed message still turns delivered if its ACK arrives
+later, for example when the recipient was away and collects it from
+a home node's mailbox. Pick how long to keep listening: 1, 3, 7
+(default) or 30 days. The hashes are kept with the message, so
+this survives a reboot.
