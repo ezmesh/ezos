@@ -1300,11 +1300,23 @@ function screen.update()
     end
 
     if screen._pass_busy then return 0 end
+    local now = ez.system.millis()
+    local wait = 1000
     if screen.dirty and not panel_off then
-        local wait = screen.frame_interval - (ez.system.millis() - screen.last_render)
-        return wait > 0 and wait or 0
+        wait = math.min(wait, screen.frame_interval - (now - screen.last_render))
     end
-    return 1000
+    -- A screen with update() is polled every `update_ms` (def field,
+    -- default one frame); between polls the main loop is skipped.
+    if inst and inst.update then
+        local every = (inst._def and inst._def.update_ms) or screen.frame_interval
+        wait = math.min(wait, every)
+    end
+    local ss4 = mod("ezui.screensaver")
+    if ss4 and ss4.next_frame_in then
+        local w = ss4.next_frame_in(now)
+        if w then wait = math.min(wait, w) end
+    end
+    return wait > 0 and wait or 0
 end
 
 return screen

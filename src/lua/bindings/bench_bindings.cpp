@@ -432,7 +432,7 @@ static uint32_t idleRunTime(int core) {
 // under an hour.
 // @param reset  true to reset the counters after reading
 // @return { window_ms, passes, passes_per_s, waits, busy_ms, waited_ms,
-//   skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing }
+//   lua_passes, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing }
 // @end
 LUA_FUNCTION(l_bench_loop_stats) {
     bool reset = lua_toboolean(L, 1);
@@ -445,6 +445,7 @@ LUA_FUNCTION(l_bench_loop_stats) {
     lua_pushinteger(L, st.passes); lua_setfield(L, -2, "passes");
     lua_pushnumber(L, st.passes * 1e6 / windowUs); lua_setfield(L, -2, "passes_per_s");
     lua_pushinteger(L, st.waits); lua_setfield(L, -2, "waits");
+    lua_pushinteger(L, st.lua_passes); lua_setfield(L, -2, "lua_passes");
     lua_pushinteger(L, st.skip_bus); lua_setfield(L, -2, "skip_bus");
     lua_pushinteger(L, st.skip_timer); lua_setfield(L, -2, "skip_timer");
     lua_pushinteger(L, (lua_Integer)(st.busy_us / 1000)); lua_setfield(L, -2, "busy_ms");

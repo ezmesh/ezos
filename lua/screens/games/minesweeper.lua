@@ -225,6 +225,8 @@ local function cell_at(sx, sy)
 end
 
 local function on_tap(_, data)
+    -- No per-frame redraw on this screen: every input redraws itself.
+    screen_mod.invalidate()
     if game_over or type(data) ~= "table" then return end
     local r, c = cell_at(data.x, data.y)
     if not r then return end
@@ -239,6 +241,8 @@ local function on_tap(_, data)
 end
 
 local function on_long_press(_, data)
+    -- No per-frame redraw on this screen: every input redraws itself.
+    screen_mod.invalidate()
     if game_over or type(data) ~= "table" then return end
     local r, c = cell_at(data.x, data.y)
     if not r then return end
@@ -254,6 +258,8 @@ end
 -- would just whip the yellow cell highlight around the board
 -- between intentional clicks.
 local function on_touch_move(_, _data)
+    -- No per-frame redraw on this screen: every input redraws itself.
+    screen_mod.invalidate()
     if game_over then return end
     local ti = require("ezui.touch_input")
     if ti.is_locked() or ti.is_wake_event() then return end
@@ -282,9 +288,6 @@ function Minesweeper:on_exit()
     self._sub_tap, self._sub_long, self._sub_move = nil, nil, nil
 end
 
-function Minesweeper:update()
-    screen_mod.invalidate()
-end
 
 function Minesweeper:handle_key(key)
     if key.character == "q" or key.special == "ESCAPE" then return "pop" end

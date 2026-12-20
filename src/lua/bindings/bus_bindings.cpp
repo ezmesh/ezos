@@ -1,6 +1,7 @@
 // ez.bus module bindings
 // Global message bus for C++ and Lua communication
 
+#include "../../loop_pacer.h"
 #include "bus_bindings.h"
 #include "../../util/log.h"
 #include <Arduino.h>
@@ -148,6 +149,7 @@ void MessageBus::process(lua_State* L) {
     }
 
     if (toProcess.empty()) return;
+    loop_pacer::noteWork();
 
     // Process each message
     for (auto& msg : toProcess) {

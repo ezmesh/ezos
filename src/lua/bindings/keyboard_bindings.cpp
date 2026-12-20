@@ -17,6 +17,45 @@
 // External reference to the global keyboard instance
 extern Keyboard* keyboard;
 
+#include "keyboard_bindings.h"
+
+// Events read by poll() ahead of Lua. A full queue stops poll() from
+// reading more, so the driver's own queue holds the rest.
+static constexpr size_t kPrefetchSize = 16;
+static KeyEvent s_prefetch[kPrefetchSize];
+static size_t s_head = 0, s_tail = 0;
+// True when poll() has read the driver since the last ez.keyboard.read()
+// found the queue empty. read() then returns nil instead of scanning the
+// matrix over I2C a second time in the same pass.
+static bool s_polled = false;
+
+static bool prefetchPop(KeyEvent& out) {
+    if (s_tail == s_head) return false;
+    out = s_prefetch[s_tail];
+    s_tail = (s_tail + 1) % kPrefetchSize;
+    return true;
+}
+
+namespace keyboard_bindings {
+
+void poll() {
+    if (!keyboard) return;
+    s_polled = true;
+    // Drain the driver: one scan can produce several edges (chords).
+    for (;;) {
+        size_t next = (s_head + 1) % kPrefetchSize;
+        if (next == s_tail) return;
+        KeyEvent key = keyboard->read();
+        if (!key.valid) return;
+        s_prefetch[s_head] = key;
+        s_head = next;
+    }
+}
+
+bool pending() { return s_tail != s_head; }
+
+}  // namespace keyboard_bindings
+
 // Helper to push a KeyEvent as a Lua table
 static void pushKeyEvent(lua_State* L, KeyEvent key) {
     lua_newtable(L);
@@ -121,7 +160,15 @@ LUA_FUNCTION(l_keyboard_read) {
         return 1;
     }
 
-    KeyEvent key = keyboard->read();
+    KeyEvent key;
+    if (!prefetchPop(key)) {
+        if (s_polled) {
+            s_polled = false;
+            lua_pushnil(L);
+            return 1;
+        }
+        key = keyboard->read();
+    }
     if (!key.valid) {
         lua_pushnil(L);
         return 1;
@@ -155,7 +202,8 @@ LUA_FUNCTION(l_keyboard_read_blocking) {
         return 1;
     }
 
-    KeyEvent key = keyboard->readBlocking(timeout);
+    KeyEvent key;
+    if (!prefetchPop(key)) key = keyboard->readBlocking(timeout);
     if (!key.valid) {
         lua_pushnil(L);
         return 1;

@@ -249,9 +249,6 @@ function Sudoku:on_enter()
     generate()
 end
 
-function Sudoku:update()
-    screen_mod.invalidate()
-end
 
 function Sudoku:handle_key(key)
     if key.character == "q" or key.special == "ESCAPE" then return "pop" end

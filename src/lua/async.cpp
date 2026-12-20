@@ -3,6 +3,7 @@
 #include "../config.h"
 #include "../util/rle.h"
 #include "../util/log.h"
+#include "../loop_pacer.h"
 #include "../hardware/sd_manager.h"
 #include <Arduino.h>
 #include <SD.h>
@@ -607,6 +608,7 @@ void AsyncIO::processResults() {
     Result result;
 
     while (xQueueReceive(_resultQueue, &result, 0) == pdTRUE) {
+        loop_pacer::noteWork();
         if (result.coroRef == LUA_NOREF) {
             if (result.data) free(result.data);
             if (result.jsonString) free(result.jsonString);
