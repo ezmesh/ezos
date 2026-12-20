@@ -504,7 +504,7 @@ recent, hop clamped to 3, angle from the pubkey), a packet animation from
 the `mesh/packet` bus (display only, subscribed while active), clock/date,
 node count and `direct_messages` unread, and a full-screen beam sweep every
 10 min for burn-in. Colours are theme tokens. Redraw is paced by
-`wants_frame()` (1 fps idle, 8 fps while animating); `screen.update()` only
+`wants_frame()` (2 fps idle, 15 fps while animating); `screen.update()` only
 sets `dirty` when it is due. Test: `require("ezui.screensaver").start()` /
 `.begin_sweep()` from the remote tool; any input stops it.
 
@@ -657,8 +657,10 @@ task between init steps and on every `ez.bench.mark` in `boot.lua`; it
 stops at the first Lua `ez.display.flush()`. Never render from another
 core: LoRa and SD share the display's SPI bus. The Desktop
 calls `ez.display.draw_contours("desk")` when `wall_anim` is on and
-requests redraws every 80 ms while it is the top screen and the idle
-ladder is at stage 0. Timing: `ez.display.contour_stats()`.
+requests redraws at pref `wall_fps` (1..12, default 8) while it is the
+top screen and the idle ladder is at stage 0. The drift speed is fixed
+(`millis() / 12`, shared with the splash via `contours::wallpaperTimeMs`);
+`wall_fps` only changes smoothness. Timing: `ez.display.contour_stats()`.
 ## Display flush
 
 `Display::flush()` (`src/hardware/display.cpp`) sends the 320x240 PSRAM
@@ -1719,8 +1721,9 @@ Apps -> Calculator (`lua/screens/apps/calculator.lua`) uses the bounded,
 non-executable recursive-descent parser in `lua/util/calculator.lua`.
 `evaluate(source, ans)` returns a number or `nil, error`; `format(number)`
 uses 12 significant digits. Limits: 256 input bytes, 32 recursive levels.
-The screen is `text_entry = true`; its button-derived keypad reserves
-Up/Down for session history and Left/Right for key selection. Typing
+The screen is `text_entry = true`; its button-derived keypad is a
+6-column grid: arrows move between keys, and Alt+Up/Down (or Up from the
+top row, Down from the bottom row) walk session history. Typing
 selects equals so Enter evaluates. History and `ans` die on screen exit.
 Host tests: `lua tools/tests/calculator.lua`. No new bindings or prefs.
 
