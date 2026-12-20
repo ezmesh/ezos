@@ -1658,3 +1658,18 @@ Priority is ascending bounds area, descending max zoom, then path. Picker
 selection supplies initial bounds and saved-view key; zoom limits span all
 archives. Indexes and labels remain resident per archive (RAM-limited).
 No format, binding or preference changes.
+
+### Charging repeater (issue #266)
+
+`ChargingTrend` in `src/util/charging_trend.h` is the shared charging estimator.
+`processLuaTimers` samples 16 ADC reads every 30 s; seven samples span 3 min,
+requiring >=4.1 V and no >15 mV window decline. A >15 mV adjacent fall resets
+confirmation. `ez.system.is_charging()` returns this cached state for the
+battery indicator, power service and `services.repeater`. This remains a
+heuristic, including possible false positives on a full unplugged battery.
+NVS `repeat_mode` is off/charging/always (default off). The mesh loop applies
+the policy before each radio update; `ez.mesh.repeater([enabled])` returns active and relayed queue count.
+Off gates flood/raw forwarding and cancels pending tagged radio relays without
+canceling user messages. In-flight transmissions cannot be recalled. ADVERT
+role follows active mode on the next ordinary announcement. Host test:
+`c++ -std=c++11 tools/tests/charging_trend.cpp -o /tmp/trend && /tmp/trend`.

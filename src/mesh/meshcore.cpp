@@ -420,6 +420,7 @@ void MeshCore::handleGroupTextPacket(const MeshPacket& packet, const RxMetadata&
 
 void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanKey,
                                    uint32_t lanDelayMs) {
+    if (!_repeaterMode) return;
     // Add our hash to path and rebroadcast
     MeshPacket rebroadcast = packet;
 
@@ -468,6 +469,7 @@ bool MeshCore::checkAndMarkSeen(const MeshPacket& packet) {
 }
 
 void MeshCore::forwardDirect(const MeshPacket& packet) {
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     // DIRECT path holds the remaining hops; the first entry is the next
     // relay. Only the named relay strips itself off and retransmits.
     uint8_t hs = packet.pathHashSize ? packet.pathHashSize : 1;
@@ -496,8 +498,9 @@ void MeshCore::processRebroadcasts() {
     uint8_t lanBuf[MeshPacket::MAX_SIZE];
     size_t lanLen = 0;
     while (_lanTx.popDue(now, lanBuf, lanLen)) {
-        if (_radio.queueSend(lanBuf, lanLen) == RadioResult::OK) {
+        if (_radio.queueSend(lanBuf, lanLen, true) == RadioResult::OK) {
             _txCount++;
+            _relayCount++;
         }
     }
 
@@ -505,9 +508,10 @@ void MeshCore::processRebroadcasts() {
     while (it != _pendingRebroadcasts.end()) {
         if (now >= it->sendAt) {
             // Use queued send for throttling (respects radio queue)
-            RadioResult result = _radio.queueSend(it->data, it->len);
+            RadioResult result = _radio.queueSend(it->data, it->len, true);
             if (result == RadioResult::OK) {
                 _txCount++;
+            _relayCount++;
             }
             it = _pendingRebroadcasts.erase(it);
         } else {
@@ -517,6 +521,7 @@ void MeshCore::processRebroadcasts() {
 }
 
 void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
+    if (!_repeaterMode) return;
     // Drop new arrivals when full; preserve already scheduled packets.
     if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     if (!data || len == 0 || len > MeshPacket::MAX_SIZE) {

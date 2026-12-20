@@ -46,6 +46,20 @@ end
 
 function PowerSettings:build(state)
     local content = {}
+    local repeater = require("services.repeater")
+    local modes = { "off", "charging", "always" }
+    content[#content + 1] = ui.button("Repeater: " .. repeater.mode(), {
+        on_press = function()
+            local current = repeater.mode()
+            local index = 1
+            for i, mode in ipairs(modes) do if mode == current then index = i end end
+            local result, err = repeater.set_mode(modes[index % #modes + 1])
+            if not result then require("services.notifications").post({ title = err, source = "system" }) end
+            self:set_state({})
+        end,
+    })
+    content[#content + 1] = ui.text_widget("Charging needs 3 min of stable voltage. Always uses battery.", { wrap = true })
+
 
     content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
         ui.text_widget("Current tier: " .. tier_label(),

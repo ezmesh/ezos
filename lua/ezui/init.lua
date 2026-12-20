@@ -127,6 +127,7 @@ function ui.start(opts)
         -- Mesh networking update
         if now - mesh_last >= mesh_interval then
             if ez.mesh.is_initialized() then
+                require("services.repeater").update()
                 ez.mesh.update()
             end
             mesh_last = now

@@ -441,7 +441,13 @@ bool Radio::checkTxComplete() {
     return false;  // Still transmitting
 }
 
-RadioResult Radio::queueSend(const uint8_t* data, size_t len) {
+void Radio::cancelRelays() {
+    for (auto it = _txQueue.begin(); it != _txQueue.end();) {
+        if (it->relay) it = _txQueue.erase(it); else ++it;
+    }
+}
+
+RadioResult Radio::queueSend(const uint8_t* data, size_t len, bool relay) {
     if (!_initialized) return RadioResult::ERROR_INIT;
     if (len == 0 || len > 255) return RadioResult::ERROR_PARAM;
 
@@ -454,6 +460,7 @@ RadioResult Radio::queueSend(const uint8_t* data, size_t len) {
     memcpy(pkt.data, data, len);
     pkt.len = len;
     pkt.queuedAt = millis();
+    pkt.relay = relay;
 
     _txQueue.push_back(pkt);
     return RadioResult::OK;
