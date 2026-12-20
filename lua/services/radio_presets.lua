@@ -20,6 +20,9 @@
 -- console/src/nvs/radio_presets.ts mirrors this list; the console test
 -- (src/nvs/radio_presets.test.ts) parses this file and fails on drift.
 
+--- @field PRESETS
+--- Array of presets { id, label, freq, bw, sf, cr, path_hash?, region? }. This module returns the array itself; use services.radio_params.PRESETS.
+
 return {
     { id = "nl", label = "Netherlands", freq = 869.618, bw = 62.5, sf = 7, cr = 5, path_hash = 2, region = "nl" },
     { id = "australia", label = "Australia", freq = 915.8, bw = 250, sf = 10, cr = 5, path_hash = 2 },
