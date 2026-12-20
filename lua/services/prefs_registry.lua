@@ -36,6 +36,8 @@ local ENTRIES = {
       description = "LoRa coding rate (4/x)" },
     { key = "path_hash", type = "string", default = "2", options = { "1", "2", "3" },
       description = "Path hash bytes per hop for packets we originate" },
+    { key = "radio_preset", type = "string", default = "",
+      description = "Id of the last radio preset applied (services/radio_presets.lua)" },
     { key = "region", type = "string", default = "nl",
       description = "Default flood scope (MeshCore region); * = unscoped" },
     { key = "repeat_mode", type = "string", default = "off", options = { "off", "charging", "always" }, description = "Mesh repeater power gate" },

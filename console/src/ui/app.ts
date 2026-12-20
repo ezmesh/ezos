@@ -13,7 +13,8 @@ import {
 import { fetchReleases, pickImages, isSigned, type Release } from "../github/releases";
 import { makeState, buildSeedValues, describeInputRoutes, type AppState, type Variant } from "./state";
 import { encodeNvsImage } from "../nvs/encoder";
-import { validateKeyMap, validateRegion, MESHCORE_NL } from "../nvs/schema";
+import { validateKeyMap, validateRegion } from "../nvs/schema";
+import { RADIO_PRESETS, presetPrefs } from "../nvs/radio_presets";
 import {
     Flasher,
     downloadBinary,
@@ -224,7 +225,6 @@ export class App {
 
         bindText("#f-nodename", "nodename");
         bindText("#f-callsign", "callsign");
-        bindSelect("#f-region", "radio_freq_mhz");
         bindSelect("#f-throttle", "tx_throttle_ms", true);
         bindSelect("#f-bw", "radio_bw");
         bindSelect("#f-sf", "radio_sf");
@@ -236,8 +236,10 @@ export class App {
             input.setCustomValidity(err ?? "");
             if (!err) w.region = input.value.trim();
         });
-        this.root.querySelector<HTMLButtonElement>("#f-nl-preset")?.addEventListener("click", () => {
-            Object.assign(w, MESHCORE_NL);
+        this.root.querySelector<HTMLSelectElement>("#f-preset")?.addEventListener("change", (e) => {
+            const p = RADIO_PRESETS.find((r) => r.id === (e.target as HTMLSelectElement).value);
+            if (!p) return; // "Custom" keeps the current values
+            Object.assign(w, presetPrefs(p));
             this.render();
         });
         bindText("#f-wifi-ssid", "wifi_ssid");
