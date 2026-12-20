@@ -71,23 +71,15 @@ local function tx_throttle_index_for(ms)
     return best_i
 end
 
--- Radio band presets. Mirrors the four entries the onboarding wizard
--- offers (screens/onboarding/region.lua) so changing the band post-
--- onboarding doesn't require running the wizard again. Keep the two
--- lists in sync if you add a new region; the wizard hard-codes them
--- because it needs them before this screen module is loaded.
-local BAND_PRESETS = {
-    { label = "EU 869 MHz", mhz = 869.618 },
-    { label = "US 915 MHz", mhz = 906.875 },
-    { label = "AS 433 MHz", mhz = 433.000 },
-    { label = "AU 915 MHz", mhz = 915.000 },
-}
-
-local function band_index_for(mhz)
-    for i, p in ipairs(BAND_PRESETS) do
-        if math.abs(p.mhz - mhz) < 0.01 then return i end
+-- Index of the active radio preset in the dropdown. The list is every
+-- entry of services/radio_presets.lua followed by "Custom"; Custom is
+-- selected when the saved values match no preset.
+local function preset_dropdown_index()
+    local id = radio_params.current_preset()
+    for i, p in ipairs(radio_params.PRESETS) do
+        if p.id == id then return i end
     end
-    return 1
+    return #radio_params.PRESETS + 1
 end
 
 -- Preset choices kept explicit so the UI label and stored ms value can't
@@ -129,7 +121,6 @@ function Radio.initial_state()
     -- Stored as string -- ez.storage.set_pref(float) routes through
     -- putFloat which lands as a NVS blob the read-back path can't
     -- decode, so the wizard stringifies and we follow suit.
-    local saved_mhz = tonumber(ez.storage.get_pref("radio_freq_mhz", "")) or 0
     local saved_profile = ez.storage.get_pref(PREF_RADIO_PROFILE, "meshcore")
     local saved_tx = tonumber(ez.storage.get_pref(PREF_TX_THROTTLE, 0)) or 0
     return {
@@ -138,7 +129,7 @@ function Radio.initial_state()
         -- we remember the choice so flipping the toggle back on restores
         -- the same interval rather than forcing a re-pick.
         preset_idx   = preset_index_for(saved),
-        band_idx     = (saved_mhz > 0) and band_index_for(saved_mhz) or 1,
+        radio_idx    = preset_dropdown_index(),
         profile_idx  = profile_index_for(saved_profile),
         tx_idx       = tx_throttle_index_for(saved_tx),
         last_action  = nil,  -- "Sent" / "Saved" transient feedback
@@ -157,28 +148,31 @@ end
 function Radio:build(state)
     local content = {}
 
-    -- Section: Band picker. Switching here applies the new frequency
-    -- to the radio immediately so the user gets feedback (mesh
-    -- briefly drops + re-tunes) and persists `radio_freq_mhz` so
-    -- boot.lua restores the choice on the next cold start.
+    -- Section: Preset picker. A preset writes frequency, BW, SF, CR and
+    -- (where the source defines them) path hash size and region, applies
+    -- them to the radio immediately and persists them for the next boot.
+    -- "Custom" is only a display state: it is shown when the saved values
+    -- match no preset, and choosing it changes nothing.
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Band", { color = "ACCENT", font = "ark12" })
+        ui.text_widget("Preset", { color = "ACCENT", font = "ark12" })
     )
 
     do
-        local band_labels = {}
-        for _, p in ipairs(BAND_PRESETS) do
-            band_labels[#band_labels + 1] = p.label
+        local labels = {}
+        for _, p in ipairs(radio_params.PRESETS) do
+            labels[#labels + 1] = p.label
         end
+        labels[#labels + 1] = "Custom"
+        state.radio_idx = preset_dropdown_index()
         content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-            ui.dropdown(band_labels, {
-                value = state.band_idx,
+            ui.dropdown(labels, {
+                value = state.radio_idx,
                 on_change = function(idx)
-                    local preset = BAND_PRESETS[idx]
+                    local preset = radio_params.PRESETS[idx]
                     if not preset then return end
-                    state.band_idx = idx
-                    radio_params.set("freq", preset.mhz)
-                    state.last_action = "Band: " .. preset.label
+                    if radio_params.apply_preset(preset.id) then
+                        state.last_action = "Preset: " .. preset.label
+                    end
                     self:set_state({})
                 end,
             })
@@ -187,9 +181,11 @@ function Radio:build(state)
 
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(
-            "All nodes in your mesh must use the same band. " ..
-            "Switching here re-tunes the radio immediately and the " ..
-            "choice persists across reboots.",
+            "Suggested settings from the official MeshCore tool. All " ..
+            "nodes in your mesh must use the same frequency, bandwidth, " ..
+            "SF and CR. Picking one re-tunes the radio immediately and " ..
+            "persists across reboots; check which one your local " ..
+            "community uses.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }
         )
     )
@@ -201,18 +197,6 @@ function Radio:build(state)
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
         ui.text_widget("MeshCore settings", { color = "ACCENT", font = "ark12" })
     )
-    content[#content + 1] = ui.list_item({
-        title = "Apply MeshCore NL preset",
-        subtitle = radio_params.is_nl() and "Active: 869.618 / 62.5 / SF7 / CR5"
-            or "869.618 MHz, BW 62.5, SF7, CR 4/5, hash 2, nl",
-        on_press = function()
-            radio_params.apply_nl_preset()
-            state.band_idx = band_index_for(radio_params.NL_PRESET.freq)
-            state.last_action = "MeshCore NL preset applied"
-            self:set_state({})
-        end,
-    })
-
     local function picker(label, values, fmt, field, current)
         local labels, idx = {}, 1
         for i, v in ipairs(values) do

@@ -2,8 +2,8 @@
 // for the current state, with callbacks back into the controller.
 
 import { el } from "./dom";
+import { RADIO_PRESETS, presetFor } from "../nvs/radio_presets";
 import {
-    REGIONS,
     TX_THROTTLES,
     TIMEZONES,
     ACCENT_PRESETS,
@@ -306,20 +306,15 @@ export function renderWizard(s: AppState): HTMLElement {
         maxlength: 16,
         placeholder: "(optional)",
     });
-    const region = el(
-        "select",
-        { id: "f-region" },
-        REGIONS.map((r) =>
-            el(
-                "option",
-                {
-                    value: r.freq,
-                    selected: w.radio_freq_mhz === r.freq,
-                },
-                [r.label],
-            ),
+    const curPreset = presetFor(w);
+    const preset = el("select", { id: "f-preset" }, [
+        el("option", { value: "custom", selected: curPreset === null }, ["Custom"]),
+        ...RADIO_PRESETS.map((r) =>
+            el("option", { value: r.id, selected: curPreset === r.id }, [
+                `${r.label} - ${r.freq} MHz, BW ${r.bw}, SF${r.sf}, CR 4/${r.cr}`,
+            ]),
         ),
-    );
+    ]);
     const opt = (id: string, values: string[], cur: string, fmt: (v: string) => string) =>
         el("select", { id }, values.map((v) => el("option", { value: v, selected: v === cur }, [fmt(v)])));
     const bw = opt("f-bw", PREF_BY_KEY.get("radio_bw")!.options!, w.radio_bw, (v) => `${v} kHz`);
@@ -333,9 +328,6 @@ export function renderWizard(s: AppState): HTMLElement {
         maxlength: 30,
         placeholder: "(empty = unscoped)",
     });
-    const nlPreset = el("button", { type: "button", id: "f-nl-preset", class: "btn" }, [
-        "Use MeshCore NL settings",
-    ]);
     const throttle = el(
         "select",
         { id: "f-throttle" },
@@ -443,14 +435,9 @@ export function renderWizard(s: AppState): HTMLElement {
         ]),
         section("Mesh radio", [
             field(
-                "Region",
-                region,
-                "Sets the LoRa carrier frequency. Picking the wrong region is illegal in most countries.",
-            ),
-            field(
                 "Preset",
-                nlPreset,
-                "Dutch MeshCore community: 869.618 MHz, BW 62.5, SF7, CR 4/5, 2-byte path hash, region nl.",
+                preset,
+                "Suggested settings from the official MeshCore tool (config.meshcore.io). Pick the one your local community uses; the wrong band can be illegal in your country. Editing a value below switches this to Custom.",
             ),
             field("Bandwidth", bw),
             field("Spreading factor", sf),

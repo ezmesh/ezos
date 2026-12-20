@@ -1590,9 +1590,25 @@ Firmware defaults (`src/config.h`) are the Dutch MeshCore set: 869.618
 MHz, BW 62.5, SF7, CR 4/5. On the T-Deck `services/radio_params.lua`
 owns the string prefs `radio_freq_mhz`, `radio_bw`, `radio_sf`,
 `radio_cr`, `path_hash` and `region` (`*` = unscoped), applies them at
-boot (BW/SF/CR only under the MeshCore profile) and offers the NL
-preset used by Settings > Radio and the console flasher
-(`MESHCORE_NL` in `console/src/nvs/schema.ts`).
+boot (BW/SF/CR only under the MeshCore profile) and offers the preset
+list used by Settings > Radio, the onboarding region step and the
+console flasher. See "Radio presets" below.
+
+### Radio presets
+
+`lua/services/radio_presets.lua` is the preset list (id, label, freq,
+bw, sf, cr, optional path_hash / region). It is the official MeshCore
+tool's "suggested radio settings" (https://config.meshcore.io/, loaded
+from https://api.meshcore.nz/api/v1/config), minus entries it marks
+Deprecated; the file header records the source and the one deviation
+(`nl` also sets path hash 2 and region nl). Never add a preset without
+a primary source URL, and never invent fields: omit what the source does
+not set. `radio_params.apply_preset(id)` writes the prefs (and
+`radio_preset`, the last applied id, which disambiguates presets with
+equal values), `preset_for(values)` / `current_preset()` return the
+matching id or nil ("Custom"). `console/src/nvs/radio_presets.ts`
+mirrors the list; `npm test` in `console/` parses the Lua file and fails
+on drift, so change both together. Docs list: `lua/docs/manual/settings.md`.
 
 ### Region scopes (transport codes)
 
