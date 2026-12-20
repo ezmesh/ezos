@@ -1558,3 +1558,7 @@ completed TX add RadioLib estimated airtime, split across minute boundaries.
 MeshCore type/hop counts before authentication/deduplication. Tools ->
 Radio monitor renders graphs and counts. No prefs, traffic or persisted data.
 RSSI can include in-progress packets; airtime excludes undecoded traffic.
+
+The fixed Lua system timer pool has 32 slots; boot services can exceed the
+old 16-slot capacity before UI startup. The radio monitor uses screen update
+callbacks and allocates no timers.
