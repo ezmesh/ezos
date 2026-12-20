@@ -989,14 +989,16 @@ before the first `WiFi.begin()` should be aware of the constraint.
 
 ## Documentation
 
-Two doc surfaces under `docs/`:
+The docs site (https://ezme.sh) is generated in CI by
+`.github/workflows/docs.yml` and deployed from `main`; the generated
+`docs/api/`, `docs/manual/` and site HTML are git-ignored, not committed.
 
-- `docs/manual/` -- user-facing manual (hand-written prose + generated
-  HTML). Covers what the device does, how to use each app, where to find
-  settings.
+- `docs/manual/` -- user manual. Generated references (menu, settings,
+  maps) as Markdown + HTML; the hand-written guides from
+  `lua/docs/manual/` are rendered to HTML only, since they already ship
+  in firmware.
 - `docs/api/` -- Lua API reference, **generated from C++ binding
-  annotations** by `tools/generate_lua_docs.py`. Do not hand-edit;
-  overwritten on next regen.
+  annotations** by `tools/generate_lua_docs.py`.
 
 ### Annotation conventions
 
@@ -1034,12 +1036,15 @@ python -m pip install -r tools/requirements-docs.txt
 python tools/generate_lua_docs.py
 ```
 
-Writes Markdown + HTML to `docs/api/` and `docs/manual/`, plus the
-landing page, technical-note HTML, `docs/CNAME`, and shared `docs/assets/`.
-Templates, CSS and JavaScript live under `tools/docs_site/`; edit those
-sources and regenerate. Generated output is committed and checked in CI.
-The header date is the latest changelog release date, not the build time.
-The site is deployed at https://ezme.sh with root-relative web links.
+Writes the Markdown references to `docs/api/` and `docs/manual/`. With
+`markdown` installed (`tools/requirements-docs.txt`) it also builds the
+HTML site: page HTML, landing page, technical-note HTML, `docs/CNAME` and
+`docs/assets/`; without it, it writes Markdown only and says so.
+Templates, CSS and JavaScript live under `tools/docs_site/`. Output is
+git-ignored; CI rebuilds on pushes to `main` and again after the
+"Main Branch Artifacts" release workflow, so the header shows the version
+just released. The header date is the latest dated changelog release.
+The site uses root-relative web links.
 
 Verify with `python tools/check_docs_links.py` after building the console
 (`cd console && npm ci && npm run build`). Serve `docs/` at the local root
@@ -1072,9 +1077,9 @@ reference). Both render through `lua/ezui/markdown.lua`.
 Source-of-truth split:
 - `lua/docs/manual/` -- hand-authored, embedded in firmware. Edit
   directly; the embedder picks up on next `pio run`.
-- `docs/manual/` and `docs/api/` -- auto-generated. Do not hand-edit;
-  deployed to GitHub Pages and meant to be copied to SD for on-device
-  reference reading.
+- `docs/manual/` and `docs/api/` -- auto-generated, git-ignored. The
+  Markdown there is meant to be copied to SD for on-device reference
+  reading; it holds only generated references, not the embedded guides.
 
 ## Key components
 
