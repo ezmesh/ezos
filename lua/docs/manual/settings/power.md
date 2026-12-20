@@ -38,6 +38,21 @@ press a key, touch the screen, a message arrives, or something animates
 half a second after. Radio, WiFi and USB keep working at either speed.
 Turn it off if something feels slower than it should.
 
+## Sleep CPU when screen off
+
+Experimental and off by default. After the screen has turned itself off
+(Display > screen off delay), the processor sleeps between tasks instead
+of waiting awake. It only sleeps while:
+
+- USB is not connected to a computer (USB stops during sleep),
+- WiFi is off,
+- GPS is off and no sound is playing or recording.
+
+Incoming messages, a touch and the trackball wake it at once. The
+keyboard cannot wake it by itself: key presses are checked at least
+every 50 ms, so the first key after the screen went off can take that
+long.
+
 ## Surfacing
 
 - The status bar gains a small "lp" tag in Frugal and "LP" in

@@ -146,6 +146,11 @@ public:
     bool isReceiving() const { return _receiving; }
     bool isBusy() const;
 
+    // Raise the DIO1 flag by hand when the pin is high. Light sleep
+    // (loop_pacer) wakes on the DIO1 level, and the edge that would have
+    // fired onInterrupt() can be lost while the CPU sleeps.
+    void recheckIrqPin();
+
     // Sleep/wake
     RadioResult sleep();
     RadioResult wake();

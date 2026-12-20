@@ -23,6 +23,7 @@ function PowerSettings.initial_state()
         always_normal = power.always_normal_on(),
         force_surv    = power.force_survival_on(),
         cpu_low       = power.cpu_idle_low_on(),
+        light_sleep   = power.light_sleep_on(),
     }
 end
 
@@ -130,6 +131,24 @@ function PowerSettings:build(state)
         ui.text_widget(
             "Run the CPU at 80 MHz while nothing is happening and at " ..
             "240 MHz for input, drawing and games. On by default.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
+    )
+
+    -- ---- Light sleep while the screen is off ----
+    content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
+        ui.toggle("Sleep CPU when screen off", state.light_sleep, {
+            on_change = function(v)
+                power.set_light_sleep(v)
+                self:set_state({ light_sleep = v })
+            end,
+        })
+    )
+    content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
+        ui.text_widget(
+            "Experimental, off by default. Once the screen has turned " ..
+            "itself off, the CPU sleeps between tasks. Only works with " ..
+            "USB unplugged, WiFi and GPS off. Keys can take up to 50 ms " ..
+            "to wake it; messages still arrive.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 

@@ -81,6 +81,10 @@ void IRAM_ATTR Radio::onInterrupt() {
 Radio::Radio() {
 }
 
+void Radio::recheckIrqPin() {
+    if (_initialized && digitalRead(LORA_IRQ) == HIGH && !_rxFlag) onInterrupt();
+}
+
 Radio::~Radio() {
     if (_radio) {
         delete _radio;

@@ -521,6 +521,27 @@ wait otherwise. APB stays 80 MHz, so SPI, I2C, UART, USB serial, WiFi
 and esp_timer are unaffected. `ez.bench.loop_stats()` reports
 `low_clock_pct` and `clock_switches`; `ez.system.get_cpu_mhz()`.
 
+Light sleep (issue #309 step 2, pref `light_sleep`, default **off**,
+Settings > Power > Sleep CPU when screen off): `screen.update()` calls
+`ez.system.set_light_sleep(true)` only at idle stage 3 (panel off --
+LEDC backlight PWM stops in light sleep, so any other brightness would
+flicker) with GPS off, no audio playing and no wakelock. `loop_pacer::
+wait()` then calls `esp_light_sleep_start()` (cap `kSleepMaxMs` = 50,
+min `kSleepMinMs` = 15: entry/exit overhead with PSRAM and CPU
+power-down makes shorter requests fail with
+`ESP_ERR_SLEEP_TOO_SHORT_SLEEP_DURATION`) unless USB is connected to a
+host (`HWCDC::isConnected()`; USB-Serial-JTAG stops in light sleep), WiFi
+is on or the radio is transmitting. Wake: timer, SX1262 DIO1 (high),
+GT911 INT (idles low, wakes high), trackball lines (wake on any change;
+click wakes low). Wake pins get their interrupt disabled while armed and
+their edge interrupt type restored after (a level interrupt left enabled
+trips the interrupt watchdog), and `Radio::recheckIrqPin()` raises the
+DIO1 flag in case the edge was lost. Known gap: the keyboard has no
+interrupt line (KB_INT reads low), so keys are only seen on the next
+timed wake. `ez.bench.light_sleep_ignore_usb(ms)` lets the path run with
+the remote tool attached; `ez.bench.loop_stats()` reports `sleeps`,
+`slept_pct`, wake causes, `sleep_errors` and why waits did not sleep.
+
 Two prefs gate the policy from settings:
 - `pwr_always_norm` -- pin to normal regardless of battery.
 - `pwr_force_surv` -- pin to survival regardless of battery.

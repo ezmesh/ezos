@@ -35,6 +35,7 @@ local function ladder_prefs(now)
         _ladder.timeout = tonumber(ez.storage.get_pref("ss_timeout", 0)) or 0
         _ladder.autodim = (ez.storage.get_pref("ss_autodim", "1") == "1")
         _ladder.off_delay = tonumber(ez.storage.get_pref("disp_off_delay", 5)) or 5
+        _ladder.light_sleep = ez.storage.get_pref("light_sleep", "0") == "1"
     end
     return _ladder
 end
@@ -1267,6 +1268,24 @@ function screen.update()
                     screen.idle_stage = 1
                 end
             end
+        end
+    end
+
+    -- Light sleep (issue #309, pref `light_sleep`, default off) is only
+    -- offered while the panel is off: LEDC backlight PWM stops in light
+    -- sleep, so at any brightness other than 0 the panel would flicker.
+    -- GPS UART data and audio would also be lost while asleep.
+    do
+        local want = false
+        if panel_off and _ladder.light_sleep then
+            local gps = mod("services.gps")
+            want = not (gps and gps.is_enabled())
+                and not (ez.audio and ez.audio.is_playing and ez.audio.is_playing())
+                and not _wakelocks_held()
+        end
+        if want ~= screen._light_sleep and ez.system.set_light_sleep then
+            screen._light_sleep = want
+            ez.system.set_light_sleep(want)
         end
     end
 
