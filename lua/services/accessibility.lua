@@ -73,13 +73,14 @@ local function pref_on(key)
     return v == true or tonumber(v) == 1
 end
 
--- Parse a key_map string. Grammar (whitespace-separated tokens):
---   [v1] <src>=<dst> ...
--- <src> is one printable ASCII character (the key that still works).
--- <dst> is one printable ASCII character, or a target name from
--- KEY_MAP_TARGETS (case-insensitive). A letter <src> matches both cases.
--- Returns (map, nil) or (nil, error_string). An empty or nil string
--- yields an empty map.
+--- Parse a key_map string. Grammar (whitespace-separated tokens):
+---   [v1] <src>=<dst> ...
+--- <src> is one printable ASCII character (the key that still works).
+--- <dst> is one printable ASCII character, or a target name from
+--- KEY_MAP_TARGETS (case-insensitive). A letter <src> matches both cases.
+--- Returns (map, nil) or (nil, error_string). An empty or nil string
+--- yields an empty map.
+--- @function parse_key_map(s)
 function M.parse_key_map(s)
     local map = {}
     if s == nil or s == "" then return map end
@@ -121,7 +122,8 @@ function M.parse_key_map(s)
     return map
 end
 
--- Re-read every pref and push the hardware-facing ones into C++.
+--- Re-read every pref and push the hardware-facing ones into C++.
+--- @function apply()
 function M.apply()
     cfg.touch_off = pref_on(M.PREF_TOUCH_OFF)
     cfg.tb_off    = pref_on(M.PREF_TB_OFF)
@@ -156,10 +158,11 @@ function M.apply()
     latch_alt, latch_shift = false, false
 end
 
--- Persist one pref and re-apply. Booleans are stored as integer 0/1,
--- the same shape the flasher seeds. The key is removed first so a value
--- of a different NVS type (the flasher writes int8, set_pref writes
--- int32) can't survive alongside the new one.
+--- Persist one pref and re-apply. Booleans are stored as integer 0/1,
+--- the same shape the flasher seeds. The key is removed first so a value
+--- of a different NVS type (the flasher writes int8, set_pref writes
+--- int32) can't survive alongside the new one.
+--- @function set(key, value)
 function M.set(key, value)
     if type(value) == "boolean" then value = value and 1 or 0 end
     if ez.storage.remove_pref then ez.storage.remove_pref(key) end
@@ -167,13 +170,24 @@ function M.set(key, value)
     M.apply()
 end
 
+--- Return whether touch input is disabled in the applied configuration.
+--- @function touch_off()
 function M.touch_off()  return cfg.touch_off end
+--- Return whether physical trackball input is disabled.
+--- @function trackball_off()
 function M.trackball_off() return cfg.tb_off end
+--- Return whether one-shot hardware modifiers are enabled.
+--- @function sticky()
 function M.sticky() return cfg.sticky end
+--- Return the saved navigation mode: auto, off, wasd or ijkl.
+--- @function nav_setting()
 function M.nav_setting() return cfg.nav end
+--- Return the configured toast duration in seconds (-1 default, 0 persistent).
+--- @function toast_secs()
 function M.toast_secs() return cfg.toast end
 
--- Name of the navigation preset in effect, or nil.
+--- Name of the navigation preset in effect, or nil.
+--- @function nav_preset()
 function M.nav_preset()
     if cfg.nav == "auto" then
         return cfg.tb_off and "wasd" or nil
@@ -214,10 +228,11 @@ local function retarget(key, target)
     return k
 end
 
--- First input stage, applied to every key straight after
--- ez.keyboard.read(): key_map remapping and Lua-side one-shot
--- modifiers. Returns the (possibly new) key, or nil when the key was
--- consumed (e.g. it latched a modifier).
+--- First input stage, applied to every key straight after
+--- ez.keyboard.read(): key_map remapping and Lua-side one-shot
+--- modifiers. Returns the (possibly new) key, or nil when the key was
+--- consumed (e.g. it latched a modifier).
+--- @function translate_raw(key)
 function M.translate_raw(key)
     if key.character and next(cfg.key_map) then
         local ch = key.character
@@ -249,10 +264,11 @@ function M.translate_raw(key)
     return key
 end
 
--- Second stage, applied just before focus routing: navigation keys.
--- Only bare (unmodified) letters are translated, and never while a text
--- field is being edited or on screens that declare `text_entry = true`
--- (raw-typing screens such as the text editor and terminal).
+--- Second stage, applied just before focus routing: navigation keys.
+--- Only bare (unmodified) letters are translated, and never while a text
+--- field is being edited or on screens that declare `text_entry = true`
+--- (raw-typing screens such as the text editor and terminal).
+--- @function translate_nav(key, inst)
 function M.translate_nav(key, inst)
     local preset = M.nav_preset()
     if not preset or not key.character or key.alt or key.ctrl or key.shift then
@@ -266,9 +282,10 @@ function M.translate_nav(key, inst)
     return retarget(key, target)
 end
 
--- Short status-bar tag: "nav" while a navigation preset is active, plus
--- the letters of any latched modifier (A = Alt, S = Shift, Y = Sym).
--- Returns nil when there is nothing to show.
+--- Short status-bar tag: "nav" while a navigation preset is active, plus
+--- the letters of any latched modifier (A = Alt, S = Shift, Y = Sym).
+--- Returns nil when there is nothing to show.
+--- @function status_tag()
 function M.status_tag()
     local parts = ""
     if M.nav_preset() then parts = "nav" end
@@ -286,5 +303,24 @@ function M.status_tag()
     if parts == "" then return nil end
     return parts
 end
+
+
+--- @pref touch_off
+--- Integer 0/1, default 0: disable touchscreen.
+
+--- @pref tb_off
+--- Integer 0/1, default 0: disable trackball.
+
+--- @pref nav_keys
+--- auto (default), off, wasd or ijkl navigation preset.
+
+--- @pref key_map
+--- Remap grammar v1 SRC=DST tokens; default empty.
+
+--- @pref sticky_mods
+--- Integer 0/1, default 0: one-shot hardware modifiers.
+
+--- @pref toast_secs
+--- Integer seconds: -1 default, 0 persistent, positive timeout.
 
 return M

@@ -19,8 +19,9 @@ M.MAX          = 32                    -- total stashed entries
 M.MAX_PER_HASH = 8                     -- entries sharing one src_hash
 M.TTL_MS       = 48 * 3600 * 1000      -- 48 hours
 
--- Create an empty buffer. Entries are keyed by a monotonic id so callers
--- can remove individual entries while iterating a snapshot of ids.
+--- Create an empty buffer. Entries are keyed by a monotonic id so callers
+--- can remove individual entries while iterating a snapshot of ids.
+--- @function new()
 function M.new()
     return { entries = {}, next_id = 1, count = 0 }
 end
@@ -33,7 +34,8 @@ local function remove(buf, id)
 end
 M.remove = remove
 
--- Drop entries older than TTL_MS relative to now_ms.
+--- Drop entries older than TTL_MS relative to now_ms.
+--- @function prune(buf, now_ms)
 function M.prune(buf, now_ms)
     for id, p in pairs(buf.entries) do
         if (now_ms - p.received_at_ms) > M.TTL_MS then remove(buf, id) end
@@ -52,9 +54,10 @@ local function evict_oldest(buf, src_hash)
     if oldest_id then remove(buf, oldest_id) end
 end
 
--- Stash a ciphertext. Evicts the oldest entry for the same src_hash when
--- that hash is at MAX_PER_HASH (one noisy hash cannot flush everyone
--- else), then the oldest overall when the buffer is full. Returns the id.
+--- Stash a ciphertext. Evicts the oldest entry for the same src_hash when
+--- that hash is at MAX_PER_HASH (one noisy hash cannot flush everyone
+--- else), then the oldest overall when the buffer is full. Returns the id.
+--- @function stash(buf, src_hash, ciphertext, rssi, snr, now_ms)
 function M.stash(buf, src_hash, ciphertext, rssi, snr, now_ms)
     M.prune(buf, now_ms)
     local same = 0
@@ -77,9 +80,10 @@ function M.stash(buf, src_hash, ciphertext, rssi, snr, now_ms)
     return id
 end
 
--- Ids of live entries whose src_hash matches and that have not yet been
--- tried against pub_key_hex. Marks them as tried, so a later call with
--- the same pubkey returns nothing for them.
+--- Ids of live entries whose src_hash matches and that have not yet been
+--- tried against pub_key_hex. Marks them as tried, so a later call with
+--- the same pubkey returns nothing for them.
+--- @function claim_candidates(buf, src_hash, pub_key_hex, now_ms)
 function M.claim_candidates(buf, src_hash, pub_key_hex, now_ms)
     M.prune(buf, now_ms)
     local key = pub_key_hex:upper()
@@ -124,9 +128,10 @@ local function is_clean_utf8(s)
 end
 M.is_clean_utf8 = is_clean_utf8
 
--- Parse and validate a decrypted (MAC-verified) TXT_MSG inner plaintext
--- for retroactive delivery. Trailing AES zero padding is stripped first.
--- Returns timestamp, flags, text on success, or nil plus a reason.
+--- Parse and validate a decrypted (MAC-verified) TXT_MSG inner plaintext
+--- for retroactive delivery. Trailing AES zero padding is stripped first.
+--- Returns timestamp, flags, text on success, or nil plus a reason.
+--- @function parse_plaintext(plaintext)
 function M.parse_plaintext(plaintext)
     if type(plaintext) ~= "string" then return nil, "no plaintext" end
     plaintext = plaintext:gsub("\0+$", "")

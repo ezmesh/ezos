@@ -27,8 +27,9 @@ M.CHOICES = {
 M.LABELS = {}
 for i, c in ipairs(M.CHOICES) do M.LABELS[i] = c.label end
 
--- Returns the index in CHOICES that matches the saved tz_posix pref, or 1
--- (UTC) if the saved value is missing or no longer matches a preset.
+--- Returns the index in CHOICES that matches the saved tz_posix pref, or 1
+--- (UTC) if the saved value is missing or no longer matches a preset.
+--- @function current_index()
 function M.current_index()
     local cur = ez.storage.get_pref(M.PREF_KEY, "UTC0")
     for i, c in ipairs(M.CHOICES) do
@@ -37,7 +38,8 @@ function M.current_index()
     return 1
 end
 
--- Persist the picked index and apply it to the system clock.
+--- Persist the picked index and apply it to the system clock.
+--- @function apply_index(idx)
 function M.apply_index(idx)
     local entry = M.CHOICES[idx]
     if not entry then return false end
@@ -47,5 +49,19 @@ function M.apply_index(idx)
     end
     return true
 end
+
+
+--- @pref tz_posix
+--- POSIX timezone string, default UTC0; apply_index also updates the system clock timezone.
+
+
+--- @field CHOICES
+--- Ordered {label, tz} timezone presets.
+
+--- @field LABELS
+--- Picker labels in CHOICES order.
+
+--- @field PREF_KEY
+--- tz_posix preference key.
 
 return M

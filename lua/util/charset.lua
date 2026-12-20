@@ -30,9 +30,10 @@ local MAP = {
     [0x2212] = "-",   -- minus sign
 }
 
--- Return `s` reduced to printable ASCII (0x20..0x7E). Control bytes and
--- invalid UTF-8 bytes become "?"; each valid multi-byte character becomes
--- its MAP replacement or a single "?".
+--- Return `s` reduced to printable ASCII (0x20..0x7E). Control bytes and
+--- invalid UTF-8 bytes become "?"; each valid multi-byte character becomes
+--- its MAP replacement or a single "?".
+--- @function ascii(s)
 function charset.ascii(s)
     s = tostring(s or "")
     if not s:find("[^\32-\126]") then return s end

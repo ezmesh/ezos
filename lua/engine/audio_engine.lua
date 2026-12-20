@@ -30,19 +30,22 @@ local M = {}
 
 M.curves = {}
 
--- Constant frequency.
+--- Constant frequency.
+--- @function curves.const(freq)
 function M.curves.const(freq)
     return function(_) return freq end
 end
 
--- Linear sweep from f0 to f1 across the segment.
+--- Linear sweep from f0 to f1 across the segment.
+--- @function curves.linear(f0, f1)
 function M.curves.linear(f0, f1)
     return function(t) return f0 + (f1 - f0) * t end
 end
 
--- Exponential sweep — faster at first (k>0) or at the end (k<0).
--- Reads roughly like a laser or a falling-pitch decay depending on
--- whether f1 < f0 or f1 > f0.
+--- Exponential sweep — faster at first (k>0) or at the end (k<0).
+--- Reads roughly like a laser or a falling-pitch decay depending on
+--- whether f1 < f0 or f1 > f0.
+--- @function curves.exp(f0, f1, k)
 function M.curves.exp(f0, f1, k)
     k = k or 3
     local denom = 1 - math.exp(-k)
@@ -53,8 +56,9 @@ function M.curves.exp(f0, f1, k)
     end
 end
 
--- Sine vibrato centred on `center` with ±depth amplitude, `rate`
--- cycles over the segment (so 3 gives three full wobbles).
+--- Sine vibrato centred on `center` with ±depth amplitude, `rate`
+--- cycles over the segment (so 3 gives three full wobbles).
+--- @function curves.vibrato(center, depth, rate)
 function M.curves.vibrato(center, depth, rate)
     rate = rate or 2
     return function(t)
@@ -62,9 +66,10 @@ function M.curves.vibrato(center, depth, rate)
     end
 end
 
--- Pitched noise — linear base sweep with random jitter on every
--- sample. Good for crunchy effects (explosions, impacts) where a pure
--- sine would sound too clean.
+--- Pitched noise — linear base sweep with random jitter on every
+--- sample. Good for crunchy effects (explosions, impacts) where a pure
+--- sine would sound too clean.
+--- @function curves.noise(f0, f1, jitter)
 function M.curves.noise(f0, f1, jitter)
     jitter = jitter or 0.3
     local range = math.abs(f0 - f1) * jitter + 50
@@ -73,8 +78,9 @@ function M.curves.noise(f0, f1, jitter)
     end
 end
 
--- Step / square: fixed-frequency chunks that flip between f0 and f1
--- `n_steps` times over the segment. Perceived as a chirpy alarm.
+--- Step / square: fixed-frequency chunks that flip between f0 and f1
+--- `n_steps` times over the segment. Perceived as a chirpy alarm.
+--- @function curves.step(f0, f1, n_steps)
 function M.curves.step(f0, f1, n_steps)
     n_steps = n_steps or 4
     return function(t)
@@ -154,9 +160,10 @@ end
 -- Public API
 -- ---------------------------------------------------------------------------
 
--- Begin playing `sound` (a list of segments). Cancels any in-flight
--- sound. `base_volume` is 0-100 and scales the whole envelope; useful
--- for per-effect mixing (quieter UI clicks, louder explosions).
+--- Begin playing `sound` (a list of segments). Cancels any in-flight
+--- sound. `base_volume` is 0-100 and scales the whole envelope; useful
+--- for per-effect mixing (quieter UI clicks, louder explosions).
+--- @function play(sound, base_volume)
 function M.play(sound, base_volume)
     if state.muted then return end
     if not sound or #sound == 0 then return end
@@ -175,6 +182,8 @@ function M.play(sound, base_volume)
     tick()
 end
 
+--- Cancel the active synthesized sound timer and silence playback.
+--- @function stop()
 function M.stop()
     if state.step_timer then
         ez.system.cancel_timer(state.step_timer)
@@ -185,10 +194,14 @@ function M.stop()
     ez.audio.stop()
 end
 
+--- Return whether a sound envelope is playing.
+--- @function is_playing()
 function M.is_playing()
     return state.playing ~= nil
 end
 
+--- Set the in-memory mute flag; muting stops the active sound.
+--- @function set_muted(muted)
 function M.set_muted(muted)
     state.muted = muted and true or false
     if state.muted then M.stop() end
@@ -300,5 +313,9 @@ M.sounds = {
           fade_out_ms = 60, volume = 0.8 },
     },
 }
+
+
+--- @field sounds
+--- Named arrays of sound segments for play; see the module introduction for segment fields.
 
 return M

@@ -23,7 +23,11 @@ local function private_channel(name)
     local info = require("services.channels").get_info(name)
     return info and type(info.password) == "string" and #info.password > 0
 end
+--- Return whether incoming live pins are enabled (default false).
+--- @function accept_incoming()
 function M.accept_incoming() return ez.storage.get_pref("live_in", "0") == "1" end
+--- Persist boolean value; disabling also clears received pins. Return storage success.
+--- @function set_accept_incoming(value)
 function M.set_accept_incoming(value)
     if not ez.storage.set_pref("live_in", value and "1" or "0") then return false end
     if not value then pins = {} end
@@ -51,6 +55,8 @@ end
 local function carrier(s, ts, expires, loc)
     return string.format("%s%s,%d,%d,%.6f,%.6f", PREFIX, s.id, ts, expires, loc.lat, loc.lon)
 end
+--- Stop sharing immediately and send an expiry marker best-effort if policy permits. Queued packets cannot be recalled.
+--- @function stop()
 function M.stop()
     local s = session
     session = nil -- Stop first, even if the transport fails.
@@ -60,6 +66,10 @@ function M.stop()
         send(s, carrier(s, epoch(), epoch(), { lat = 0, lon = 0 }))
     end
 end
+--- Start an explicitly requested sharing session; never called as a result of incoming traffic.
+--- @param opts {contacts={hex_keys} OR channel=name, interval=60|300|900 seconds, duration=60..14400 seconds, distance=0..10000 meters}. Requires a valid wall clock and 1-8 saved contacts or a joined private channel.
+--- @return true or false, error; refuses to replace an active session.
+--- @function start(opts)
 function M.start(opts)
     if session then return false, "Stop the current session first" end
     opts = opts or {}
@@ -88,11 +98,15 @@ function M.start(opts)
         status = "Waiting for GPS", count = 0 }
     return true
 end
+--- Return {active, text, count?, remaining?}; remaining is seconds.
+--- @function status()
 function M.status()
     if not session then return { active = false, text = "Sharing OFF" } end
     return { active = true, text = session.status, count = session.count,
         remaining = math.max(0, math.ceil((session.duration*1000 - (clock()-session.started))/1000)) }
 end
+--- Advance the session, send fresh GPS fixes when due and enforce power/movement/expiry gates.
+--- @function tick()
 function M.tick()
     local ms = clock()
     local s = session
@@ -121,8 +135,9 @@ function M.tick()
         s.count = s.count + 1; s.status = "Sharing ON"
     else s.status = "Send failed; will retry" end
 end
--- Called only after the existing transport has checked/decrypted a message.
--- No inbound packet can start sharing, request a reply, or modify preferences.
+--- Called only after the existing transport has checked/decrypted a message.
+--- No inbound packet can start sharing, request a reply, or modify preferences.
+--- @function receive(text, source)
 function M.receive(text, source)
     if type(text) ~= "string" or text:sub(1, #PREFIX) ~= PREFIX then return false end
     if not M.accept_incoming() then return true end
@@ -160,6 +175,8 @@ function M.receive(text, source)
         channel = source.channel }
     return true
 end
+--- Return current received pins as map-node records, pruning expired or no-longer-authorized entries.
+--- @function peers()
 function M.peers()
     if not M.accept_incoming() then pins = {}; return {} end
     local out, now, ms = {}, epoch(), clock()
@@ -176,7 +193,8 @@ function M.peers()
     end
     return out
 end
--- Called by the existing UI loop: do not consume a scarce firmware timer slot.
+--- Called by the existing UI loop: do not consume a scarce firmware timer slot.
+--- @function update()
 function M.update()
     local ms = clock()
     if not last_tick or ms-last_tick >= 1000 then
@@ -184,4 +202,8 @@ function M.update()
         M.tick()
     end
 end
+
+--- @pref live_in
+--- String 0/1, default 0: accept incoming pins. Outbound sessions are RAM-only.
+
 return M

@@ -56,6 +56,8 @@ local MIGRATIONS = {
     -- },
 }
 
+--- Run pending version migrations and record the current firmware version. Called once during boot.
+--- @function run()
 function migrations.run()
     local info = ez.system.get_firmware_info() or {}
     local current = info.version
@@ -93,5 +95,9 @@ function migrations.run()
         ez.log("[Migrations] Ran " .. count .. " migration(s)")
     end
 end
+
+
+--- @pref migrated_ver
+--- Last migrated firmware version string.
 
 return migrations

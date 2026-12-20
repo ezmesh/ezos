@@ -167,6 +167,8 @@ end
 
 -- ---- Public API ----
 
+--- Return pin, passphrase or off from saved preferences.
+--- @function get_mode()
 function lockscreen.get_mode()
     if not (ez and ez.storage and ez.storage.get_pref) then return "off" end
     local m = ez.storage.get_pref(PREF_MODE, "off")
@@ -174,16 +176,21 @@ function lockscreen.get_mode()
     return m
 end
 
+--- Return whether a configured lock mode has a stored credential.
+--- @function is_armed()
 function lockscreen.is_armed()
     return lockscreen.get_mode() ~= "off"
 end
 
+--- Return whether the lockscreen currently overlays the UI.
+--- @function is_locked()
 function lockscreen.is_locked()
     return _locked
 end
 
--- How many ms remain on the current cooldown, or 0 if retries are
--- allowed right now.
+--- How many ms remain on the current cooldown, or 0 if retries are
+--- allowed right now.
+--- @function cooldown_remaining()
 function lockscreen.cooldown_remaining()
     local until_ms = get_until_ms()
     if until_ms <= 0 then return 0 end
@@ -192,12 +199,15 @@ function lockscreen.cooldown_remaining()
     return rem
 end
 
+--- Return the persisted failed-unlock attempt count.
+--- @function fail_count()
 function lockscreen.fail_count()
     return get_fails()
 end
 
--- Wipe the persisted secret + clear the mode pref + reset the fail
--- counter. Used by the Settings screen's "Off" toggle.
+--- Wipe the persisted secret + clear the mode pref + reset the fail
+--- counter. Used by the Settings screen's "Off" toggle.
+--- @function clear()
 function lockscreen.clear()
     if ez and ez.storage and ez.storage.set_pref then
         ez.storage.set_pref(PREF_MODE,   "off")
@@ -209,9 +219,10 @@ function lockscreen.clear()
     _ever_unlocked = false
 end
 
--- Set up the lockscreen. `mode` is "pin" or "passphrase", `secret` is
--- the user-typed PIN / passphrase. Hashes the secret with a fresh
--- random salt and stores the wrapped form.
+--- Set up the lockscreen. `mode` is "pin" or "passphrase", `secret` is
+--- the user-typed PIN / passphrase. Hashes the secret with a fresh
+--- random salt and stores the wrapped form.
+--- @function setup(mode, secret)
 function lockscreen.setup(mode, secret)
     if mode ~= "pin" and mode ~= "passphrase" then return false, "bad mode" end
     if type(secret) ~= "string" or secret == "" then return false, "secret required" end
@@ -242,10 +253,11 @@ function lockscreen.setup(mode, secret)
     return true
 end
 
--- Attempt to unlock with `input`. Returns true on success; false +
--- reason on failure. Increments the persisted fail counter on
--- failure and pushes the cooldown forward according to the backoff
--- ladder.
+--- Attempt to unlock with `input`. Returns true on success; false +
+--- reason on failure. Increments the persisted fail counter on
+--- failure and pushes the cooldown forward according to the backoff
+--- ladder.
+--- @function try_unlock(input)
 function lockscreen.try_unlock(input)
     if lockscreen.cooldown_remaining() > 0 then
         return false, "cooldown"
@@ -279,16 +291,18 @@ function lockscreen.try_unlock(input)
     return false, "wrong"
 end
 
--- Clear only the cooldown deadline; leaves the fail count intact.
--- Called from boot.lua so a power-cycle resets the retry-wait timer
--- (the millis() snapshot stored in NVS would otherwise overshoot
--- enormously after a reboot, where millis() rolls back to 0) without
--- letting the user wipe the failure history.
+--- Clear only the cooldown deadline; leaves the fail count intact.
+--- Called from boot.lua so a power-cycle resets the retry-wait timer
+--- (the millis() snapshot stored in NVS would otherwise overshoot
+--- enormously after a reboot, where millis() rolls back to 0) without
+--- letting the user wipe the failure history.
+--- @function reset_cooldown()
 function lockscreen.reset_cooldown()
     set_until_ms(0)
 end
 
--- Lock the session. No-op when not armed. Idempotent.
+--- Lock the session. No-op when not armed. Idempotent.
+--- @function lock()
 function lockscreen.lock()
     if not lockscreen.is_armed() then return end
     if _locked then return end
@@ -298,13 +312,35 @@ function lockscreen.lock()
     end
 end
 
--- Called by boot.lua / the idle ladder to arm the lockscreen on boot
--- or after the screensaver fires. Locks unconditionally when the
--- mode is set; safe to call repeatedly.
+--- Called by boot.lua / the idle ladder to arm the lockscreen on boot
+--- or after the screensaver fires. Locks unconditionally when the
+--- mode is set; safe to call repeatedly.
+--- @function maybe_lock(reason)
 function lockscreen.maybe_lock(reason)
     if lockscreen.is_armed() then
         lockscreen.lock()
     end
 end
+
+
+--- @pref lock_mode
+--- off (default), pin or passphrase.
+
+--- @pref lock_secret
+--- Hex-encoded credential-verification blob; never display or log.
+
+--- @pref lock_fail_n
+--- Decimal failed-attempt count, default 0.
+
+--- @pref lock_until_ms
+--- Decimal cooldown deadline in monotonic milliseconds; reset on boot.
+
+--- @bus lockscreen/locked
+--- Lockscreen engaged.
+--- @payload {}
+
+--- @bus lockscreen/unlocked
+--- Credential accepted and lockscreen released.
+--- @payload {}
 
 return lockscreen

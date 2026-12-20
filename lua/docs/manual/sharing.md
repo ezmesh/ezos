@@ -40,7 +40,7 @@ becomes "Event has started/ended".
 
 Receivers parse any of these out of bubble text:
 
-```
+```text
 https://ezme.sh/#add/v1?k=<64-hex pubkey>&n=<name>
 https://ezme.sh/#join/v1?t=<base64url token>
 https://ezme.sh/#time/v1?t=<unix>

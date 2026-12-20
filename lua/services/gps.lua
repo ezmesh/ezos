@@ -32,20 +32,28 @@ local function pref_bool(key, default)
     return default
 end
 
+--- Return whether GPS use is enabled by preference or an active SOS.
+--- @function is_enabled()
 function gps.is_enabled()
     return (package.loaded["services.sos"] and package.loaded["services.sos"].active()) or pref_bool(PREF_ENABLED, DEFAULTS.enabled)
 end
 
+--- Persist boolean v as the GPS enable preference.
+--- @function set_enabled(v)
 function gps.set_enabled(v)
     ez.storage.set_pref(PREF_ENABLED, v and true or false)
 end
 
+--- Return never, boot or hourly; invalid saved modes fall back to boot.
+--- @function get_sync_mode()
 function gps.get_sync_mode()
     local v = ez.storage.get_pref(PREF_SYNC_MODE, DEFAULTS.sync_mode)
     if v == "never" or v == "boot" or v == "hourly" then return v end
     return DEFAULTS.sync_mode
 end
 
+--- Persist mode verbatim; callers should supply never, boot or hourly. get_sync_mode handles invalid values.
+--- @function set_sync_mode(mode)
 function gps.set_sync_mode(mode)
     ez.storage.set_pref(PREF_SYNC_MODE, mode)
 end
@@ -54,19 +62,24 @@ end
 -- Data access (gated)
 -- ---------------------------------------------------------------------------
 
--- Returns the GPS location table (lat, lon, alt, valid, age) when the user
--- has GPS enabled. Returns nil otherwise — callers should treat nil identically
--- to "no fix" so code paths stay simple.
+--- Returns the GPS location table (lat, lon, alt, valid, age) when the user
+--- has GPS enabled. Returns nil otherwise — callers should treat nil identically
+--- to "no fix" so code paths stay simple.
+--- @function get_location()
 function gps.get_location()
     if not gps.is_enabled() then return nil end
     return ez.gps.get_location()
 end
 
+--- Return receiver time when enabled, otherwise nil.
+--- @function get_time()
 function gps.get_time()
     if not gps.is_enabled() then return nil end
     return ez.gps.get_time()
 end
 
+--- Return receiver satellite data when enabled, otherwise nil.
+--- @function get_satellites()
 function gps.get_satellites()
     if not gps.is_enabled() then return nil end
     return ez.gps.get_satellites()
@@ -131,9 +144,10 @@ local function match_caps(info)
     return nil
 end
 
--- Probe the GPS via UBX-MON-VER and cache the result. Returns the table
--- { hw, sw, capabilities } or nil if the module didn't reply (e.g. it's
--- the L76K variant, which doesn't speak UBX).
+--- Probe the GPS via UBX-MON-VER and cache the result. Returns the table
+--- { hw, sw, capabilities } or nil if the module didn't reply (e.g. it's
+--- the L76K variant, which doesn't speak UBX).
+--- @function identify_chip(timeout_ms)
 function gps.identify_chip(timeout_ms)
     if _chip_info then return _chip_info end
     local info = ez.gps.query_chip(timeout_ms or 1000)
@@ -143,14 +157,16 @@ function gps.identify_chip(timeout_ms)
     return info
 end
 
--- Cached result without re-probing.
+--- Cached result without re-probing.
+--- @function get_chip_info()
 function gps.get_chip_info()
     return _chip_info or ez.gps.get_chip_info()
 end
 
--- The capability table for the detected chip. Returns UNKNOWN_CAPS if
--- detection has run but didn't recognise the chip, or nil if detection
--- hasn't run yet.
+--- The capability table for the detected chip. Returns UNKNOWN_CAPS if
+--- detection has run but didn't recognise the chip, or nil if detection
+--- hasn't run yet.
+--- @function get_capabilities()
 function gps.get_capabilities()
     local info = _chip_info or gps.identify_chip(500)
     if not info then return nil end
@@ -166,18 +182,20 @@ local function find_constellation(id)
     return nil
 end
 
--- Read a constellation's current state from the chip. Returns true,
--- false, or nil (timeout / unknown id).
+--- Read a constellation's current state from the chip. Returns true,
+--- false, or nil (timeout / unknown id).
+--- @function read_constellation(id)
 function gps.read_constellation(id)
     local c = find_constellation(id)
     if not c then return nil end
     return ez.gps.get_signal_enabled(c.key, 300)
 end
 
--- Toggle a constellation; returns true on ACK, false on NAK / timeout.
--- Setting `gps` off is rejected at this layer because every fix
--- depends on it — even an accidental toggle shouldn't kill the
--- receiver until the user manually re-enables in u-center.
+--- Toggle a constellation; returns true on ACK, false on NAK / timeout.
+--- Setting `gps` off is rejected at this layer because every fix
+--- depends on it — even an accidental toggle shouldn't kill the
+--- receiver until the user manually re-enables in u-center.
+--- @function write_constellation(id, on)
 function gps.write_constellation(id, on)
     local c = find_constellation(id)
     if not c then return false end
@@ -228,7 +246,8 @@ local function try_sync_once(max_wait_ms)
     return false
 end
 
--- Start the sync coroutine. Idempotent — safe to call from boot.
+--- Start the sync coroutine. Idempotent — safe to call from boot.
+--- @function start_sync_loop()
 function gps.start_sync_loop()
     if _sync_started then return end
     _sync_started = true
@@ -326,8 +345,9 @@ local function db_tick()
     end
 end
 
--- Restore the saved database (if any) and start the periodic backup.
--- Older chips that don't speak UBX just ignore the frames.
+--- Restore the saved database (if any) and start the periodic backup.
+--- Older chips that don't speak UBX just ignore the frames.
+--- @function start_db_backup()
 function gps.start_db_backup()
     if not (ez.gps.dump_database and ez.storage.exists) then return end
     -- AssistNow Autonomous (CFG-ANA-USE_ANA): the M10 extrapolates the
@@ -355,5 +375,12 @@ function gps.start_db_backup()
     end
     ez.system.set_timer(30000, db_tick)
 end
+
+
+--- @pref gps_enabled
+--- Boolean, default true; active SOS temporarily overrides the read gate.
+
+--- @pref gps_sync_mode
+--- never, boot (default), hourly; GPS-to-system-clock sync policy.
 
 return gps

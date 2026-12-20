@@ -23,8 +23,9 @@ def render(content, anchors=None):
     def slug(value, separator):
         # Function names retain underscores, matching existing API links.
         return anchors.get(value, slugify(value, separator))
-    md = markdown.Markdown(extensions=["fenced_code", "tables", "toc", "sane_lists"],
-                           extension_configs={"toc": {"slugify": slug}}, tab_length=2)
+    md = markdown.Markdown(extensions=["fenced_code", "codehilite", "tables", "toc", "sane_lists"],
+                           extension_configs={"toc": {"slugify": slug},
+                                              "codehilite": {"guess_lang": False}}, tab_length=2)
     body = md.convert(content)
     toc = []
     def heading(match):
@@ -42,6 +43,20 @@ def render(content, anchors=None):
 
 def web_url(path):
     return "/" + path.removesuffix(".md") + ".html"
+
+
+def navigation_group(url):
+    """Keep Lua-only modules out of the C++ binding navigation group."""
+    for group in ('ezui', 'services', 'engine', 'util'):
+        prefix = '/api/' + group + '/'
+        if url.startswith(prefix):
+            return prefix
+    for prefix in ('/manual/', '/api/'):
+        if url.startswith(prefix):
+            return prefix
+    if url in ('/meshcore-protocol.html', '/remote-control.html', '/offline-maps.html'):
+        return 'notes'
+    return None
 
 
 def build_site(root, pages):
@@ -104,9 +119,13 @@ def build_site(root, pages):
     search = []
     for url, (title, body, toc, source) in rendered.items():
         nav = '<a class="nav-home" href="/"' + (' aria-current="page"' if url == '/index.html' else '') + '>Overview</a>'
-        for prefix, label in (("/manual/", "Manual"), ("/api/", "Lua API"), ("notes", "Technical notes")):
+        for prefix, label in (("/manual/", "Manual"), ("/api/", "C++ bindings"),
+                              ("/api/ezui/", "Lua UI framework"),
+                              ("/api/services/", "Lua services"),
+                              ("/api/engine/", "Lua engines"),
+                              ("/api/util/", "Lua utilities"), ("notes", "Technical notes")):
             entries = [(u, data[0]) for u, data in rendered.items()
-                       if (u.startswith(prefix) if prefix != 'notes' else u in ('/meshcore-protocol.html', '/remote-control.html', '/offline-maps.html'))]
+                       if navigation_group(u) == prefix]
             active = any(u == url for u, _ in entries)
             nav += f'<details class="nav-group"{" open" if active else ""}><summary>{label}</summary><ul>'
             entries.sort(key=lambda e: (not e[0].endswith('/index.html') or e[0].count('/') > 2, e[1].lower()))

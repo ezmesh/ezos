@@ -1039,12 +1039,23 @@ API page.
 
 ### Lua module comments
 
-Public functions in `lua/ezui/` use contiguous `---` doc comments with
-an explicit `@function name(args)` line. Prose, `@param name description`
-and `@return description` are rendered by `tools/lua_module_docs.py` into
-`docs/api/ezui/`. Keep these comments alongside API changes; underscore
-helpers are private. The shared site renderer includes these pages in its
-navigation. The getting-started source is `lua/docs/manual/ezui.md`.
+Public functions in `lua/ezui/`, `lua/services/`, `lua/engine/` and
+`lua/util/` use contiguous `---` doc comments with one explicit declaration
+per block: `@function name(args)`, `@bus topic`, `@pref key` or `@field name`.
+Prose, `@param name description`, `@return description`, `@payload` and
+`@example` ... `@end` (Lua code) are rendered by `tools/lua_module_docs.py`.
+Document exported aliases and returned object methods too; omit private/local
+helpers and underscore-prefixed test seams. Keep comments alongside API changes.
+The site groups these modules separately from C++ bindings. Guides live in
+`lua/docs/manual/ezui.md` and `lua/docs/manual/lua-modules.md`. CI verifies
+public-function and emitted-event annotation coverage.
+
+Fenced code is highlighted at build time with Markdown codehilite/Pygments
+(`tools/requirements-docs.txt`), without client JavaScript. Tag examples with
+`lua`, `cpp`, `bash`/`sh`, `python`, `json` or `ini`; use `text` for diagrams
+and command output. Untagged blocks are not guessed. Token colors follow the
+site's dark/light system preference in `tools/docs_site/site.css`. Device
+Markdown behavior is unchanged.
 
 ### Regenerating
 

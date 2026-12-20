@@ -416,19 +416,24 @@ end
 -- Public API (identical shape to the legacy LoRa service)
 -- ---------------------------------------------------------------------------
 
+--- Allow the next inbound offer to write into target_dir; nil disarms receiving. Emits file/armed.
+--- @function arm_receive(target_dir)
 function M.arm_receive(target_dir)
     armed_dir = target_dir
     ez.bus.post("file/armed", { dir = armed_dir })
 end
 
+--- Return boolean armed state and the receive directory.
+--- @function is_armed()
 function M.is_armed()
     return armed_dir ~= nil, armed_dir
 end
 
--- Initiate an outbound transfer. Returns (xfer_id, name, 1) on success
--- or (nil, error). The `chunks=1` return is a compatibility knob for
--- the progress screen which expects three values — WiFi transfers are
--- monolithic so "1 chunk of N bytes" is what we report.
+--- Initiate an outbound transfer. Returns (xfer_id, name, 1) on success
+--- or (nil, error). The `chunks=1` return is a compatibility knob for
+--- the progress screen which expects three values — WiFi transfers are
+--- monolithic so "1 chunk of N bytes" is what we report.
+--- @function send(pub_key_hex, path)
 function M.send(pub_key_hex, path)
     local content = ez.storage.read_file(path)
     if not content then return nil, "read failed: " .. path end
@@ -459,6 +464,8 @@ function M.send(pub_key_hex, path)
     return xfer_id, name, 1
 end
 
+--- Cancel a local transmit session identified by xfer_id and emit file/error if it existed.
+--- @function cancel(xfer_id)
 function M.cancel(xfer_id)
     if tx[xfer_id] then
         local t = tx[xfer_id]
@@ -475,9 +482,15 @@ function M.cancel(xfer_id)
     end
 end
 
+--- Return the live transmit state for xfer_id or nil.
+--- @function get_tx_state(xfer_id)
 function M.get_tx_state(xfer_id) return tx[xfer_id] end
+--- Return the live receive state for xfer_id or nil.
+--- @function get_rx_state(xfer_id)
 function M.get_rx_state(xfer_id) return rx[xfer_id] end
 
+--- Register the file-transfer protocol handler and retry/expiry sweep. Called once at boot.
+--- @function init()
 function M.init()
     if initialized then return end
     initialized = true
@@ -524,5 +537,26 @@ function M.init()
 
     ez.log("[FileTransfer] Service initialized (WiFi body)")
 end
+
+
+--- @bus file/armed
+--- Receive destination changed.
+--- @payload {dir}; nil directory disarms
+
+--- @bus file/offer
+--- An inbound transfer offer arrived while unarmed.
+--- @payload {xfer_id, pub_key_hex, name, size}
+
+--- @bus file/progress
+--- Transfer stage/progress changed.
+--- @payload {xfer_id, role, ...}; role tx/rx, stage/count fields depend on transport stage
+
+--- @bus file/done
+--- Transfer completed.
+--- @payload {xfer_id, role, name, ...}; path on receive
+
+--- @bus file/error
+--- Transfer failed or was cancelled.
+--- @payload {xfer_id, role, error}
 
 return M

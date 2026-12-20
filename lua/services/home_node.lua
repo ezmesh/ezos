@@ -128,7 +128,8 @@ local function send_frame(frame, ip)
     return send_mesh(frame), "mesh"
 end
 
--- Parses "k=v k=v" status text into a table.
+--- Parses "k=v k=v" status text into a table.
+--- @function parse_kv(text)
 function M.parse_kv(text)
     local t = {}
     for k, v in (text or ""):gmatch("(%w+)=(%S+)") do t[k] = v end
@@ -235,8 +236,9 @@ function M._send(p, at_least)
     pending[counter] = p
 end
 
--- Sends one admin command line to `target` (default: the paired node).
--- cb(status, body): status nil on timeout / send error (body = reason).
+--- Sends one admin command line to `target` (default: the paired node).
+--- cb(status, body): status nil on timeout / send error (body = reason).
+--- @function request(text, cb, target)
 function M.request(text, cb, target)
     target = target or node
     if not target then cb(nil, "not paired"); return end
@@ -255,8 +257,9 @@ end
 -- ---------------------------------------------------------------------------
 -- Discovery and pairing
 
--- Asks every home node in reach (LAN broadcast and the mesh) to identify
--- itself. cb(list) after `ms` (default 2500).
+--- Asks every home node in reach (LAN broadcast and the mesh) to identify
+--- itself. cb(list) after `ms` (default 2500).
+--- @function discover(cb, ms)
 function M.discover(cb, ms)
     discovered = {}
     discover_cb = cb
@@ -275,7 +278,8 @@ function M.discover(cb, ms)
     end)
 end
 
--- Asks one LAN address directly (when broadcast does not get through).
+--- Asks one LAN address directly (when broadcast does not get through).
+--- @function probe(ip, cb)
 function M.probe(ip, cb)
     discovered = {}
     discover_cb = cb
@@ -288,15 +292,17 @@ function M.probe(ip, cb)
     end)
 end
 
--- Same 6-digit code the node shows on its OLED.
+--- Same 6-digit code the node shows on its OLED.
+--- @function confirm_code(node_pub)
 function M.confirm_code(node_pub)
     local h = ez.crypto.sha256("ezhome-pair-v1" .. node_pub .. ez.mesh.get_public_key())
     local v = string.unpack(">I4", h)
     return string.format("%06d", v % 1000000)
 end
 
--- One pairing attempt. cb(state, text): state "paired", "pending" (text
--- = code), or "error". The caller repeats while pending.
+--- One pairing attempt. cb(state, text): state "paired", "pending" (text
+--- = code), or "error". The caller repeats while pending.
+--- @function pair_step(info, cb)
 function M.pair_step(info, cb)
     local target = { pub = info.pub, pub_hex = info.pub_hex, ip = info.ip, name = info.name }
     M.request("pair", function(status, body)
@@ -314,7 +320,8 @@ function M.pair_step(info, cb)
     end, target)
 end
 
--- Forget the node locally (and ask it to unpair when `remote`).
+--- Forget the node locally (and ask it to unpair when `remote`).
+--- @function forget(remote, cb)
 function M.forget(remote, cb)
     local function done()
         node = nil
@@ -326,11 +333,16 @@ function M.forget(remote, cb)
     if remote and node then M.request("unpair", function() done() end) else done() end
 end
 
+--- Return the paired node record {pub, pub_hex, ip, name} or nil; treat as read-only.
+--- @function get_node()
 function M.get_node() return node end
+--- Return the last parsed status table or nil before refresh.
+--- @function get_status()
 function M.get_status() return last_status end
 
--- Firmware build of this T-Deck, "<version>+<sha7>", same shape the home
--- node reports. nil when the build has no version stamp.
+--- Firmware build of this T-Deck, "<version>+<sha7>", same shape the home
+--- node reports. nil when the build has no version stamp.
+--- @function own_version()
 function M.own_version()
     local ok, info = pcall(ez.system.get_firmware_info)
     if not ok or type(info) ~= "table" or not info.version then return nil end
@@ -341,6 +353,8 @@ function M.own_version()
     return info.version
 end
 
+--- Request paired-node status and version asynchronously; update cached status. cb receives numeric status (nil on transport failure), raw body.
+--- @function refresh(cb)
 function M.refresh(cb)
     M.request("status", function(status, body)
         if status == M.ST_OK then
@@ -384,6 +398,8 @@ local function contact_bitmap()
     return table.concat(out)
 end
 
+--- Send the saved-contact bitmap to the paired node. Optional cb receives numeric status and raw body.
+--- @function sync_contacts(cb)
 function M.sync_contacts(cb)
     if not node then return end
     M.request("contacts " .. contact_bitmap(), function(status, body)
@@ -435,7 +451,8 @@ local function parse_collect(body)
     return remaining, entries
 end
 
--- Collects every stored DM. cb(count, err) when done.
+--- Collects every stored DM. cb(count, err) when done.
+--- @function collect(cb)
 function M.collect(cb)
     if not node then if cb then cb(0, "not paired") end return end
     if collecting then if cb then cb(0, "already collecting") end return end
@@ -469,8 +486,9 @@ function M.collect(cb)
     step()
 end
 
--- Tell the node we are around (or not). `back` returns the stored count
--- and starts a collection when there is anything waiting.
+--- Tell the node we are around (or not). `back` returns the stored count
+--- and starts a collection when there is anything waiting.
+--- @function set_away(away, cb)
 function M.set_away(away, cb)
     M.request(away and "away" or "back", function(status, body)
         if status == M.ST_OK then
@@ -498,6 +516,8 @@ local function heartbeat()
     was_wifi = wifi
 end
 
+--- Load pairing, install transport handlers and start periodic check-in/mailbox work. Called once at boot.
+--- @function init()
 function M.init()
     if poll_timer then return end
     load_node()
@@ -522,5 +542,24 @@ function M.init()
     -- First check-in shortly after boot (WiFi needs a moment).
     ez.system.set_timer(20000, heartbeat)
 end
+
+
+--- @pref hn_node
+--- Paired node pubkey|ip|name; managed by pairing/forget.
+
+--- @pref hn_ctr
+--- Decimal request counter; monotonically increased and persisted.
+
+--- @bus home_node/changed
+--- Pairing, status or mailbox state changed.
+--- @payload Empty string; query get_node/get_status
+
+--- @bus mesh/packet
+--- A collected mailbox packet enters normal receive handling. This is not an authenticated-message event.
+--- @payload Raw packet table with from_mailbox=true
+
+--- @field ST_OK, ST_ERR, ST_REPLAY, ST_PENDING, ST_DENIED
+--- Admin reply status constants 0, 1, 2, 3, 4; nil denotes a transport error.
+
 
 return M

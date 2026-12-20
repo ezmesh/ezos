@@ -155,6 +155,8 @@ local function tick()
     end
 end
 
+--- Load saved reminders and install one 30-second due-time sweep; repeated calls are harmless.
+--- @function init()
 function reminders.init()
     if initialized then return end
     initialized = true
@@ -165,17 +167,19 @@ function reminders.init()
     ez.log("[Reminders] " .. #store .. " saved, tick every " .. TICK_MS .. "ms")
 end
 
--- Returns a list copy of the current reminders.
+--- Returns a list copy of the current reminders.
+--- @function list()
 function reminders.list()
     local out = {}
     for i, r in ipairs(store) do out[i] = r end
     return out
 end
 
--- Add a new reminder. opts = { ts, dur, title, lat?, lon? }.
--- Returns the new id, or (nil, reason). De-duplicates against an
--- existing reminder with the same (ts, title) so tapping "Add to
--- reminders" twice doesn't create two entries.
+--- Add a new reminder. opts = { ts, dur, title, lat?, lon? }.
+--- Returns the new id, or (nil, reason). De-duplicates against an
+--- existing reminder with the same (ts, title) so tapping "Add to
+--- reminders" twice doesn't create two entries.
+--- @function add(opts)
 function reminders.add(opts)
     opts = opts or {}
     local ts = tonumber(opts.ts)
@@ -208,9 +212,10 @@ function reminders.add(opts)
     return r.id
 end
 
--- True when an entry with this (ts, title) exists already. Used by
--- the share-card action menu to show "Already scheduled" instead of
--- "Add to reminders".
+--- True when an entry with this (ts, title) exists already. Used by
+--- the share-card action menu to show "Already scheduled" instead of
+--- "Add to reminders".
+--- @function has(ts, title)
 function reminders.has(ts, title)
     title = ascii_safe(title or "")
     ts = tonumber(ts) or 0
@@ -220,6 +225,8 @@ function reminders.has(ts, title)
     return false
 end
 
+--- Delete reminder id and persist/notify if found; return boolean success.
+--- @function remove(id)
 function reminders.remove(id)
     for i, r in ipairs(store) do
         if r.id == id then
@@ -231,5 +238,13 @@ function reminders.remove(id)
     end
     return false
 end
+
+
+--- @pref reminders_v1
+--- Serialized accepted calendar reminders and delivery flags.
+
+--- @bus reminders/changed
+--- Saved reminder state changed.
+--- @payload {count}
 
 return reminders

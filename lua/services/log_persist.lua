@@ -127,8 +127,9 @@ local function write_session_header()
     end
 end
 
--- Read both rotated + current and return the last `n` lines. If
--- `n` is nil or 0, returns everything we have.
+--- Read both rotated + current and return the last `n` lines. If
+--- `n` is nil or 0, returns everything we have.
+--- @function read_tail(n)
 function M.read_tail(n)
     local old     = ez.storage.read_file(ROTATED_PATH) or ""
     local current = ez.storage.read_file(CURRENT_PATH) or ""
@@ -154,18 +155,23 @@ function M.read_tail(n)
     return table.concat(out, "\n")
 end
 
+--- Return current and rotated persistent log paths.
+--- @function get_paths()
 function M.get_paths()
     return CURRENT_PATH, ROTATED_PATH
 end
 
--- Force an immediate flush. Useful right before something the
--- caller suspects might crash (e.g. firmware OTA apply, an
--- unstable driver init) so the log file has the most recent
--- in-memory bytes already on disk if the device hangs after.
+--- Force an immediate flush. Useful right before something the
+--- caller suspects might crash (e.g. firmware OTA apply, an
+--- unstable driver init) so the log file has the most recent
+--- in-memory bytes already on disk if the device hangs after.
+--- @function flush()
 function M.flush()
     flush_now()
 end
 
+--- Write a boot separator and start periodic log draining. Called once at boot.
+--- @function init()
 function M.init()
     ensure_dir()
     current_size = file_size(CURRENT_PATH)
