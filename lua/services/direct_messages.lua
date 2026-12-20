@@ -25,6 +25,7 @@ local HEADER_SIZE = 2   -- dest_hash(1) + src_hash(1)
 local MAC_SIZE = 2
 local PAYLOAD_TXT_MSG = 2
 local PAYLOAD_ACK = 3
+local PAYLOAD_RESPONSE = 1
 local PAYLOAD_PATH = 8
 
 local ROUTE_FLOOD = 1
@@ -748,11 +749,87 @@ end
 
 --- Load history/replay state and install receive and retry handlers. Called once at boot.
 --- @function init()
+-- Hidden meta payloads that share the DM channel: read receipts (#113),
+-- reactions (#112) and live-location carriers (#264). Returns true when
+-- `text` was one of them and must not become a chat bubble. Used by the
+-- TXT_MSG receive path (older ezOS peers) and the REQ META handler.
+local function handle_meta(peer_hex, sender_name, text)
+    local sharing_svc = require("services.sharing")
+    local share = sharing_svc.parse(text)
+    local handled_as_meta = false
+
+    if share and share.kind == "ack"
+            and share.ack_kind == sharing_svc.ACK_READ then
+        -- Match the hash against the outbound
+        -- bubbles in this conversation.
+        local hist = conversations[peer_hex]
+        if hist then
+            local self_pub = ez.mesh.get_public_key_hex()
+            local self_pk = self_pub and hex_to_bytes(self_pub)
+            if self_pk then
+                for _, m in ipairs(hist) do
+                    if m.is_self then
+                        -- Hash against the wire (epoch) timestamp the
+                        -- receiver saw, not the local millis() display
+                        -- value. Fall back to `timestamp` for any
+                        -- bubble stored before this fix landed.
+                        local ts = math.floor((m.wire_ts and m.wire_ts > 0
+                            and m.wire_ts) or m.timestamp or 0)
+                        if ts < 0 then ts = ts + 0x100000000 end
+                        local tsb = string.char(ts & 0xFF,
+                            (ts >> 8) & 0xFF,
+                            (ts >> 16) & 0xFF,
+                            (ts >> 24) & 0xFF)
+                        local d = ez.crypto.sha256(
+                            self_pk .. tsb .. (m.text or ""))
+                        if d and d:sub(1, 4) == share.msg_hash then
+                            m.status = "read"
+                            ez.bus.post("dm/status", {
+                                pub_key_hex = peer_hex,
+                                status = "read",
+                            })
+                            schedule_save()
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        handled_as_meta = true
+    end
+
+    if not handled_as_meta then
+        local reactions = require("services.reactions")
+        if reactions.try_handle_inbound(
+                peer_hex, text, sender_name) then
+            handled_as_meta = true
+        end
+    end
+
+    if not handled_as_meta then
+        handled_as_meta = require("services.live_location").receive(text, {
+            key = peer_hex, name = sender_name,
+        })
+    end
+    return handled_as_meta
+end
+
 function dm.init()
     if initialized then return end
     initialized = true
 
     load_history()
+
+    -- Hidden meta carriers sent as ezOS META requests (services/mesh_req).
+    -- The MAC already verified; no reply, delivery is best effort like
+    -- the TXT_MSG carrier's meta sends.
+    local mesh_req = require("services.mesh_req")
+    mesh_req.register(mesh_req.TYPE.META, function(peer_hex, data, meta)
+        local contact = contacts_svc.get(peer_hex)
+        local name = (contact and contact.name) or meta.name or peer_hex:sub(1, 8)
+        handle_meta(peer_hex, name, data)
+        return nil
+    end)
 
     -- Subscribe to all incoming packets
     ez.bus.subscribe("mesh/packet", function(topic, pkt)
@@ -814,6 +891,15 @@ function dm.init()
                                     if extra_type == PAYLOAD_ACK
                                             and #extra >= ACK_HASH_SIZE then
                                         process_ack_hash(extra:sub(1, ACK_HASH_SIZE))
+                                    elseif (extra_type & 0x0F) == PAYLOAD_RESPONSE then
+                                        -- An answer to one of our REQs
+                                        -- (services/mesh_req), embedded
+                                        -- like upstream createPathReturn.
+                                        require("services.mesh_req").on_path_response(
+                                            cand.pub_key_hex, extra, {
+                                                rssi = pkt.rssi, snr = pkt.snr,
+                                                hop_count = pkt.hop_count,
+                                            })
                                     end
                                 end
                                 return
@@ -899,63 +985,8 @@ function dm.init()
                                 -- top of delivery, not a replacement for it.
                                 local sender_name = candidate.name
                                     or candidate.pub_key_hex:sub(1, 8)
-                                local sharing_svc = require("services.sharing")
-                                local share = sharing_svc.parse(text)
-                                local handled_as_meta = false
-
-                                if share and share.kind == "ack"
-                                        and share.ack_kind == sharing_svc.ACK_READ then
-                                    -- Match the hash against the outbound
-                                    -- bubbles in this conversation.
-                                    local hist = conversations[candidate.pub_key_hex]
-                                    if hist then
-                                        local self_pub = ez.mesh.get_public_key_hex()
-                                        local self_pk = self_pub and hex_to_bytes(self_pub)
-                                        if self_pk then
-                                            for _, m in ipairs(hist) do
-                                                if m.is_self then
-                                                    -- Hash against the wire (epoch) timestamp the
-                                                    -- receiver saw, not the local millis() display
-                                                    -- value. Fall back to `timestamp` for any
-                                                    -- bubble stored before this fix landed.
-                                                    local ts = math.floor((m.wire_ts and m.wire_ts > 0
-                                                        and m.wire_ts) or m.timestamp or 0)
-                                                    if ts < 0 then ts = ts + 0x100000000 end
-                                                    local tsb = string.char(ts & 0xFF,
-                                                        (ts >> 8) & 0xFF,
-                                                        (ts >> 16) & 0xFF,
-                                                        (ts >> 24) & 0xFF)
-                                                    local d = ez.crypto.sha256(
-                                                        self_pk .. tsb .. (m.text or ""))
-                                                    if d and d:sub(1, 4) == share.msg_hash then
-                                                        m.status = "read"
-                                                        ez.bus.post("dm/status", {
-                                                            pub_key_hex = candidate.pub_key_hex,
-                                                            status = "read",
-                                                        })
-                                                        schedule_save()
-                                                        break
-                                                    end
-                                                end
-                                            end
-                                        end
-                                    end
-                                    handled_as_meta = true
-                                end
-
-                                if not handled_as_meta then
-                                    local reactions = require("services.reactions")
-                                    if reactions.try_handle_inbound(
-                                            candidate.pub_key_hex, text, sender_name) then
-                                        handled_as_meta = true
-                                    end
-                                end
-
-                                if not handled_as_meta then
-                                    handled_as_meta = require("services.live_location").receive(text, {
-                                        key = candidate.pub_key_hex, name = sender_name,
-                                    })
-                                end
+                                local handled_as_meta = handle_meta(
+                                    candidate.pub_key_hex, sender_name, text)
 
                                 if not handled_as_meta then
                                     local msg = {
@@ -1238,6 +1269,25 @@ function dm.send(pub_key_hex, text, opts)
                 ez.mesh.send_announce()
                 wait_ms(POST_ADVERT_WAIT_MS)
             end
+        end
+
+        -- Hidden carriers (reactions, read receipts, live location) go
+        -- out as an ezOS META request when the peer is known to run an
+        -- ezOS build that understands it: MeshCore REQ is relayed like a
+        -- DM but never shown as a chat message by stock clients. Unknown
+        -- peers get the old TXT_MSG carrier and a background capability
+        -- probe, so the next carrier can use REQ.
+        if meta or protocol == "ack" then
+            local caps = require("services.peer_caps")
+            if caps.supports(pub_key_hex, "META") and #text <= 170 then
+                local ok = require("services.mesh_req").request(pub_key_hex,
+                    require("services.mesh_req").TYPE.META, text)
+                if ok and opts and type(opts.on_success) == "function" then
+                    pcall(opts.on_success)
+                end
+                return
+            end
+            caps.ensure(pub_key_hex)
         end
 
         local sent, expected_ack, used_direct = transmit(pub_key_hex, text, 0, wire_ts)
