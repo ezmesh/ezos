@@ -1092,6 +1092,11 @@ with `python -m http.server --directory docs 8765`; opening files directly
 will not resolve root-relative assets. No watch mode; regenerate after
 changing annotations, manual sources, settings/menu inputs or site assets.
 
+Web-only device screenshots are placed by `tools/docs_site/screenshots.json`;
+optimized PNG captures live in `tools/docs_site/screenshots/`. Keep neutral
+demonstration data in RAM, restore capture preferences, and never add image
+markup to embedded manuals. See `tools/docs_site/README.md` for capture notes.
+
 ### Maintenance contract
 
 - **Adding/modifying a Lua binding**: update the C++ annotation in the

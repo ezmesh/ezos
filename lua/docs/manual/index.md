@@ -8,6 +8,7 @@ work even with no SD card and no network.
 ## Sections
 
 - Getting started
+- Everyday apps
 - Key bindings
 - Mesh basics
 - Maps
