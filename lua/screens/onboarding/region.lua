@@ -2,40 +2,32 @@
 --
 -- LoRa is regulated per region. Picking the wrong band is illegal in
 -- most countries and won't reach any neighbours anyway. The wizard
--- offers four well-known presets; advanced users can fine-tune later
--- via the radio API or the Settings → Radio screen.
+-- offers the MeshCore presets from services/radio_presets.lua; advanced
+-- users can fine-tune later in Settings -> Radio.
 --
--- The pick is persisted under `radio_freq_mhz` and re-applied at boot
--- by lua/boot.lua. The hardware change happens immediately so the user
--- gets feedback (mesh is_initialized flips off briefly while the radio
--- re-tunes, then back on).
+-- radio_params.apply_preset() persists the full preset (frequency, BW,
+-- SF, CR, and path hash / region where defined) and applies it to the
+-- radio immediately; lua/boot.lua re-applies it at boot.
 
 local ui = require("ezui")
 local M  = require("screens.onboarding")
 
 local PATH = "screens.onboarding.region"
 
-local PRESETS = {
-    { label = "EU 869 MHz", mhz = 869.618 },
-    { label = "US 915 MHz", mhz = 906.875 },
-    { label = "AS 433 MHz", mhz = 433.000 },
-    { label = "AU 915 MHz", mhz = 915.000 },
-}
+local radio_params = require("services.radio_params")
+local PRESETS = radio_params.PRESETS
 
 local LABELS = {}
-for i, p in ipairs(PRESETS) do LABELS[i] = p.label end
+for i, p in ipairs(PRESETS) do
+    LABELS[i] = p.label .. " (" .. p.freq .. " MHz)"
+end
 
--- The MHz value is stored as a string (e.g. "869.525") rather than a
--- number: ez.storage.set_pref routes lua floats through putFloat → blob,
--- but the matching get_pref has no float decoder and returns "" for
--- blobs. Stringifying side-steps the round-trip.
+-- Start on the preset the saved values already match, else the first
+-- entry (Netherlands, the firmware default).
 local function default_index()
-    local raw = ez.storage.get_pref("radio_freq_mhz", "")
-    local saved = tonumber(raw) or 0
-    if saved > 0 then
-        for i, p in ipairs(PRESETS) do
-            if math.abs(p.mhz - saved) < 0.01 then return i end
-        end
+    local id = radio_params.current_preset()
+    for i, p in ipairs(PRESETS) do
+        if p.id == id then return i end
     end
     return 1
 end
@@ -49,10 +41,7 @@ end
 function Region:_commit(idx)
     local preset = PRESETS[idx]
     if not preset then return end
-    if ez.radio and ez.radio.set_frequency then
-        ez.radio.set_frequency(preset.mhz)
-    end
-    ez.storage.set_pref("radio_freq_mhz", tostring(preset.mhz))
+    radio_params.apply_preset(preset.id)
     M.advance(PATH)
 end
 
@@ -62,11 +51,11 @@ function Region:build(state)
         ui.scroll({ grow = 1 },
             ui.padding({ 10, 12, 10, 12 },
                 ui.vbox({ gap = 6 }, {
-                    ui.text_widget("Which radio band are you using?",
+                    ui.text_widget("Which radio preset does your community use?",
                         { color = "TEXT", font = "ark12", wrap = true }),
                     ui.text_widget(
-                        "Pick the legal band for your country. All nodes " ..
-                        "in your mesh must use the same band.",
+                        "Pick the settings for your country or region. All " ..
+                        "nodes in your mesh must use the same ones.",
                         { color = "TEXT_MUTED", font = "ark10", wrap = true }),
                     ui.padding({ 6, 0, 0, 0 },
                         ui.dropdown(LABELS, {

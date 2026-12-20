@@ -281,7 +281,7 @@ Services init in order in `lua/boot.lua`:
     only delays gating by 30 s. DM traffic is never gated. See
     "Power policy" below.
 
-17. **home_node** -- client for a paired ezOS home node (Heltec V3):
+17. **home_node** -- client for one or more paired ezOS home nodes (Heltec V3):
     sealed admin requests over UDP 5002 or an ezOS REQ, contact-bitmap
     sync on `contacts/changed`, 5-minute `back` check-ins on WiFi,
     `away` when WiFi drops, and mailbox collection. See the Home node
@@ -1537,8 +1537,18 @@ and accepted only on the node (PRG / `pair ok`). First key = owner
 with the UART live in `homecfg::set*()` (NVS `txpower`, `repeat`,
 `rfmute`). Host CLI: `tools/home/ezhome.py` (own key file
 `~/.config/ezhome/key.json`, pair / status / cmd / collect / discover).
-T-Deck client: `lua/services/home_node.lua` (prefs `hn_node`, `hn_ctr`,
-bus `home_node/changed`) and `lua/screens/settings/home_node.lua`.
+T-Deck client: `lua/services/home_node.lua` and
+`lua/screens/settings/home_node.lua`. A T-Deck can pair with several
+nodes (max 8): pref `hn_nodes` holds `;`-separated
+`<pub hex>|<ip>|<name>|<role o/a>` records, and each node gets its own
+request counter in `hc_<first 8 pub hex>` (nodes track counters per
+admin). The single-node prefs `hn_node` / `hn_ctr` of older builds are
+migrated on first load and removed. Check-ins, contact sync and collect
+run per node and only on owned nodes (a `kStDenied` reply marks the node
+admin-only). Collected mailbox ids are remembered (128) so a packet
+shared by linked nodes is injected once but acked on each. Bus
+`home_node/changed`; `get_nodes()`, `get_node(pub_hex?)` and the
+`target` argument (record, pub hex or nil = first / all) select nodes.
 Companion SELF_INFO now reports adv_type 2 while repeating; radio_sf /
 radio_cr are the configured values (defaults SF7, CR 5 = 4/5, the
 MeshCore NL preset). `status` also prints the radio settings, path hash
@@ -1604,9 +1614,25 @@ Firmware defaults (`src/config.h`) are the Dutch MeshCore set: 869.618
 MHz, BW 62.5, SF7, CR 4/5. On the T-Deck `services/radio_params.lua`
 owns the string prefs `radio_freq_mhz`, `radio_bw`, `radio_sf`,
 `radio_cr`, `path_hash` and `region` (`*` = unscoped), applies them at
-boot (BW/SF/CR only under the MeshCore profile) and offers the NL
-preset used by Settings > Radio and the console flasher
-(`MESHCORE_NL` in `console/src/nvs/schema.ts`).
+boot (BW/SF/CR only under the MeshCore profile) and offers the preset
+list used by Settings > Radio, the onboarding region step and the
+console flasher. See "Radio presets" below.
+
+### Radio presets
+
+`lua/services/radio_presets.lua` is the preset list (id, label, freq,
+bw, sf, cr, optional path_hash / region). It is the official MeshCore
+tool's "suggested radio settings" (https://config.meshcore.io/, loaded
+from https://api.meshcore.nz/api/v1/config), minus entries it marks
+Deprecated; the file header records the source and the one deviation
+(`nl` also sets path hash 2 and region nl). Never add a preset without
+a primary source URL, and never invent fields: omit what the source does
+not set. `radio_params.apply_preset(id)` writes the prefs (and
+`radio_preset`, the last applied id, which disambiguates presets with
+equal values), `preset_for(values)` / `current_preset()` return the
+matching id or nil ("Custom"). `console/src/nvs/radio_presets.ts`
+mirrors the list; `npm test` in `console/` parses the Lua file and fails
+on drift, so change both together. Docs list: `lua/docs/manual/settings.md`.
 
 ### Region scopes (transport codes)
 

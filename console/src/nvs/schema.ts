@@ -149,24 +149,8 @@ export const PREF_BY_KEY: Map<string, PrefDef> = new Map(
     PREFS.map((p) => [p.key, p]),
 );
 
-// Region presets mirror lua/screens/onboarding/region.lua.
-export const REGIONS: Array<{ id: string; label: string; freq: string }> = [
-    { id: "EU", label: "Europe (869.618 MHz)", freq: "869.618" },
-    { id: "US", label: "North America (915 MHz)", freq: "915" },
-    { id: "AS", label: "Asia (433 MHz)", freq: "433.175" },
-    { id: "AU", label: "Australia / NZ (915 MHz)", freq: "917" },
-];
-
-// Dutch MeshCore community settings; mirrors NL_PRESET in
-// lua/services/radio_params.lua.
-export const MESHCORE_NL = {
-    radio_freq_mhz: "869.618",
-    radio_bw: "62.5",
-    radio_sf: "7",
-    radio_cr: "5",
-    path_hash: "2",
-    region: "nl",
-};
+// Radio presets (frequency, BW, SF, CR, path hash, region) live in
+// ./radio_presets.ts, mirroring lua/services/radio_presets.lua.
 
 // Region names: mirrors scope::validName in src/mesh/region_scope.h.
 export function validateRegion(v: string): string | null {

@@ -83,13 +83,17 @@ LoRa channel parameters. The defaults match the public mesh; only
 change these if you know what you are doing -- a mismatched config
 isolates you from the rest of the network.
 
-- Band: regional preset (EU 869, US 915, AS 433, AU 915). Re-tunes
-  the radio immediately. All nodes in your mesh must use the same
-  band.
-- MeshCore settings: the defaults are the Dutch MeshCore community
-  settings (869.618 MHz, bandwidth 62.5 kHz, SF7, coding rate 4/5,
-  2-byte path hashes, region "nl"). "Apply MeshCore NL preset" sets
-  all of them at once. Below it you can change each value:
+- Preset: the suggested radio settings of the official MeshCore tool
+  (config.meshcore.io), listed below. Picking one sets frequency,
+  bandwidth, SF and coding rate, plus path hash size where the source
+  defines one, and re-tunes the radio immediately. "Custom" is shown
+  when the saved values match no preset; picking it changes nothing.
+  All nodes in your mesh must use the same frequency, bandwidth, SF
+  and CR, and the right band depends on your country, so use the
+  preset your local community uses. The defaults are the Netherlands
+  preset (869.618 MHz, bandwidth 62.5 kHz, SF7, coding rate 4/5,
+  2-byte path hashes, region "nl"); it is the only one that also sets
+  the region. Below it you can change each value:
   - Bandwidth, Spreading factor, Coding rate: every node in your mesh
     must use the same values.
   - Path hash: bytes per hop in the path of packets this device
@@ -105,6 +109,43 @@ isolates you from the rest of the network.
   hard switch -- while Meshtastic is selected the device cannot see
   any MeshCore traffic and auto-advert is paused. Frequency is
   preserved across the switch.
+
+### Radio presets
+
+Source: the "suggested radio settings" list that
+https://config.meshcore.io/ loads from
+https://api.meshcore.nz/api/v1/config (entries marked "Deprecated"
+there are left out). A "-" means the source sets no path hash size and
+the saved one is kept. "Netherlands" also uses path hash 2 and region
+nl, which come from the Dutch community settings.
+
+| Preset | MHz | BW kHz | SF | CR | Path hash |
+|---|---|---|---|---|---|
+| Netherlands | 869.618 | 62.5 | 7 | 4/5 | 2 |
+| Australia | 915.8 | 250 | 10 | 4/5 | 2 |
+| Australia (Narrow) | 916.575 | 62.5 | 7 | 4/7 | 2 |
+| Australia (Mid) | 915.075 | 125 | 9 | 4/5 | 2 |
+| Australia: SA, WA | 923.125 | 62.5 | 8 | 4/8 | 2 |
+| Australia: QLD | 923.125 | 62.5 | 8 | 4/5 | 2 |
+| Brazil | 923.125 | 62.5 | 8 | 4/8 | - |
+| Canada | 910.525 | 62.5 | 7 | 4/5 | 3 |
+| Costa Rica | 910.525 | 125 | 11 | 4/5 | - |
+| EU/UK (Narrow) | 869.618 | 62.5 | 8 | 4/8 | - |
+| Czech Republic (Narrow) | 869.432 | 62.5 | 7 | 4/5 | 2 |
+| EU 433MHz (Long Range) | 433.65 | 250 | 11 | 4/5 | - |
+| EU 433MHz (Narrow) | 433.65 | 62.5 | 8 | 4/8 | - |
+| Hungary | 869.618 | 62.5 | 7 | 4/5 | 2 |
+| Netherlands (Limburg) | 869.618 | 62.5 | 8 | 4/8 | 2 |
+| New Zealand (Narrow) | 917.375 | 62.5 | 7 | 4/5 | 2 |
+| New Zealand (Gisborne) | 917.375 | 250 | 11 | 4/5 | 1 |
+| Portugal 433 | 433.375 | 62.5 | 9 | 4/6 | 2 |
+| Portugal 868 | 869.618 | 62.5 | 7 | 4/6 | 2 |
+| Slovakia | 869.618 | 62.5 | 7 | 4/5 | 2 |
+| Switzerland | 869.618 | 62.5 | 8 | 4/8 | - |
+| Thailand | 921 | 62.5 | 7 | 4/5 | - |
+| USA | 910.525 | 62.5 | 7 | 4/5 | - |
+| USA - Southern California | 927.875 | 62.5 | 7 | 4/5 | 3 |
+| Vietnam (Narrow) | 920.25 | 62.5 | 8 | 4/5 | - |
 - TX queue spacing: minimum gap between queued transmissions.
   200 ms is the default and works well in most meshes; 400 or 800 ms
   leave more air-time for neighbours in busy channels. The first-run
