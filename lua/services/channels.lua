@@ -283,7 +283,7 @@ end
 -- can paint it immediately -- the wire packet itself isn't echoed back
 -- (MeshCore filters our own path hash before posting), so without this
 -- self-store the sender wouldn't see their own messages.
-function channels.send(name, text)
+function channels.send(name, text, opts)
     local info = joined[name]
     if not info then return false end
     if not text or text == "" then return false end
@@ -315,6 +315,8 @@ function channels.send(name, text)
 
     local sent = ez.mesh.send_group_packet(info.hash, data)
     if not sent then return false end
+
+    if opts and opts.live then return true end
 
     local msg = {
         channel = name,
@@ -527,6 +529,8 @@ function channels.init()
             hop_count = pkt.hop_count or 0,
             is_self = is_self,
         }
+
+        if require("services.live_location").receive(text, { channel = target_name, name = sender_name }) then return end
 
         store_message(target_name, msg)
 

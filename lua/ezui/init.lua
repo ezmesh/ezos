@@ -116,6 +116,8 @@ function ui.start(opts)
 
         local now = ez.system.millis()
 
+        require("services.live_location").update()
+
         -- Mesh networking update
         if now - mesh_last >= mesh_interval then
             if ez.mesh.is_initialized() then
