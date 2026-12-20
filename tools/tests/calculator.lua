@@ -37,7 +37,7 @@ local handlers = { button = { measure = function() end, draw = function() end,
     on_activate = function(n) n.on_press(); return 'handled' end } }
 package.loaded['ezui.node'] = { handler = function(k) return handlers[k] end,
     register = function(k, v) handlers[k] = v end }
-package.loaded['ezui'] = { text = function(t) return {text=t} end,
+package.loaded['ezui'] = { text_widget = function(t) return t end,
     vbox = function(_, children) return {children=children} end,
     hbox = function(_, children) return {children=children} end }
 package.loaded['ezui.screen'] = { invalidate = function() end }
