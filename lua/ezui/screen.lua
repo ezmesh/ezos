@@ -407,6 +407,8 @@ end
 function screen._draw_status_bar(d, title, transparent, extras)
     local s = screen.status
     for k, v in pairs(s) do _status_node[k] = v end
+    -- pairs omits nil fields; clear a repeater/power tag that just ended.
+    _status_node.power_tag = s.power_tag
     -- Root screen: node name on the left. Anything pushed on top: back
     -- chevron plus the screen title (design top bar).
     local is_root = #screen.stack <= 1
