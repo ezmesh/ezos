@@ -8,7 +8,7 @@ function S:build(state)
     local rows = {}
     local function item(title, fn) rows[#rows+1] = ui.list_item({title=title, on_press=fn}) end
     rows[#rows+1] = ui.text_widget(sos.active() and 'SOS ACTIVE' or 'SOS stopped', {color='RED'})
-    rows[#rows+1] = ui.text_widget(state.error or sos.status or 'Alt+Shift+S opens SOS', {wrap=true})
+    rows[#rows+1] = ui.text_widget((state.error ~= '' and state.error) or sos.status or 'Alt+Shift+S opens SOS', {wrap=true})
     item(sos.active() and 'Stop SOS' or 'Start SOS...', function()
         if sos.active() then sos.stop(); self:set_state({}); return end
         dialog.confirm({title='Send SOS?', message='Send your location repeatedly to selected contacts?', ok_label='Start SOS'}, function()
