@@ -778,9 +778,12 @@ void Display::fillRectAlpha(int x, int y, int w, int h, uint16_t color, uint8_t 
         for (int px = x0; px < x1; px++) {
             uint16_t d = row[px];
             d = (uint16_t)((d >> 8) | (d << 8));
-            uint32_t r = (sr + ((d >> 11) & 0x1F) * ia) / 255;
-            uint32_t g = (sg + ((d >> 5) & 0x3F) * ia) / 255;
-            uint32_t b = (sb + (d & 0x1F) * ia) / 255;
+            // Round to nearest: truncating drops the 5-bit red/blue
+            // channels to 0 before the 6-bit green, which tints dark
+            // surfaces green under a black dim.
+            uint32_t r = (sr + ((d >> 11) & 0x1F) * ia + 127) / 255;
+            uint32_t g = (sg + ((d >> 5) & 0x3F) * ia + 127) / 255;
+            uint32_t b = (sb + (d & 0x1F) * ia + 127) / 255;
             uint16_t o = (uint16_t)((r << 11) | (g << 5) | b);
             row[px] = (uint16_t)((o >> 8) | (o << 8));
         }
