@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="$description">
+<meta name="theme-color" content="#000000">
+<meta name="referrer" content="no-referrer">
+<title>$title · ezOS</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css">
+<script src="/assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main-content">Skip to content</a>
+<div class="shell">
+<aside class="side" aria-label="Documentation">
+<div class="brand-row"><a class="brand" href="/" aria-label="ezOS home"><span class="pixel" aria-hidden="true"></span>ezOS<span class="brand-sub"> / docs</span></a>
+<button class="menu-toggle" hidden aria-controls="side-body" aria-expanded="true">Menu</button></div>
+<div id="side-body">
+<form class="search" role="search" hidden><label for="docs-search">Search documentation</label>
+<input id="docs-search" type="search" autocomplete="off" placeholder="Find a page or function…" aria-controls="search-results">
+<p id="search-status" role="status"></p><ul id="search-results"></ul></form>
+<nav aria-label="Documentation tree">$navigation</nav>
+<div class="side-footer"><a href="https://github.com/ezmesh/ezos">GitHub</a><a href="https://github.com/ezmesh/ezos/releases">Releases</a></div>
+</div></aside>
+<main id="main-content" tabindex="-1">
+<header class="page-meta"><span>ezOS / v$version</span>$date<a href="$source">GitHub source</a><a href="https://github.com/ezmesh/ezos/blob/main/CHANGELOG.md">Changelog</a></header>
+$content
+<footer class="page-footer">ezOS · Built for the LilyGo T-Deck Plus. <a href="/manual/">Read the manual</a></footer>
+</main></div>
+</body></html>

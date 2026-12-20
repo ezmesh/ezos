@@ -30,7 +30,7 @@ settings (node name, region, WiFi, theme...) so the device boots
 straight to the desktop without going through the on-device onboarding
 wizard:
 
-- **Console:** <https://ezmesh.github.io/ezos/console/>
+- **Console:** <https://ezme.sh/console/>
 
 For air-gapped or non-Chromium setups, the generic
 [MeshCore Web Flasher](https://flasher.meshcore.co/) still works with
@@ -79,7 +79,7 @@ The entire user interface is written in **Lua** - no C++ or complex build tools 
 | `ez.system` | Time, memory, battery, sleep |
 | `ez.crypto` | Hashing, encryption, signatures |
 
-📖 For more information on the Lua API, please visit our [documentation site](https://ezmesh.github.io/ezos/manual/).
+📖 For more information on the Lua API, please visit our [documentation site](https://ezme.sh/api/).
 
 **Getting started:**
 
