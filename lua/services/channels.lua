@@ -322,7 +322,7 @@ function channels.send(name, text, opts)
     local mac = ez.crypto.hmac_sha256(info.secret, ciphertext):sub(1, MAC_SIZE)
     local data = mac .. ciphertext
 
-    local sent = ez.mesh.send_group_packet(info.hash, data)
+    local sent = ez.mesh.send_group_packet(info.hash, data, scope_arg(name))
     if not sent then return false end
 
     if opts and opts.live then return true end
@@ -415,6 +415,35 @@ end
 function channels.set_notify_mode(name, mode)
     if mode ~= "all" and mode ~= "mentions" and mode ~= "none" then return end
     ez.storage.set_pref(pref_key("ch_n", name), mode)
+end
+
+-- Per-channel flood scope (MeshCore region), stored under ch_s_<name>.
+-- "" (or unset) = use the default region from Settings > Radio,
+-- "*" = send unscoped, anything else = that region (e.g. "nl-zh").
+--- Return the channel's scope setting: "" for the default region, "*" for unscoped, or a region name.
+--- @function get_scope(name)
+function channels.get_scope(name)
+    local v = ez.storage and ez.storage.get_pref
+                and ez.storage.get_pref(pref_key("ch_s", name), nil)
+    if type(v) ~= "string" then return "" end
+    return v
+end
+--- Persist the channel's scope: "" = default region, "*" = unscoped, or a region name. Returns false for an invalid name.
+--- @function set_scope(name, scope)
+function channels.set_scope(name, scope)
+    scope = tostring(scope or ""):gsub("^#", "")
+    if scope ~= "" and scope ~= "*" and not (ez.mesh.region_valid and ez.mesh.region_valid(scope)) then
+        return false
+    end
+    ez.storage.set_pref(pref_key("ch_s", name), scope)
+    return true
+end
+-- Scope argument for ez.mesh.send_group_packet: nil = default region.
+local function scope_arg(name)
+    local s = channels.get_scope(name)
+    if s == "" then return nil end
+    if s == "*" then return "" end
+    return s
 end
 
 --- Initialize: set up group packet handler and join public channel

@@ -30,6 +30,7 @@ function ChannelSettings.initial_state(channel_name)
         hist_idx   = index_of(HISTORY_VALUES, hist),
         notify_idx = index_of(NOTIFY_VALUES,  mode),
         hidden     = info.hidden and true or false,
+        scope      = channels_svc.get_scope(channel_name),
     }
 end
 
@@ -74,6 +75,41 @@ function ChannelSettings:build(state)
             "Mentions match your node name (or any trigger word "
             .. "from Settings -> Notifications) as a substring of "
             .. "the message text.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+
+    -- ---- Scope (MeshCore region) ----
+    local scope_label
+    if state.scope == "" then
+        local rp = require("services.radio_params").get()
+        scope_label = "Default (" .. (rp.region ~= "" and rp.region or "none") .. ")"
+    elseif state.scope == "*" then
+        scope_label = "None (unscoped)"
+    else
+        scope_label = state.scope
+    end
+    content[#content + 1] = ui.section_label("Scope")
+    content[#content + 1] = ui.list_item({
+        title = "Region scope",
+        subtitle = scope_label,
+        on_press = function()
+            require("ezui.dialog").prompt({
+                title = "Region scope",
+                message = "Region for this channel, e.g. nl-zh. Empty = default "
+                    .. "region, * = unscoped.",
+                value = state.scope,
+            }, function(v)
+                v = (v or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                if channels_svc.set_scope(channel, v) then
+                    state.scope = channels_svc.get_scope(channel)
+                    self:set_state({})
+                end
+            end)
+        end,
+    })
+    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+        ui.text_widget(
+            "Repeaters only forward messages for regions they carry. "
+            .. "Agree the scope with your local community.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
 
     -- ---- Hide ----
