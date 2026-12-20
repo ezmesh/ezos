@@ -157,12 +157,13 @@ end
 --- Soft drop shadow under a box: `size` stacked translucent black boxes,
 --- each 1 px further out and wider. `up` casts it upward (bottom sheets).
 --- Draw it before the box.
---- @function shadow(d, x, y, w, h, r, size, up)
-function dl.shadow(d, x, y, w, h, r, size, up)
+--- `alpha` is per layer (default 40); layers stack near the box.
+--- @function shadow(d, x, y, w, h, r, size, up, alpha)
+function dl.shadow(d, x, y, w, h, r, size, up, alpha)
     size = size or 3
     local dir = up and -1 or 1
     for i = size, 1, -1 do
-        dl.box(d, x - (i // 2), y + i * dir, w + (i // 2) * 2, h, r, 0x0000, 40)
+        dl.box(d, x - (i // 2), y + i * dir, w + (i // 2) * 2, h, r, 0x0000, alpha or 40)
     end
 end
 

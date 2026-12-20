@@ -418,7 +418,7 @@ node.register("desk_info", {
         local pw = 8 + 6 + 6 + count_w + (detail and (6 + detail_w) or 0) + 8
         local px = lx - 3
         -- Translucent card with a soft shadow over the wallpaper.
-        dl.shadow(d, px, py, pw, ph, 5, 3)
+        dl.shadow(d, px, py, pw, ph, 5, 2, false, 22)
         dl.box(d, px, py, pw, ph, 5, dl.c("S1"), 185)
         local ix = px + 8
         local mid = py + ph // 2
@@ -460,7 +460,7 @@ node.register("desk_tile", {
         if focused then
             dl.box(d, tx, ty, TILE, TILE, 5, mint)
         else
-            dl.shadow(d, tx, ty, TILE, TILE, 5, 3)
+            dl.shadow(d, tx, ty, TILE, TILE, 5, 2, false, 22)
             dl.ring(d, tx, ty, TILE, TILE, 5, dl.c("LINE"), dl.c("S1"), 1)
         end
         if n.solid then
