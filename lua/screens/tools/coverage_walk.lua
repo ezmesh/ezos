@@ -97,7 +97,8 @@ function Screen:build(state)
 
     rows[#rows + 1] = line(fix
         and string.format("GPS fix %ds old, %s sats", math.floor((fix.age or 0) / 1000), tostring(fix.sats or "?"))
-        or "GPS: no fix (pings still count, no map dot)",
+        or (walk.waiting_for_fix() and "Waiting for GPS fix: hold it under open sky"
+            or "GPS: no fix (pings still count, no map dot)"),
         fix and "MUTED" or "AMBER")
     rows[#rows + 1] = line(string.format("sent %d | direct %d ok %d lost",
         st.sent, st.direct_ok, st.direct_lost))

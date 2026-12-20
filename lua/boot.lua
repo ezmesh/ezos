@@ -623,6 +623,7 @@ local function boot_sequence()
     -- "never / at boot / hourly" preference; does nothing if GPS is disabled.
     local gps_svc = require("services.gps")
     gps_svc.start_sync_loop()
+    pcall(gps_svc.start_db_backup)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_gps") end
 
     -- Reap any track recording session that didn't finalise its file

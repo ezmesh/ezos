@@ -291,7 +291,12 @@ alongside the `services.apps` file-handler registrations. Other modules under `l
 `map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
 on demand. `coverage_walk` pings one peer every 20 s, alternating the
 signal-test direct (RAW_CUSTOM) and DM transports, and appends one CSV
-row per ping to `/sd/coverage/` (columns in the file header comment).
+row per ping to `/sd/coverage/` (columns in the file header comment). Pinging starts at the first GPS fix.
+`services.gps.start_db_backup()` (boot) writes `/sd/gps/nav.dbd` back
+into the u-blox M10 (`ez.gps.restore_database`) and re-saves it every
+10 min while there is a fix (`dump_database` / `database_state` /
+`take_database`, raw UBX-MGA-DBD frames). The receiver has no backup
+battery, so without it every boot is a cold start.
 
 ### Notifications service
 

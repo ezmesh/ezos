@@ -163,6 +163,16 @@ spreadsheet or map tool for a closer look.
 The pings are small and go only to the chosen node: about 3 packets a
 minute, half of them flooded through repeaters.
 
+The walk sends no pings until the GPS has a fix. Start it under open
+sky (or at a window) and wait for the GPS line to show a fix before
+you put the T-Deck in a pocket. Once it has had a fix it keeps
+pinging, also when the fix drops out for a while.
+
+The T-Deck saves the GPS receiver's satellite data to
+`/sd/gps/nav.dbd` every 10 minutes while it has a fix, and loads it
+back at boot. Within a few hours of the last save the next fix takes
+seconds instead of minutes.
+
 ## Sharing a one-off location
 
 Two share paths exist alongside the broadcast home. Both ride inside

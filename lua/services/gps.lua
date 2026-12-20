@@ -260,4 +260,63 @@ function gps.start_sync_loop()
     end)
 end
 
+
+-- ---------------------------------------------------------------------------
+-- Navigation database backup
+-- ---------------------------------------------------------------------------
+-- The T-Deck's GPS has no backup battery, so every boot is a cold start
+-- that must download ephemeris from the sky (minutes of clear view). The
+-- M10 can export its database (UBX-MGA-DBD): we save it to SD while there
+-- is a fix and write it back at boot, which makes the next start warm as
+-- long as the ephemeris is still fresh (about 4 h; the almanac and last
+-- position still help for weeks).
+
+gps.DB_PATH = "/sd/gps/nav.dbd"
+local DB_SAVE_EVERY_MS = 10 * 60 * 1000
+local DB_FIRST_SAVE_MS = 2 * 60 * 1000  -- after the first fix, once more satellites are in
+local _db_last_save = nil
+local _db_fix_since = nil
+
+local function db_poll_dump()
+    local st = ez.gps.database_state()
+    if st == "running" then
+        ez.system.set_timer(500, db_poll_dump)
+        return
+    end
+    local data = st == "done" and ez.gps.take_database() or nil
+    if data and #data > 0 then
+        ez.storage.mkdir("/sd/gps")
+        ez.storage.write_file(gps.DB_PATH .. ".tmp", data)
+        ez.storage.remove(gps.DB_PATH)
+        ez.storage.rename(gps.DB_PATH .. ".tmp", gps.DB_PATH)
+        _db_last_save = ez.system.millis()
+        print(string.format("[gps] saved navigation database (%d bytes)", #data))
+    end
+end
+
+local function db_tick()
+    ez.system.set_timer(30000, db_tick)
+    if not ez.gps.is_valid() then _db_fix_since = nil return end
+    local now = ez.system.millis()
+    _db_fix_since = _db_fix_since or now
+    local due = _db_last_save and (now - _db_last_save >= DB_SAVE_EVERY_MS)
+        or (not _db_last_save and now - _db_fix_since >= DB_FIRST_SAVE_MS)
+    if due and ez.gps.dump_database() then
+        ez.system.set_timer(500, db_poll_dump)
+    end
+end
+
+-- Restore the saved database (if any) and start the periodic backup.
+-- Older chips that don't speak UBX just ignore the frames.
+function gps.start_db_backup()
+    if not (ez.gps.dump_database and ez.storage.exists) then return end
+    if ez.storage.exists(gps.DB_PATH) then
+        local data = ez.storage.read_file(gps.DB_PATH)
+        if data and ez.gps.restore_database(data) then
+            print(string.format("[gps] restored navigation database (%d bytes)", #data))
+        end
+    end
+    ez.system.set_timer(30000, db_tick)
+end
+
 return gps

@@ -144,10 +144,17 @@ end
 
 local function ping()
     sweep()
+    -- Pings start at the first fix: without one there is nothing to put
+    -- on the map. Once it has had a fix the walk keeps pinging through
+    -- short losses (rows then carry no position).
+    local f = M.fix()
+    if not state.had_fix then
+        if not f then changed() return end
+        state.had_fix = true
+    end
     local mode = state.next_mode
     state.next_mode = (mode == "direct") and "dm" or "direct"
     local n = nonce()
-    local f = M.fix()
     state.pending[n] = {
         mode = mode, sent_ms = ez.system.millis(), t = now_unix(),
         lat = f and f.lat, lon = f and f.lon, fix_age = f and f.age, sats = f and f.sats,
@@ -176,11 +183,21 @@ function M.start(peer_key, peer_name)
     state.pending, state.points, state.last, state.write_error = {}, {}, nil, nil
     state.stats = new_stats()
     state.next_mode = "direct"
+    state.had_fix = false
     signal_test.start()
     state.sub = ez.bus.subscribe("signal_test/sample", on_sample)
     -- A walk lasts as long as the user walks; keep the screen-independent
     -- timer running even while the panel is off.
     state.timer = ez.system.set_interval(M.INTERVAL_MS, ping)
+    -- Check every 2 s for the first fix so the first ping is not up to
+    -- 20 s late; stops itself once the walk has had a fix.
+    state.wait_timer = ez.system.set_interval(2000, function()
+        if state.had_fix or not state.running then
+            if state.wait_timer then ez.system.cancel_timer(state.wait_timer) state.wait_timer = nil end
+            return
+        end
+        if M.fix() then ping() end
+    end)
     ping()
     changed()
     return true
@@ -189,6 +206,7 @@ end
 function M.stop()
     if not state.running then return end
     if state.timer then ez.system.cancel_timer(state.timer) end
+    if state.wait_timer then ez.system.cancel_timer(state.wait_timer) state.wait_timer = nil end
     if state.sub then ez.bus.unsubscribe(state.sub) end
     state.timer, state.sub = nil, nil
     -- Pings still in flight count as lost: the walk is over.
@@ -201,6 +219,8 @@ end
 
 function M.is_running() return state.running end
 function M.stats() return state.stats end
+-- True while a running walk is still waiting for its first GPS fix.
+function M.waiting_for_fix() return state.running and not state.had_fix end
 function M.last() return state.last end
 function M.path() return state.path end
 function M.peer() return state.peer_key, state.peer_name end

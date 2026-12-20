@@ -26,6 +26,7 @@ bool GPS::init() {
     delay(100);
 
     _initialized = true;
+    _initMs = millis();
     Serial.println("[GPS] Initialized on Serial1 (TX=43, RX=44) at 38400 baud");
 
     return true;
@@ -33,6 +34,24 @@ bool GPS::init() {
 
 void GPS::update() {
     if (!_initialized || !_serial) return;
+
+    // Drain a pending database restore as the UART TX buffer has room.
+    while (_restorePos < _restoreLen) {
+        int room = _serial->availableForWrite();
+        if (room <= 0) break;
+        size_t n = _restoreLen - _restorePos;
+        if (n > (size_t)room) n = (size_t)room;
+        _serial->write(_restoreBuf + _restorePos, n);
+        _restorePos += n;
+    }
+
+    // A dump is complete once the frames stop for a second (the receiver
+    // sends them back to back), or failed when none came within 5 s.
+    if (_dbdState == 1) {
+        uint32_t now = millis();
+        if (_dbdLastFrameMs == 0 && now - _dbdStartMs > 5000) _dbdState = 3;
+        else if (_dbdLastFrameMs != 0 && now - _dbdLastFrameMs > 1000) _dbdState = 2;
+    }
 
     // Read all available data from GPS. Each byte goes through
     // feedByte(), which routes UBX binary frames into the UBX state
@@ -44,6 +63,9 @@ void GPS::update() {
     }
 
     // Update cached location if valid
+    if (_gps.location.isValid() && _gps.location.isUpdated() && _ttffMs == 0) {
+        _ttffMs = millis() - _initMs;
+    }
     if (_gps.location.isValid() && _gps.location.isUpdated()) {
         _validLocation = true;
         _latitude = _gps.location.lat();
@@ -261,6 +283,13 @@ void GPS::feedByte(uint8_t b) {
                     ckB += ckA;
                 }
                 if (ckA == _ubxBuf[6 + len] && ckB == _ubxBuf[7 + len]) {
+                    if (_dbdState == 1 && _ubxBuf[2] == 0x13 && _ubxBuf[3] == 0x80) {
+                        if (_dbdLen + total <= DBD_CAP) {
+                            memcpy(_dbdBuf + _dbdLen, _ubxBuf, total);
+                            _dbdLen += total;
+                        }
+                        _dbdLastFrameMs = millis();
+                    }
                     handleUbxFrame(_ubxBuf[2], _ubxBuf[3], &_ubxBuf[6], len);
                 }
                 _ubxIdx = 0;
@@ -380,6 +409,49 @@ void GPS::handleUbxFrame(uint8_t cls, uint8_t id, const uint8_t* payload, uint16
         }
         return;
     }
+}
+
+bool GPS::startDatabaseDump() {
+    if (!_initialized || _dbdState == 1) return false;
+    if (!_dbdBuf) _dbdBuf = (uint8_t*)ps_malloc(DBD_CAP);
+    if (!_dbdBuf) return false;
+    _dbdLen = 0;
+    _dbdStartMs = millis();
+    _dbdLastFrameMs = 0;
+    _dbdState = 1;
+    return sendUbx(0x13, 0x80, nullptr, 0);  // UBX-MGA-DBD poll
+}
+
+size_t GPS::takeDatabaseDump(uint8_t* out, size_t cap) {
+    size_t n = 0;
+    if (_dbdState == 2 && _dbdBuf) {
+        n = _dbdLen < cap ? _dbdLen : cap;
+        memcpy(out, _dbdBuf, n);
+    }
+    _dbdState = 0;
+    _dbdLen = 0;
+    return n;
+}
+
+bool GPS::restoreDatabase(const uint8_t* frames, size_t len) {
+    if (!_initialized || len == 0 || len > DBD_CAP) return false;
+    // Only whole, checksummed MGA-DBD frames go to the receiver.
+    for (size_t i = 0; i < len;) {
+        if (len - i < 8 || frames[i] != 0xB5 || frames[i + 1] != 0x62 ||
+            frames[i + 2] != 0x13 || frames[i + 3] != 0x80) return false;
+        size_t total = 8 + (frames[i + 4] | (frames[i + 5] << 8));
+        if (i + total > len) return false;
+        uint8_t ckA = 0, ckB = 0;
+        for (size_t k = i + 2; k < i + total - 2; k++) { ckA += frames[k]; ckB += ckA; }
+        if (ckA != frames[i + total - 2] || ckB != frames[i + total - 1]) return false;
+        i += total;
+    }
+    if (!_restoreBuf) _restoreBuf = (uint8_t*)ps_malloc(DBD_CAP);
+    if (!_restoreBuf) return false;
+    memcpy(_restoreBuf, frames, len);
+    _restoreLen = len;
+    _restorePos = 0;
+    return true;
 }
 
 bool GPS::sendUbx(uint8_t cls, uint8_t id, const uint8_t* payload, uint16_t len) {
