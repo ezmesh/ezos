@@ -5,7 +5,7 @@ local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 
-local Solitaire = { title = "Solitaire", fullscreen = true }
+local Solitaire = { title = "Solitaire", fixed_text = true, fullscreen = true }
 
 local floor = math.floor
 local function rgb(r, g, b) return ez.display.rgb(r, g, b) end

@@ -88,6 +88,11 @@ left matches both lower and upper case. Pick keys you rarely type.
 
 ## Visibility
 
+- Text size: Normal, Large or Extra large. Fonts, rows, bars and
+  buttons grow together on every screen, so long lists scroll sooner
+  and long names are cut with "..". Games, the map and the terminal
+  keep the Normal size so their fixed layouts stay intact. The same
+  choice is under Display > Text size and in the browser flasher.
 - High contrast: raises secondary text, borders, the accent colour
   and status colours to at least 4.5:1 against the background. Your
   accent choice is kept, but made lighter or darker where needed.

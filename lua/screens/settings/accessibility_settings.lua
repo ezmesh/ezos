@@ -26,6 +26,17 @@ local TOAST_OPTIONS = {
     { label = "Until dismissed",     value = 0 },
 }
 
+-- Order matches theme.TEXT_STEPS (0, 1, 2).
+local TEXT_SIZES  = { "normal", "large", "xlarge" }
+local TEXT_LABELS = { "Normal", "Large", "Extra large" }
+
+local function index_of_text_size()
+    for i, v in ipairs(TEXT_SIZES) do
+        if v == theme.user_text_size then return i end
+    end
+    return 1
+end
+
 local function index_of_nav(v)
     for i, opt in ipairs(acc.NAV_OPTIONS) do
         if opt == v then return i end
@@ -56,6 +67,7 @@ function Acc.initial_state()
         hi_contrast = pref_on(acc.PREF_CONTRAST),
         focus       = pref_on(acc.PREF_FOCUS),
         toast       = index_of_toast(acc.toast_secs()),
+        text_size   = index_of_text_size(),
     }
 end
 
@@ -139,6 +151,20 @@ function Acc:build(state)
         .. ". ALT / SHIFT latch for the next key. Press Enter to save.")
 
     section(content, "Visibility")
+    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
+        ui.text_widget("Text size", { color = "TEXT_SEC", font = "ark10" }))
+    content[#content + 1] = ui.padding({ 0, 0, 4, 0 },
+        ui.dropdown(TEXT_LABELS, {
+            value = state.text_size,
+            on_change = function(idx)
+                state.text_size = idx
+                -- Persists, switches the fonts and rebuilds every screen
+                -- on the stack, this page included.
+                theme.set_text_size(TEXT_SIZES[idx])
+            end,
+        }))
+    hint(content, "Larger fonts and rows everywhere except games, the map "
+        .. "and the terminal, which keep their size.")
     toggle(content, "High contrast", state.hi_contrast, function(val)
         state.hi_contrast = val
         acc.set(acc.PREF_CONTRAST, val)

@@ -450,13 +450,16 @@ theme.SPACING = {
 theme.TEXT_STEPS = { normal = 0, large = 1, xlarge = 2 }
 theme.M = theme.METRICS.normal
 theme.SP = theme.SPACING.normal
-theme.text_size = "normal"
+theme.text_size = "normal"       -- size in effect right now
+theme.user_text_size = "normal"  -- size the user chose (differs while a fixed-layout screen is on top)
 
 --- Apply "normal", "large" or "xlarge" without persisting. Unknown values
---- fall back to "normal".
---- @function apply_text_size(size)
-function theme.apply_text_size(size)
+--- fall back to "normal". Unless `transient` is true the size is also
+--- remembered as the user's choice.
+--- @function apply_text_size(size, transient)
+function theme.apply_text_size(size, transient)
     if not theme.TEXT_STEPS[size] then size = "normal" end
+    if not transient then theme.user_text_size = size end
     theme.text_size = size
     theme.M = theme.METRICS[size]
     theme.SP = theme.SPACING[size]
@@ -464,6 +467,15 @@ function theme.apply_text_size(size)
     if ez.display.set_text_step then
         ez.display.set_text_step(theme.TEXT_STEPS[size])
     end
+end
+
+--- Switch to Normal while a screen with a fixed layout (games, map,
+--- terminal; `fixed_text = true` in the screen def) is on top, and back to
+--- the user's size otherwise. Called by the screen stack.
+--- @function sync_text_size(fixed)
+function theme.sync_text_size(fixed)
+    local want = fixed and "normal" or theme.user_text_size
+    if want ~= theme.text_size then theme.apply_text_size(want, true) end
 end
 
 --- Persist the text size (pref text_size) and apply it.

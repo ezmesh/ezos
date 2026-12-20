@@ -535,6 +535,7 @@ function screen.push(inst)
     end
 
     table.insert(screen.stack, inst)
+    theme.sync_text_size(inst._def and inst._def.fixed_text)
 
     -- Reset focus for new screen
     focus.chain = {}
@@ -566,6 +567,7 @@ function screen.pop()
         focus.chain = {}
         focus.index = 0
         focus.editing = false
+        theme.sync_text_size(current._def and current._def.fixed_text)
         if current.on_enter then current:on_enter() end
         current:_rebuild()
     end
