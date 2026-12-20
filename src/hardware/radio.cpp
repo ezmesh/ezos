@@ -421,6 +421,7 @@ RadioResult Radio::send(const uint8_t* data, size_t len) {
         return translateStatus(state);
     }
 
+    _txAirtime = _radio->getTimeOnAir(len);
     return RadioResult::OK;
 }
 
@@ -433,6 +434,7 @@ bool Radio::checkTxComplete() {
         _transmitting = false;
         _txDone = false;
         _lastTxTime = millis();
+        monitor.packet(_lastTxTime, _txAirtime, true);
         return true;
     }
 
@@ -458,6 +460,12 @@ RadioResult Radio::queueSend(const uint8_t* data, size_t len) {
 }
 
 void Radio::processQueue() {
+    monitor.advance(millis());
+    if (_initialized && _receiving && !_transmitting && !_rxFlag && millis() - _noiseAt >= 1000) {
+        _noiseAt = millis();
+        float dbm = _radio->getRSSI(false);
+        if (isfinite(dbm) && dbm < 0 && dbm >= -200) monitor.noise(_noiseAt, dbm);
+    }
     // Check if previous TX completed
     if (_transmitting) {
         if (checkTxComplete()) {
@@ -541,6 +549,9 @@ int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
         startReceive();  // Restart reception
         return -1;
     }
+
+    monitor.packet(millis(), _radio->getTimeOnAir(len), false);
+    if (_config.profile == RadioProfile::MESHCORE) monitor.classify(buffer, len);
 
     // Get packet metadata
     _lastRssi = _radio->getRSSI();
