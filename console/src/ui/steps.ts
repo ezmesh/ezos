@@ -386,8 +386,9 @@ export function renderWizard(s: AppState): HTMLElement {
         "select",
         { id: "f-textsize" },
         [
-            el("option", { value: "normal", selected: w.text_size !== "large" }, ["Normal"]),
+            el("option", { value: "normal", selected: w.text_size !== "large" && w.text_size !== "xlarge" }, ["Normal"]),
             el("option", { value: "large", selected: w.text_size === "large" }, ["Large"]),
+            el("option", { value: "xlarge", selected: w.text_size === "xlarge" }, ["Extra large"]),
         ],
     );
     const bright = el("input", {

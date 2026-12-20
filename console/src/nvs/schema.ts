@@ -48,8 +48,8 @@ export const PREFS: PrefDef[] = [
     { key: "accent_color",  type: "int32", default: 0,
       description: "Accent colour (RGB565, 0 = Mint)" },
     { key: "text_size",     type: "string", default: "normal",
-      options: ["normal", "large"],
-      description: "UI text size (Display > Text size)" },
+      options: ["normal", "large", "xlarge"],
+      description: "UI text size (Accessibility > Text size)" },
 
     // Wallpaper
     { key: "wallpaper",      type: "string", default: "synthwave",

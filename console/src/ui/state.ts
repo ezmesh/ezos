@@ -132,7 +132,7 @@ export function buildSeedValues(s: AppState): Record<string, string | number> {
     if (w.tz_posix)        out.tz_posix = w.tz_posix;
     if (w.theme)           out.theme = w.theme;
     out.accent_color = w.accent_color;
-    if (w.text_size === "large") out.text_size = "large";
+    if (w.text_size === "large" || w.text_size === "xlarge") out.text_size = w.text_size;
     if (w.wallpaper)       out.wallpaper = w.wallpaper;
     out.screen_bright = w.screen_bright;
     out.audio_volume = w.audio_volume;

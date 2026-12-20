@@ -124,9 +124,10 @@ function Display:build(state)
     })
     add(ui.list_item({
         title = "Text size",
-        trailing = ({ normal = "Normal", large = "Large", xlarge = "Extra large" })[theme.text_size],
+        trailing = ({ normal = "Normal", large = "Large", xlarge = "Extra large" })[theme.user_text_size],
         on_press = function()
-            theme.set_text_size(theme.text_size == "normal" and "large" or "normal")
+            local nxt = { normal = "large", large = "xlarge", xlarge = "normal" }
+            theme.set_text_size(nxt[theme.user_text_size] or "normal")
             self:set_state({})
         end,
     }))

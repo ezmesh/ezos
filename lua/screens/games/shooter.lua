@@ -33,7 +33,7 @@ end
 
 local HS_KEY = "starshot"
 
-local Game = { title = "Starshot", fullscreen = true }
+local Game = { title = "Starshot", fixed_text = true, fullscreen = true }
 
 local floor, sin, cos, sqrt, abs, rand =
     math.floor, math.sin, math.cos, math.sqrt, math.abs, math.random

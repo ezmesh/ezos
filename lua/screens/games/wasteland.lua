@@ -16,7 +16,7 @@ local highscores = require("engine.highscores")
 
 local HS_KEY = "wasteland"
 
-local Game = { title = "Wasteland", fullscreen = true }
+local Game = { title = "Wasteland", fixed_text = true, fullscreen = true }
 
 local floor, sqrt, cos, sin, abs = math.floor, math.sqrt, math.cos, math.sin, math.abs
 local random, pi, atan2 = math.random, math.pi, math.atan

@@ -560,7 +560,7 @@ are **not** affected -- those are synthesised inside the bridge's
   `ez.display.contour_accent()`. Custom colours get derived deep/ink
   shades, nudged until both pairs reach 7:1.
 - Text size: pref `text_size` (`normal`/`large`/`xlarge`; Settings >
-  Display > Large text sets the first two). `theme.apply_text_size()`
+  Accessibility > Text size or Display > Text size). `theme.apply_text_size()`
   switches the C++ font step (`ez.display.set_text_step` 0..2), `theme.M`
   (the metrics table: `TOP_H` 20/26/32, `HINT_H` 16/20/26, `ROW_H`
   28/34/42, `ROW2_H` 34/46/62, `BTN_H`, `FIELD_H`, `COUNTER_H`, `TILE`,
@@ -569,8 +569,11 @@ are **not** affected -- those are synthesised inside the bridge's
   `theme.font_height()` instead of constants; `theme.STATUS_H` follows
   `TOP_H`. `theme.force_text_size("xlarge")` applies a size for the session
   only (pref untouched) so every screen can be checked with `tools/remote`.
-  Fixed-layout exceptions that keep their own geometry: games, the map,
-  the terminal and the paint canvas.
+  Screens that set `fixed_text = true` in their def (games, the map, the
+  terminal) run at Normal: `screen.push`/`pop` call
+  `theme.sync_text_size()`, which swaps to `normal` while one is on top
+  and back to `theme.user_text_size` after. Diagnostics charts and the
+  paint canvas also keep fixed geometry.
 - Drawing kit `lua/ezui/dl.lua`: stepped-corner boxes (`dl.box`,
   `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), `dl.dim` backdrop,
   pixel icons, battery/bars/hops/node tile/badge/counter/keycap, and the
