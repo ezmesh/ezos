@@ -1,5 +1,5 @@
 -- Run from repository root: lua tools/tests/calculator.lua
-package.path = 'lua/?.lua;' .. package.path
+package.path = 'lua/?.lua;lua/?/init.lua;' .. package.path
 local c = require('util.calculator')
 local single = (1.0 + 1e-8 == 1.0)
 local tolerance = single and 1e-6 or 1e-12
@@ -32,26 +32,25 @@ assert(c.format(1e20):find('e%+20$'))
 assert(c.format(-0.0) == '0')
 print('calculator parser tests passed')
 
--- Exercise screen state transitions and its focus routing without hardware.
-local handlers = { button = { measure = function() end, draw = function() end,
-    on_activate = function(n) n.on_press(); return 'handled' end } }
-package.loaded['ezui.node'] = { handler = function(k) return handlers[k] end,
-    register = function(k, v) handlers[k] = v end }
-package.loaded['ezui'] = { text_widget = function(t) assert(type(t) == 'string'); return {value=t} end,
-    vbox = function(_, children) return {children=children} end,
-    hbox = function(_, children) return {children=children} end }
-package.loaded['ezui.screen'] = { invalidate = function() end }
+-- Use real ezui constructors, measurement, lifecycle and focus routing.
+-- Only hardware and sound effects are stubbed.
+ez = {
+    storage = { get_pref = function(_, default) return default end },
+    system = { millis = function() return 0 end },
+    display = {
+        text_width = function(value) assert(type(value) == 'string'); return #value * 6 end,
+        get_font_height = function() return 12 end,
+        get_font_width = function() return 6 end,
+        set_font_size = function() end, set_font_style = function() end,
+    },
+}
 package.loaded['services.ui_sounds'] = { play = function() end }
-local focus = require('ezui.focus')
+local ui = require('ezui')
+local focus = ui.focus
 local screen = require('screens.apps.calculator')
-local inst = setmetatable({_state=screen.initial_state()}, {__index=screen})
-function inst:set_state() end
-local tree = inst:build(inst._state)
-focus.chain = {}
-for _, row in ipairs(tree.children[4].children) do
-    for _, key in ipairs(row.children) do focus.chain[#focus.chain+1] = key end
-end
-focus.index = 1
+local inst = ui.screen.create(screen, screen.initial_state())
+ui.screen.push(inst)
+assert(#focus.chain == 12)
 assert(focus.handle_key({character='2', alt=true}, inst) == 'handled')
 focus.handle_key({character='+3'}, inst)
 focus.handle_key({special='ENTER'}, inst)
