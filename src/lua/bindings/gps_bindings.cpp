@@ -152,7 +152,7 @@ static int l_gps_get_time(lua_State* L) {
 // @description Returns current speed and heading from GPS. Speed is in km/h and
 // course is compass heading in degrees (0-360, where 0=North, 90=East). These
 // values require movement to be accurate - when stationary, course may be unreliable.
-// @return Table with speed (km/h) and course (degrees), or nil if not initialized
+// @return Table with speed (km/h), course (degrees), and valid (both samples <= 5 s old), or nil if not initialized
 // @example
 // local mov = ez.gps.get_movement()
 // if mov then
@@ -175,6 +175,9 @@ static int l_gps_get_movement(lua_State* L) {
 
     lua_pushnumber(L, gps.getCourse());
     lua_setfield(L, -2, "course");  // degrees
+
+    lua_pushboolean(L, gps.movementValid());
+    lua_setfield(L, -2, "valid");
 
     return 1;
 }
