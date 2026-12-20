@@ -12,8 +12,8 @@ A complete embedded operating system for the **LilyGo T-Deck Plus** (ESP32-S3 wi
   <img src="docs/screenshots/contacts.png" alt="Contacts" width="200"/>
 </p>
 <p align="center">
-  <img src="docs/screenshots/mesh-chat.png" alt="Mesh Chat" width="200"/>
-  <img src="docs/screenshots/settings.png" alt="Settings" width="200"/>
+  <img src="docs/screenshots/mesh-chat.png" alt="Direct message" width="200"/>
+  <img src="docs/screenshots/settings.png" alt="Display settings" width="200"/>
   <img src="docs/screenshots/map.png" alt="Map" width="200"/>
 </p>
 
