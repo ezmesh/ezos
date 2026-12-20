@@ -378,7 +378,7 @@ function screen.update_status()
     -- Nil disappears from pairs(s), leaving the old LIVE label in that node.
     local live_tag = require("services.live_location").status().active and "LIVE" or false
     if live_tag ~= s.live_tag then s.live_tag = live_tag; changed = true end
-    local repeating = require("services.repeater").update()
+    local repeating = ez.mesh.repeater()
     local power_tag = nil
     local pwr_ok, power_svc = pcall(require, "services.power")
     if pwr_ok and power_svc.short_indicator then

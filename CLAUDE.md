@@ -1667,8 +1667,8 @@ requiring >=4.1 V and no >15 mV window decline. A >15 mV adjacent fall resets
 confirmation. `ez.system.is_charging()` returns this cached state for the
 battery indicator, power service and `services.repeater`. This remains a
 heuristic, including possible false positives on a full unplugged battery.
-NVS `repeat_mode` is off/charging/always (default off). Status refresh applies
-the policy; `ez.mesh.repeater([enabled])` returns active and relayed queue count.
+NVS `repeat_mode` is off/charging/always (default off). The mesh loop applies
+the policy before each radio update; `ez.mesh.repeater([enabled])` returns active and relayed queue count.
 Off gates flood/raw forwarding and cancels pending tagged radio relays without
 canceling user messages. In-flight transmissions cannot be recalled. ADVERT
 role follows active mode on the next ordinary announcement. Host test:
