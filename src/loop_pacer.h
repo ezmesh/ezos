@@ -50,6 +50,25 @@ void noteWork();
 // Return and clear the work flag.
 bool takeWork();
 
+// CPU clock scaling (issue #309, step 1). The prebuilt Arduino core is
+// compiled without CONFIG_PM_ENABLE, so esp_pm_configure() is not
+// available; the pacer switches the clock itself with
+// setCpuFrequencyMhz(). APB stays at 80 MHz for both settings, so SPI
+// (display, LoRa, SD), I2C, UART, USB serial, esp_timer and WiFi run
+// unchanged. Policy: boost() raises the clock to kHighMhz for kBoostMs;
+// wait() drops it to kLowMhz before blocking once no boost is pending.
+// loop() boosts on input and whenever main_loop did work (drew a frame,
+// read a key, or a continuous screen is on top).
+constexpr uint32_t kHighMhz = 240;
+constexpr uint32_t kLowMhz = 80;
+constexpr uint32_t kBoostMs = 500;
+void boost();
+
+// Switch clock scaling on or off (pref `cpu_idle_low`, default on). Off
+// keeps the CPU at kHighMhz.
+void setScaling(bool on);
+bool scaling();
+
 // Test-only switch (ez.bench.loop_pacing). Pacing is on by default; off
 // restores the old spin-loop so before/after can be measured on one build.
 void setEnabled(bool on);
@@ -68,6 +87,8 @@ struct Stats {
     uint64_t busy_us;
     uint64_t waited_us;
     uint64_t since_us;   // esp_timer time when the counters were reset
+    uint64_t low_us;     // time spent at kLowMhz
+    uint32_t switches;   // clock changes
 };
 
 Stats stats();

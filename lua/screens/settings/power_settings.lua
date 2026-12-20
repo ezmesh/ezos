@@ -22,6 +22,7 @@ function PowerSettings.initial_state()
     return {
         always_normal = power.always_normal_on(),
         force_surv    = power.force_survival_on(),
+        cpu_low       = power.cpu_idle_low_on(),
     }
 end
 
@@ -113,6 +114,22 @@ function PowerSettings:build(state)
             "Pin to Survival regardless of battery. Useful when you " ..
             "need the device to last another few hours and are OK " ..
             "with GPS / NTP / non-DM packets being suppressed.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
+    )
+
+    -- ---- CPU clock when idle ----
+    content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
+        ui.toggle("Slow CPU when idle", state.cpu_low, {
+            on_change = function(v)
+                power.set_cpu_idle_low(v)
+                self:set_state({ cpu_low = v })
+            end,
+        })
+    )
+    content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
+        ui.text_widget(
+            "Run the CPU at 80 MHz while nothing is happening and at " ..
+            "240 MHz for input, drawing and games. On by default.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 

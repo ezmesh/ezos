@@ -10,6 +10,32 @@ namespace loop_pacer {
 static TaskHandle_t s_loopTask = nullptr;
 static volatile bool s_enabled = true;
 static Stats s_stats = {};
+static bool s_scaling = true;
+static bool s_low = false;
+static int64_t s_lowSinceUs = 0;
+static uint32_t s_boostUntil = 0;
+
+static void setLow(bool low) {
+    if (low == s_low) return;
+    int64_t now = esp_timer_get_time();
+    if (s_low) s_stats.low_us += uint64_t(now - s_lowSinceUs);
+    setCpuFrequencyMhz(low ? kLowMhz : kHighMhz);
+    s_low = low;
+    s_lowSinceUs = now;
+    s_stats.switches++;
+}
+
+void boost() {
+    s_boostUntil = millis() + kBoostMs;
+    setLow(false);
+}
+
+void setScaling(bool on) {
+    s_scaling = on;
+    if (!on) setLow(false);
+}
+
+bool scaling() { return s_scaling; }
 static volatile bool s_work = false;
 
 void noteWork() { s_work = true; }
@@ -44,6 +70,7 @@ void wait(uint32_t ms) {
     // Bytes that arrived during the pass already sent a notification;
     // checking here as well covers data queued before begin().
     if (Serial.available() > 0) return;
+    if (s_scaling && int32_t(millis() - s_boostUntil) >= 0) setLow(true);
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
 }
 
@@ -63,11 +90,16 @@ void noteSkip(Skip why) {
 void setEnabled(bool on) { s_enabled = on; }
 bool enabled() { return s_enabled; }
 
-Stats stats() { return s_stats; }
+Stats stats() {
+    Stats st = s_stats;
+    if (s_low) st.low_us += uint64_t(esp_timer_get_time() - s_lowSinceUs);
+    return st;
+}
 
 void resetStats() {
     s_stats = {};
     s_stats.since_us = esp_timer_get_time();
+    s_lowSinceUs = s_stats.since_us;
 }
 
 }  // namespace loop_pacer

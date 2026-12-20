@@ -438,8 +438,17 @@ void loop() {
             || MessageBus::instance().getPendingCount() > 0;
         if (work || !loop_pacer::enabled()
                 || int32_t(millis() - luaDueAt) >= 0) {
+            // Input and frames run at full clock (issue #309).
+            // Keys and bus messages (touch, received packets) are handled at
+            // full clock; timer callbacks are not, so periodic service timers
+            // don't pin the clock high.
+            if (keyboard_bindings::pending()
+                    || MessageBus::instance().getPendingCount() > 0) {
+                loop_pacer::boost();
+            }
             uint32_t idleMs =
                 LuaRuntime::instance().callGlobalFunctionIdleMs("main_loop");
+            if (idleMs == 0) loop_pacer::boost();
             luaDueAt = millis() + idleMs;
             ranLua = true;
         }

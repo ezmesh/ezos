@@ -1053,6 +1053,33 @@ LUA_FUNCTION(l_system_get_firmware_info) {
     return 1;
 }
 
+// @lua ez.system.set_cpu_scaling(on)
+// @brief Let the CPU drop to 80 MHz while the main loop idles
+// @description On (the default), the loop runs at 240 MHz while it reads
+// input, draws or runs a continuous screen and for 500 ms after, and drops
+// to 80 MHz before it blocks waiting for the next deadline. Off keeps
+// 240 MHz. Peripheral clocks (SPI, I2C, UART, USB, WiFi) do not change.
+// services.power applies the `cpu_idle_low` pref through this at boot.
+// @param on  true to scale the clock, false to pin 240 MHz
+// @example
+// ez.system.set_cpu_scaling(false)
+// @end
+LUA_FUNCTION(l_system_set_cpu_scaling) {
+    loop_pacer::setScaling(lua_toboolean(L, 1));
+    return 0;
+}
+
+// @lua ez.system.get_cpu_mhz() -> integer
+// @brief Current CPU clock in MHz
+// @return 80 or 240 (other values only if set elsewhere)
+// @example
+// print(ez.system.get_cpu_mhz())
+// @end
+LUA_FUNCTION(l_system_get_cpu_mhz) {
+    lua_pushinteger(L, getCpuFrequencyMhz());
+    return 1;
+}
+
 // Global loop delay setting (accessed by main.cpp)
 uint32_t g_loopDelayMs = 0;
 
@@ -1269,6 +1296,8 @@ static const luaL_Reg system_funcs[] = {
     {"clear_coredump",     l_system_clear_coredump},
     {"yield",              l_system_yield},
     {"set_loop_delay",     l_system_set_loop_delay},
+    {"set_cpu_scaling",    l_system_set_cpu_scaling},
+    {"get_cpu_mhz",        l_system_get_cpu_mhz},
     {"get_loop_delay",     l_system_get_loop_delay},
     // Power management
     {"deep_sleep",         l_system_deep_sleep},
