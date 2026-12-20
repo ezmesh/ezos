@@ -3,12 +3,12 @@
 The Map app shows offline tiles from `.tdmap` archives stored on the
 SD card. There is no online tile fetch -- all data is on disk.
 
-## Loading an archive
+## Choosing the initial view
 
 Open Map. The loader screen lists every `.tdmap` file under
-`/sd/maps/`. Press Enter on a file to open it; press M for actions:
+`/sd/maps/`. Press Enter on a file to start at its saved view or bounds; press M for actions:
 
-- Open: load the archive immediately.
+- Open: start here, with all archives available.
 - Set as default: skip the picker on subsequent opens.
 - Clear default: show the picker again next time.
 
@@ -48,7 +48,8 @@ repaints tiles in the same frame -- no archive reload required.
 
 A `.tdmap` archive bakes one rasterization. To show a different layer
 mix (e.g. without buildings), generate a new archive with a different
-config and pick it from the loader.
+config and keep only the desired variant in /sd/maps/. The picker does
+not override overlap priority.
 
 ## Broadcast home location
 
@@ -205,3 +206,14 @@ render as "Location share (cannot open)" rather than failing silently.
 The receive notification toast for an inbound location share is on by
 default. Silence it by setting the `notify_gps` pref to `0` from the
 terminal -- a Settings entry is planned but not built yet.
+
+## Multiple archives
+
+All `.tdmap` files in `/sd/maps/` contribute tiles automatically. The picker
+chooses the initial view, not the available coverage. Pan between regions
+and zoom through the combined zoom range. Reopen Map after adding files.
+Smaller geographic bounds win overlaps, then higher maximum zoom, then
+filename. If an archive lacks a tile, the next matching archive is tried.
+Unreadable archives are skipped; if none can open, Map shows an error.
+Indexes and labels are held in memory, so available RAM limits the total
+archive size. Labels from overlapping archives may appear twice.

@@ -94,7 +94,11 @@ function Map:on_enter()
     -- spinner reflects this load and clears even if something errors.
     local async = require("ezui.async")
     async.task(function()
-        local arc, err = map_archive.open(path)
+        local arc, err = map_archive.open_all(path)
+        if inst._map_exited then
+            if arc then arc:close() end
+            return
+        end
         if not arc then
             inst:set_state({ loading = false, error = err or "failed to open archive" })
             return
@@ -133,6 +137,7 @@ function Map:on_enter()
 end
 
 function Map:on_exit()
+    self._map_exited = true
     local s = self._state
     if s.archive then
         map_prefs.set_view(s.archive_path, string.format(

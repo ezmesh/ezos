@@ -1599,3 +1599,12 @@ DMs. No prefs are changed for this override. Wire text is `SOS/v1 ` followed
 by coordinates with `age=<seconds>s`, or `no position`, then the message.
 Saved-contact DMs with this prefix get sticky DND-exempt notifications.
 No new C++ bindings. Host coverage: `lua tools/tests/sos.lua`.
+
+### Multi-archive maps (issue #176)
+
+`map_archive.open_all(initial_path)` composes `/sd/maps/*.tdmap` with one
+16-tile cache. Header bounds reject unrelated tiles before index search.
+Priority is ascending bounds area, descending max zoom, then path. Picker
+selection supplies initial bounds and saved-view key; zoom limits span all
+archives. Indexes and labels remain resident per archive (RAM-limited).
+No format, binding or preference changes.
