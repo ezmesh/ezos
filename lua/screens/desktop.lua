@@ -84,14 +84,13 @@ local gradient_bands = nil
 local function build_gradient()
     if gradient_bands then return end
     gradient_bands = {}
-    local band_h = 4
-    local bands = math.ceil(H / band_h)
-    for i = 0, bands - 1 do
-        local t = i / (bands - 1)
-        local v = math.floor(40 * (1 - t) + 8 * t)
+    -- One row per band: 4 px bands showed visible steps.
+    for i = 0, H - 1 do
+        local t = i / (H - 1)
+        local v = math.floor(40 * (1 - t) + 8 * t + 0.5)
         gradient_bands[i + 1] = {
-            y = i * band_h,
-            h = band_h,
+            y = i,
+            h = 1,
             color = ez.display.rgb(v, v, v + 5),
         }
     end
@@ -206,16 +205,15 @@ local icon_defs = {
 -- Contour clock. The field moves by the elapsed time between frames, so at
 -- a low frame rate each frame would jump further. Slow the clock in
 -- proportion (12 fps is the design's reference frame rate) so every frame moves
--- the same small step; the drift is slower but stays smooth. The clock is
--- anchored at the first Desktop frame so it continues from the boot splash.
-local contour_anchor = nil
+-- the same small step; the drift is slower but stays smooth. The clock
+-- is shared with the boot splash (contours::wallpaperTimeMs), so the
+-- splash drifts at the same speed and the Desktop continues from it.
 local function contour_time()
-    local now = ez.system.millis()
     local fps = tonumber(ez.storage.get_pref("wall_fps", "4")) or 4
-    if not contour_anchor then contour_anchor = now end
-    -- A further 4x slower than the design's reference speed: a calm drift
-    -- reads better as a wallpaper and keeps each step tiny.
-    return math.floor(contour_anchor + (now - contour_anchor) * math.min(fps, 12) / 48)
+    if fps < 0 then fps = 0 end
+    -- 1/12 of the design's reference speed at the default 4 fps: a calm
+    -- drift reads better as a wallpaper and keeps each step tiny.
+    return (ez.system.millis() * math.min(fps, 12)) // 48
 end
 
 local function anim_ms()
@@ -419,7 +417,13 @@ node.register("desk_info", {
         end
         local pw = 8 + 6 + 6 + count_w + (detail and (6 + detail_w) or 0) + 8
         local px = lx - 3
-        dl.ring(d, px, py, pw, ph, 5, dl.c("LINE"), dl.c("S1"), 1)
+        if dl.can_blend(d) then
+            -- Translucent card with a soft shadow over the wallpaper.
+            dl.shadow(d, px, py, pw, ph, 5, 3)
+            dl.box(d, px, py, pw, ph, 5, dl.c("S1"), 185)
+        else
+            dl.ring(d, px, py, pw, ph, 5, dl.c("LINE"), dl.c("S1"), 1)
+        end
         local ix = px + 8
         local mid = py + ph // 2
         if r.radio_ok then
@@ -460,6 +464,7 @@ node.register("desk_tile", {
         if focused then
             dl.box(d, tx, ty, TILE, TILE, 5, mint)
         else
+            dl.shadow(d, tx, ty, TILE, TILE, 5, 3)
             dl.ring(d, tx, ty, TILE, TILE, 5, dl.c("LINE"), dl.c("S1"), 1)
         end
         if n.solid then
@@ -555,7 +560,7 @@ function Desktop:build(state)
             { type = "wallpaper" },
             {
                 type = "vbox", gap = 0, children = {
-                    { type = "dl_top_bar", label = r.name, no_line = true,
+                    { type = "dl_top_bar", label = r.name, no_line = true, glass = true,
                       mesh_count = r.radio_ok and r.count or nil },
                     { type = "desk_info" },
                     { type = "spacer", grow = 1 },
@@ -566,7 +571,7 @@ function Desktop:build(state)
                         children = row_icons,
                     },
                     { type = "spacer", h = 6, grow = 0 },
-                    { type = "dl_hint_bar", hints = HINTS },
+                    { type = "dl_hint_bar", hints = HINTS, glass = true },
                 },
             },
         },

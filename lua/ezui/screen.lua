@@ -227,10 +227,17 @@ function screen._draw_toast(d)
     local w = theme.SCREEN_W - 8
     local x = 4
 
-    -- Design toast: S2 sheet with a 1 px LINE outline, stepped corners
-    -- and a 2 px accent bar on the left edge.
+    -- Design toast: S2 sheet (translucent with a shadow where the firmware
+    -- blends, else a 1 px LINE outline), stepped corners and a 2 px accent
+    -- bar on the left edge.
     local dl = require("ezui.dl")
-    dl.ring(d, x, y, w, h, 2, theme.color("LINE"), theme.color("S2"), 1)
+    if dl.can_blend(d) then
+        -- Translucent sheet with a soft shadow, the screen showing through.
+        dl.shadow(d, x, y, w, h, 2, 4)
+        dl.box(d, x, y, w, h, 2, theme.color("S2"), 215)
+    else
+        dl.ring(d, x, y, w, h, 2, theme.color("LINE"), theme.color("S2"), 1)
+    end
     d.fill_rect(x + 3, y + 4, 2, h - 8, theme.color("ACCENT"))
 
     local tx = x + 8

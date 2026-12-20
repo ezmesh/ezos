@@ -107,6 +107,7 @@ node_mod.register("wifi_forget_sheet", {
         local bh = theme.M.BTN_H
         local sh = 10 + tfh + 4 + sfh + 12 + bh + 10
         local sy = y + h - sh
+        dl.shadow(d, x, sy, w, sh + 6, 5, 5, true)
         dl.ring(d, x, sy, w, sh + 6, 5, dl.c("LINE"), dl.c("S1"), 1)
         local tx = x + 12
         dl.font("dialog")

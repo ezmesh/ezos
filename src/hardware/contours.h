@@ -15,6 +15,8 @@ namespace contours {
 // Phase in 0..16383 derived from millis() since power-on, so the splash
 // and the Desktop show the same field position at the same moment.
 uint16_t phaseForMillis(uint32_t ms);
+// Wallpaper clock shared with the Desktop: ms scaled by min(wall_fps,12)/48.
+uint32_t wallpaperTimeMs(uint32_t ms);
 
 // Rebuild the two line palettes (and the logo ramp) from an accent colour.
 // accent/deep are 0xRRGGBB. Cheap; call whenever the accent changes.

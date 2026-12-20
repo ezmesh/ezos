@@ -355,12 +355,16 @@ local function draw_hud(d)
 end
 
 local function draw_banner(d, title, subtitle)
-    -- Semi-transparent band spans the middle third of the playfield with a
-    -- title + subtitle stack. Drawn as a solid fill rather than a dithered
-    -- stipple because the bricks behind it are already busy.
+    -- Band across the middle third of the playfield with a title +
+    -- subtitle stack. Translucent where the firmware blends, so the
+    -- bricks stay faintly visible; solid otherwise.
     local band_h = 60
     local band_y = PLAYFIELD_TOP + (PLAYFIELD_H - band_h) // 2
-    d.fill_rect(0, band_y, SCREEN_W, band_h, BANNER_BG)
+    if d.fill_rect_alpha then
+        d.fill_rect_alpha(0, band_y, SCREEN_W, band_h, BANNER_BG, 215)
+    else
+        d.fill_rect(0, band_y, SCREEN_W, band_h, BANNER_BG)
+    end
 
     theme.set_font("ark12")
     local fh = theme.font_height()

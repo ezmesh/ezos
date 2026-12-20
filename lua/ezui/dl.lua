@@ -120,20 +120,85 @@ end
 
 --- Filled box with stepped corners. `r` is 0, 1, 2 or 5.
 --- @function box(d, x, y, w, h, r, color)
-function dl.box(d, x, y, w, h, r, color)
+--- With `alpha` (0-255) the box is blended over what is already drawn
+--- (`ez.display.fill_rect_alpha`); without it, or on firmware without the
+--- binding, it is a solid fill.
+--- @function box(d, x, y, w, h, r, color, alpha)
+function dl.box(d, x, y, w, h, r, color, alpha)
+    local fill = d.fill_rect
+    if alpha and alpha < 255 and d.fill_rect_alpha then
+        local fa = d.fill_rect_alpha
+        fill = function(fx, fy, fw, fh, c) fa(fx, fy, fw, fh, c, alpha) end
+    end
     local cut = cut_for(r)
     if not cut or w < 12 or h < 12 then
         if cut and (w < 6 or h < 6) then cut = CUTS[1] end
-        if not cut then d.fill_rect(x, y, w, h, color); return end
+        if not cut then fill(x, y, w, h, color); return end
     end
     local n = #cut
     if h < n * 2 then n = h // 2 end
     for i = 1, n do
         local inset = cut[i]
-        d.fill_rect(x + inset, y + i - 1, w - inset * 2, 1, color)
-        d.fill_rect(x + inset, y + h - i, w - inset * 2, 1, color)
+        fill(x + inset, y + i - 1, w - inset * 2, 1, color)
+        fill(x + inset, y + h - i, w - inset * 2, 1, color)
     end
-    d.fill_rect(x, y + n, w, h - n * 2, color)
+    fill(x, y + n, w, h - n * 2, color)
+end
+
+--- True when the firmware can alpha-blend (ez.display.fill_rect_alpha).
+--- @function can_blend(d)
+function dl.can_blend(d)
+    return d.fill_rect_alpha ~= nil
+end
+
+--- Mix two RGB565 colours: t = 0 gives `a`, t = 1 gives `b`.
+--- @function mix(a, b, t)
+function dl.mix(a, b, t)
+    local ar, ag, ab = (a >> 11) & 31, (a >> 5) & 63, a & 31
+    local br, bg, bb = (b >> 11) & 31, (b >> 5) & 63, b & 31
+    local r = math.floor(ar + (br - ar) * t + 0.5)
+    local g = math.floor(ag + (bg - ag) * t + 0.5)
+    local bl = math.floor(ab + (bb - ab) * t + 0.5)
+    return (r << 11) | (g << 5) | bl
+end
+
+--- Soft drop shadow under a box: `size` stacked translucent black boxes,
+--- each 1 px further out and wider. `up` casts it upward (bottom sheets).
+--- Draw it before the box. No-op without alpha support.
+--- @function shadow(d, x, y, w, h, r, size, up)
+function dl.shadow(d, x, y, w, h, r, size, up)
+    if not d.fill_rect_alpha then return end
+    size = size or 3
+    local dir = up and -1 or 1
+    for i = size, 1, -1 do
+        dl.box(d, x - (i // 2), y + i * dir, w + (i // 2) * 2, h, r, 0x0000, 40)
+    end
+end
+
+--- Vertical gradient box from `top` to `bottom` colour (solid, no alpha).
+--- @function vgrad(d, x, y, w, h, r, top, bottom)
+function dl.vgrad(d, x, y, w, h, r, top, bottom)
+    local cut = cut_for(r)
+    local n = cut and #cut or 0
+    if h < n * 2 then n = h // 2 end
+    for i = 0, h - 1 do
+        local c = dl.mix(top, bottom, h > 1 and i / (h - 1) or 0)
+        local m = 0
+        if i < n then m = cut[i + 1] elseif i >= h - n then m = cut[h - i] end
+        d.fill_rect(x + m, y + i, w - m * 2, 1, c)
+    end
+end
+
+--- Translucent vertical fade: `color` blended at `a_top` on the first row
+--- to `a_bottom` on the last. Falls back to a solid fill without alpha.
+--- @function vfade(d, x, y, w, h, color, a_top, a_bottom)
+function dl.vfade(d, x, y, w, h, color, a_top, a_bottom)
+    local fa = d.fill_rect_alpha
+    if not fa then d.fill_rect(x, y, w, h, color); return end
+    for i = 0, h - 1 do
+        local t = h > 1 and i / (h - 1) or 0
+        fa(x, y + i, w, 1, color, math.floor(a_top + (a_bottom - a_top) * t + 0.5))
+    end
 end
 
 -- Per-row inset of a dl.box outline (same rules dl.box applies), as a
@@ -494,7 +559,13 @@ end
 --- @function draw_top_bar(d, x, y, w, h, n, st)
 function dl.draw_top_bar(d, x, y, w, h, n, st)
     st = st or require("ezui.screen").status
-    d.fill_rect(x, y, w, h, dl.c("INK"))
+    if n.glass then
+        -- See-through over the Desktop wallpaper: mostly opaque at the top
+        -- edge, fading so contour lines run under the bar.
+        dl.vfade(d, x, y, w, h, dl.c("INK"), 235, 140)
+    else
+        d.fill_rect(x, y, w, h, dl.c("INK"))
+    end
     if not n.no_line then
         d.fill_rect(x, y + h - 1, w, 1, dl.c("LINE"))
     end
@@ -603,10 +674,15 @@ node.register("dl_top_bar", {
 -- ---------------------------------------------------------------------------
 
 --- Draw hint bar.
---- @function draw_hint_bar(d, x, y, w, h, hints)
-function dl.draw_hint_bar(d, x, y, w, h, hints)
-    d.fill_rect(x, y, w, h, dl.c("INK"))
-    d.fill_rect(x, y, w, 1, dl.c("LINE"))
+--- @function draw_hint_bar(d, x, y, w, h, hints, glass)
+--- `glass` fades the bar in from the wallpaper (Desktop only).
+function dl.draw_hint_bar(d, x, y, w, h, hints, glass)
+    if glass then
+        dl.vfade(d, x, y, w, h, dl.c("INK"), 140, 235)
+    else
+        d.fill_rect(x, y, w, h, dl.c("INK"))
+        d.fill_rect(x, y, w, 1, dl.c("LINE"))
+    end
     local hx = x + 8
     local ky = y + 1 + (h - 1 - theme.M.KEYCAP_H) // 2
     for _, hint in ipairs(hints or {}) do
@@ -628,7 +704,7 @@ node.register("dl_hint_bar", {
         return max_w, theme.M.HINT_H
     end,
     draw = function(n, d, x, y, w, h)
-        dl.draw_hint_bar(d, x, y, w, h, n.hints)
+        dl.draw_hint_bar(d, x, y, w, h, n.hints, n.glass)
     end,
 })
 
