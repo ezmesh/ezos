@@ -124,9 +124,9 @@ function Display:build(state)
     })
     add(ui.list_item({
         title = "Text size",
-        trailing = theme.text_size == "large" and "Large" or "Normal",
+        trailing = ({ normal = "Normal", large = "Large", xlarge = "Extra large" })[theme.text_size],
         on_press = function()
-            theme.set_text_size(theme.text_size == "large" and "normal" or "large")
+            theme.set_text_size(theme.text_size == "normal" and "large" or "normal")
             self:set_state({})
         end,
     }))

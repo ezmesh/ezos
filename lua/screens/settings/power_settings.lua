@@ -58,7 +58,8 @@ function PowerSettings:build(state)
             self:set_state({})
         end,
     })
-    content[#content + 1] = ui.text_widget("Charging needs 3 min of stable voltage. Always uses battery.", { wrap = true })
+    content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
+        ui.text_widget("Charging needs 3 min of stable voltage. Always uses battery.", { wrap = true }))
 
 
     content[#content + 1] = ui.padding({ 8, 8, 2, 8 },

@@ -123,8 +123,8 @@ ASCII cell (accented capitals do not). Bold is synthesised by drawing twice
 1 px apart. `mono` is Cozette 6x13 (`--cell 6x13 --ascent 10`), which also
 has `· × — ’ … ‹ › − ↵ ▶ ◀ ✓` (`EXTRA_CODEPOINTS`). Spleen
 (`tiny`/`small`/`medium`/`large`) covers printable ASCII only. Large text
-(`ez.display.set_text_large`, pref `text_size`) moves word fonts one step
-up and `mono` to Spleen 8x16. Sources go in the git-ignored `tools/fonts/`;
+(`ez.display.set_text_step`, pref `text_size`) moves word fonts one step
+up and `mono` to Spleen 8x16; step 2 (`xlarge`) goes up to Spleen 12x24. Sources go in the git-ignored `tools/fonts/`;
 licenses are in `src/fonts/LICENSES/`. Treat anything outside printable
 ASCII as unsafe unless you know which font draws it.
 
@@ -548,12 +548,18 @@ are **not** affected -- those are synthesised inside the bridge's
   `theme.set_accent_hex(0xRRGGBB)` persist, repaint and call
   `ez.display.contour_accent()`. Custom colours get derived deep/ink
   shades, nudged until both pairs reach 7:1.
-- Text size: pref `text_size` (`normal`/`large`, Settings > Display >
-  Large text). `theme.apply_text_size()` switches the C++ font table
-  (`ez.display.set_text_large`) and `theme.M`, the metrics table
-  (`TOP_H` 20/26, `HINT_H` 16/20, `ROW_H` 28/34, `ROW2_H` 34/46,
-  `BTN_H`, `FIELD_H`, `COUNTER_H`, `TILE`). Layout code reads `theme.M`
-  instead of constants; `theme.STATUS_H` follows `TOP_H`.
+- Text size: pref `text_size` (`normal`/`large`/`xlarge`; Settings >
+  Display > Large text sets the first two). `theme.apply_text_size()`
+  switches the C++ font step (`ez.display.set_text_step` 0..2), `theme.M`
+  (the metrics table: `TOP_H` 20/26/32, `HINT_H` 16/20/26, `ROW_H`
+  28/34/42, `ROW2_H` 34/46/62, `BTN_H`, `FIELD_H`, `COUNTER_H`, `TILE`,
+  `KEYCAP_H`) and `theme.SP` (spacing tokens `s`/`m`/`l`: 4/8/12,
+  5/10/14, 6/12/16). Layout code reads `theme.M` / `theme.SP` and
+  `theme.font_height()` instead of constants; `theme.STATUS_H` follows
+  `TOP_H`. `theme.force_text_size("xlarge")` applies a size for the session
+  only (pref untouched) so every screen can be checked with `tools/remote`.
+  Fixed-layout exceptions that keep their own geometry: games, the map,
+  the terminal and the paint canvas.
 - Drawing kit `lua/ezui/dl.lua`: stepped-corner boxes (`dl.box`,
   `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), `dl.dim` backdrop,
   pixel icons, battery/bars/hops/node tile/badge/counter/keycap, and the

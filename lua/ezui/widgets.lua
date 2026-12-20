@@ -392,7 +392,10 @@ node.register("toggle", {
         theme.set_font("ark12")
         if n.label then
             local fg = n.disabled and dl.c("MUTED") or dl.c("TEXT")
-            d.draw_text(x + 8, y + (h - theme.font_height()) // 2, n.label, fg)
+            -- Leave room for the 26 px track plus its margins so a long
+            -- label ends in ".." instead of running under the switch.
+            local label = text_util.truncate(n.label, w - 8 - 26 - 8 - 8)
+            d.draw_text(x + 8, y + (h - theme.font_height()) // 2, label, fg)
         end
         local sw, sh = 26, 14
         local sx = x + w - sw - 8
