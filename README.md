@@ -2,6 +2,8 @@
   <img src="assets/brand/ezos-logo-transparent.svg" alt="ezOS" width="400">
 </p>
 
+> 🚧 **Early development.** APIs, on-disk formats, and the UI framework change between commits. Expect breaking changes, missing features, and rough edges. Not yet suitable for daily-driver or production use. Pin to a released tag if you want a stable build.
+
 A complete embedded operating system for the **LilyGo T-Deck Plus** (ESP32-S3 with LoRa), featuring encrypted mesh networking, offline maps, and a Lua-scripted user interface.
 
 <p align="center">
@@ -14,8 +16,6 @@ A complete embedded operating system for the **LilyGo T-Deck Plus** (ESP32-S3 wi
   <img src="docs/screenshots/settings.png" alt="Display settings" width="200"/>
   <img src="docs/screenshots/map.png" alt="Map" width="200"/>
 </p>
-
-> 🚧 **Early development.** APIs, on-disk formats, and the UI framework change between commits. Expect breaking changes, missing features, and rough edges. Not yet suitable for daily-driver or production use. Pin to a released tag if you want a stable build.
 
 ## Download & Flash
 
@@ -55,7 +55,6 @@ doesn't know about ezOS-specific settings.
 
 The entire user interface is written in **Lua** - no C++ or complex build tools required. All hardware is exposed through simple Lua modules, so you can completely reshape the device to fit your needs.
 
-**What you can customize:**
 - Create new screens and apps
 - Modify the main menu and navigation
 - Build custom widgets and overlays
@@ -63,24 +62,4 @@ The entire user interface is written in **Lua** - no C++ or complex build tools 
 - Change themes, colors, and layouts
 - Automate tasks with background services
 
-**Available Lua modules:**
-
-| Module | Description |
-|--------|-------------|
-| `ez.display` | Drawing, text, shapes, bitmaps |
-| `ez.keyboard` | Key events, trackball input |
-| `ez.mesh` | Send/receive messages, node discovery |
-| `ez.radio` | LoRa configuration, signal strength |
-| `ez.gps` | Location, speed, satellites |
-| `ez.storage` | SD card files, preferences |
-| `ez.audio` | Tones and melodies |
-| `ez.system` | Time, memory, battery, sleep |
-| `ez.crypto` | Hashing, encryption, signatures |
-
-📖 For more information on the Lua API, please visit our [documentation site](https://ezme.sh/api/).
-
-**Getting started:**
-
-1. Edit `.lua` files under `lua/` in this repo. Scripts are embedded into the firmware during the build process.
-
-Note: The issue is related to the documentation site design, which is not part of the README. Therefore, no changes were made to the README content itself, but a link to the documentation site was added for clarity.
+📖 For more information please visit our [documentation site](https://ezme.sh/api/).
