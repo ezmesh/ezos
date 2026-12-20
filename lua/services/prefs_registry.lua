@@ -25,6 +25,9 @@ local registry = {}
 local ENTRIES = {
     { key = "live_in", type = "string", default = "0", options = { "0", "1" },
       description = "Accept live location pins from contacts and private channels" },
+    { key="sos_contacts", type="string", default="", description="Up to four SOS contact public keys" },
+    { key="sos_interval", type="string", default="5", description="SOS repeat interval, 1-60 minutes" },
+    { key="sos_message", type="string", default="Please help", description="SOS message, up to 40 ASCII characters" },
     { key = "clock_alarms", type = "string", default = "1",
       description = "Daily alarms: v1;minute,enabled,last_date records" },
     { key = "clock_dnd", type = "string", default = "0", options = { "0", "1" },

@@ -82,6 +82,7 @@ local CATEGORIES = {
         entries = {
             { title = "Live location", subtitle = "Share GPS with selected recipients",
               icon = "map", mod = "screens.tools.live_location" },
+            { title = "SOS", subtitle = "Emergency contact alerts", icon = "bell", mod = "screens.tools.sos" },
             { title = "Clock", subtitle = "Timers, stopwatch and daily alarms",
               icon = "bell", mod = "screens.tools.clock" },
             { title = "Search", subtitle = "Find contacts, messages, settings",

@@ -249,6 +249,7 @@ local function boot_sequence()
     -- wherever the user happens to be.
     local notifications = require("services.notifications")
     require("services.clock").init()
+    require("services.sos").init()
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_notifications") end
 
     -- ---- OTA ----

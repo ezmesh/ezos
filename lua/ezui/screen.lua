@@ -696,6 +696,11 @@ function screen.handle_input()
     local input_lock = require("services.input_lock")
     if key.alt and key.shift and key.character then
         local ch = key.character
+        if ch == "S" or ch == "s" then
+            screen.notify_input()
+            require("services.sos").open()
+            return true
+        end
         if ch == "L" or ch == "l" then
             input_lock.set(true)
             screen.notify_input()
