@@ -74,14 +74,15 @@ local function parse_dm(text)
     return nil
 end
 
--- True when this device has the signal test screen open right now.
--- Used by direct_messages to decide whether a SIGT-shaped DM should
--- be stamped as a protocol carrier and hidden from the chat surface,
--- closing the silent-send vector where a peer could otherwise hand-
--- type a SIGT URL and have it disappear from the recipient's UI. The
--- predicate is scope-by-time-window rather than per-peer because the
--- responder side runs purely off incoming events and has no chosen
--- peer until the first ping arrives.
+--- True when this device has the signal test screen open right now.
+--- Used by direct_messages to decide whether a SIGT-shaped DM should
+--- be stamped as a protocol carrier and hidden from the chat surface,
+--- closing the silent-send vector where a peer could otherwise hand-
+--- type a SIGT URL and have it disappear from the recipient's UI. The
+--- predicate is scope-by-time-window rather than per-peer because the
+--- responder side runs purely off incoming events and has no chosen
+--- peer until the first ping arrives.
+--- @function matches_protocol(msg)
 function M.matches_protocol(msg)
     if not active then return false end
     if not msg or type(msg.text) ~= "string" then return false end
@@ -161,6 +162,8 @@ end
 -- on_enter.
 local claims = {}
 
+--- Acquire responder ownership under the caller-supplied owner token and subscribe if needed.
+--- @function start(owner)
 function M.start(owner)
     claims[owner or "screen"] = true
     if active then return end
@@ -175,6 +178,8 @@ function M.start(owner)
     ez.log("[SignalTest] responder active")
 end
 
+--- Release owner; unsubscribe responders only when no owners remain.
+--- @function stop(owner)
 function M.stop(owner)
     claims[owner or "screen"] = nil
     if next(claims) ~= nil or not active then return end
@@ -187,6 +192,8 @@ function M.stop(owner)
     ez.log("[SignalTest] responder stopped")
 end
 
+--- Return whether at least one responder owner is registered.
+--- @function is_active()
 function M.is_active()
     return active
 end
@@ -195,22 +202,27 @@ end
 -- sample event only carries that nonce back, so the caller correlates
 -- send_ms to reply_ms for latency / loss tracking.
 
+--- Send a RAW_CUSTOM signal probe to pub_key_hex with caller-supplied nonce. Spawns the send and returns nil.
+--- @function ping_direct(pub_key_hex, nonce)
 function M.ping_direct(pub_key_hex, nonce)
     spawn(function()
         cp.send(pub_key_hex, SUBTYPE, "P" .. nonce, { zero_hop = true })
     end)
 end
 
+--- Send a DM signal probe URL to pub_key_hex with nonce; returns nil.
+--- @function ping_dm(pub_key_hex, nonce)
 function M.ping_dm(pub_key_hex, nonce)
     local dm = require("services.direct_messages")
     local url = sharing.encode_sigt("P", nonce)
     if url then dm.send(pub_key_hex, url, { protocol = "sigt" }) end
 end
 
--- After a DM-mode run, the pings/replies sit in the regular DM history
--- with the peer. This sweeps them out so the operator's chat isn't
--- cluttered. Recognizes only strings parse_dm() accepts, so regular
--- chat text is untouched.
+--- After a DM-mode run, the pings/replies sit in the regular DM history
+--- with the peer. This sweeps them out so the operator's chat isn't
+--- cluttered. Recognizes only strings parse_dm() accepts, so regular
+--- chat text is untouched.
+--- @function purge_dm_history(pub_key_hex)
 function M.purge_dm_history(pub_key_hex)
     local dm = require("services.direct_messages")
     local h = dm.get_history(pub_key_hex)
@@ -224,5 +236,10 @@ function M.purge_dm_history(pub_key_hex)
     end
     return removed
 end
+
+
+--- @bus signal_test/sample
+--- Direct or DM probe response received.
+--- @payload {mode="direct"|"dm", kind="P"|"R", pub_key_hex, nonce, rssi, snr, hops, up_rssi?, up_snr?, up_hops?, name, t_ms}
 
 return M

@@ -79,7 +79,24 @@ const assert = require('node:assert/strict');
     await fallback.goto(base + '/manual/getting-started.html');
     assert.equal(await fallback.locator('#side-body').isVisible(), true);
     assert.ok(await fallback.locator('nav [aria-current="page"]').isVisible());
+    for (const scheme of ['dark', 'light']) {
+      await fallback.emulateMedia({ colorScheme: scheme });
+      await fallback.goto(base + '/api/services/contacts/');
+      assert.ok(await fallback.locator('.codehilite .kd').count() > 0);
+      assert.equal(await fallback.locator('nav [aria-current="page"]').innerText(), 'services.contacts');
+      assert.equal(await fallback.locator('nav [aria-current="page"]').evaluate(el =>
+        el.closest('.nav-group').querySelector('summary').textContent), 'Lua services');
+      const colors = await fallback.locator('.codehilite .kd').first().evaluate(el => ({
+        token: getComputedStyle(el).color,
+        body: getComputedStyle(document.body).color,
+        scheme: getComputedStyle(document.documentElement).colorScheme,
+      }));
+      assert.notEqual(colors.token, colors.body);
+      assert.equal(colors.scheme, scheme);
+      assert.ok(await fallback.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await fallback.screenshot({path: '/tmp/ezos-api-' + scheme + '.png', fullPage: false});
+    }
     assert.deepEqual(errors, []);
-    console.log('Passed: desktop/mobile layout, keyboard focus, search, TOC, 14 share cases, fragment privacy, no-JS navigation.');
+    console.log('Passed: desktop/mobile layout, keyboard focus, search, TOC, 14 share cases, fragment privacy, no-JS navigation, Lua API grouping and dark/light syntax highlighting.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

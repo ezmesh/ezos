@@ -39,11 +39,14 @@ M.SIGNATURE    = "manifest.sig"
 local function is_printable_ascii(s)
     return type(s) == "string" and not s:find("[^\32-\126]")
 end
+--- Return whether s contains only printable ASCII bytes.
+--- @function is_printable_ascii(s)
 M.is_printable_ascii = is_printable_ascii
 
--- Relative file paths inside a package: segments of [A-Za-z0-9_.-],
--- no empty, "." or ".." segments, no leading dot (hidden files), at
--- most 4 levels deep. Keeps extraction from escaping the install dir.
+--- Relative file paths inside a package: segments of [A-Za-z0-9_.-],
+--- no empty, "." or ".." segments, no leading dot (hidden files), at
+--- most 4 levels deep. Keeps extraction from escaping the install dir.
+--- @function valid_path(p)
 function M.valid_path(p)
     if type(p) ~= "string" or #p == 0 or #p > M.MAX_NAME then return false end
     local depth = 0
@@ -55,8 +58,9 @@ function M.valid_path(p)
     return depth <= 4
 end
 
--- Parse "MAJOR.MINOR.PATCH" (trailing text such as "-dirty" ignored).
--- Returns a comparable triple or nil.
+--- Parse "MAJOR.MINOR.PATCH" (trailing text such as "-dirty" ignored).
+--- Returns a comparable triple or nil.
+--- @function parse_version(v)
 function M.parse_version(v)
     if type(v) ~= "string" then return nil end
     local a, b, c = v:match("^v?(%d+)%.(%d+)%.(%d+)")
@@ -64,7 +68,8 @@ function M.parse_version(v)
     return { tonumber(a), tonumber(b), tonumber(c) }
 end
 
--- -1 / 0 / 1 like strcmp. Unparseable versions compare as nil.
+--- -1 / 0 / 1 like strcmp. Unparseable versions compare as nil.
+--- @function compare_versions(x, y)
 function M.compare_versions(x, y)
     local a, b = M.parse_version(x), M.parse_version(y)
     if not a or not b then return nil end
@@ -79,8 +84,9 @@ local function is_int(n)
     return type(n) == "number" and n == math.floor(n)
 end
 
--- Validate a decoded manifest table. Returns true or (false, reason).
--- The reason strings are ASCII so they can be shown on-device as is.
+--- Validate a decoded manifest table. Returns true or (false, reason).
+--- The reason strings are ASCII so they can be shown on-device as is.
+--- @function validate_manifest(m)
 function M.validate_manifest(m)
     if type(m) ~= "table" then return false, "manifest is not an object" end
     if type(m.id) ~= "string" or not m.id:match("^[a-z0-9_]+$") or #m.id > 12 then
@@ -146,10 +152,11 @@ function M.validate_manifest(m)
     return true
 end
 
--- Read the archive's directory. Returns a table
---   { path, entries = { {name, method, size, stored_len, offset}... },
---     by_name = { [name] = entry } }
--- or nil, reason. Data bytes are not read here.
+--- Read the archive's directory. Returns a table
+---   { path, entries = { {name, method, size, stored_len, offset}... },
+---     by_name = { [name] = entry } }
+--- or nil, reason. Data bytes are not read here.
+--- @function open(path)
 function M.open(path)
     local total = ez.storage.file_size(path)
     if not total then return nil, "cannot open " .. tostring(path) end
@@ -200,7 +207,8 @@ function M.open(path)
     return pkg
 end
 
--- Read and (if needed) inflate one entry. Returns bytes or nil, reason.
+--- Read and (if needed) inflate one entry. Returns bytes or nil, reason.
+--- @function read_entry(pkg, e)
 function M.read_entry(pkg, e)
     local raw = e.stored_len == 0 and "" or ez.storage.read_bytes(pkg.path, e.offset, e.stored_len)
     if not raw or #raw ~= e.stored_len then return nil, "read failed: " .. e.name end
@@ -212,10 +220,11 @@ function M.read_entry(pkg, e)
     return out
 end
 
--- Open the archive and decode + validate its manifest. Returns
---   pkg, manifest, manifest_bytes, sig_bytes_or_nil
--- or nil, reason. Also checks that the archive's entry list matches
--- the manifest's file list exactly (no extra, no missing files).
+--- Open the archive and decode + validate its manifest. Returns
+---   pkg, manifest, manifest_bytes, sig_bytes_or_nil
+--- or nil, reason. Also checks that the archive's entry list matches
+--- the manifest's file list exactly (no extra, no missing files).
+--- @function inspect(path)
 function M.inspect(path)
     local pkg, err = M.open(path)
     if not pkg then return nil, err end
@@ -247,17 +256,40 @@ function M.inspect(path)
     return pkg, manifest, mbytes, sig
 end
 
--- Signature state for a manifest:
---   "signed"   -- sig present and valid under pubkey
---   "unsigned" -- no sig, or no store key configured to check it with
---   "invalid"  -- sig present, key configured, verification failed
--- A broken signature is never downgraded to "unsigned": that would
--- let a tampered store package pass as an ordinary sideload.
+--- Signature state for a manifest:
+---   "signed"   -- sig present and valid under pubkey
+---   "unsigned" -- no sig, or no store key configured to check it with
+---   "invalid"  -- sig present, key configured, verification failed
+--- A broken signature is never downgraded to "unsigned": that would
+--- let a tampered store package pass as an ordinary sideload.
+--- @function signature_state(mbytes, sig, pubkey)
 function M.signature_state(mbytes, sig, pubkey)
     if not sig then return "unsigned" end
     if not pubkey or #pubkey ~= 32 then return "unsigned" end
     if ez.crypto.ed25519_verify(pubkey, mbytes, sig) then return "signed" end
     return "invalid"
 end
+
+
+--- @field MAGIC
+--- EZPKG1 archive identifier.
+
+--- @field HEADER_SIZE
+--- 10-byte archive header.
+
+--- @field MAX_ENTRIES
+--- Maximum 256 archive entries.
+
+--- @field MAX_FILE
+--- Maximum inflated entry size: 1 MiB.
+
+--- @field MAX_NAME
+--- Maximum entry name length: 96 bytes.
+
+--- @field MANIFEST
+--- manifest.json required first entry.
+
+--- @field SIGNATURE
+--- manifest.sig optional signature entry.
 
 return M

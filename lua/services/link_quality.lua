@@ -75,14 +75,15 @@ local function median(values)
     return (sorted[n // 2] + sorted[n // 2 + 1]) / 2
 end
 
--- get_quality(pub_key_hex) -> { bucket, rssi, samples } or nil
---
--- bucket  "good" | "marginal" | "poor"
--- rssi    smoothed (median) RSSI in dBm
--- samples count of samples used (inside RECENT_WINDOW_MS)
---
--- Returns nil when the peer is unknown or has fewer than MIN_RECENT
--- recent samples. The overlay treats nil as "skip this peer".
+--- get_quality(pub_key_hex) -> { bucket, rssi, samples } or nil
+---
+--- bucket  "good" | "marginal" | "poor"
+--- rssi    smoothed (median) RSSI in dBm
+--- samples count of samples used (inside RECENT_WINDOW_MS)
+---
+--- Returns nil when the peer is unknown or has fewer than MIN_RECENT
+--- recent samples. The overlay treats nil as "skip this peer".
+--- @function get_quality(pub_key_hex)
 function M.get_quality(pub_key_hex)
     if type(pub_key_hex) ~= "string" then return nil end
     local ring = samples[pub_key_hex]
@@ -120,6 +121,8 @@ function M._reset()
     samples = {}
 end
 
+--- Subscribe once to node discoveries to collect per-peer RSSI samples in RAM.
+--- @function init()
 function M.init()
     if subscribed then return end
     subscribed = true

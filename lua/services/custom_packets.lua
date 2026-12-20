@@ -96,13 +96,14 @@ local function assert_subtype(s)
             .. tostring(s and #s or "nil"))
 end
 
--- Register a handler for a subtype. Idempotent — reregistering the
--- same subtype replaces the existing handler (convenient during
--- hot-reload development).
--- Required fields: subtype (4-byte string), on_receive.
--- Optional: id, label — purely descriptive.
--- on_receive signature: function(sender_pub_hex, data_bytes, meta)
---   meta = { rssi, snr, hop_count, name }
+--- Register a handler for a subtype. Idempotent — reregistering the
+--- same subtype replaces the existing handler (convenient during
+--- hot-reload development).
+--- Required fields: subtype (4-byte string), on_receive.
+--- Optional: id, label — purely descriptive.
+--- on_receive signature: function(sender_pub_hex, data_bytes, meta)
+---   meta = { rssi, snr, hop_count, name }
+--- @function register(app)
 function M.register(app)
     assert(type(app) == "table", "register: expected table")
     assert_subtype(app.subtype)
@@ -110,11 +111,15 @@ function M.register(app)
     handlers[app.subtype] = app
 end
 
+--- Remove the handler registered for the four-byte subtype.
+--- @function unregister(subtype)
 function M.unregister(subtype)
     assert_subtype(subtype)
     handlers[subtype] = nil
 end
 
+--- Return an unordered array of registered application descriptors.
+--- @function list()
 function M.list()
     local out = {}
     for _, h in pairs(handlers) do out[#out + 1] = h end
@@ -203,6 +208,10 @@ local function send_in_coroutine(pub_key_hex, subtype, data, opts)
     return true, ack_hash
 end
 
+--- Send private RAW_CUSTOM data to pub_key_hex for a four-byte subtype. Survival mode refuses sends. Yields in a coroutine; otherwise spawns work and returns queue acceptance.
+--- @param opts Optional {ack=true} requests delivery tracking.
+--- @return Boolean acceptance and optional acknowledgement hash (only available in the yielding path).
+--- @function send(pub_key_hex, subtype, data, opts)
 function M.send(pub_key_hex, subtype, data, opts)
     assert_subtype(subtype)
     -- Power policy: in survival tier, all RAW_CUSTOM senders (ping,
@@ -228,10 +237,11 @@ function M.send(pub_key_hex, subtype, data, opts)
     return true
 end
 
--- Subscribe to incoming RAW_CUSTOM packets, decrypt with the sender's
--- shared secret (same candidate search as DM so prior-conversation
--- peers work without being in contacts), and dispatch to the subtype
--- handler. Missing handlers drop the packet silently.
+--- Subscribe to incoming RAW_CUSTOM packets, decrypt with the sender's
+--- shared secret (same candidate search as DM so prior-conversation
+--- peers work without being in contacts), and dispatch to the subtype
+--- handler. Missing handlers drop the packet silently.
+--- @function init()
 function M.init()
     if initialized then return end
     initialized = true
@@ -377,10 +387,11 @@ local function random_u32_bytes()
     return ez.crypto.random_bytes(4)
 end
 
--- Send a PING to `pub_key_hex`. The peer's installed PING handler
--- should reply with a PONG carrying the same 4-byte nonce, so the
--- caller can correlate ping -> pong. Returns the nonce so callers can
--- subscribe to the `custom/pong` bus event and match on it.
+--- Send a PING to `pub_key_hex`. The peer's installed PING handler
+--- should reply with a PONG carrying the same 4-byte nonce, so the
+--- caller can correlate ping -> pong. Returns the nonce so callers can
+--- subscribe to the `custom/pong` bus event and match on it.
+--- @function ping(pub_key_hex)
 function M.ping(pub_key_hex)
     local nonce = random_u32_bytes()
     spawn(function()
@@ -389,11 +400,12 @@ function M.ping(pub_key_hex)
     return nonce
 end
 
--- Send our current GPS fix (or a synthetic one) to the peer. The
--- inner payload is a fixed-length 12-byte record:
---   [lat_e6:4 LE int32][lon_e6:4 LE int32][alt_m:2 LE int16][sat:1][flags:1]
--- Peers decode with the inverse layout; see register_gps_share() for
--- the reference receiver.
+--- Send our current GPS fix (or a synthetic one) to the peer. The
+--- inner payload is a fixed-length 12-byte record:
+---   [lat_e6:4 LE int32][lon_e6:4 LE int32][alt_m:2 LE int16][sat:1][flags:1]
+--- Peers decode with the inverse layout; see register_gps_share() for
+--- the reference receiver.
+--- @function send_gps(pub_key_hex, fix)
 function M.send_gps(pub_key_hex, fix)
     local function pack_i32(v)
         v = v or 0
@@ -417,9 +429,10 @@ function M.send_gps(pub_key_hex, fix)
     end)
 end
 
--- Register the built-in demo subtypes: PING (auto-reply with PONG),
--- PONG (surface on the bus), and GPS\0 (surface on the bus). Split
--- from init() so an app that doesn't want these can skip them.
+--- Register the built-in demo subtypes: PING (auto-reply with PONG),
+--- PONG (surface on the bus), and GPS\0 (surface on the bus). Split
+--- from init() so an app that doesn't want these can skip them.
+--- @function register_demos()
 function M.register_demos()
     -- PING: echo the nonce back in a PONG packet.
     M.register({
@@ -484,5 +497,22 @@ function M.register_demos()
         end,
     })
 end
+
+
+--- @bus custom/delivered
+--- An acknowledged custom packet was delivered.
+--- @payload {pub_key_hex, subtype, ack_hash, attempts}
+
+--- @bus custom/undelivered
+--- Delivery retries were exhausted.
+--- @payload {pub_key_hex, subtype, ack_hash}
+
+--- @bus custom/pong
+--- Demo ping response received.
+--- @payload {sender_pub, nonce, rssi, snr, name}
+
+--- @bus custom/gps_fix
+--- Demo GPS sharing received.
+--- @payload {sender_pub, lat, lon, alt, sats, flags, rssi, snr, name}
 
 return M

@@ -39,6 +39,8 @@ M.NOISE    = 4
 -- even when games drive the synth instead of the legacy beeper.
 local PREF_VOLUME = "audio_volume"
 
+--- Clamp volume pct to 0-100, apply it and persist audio_volume.
+--- @function set_master_pct(pct)
 function M.set_master_pct(pct)
     pct = tonumber(pct) or 0
     if pct < 0 then pct = 0 elseif pct > 100 then pct = 100 end
@@ -52,6 +54,8 @@ function M.set_master_pct(pct)
     ez.storage.set_pref(PREF_VOLUME, pct)
 end
 
+--- Return the saved master volume as a percentage (default 80).
+--- @function get_master_pct()
 function M.get_master_pct()
     local v = tonumber(ez.storage.get_pref(PREF_VOLUME, 80))
     if v == nil then return 80 end
@@ -59,9 +63,10 @@ function M.get_master_pct()
     return v
 end
 
--- Apply the saved volume to the engine. Called once on first require()
--- and again on demand from settings screens. Safe to call when the
--- synth bindings aren't present (graceful degradation).
+--- Apply the saved volume to the engine. Called once on first require()
+--- and again on demand from settings screens. Safe to call when the
+--- synth bindings aren't present (graceful degradation).
+--- @function apply_saved_volume()
 function M.apply_saved_volume()
     M.set_master_pct(M.get_master_pct())
 end
@@ -293,11 +298,12 @@ local function fire_layer(layer)
     ez.synth.note_on(layer.voice, layer.hz, layer.vol, opts)
 end
 
--- Treat `attack_ms` on a layer as a delay-from-trigger: layers with
--- attack_ms > 0 are scheduled via set_timer so a multi-layer SFX can
--- fire its second/third/fourth notes as discrete attacks rather than
--- slurred fade-ins. The synth engine's own attack semantics still
--- apply within each layer (we just zero them at the per-layer call).
+--- Treat `attack_ms` on a layer as a delay-from-trigger: layers with
+--- attack_ms > 0 are scheduled via set_timer so a multi-layer SFX can
+--- fire its second/third/fourth notes as discrete attacks rather than
+--- slurred fade-ins. The synth engine's own attack semantics still
+--- apply within each layer (we just zero them at the per-layer call).
+--- @function play(name)
 function M.play(name)
     local sfx = M.sfx[name]
     if not sfx then return end
@@ -312,6 +318,8 @@ function M.play(name)
     end
 end
 
+--- Stop all synth voices immediately.
+--- @function silence()
 function M.silence()
     if ez.synth and ez.synth.silence then ez.synth.silence() end
 end
@@ -321,5 +329,25 @@ end
 -- slider in Settings → Sound is the source of truth for both the
 -- legacy beeper and the new synth.
 M.apply_saved_volume()
+
+
+--- @pref audio_volume
+--- Integer percentage 0-100, fallback 80; shared master volume (settings registry default 100).
+
+
+--- @field sfx
+--- Named arrays of synth layers consumed by play(name).
+
+--- @field PULSE_A
+--- Pulse voice 1.
+
+--- @field PULSE_B
+--- Pulse voice 2.
+
+--- @field TRIANGLE
+--- Triangle voice 3.
+
+--- @field NOISE
+--- Noise voice 4.
 
 return M

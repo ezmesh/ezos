@@ -200,7 +200,8 @@ end
 -- Public API
 -- =========================================================================
 
--- Join a channel. For Public, pass nil password.
+--- Join a channel. For Public, pass nil password.
+--- @function join(name, password)
 function channels.join(name, password)
     local key
     if name == "#Public" then
@@ -230,7 +231,8 @@ function channels.join(name, password)
     return true
 end
 
--- Leave/delete a channel (cannot delete Public)
+--- Leave/delete a channel (cannot delete Public)
+--- @function leave(name)
 function channels.leave(name)
     if name == "#Public" then return false end
     joined[name] = nil
@@ -241,7 +243,8 @@ function channels.leave(name)
     return true
 end
 
--- Toggle hidden state for a channel
+--- Toggle hidden state for a channel
+--- @function set_hidden(name, hidden)
 function channels.set_hidden(name, hidden)
     if joined[name] then
         joined[name].hidden = hidden
@@ -250,39 +253,45 @@ function channels.set_hidden(name, hidden)
     end
 end
 
--- Check if a channel exists
+--- Check if a channel exists
+--- @function is_joined(name)
 function channels.is_joined(name)
     return joined[name] ~= nil
 end
 
--- Get info about a channel
+--- Get info about a channel
+--- @function get_info(name)
 function channels.get_info(name)
     return joined[name]
 end
 
--- Get message history for a channel
+--- Get message history for a channel
+--- @function get_history(name)
 function channels.get_history(name)
     return history[name] or {}
 end
 
--- Get unread count for a channel
+--- Get unread count for a channel
+--- @function get_unread(name)
 function channels.get_unread(name)
     return unread[name] or 0
 end
 
--- Mark a channel as read
+--- Mark a channel as read
+--- @function mark_read(name)
 function channels.mark_read(name)
     unread[name] = 0
 end
 
--- Send a text message to a channel. Builds the MeshCore GRP_TXT
--- plaintext ([ts:4 LE][type:1=0x00 plain][sender: text]), AES-encrypts
--- under the channel's 16-byte key, prepends a 2-byte HMAC truncation
--- (Utils::encryptThenMAC), and ships it via send_group_packet. The
--- bubble is also stored locally with is_self=true so the chat screen
--- can paint it immediately -- the wire packet itself isn't echoed back
--- (MeshCore filters our own path hash before posting), so without this
--- self-store the sender wouldn't see their own messages.
+--- Send a text message to a channel. Builds the MeshCore GRP_TXT
+--- plaintext ([ts:4 LE][type:1=0x00 plain][sender: text]), AES-encrypts
+--- under the channel's 16-byte key, prepends a 2-byte HMAC truncation
+--- (Utils::encryptThenMAC), and ships it via send_group_packet. The
+--- bubble is also stored locally with is_self=true so the chat screen
+--- can paint it immediately -- the wire packet itself isn't echoed back
+--- (MeshCore filters our own path hash before posting), so without this
+--- self-store the sender wouldn't see their own messages.
+--- @function send(name, text, opts)
 function channels.send(name, text, opts)
     local info = joined[name]
     if not info then return false end
@@ -331,7 +340,8 @@ function channels.send(name, text, opts)
     return true
 end
 
--- Get ordered list of channel info for display
+--- Get ordered list of channel info for display
+--- @function get_list()
 function channels.get_list()
     local result = {}
     -- Public always first
@@ -372,7 +382,11 @@ end
 -- store_message call. Setting trims live history immediately so the
 -- user sees the new cap without waiting for fresh traffic.
 channels.HISTORY_OPTIONS = HISTORY_OPTIONS
+--- Return retained messages per channel (default 50 for Public, 200 for private channels; 0 disables retention).
+--- @function get_history_limit(name)
 function channels.get_history_limit(name) return get_history_limit(name) end
+--- Persist a nonnegative message limit and trim the current channel history.
+--- @function set_history_limit(name, limit)
 function channels.set_history_limit(name, limit)
     limit = tonumber(limit) or 0
     if limit < 0 then limit = 0 end
@@ -388,18 +402,23 @@ end
 -- services.notifications. Defaults: "mentions" for #Public,
 -- "all" for everything else.
 channels.NOTIFY_MODES = NOTIFY_MODES
+--- Return all, mentions or none for the named channel; default mentions for Public and all for private channels.
+--- @function get_notify_mode(name)
 function channels.get_notify_mode(name)
     local v = ez.storage and ez.storage.get_pref
                 and ez.storage.get_pref(pref_key("ch_n", name), nil)
     if v == "all" or v == "mentions" or v == "none" then return v end
     return default_notify_mode(name)
 end
+--- Persist all, mentions or none for the named channel; invalid modes are ignored.
+--- @function set_notify_mode(name, mode)
 function channels.set_notify_mode(name, mode)
     if mode ~= "all" and mode ~= "mentions" and mode ~= "none" then return end
     ez.storage.set_pref(pref_key("ch_n", name), mode)
 end
 
--- Initialize: set up group packet handler and join public channel
+--- Initialize: set up group packet handler and join public channel
+--- @function init()
 function channels.init()
     if initialized then return end
     initialized = true
@@ -543,5 +562,30 @@ function channels.init()
 
     ez.log("[Channels] Service initialized, " .. #channels.get_list() .. " channel(s)")
 end
+
+
+--- @pref joined_channels
+--- Serialized joined private channels; Public is reconstructed at boot.
+
+--- @pref ch_h_<name>
+--- Per-channel history limit; non-word name bytes become underscores and the suffix is truncated to 10 bytes.
+
+--- @pref ch_n_<name>
+--- Sanitized/truncated channel-name key for all/mentions/none mode; Public defaults to mentions, others all.
+
+--- @bus channel/list_changed
+--- Joined/hidden channel list changed.
+--- @payload Channel name string
+
+--- @bus channel/message
+--- A sent or received visible channel message was stored.
+--- @payload Message record: channel, sender_name, text, timestamp, is_self, plus receive metadata when present
+
+
+--- @field HISTORY_OPTIONS
+--- Array of UI history limits: 0, 50, 200, 500, 1000.
+
+--- @field NOTIFY_MODES
+--- Array all, mentions, none.
 
 return channels

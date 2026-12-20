@@ -32,7 +32,11 @@ local function save()
     end
     return ez.storage.set_pref("clock_alarms", table.concat(rows, ";"))
 end
+--- Return whether clock alerts respect quiet hours (default false).
+--- @function respect_dnd()
 function M.respect_dnd() return ez.storage.get_pref("clock_dnd", "0") == "1" end
+--- Persist boolean v as clock_dnd; return storage success.
+--- @function set_respect_dnd(v)
 function M.set_respect_dnd(v)
     return ez.storage.set_pref("clock_dnd", v and "1" or "0")
 end
@@ -45,6 +49,8 @@ local function fire(title)
         ez.audio.play_tone(880, 1500)
     end
 end
+--- Advance elapsed time, fire due timers and deliver daily alarms once per date. Called by init every 250 ms.
+--- @function tick()
 function M.tick()
     local ms = now()
     for i = #timers, 1, -1 do
@@ -71,6 +77,8 @@ function M.tick()
         end
     end
 end
+--- Load saved daily alarms and start one 250 ms timer. Repeated calls are harmless.
+--- @function init()
 function M.init()
     if started then return end
     local raw = ez.storage.get_pref("clock_alarms", "1")
@@ -86,11 +94,17 @@ function M.init()
     ez.system.set_interval(250, M.tick)
     started = true
 end
+--- Format minutes since midnight m as HH:MM.
+--- @function hhmm(m)
 function M.hhmm(m) return string.format("%02d:%02d", m // 60, m % 60) end
+--- Format elapsed seconds s as HH:MM:SS.
+--- @function format(s)
 function M.format(s)
     s = math.floor(s)
     return string.format("%02d:%02d:%02d", s // 3600, s // 60 % 60, s % 60)
 end
+--- Start a RAM-only countdown of 1-86400 seconds; maximum eight timers. Return id or nil, error.
+--- @function add_timer(seconds)
 function M.add_timer(seconds)
     if not integer(seconds, 1, 86400) then return nil, "Use 1-86400 seconds" end
     if #timers >= 8 then return nil, "Maximum 8 timers" end
@@ -100,11 +114,15 @@ function M.add_timer(seconds)
     timers[#timers + 1] = { id = id, due = due, fraction = remainder }
     return id
 end
+--- Remove the timer with id; return true if found, otherwise nil.
+--- @function cancel_timer(id)
 function M.cancel_timer(id)
     for i, t in ipairs(timers) do
         if t.id == id then table.remove(timers, i); return true end
     end
 end
+--- Return a snapshot array of {id, remaining} with remaining seconds.
+--- @function timers()
 function M.timers()
     local out, ms = {}, now()
     for _, t in ipairs(timers) do
@@ -112,6 +130,8 @@ function M.timers()
     end
     return out
 end
+--- Return a snapshot array of {minute, enabled} daily local-time alarms.
+--- @function alarms()
 function M.alarms()
     local out = {}
     for i, a in ipairs(alarms) do
@@ -119,6 +139,8 @@ function M.alarms()
     end
     return out
 end
+--- Persist an enabled alarm for minute 0-1439; maximum eight alarms. Return true or nil, error.
+--- @function add_alarm(minute)
 function M.add_alarm(minute)
     if not integer(minute, 0, 1439) then return nil, "Use HH:MM (00:00-23:59)" end
     if #alarms >= 8 then return nil, "Maximum 8 alarms" end
@@ -126,6 +148,8 @@ function M.add_alarm(minute)
     if not save() then table.remove(alarms); return nil, "Could not save alarm" end
     return true
 end
+--- Toggle alarm at one-based index i. Roll back on storage failure; return true or nil, error.
+--- @function toggle_alarm(i)
 function M.toggle_alarm(i)
     local a = alarms[i]
     if not a then return nil, "Alarm not found" end
@@ -133,28 +157,45 @@ function M.toggle_alarm(i)
     if not save() then a.enabled = not a.enabled; return nil, "Could not save alarm" end
     return true
 end
+--- Remove alarm at one-based index i. Roll back on storage failure; return true or nil, error.
+--- @function remove_alarm(i)
 function M.remove_alarm(i)
     local a = table.remove(alarms, i)
     if not a then return nil, "Alarm not found" end
     if not save() then table.insert(alarms, i, a); return nil, "Could not save alarm" end
     return true
 end
+--- Return elapsed whole seconds, running boolean and the cumulative lap array.
+--- @function stopwatch()
 function M.stopwatch()
     now()
     return total, running, laps
 end
+--- Toggle stopwatch running state after accounting for elapsed time.
+--- @function start_stop()
 function M.start_stop()
     now()
     running = not running
 end
+--- Reset stopwatch elapsed time and laps; does not remove timers or alarms.
+--- @function reset()
 function M.reset()
     now()
     total, watch_ms, laps = 0, 0, {}
 end
+--- Record the current elapsed seconds as a cumulative lap (maximum 32); return success or nil, error.
+--- @function lap()
 function M.lap()
     if not running then return nil, "Start stopwatch first" end
     if #laps >= 32 then return nil, "Maximum 32 laps" end
     laps[#laps + 1] = M.stopwatch()
     return true
 end
+
+--- @pref clock_alarms
+--- String default 1; versioned minute,enabled,last_date records, maximum eight.
+
+--- @pref clock_dnd
+--- String 0/1, default 0; respect quiet hours for clock alerts.
+
 return M

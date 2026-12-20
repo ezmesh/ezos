@@ -237,10 +237,11 @@ local function transition_to(new_mode, charging)
     end
 end
 
--- Re-evaluate the tier and apply any transition. Safe to call at any
--- time; the consumers (gps/ntp/custom_packets) consult predicates
--- rather than reacting to the event, so a missed evaluation just
--- means a stretched-by-30s policy update, not a stuck mode.
+--- Re-evaluate the tier and apply any transition. Safe to call at any
+--- time; the consumers (gps/ntp/custom_packets) consult predicates
+--- rather than reacting to the event, so a missed evaluation just
+--- means a stretched-by-30s policy update, not a stuck mode.
+--- @function evaluate()
 function power.evaluate()
     local pct = read_battery()
     local chg = is_charging()
@@ -248,6 +249,8 @@ function power.evaluate()
     transition_to(next_mode, chg)
 end
 
+--- Return normal, frugal or survival.
+--- @function current_mode()
 function power.current_mode()
     return _mode
 end
@@ -255,33 +258,39 @@ end
 -- Predicates consumed by other services. Single-place truth table so
 -- gps/ntp/custom_packets don't have to know the tier names.
 
--- Per-fix GPS reads are fine in every tier (the user might be looking
--- at the Map screen at 5 %). Only the periodic *clock sync* is gated.
+--- Per-fix GPS reads are fine in every tier (the user might be looking
+--- at the Map screen at 5 %). Only the periodic *clock sync* is gated.
+--- @function gps_sync_allowed()
 function power.gps_sync_allowed()
     return _mode == "normal"
 end
 
--- NTP is suppressed in survival; frugal stretches the interval rather
--- than blocking it outright. The NTP service consults the multiplier
--- via `ntp_interval_factor()` so the same loop covers both cases.
+--- NTP is suppressed in survival; frugal stretches the interval rather
+--- than blocking it outright. The reserved policy multiplier is exposed
+--- via `ntp_interval_factor()`; current SNTP integration does not consume it.
+--- @function ntp_allowed()
 function power.ntp_allowed()
     return _mode ~= "survival"
 end
 
+--- Return 6 in frugal and 1 otherwise. Reserved multiplier; current SNTP integration only uses ntp_allowed.
+--- @function ntp_interval_factor()
 function power.ntp_interval_factor()
     if _mode == "frugal" then return 6 end
     return 1
 end
 
--- True when non-essential RAW_CUSTOM packets (signal test, gps share,
--- ping) should be suppressed in the current tier. DM traffic is NEVER
--- gated by power; people in trouble might be on 4 %.
+--- True when non-essential RAW_CUSTOM packets (signal test, gps share,
+--- ping) are allowed in the current tier. DM traffic is NEVER
+--- gated by power; people in trouble might be on 4 %.
+--- @function allow_non_dm()
 function power.allow_non_dm()
     return _mode ~= "survival"
 end
 
--- "" / "lp" / "LP". Status bar renders this verbatim. Tiny on
--- purpose -- the bar is crowded already.
+--- "" / "lp" / "LP". Status bar renders this verbatim. Tiny on
+--- purpose -- the bar is crowded already.
+--- @function short_indicator()
 function power.short_indicator()
     if     _mode == "frugal"   then return "lp"
     elseif _mode == "survival" then return "LP"
@@ -289,32 +298,42 @@ function power.short_indicator()
     return ""
 end
 
--- Settings sets these. Mutually exclusive: flipping one on flips the
--- other off so we never end up with both pref bits set and a confusing
--- "which one wins" question.
+--- Settings sets these. Mutually exclusive: flipping one on flips the
+--- other off so we never end up with both pref bits set and a confusing
+--- "which one wins" question.
+--- @function set_always_normal(on)
 function power.set_always_normal(on)
     set_pref_bool("pwr_always_norm", on and true or false)
     if on then set_pref_bool("pwr_force_surv", false) end
     power.evaluate()
 end
 
+--- Persist the survival override, clear always-normal when enabling, then reevaluate policy.
+--- @function set_force_survival(on)
 function power.set_force_survival(on)
     set_pref_bool("pwr_force_surv", on and true or false)
     if on then set_pref_bool("pwr_always_norm", false) end
     power.evaluate()
 end
 
+--- Return whether the always-normal override is enabled.
+--- @function always_normal_on()
 function power.always_normal_on() return pref_bool("pwr_always_norm", false) end
+--- Return whether the force-survival override is enabled.
+--- @function force_survival_on()
 function power.force_survival_on() return pref_bool("pwr_force_surv",  false) end
 
--- Spawn the polling loop. Idempotent.
--- Re-apply the advert interval for the current tier. Called at start
--- (the tier begins as "normal", so no transition fires to set it); also
--- usable after the user changes the interval in Settings > Radio.
+--- Spawn the polling loop. Idempotent.
+--- Re-apply the advert interval for the current tier. Called at start
+--- (the tier begins as "normal", so no transition fires to set it); also
+--- usable after the user changes the interval in Settings > Radio.
+--- @function apply_announce()
 function power.apply_announce()
     safe_set_announce(announce_ms_for(_mode or "normal"))
 end
 
+--- Apply announcement policy and start one 30-second battery poll; repeated calls are harmless.
+--- @function start()
 function power.start()
     if _started then return end
     _started = true
@@ -332,5 +351,16 @@ function power.start()
     end
     set_timer(POLL_MS, tick)
 end
+
+
+--- @pref pwr_always_norm
+--- String 0/1, default 0; pin normal mode.
+
+--- @pref pwr_force_surv
+--- String 0/1, default 0; force survival. Mutually exclusive with always-normal.
+
+--- @bus power/mode_changed
+--- Battery policy tier changed.
+--- @payload {mode="normal"|"frugal"|"survival"}
 
 return power

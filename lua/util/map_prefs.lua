@@ -16,10 +16,14 @@ local function read_views(key)
     return type(views) == "table" and views or {}
 end
 
+--- Return the saved view table for the exact archive path, or nil.
+--- @function get_view(path)
 function M.get_view(path)
     return read_views(view_key(path))[path]
 end
 
+--- Persist view in a hashed NVS bucket keyed by full archive path; return storage success.
+--- @function set_view(path, view)
 function M.set_view(path, view)
     local key = view_key(path)
     -- Store full paths in each bucket so hash collisions retain both views.
@@ -27,5 +31,16 @@ function M.set_view(path, view)
     views[path] = view
     return ez.storage.set_pref(key, ez.storage.json_encode(views))
 end
+
+
+--- @pref map_v_<hash>
+--- Eight hex hash digits; JSON table maps full archive paths to saved views.
+
+--- @pref map_default
+--- Default archive path; exported as DEFAULT_KEY for the picker.
+
+
+--- @field DEFAULT_KEY
+--- map_default preference key used by the archive picker.
 
 return M

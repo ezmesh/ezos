@@ -69,8 +69,9 @@ local function preload_one(stem)
     return handle
 end
 
--- Preload every event sample. Safe to call repeatedly — already-loaded
--- handles are kept. Returns the count of successfully loaded samples.
+--- Preload every event sample. Safe to call repeatedly — already-loaded
+--- handles are kept. Returns the count of successfully loaded samples.
+--- @function init()
 function ui_sounds.init()
     if _initialized then return end
     _initialized = true
@@ -96,16 +97,21 @@ function ui_sounds.init()
     ez.log("[ui_sounds] preloaded")
 end
 
+--- Return whether UI feedback sounds are enabled.
+--- @function is_enabled()
 function ui_sounds.is_enabled()
     return pref_enabled()
 end
 
+--- Persist boolean v as the UI feedback sound preference.
+--- @function set_enabled(v)
 function ui_sounds.set_enabled(v)
     ez.storage.set_pref(PREF_ENABLED, v and true or false)
 end
 
--- Play a named event. Silent (no-op) if the pref is off, the service has
--- not been init()'d, or the event has no valid handle.
+--- Play a named event. Silent (no-op) if the pref is off, the service has
+--- not been init()'d, or the event has no valid handle.
+--- @function play(event)
 function ui_sounds.play(event)
     if not _initialized or not pref_enabled() then return end
     local h = handles[event]
@@ -127,5 +133,9 @@ function ui_sounds.play(event)
         ez.audio.play_preloaded_async(h)
     end
 end
+
+
+--- @pref ui_sounds_on
+--- Boolean, default true; enable UI feedback.
 
 return ui_sounds

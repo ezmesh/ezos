@@ -746,6 +746,8 @@ local function norm_key(hex)
     return hex
 end
 
+--- Load history/replay state and install receive and retry handlers. Called once at boot.
+--- @function init()
 function dm.init()
     if initialized then return end
     initialized = true
@@ -1158,6 +1160,10 @@ function dm.init()
     ez.log("[DM] Service initialized")
 end
 
+--- Queue a private text message to a hexadecimal public key. Truncates to the transport text limit. Transmission runs asynchronously.
+--- @param opts Optional {meta=true} suppresses history and ACK retries; protocol tags a service carrier. on_success() runs after the radio accepts the packet (not after delivery).
+--- @return true when queued, false for empty text or an uninitialized mesh; observe dm/status for delivery.
+--- @function send(pub_key_hex, text, opts)
 function dm.send(pub_key_hex, text, opts)
     pub_key_hex = norm_key(pub_key_hex)
     if not text or #text == 0 then return false end
@@ -1290,16 +1296,22 @@ function dm.send(pub_key_hex, text, opts)
     return true
 end
 
+--- Return the live message history array for the peer (empty when absent).
+--- @function get_history(pub_key_hex)
 function dm.get_history(pub_key_hex)
     pub_key_hex = norm_key(pub_key_hex)
     return conversations[pub_key_hex] or {}
 end
 
+--- Return the peer unread message count.
+--- @function get_unread(pub_key_hex)
 function dm.get_unread(pub_key_hex)
     pub_key_hex = norm_key(pub_key_hex)
     return unread[pub_key_hex] or 0
 end
 
+--- Delete one message at a one-based history index and schedule persistence. Returns nil, including when not found.
+--- @function delete_message(pub_key_hex, index)
 function dm.delete_message(pub_key_hex, index)
     pub_key_hex = norm_key(pub_key_hex)
     local h = conversations[pub_key_hex]
@@ -1378,6 +1390,8 @@ local function maybe_send_read_receipts(pub_key_hex)
     end
 end
 
+--- Clear the peer unread count and send enabled read receipts for eligible incoming messages.
+--- @function mark_read(pub_key_hex)
 function dm.mark_read(pub_key_hex)
     pub_key_hex = norm_key(pub_key_hex)
     if (unread[pub_key_hex] or 0) > 0 then
@@ -1392,6 +1406,8 @@ function dm.mark_read(pub_key_hex)
     maybe_send_read_receipts(pub_key_hex)
 end
 
+--- Return the sum of unread counts across conversations.
+--- @function get_total_unread()
 function dm.get_total_unread()
     local total = 0
     for _, count in pairs(unread) do
@@ -1400,19 +1416,21 @@ function dm.get_total_unread()
     return total
 end
 
--- Number of encrypted DMs we received but couldn't decrypt because the
--- sender was unknown at arrival time. These are not readable until an
--- ADVERT or contact add reveals the sender's pubkey, at which point they
--- auto-promote into the normal conversation store.
+--- Number of encrypted DMs we received but couldn't decrypt because the
+--- sender was unknown at arrival time. These are not readable until an
+--- ADVERT or contact add reveals the sender's pubkey, at which point they
+--- auto-promote into the normal conversation store.
+--- @function get_pending_count()
 function dm.get_pending_count()
     return pending.count
 end
 
--- Return-path diagnostics: a snapshot of every cached ROUTE_DIRECT
--- path. Each entry has the contact's pub_key_hex, their display name
--- (from the contact list, or the 8-char pubkey prefix if they aren't a
--- contact), the hop count, a human-readable hex-string view of the
--- path, and how long ago the path was learned in milliseconds.
+--- Return-path diagnostics: a snapshot of every cached ROUTE_DIRECT
+--- path. Each entry has the contact's pub_key_hex, their display name
+--- (from the contact list, or the 8-char pubkey prefix if they aren't a
+--- contact), the hop count, a human-readable hex-string view of the
+--- path, and how long ago the path was learned in milliseconds.
+--- @function get_return_paths()
 function dm.get_return_paths()
     local out = {}
     local now = ez.system.millis()
@@ -1434,18 +1452,20 @@ function dm.get_return_paths()
     return out
 end
 
--- Force-drop the cached return path for a peer — handy when testing or
--- when a user wants to manually force the next DM back to FLOOD.
+--- Force-drop the cached return path for a peer — handy when testing or
+--- when a user wants to manually force the next DM back to FLOOD.
+--- @function clear_return_path(pub_key_hex)
 function dm.clear_return_path(pub_key_hex)
     pub_key_hex = norm_key(pub_key_hex)
     return_paths[pub_key_hex] = nil
 end
 
--- Raw-bytes accessor for sibling services (custom_packets) that want
--- to route their own datagrams through the same cached path. Returns
--- the byte string for ez.mesh.build_packet's `path` argument plus the
--- per-hop hash size for its `path_hash_size` argument, or nil if no
--- path is cached.
+--- Raw-bytes accessor for sibling services (custom_packets) that want
+--- to route their own datagrams through the same cached path. Returns
+--- the byte string for ez.mesh.build_packet's `path` argument plus the
+--- per-hop hash size for its `path_hash_size` argument, or nil if no
+--- path is cached.
+--- @function get_return_path_bytes(pub_key_hex)
 function dm.get_return_path_bytes(pub_key_hex)
     pub_key_hex = norm_key(pub_key_hex)
     local rp = return_paths[pub_key_hex]
@@ -1466,10 +1486,11 @@ dm._internal = {
     build_candidates = build_candidates,
 }
 
--- Group the pending buffer by src_hash for UI display. Returns a list of
--- { src_hash, count, latest_ms } sorted by most recent first. The src_hash
--- is a single byte — far from unique across the mesh, but it's the only
--- identifying info we have before decryption.
+--- Group the pending buffer by src_hash for UI display. Returns a list of
+--- { src_hash, count, latest_ms } sorted by most recent first. The src_hash
+--- is a single byte — far from unique across the mesh, but it's the only
+--- identifying info we have before decryption.
+--- @function get_pending_summary()
 function dm.get_pending_summary()
     local buckets = {}
     for _, p in pairs(pending.entries) do
@@ -1489,11 +1510,12 @@ function dm.get_pending_summary()
     return out
 end
 
--- Get list of conversations with last message info, sorted by recency.
--- Signal-test pingpong DMs (sharing kind "sigt") are protocol traffic;
--- they're skipped here so an active test doesn't yank the contact to
--- the top of the chat list every ping cycle or replace the real last
--- message with a "https://ezme.sh/#sigt/..." preview.
+--- Get list of conversations with last message info, sorted by recency.
+--- Signal-test pingpong DMs (sharing kind "sigt") are protocol traffic;
+--- they're skipped here so an active test doesn't yank the contact to
+--- the top of the chat list every ping cycle or replace the real last
+--- message with a "https://ezme.sh/#sigt/..." preview.
+--- @function get_conversations()
 function dm.get_conversations()
     local sharing = require("services.sharing")
     local result = {}
@@ -1519,5 +1541,25 @@ function dm.get_conversations()
     table.sort(result, function(a, b) return a.last_time > b.last_time end)
     return result
 end
+
+
+--- @pref late_ack_days
+--- String days, default 7; acceptance window for late delivery receipts.
+
+--- @bus dm/pending
+--- Undecryptable inbox count changed.
+--- @payload {count}
+
+--- @bus dm/message
+--- Visible inbound or outbound message stored.
+--- @payload Message record: sender_key, sender_name, text, timestamp, is_self, status; wire_ts and transport metadata when available
+
+--- @bus dm/status
+--- Delivery or read status changed.
+--- @payload {pub_key_hex, status, attempt?}; other fields depend on transition
+
+--- @pref send_read_rcpt
+--- Global read-receipt opt-in, string 0/1, default 0. Independent of delivery ACK tracking.
+
 
 return dm

@@ -1,19 +1,35 @@
 -- Straight-line navigation; no routing or magnetic compass.
 local M = {}
 local target
+--- Return whether p is a table with finite latitude [-90,90] and longitude [-180,180].
+--- @function valid(p)
 function M.valid(p)
     return type(p) == 'table' and type(p.lat) == 'number' and type(p.lon) == 'number'
         and p.lat == p.lat and p.lon == p.lon and math.abs(p.lat) <= 90 and math.abs(p.lon) <= 180
 end
+--- Sanitize s to a printable ASCII label of at most 32 bytes; nil becomes Point.
+--- @function name(s)
 function M.name(s) return tostring(s or 'Point'):gsub('[^ -~]', '?'):sub(1, 32) end
+--- Copy a valid {lat, lon, name?} position into the RAM destination. Return true or nil, error.
+--- @function set(p)
 function M.set(p)
     if not M.valid(p) then return nil, 'Invalid position' end
     target = {lat=p.lat, lon=p.lon, name=M.name(p.name)}
     return true
 end
+--- Return the current destination table or nil; treat it as read-only.
+--- @function target()
 function M.target() return target end
+--- Clear the RAM destination.
+--- @function stop()
 function M.stop() target = nil end
+--- Return whether p is valid, p.valid is truthy and age is at most 5000 ms (missing age is treated as zero).
+--- @function fresh(p)
 function M.fresh(p) return M.valid(p) and p.valid and (p.age or 0) <= 5000 end
+--- Calculate spherical distance and bearing from p to dest (defaults to current target).
+--- @param motion Optional {valid, speed, course}; speed in km/h, course in degrees. Turn/ETA require valid motion at >=3 km/h.
+--- @return {distance=meters, bearing=degrees, turn=degrees or nil, eta=seconds or nil}, or nil, error for missing destination/stale fix.
+--- @function solution(p, motion, dest)
 function M.solution(p, motion, dest)
     dest = dest or target
     if not dest then return nil, 'Choose a destination' end
@@ -32,6 +48,8 @@ function M.solution(p, motion, dest)
         eta=moving and distance/(speed/3.6) or nil}
 end
 local PATH = '/sd/waypoints-v1.txt'
+--- Read up to 100 saved SD waypoints, with backup fallback. Return an array or nil, error.
+--- @function waypoints()
 function M.waypoints()
     local source = ez.storage.exists(PATH) and PATH or PATH..'.bak'
     if not ez.storage.exists(source) then return {} end
@@ -47,6 +65,8 @@ function M.waypoints()
     end
     return out
 end
+--- Append position p with name to the SD waypoint file using a staged write and backup. Return true or nil, error.
+--- @function save(p, name)
 function M.save(p, name)
     if not M.valid(p) then return nil, 'No position to save' end
     local list,err=M.waypoints()

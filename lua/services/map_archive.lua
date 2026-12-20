@@ -109,10 +109,11 @@ local function tile_key(z, x, y)
     return z * 0x100000000 + x * 0x10000 + y
 end
 
--- Binary search the packed tile index. idx_bytes holds tile_count × 11-byte
--- entries already sorted by (z, x, y) when the archive was written. We
--- decode candidates on the fly instead of materializing 166k Lua tables,
--- which on country-scale z15 archives would otherwise blow the Lua heap.
+--- Binary search the packed tile index. idx_bytes holds tile_count × 11-byte
+--- entries already sorted by (z, x, y) when the archive was written. We
+--- decode candidates on the fly instead of materializing 166k Lua tables,
+--- which on country-scale z15 archives would otherwise blow the Lua heap.
+--- @function Archive:find_tile(z, x, y)
 function Archive:find_tile(z, x, y)
     local idx = self.idx_bytes
     if not idx then return nil end
@@ -162,8 +163,9 @@ function Archive:_cache_store(key, data)
     end
 end
 
--- Returns decoded tile bytes (cache hit), the string "pending" (async load in
--- flight), or nil (tile known-absent from archive).
+--- Returns decoded tile bytes (cache hit), the string "pending" (async load in
+--- flight), or nil (tile known-absent from archive).
+--- @function Archive:get_tile(z, x, y)
 function Archive:get_tile(z, x, y)
     if self.closed then return nil end
     local key = tile_key(z, x, y)
@@ -214,9 +216,10 @@ function Archive:get_tile(z, x, y)
     return "pending"
 end
 
--- Walk up zoom levels for the nearest cached ancestor. Returns
--- (data, src_x, src_y, src_w, src_h) suitable for draw_indexed_bitmap_scaled,
--- or nil if no ancestor is cached.
+--- Walk up zoom levels for the nearest cached ancestor. Returns
+--- (data, src_x, src_y, src_w, src_h) suitable for draw_indexed_bitmap_scaled,
+--- or nil if no ancestor is cached.
+--- @function Archive:get_parent_fallback(z, x, y)
 function Archive:get_parent_fallback(z, x, y)
     local cx, cy = x, y
     local min_zoom = self.header.min_zoom
@@ -238,14 +241,16 @@ function Archive:get_parent_fallback(z, x, y)
     return nil
 end
 
--- Flush the negative cache. Call after zoom changes so known-missing tiles can
--- be re-checked against the archive (they are zoom-level specific).
+--- Flush the negative cache. Call after zoom changes so known-missing tiles can
+--- be re-checked against the archive (they are zoom-level specific).
+--- @function Archive:invalidate_missing()
 function Archive:invalidate_missing()
     self.missing = {}
 end
 
--- Linear scan over parsed labels. Archives cap at ~30k labels so this is cheap
--- even at 30 FPS; no spatial index yet.
+--- Linear scan over parsed labels. Archives cap at ~30k labels so this is cheap
+--- even at 30 FPS; no spatial index yet.
+--- @function Archive:labels_in_bounds(z, min_lat, max_lat, min_lon, max_lon)
 function Archive:labels_in_bounds(z, min_lat, max_lat, min_lon, max_lon)
     local result = {}
     for i = 1, #self.labels do
@@ -259,6 +264,8 @@ function Archive:labels_in_bounds(z, min_lat, max_lat, min_lon, max_lon)
     return result
 end
 
+--- Release the archive index, labels and tile cache; pending completions are ignored.
+--- @function Archive:close()
 function Archive:close()
     self.closed = true
     self.tile_cache = {}
@@ -272,6 +279,8 @@ end
 -- open(path) -> archive | nil, error_message
 -- ---------------------------------------------------------------------------
 
+--- Open a TDMAP v6 archive at path. May yield for large reads. Return an Archive object or nil, error.
+--- @function open(path)
 function map_archive.open(path)
     local hdr = ez.storage.read_bytes(path, 0, HEADER_SIZE)
     if not hdr or #hdr < HEADER_SIZE then
@@ -420,6 +429,8 @@ end
 -- so projection math stays consistent across screens.
 -- ---------------------------------------------------------------------------
 
+--- Convert decimal latitude/longitude at zoom to fractional Web Mercator tile coordinates x, y.
+--- @function lat_lon_to_tile(lat, lon, zoom)
 function map_archive.lat_lon_to_tile(lat, lon, zoom)
     local n = 2 ^ zoom
     local x = (lon + 180) / 360 * n
@@ -428,6 +439,8 @@ function map_archive.lat_lon_to_tile(lat, lon, zoom)
     return x, y
 end
 
+--- Convert fractional tile coordinates x, y at zoom to decimal latitude, longitude.
+--- @function tile_to_lat_lon(x, y, zoom)
 function map_archive.tile_to_lat_lon(x, y, zoom)
     local n = 2 ^ zoom
     local lon = x / n * 360 - 180
@@ -436,7 +449,12 @@ function map_archive.tile_to_lat_lon(x, y, zoom)
     return lat, lon
 end
 
--- Composite keeps the existing viewer contract and a single 16-tile LRU.
+--- Open /sd/maps/*.tdmap plus optional initial_path as one composite Archive.
+--- Smaller bounds win overlaps, then higher max zoom, then path. The composite
+--- shares one 16-tile LRU and the Archive methods documented above.
+--- @param initial_path Optional archive path used for initial bounds and saved-view key.
+--- @return Composite Archive or nil, error when no readable archives exist.
+--- @function open_all(initial_path)
 function map_archive.open_all(initial_path)
     local paths, seen = {}, {}
     for _, f in ipairs(ez.storage.list_dir("/sd/maps") or {}) do
@@ -510,5 +528,15 @@ end
 map_archive.TILE_SIZE         = TILE_SIZE
 map_archive.PACKED_TILE_BYTES = PACKED_TILE_BYTES
 map_archive.VERSION           = TDMAP_VERSION  -- v6
+
+
+--- @field TILE_SIZE
+--- Tile edge in pixels.
+
+--- @field PACKED_TILE_BYTES
+--- Size of one decoded 3-bit indexed tile.
+
+--- @field VERSION
+--- Supported TDMAP version (6).
 
 return map_archive

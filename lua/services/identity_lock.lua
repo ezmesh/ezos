@@ -79,14 +79,16 @@ end
 -- ---------------------------------------------------------------------------
 -- Public API
 
--- True when a wrapped private-key blob currently exists in NVS,
--- regardless of whether the in-memory identity is locked or unlocked.
+--- True when a wrapped private-key blob currently exists in NVS,
+--- regardless of whether the in-memory identity is locked or unlocked.
+--- @function is_wrapped()
 function lock.is_wrapped()
     return ez.identity and ez.identity.is_wrapped() or false
 end
 
--- True when the identity is locked (wrapped blob exists AND the
--- plaintext private key is not in RAM). Boot-time predicate.
+--- True when the identity is locked (wrapped blob exists AND the
+--- plaintext private key is not in RAM). Boot-time predicate.
+--- @function is_locked()
 function lock.is_locked()
     return ez.identity and ez.identity.is_locked() or false
 end
@@ -149,11 +151,12 @@ local function selftest_via_nvs(passphrase, priv, pub)
     return true
 end
 
--- Wrap the current plaintext private key with `passphrase`. Returns
--- true on success, false + reason on failure. Two-phase commit: write
--- the wrapped blob first, then delete the plain copy. A power loss
--- between the two leaves both present and the C++ Identity::init()
--- rolls back to the unwrapped state on the next boot.
+--- Wrap the current plaintext private key with `passphrase`. Returns
+--- true on success, false + reason on failure. Two-phase commit: write
+--- the wrapped blob first, then delete the plain copy. A power loss
+--- between the two leaves both present and the C++ Identity::init()
+--- rolls back to the unwrapped state on the next boot.
+--- @function wrap(passphrase, opts)
 function lock.wrap(passphrase, opts)
     opts = opts or {}
     if type(passphrase) ~= "string" or passphrase == "" then
@@ -211,9 +214,10 @@ function lock.wrap(passphrase, opts)
     return true
 end
 
--- Decrypt the wrapped blob using `passphrase`. Returns priv, pub on
--- success (both binary) or nil, reason on failure. Does NOT call
--- ez.identity.unlock() -- caller decides when to wire the keys in.
+--- Decrypt the wrapped blob using `passphrase`. Returns priv, pub on
+--- success (both binary) or nil, reason on failure. Does NOT call
+--- ez.identity.unlock() -- caller decides when to wire the keys in.
+--- @function unwrap(passphrase)
 function lock.unwrap(passphrase)
     if type(passphrase) ~= "string" or passphrase == "" then
         return nil, "passphrase required"
@@ -238,8 +242,9 @@ function lock.unwrap(passphrase)
     return priv, pub
 end
 
--- Boot-time unlock: decrypts and feeds the keypair into the C++
--- Identity. Returns true on success, false + reason otherwise.
+--- Boot-time unlock: decrypts and feeds the keypair into the C++
+--- Identity. Returns true on success, false + reason otherwise.
+--- @function unlock(passphrase, node_name)
 function lock.unlock(passphrase, node_name)
     local priv, pub = lock.unwrap(passphrase)
     if not priv then return false, pub end   -- pub holds reason on fail
@@ -249,9 +254,10 @@ function lock.unlock(passphrase, node_name)
     return true
 end
 
--- "Remove passphrase": unwrap, write the plaintext back, then delete
--- the wrapped blob. Only callable in the unlocked state (the identity
--- binding refuses write_plain_privkey while locked).
+--- "Remove passphrase": unwrap, write the plaintext back, then delete
+--- the wrapped blob. Only callable in the unlocked state (the identity
+--- binding refuses write_plain_privkey while locked).
+--- @function remove(passphrase)
 function lock.remove(passphrase)
     if not lock.is_wrapped() then return false, "not wrapped" end
     if lock.is_locked() then return false, "unlock first" end
@@ -266,11 +272,12 @@ function lock.remove(passphrase)
     return true
 end
 
--- "Change passphrase": unwrap, re-wrap with the new passphrase. The
--- atomic story is the same as `wrap`: we write the new blob, verify
--- round-trip, then nothing to delete (the wrapped blob is replaced
--- in place by the write). If the new write fails the old blob
--- remains intact.
+--- "Change passphrase": unwrap, re-wrap with the new passphrase. The
+--- atomic story is the same as `wrap`: we write the new blob, verify
+--- round-trip, then nothing to delete (the wrapped blob is replaced
+--- in place by the write). If the new write fails the old blob
+--- remains intact.
+--- @function change(old_pass, new_pass, opts)
 function lock.change(old_pass, new_pass, opts)
     opts = opts or {}
     if type(new_pass) ~= "string" or new_pass == "" then
@@ -314,5 +321,9 @@ function lock.change(old_pass, new_pass, opts)
     end
     return true
 end
+
+
+--- @pref id_wrap
+--- Wrapped identity blob; use wrap/remove/change rather than writing it directly.
 
 return lock

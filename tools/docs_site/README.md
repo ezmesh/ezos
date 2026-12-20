@@ -18,6 +18,16 @@ All web links resolve from the origin root. `/manual/settings/` and
 `/manual/maps.html` provide the hand-written device guides. The sidebar links
 both. `docs/console/` is built separately and remains ignored by Git.
 
+Lua-only references come from explicit comments in `lua/ezui`, `lua/services`,
+`lua/engine` and `lua/util`. See CLAUDE.md for `@function`, `@bus`, `@pref` and
+`@field` conventions. CI checks public-function and emitted-event coverage.
+The sidebar keeps these four groups separate from the C++ bindings.
+
+Fenced examples use build-time Pygments highlighting through Markdown's
+`codehilite` extension. Language tags are required for highlighting; untagged
+blocks and unknown languages stay plain (no language guessing). CSS uses the
+system dark/light preference; code needs neither JavaScript nor CDN assets.
+
 ## Review findings
 
 The original generated directories were absent from the checkout and ignored
@@ -47,7 +57,7 @@ before replacement. Concrete issues found:
 ## Verification
 
 ```sh
-python -m unittest discover -s tools/tests -p docs_site_test.py
+python -m unittest discover -s tools/tests -p 'docs_site*test.py'
 python tools/generate_lua_docs.py
 (cd console && npm ci && npm run build)
 python tools/check_docs_links.py

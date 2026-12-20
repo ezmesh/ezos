@@ -47,7 +47,8 @@ local function prefix(pub_key_hex)
     return (pub_key_hex or ""):sub(1, 16):upper()
 end
 
--- 4-byte message id (8 hex chars) over timestamp, type and text.
+--- 4-byte message id (8 hex chars) over timestamp, type and text.
+--- @function message_id(plaintext)
 function M.message_id(plaintext)
     local ts4 = plaintext:sub(1, 4)
     local msg_type = (plaintext:byte(5) or 0) >> 2
@@ -75,6 +76,8 @@ local function save()
     ez.storage.write_file(M.SAVE_PATH, table.concat(lines, "\n"))
 end
 
+--- Restore the bounded replay cache from /fs/dm_replay.txt. Called at service startup.
+--- @function load()
 function M.load()
     loaded = true
     peers, seq = {}, 0
@@ -111,9 +114,10 @@ local function newest_advert_ts(pub_key_hex)
     return nil
 end
 
--- Classify a decrypted inner plaintext from `pub_key_hex`.
--- Returns "new" (show and ACK), "dup" (ACK only) or "stale" (drop).
--- "new" is recorded and persisted before returning.
+--- Classify a decrypted inner plaintext from `pub_key_hex`.
+--- Returns "new" (show and ACK), "dup" (ACK only) or "stale" (drop).
+--- "new" is recorded and persisted before returning.
+--- @function check(pub_key_hex, plaintext)
 function M.check(pub_key_hex, plaintext)
     if not loaded then M.load() end
     local b1, b2, b3, b4 = plaintext:byte(1, 4)

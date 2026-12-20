@@ -55,9 +55,10 @@ ntp.PRESETS = {
       fallbacks = {} },
 }
 
--- Return the preset table for the given id, or nil. Cheap lookup --
--- the list is short enough that the linear scan is fine and avoids
--- keeping a separate index map in sync.
+--- Return the preset table for the given id, or nil. Cheap lookup --
+--- the list is short enough that the linear scan is fine and avoids
+--- keeping a separate index map in sync.
+--- @function find_preset(id)
 function ntp.find_preset(id)
     for _, p in ipairs(ntp.PRESETS) do
         if p.id == id then return p end
@@ -65,10 +66,11 @@ function ntp.find_preset(id)
     return nil
 end
 
--- Read the persisted enabled flag. Default OFF: NTP only adjusts the
--- system clock when the user has explicitly opted in, so a fresh
--- device with bad WiFi doesn't end up making periodic outbound calls
--- the user didn't ask for.
+--- Read the persisted enabled flag. Default OFF: NTP only adjusts the
+--- system clock when the user has explicitly opted in, so a fresh
+--- device with bad WiFi doesn't end up making periodic outbound calls
+--- the user didn't ask for.
+--- @function is_enabled()
 function ntp.is_enabled()
     local v = ez.storage.get_pref(PREF_ON, nil)
     if v == nil then return false end
@@ -78,37 +80,48 @@ function ntp.is_enabled()
     return false
 end
 
+--- Persist boolean v. Call start_if_enabled or stop separately to apply it.
+--- @function set_enabled(v)
 function ntp.set_enabled(v)
     ez.storage.set_pref(PREF_ON, v and true or false)
 end
 
+--- Return the saved server preset identifier, default pool.
+--- @function get_preset_id()
 function ntp.get_preset_id()
     local id = ez.storage.get_pref(PREF_PRESET, "pool")
     if not ntp.find_preset(id) then return "pool" end
     return id
 end
 
+--- Persist a known server preset identifier; unknown ids are ignored. Does not restart SNTP.
+--- @function set_preset_id(id)
 function ntp.set_preset_id(id)
     if not ntp.find_preset(id) then return end
     ez.storage.set_pref(PREF_PRESET, id)
 end
 
+--- Return the saved custom NTP host string.
+--- @function get_custom_host()
 function ntp.get_custom_host()
     local s = ez.storage.get_pref(PREF_CUSTOM, "")
     if type(s) ~= "string" then return "" end
     return s
 end
 
+--- Persist host verbatim (nil becomes empty). Does not restart SNTP.
+--- @function set_custom_host(host)
 function ntp.set_custom_host(host)
     ez.storage.set_pref(PREF_CUSTOM, host or "")
 end
 
--- Resolve the active server list from the persisted preset choice.
--- Returns an array of hostnames suitable for ez.ntp.start(...) -- up
--- to three entries; empty/whitespace fallbacks are dropped. For the
--- "custom" preset we fall back to pool.ntp.org if the user enabled
--- NTP but never typed a hostname; that's friendlier than silently
--- doing nothing.
+--- Resolve the active server list from the persisted preset choice.
+--- Returns an array of hostnames suitable for ez.ntp.start(...) -- up
+--- to three entries; empty/whitespace fallbacks are dropped. For the
+--- "custom" preset we fall back to pool.ntp.org if the user enabled
+--- NTP but never typed a hostname; that's friendlier than silently
+--- doing nothing.
+--- @function resolve_servers()
 function ntp.resolve_servers()
     local id = ntp.get_preset_id()
     local preset = ntp.find_preset(id) or ntp.find_preset("pool")
@@ -132,10 +145,11 @@ function ntp.resolve_servers()
     return out
 end
 
--- Start NTP if enabled. Caller is expected to have WiFi already up;
--- ez.ntp.start works without WiFi (lwIP just won't get responses) so
--- it's not strictly an error, but the boot wrapper below polls the
--- WiFi link first to keep the logs clean.
+--- Start NTP if enabled. Caller is expected to have WiFi already up;
+--- ez.ntp.start works without WiFi (lwIP just won't get responses) so
+--- it's not strictly an error, but the boot wrapper below polls the
+--- WiFi link first to keep the logs clean.
+--- @function start_if_enabled()
 function ntp.start_if_enabled()
     if not ntp.is_enabled() then return false end
     if not (ez.ntp and ez.ntp.start) then return false end
@@ -145,14 +159,17 @@ function ntp.start_if_enabled()
     return true
 end
 
+--- Stop SNTP; leaves the enabled preference unchanged.
+--- @function stop()
 function ntp.stop()
     if ez.ntp and ez.ntp.stop then ez.ntp.stop() end
 end
 
--- Boot helper. Called from boot.lua after WiFi auto-connect: polls
--- the link until it's up (capped at 30 s) and then kicks off NTP.
--- Same shape as the dev-OTA auto-start so the boot path stays
--- predictable.
+--- Boot helper. Called from boot.lua after WiFi auto-connect: polls
+--- the link until it's up (capped at 30 s) and then kicks off NTP.
+--- Same shape as the dev-OTA auto-start so the boot path stays
+--- predictable.
+--- @function kick_after_wifi()
 function ntp.kick_after_wifi()
     if not ntp.is_enabled() then return end
     local attempts_left = 15
@@ -171,5 +188,19 @@ function ntp.kick_after_wifi()
     end
     ez.system.set_timer(2000, try_start)
 end
+
+
+--- @pref ntp_on
+--- Boolean, default false; enable network time sync.
+
+--- @pref ntp_preset
+--- Server preset id, default pool.
+
+--- @pref ntp_custom
+--- Custom server hostname; default empty.
+
+
+--- @field PRESETS
+--- Ordered {id, label, host, fallbacks} server descriptors, including custom.
 
 return ntp

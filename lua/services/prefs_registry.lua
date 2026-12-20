@@ -168,24 +168,31 @@ for _, e in ipairs(ENTRIES) do by_key[e.key] = e end
 
 -- Public accessors ----------------------------------------------------
 
+--- Return the canonical preference descriptor array; treat as read-only.
+--- @function all()
 function registry.all()
     return ENTRIES
 end
 
+--- Return the registered descriptor for key or nil.
+--- @function get(key)
 function registry.get(key)
     return by_key[key]
 end
 
+--- Return whether key is registered as a firmware preference.
+--- @function is_system(key)
 function registry.is_system(key)
     return by_key[key] ~= nil
 end
 
--- Write the registered default back to NVS. Returns false if the key
--- isn't in the registry (nothing to reset to).
--- We remove the key first so set_pref always creates a fresh NVS
--- entry of the default's type — otherwise a pre-existing wrong-type
--- entry (e.g. a number that was stored as a string by older code)
--- can survive the overwrite.
+--- Write the registered default back to NVS. Returns false if the key
+--- isn't in the registry (nothing to reset to).
+--- We remove the key first so set_pref always creates a fresh NVS
+--- entry of the default's type — otherwise a pre-existing wrong-type
+--- entry (e.g. a number that was stored as a string by older code)
+--- can survive the overwrite.
+--- @function reset(key)
 function registry.reset(key)
     local entry = by_key[key]
     if not entry then return false end
@@ -194,8 +201,9 @@ function registry.reset(key)
     return true
 end
 
--- Enumerate every NVS pref not in the registry. Returned entries
--- mirror the shape of ez.storage.list_prefs(): { key, type }.
+--- Enumerate every NVS pref not in the registry. Returned entries
+--- mirror the shape of ez.storage.list_prefs(): { key, type }.
+--- @function list_user_prefs()
 function registry.list_user_prefs()
     local out = {}
     if not ez.storage.list_prefs then return out end
@@ -207,9 +215,10 @@ function registry.list_user_prefs()
     return out
 end
 
--- Return the registered keys whose entries are present in NVS and the
--- registered keys that have never been written. Useful for showing
--- "currently active" vs "at default" in the editor.
+--- Return the registered keys whose entries are present in NVS and the
+--- registered keys that have never been written. Useful for showing
+--- "currently active" vs "at default" in the editor.
+--- @function classify_system()
 function registry.classify_system()
     if not ez.storage.list_prefs then
         return { stored = {}, unstored = ENTRIES }

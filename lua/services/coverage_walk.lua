@@ -75,7 +75,8 @@ local function now_unix()
     return t
 end
 
--- Current fix, or nil when there is none or it is too old to place a ping.
+--- Current fix, or nil when there is none or it is too old to place a ping.
+--- @function fix()
 function M.fix()
     local loc = ez.gps and ez.gps.get_location and ez.gps.get_location()
     if not (loc and loc.valid) or (loc.age or 0) > FIX_MAX_AGE_MS then return nil end
@@ -168,7 +169,8 @@ local function ping()
     changed()
 end
 
--- Start a walk against peer_key. Returns true, or nil and a reason.
+--- Start a walk against peer_key. Returns true, or nil and a reason.
+--- @function start(peer_key, peer_name)
 function M.start(peer_key, peer_name)
     if state.running then return nil, "already running" end
     if not peer_key then return nil, "no peer" end
@@ -203,6 +205,8 @@ function M.start(peer_key, peer_name)
     return true
 end
 
+--- Stop the recorder, cancel its timer and release its signal-test subscription; keep saved CSV.
+--- @function stop()
 function M.stop()
     if not state.running then return end
     if state.timer then ez.system.cancel_timer(state.timer) end
@@ -217,17 +221,33 @@ function M.stop()
     changed()
 end
 
+--- Return whether a recording session is running.
+--- @function is_running()
 function M.is_running() return state.running end
+--- Return the live session statistics table.
+--- @function stats()
 function M.stats() return state.stats end
--- True while a running walk is still waiting for its first GPS fix.
+--- True while a running walk is still waiting for its first GPS fix.
+--- @function waiting_for_fix()
 function M.waiting_for_fix() return state.running and not state.had_fix end
+--- Return the most recent probe result, or nil before results arrive.
+--- @function last()
 function M.last() return state.last end
+--- Return the current CSV path, or nil before recording begins.
+--- @function path()
 function M.path() return state.path end
+--- Return the current peer public key and display name.
+--- @function peer()
 function M.peer() return state.peer_key, state.peer_name end
+--- Return the last CSV write error, or nil.
+--- @function write_error()
 function M.write_error() return state.write_error end
+--- Return the in-memory location/probe points for the map overlay.
+--- @function points()
 function M.points() return state.points end
 
--- Saved walks, newest first: { { name, path, size } }.
+--- Saved walks, newest first: { { name, path, size } }.
+--- @function list()
 function M.list()
     local out = {}
     for _, e in ipairs(ez.storage.list_dir(M.DIR) or {}) do
@@ -239,7 +259,8 @@ function M.list()
     return out
 end
 
--- Rows with a position from a saved CSV, in the same shape as M.points().
+--- Rows with a position from a saved CSV, in the same shape as M.points().
+--- @function load_csv(path)
 function M.load_csv(path)
     local body = ez.storage.read_file(path)
     if not body then return nil, "could not read " .. path end
@@ -258,5 +279,10 @@ function M.load_csv(path)
     end
     return pts
 end
+
+
+--- @bus coverage_walk/changed
+--- Recorder state or probe results changed.
+--- @payload {}; query stats/last/path
 
 return M

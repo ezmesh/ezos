@@ -131,13 +131,17 @@ local function save_registry()
     return ez.storage.rename(tmp, M.REGISTRY_PATH)
 end
 
--- Drop cached state; the next call reloads index.json. Used by tests
--- and after an external tool rewrote the registry.
+--- Drop cached state; the next call reloads index.json. Used by tests
+--- and after an external tool rewrote the registry.
+--- @function reset_cache()
 function M.reset_cache() registry = nil end
 
+--- Return the installed registry record for package id or nil.
+--- @function get(id)
 function M.get(id) return load_registry()[id] end
 
--- Installed packages sorted by name.
+--- Installed packages sorted by name.
+--- @function list()
 function M.list()
     local out = {}
     for _, rec in pairs(load_registry()) do out[#out + 1] = rec end
@@ -145,21 +149,28 @@ function M.list()
     return out
 end
 
+--- Return the filesystem installation root for registry record rec.
+--- @function install_dir(rec)
 function M.install_dir(rec) return ROOTS[rec.location or "fs"] .. "/" .. rec.id end
 
 -- ---------------------------------------------------------------------
 -- Prefs / environment
 -- ---------------------------------------------------------------------
 
+--- Return whether unsigned package sideloading is enabled.
+--- @function sideload_enabled()
 function M.sideload_enabled()
     return ez.storage.get_pref(M.SIDELOAD_PREF, "0") == "1"
 end
 
+--- Persist boolean on as the unsigned-sideload preference.
+--- @function set_sideload(on)
 function M.set_sideload(on)
     ez.storage.set_pref(M.SIDELOAD_PREF, on and "1" or "0")
 end
 
--- Running firmware version ("0.0.113"), or nil on builds without one.
+--- Running firmware version ("0.0.113"), or nil on builds without one.
+--- @function firmware_version()
 function M.firmware_version()
     local ok, info = pcall(ez.system.get_firmware_info)
     if ok and type(info) == "table" then return info.version end
@@ -189,12 +200,13 @@ end
 -- Inspect / install / uninstall
 -- ---------------------------------------------------------------------
 
--- Read an archive and report what installing it would mean, without
--- writing anything. Returns info or nil, reason:
---   { path, manifest, trust = "signed"|"unsigned", existing = record|nil,
---     problem = string|nil, downgrade = bool, replaces_signed = bool }
--- `problem` is a hard blocker (incompatible); the other flags need an
--- explicit confirmation from the user.
+--- Read an archive and report what installing it would mean, without
+--- writing anything. Returns info or nil, reason:
+---   { path, manifest, trust = "signed"|"unsigned", existing = record|nil,
+---     problem = string|nil, downgrade = bool, replaces_signed = bool }
+--- `problem` is a hard blocker (incompatible); the other flags need an
+--- explicit confirmation from the user.
+--- @function inspect_file(path)
 function M.inspect_file(path)
     local pkg, manifest, mbytes, sig = ezpkg.inspect(path)
     if not pkg then return nil, manifest end
@@ -224,14 +236,15 @@ local function unload_modules(id)
     end
 end
 
--- Install an .ezpkg. opts:
---   source         "sideload" | "store" | "console" | "peer" (registry tag)
---   allow_unsigned true once the user confirmed an unsigned install
---   allow_replace  true once the user confirmed a downgrade or replacing
---                  a signed package with an unsigned one
---   location       "fs" | "sd" (default: fs unless install_size is large)
--- Returns the registry record, or nil, reason. On any failure the
--- previously installed version (if any) is left in place.
+--- Install an .ezpkg. opts:
+---   source         "sideload" | "store" | "console" | "peer" (registry tag)
+---   allow_unsigned true once the user confirmed an unsigned install
+---   allow_replace  true once the user confirmed a downgrade or replacing
+---                  a signed package with an unsigned one
+---   location       "fs" | "sd" (default: fs unless install_size is large)
+--- Returns the registry record, or nil, reason. On any failure the
+--- previously installed version (if any) is left in place.
+--- @function install_file(path, opts)
 function M.install_file(path, opts)
     opts = opts or {}
     local info, err = M.inspect_file(path)
@@ -333,9 +346,10 @@ function M.install_file(path, opts)
     return rec
 end
 
--- Remove an installed package and its registry entry. Prefs are left
--- alone (packages namespace theirs as pk_<id>... and highscores are
--- keyed by game id, so a reinstall picks them up again).
+--- Remove an installed package and its registry entry. Prefs are left
+--- alone (packages namespace theirs as pk_<id>... and highscores are
+--- keyed by game id, so a reinstall picks them up again).
+--- @function uninstall(id)
 function M.uninstall(id)
     local reg = load_registry()
     local rec = reg[id]
@@ -354,7 +368,8 @@ function M.uninstall(id)
     return true
 end
 
--- .ezpkg files waiting in the SD inbox: { {name, path, size}... }.
+--- .ezpkg files waiting in the SD inbox: { {name, path, size}... }.
+--- @function list_inbox()
 function M.list_inbox()
     local out = {}
     if not location_available("sd") or not ez.storage.exists(M.INBOX_DIR) then return out end
@@ -372,7 +387,8 @@ end
 -- Loader
 -- ---------------------------------------------------------------------
 
--- Why a package cannot be launched right now, or nil.
+--- Why a package cannot be launched right now, or nil.
+--- @function launch_problem(rec)
 function M.launch_problem(rec)
     if not location_available(rec.location) then return "unavailable (SD missing)" end
     if rec.api > M.PKG_API then return "needs newer firmware" end
@@ -406,7 +422,8 @@ local function searcher(modname)
 end
 M._searcher = searcher
 
--- Register the pkg.* searcher (idempotent). Runs at boot.
+--- Register the pkg.* searcher (idempotent). Runs at boot.
+--- @function init()
 function M.init()
     if not searcher_installed then
         table.insert(package.searchers, 2, searcher)
@@ -425,8 +442,9 @@ function M.init()
     end
 end
 
--- Menu entries for installed packages:
---   { id, title, subtitle, icon, category, mod = "pkg:<id>", problem }
+--- Menu entries for installed packages:
+---   { id, title, subtitle, icon, category, mod = "pkg:<id>", problem }
+--- @function list_launchable()
 function M.list_launchable()
     local out = {}
     for _, rec in ipairs(M.list()) do
@@ -446,8 +464,9 @@ function M.list_launchable()
     return out
 end
 
--- Require a package's entry module and push it as a screen.
--- Returns true, or nil, reason (the caller shows the reason).
+--- Require a package's entry module and push it as a screen.
+--- Returns true, or nil, reason (the caller shows the reason).
+--- @function launch(id)
 function M.launch(id)
     local rec = load_registry()[id]
     if not rec then return nil, "not installed" end
@@ -464,5 +483,13 @@ function M.launch(id)
     if not ok2 then return nil, tostring(err) end
     return true
 end
+
+
+--- @pref pkg_sideload
+--- String 0/1, default 0; permit unsigned sideloads.
+
+--- @bus packages/changed
+--- Package installed or uninstalled.
+--- @payload {id}
 
 return M

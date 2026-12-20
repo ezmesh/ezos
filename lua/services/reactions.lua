@@ -68,10 +68,11 @@ local function pack_u32_le(v)
                        (v >> 16) & 0xFF, (v >> 24) & 0xFF)
 end
 
--- Stable 4-byte hash over the message's signed-by-the-original-sender
--- fields. Receivers can recompute the same hash without any extra wire
--- bits because the components (sender pubkey, timestamp, exact text)
--- are already present in their copy of the message.
+--- Stable 4-byte hash over the message's signed-by-the-original-sender
+--- fields. Receivers can recompute the same hash without any extra wire
+--- bits because the components (sender pubkey, timestamp, exact text)
+--- are already present in their copy of the message.
+--- @function compute_msg_hash(sender_pub_hex, timestamp, text)
 function M.compute_msg_hash(sender_pub_hex, timestamp, text)
     if not sender_pub_hex or #sender_pub_hex ~= 64 then return nil end
     local pk = hex_to_bytes(sender_pub_hex)
@@ -128,8 +129,9 @@ local function record(target_pub_hex, target_msg_hash, sender_pub_hex, emoji_ind
     per_msg[sender_pub_hex] = emoji_index
 end
 
--- Returns the per-message reactions table or nil. Map is keyed by sender
--- pubkey hex (so callers can render counts + de-duplicate by sender).
+--- Returns the per-message reactions table or nil. Map is keyed by sender
+--- pubkey hex (so callers can render counts + de-duplicate by sender).
+--- @function get_for(target_pub_hex, target_msg_hash)
 function M.get_for(target_pub_hex, target_msg_hash)
     if not target_pub_hex or not target_msg_hash then return nil end
     local target_bucket = reactions[target_pub_hex]
@@ -137,10 +139,11 @@ function M.get_for(target_pub_hex, target_msg_hash)
     return target_bucket[hex(target_msg_hash)]
 end
 
--- Render the per-message reactions as a "compressed" view: a list of
--- { emoji, count, senders } entries sorted by descending count so the
--- most-popular reaction paints first. Returns an empty list for no
--- reactions (so callers don't have to special-case).
+--- Render the per-message reactions as a "compressed" view: a list of
+--- { emoji, count, senders } entries sorted by descending count so the
+--- most-popular reaction paints first. Returns an empty list for no
+--- reactions (so callers don't have to special-case).
+--- @function compress(target_pub_hex, target_msg_hash)
 function M.compress(target_pub_hex, target_msg_hash)
     local per_msg = M.get_for(target_pub_hex, target_msg_hash)
     if not per_msg then return {} end
@@ -167,12 +170,13 @@ function M.compress(target_pub_hex, target_msg_hash)
     return out
 end
 
--- Send a reaction to `target_pub_hex` about the message whose hash is
--- `target_msg_hash`. The reaction rides inside a normal DM TXT_MSG so
--- it inherits flood routing, MeshCore retries, and end-to-end
--- encryption -- delivery is as reliable as the message it acks. The
--- local record is updated synchronously so the UI can refresh without
--- waiting on the radio.
+--- Send a reaction to `target_pub_hex` about the message whose hash is
+--- `target_msg_hash`. The reaction rides inside a normal DM TXT_MSG so
+--- it inherits flood routing, MeshCore retries, and end-to-end
+--- encryption -- delivery is as reliable as the message it acks. The
+--- local record is updated synchronously so the UI can refresh without
+--- waiting on the radio.
+--- @function send(target_pub_hex, target_msg_hash, emoji_index)
 function M.send(target_pub_hex, target_msg_hash, emoji_index)
     if not target_pub_hex or not target_msg_hash then return false end
     if not M.EMOJI_PALETTE[emoji_index] then return false end
@@ -200,14 +204,15 @@ function M.send(target_pub_hex, target_msg_hash, emoji_index)
     return dm.send(target_pub_hex, url, { meta = true })
 end
 
--- Try to interpret an inbound DM text as a reaction. Called by
--- services.direct_messages before the bubble is stored. Returns true
--- when the text parsed as a reaction URL (and was recorded); in that
--- case direct_messages should NOT add it to conversation history.
--- A reaction "about" a message you sent is keyed by the sender of the
--- reaction (== the conversation partner). v1 only emits reactions for
--- the partner's bubbles you can see, so target_pub_hex == sender for
--- inbound reactions.
+--- Try to interpret an inbound DM text as a reaction. Called by
+--- services.direct_messages before the bubble is stored. Returns true
+--- when the text parsed as a reaction URL (and was recorded); in that
+--- case direct_messages should NOT add it to conversation history.
+--- A reaction "about" a message you sent is keyed by the sender of the
+--- reaction (== the conversation partner). v1 only emits reactions for
+--- the partner's bubbles you can see, so target_pub_hex == sender for
+--- inbound reactions.
+--- @function try_handle_inbound(sender_pub_hex, text, sender_name)
 function M.try_handle_inbound(sender_pub_hex, text, sender_name)
     if not sender_pub_hex or not text then return false end
     local share = sharing.parse(text)
@@ -230,11 +235,22 @@ function M.try_handle_inbound(sender_pub_hex, text, sender_name)
 end
 
 local initialized = false
+--- Initialize the reaction service once after sharing and direct_messages. Reactions are held in RAM.
+--- @function init()
 function M.init()
     if initialized then return end
     initialized = true
     -- Transport is just dm.send / direct_messages.lua's TXT_MSG path;
     -- no separate packet handler to register.
 end
+
+
+--- @bus chat/reaction
+--- Reaction state updated locally or from a valid received carrier.
+--- @payload {target_pub, target_hash, sender_pub, emoji_index, is_self, sender_name?}
+
+
+--- @field EMOJI_PALETTE
+--- Ordered reaction descriptors; wire emoji_index is a one-based index. Treat as read-only.
 
 return M
