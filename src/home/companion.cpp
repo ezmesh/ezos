@@ -33,6 +33,7 @@
 
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
+#include "admin.h"
 
 namespace companion {
 namespace {
@@ -542,6 +543,9 @@ std::pair<bool, bool> onPacket(const ParsedPacket& in) {
                 }
             }
             return {false, false};
+        case PayloadType::RAW_CUSTOM:
+            // Admin frames (admin.h) addressed to this node.
+            return {homeadmin::onMeshFrame(in.payload, in.payloadLen), false};
         case PayloadType::GRP_TXT:
             onGroupText(in);
             return {false, false};
@@ -582,10 +586,8 @@ void cmdAppStart() {
     uint8_t f[kMaxFrame] = {};
     size_t i = 0;
     f[i++] = RESP_SELF_INFO;
-    // The companion endpoint presents itself as a chat node to the app,
-    // as upstream companion firmware does, even though the ADVERT carries
-    // the repeater role.
-    f[i++] = 1;
+    // adv_type: what this node advertises (repeater while repeating).
+    f[i++] = g_mesh->isRepeaterMode() ? 2 : 1;
     f[i++] = (uint8_t)rc.txPower;
     f[i++] = 22;  // SX1262 max
     memcpy(f + i, selfPub(), 32); i += 32;

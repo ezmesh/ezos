@@ -648,6 +648,12 @@ local function boot_sequence()
     local power_svc = require("services.power")
     power_svc.start()
 
+    -- Home node client (issue #185): admin channel to a paired Heltec
+    -- home node, contact sync, away/back check-ins and mailbox
+    -- collection. Idle until a node is paired.
+    local hn_ok, home_node = pcall(require, "services.home_node")
+    if hn_ok then home_node.init() end
+
     ez.log("[Boot] Services started")
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end
 

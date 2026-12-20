@@ -5,6 +5,7 @@
 //   the link's UDP port) and also learned from any correctly authenticated
 //   frame. Trust is a shared secret set over the UART (`link <secret>`);
 //   the owner-signed peer keys from #185 are not implemented yet.
+// - Mailbox entries for the owner are shared with peers (mailbox.h).
 // - Every new packet heard over RF that this node would repeat (FLOOD) is
 //   sent to all live peers. DIRECT packets whose next hop is a peer's path
 //   hash go to that peer only; DIRECT packets on their last hop (empty
@@ -39,6 +40,10 @@ size_t livePeers();
 
 // Short form for the status line: "off", or the live peer count.
 String summary();
+
+// Send a mailbox frame (ezlink::kTypeMboxPut / kTypeMboxDel) to every
+// live peer.
+void shareMailbox(uint8_t type, const uint8_t* payload, size_t len);
 
 // Multi-line peer details for the `status` command.
 void printDetails();

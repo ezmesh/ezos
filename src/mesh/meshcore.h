@@ -54,6 +54,12 @@ using PacketCallback = std::function<std::pair<bool, bool>(const ParsedPacket& p
 using RfHeardHook = std::function<void(const uint8_t* raw, size_t len, const MeshPacket& packet,
                                        const RxMetadata& meta)>;
 using LocalTxHook = std::function<void(const uint8_t* raw, size_t len)>;
+// Home-node mailbox tap: every valid packet on its first sighting, from
+// RF or the LAN, before routing (so DIRECT packets relayed toward the
+// owner are seen too). With repeating off there is no seen-table and
+// duplicates reach the hook; the mailbox dedups by content id.
+using FirstSeenHook = std::function<void(const uint8_t* raw, size_t len, const MeshPacket& packet,
+                                         bool fromLan)>;
 
 // Main MeshCore protocol handler
 class MeshCore {
@@ -137,6 +143,7 @@ public:
     // in the meantime.
     void setRfHeardHook(RfHeardHook cb) { _onRfHeard = cb; }
     void setLocalTxHook(LocalTxHook cb) { _onLocalTx = cb; }
+    void setFirstSeenHook(FirstSeenHook cb) { _onFirstSeen = cb; }
     void injectLanPacket(const uint8_t* data, size_t len, const RxMetadata& meta,
                          uint32_t txDelayMs);
     uint32_t getLanRxCount() const { return _lanRxCount; }
@@ -150,6 +157,7 @@ private:
     relay::SeenTable<128> _seen;
     relay::DelayedTxQueue<8, 256> _lanTx;
     RfHeardHook _onRfHeard;
+    FirstSeenHook _onFirstSeen;
     LocalTxHook _onLocalTx;
     uint32_t _lanRxCount = 0;
 

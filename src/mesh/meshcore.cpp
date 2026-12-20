@@ -188,6 +188,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
             }
             return;
         }
+        if (_onFirstSeen) _onFirstSeen(data, len, packet, fromLan);
         if (fromLan) {
             memcpy(lanKey, key, sizeof(lanKey));
             lanKeyPtr = lanKey;
@@ -199,6 +200,8 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
             forwardDirect(packet);
             return;
         }
+    } else if (_onFirstSeen) {
+        _onFirstSeen(data, len, packet, fromLan);
     }
 
     // For FLOOD routing, check if we've already seen this packet (our hash in path)

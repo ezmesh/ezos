@@ -43,6 +43,8 @@ local SETTINGS_PANELS = {
       mod = "screens.settings.radio_settings" },
     { title = "Sound",     subtitle = "UI feedback, volume",
       mod = "screens.settings.sound_settings" },
+    { title = "Home node", subtitle = "Pair, repeater, mailbox",
+      mod = "screens.settings.home_node" },
     { title = "Firmware",  subtitle = "OTA update, install rolling-main",
       mod = "screens.settings.firmware_update" },
     { title = "What's New",subtitle = "Changelog for this firmware",

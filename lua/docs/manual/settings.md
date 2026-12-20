@@ -53,6 +53,11 @@ under `ez.storage.set_pref`, so changes survive reboots.
 UI sound effects on / off. The audio engine drives both UI sounds
 and any in-app audio (games, alerts).
 
+## Home node
+
+Pair with an ezOS home node (Heltec V3) to manage it and to collect
+DMs it stored while you were away. See `settings/home-node.md`.
+
 ## Keyboard
 
 Trackball sensitivity and key repeat tuning.

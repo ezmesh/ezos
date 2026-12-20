@@ -279,6 +279,12 @@ Services init in order in `lua/boot.lua`:
     only delays gating by 30 s. DM traffic is never gated. See
     "Power policy" below.
 
+17. **home_node** -- client for a paired ezOS home node (Heltec V3):
+    sealed admin requests over UDP 5002 or RAW_CUSTOM, contact-bitmap
+    sync on `contacts/changed`, 5-minute `back` check-ins on WiFi,
+    `away` when WiFi drops, and mailbox collection. See the Home node
+    section.
+
 After services start: `migrations.run()` runs version migrations, then
 `ntp` kicks a sync. `packages.init()` (see "Packages" below) runs
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
@@ -1345,8 +1351,48 @@ is empty (last hop), and our own sends go to peers; LAN packets enter `MeshCore:
 share the seen-table, never go back to the LAN, and their FLOOD repeat
 waits 0.8-1.6 s in a `relay::DelayedTxQueue` that drops it if the packet
 is heard over RF first (`src/mesh/relay_logic.h`). Per-peer token-bucket
-rate caps both ways. Not yet: mailbox sharing, owner-signed peer keys.
-Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto).
+rate caps both ways. Link frame types 3/4 (`MBOX_PUT` / `MBOX_DEL`)
+share mailbox entries. Not yet: owner-signed peer keys (trust is still
+the shared secret).
+
+Admin (phase 3, `src/home/admin.{h,cpp}`, wire format and
+`AdminList` in `src/home/admin_proto.h`): frames on UDP 5002 and as
+RAW_CUSTOM mesh payloads (magic `EA`, routed in by `companion.cpp`).
+Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
+X25519(admin, node))[0..16]` -- the MeshCore DM ECDH, so a valid tag
+proves the admin key; no Ed25519 signatures on the wire. Random 12-byte
+nonces; replay protection is a per-admin counter persisted in the NVS
+blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). A stale counter
+gets `kStReplay` with the node's last counter so clients resync.
+Pairing: a `PAIR_REQ` (full pubkey) is considered when unpaired or while
+the pairing window is open (UART `pair` or PRG button GPIO0, 120 s); it
+becomes pending with a 6-digit code (`confirmCode()`) shown on the OLED
+and accepted only on the node (PRG / `pair ok`). First key = owner
+(unpair, `admin add|del`, mailbox), later keys = admins. Settings shared
+with the UART live in `homecfg::set*()` (NVS `txpower`, `repeat`,
+`rfmute`). Host CLI: `tools/home/ezhome.py` (own key file
+`~/.config/ezhome/key.json`, pair / status / cmd / collect / discover).
+T-Deck client: `lua/services/home_node.lua` (prefs `hn_node`, `hn_ctr`,
+bus `home_node/changed`) and `lua/screens/settings/home_node.lua`.
+Companion SELF_INFO now reports adv_type 2 while repeating; radio_cr is
+the configured CR (8 = 4/8, the MeshCore EU narrow preset).
+
+Mailbox (phase 4, `src/home/mailbox.{h,cpp}`, store in
+`src/home/mailbox_store.h`): `MeshCore::setFirstSeenHook()` taps every
+first-seen packet (RF or LAN, before DIRECT relaying). While the owner
+is away it keeps TXT_MSG packets with `dest_hash == owner[0]` and
+`src_hash` in the 256-bit contact bitmap (NVS `mb_contacts`, set by
+`contacts <64 hex>`). LittleFS `/mbox.dat`: 512 fixed 272-byte slots,
+oldest overwritten, 7-day max age, id = first 4 bytes of SHA-256 over
+the payload (same on every node, used for dedup and peer deletes).
+Away = explicit `away`, not heard since boot, or 15 min without an
+owner admin command / ADVERT. `collect [n]` body: `[remaining:2 LE]
+[n:1]` then `[id:4 BE][age_s:4 LE][len:1][raw]`; `ack <id hex>...`
+deletes and tells LAN peers. The T-Deck posts collected packets on
+`mesh/packet` (`from_mailbox = true`), so `direct_messages` decrypts
+them and sends the late ACK / PATH_RETURN.
+Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
+link frames, admin frames, `AdminList`, mailbox store and filter).
 
 ## MeshCore protocol reference
 

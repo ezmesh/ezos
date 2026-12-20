@@ -11,6 +11,7 @@
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
 #include "link_proto.h"
+#include "mailbox.h"
 
 namespace lanlink {
 namespace {
@@ -283,6 +284,15 @@ void handleDatagram(const uint8_t* buf, size_t len, const IPAddress& from, uint1
         p->helloSeen = true;
         return;
     }
+    if (f.type == ezlink::kTypeMboxPut || f.type == ezlink::kTypeMboxDel) {
+        if (!p->inBucket.take(now)) {
+            p->dropped++;
+            return;
+        }
+        if (f.type == ezlink::kTypeMboxPut) mailbox::onPeerPut(f.payload, f.payloadLen);
+        else mailbox::onPeerDel(f.payload, f.payloadLen);
+        return;
+    }
     if (f.type != ezlink::kTypePacket || f.payloadLen <= ezlink::kPacketMetaLen) return;
     if (!p->inBucket.take(now)) {
         p->dropped++;
@@ -433,6 +443,14 @@ bool setSecret(const String& secret) {
     }
     g_lastHello = 0;
     return true;
+}
+
+void shareMailbox(uint8_t type, const uint8_t* payload, size_t len) {
+    if (!g_started || !g_haveKey) return;
+    uint32_t now = millis();
+    for (auto& p : g_peers) {
+        if (p.used && live(p, now)) sendFrame(p, type, payload, len);
+    }
 }
 
 bool enabled() { return g_haveKey; }
