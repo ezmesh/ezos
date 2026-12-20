@@ -51,15 +51,31 @@ local screen = require('screens.apps.calculator')
 local inst = ui.screen.create(screen, screen.initial_state())
 ui.screen.push(inst)
 assert(#focus.chain == 12)
-assert(focus.handle_key({character='2', alt=true}, inst) == 'handled')
+-- Bare letter keys type their symbol-layer character (e -> 2), Alt types
+-- the letter, and characters without a letter mapping pass through.
+assert(focus.handle_key({character='e'}, inst) == 'handled')
 focus.handle_key({character='+3'}, inst)
 focus.handle_key({special='ENTER'}, inst)
 assert(inst._state.ans == 5 and inst._state.input == '')
 inst:insert('draft')
+focus.handle_key({special='UP', alt=true}, inst)
+assert(inst._state.input == '2+3')
+focus.handle_key({special='DOWN', alt=true}, inst)
+assert(inst._state.input == 'draft')
+-- Plain Down moves to the second keypad row; Up from the top row recalls.
+focus.index = 1
+focus.handle_key({special='DOWN'}, inst)
+assert(focus.index == 7)
+focus.handle_key({special='UP'}, inst)
+assert(focus.index == 1)
 focus.handle_key({special='UP'}, inst)
 assert(inst._state.input == '2+3')
-focus.handle_key({special='DOWN'}, inst)
-assert(inst._state.input == 'draft')
+inst._state.input = ''
+focus.handle_key({character='s', alt=true}, inst)
+focus.handle_key({character='4', alt=true}, inst)
+assert(inst._state.input == 'ss')
+inst._state.input = 'draft'
+inst._state.history_idx = #inst._state.history + 1
 inst._state.input = '1/0'
 focus.handle_key({special='ENTER'}, inst)
 assert(inst._state.input == '1/0' and inst._state.ans == 5)
