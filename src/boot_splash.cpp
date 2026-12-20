@@ -127,7 +127,7 @@ static void animFrame(Display* display) {
     // Lines rise out of ink over ~1.4 s (one alpha step per 90 ms).
     uint32_t el = (now - s_stats.startMs) / 90;
     uint8_t fade = el >= 16 ? 0 : (uint8_t)(16 - el);
-    contours::render(px, contours::phaseForMillis(now), contours::bootFloor(), fade);
+    contours::render(px, contours::phaseForMillis(contours::wallpaperTimeMs(now)), contours::bootFloor(), fade);
     contours::drawLogo(px, (kContourW - kLogo4W) / 2, kAnimLogoY);
 
     FontSize prevFont = display->getFontSize();

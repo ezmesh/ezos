@@ -335,10 +335,15 @@ node.register("button", {
         local variant = n.variant or (n.primary and "primary") or "secondary"
         local fg
         if variant == "primary" and not n.disabled then
-            dl.box(d, x, y, w, h, 2, dl.c("ACCENT"))
+            -- Accent with a slight fall toward the deep shade at the bottom.
+            local top = dl.c("ACCENT")
+            local bot = dl.mix(top, dl.c("ACCENT_DEEP"), 0.35)
+            dl.vgrad(d, x, y, w, h, 2, top, bot)
             if focused then
-                -- Ink ring inside the filled button.
-                dl.ring(d, x + 2, y + 2, w - 4, h - 4, 1, dl.c("ACCENT_INK"), dl.c("ACCENT"), 2)
+                -- Ink ring inside the filled button, gradient kept inside it.
+                dl.ring(d, x + 2, y + 2, w - 4, h - 4, 1, dl.c("ACCENT_INK"), top, 2)
+                dl.vgrad(d, x + 4, y + 4, w - 8, h - 8, 0,
+                    dl.mix(top, bot, 4 / h), dl.mix(top, bot, (h - 5) / h))
             end
             fg = dl.c("ACCENT_INK")
         else

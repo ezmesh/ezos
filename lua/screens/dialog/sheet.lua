@@ -4,7 +4,7 @@
 -- the screen that pushed it: the caller's last node tree and top bar are
 -- redrawn, dimmed with a translucent black backdrop (dl.dim), and the dialog
 -- content sits in a stepped-corner S1 panel anchored above the key-hint
--- bar. Nothing is alpha-blended. Dialog screens set `fullscreen = true`
+-- bar, casting a soft shadow upward. Dialog screens set `fullscreen = true`
 -- so the sheet owns the whole 320x240 area.
 --
 -- Usage from a screen's build():
@@ -67,6 +67,7 @@ if not node.handler("dl_sheet") then
             local sh = ch + PAD * 2
             local sx = x + MARGIN
             local sy = y + h - hint_h - MARGIN - sh
+            dl.shadow(d, sx, sy, sw, sh, 5, 5, true)
             dl.ring(d, sx, sy, sw, sh, 5, dl.c("LINE"), dl.c("S1"), 1)
             if content then
                 node.draw(content, d, sx + PAD, sy + PAD, sw - PAD * 2, ch)
