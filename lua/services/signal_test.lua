@@ -14,8 +14,9 @@
 -- Transports
 --   Direct (custom_packets SUBTYPE "SIGT")
 --     Wire payload: [kind:1][nonce:N], kind='P' ping, kind='R' reply.
---     RAW_CUSTOM is not re-flooded by stock MeshCore repeaters, so the
---     RSSI charted in this mode reflects raw direct radio contact.
+--     Sent as a zero-hop ezOS REQ (DIRECT with an empty path), which
+--     no repeater relays, so the RSSI charted in this mode reflects raw
+--     direct radio contact.
 --   DM (TXT_MSG)
 --     Text is a sharing URL: "https://ezme.sh/#sigt/v1?k=P&n=<nonce>"
 --     for pings and "...?k=R&n=<nonce>" for replies. Goes through the
