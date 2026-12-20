@@ -2,6 +2,7 @@
 -- Manages joined channels, handles decryption, message storage, and persistence.
 
 local channels = {}
+local chat_ascii = require("util.chat_ascii")
 
 -- Constants
 local PREF_KEY = "joined_channels"  -- Preferences key for persistence
@@ -111,6 +112,7 @@ end
 
 -- Store a decoded message into history, grouping consecutive duplicates
 local function store_message(channel_name, msg)
+    chat_ascii.message(msg)
     if not history[channel_name] then
         history[channel_name] = {}
     end
