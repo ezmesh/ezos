@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.2](https://github.com/ezmesh/ezos/compare/v0.1.1...v0.1.2) - 2026-12-20
+
+### Other
+- **readme:** use the transparent logo and drop the duplicate title ([2420fa2](https://github.com/ezmesh/ezos/commit/2420fa2ccb9d71b81a555b60769c5503ba1f1f7c))
+
 ## [0.1.1](https://github.com/ezmesh/ezos/compare/v0.1.0...v0.1.1) - 2026-12-20
 
 ### Fixes

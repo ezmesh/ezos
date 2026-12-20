@@ -3,6 +3,25 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.1.2",
+      "date": "2026-12-20",
+      "commit": "2420fa2",
+      "breaking": false,
+      "groups": {
+        "other": [
+          {
+            "type": "docs",
+            "scope": "readme",
+            "description": "use the transparent logo and drop the duplicate title",
+            "commit": "2420fa2",
+            "hash": "2420fa2ccb9d71b81a555b60769c5503ba1f1f7c",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.1",
       "date": "2026-12-20",
       "commit": "100f0a3",
@@ -2160,24 +2179,6 @@
             "scope": "pr-checks",
             "description": "bootstrap workflow on main so GitHub registers it",
             "commit": "1b0b014",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.0.87",
-      "date": "2026-05-11",
-      "commit": "61e4ff1",
-      "breaking": false,
-      "groups": {
-        "other": [
-          {
-            "type": "chore",
-            "scope": "claude",
-            "description": "add /next, /work-issue, /autopilot skills (#92)",
-            "commit": "61e4ff1",
             "breaking": false,
             "notes": []
           }
