@@ -237,9 +237,6 @@ local function boot_sequence()
     -- sender pipeline advances chunk by chunk.
     local file_transfer = require("services.file_transfer")
     file_transfer.init()
-    -- Voice memos ride on file_transfer + a vm/v1 DM bubble; must come
-    -- after both file_transfer and direct_messages.
-    require("services.voice_memo").init()
 
     local ui_sounds = require("services.ui_sounds")
     ui_sounds.init()
@@ -291,10 +288,6 @@ local function boot_sequence()
         local key  = msg.sender_key
         local name = msg.sender_name or "Unknown"
         local body = msg.text and msg.text:sub(1, 80) or nil
-        local shared = msg.text and require("services.sharing").parse(msg.text)
-        if shared and shared.kind == "voice" then
-            body = string.format("Voice memo (%d s)", shared.duration)
-        end
         notifications.post_unless_focused({
             title  = name,
             body   = body,
@@ -361,8 +354,6 @@ local function boot_sequence()
     end
     ez.bus.subscribe("file/offer", function(_topic, data)
         if type(data) ~= "table" then return end
-        -- Auto-accepted voice memo bodies are announced by their DM bubble.
-        if data.auto then return end
         local who = data.sender_name or (data.sender_pub
                        and data.sender_pub:sub(1, 8)) or "someone"
         notifications.post({
@@ -376,7 +367,6 @@ local function boot_sequence()
         -- Only RX completions are user-facing -- the sender already
         -- saw their progress bar fill.
         if type(data) ~= "table" or data.role ~= "rx" then return end
-        if data.path and data.path:match("^/sd/voice/vm_%x+%.ezvm$") then return end
         local name = data.path and data.path:match("([^/]+)$") or "file"
         notifications.post({
             title  = "Received " .. name,

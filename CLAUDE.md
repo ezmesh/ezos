@@ -250,18 +250,6 @@ Services init in order in `lua/boot.lua`:
    is created on the sender. Must come after `sharing` and
    `direct_messages`.
 9. **file_transfer** -- mesh-based file send/receive
-9a. **voice_memo** -- DM voice memos. Records 8 kHz mono WAV to
-    `/sd/voice/.rec.wav`, `ez.audio.wav_to_ezvm()` squeezes it to IMA
-    ADPCM (`.ezvm`, `EZV1` header, 4 KB/s; codec in
-    `src/util/ima_adpcm.{h,cpp}`), `file_transfer` ships it (WiFi body,
-    so peers must be in WiFi range), and only after `file/done` does it
-    send a `vm/v1` share URL as a normal DM. Both sides render that URL
-    as a VOICE card (`screens/chat/voice_share.lua`); play/save/delete
-    sit in the bubble's context menu. Receiving uses
-    `file_transfer.set_auto_accept()`: contacts only, name
-    `vm_<8hex>.ezvm`, <= 84 KB, SD present, pref `vm_accept` != "0".
-    Max 20 s. `ez.audio.play_wav` blocks, so playback freezes the UI
-    until it ends. Must init after `file_transfer`.
 10. **ui_sounds** -- UI SFX via the audio engine
 11. **notifications** -- toast queue + bus subscribers (OTA, DMs, file
     transfer, low battery, SD connect/disconnect, panic/brownout recovery)

@@ -36,8 +36,6 @@ local ENTRIES = {
     { key = "clock_dnd", type = "string", default = "0", options = { "0", "1" },
       description = "Silence clock alerts during Do Not Disturb" },
     -- ---- Messages ---------------------------------------------------
-    { key = "vm_accept", type = "string", default = "1", options = { "0", "1" },
-      description = "Auto-accept voice memos from saved contacts" },
     { key = "late_ack_days", type = "string", default = "7",
       options = { "1", "3", "7", "30" },
       description = "Days an unconfirmed DM still accepts a late ACK" },

@@ -21,24 +21,6 @@ Open Alt+M in a chat (DM or channel) to see the Attach options:
   in minutes, and optionally tick "Attach my GPS location". Receiver
   gets an EVENT card with options to add a reminder or jump to the
   spot on the map.
-- **Voice memo** -- DM only. Records up to 20 seconds and sends it as
-  a VOICE card. See "Voice memos" below.
-
-## Voice memos
-
-In a DM, Alt+M -> **Voice memo...** starts recording straight away.
-Press Enter to stop and send, or Back to throw the take away. Both
-devices need an SD card, and the two of you must be within WiFi range:
-the audio (about 4 KB per second, compressed with IMA ADPCM at 8 kHz)
-travels over the same short-lived device-to-device WiFi link as file
-transfer, while LoRa only carries the offer. The VOICE bubble is sent
-after the audio arrived, so the other side never gets a bubble it
-cannot play.
-
-Open the bubble's menu to **Play** the memo (the screen is busy until
-it ends), **Save to recordings** as a WAV, or **Delete audio**. Memos
-are stored in `/sd/voice/`. Contacts' memos are accepted
-automatically; set the `vm_accept` pref to `0` to refuse them.
 
 ## Receiving an event
 
@@ -63,7 +45,6 @@ https://ezme.sh/#add/v1?k=<64-hex pubkey>&n=<name>
 https://ezme.sh/#join/v1?t=<base64url token>
 https://ezme.sh/#time/v1?t=<unix>
 https://ezme.sh/#cal/v1?ts=<unix>&dur=<secs>&n=<title>[&lat=<e6>&lon=<e6>]
-https://ezme.sh/#vm/v1?i=<8-hex memo id>&d=<secs>
 ```
 
 For `cal/v1`, durations are capped at 24 hours and timestamps must be
