@@ -579,6 +579,10 @@ local function boot_sequence()
     -- screen module into memory at boot.
     local apps = require("services.apps")
     apps.register({
+        id = "reader", label = "Reader", exts = { "txt", "md" },
+        open = function(path) require("screens.tools.reader").open(path) end,
+    })
+    apps.register({
         id    = "text_editor",
         label = "Text Editor",
         exts  = { "md", "txt", "log", "csv", "lua", "json", "ini", "conf" },

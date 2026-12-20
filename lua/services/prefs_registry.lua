@@ -23,6 +23,8 @@
 local registry = {}
 
 local ENTRIES = {
+    { key = "reader_pos", type = "string", default = "[]",
+      description = "Reader positions for eight recent files (JSON)" },
     { key = "clock_alarms", type = "string", default = "1",
       description = "Daily alarms: v1;minute,enabled,last_date records" },
     { key = "clock_dnd", type = "string", default = "0", options = { "0", "1" },
