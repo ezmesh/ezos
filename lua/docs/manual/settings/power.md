@@ -29,6 +29,15 @@ Two toggles let the user pin a tier:
 
 The two are mutually exclusive: turning one on turns the other off.
 
+## Slow CPU when idle
+
+On by default. While nothing happens on screen, the processor runs at
+80 MHz instead of 240 MHz. It switches back to full speed as soon as you
+press a key, touch the screen, a message arrives, or something animates
+(the Desktop wallpaper, the screensaver, games), and stays there for
+half a second after. Radio, WiFi and USB keep working at either speed.
+Turn it off if something feels slower than it should.
+
 ## Surfacing
 
 - The status bar gains a small "lp" tag in Frugal and "LP" in

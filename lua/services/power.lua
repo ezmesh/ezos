@@ -323,6 +323,19 @@ function power.always_normal_on() return pref_bool("pwr_always_norm", false) end
 --- @function force_survival_on()
 function power.force_survival_on() return pref_bool("pwr_force_surv",  false) end
 
+--- Whether the CPU drops to 80 MHz while the main loop idles (pref
+--- `cpu_idle_low`, default on; issue #309).
+--- @function cpu_idle_low_on()
+function power.cpu_idle_low_on() return pref_bool("cpu_idle_low", true) end
+
+--- Persist and apply the idle CPU clock setting.
+--- @function set_cpu_idle_low(on)
+--- @param on true to slow the CPU when idle
+function power.set_cpu_idle_low(on)
+    set_pref_bool("cpu_idle_low", on and true or false)
+    if ez.system.set_cpu_scaling then ez.system.set_cpu_scaling(on and true or false) end
+end
+
 --- Spawn the polling loop. Idempotent.
 --- Re-apply the advert interval for the current tier. Called at start
 --- (the tier begins as "normal", so no transition fires to set it); also
@@ -338,6 +351,9 @@ function power.start()
     if _started then return end
     _started = true
     power.apply_announce()
+    if ez.system.set_cpu_scaling then
+        ez.system.set_cpu_scaling(power.cpu_idle_low_on())
+    end
 
     -- Initial evaluation right away so the very first reading applies
     -- the policy. Subsequent ticks are quick (one ADC + one bool).
@@ -355,6 +371,9 @@ end
 
 --- @pref pwr_always_norm
 --- String 0/1, default 0; pin normal mode.
+
+--- @pref cpu_idle_low
+--- String 0/1, default 1; run the CPU at 80 MHz while the main loop idles.
 
 --- @pref pwr_force_surv
 --- String 0/1, default 0; force survival. Mutually exclusive with always-normal.

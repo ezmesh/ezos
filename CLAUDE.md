@@ -510,6 +510,17 @@ On a tier transition the service:
   (gps/ntp/custom_packets) poll predicates rather than subscribing, so
   the missed-event case just delays gating by 30 s.
 
+Idle CPU clock (issue #309, independent of the tiers): pref
+`cpu_idle_low` (default on, Settings > Power > Slow CPU when idle,
+`power.set_cpu_idle_low()` -> `ez.system.set_cpu_scaling()`). The
+prebuilt core has no `CONFIG_PM_ENABLE`, so there is no esp_pm DFS;
+`loop_pacer` calls `setCpuFrequencyMhz()` itself: 240 MHz for 500 ms
+after a Lua pass that did work (key, frame, continuous screen) or ran
+with keys / bus messages queued, 80 MHz before blocking in the idle
+wait otherwise. APB stays 80 MHz, so SPI, I2C, UART, USB serial, WiFi
+and esp_timer are unaffected. `ez.bench.loop_stats()` reports
+`low_clock_pct` and `clock_switches`; `ez.system.get_cpu_mhz()`.
+
 Two prefs gate the policy from settings:
 - `pwr_always_norm` -- pin to normal regardless of battery.
 - `pwr_force_surv` -- pin to survival regardless of battery.
