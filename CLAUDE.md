@@ -1570,3 +1570,18 @@ file into place. Reads fall back to `.bak` after an interrupted swap. No NVS key
 `gps_track.current().start_point` retains the first sample independently
 of the rolling preview. `ez.gps.get_movement().valid` reports whether both
 speed and course samples are valid and no more than five seconds old.
+
+### Passive radio monitor (issue #265)
+
+`Radio::monitor` keeps 60 minute buckets in fixed RAM via
+`hardware/radio_monitor.h`. `processQueue()` advances history and samples
+instantaneous RSSI once per second while listening. Successful RX and
+completed TX add RadioLib estimated airtime, split across minute boundaries.
+`ez.radio.monitor()` returns oldest-first snapshots and cumulative RX
+MeshCore type/hop counts before authentication/deduplication. Tools ->
+Radio monitor renders graphs and counts. No prefs, traffic or persisted data.
+RSSI can include in-progress packets; airtime excludes undecoded traffic.
+
+The fixed Lua system timer pool has 32 slots; boot services can exceed the
+old 16-slot capacity before UI startup. The radio monitor uses screen update
+callbacks and allocates no timers.
