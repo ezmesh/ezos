@@ -54,11 +54,16 @@ def build_site(root, pages):
     (docs / "CNAME").write_text("ezme.sh\n")
     (docs / ".nojekyll").write_text("")
     version = json.loads((root / "package.json").read_text())["version"]
-    date = re.search(r"^## .*? - (\d{4}-\d{2}-\d{2})", (root / "CHANGELOG.md").read_text(), re.M).group(1)
+    # Header shows the latest dated release; omit the date if none exists yet.
+    dated = re.search(r"^## .*? - (\d{4}-\d{2}-\d{2})", (root / "CHANGELOG.md").read_text(), re.M)
+    date = f"<span>Release updated {dated.group(1)}</span>" if dated else ""
     template = Template((sources / "page.html").read_text())
     rendered = {}
     for path, (content, source, anchors) in pages.items():
-        title = re.search(r"^# (.+)$", content, re.M).group(1)
+        heading = re.search(r"^# (.+)$", content, re.M)
+        if not heading:
+            raise ValueError(f"{source}: page {path} has no '# Title' heading")
+        title = heading.group(1)
         body, toc = render(content, anchors)
         # Resolve Markdown links against their source page, and serve HTML.
         def link(match):

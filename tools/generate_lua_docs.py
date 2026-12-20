@@ -56,7 +56,6 @@ import sys
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Set, Tuple
-from docs_site import build_site
 
 # Configuration
 BINDING_DIRS = [
@@ -1497,10 +1496,17 @@ def main():
     # shared renderer; the web template/assets live under tools/docs_site/.
     pages = {}
 
-    def add(path, content, source="tools/generate_lua_docs.py", anchors=None):
-        output = project_root / "docs" / path
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(content, encoding="utf-8")
+    written = set()
+
+    def add(path, content, source="tools/generate_lua_docs.py", anchors=None, write=True):
+        # write=False: HTML-only page. Hand-written guides already ship in
+        # firmware, so copying them into the SD-bound tree would make the
+        # on-device Help app list each guide twice.
+        if write:
+            output = project_root / "docs" / path
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(content, encoding="utf-8")
+            written.add(path)
         pages[path] = (content, source, anchors or {})
 
     add("api/index.md", generate_index_markdown(modules, all_bus_messages))
@@ -1521,7 +1527,8 @@ def main():
     for guide in sorted((project_root / "lua/docs/manual").rglob("*.md")):
         if guide.name == "index.md":
             continue
-        title = re.search(r"^# (.+)$", guide.read_text(encoding="ascii"), re.M).group(1)
+        heading = re.search(r"^# (.+)$", guide.read_text(encoding="ascii"), re.M)
+        title = heading.group(1) if heading else guide.stem.replace("-", " ").capitalize()
         guide_links.append(f"- [{title}](./{guide.relative_to(project_root / 'lua/docs/manual').as_posix()})")
     manual_index = manual_index.replace("## Quick Start", "\n".join(guide_links) + "\n\n## Quick Start")
     add("manual/index.md", manual_index)
@@ -1533,17 +1540,26 @@ def main():
         relative = source.relative_to(project_root / "lua/docs/manual")
         # Preserve the generated reference URLs; prose has its own .html URL.
         target = "overview.md" if str(relative) == "index.md" else relative.as_posix()
-        add("manual/" + target, source.read_text(encoding="ascii"), str(source.relative_to(project_root)))
+        add("manual/" + target, source.read_text(encoding="ascii"), str(source.relative_to(project_root)),
+            write=False)
     for name in ("meshcore-protocol", "remote-control", "offline-maps"):
         path = f"{name}.md"
         pages[path] = ((project_root / "docs" / path).read_text(), "docs/" + path, {})
     # These two directories are wholly generated. Remove pages whose source
     # disappeared so removed modules/guides do not survive in the publication.
-    expected = set(pages) | {p.removesuffix(".md") + ".html" for p in pages}
+    expected = written | {p.removesuffix(".md") + ".html" for p in pages}
     for directory in (docs_dir, user_docs_dir):
         for old in directory.rglob("*"):
             if old.suffix in (".md", ".html") and old.relative_to(project_root / "docs").as_posix() not in expected:
                 old.unlink()
+    # The HTML site needs the third-party markdown package; the Markdown
+    # reference for the SD card does not, so keep that path dependency-free.
+    try:
+        from docs_site import build_site
+    except ImportError:
+        print("\nMarkdown reference written. Skipped the HTML site: "
+              "install tools/requirements-docs.txt to build the HTML site.")
+        return
     build_site(project_root, pages)
 
     print(f"\n✓ Documentation generated successfully!")
