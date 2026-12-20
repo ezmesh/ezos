@@ -128,6 +128,7 @@ local CATEGORIES = {
               icon = "map", mod = "screens.tools.coverage_walk" },
             { title = "Signal Test", subtitle = "RSSI pingpong vs time",
               icon = "signal", mod = "screens.tools.signal_test" },
+            { title = "Radio monitor", subtitle = "Airtime and listening noise", icon = "signal", mod = "screens.tools.radio_monitor" },
             { title = "WiFi Test", subtitle = "SoftAP host + join UDP RTT",
               icon = "wifi", mod = "screens.tools.wifi_test" },
             { title = "HTTP Test", subtitle = "Host a status page on :80",

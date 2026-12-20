@@ -354,6 +354,7 @@ function M.current()
         label      = state.label,
         path       = state.path,
         points     = state.points,
+        start_point = state.start_point,
     }
 end
 
@@ -383,6 +384,7 @@ local function write_record(lat, lon, alt, hdop)
 
     state.last_point = { ts_ms = ez.system.millis(), lat = lat, lon = lon }
     local pts = state.points
+    if not state.start_point then state.start_point = {lat=lat, lon=lon} end
     pts[#pts + 1] = { lat = lat, lon = lon }
     -- Cap the in-RAM ring so a multi-hour session doesn't bloat RAM;
     -- the canonical record lives on disk anyway.
@@ -504,6 +506,7 @@ function M.start(opts)
     state.start_unix = now_unix
     state.label      = label
     state.points     = {}
+    state.start_point = nil
     state.saved_points = 0
     state.write_error = nil
     state.last_point = nil
@@ -524,6 +527,7 @@ function M.stop()
     local finished = {
         path       = state.path,
         points     = state.points,
+        start_point = state.start_point,
         label      = state.label,
         start_unix = state.start_unix,
     }

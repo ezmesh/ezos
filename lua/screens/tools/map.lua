@@ -148,7 +148,8 @@ end
 -- polyline tail extends in step with the recorder's sampling cadence.
 function Map:update()
     local s = self._state
-    if gps_track.is_active() or require("services.live_location").accept_incoming() then
+    if gps_track.is_active() or require("services.navigation").target()
+        or require("services.live_location").accept_incoming() then
         local now = ez.system.millis()
         if (now - (self._last_track_tick or 0)) > 1000 then
             self._last_track_tick = now
@@ -286,6 +287,8 @@ end
 
 function Map:menu()
     local notifications = require("services.notifications")
+    local nav = require("services.navigation")
+    local Nav = require("screens.tools.navigation")
     local items = {}
     items[#items + 1] = {
         title = "Live location",
@@ -295,6 +298,45 @@ function Map:menu()
             screen_mod.push(screen_mod.create(def, def.initial_state()))
         end,
     }
+
+    local function point() return {lat=self._state.center_lat,lon=self._state.center_lon,name="Map point"} end
+    local function save(p)
+        if not nav.valid(p) then notifications.post({title="No position to save",source="system"}); return end
+        require("ezui.dialog").prompt({title="Waypoint name",value="Waypoint"},function(name)
+            local ok,err=nav.save(p,name)
+            notifications.post({title=ok and "Waypoint saved" or "Save failed",body=err,source="system"})
+        end)
+    end
+    items[#items+1]={title="Navigate to this point",on_press=function() Nav.open(point()) end}
+    items[#items+1]={title="Save this point",on_press=function() save(point()) end}
+    items[#items+1]={title="Save GPS position",on_press=function()
+        local p=gps_svc.get_location(); save(nav.fresh(p) and p or nil)
+    end}
+    items[#items+1]={title="Navigate to waypoint...",on_press=function()
+        local list,err=nav.waypoints()
+        if not list then notifications.post({title="Cannot read waypoints",body=err,source="system"}); return end
+        local entries={}
+        for _,p in ipairs(list) do entries[#entries+1]={title=p.name,value=p} end
+        push_destination_picker("Waypoints",entries,Nav.open)
+    end}
+    items[#items+1]={title="Navigate to contact...",on_press=function()
+        local entries={}
+        for _,n in ipairs(ez.mesh.get_nodes() or {}) do
+            if n.has_location and n.pub_key_hex and contacts.is_contact(n.pub_key_hex) and nav.valid(n) then
+                entries[#entries+1]={title=nav.name(n.name),subtitle="Last known position",value={lat=n.lat,lon=n.lon,name=n.name}}
+            end
+        end
+        push_destination_picker("Contact positions",entries,Nav.open)
+    end}
+    local recording=gps_track.current()
+    if recording and recording.start_point then
+        local p=recording.start_point
+        items[#items+1]={title="Back to start",on_press=function() Nav.open({lat=p.lat,lon=p.lon,name="Track start"}) end}
+    end
+    if nav.target() then
+        items[#items+1]={title="Show navigation",on_press=function() Nav.open() end}
+        items[#items+1]={title="Stop navigation",on_press=function() nav.stop(); self:set_state({}) end}
+    end
 
     items[#items + 1] = {
         title    = "Set as broadcast home",
@@ -1004,6 +1046,12 @@ function Map:build(state)
                 local live_pts = gps_track.live_points()
                 if live_pts and #live_pts > 0 then
                     make_track_overlay(live_pts)(d, x, y, w, h, project)
+                end
+                local nav=require("services.navigation")
+                local dest=nav.target()
+                local loc=gps_svc.get_location()
+                if dest and nav.fresh(loc) then
+                    make_track_overlay({loc,dest},{color_token="AMBER"})(d,x,y,w,h,project)
                 end
                 gps_fn(d, x, y, w, h, project)
             end

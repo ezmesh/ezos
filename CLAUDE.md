@@ -1586,6 +1586,29 @@ marker best-effort outside survival. Already queued sends cannot be recalled.
 Host coverage: `lua tools/tests/live_location.lua`. User guide:
 `lua/docs/manual/live-location.md`.
 
-The Lua firmware timer pool has 32 slots shared by one-shot and repeating
-callbacks. Paired-device boot services plus desktop animation exceeded the
-old 16-slot pool; loop-driven services should still avoid allocating timers.
+### Point navigation (issue #263)
+
+Map Alt+M opens `screens.tools.navigation`; `services.navigation` owns a
+RAM target and spherical distance/bearing calculations. Guidance requires
+GPS age <= 5 s; arrow/ETA require >= 3 km/h. SD waypoints are capped at
+100, in `/sd/waypoints-v1.txt`: `EZWP1` newline then tab-separated decimal
+lat, lon, ASCII name rows. Saves stage `.tmp`, move the old file to `.bak`, then rename the new
+file into place. Reads fall back to `.bak` after an interrupted swap. No NVS keys.
+`gps_track.current().start_point` retains the first sample independently
+of the rolling preview. `ez.gps.get_movement().valid` reports whether both
+speed and course samples are valid and no more than five seconds old.
+
+### Passive radio monitor (issue #265)
+
+`Radio::monitor` keeps 60 minute buckets in fixed RAM via
+`hardware/radio_monitor.h`. `processQueue()` advances history and samples
+instantaneous RSSI once per second while listening. Successful RX and
+completed TX add RadioLib estimated airtime, split across minute boundaries.
+`ez.radio.monitor()` returns oldest-first snapshots and cumulative RX
+MeshCore type/hop counts before authentication/deduplication. Tools ->
+Radio monitor renders graphs and counts. No prefs, traffic or persisted data.
+RSSI can include in-progress packets; airtime excludes undecoded traffic.
+
+The fixed Lua system timer pool has 32 slots; boot services can exceed the
+old 16-slot capacity before UI startup. The radio monitor uses screen update
+callbacks and allocates no timers.

@@ -562,8 +562,47 @@ LUA_FUNCTION(l_radio_get_profile) {
     return 1;
 }
 
+// @lua ez.radio.monitor() -> table
+// @brief Read passive radio diagnostics collected since boot
+// @description Returns minutes (60 oldest-first buckets, last is partial),
+// elapsed_ms in the current minute, types (indices 1..16 = wire types 0..15)
+// and hops (indices 1..64 = hops 0..63). Counts are received MeshCore frames
+// with structurally valid headers, before authentication/deduplication.
+// Each minute has tx_us/rx_us (estimated packet airtime), samples, and
+// noise_dbm (mean instantaneous listening RSSI, absent without samples).
+// Not a channel occupancy measurement: undecoded traffic is not counted.
+// History is RAM-only. RSSI can include in-progress packets/interference.
+// @return Diagnostics table, or nil when radio is unavailable
+// @end
+LUA_FUNCTION(l_radio_monitor) {
+    if (!radio) { lua_pushnil(L); return 1; }
+    auto& mon = radio->monitor;
+    mon.advance(millis());
+    lua_newtable(L);
+    lua_pushinteger(L, mon.elapsed); lua_setfield(L, -2, "elapsed_ms");
+    lua_newtable(L);
+    for (unsigned i = 0; i < 60; ++i) {
+        const auto& m = mon.minutes[(mon.current + 1 + i) % 60];
+        lua_newtable(L);
+        lua_pushinteger(L, m.tx_us); lua_setfield(L, -2, "tx_us");
+        lua_pushinteger(L, m.rx_us); lua_setfield(L, -2, "rx_us");
+        lua_pushinteger(L, m.samples); lua_setfield(L, -2, "samples");
+        if (m.samples) { lua_pushnumber(L, m.noise_sum / m.samples); lua_setfield(L, -2, "noise_dbm"); }
+        lua_rawseti(L, -2, i + 1);
+    }
+    lua_setfield(L, -2, "minutes");
+    lua_newtable(L);
+    for (unsigned i = 0; i < 16; ++i) { lua_pushinteger(L, mon.types[i]); lua_rawseti(L, -2, i + 1); }
+    lua_setfield(L, -2, "types");
+    lua_newtable(L);
+    for (unsigned i = 0; i < 64; ++i) { lua_pushinteger(L, mon.hops[i]); lua_rawseti(L, -2, i + 1); }
+    lua_setfield(L, -2, "hops");
+    return 1;
+}
+
 // Function table for ez.radio
 static const luaL_Reg radio_funcs[] = {
+    {"monitor", l_radio_monitor},
     {"is_initialized",      l_radio_is_initialized},
     {"set_frequency",       l_radio_set_frequency},
     {"set_bandwidth",       l_radio_set_bandwidth},

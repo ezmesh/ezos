@@ -96,8 +96,8 @@ struct TimerEntry {
     bool active;
 };
 
-// Boot services plus desktop animation can exceed 16 slots on paired devices.
-// Keep headroom for transient callbacks and screen-local intervals.
+// Simple timer pool (limited number of active timers)
+// Boot services plus foreground screens need more than 16 concurrent timers.
 static constexpr int MAX_TIMERS = 32;
 static TimerEntry timers[MAX_TIMERS];
 static int nextTimerId = 1;
