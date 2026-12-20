@@ -116,12 +116,16 @@ bool parseHex(const char* s, uint8_t* out, size_t n) {
 
 // --- replies ---------------------------------------------------------------
 
-enum class Via { Lan, Mesh };
+// Lan: UDP 5002. Req: the request came in an ezOS REQ datagram
+// (companion.cpp); the reply goes back as its RESPONSE through `reqSend`.
+enum class Via { Lan, Req };
 
 struct Reply {
     Via via;
     IPAddress ip;
     uint16_t port;
+    ReqReplyFn reqSend = nullptr;
+    void* reqCtx = nullptr;
 };
 
 void sendRaw(const Reply& r, const uint8_t* buf, size_t len) {
@@ -131,20 +135,14 @@ void sendRaw(const Reply& r, const uint8_t* buf, size_t len) {
         g_udp.endPacket();
         return;
     }
-    if (len > MAX_PACKET_PAYLOAD) return;
-    MeshPacket pkt;
-    pkt.clear();
-    pkt.header = makeHeader(RouteType::FLOOD, PayloadType::RAW_CUSTOM);
-    memcpy(pkt.payload, buf, len);
-    pkt.payloadLen = len;
-    g_mesh->sendLocal(pkt);
+    if (r.reqSend) r.reqSend(buf, len, r.reqCtx);
 }
 
 // Largest reply body for a transport. The plaintext is [status:1][body], and
 // it must fit both the frame (mesh) and the kMaxPlain plaintext buffers
 // (LAN, whose frame limit is larger than kMaxPlain).
 size_t maxReplyBody(Via via) {
-    return via == Via::Mesh ? ezadmin::kMeshMaxFrame - ezadmin::kRespOverhead - 1
+    return via != Via::Lan ? ezadmin::kMeshMaxFrame - ezadmin::kRespOverhead - 1
                             : ezadmin::kMaxPlain - 1;
 }
 
@@ -165,7 +163,7 @@ void sendResponse(const Reply& r, const uint8_t key[16], const uint8_t adminId[8
     static uint8_t out[ezadmin::kMaxFrame];
     size_t n = ezadmin::sealResponse(kCrypto, key, adminId, selfPub(), counter, nonce, plain,
                                      1 + bodyLen, out,
-                                     r.via == Via::Mesh ? ezadmin::kMeshMaxFrame : ezadmin::kMaxFrame);
+                                     r.via != Via::Lan ? ezadmin::kMeshMaxFrame : ezadmin::kMaxFrame);
     if (n) sendRaw(r, out, n);
 }
 
@@ -446,16 +444,15 @@ void loop() {
     }
 }
 
-bool onMeshFrame(const uint8_t* payload, size_t len) {
-    uint8_t t = ezadmin::frameType(payload, len);
-    if (t == 0) return false;
-    if (t == ezadmin::kTypeInfoResp || t == ezadmin::kTypeResp) return false;
+bool onReqFrame(const uint8_t* frame, size_t len, ReqReplyFn send, void* ctx) {
+    uint8_t t = ezadmin::frameType(frame, len);
+    if (t == 0 || t == ezadmin::kTypeInfoResp || t == ezadmin::kTypeResp) return false;
     if (t != ezadmin::kTypeInfoReq &&
-        (len < 8 || memcmp(payload + 4, selfPub(), ezadmin::kNodeIdLen) != 0)) {
-        return false;  // for another home node
+        (len < 8 || memcmp(frame + 4, selfPub(), ezadmin::kNodeIdLen) != 0)) {
+        return false;
     }
-    Reply r{Via::Mesh, IPAddress(), 0};
-    handleFrame(payload, len, r);
+    Reply r{Via::Req, IPAddress(), 0, send, ctx};
+    handleFrame(frame, len, r);
     return true;
 }
 

@@ -3,7 +3,8 @@
 // host against OpenSSL and tools/home/ezhome.py can mirror it.
 //
 // The same frames travel as UDP datagrams to port 5002 on the LAN and as
-// the payload of a MeshCore RAW_CUSTOM packet over the mesh. All integers
+// the data of an ezOS REQ (type 0xE2, src/mesh/datagram.h) over the mesh,
+// with replies in the matching RESPONSE. All integers
 // are little-endian.
 //
 // Every frame starts with a 4-byte header: "EA", version (1), type.
@@ -68,8 +69,8 @@ constexpr size_t kRespOverhead = kRespAadLen + kNonceLen + kTagLen;  // 52
 // Largest plaintext either side accepts (fits a LAN datagram).
 constexpr size_t kMaxPlain = 1200;
 constexpr size_t kMaxFrame = kPairOverhead + kMaxPlain;
-// Mesh frames ride in one RAW_CUSTOM payload (MAX_PACKET_PAYLOAD = 184).
-constexpr size_t kMeshMaxFrame = 184;
+// Mesh frames ride in one ezOS REQ / RESPONSE (datagram::kMaxRespData).
+constexpr size_t kMeshMaxFrame = 171;
 
 constexpr uint8_t kFlagPaired = 0x01;
 constexpr uint8_t kFlagPairWindow = 0x02;

@@ -25,6 +25,7 @@ local HEADER_SIZE = 2   -- dest_hash(1) + src_hash(1)
 local MAC_SIZE = 2
 local PAYLOAD_TXT_MSG = 2
 local PAYLOAD_ACK = 3
+local PAYLOAD_RESPONSE = 1
 local PAYLOAD_PATH = 8
 
 local ROUTE_FLOOD = 1
@@ -320,16 +321,7 @@ local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
     local sender_name = (contact and contact.name)
                          or candidate_pub_key_hex:sub(1, 8)
 
-    -- Same meta-payload intercept as the live RX path. A retroactive
-    -- reaction still updates the reactions store but never surfaces as
-    -- a bubble.
-    local reactions = require("services.reactions")
-    local handled = reactions.try_handle_inbound(
-        candidate_pub_key_hex, text, sender_name)
-
-    if not handled then
-        handled = require("services.live_location").receive(text, { key = candidate_pub_key_hex, name = sender_name })
-    end
+    local handled = false
 
     if not handled then
         local msg = {
@@ -748,11 +740,86 @@ end
 
 --- Load history/replay state and install receive and retry handlers. Called once at boot.
 --- @function init()
+-- Hidden meta payloads that share the DM channel: read receipts (#113),
+-- reactions (#112) and live-location carriers (#264), received as ezOS
+-- META requests (services/mesh_req). Returns true when `text` was one of
+-- them.
+local function handle_meta(peer_hex, sender_name, text)
+    local sharing_svc = require("services.sharing")
+    local share = sharing_svc.parse(text)
+    local handled_as_meta = false
+
+    if share and share.kind == "ack"
+            and share.ack_kind == sharing_svc.ACK_READ then
+        -- Match the hash against the outbound
+        -- bubbles in this conversation.
+        local hist = conversations[peer_hex]
+        if hist then
+            local self_pub = ez.mesh.get_public_key_hex()
+            local self_pk = self_pub and hex_to_bytes(self_pub)
+            if self_pk then
+                for _, m in ipairs(hist) do
+                    if m.is_self then
+                        -- Hash against the wire (epoch) timestamp the
+                        -- receiver saw, not the local millis() display
+                        -- value. Fall back to `timestamp` for any
+                        -- bubble stored before this fix landed.
+                        local ts = math.floor((m.wire_ts and m.wire_ts > 0
+                            and m.wire_ts) or m.timestamp or 0)
+                        if ts < 0 then ts = ts + 0x100000000 end
+                        local tsb = string.char(ts & 0xFF,
+                            (ts >> 8) & 0xFF,
+                            (ts >> 16) & 0xFF,
+                            (ts >> 24) & 0xFF)
+                        local d = ez.crypto.sha256(
+                            self_pk .. tsb .. (m.text or ""))
+                        if d and d:sub(1, 4) == share.msg_hash then
+                            m.status = "read"
+                            ez.bus.post("dm/status", {
+                                pub_key_hex = peer_hex,
+                                status = "read",
+                            })
+                            schedule_save()
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        handled_as_meta = true
+    end
+
+    if not handled_as_meta then
+        local reactions = require("services.reactions")
+        if reactions.try_handle_inbound(
+                peer_hex, text, sender_name) then
+            handled_as_meta = true
+        end
+    end
+
+    if not handled_as_meta then
+        handled_as_meta = require("services.live_location").receive(text, {
+            key = peer_hex, name = sender_name,
+        })
+    end
+    return handled_as_meta
+end
+
 function dm.init()
     if initialized then return end
     initialized = true
 
     load_history()
+
+    -- Hidden meta carriers sent as ezOS META requests (services/mesh_req).
+    -- mesh_req verified the MAC; no reply, delivery is best effort.
+    local mesh_req = require("services.mesh_req")
+    mesh_req.register(mesh_req.TYPE.META, function(peer_hex, data, meta)
+        local contact = contacts_svc.get(peer_hex)
+        local name = (contact and contact.name) or meta.name or peer_hex:sub(1, 8)
+        handle_meta(peer_hex, name, data)
+        return nil
+    end)
 
     -- Subscribe to all incoming packets
     ez.bus.subscribe("mesh/packet", function(topic, pkt)
@@ -814,6 +881,15 @@ function dm.init()
                                     if extra_type == PAYLOAD_ACK
                                             and #extra >= ACK_HASH_SIZE then
                                         process_ack_hash(extra:sub(1, ACK_HASH_SIZE))
+                                    elseif (extra_type & 0x0F) == PAYLOAD_RESPONSE then
+                                        -- An answer to one of our REQs
+                                        -- (services/mesh_req), embedded
+                                        -- like upstream createPathReturn.
+                                        require("services.mesh_req").on_path_response(
+                                            cand.pub_key_hex, extra, {
+                                                rssi = pkt.rssi, snr = pkt.snr,
+                                                hop_count = pkt.hop_count,
+                                            })
                                     end
                                 end
                                 return
@@ -883,81 +959,9 @@ function dm.init()
                                     end
                                     return
                                 end
-                                -- Meta-payloads piggyback on TXT_MSG so they
-                                -- inherit flood routing + ACKs but shouldn't
-                                -- surface as visible chat bubbles. Two such
-                                -- payloads currently peel off here:
-                                --   * read-receipt URIs (#113): flip the
-                                --     matching outbound bubble's status to
-                                --     "read" and skip the store.
-                                --   * reactions (#112): fold into the
-                                --     reactions store via try_handle_inbound
-                                --     and skip the store.
-                                -- The original TXT_MSG still gets ACK'd
-                                -- below so the sender's pending_acks entry
-                                -- clears -- meta payloads are layered on
-                                -- top of delivery, not a replacement for it.
                                 local sender_name = candidate.name
                                     or candidate.pub_key_hex:sub(1, 8)
-                                local sharing_svc = require("services.sharing")
-                                local share = sharing_svc.parse(text)
-                                local handled_as_meta = false
-
-                                if share and share.kind == "ack"
-                                        and share.ack_kind == sharing_svc.ACK_READ then
-                                    -- Match the hash against the outbound
-                                    -- bubbles in this conversation.
-                                    local hist = conversations[candidate.pub_key_hex]
-                                    if hist then
-                                        local self_pub = ez.mesh.get_public_key_hex()
-                                        local self_pk = self_pub and hex_to_bytes(self_pub)
-                                        if self_pk then
-                                            for _, m in ipairs(hist) do
-                                                if m.is_self then
-                                                    -- Hash against the wire (epoch) timestamp the
-                                                    -- receiver saw, not the local millis() display
-                                                    -- value. Fall back to `timestamp` for any
-                                                    -- bubble stored before this fix landed.
-                                                    local ts = math.floor((m.wire_ts and m.wire_ts > 0
-                                                        and m.wire_ts) or m.timestamp or 0)
-                                                    if ts < 0 then ts = ts + 0x100000000 end
-                                                    local tsb = string.char(ts & 0xFF,
-                                                        (ts >> 8) & 0xFF,
-                                                        (ts >> 16) & 0xFF,
-                                                        (ts >> 24) & 0xFF)
-                                                    local d = ez.crypto.sha256(
-                                                        self_pk .. tsb .. (m.text or ""))
-                                                    if d and d:sub(1, 4) == share.msg_hash then
-                                                        m.status = "read"
-                                                        ez.bus.post("dm/status", {
-                                                            pub_key_hex = candidate.pub_key_hex,
-                                                            status = "read",
-                                                        })
-                                                        schedule_save()
-                                                        break
-                                                    end
-                                                end
-                                            end
-                                        end
-                                    end
-                                    handled_as_meta = true
-                                end
-
-                                if not handled_as_meta then
-                                    local reactions = require("services.reactions")
-                                    if reactions.try_handle_inbound(
-                                            candidate.pub_key_hex, text, sender_name) then
-                                        handled_as_meta = true
-                                    end
-                                end
-
-                                if not handled_as_meta then
-                                    handled_as_meta = require("services.live_location").receive(text, {
-                                        key = candidate.pub_key_hex, name = sender_name,
-                                    })
-                                end
-
-                                if not handled_as_meta then
+                                do
                                     local msg = {
                                         sender_key = candidate.pub_key_hex,
                                         sender_name = sender_name,
@@ -1161,7 +1165,7 @@ function dm.init()
 end
 
 --- Queue a private text message to a hexadecimal public key. Truncates to the transport text limit. Transmission runs asynchronously.
---- @param opts Optional {meta=true} suppresses history and ACK retries; protocol tags a service carrier. on_success() runs after the radio accepts the packet (not after delivery).
+--- @param opts Optional {meta=true} sends the text as a hidden ezOS META request (no history, no ACK retry); protocol tags a service carrier ("ack" = read receipt, also sent as META). on_success() runs after the radio accepts the packet (not after delivery).
 --- @return true when queued, false for empty text or an uninitialized mesh; observe dm/status for delivery.
 --- @function send(pub_key_hex, text, opts)
 function dm.send(pub_key_hex, text, opts)
@@ -1169,11 +1173,9 @@ function dm.send(pub_key_hex, text, opts)
     if not text or #text == 0 then return false end
     if #text > MAX_TEXT then text = text:sub(1, MAX_TEXT) end
     if not ez.mesh.is_initialized() then return false end
-    -- opts.meta = true sends without producing a visible bubble or
-    -- queueing an ACK retry. Used by services.reactions to ship its
-    -- rxn/v1 URL through the same crypto + flood path as a regular
-    -- DM while the receiver's try_handle_inbound suppresses display
-    -- on its side.
+    -- opts.meta = true (reactions, live location) and protocol = "ack"
+    -- (read receipts) send the text as an ezOS META request instead of a
+    -- TXT_MSG: no local bubble, no ACK retry.
     local meta = opts and opts.meta == true
 
     -- Create the local bubble FIRST and notify the UI so the chat
@@ -1209,11 +1211,8 @@ function dm.send(pub_key_hex, text, opts)
         -- intent signal instead of guessing from the text.
         protocol    = protocol,
     }
-    -- Read-receipt acks (`opts.protocol == "ack"`) and reaction meta
-    -- carriers (`opts.meta == true`) both ride the same crypto / flood
-    -- path as a normal DM but produce no visible local bubble; skip
-    -- storage + bus post entirely so the sender's own conversation
-    -- isn't littered with one outgoing URL per inbound interaction.
+    -- Meta carriers produce no visible local bubble; skip storage + bus
+    -- post so the sender's conversation isn't littered with them.
     local stored
     if protocol == "ack" or meta then
         stored = msg
@@ -1240,6 +1239,24 @@ function dm.send(pub_key_hex, text, opts)
             end
         end
 
+        -- Hidden carriers (reactions, read receipts, live location) go
+        -- out as an ezOS META request: MeshCore REQ is relayed like a DM
+        -- but never shown as a chat message by stock clients. Peers whose
+        -- capability probe found no ezOS are skipped (no airtime wasted);
+        -- unknown peers get the request plus a background probe.
+        if meta or protocol == "ack" then
+            local caps = require("services.peer_caps")
+            local support = caps.supports(pub_key_hex, "META")
+            if support == nil then caps.ensure(pub_key_hex) end
+            if support == false or #text > 170 then return end
+            local mesh_req = require("services.mesh_req")
+            local ok = mesh_req.request(pub_key_hex, mesh_req.TYPE.META, text)
+            if ok and opts and type(opts.on_success) == "function" then
+                pcall(opts.on_success)
+            end
+            return
+        end
+
         local sent, expected_ack, used_direct = transmit(pub_key_hex, text, 0, wire_ts)
         if not sent then
             if stored then
@@ -1261,11 +1278,6 @@ function dm.send(pub_key_hex, text, opts)
         if opts and type(opts.on_success) == "function" then
             pcall(opts.on_success)
         end
-
-        -- Meta sends (reactions) and ack carriers (read-receipts): no
-        -- bubble to update, no ACK retry queued. The radio took the
-        -- packet; that's all we report.
-        if meta or protocol == "ack" then return end
 
         local ack_setting = contacts_svc.is_ack_enabled(pub_key_hex)
         if ack_setting == false then

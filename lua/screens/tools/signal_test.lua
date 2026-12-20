@@ -164,7 +164,7 @@ local function is_initiator(state)
     return my < state.peer_key
 end
 
--- Ping cadence, per transport. Direct (RAW_CUSTOM) is cheap — one
+-- Ping cadence, per transport. Direct (zero-hop REQ) is cheap — one
 -- short packet hitting the peer's radio directly — so 15 s gives
 -- dense coverage when walking around. DM mode rides the encrypted
 -- TXT_MSG path with its own retries + possible repeater hops and is

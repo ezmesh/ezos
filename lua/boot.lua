@@ -201,8 +201,14 @@ local function boot_sequence()
     local reminders_svc = require("services.reminders")
     reminders_svc.init()
 
-    -- Custom packets: P2P extension layer on RAW_CUSTOM. Subscribes
-    -- after dm_svc so the DM internals it borrows are ready.
+    -- MeshCore REQ / RESPONSE transport for ezOS peer data, and the
+    -- capability handshake on top of it. Both borrow the DM crypto, so
+    -- they start after direct_messages.
+    require("services.mesh_req").init()
+    require("services.peer_caps").init()
+
+    -- Custom packets: P2P extension layer on MeshCore REQ (still
+    -- accepts RAW_CUSTOM from older ezOS firmware).
     -- register_demos() installs PING / PONG / GPS\0 handlers; remove
     -- that call to strip the demo subtypes in a production build.
     local custom = require("services.custom_packets")

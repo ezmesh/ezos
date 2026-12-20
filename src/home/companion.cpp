@@ -33,9 +33,11 @@
 #include <deque>
 #include <vector>
 
+#include "../mesh/datagram.h"
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
 #include "admin.h"
+#include "home_config.h"
 #include "mailbox.h"
 
 namespace companion {
@@ -467,7 +469,7 @@ size_t decryptFromPeer(const ParsedPacket& in, uint8_t* plain, const NodeInfo** 
 // peer. Each reply carries how this node heard the ping (RSSI, SNR x10, hops).
 //   DM:     https://ezme.sh/#sigt/v1?k=P&n=<nonce>
 //        -> https://ezme.sh/#sigt/v1?k=R&n=<nonce>&r=<rssi>&s=<snr10>&h=<hops>
-//   Direct: RAW_CUSTOM, custom_packets frame [len:2 LE][flags:1]["SIGT"][data]
+//   Direct: zero-hop ezOS REQ 0xE0, custom_packets frame [flags:1]["SIGT"][data]
 //           data "P<nonce>" -> "R<nonce>;<rssi>;<snr10>;<hops>"
 
 bool sendPlainText(const NodeInfo* to, uint32_t ts, uint8_t attempt, const uint8_t* text,
@@ -520,47 +522,147 @@ void sigtReplyDm(const NodeInfo* from, const ParsedPacket& in, const char* text,
     sendPlainText(from, ts, 0, (const uint8_t*)reply, (size_t)n, nullptr, nullptr, true);
 }
 
-// Returns true when the packet was a signal-test frame for us.
-bool onSigtDirect(const ParsedPacket& in) {
+// Formats the signal-test reply body "R<nonce>;<rssi>;<snr10>;<hops>" for
+// a ping body "P<nonce>". Returns 0 when the ping is malformed or rate
+// limited.
+int sigtReplyBody(const NodeInfo* from, const ParsedPacket& in, const char* data, size_t dataLen,
+                  char* body, size_t cap) {
+    if (dataLen < 2 || data[0] != 'P') return 0;
+    char nonce[17];
+    if (sigtNonce(data + 1, dataLen - 1, nonce) == 0 || !sigtAllowed(from)) return 0;
+    int n = snprintf(body, cap, "R%s;%d;%d;%u", nonce, (int)lroundf(in.rssi),
+                     (int)lroundf(in.snr * 10), (unsigned)hopsOf(in));
+    return (n > 0 && (size_t)n < cap) ? n : 0;
+}
+
+// ---------------------------------------------------------------------------
+// ezOS requests over MeshCore REQ / RESPONSE (src/mesh/datagram.h,
+// lua/services/mesh_req.lua on the T-Deck).
+
+// Seals `plain` into pkt's payload for peer p (header is set by the caller).
+bool sealDatagram(PeerState& p, const uint8_t* plain, size_t n, MeshPacket& pkt) {
+    const uint8_t* secret = secretFor(p);
+    if (!secret) return false;
+    pkt.clear();
+    pkt.payload[0] = p.pub[0];
+    pkt.payload[1] = selfHash();
+    size_t enc = encryptThenMac(secret, plain, n, pkt.payload + 2);
+    if (enc == 0) return false;
+    pkt.payloadLen = 2 + enc;
+    return true;
+}
+
+// Answers a request like upstream BaseChatMesh: a flooded request gets a
+// PATH return with the RESPONSE embedded, a DIRECT one a RESPONSE.
+bool sendEzResponse(PeerState& p, const ParsedPacket& in, uint32_t tag, const uint8_t* data,
+                    size_t len) {
+    uint8_t plain[datagram::kMaxPlain];
+    size_t n = datagram::buildEzResp(tag, data, len, plain, sizeof(plain));
+    if (n == 0) return false;
+    bool flood = in.routeType == RouteType::FLOOD || in.routeType == RouteType::TRANSPORT_FLOOD;
+    if (flood && sendPathReturn(p, in, PayloadType::RESPONSE, plain, n, false)) return true;
+    MeshPacket pkt;
+    if (!sealDatagram(p, plain, n, pkt)) return false;
+    return sendToPeer(pkt, p, PayloadType::RESPONSE);
+}
+
+uint32_t g_lastReqTag = 0;
+
+// Sends an ezOS request. zeroHop: DIRECT with an empty path, so no
+// repeater relays it (signal-test direct link).
+bool sendEzRequest(PeerState& p, uint8_t type, const uint8_t* data, size_t len, bool zeroHop) {
+    uint32_t tag = (uint32_t)time(nullptr);
+    if (tag <= g_lastReqTag) tag = g_lastReqTag + 1;
+    g_lastReqTag = tag;
+    uint8_t plain[datagram::kMaxPlain];
+    size_t n = datagram::buildEzReq(tag, type, data, len, plain, sizeof(plain));
+    MeshPacket pkt;
+    if (n == 0 || !sealDatagram(p, plain, n, pkt)) return false;
+    if (zeroHop) {
+        pkt.header = makeHeader(RouteType::DIRECT, PayloadType::REQ);
+        return sendOut(pkt);
+    }
+    return sendToPeer(pkt, p, PayloadType::REQ);
+}
+
+struct AdminReplyCtx {
+    PeerState* peer;
+    const ParsedPacket* in;
+    uint32_t tag;
+};
+
+bool adminReply(const uint8_t* frame, size_t len, void* ctx) {
+    auto* c = static_cast<AdminReplyCtx*>(ctx);
+    if (len > datagram::kMaxRespData) return false;
+    return sendEzResponse(*c->peer, *c->in, c->tag, frame, len);
+}
+
+// Recent (peer hash, tag) pairs: drops the second copy of a flood heard
+// over two paths, and replays within this boot. Admin frames carry
+// their own persisted counter on top.
+struct SeenReq {
+    uint8_t src;
+    uint32_t tag;
+};
+SeenReq g_seenReq[16] = {};
+size_t g_seenReqNext = 0;
+
+bool reqSeen(uint8_t src, uint32_t tag) {
+    for (const auto& e : g_seenReq) {
+        if (e.tag == tag && e.src == src && tag != 0) return true;
+    }
+    g_seenReq[g_seenReqNext] = {src, tag};
+    g_seenReqNext = (g_seenReqNext + 1) % (sizeof(g_seenReq) / sizeof(g_seenReq[0]));
+    return false;
+}
+
+// Returns true when the REQ was addressed to us and decrypted.
+bool onEzReq(const ParsedPacket& in) {
     uint8_t plain[MAX_PACKET_PAYLOAD];
     const NodeInfo* from = nullptr;
     size_t len = decryptFromPeer(in, plain, &from);
-    if (len < 8) return false;
-    size_t frameLen = plain[0] | (plain[1] << 8);
-    if (frameLen < 8 || frameLen > len || memcmp(plain + 3, "SIGT", 4) != 0) return false;
-    const char* data = (const char*)plain + 7;
-    size_t dataLen = frameLen - 7;
-    if (dataLen < 2 || data[0] != 'P') return true;
-    char nonce[17];
-    if (sigtNonce(data + 1, dataLen - 1, nonce) == 0 || !sigtAllowed(from)) return true;
-
-    char body[48];
-    int n = snprintf(body, sizeof(body), "R%s;%d;%d;%u", nonce, (int)lroundf(in.rssi),
-                     (int)lroundf(in.snr * 10), (unsigned)hopsOf(in));
-    uint8_t frame[64];
-    size_t fl = 7 + (size_t)n;
-    frame[0] = fl & 0xFF;
-    frame[1] = fl >> 8;
-    frame[2] = 0;  // flags: no ACK requested
-    memcpy(frame + 3, "SIGT", 4);
-    memcpy(frame + 7, body, n);
-
+    if (len == 0) return false;
+    datagram::EzReq rq;
+    if (!datagram::parseEzReq(plain, len, rq)) return true;  // upstream type: not served
+    if (reqSeen(from->publicKey[0], rq.tag)) return true;
     PeerState& p = peerFor(from->publicKey);
-    const uint8_t* secret = secretFor(p);
-    if (!secret) return true;
-    MeshPacket pkt;
-    pkt.clear();
-    pkt.payload[0] = from->publicKey[0];
-    pkt.payload[1] = selfHash();
-    size_t enc = encryptThenMac(secret, frame, fl, pkt.payload + 2);
-    if (enc == 0) return true;
-    pkt.payloadLen = 2 + enc;
-    // Zero-hop flood: repeaters don't relay RAW_CUSTOM, so this measures
-    // the direct radio link only, like the ping.
-    pkt.header = makeHeader(RouteType::FLOOD, PayloadType::RAW_CUSTOM);
-    g_deferMs = kReplyDelayMs;
-    sendOut(pkt);
-    g_deferMs = 0;
+    switch (rq.type) {
+        case datagram::kReqCaps: {
+            uint8_t caps[64];
+            size_t n = datagram::buildCaps(
+                datagram::kFeatCustom | datagram::kFeatAdmin | datagram::kFeatHomeNode,
+                homecfg::firmwareVersion(), caps, sizeof(caps));
+            if (n) {
+                g_deferMs = kReplyDelayMs;
+                sendEzResponse(p, in, rq.tag, caps, n);
+                g_deferMs = 0;
+            }
+            break;
+        }
+        case datagram::kReqCustom: {
+            // [flags:1][subtype:4][data]; only the signal-test subtype is served.
+            if (rq.len < 5 || memcmp(rq.data + 1, "SIGT", 4) != 0) break;
+            char body[48];
+            int n = sigtReplyBody(from, in, (const char*)rq.data + 5, rq.len - 5, body, sizeof(body));
+            if (n == 0) break;
+            uint8_t frame[64];
+            frame[0] = 0;  // flags: no ACK requested
+            memcpy(frame + 1, "SIGT", 4);
+            memcpy(frame + 5, body, n);
+            // Reply zero-hop like the ping, so it measures the direct link.
+            g_deferMs = kReplyDelayMs;
+            sendEzRequest(p, datagram::kReqCustom, frame, 5 + (size_t)n, true);
+            g_deferMs = 0;
+            break;
+        }
+        case datagram::kReqAdmin: {
+            AdminReplyCtx ctx{&p, &in, rq.tag};
+            homeadmin::onReqFrame(rq.data, rq.len, adminReply, &ctx);
+            break;
+        }
+        default:
+            break;
+    }
     return true;
 }
 
@@ -698,10 +800,8 @@ std::pair<bool, bool> onPacket(const ParsedPacket& in) {
                 }
             }
             return {false, false};
-        case PayloadType::RAW_CUSTOM:
-            // Admin frames (admin.h) addressed to this node.
-            if (homeadmin::onMeshFrame(in.payload, in.payloadLen)) return {true, false};
-            return {onSigtDirect(in), false};
+        case PayloadType::REQ:
+            return {onEzReq(in), false};
         case PayloadType::GRP_TXT:
             onGroupText(in);
             return {false, false};
