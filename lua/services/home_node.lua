@@ -483,6 +483,14 @@ local function copy_nodes()
 end
 
 local function refresh_one(n, cb)
+    if not n.role then
+        -- Nodes migrated from the single-node prefs have no role yet; a
+        -- pairing request from a known key answers "paired owner/admin".
+        send_request("pair", function(status, body)
+            local r = status == M.ST_OK and role_from(ascii(body)) or nil
+            if r then n.role = r; save_nodes(); changed() end
+        end, n, true)
+    end
     send_request("status", function(status, body)
         if status == M.ST_OK then
             n.status = M.parse_kv(ascii(body))
