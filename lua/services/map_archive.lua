@@ -165,6 +165,7 @@ end
 -- Returns decoded tile bytes (cache hit), the string "pending" (async load in
 -- flight), or nil (tile known-absent from archive).
 function Archive:get_tile(z, x, y)
+    if self.closed then return nil end
     local key = tile_key(z, x, y)
 
     local cached = self.tile_cache[key]
@@ -184,14 +185,16 @@ function Archive:get_tile(z, x, y)
     end
 
     self.pending[key] = true
-    local path = self.path
+    local path = entry.path or self.path
     local compression = self.header.compression
     -- async.task wraps spawn() with begin()/done(); each in-flight
     -- tile load participates in the status-bar busy indicator, and
     -- the counter drops even if a read / decompress errors out.
     local async = require("ezui.async")
     async.task(function()
+        if self.closed then return end
         local compressed = ez.storage.async_read_bytes(path, entry.offset, entry.size)
+        if self.closed then return end
         self.pending[key] = nil
         if not compressed or #compressed == 0 then
             self.missing[key] = true
@@ -257,6 +260,7 @@ function Archive:labels_in_bounds(z, min_lat, max_lat, min_lon, max_lon)
 end
 
 function Archive:close()
+    self.closed = true
     self.tile_cache = {}
     self.pending = {}
     self.missing = {}
@@ -430,6 +434,77 @@ function map_archive.tile_to_lat_lon(x, y, zoom)
     local lat_rad = math.atan((math.exp(math.pi * (1 - 2 * y / n)) - math.exp(-math.pi * (1 - 2 * y / n))) / 2)
     local lat = lat_rad * 180 / math.pi
     return lat, lon
+end
+
+-- Composite keeps the existing viewer contract and a single 16-tile LRU.
+function map_archive.open_all(initial_path)
+    local paths, seen = {}, {}
+    for _, f in ipairs(ez.storage.list_dir("/sd/maps") or {}) do
+        if not f.is_dir and f.name:lower():match("%.tdmap$") then
+            local path = "/sd/maps/" .. f.name
+            paths[#paths + 1], seen[path] = path, true
+        end
+    end
+    if initial_path and not seen[initial_path] then paths[#paths + 1] = initial_path end
+    table.sort(paths)
+    local group = setmetatable({ archives = {}, header = {}, tile_cache = {},
+        pending = {}, missing = {}, _tick = 0, MAX_CACHE = DEFAULT_CACHE_SIZE }, Archive)
+    local initial, errors
+    for _, path in ipairs(paths) do
+        local arc, err = map_archive.open(path)
+        if arc then
+            group.archives[#group.archives + 1] = arc
+            if path == initial_path then initial = arc end
+        else
+            errors = err
+        end
+    end
+    if #group.archives == 0 then return nil, errors or "No map archives found" end
+    local function area(a)
+        local b = a.header.bounds
+        return b and math.abs((b.north-b.south)*(b.east-b.west)) or math.huge
+    end
+    table.sort(group.archives, function(a, b)
+        if area(a) ~= area(b) then return area(a) < area(b) end
+        if a.header.max_zoom ~= b.header.max_zoom then
+            return a.header.max_zoom > b.header.max_zoom
+        end
+        return a.path < b.path
+    end)
+    initial = initial or group.archives[1]
+    for k, v in pairs(initial.header) do group.header[k] = v end
+    for _, arc in ipairs(group.archives) do
+        group.header.min_zoom = math.min(group.header.min_zoom, arc.header.min_zoom)
+        group.header.max_zoom = math.max(group.header.max_zoom, arc.header.max_zoom)
+    end
+    function group:find_tile(z, x, y)
+        local north, west = map_archive.tile_to_lat_lon(x, y, z)
+        local south, east = map_archive.tile_to_lat_lon(x+1, y+1, z)
+        for _, arc in ipairs(self.archives) do
+            local h, b = arc.header, arc.header.bounds
+            if z >= h.min_zoom and z <= h.max_zoom and
+               (not b or (east >= b.west and west <= b.east and
+                          north >= b.south and south <= b.north)) then
+                local entry = arc:find_tile(z, x, y)
+                if entry then entry.path = arc.path; return entry end
+            end
+        end
+    end
+    function group:labels_in_bounds(z, south, north, west, east)
+        local result = {}
+        for _, arc in ipairs(self.archives) do
+            for _, label in ipairs(arc:labels_in_bounds(z, south, north, west, east)) do
+                result[#result + 1] = label
+            end
+        end
+        return result
+    end
+    function group:close()
+        for _, arc in ipairs(self.archives) do arc:close() end
+        self.archives = {}
+        Archive.close(self)
+    end
+    return group
 end
 
 map_archive.TILE_SIZE         = TILE_SIZE
