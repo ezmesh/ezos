@@ -1547,3 +1547,15 @@ these explicitly user-controlled clock alerts; normal posts retain the
 existing DND behavior. Alerts use source `clock`, sticky notifications
 and a nonblocking 1.5 s tone at the current volume. No new C++ bindings.
 Host coverage: `lua tools/tests/clock.lua`.
+
+### Point navigation (issue #263)
+
+Map Alt+M opens `screens.tools.navigation`; `services.navigation` owns a
+RAM target and spherical distance/bearing calculations. Guidance requires
+GPS age <= 5 s; arrow/ETA require >= 3 km/h. SD waypoints are capped at
+100, in `/sd/waypoints-v1.txt`: `EZWP1` newline then tab-separated decimal
+lat, lon, ASCII name rows. Saves stage `.tmp`, move the old file to `.bak`, then rename the new
+file into place. Reads fall back to `.bak` after an interrupted swap. No NVS keys.
+`gps_track.current().start_point` retains the first sample independently
+of the rolling preview. `ez.gps.get_movement().valid` reports whether both
+speed and course samples are valid and no more than five seconds old.
