@@ -397,8 +397,12 @@ end
 --- @function confirm_code(node_pub)
 function M.confirm_code(node_pub)
     local h = ez.crypto.sha256("ezhome-pair-v1" .. node_pub .. ez.mesh.get_public_key())
-    local v = string.unpack(">I4", h)
-    return string.format("%06d", v % 1000000)
+    -- Big-endian u32 of the first 4 bytes mod 10^6, reduced per byte:
+    -- Lua integers are 32-bit here, so unpacking ">I4" would go negative
+    -- whenever the top bit is set and give a different code than the node.
+    local v = 0
+    for i = 1, 4 do v = (v * 256 + h:byte(i)) % 1000000 end
+    return string.format("%06d", v)
 end
 
 local function role_from(body)
