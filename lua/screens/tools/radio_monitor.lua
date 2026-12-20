@@ -54,7 +54,7 @@ function Screen:build()
         text('RSSI may include packets/interference.')
     end
     return ui.vbox({ gap = 2 }, {
-        ui.scroll({ grow = 1 }, rows), ui.hint_bar({{'back','back'}}),
+        ui.scroll({ grow = 1 }, ui.vbox({ gap = 2 }, rows)), ui.hint_bar({{'back','back'}}),
     })
 end
 function Screen:handle_key(key)
