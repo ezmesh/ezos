@@ -57,6 +57,17 @@ int txPower();
 // Firmware build, "<version>+<sha7>" (scripts/build_version.py).
 const char* firmwareVersion();
 
+// OLED timeout in seconds (NVS "oled_to", UART `oled <secs>`); 0 keeps
+// the display on. Default kOledTimeoutDefaultS.
+constexpr uint32_t kOledTimeoutDefaultS = 60;
+uint32_t oledTimeoutS();
+bool setOledTimeout(uint32_t secs);
+
+// Mark user activity (UART command, PRG button, pairing): the OLED turns
+// back on and its timeout restarts. main_home.cpp owns the display.
+void noteActivity();
+uint32_t lastActivityMs();
+
 // One-line key=value status used by the admin `status` command.
 String statusText();
 

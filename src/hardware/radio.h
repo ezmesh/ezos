@@ -151,6 +151,11 @@ public:
     // fired onInterrupt() can be lost while the CPU sleeps.
     void recheckIrqPin();
 
+    // Optional function called from the DIO1 ISR (after the flags are
+    // set), e.g. to wake a task blocked until the next radio event. Must
+    // be IRAM-safe (IRAM_ATTR, ISR-safe FreeRTOS calls only).
+    static void setIrqHook(void (*hook)()) { _irqHook = hook; }
+
     // Sleep/wake
     RadioResult sleep();
     RadioResult wake();
@@ -207,6 +212,7 @@ private:
 
     // ISR callback
     static void onInterrupt();
+    static void (*volatile _irqHook)();
 
     // Convert RadioLib status to RadioResult
     RadioResult translateStatus(int status);
