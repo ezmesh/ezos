@@ -2,7 +2,7 @@
 
 Hosted web app for flashing and configuring an ezOS T-Deck Plus from a
 Chromium-based browser. Deployed by `.github/workflows/docs.yml` to
-`https://ezmesh.github.io/ezos/console/` alongside the manual and API
+`https://ezme.sh/console/` alongside the manual and API
 reference. Tracking issue: [#24](https://github.com/ezmesh/ezos/issues/24).
 
 ## What it does
@@ -41,7 +41,7 @@ trust flows from the signing key, not from TLS to GitHub.
 ```sh
 cd console
 npm install
-npm run dev      # http://localhost:5173/ezos/console/
+npm run dev      # http://localhost:5173/console/
 npm run build    # writes docs/console/, picked up by the Pages workflow
 ```
 
@@ -63,7 +63,7 @@ CI; see the acceptance criteria on #24.
 ```
 console/
 |-- index.html
-|-- vite.config.ts     # base = /ezos/console/, outDir = ../docs/console
+|-- vite.config.ts     # base = /console/, outDir = ../docs/console
 |-- src/
 |   |-- main.ts        # entry point
 |   |-- style.css

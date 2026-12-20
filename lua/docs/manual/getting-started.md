@@ -24,7 +24,7 @@ the public mesh channel automatically.
 What happens next depends on **how the device was flashed**:
 
 - **Flashed from the ezOS Console**
-  (<https://ezmesh.github.io/ezos/console/>): the console pre-seeds
+  (<https://ezme.sh/console/>): the console pre-seeds
   the values below into NVS before the firmware ever boots, so the
   device skips the wizard entirely and lands on the desktop. To
   re-run the wizard anyway, open `Settings > System > Repeat

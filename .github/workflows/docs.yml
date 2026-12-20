@@ -6,14 +6,36 @@ on:
       - main
     paths:
       - 'src/lua/bindings/**'
+      - 'src/hardware/**'
       - 'tools/generate_lua_docs.py'
+      - 'tools/docs_site.py'
+      - 'tools/docs_site/**'
+      - 'tools/requirements-docs.txt'
+      - 'tools/check_docs_links.py'
+      - 'tools/tests/docs_site*'
+      - 'lua/docs/manual/**'
+      - 'lua/services/prefs_registry.lua'
+      - 'lua/screens/menu.lua'
+      - 'package.json'
+      - 'CHANGELOG.md'
       - 'docs/**'
       - 'console/**'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
       - 'src/lua/bindings/**'
+      - 'src/hardware/**'
       - 'tools/generate_lua_docs.py'
+      - 'tools/docs_site.py'
+      - 'tools/docs_site/**'
+      - 'tools/requirements-docs.txt'
+      - 'tools/check_docs_links.py'
+      - 'tools/tests/docs_site*'
+      - 'lua/docs/manual/**'
+      - 'lua/services/prefs_registry.lua'
+      - 'lua/screens/menu.lua'
+      - 'package.json'
+      - 'CHANGELOG.md'
       - 'docs/**'
       - 'console/**'
       - '.github/workflows/docs.yml'
@@ -25,7 +47,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -40,12 +62,19 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Install documentation renderer
+        run: python -m pip install -r tools/requirements-docs.txt
+
+      - name: Test Markdown rendering
+        run: python -m unittest discover -s tools/tests -p 'docs_site_test.py'
+
       - name: Generate Lua API documentation
         run: python tools/generate_lua_docs.py
 
       - name: Verify committed docs match generator output
         run: |
-          if ! git diff --exit-code --stat -- docs/; then
+          if [ -n "$(git status --porcelain --untracked-files=all -- docs/)" ]; then
+            git diff --stat -- docs/
             echo "::error::Generated docs differ from the committed tree."
             echo "Run 'python tools/generate_lua_docs.py' locally and commit the result."
             exit 1
@@ -64,14 +93,12 @@ jobs:
           npm ci
           npm run build
 
+      - name: Check documentation links
+        run: python tools/check_docs_links.py
+
       - name: Setup Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/configure-pages@1f0c5cde4bc74cd7e1254d0cb4de8d49e9068c7d # v4.0.0
-
-      - name: Create root redirect
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          echo '<!DOCTYPE html><html><head><meta http-equiv="refresh" content="0;url=manual/"></head><body><a href="manual/">ezOS Manual</a></body></html>' > docs/index.html
 
       - name: Upload artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -169,9 +169,9 @@ ezos/
 ├── tools/                  # Host utilities (maps, remote, doc gen, ...)
 ├── console/                # Browser-based flasher + first-boot
 │                          #   pref pre-seed (hosted at
-│                          #   ezmesh.github.io/ezos/console/).
+│                          #   ezme.sh/console/).
 │                          #   src/{nvs,flash,github,protocol,ui};
-│                          #   vite base=/ezos/console/, outDir=../docs/console
+│                          #   vite base=/console/, outDir=../docs/console
 └── docs/                   # User manual + Lua API reference
 ```
 
@@ -1030,21 +1030,32 @@ API page.
 ### Regenerating
 
 ```bash
+python -m pip install -r tools/requirements-docs.txt
 python tools/generate_lua_docs.py
 ```
 
-Writes Markdown + HTML to `docs/api/` and `docs/manual/`. No watch
-mode; run manually after touching annotations.
+Writes Markdown + HTML to `docs/api/` and `docs/manual/`, plus the
+landing page, technical-note HTML, `docs/CNAME`, and shared `docs/assets/`.
+Templates, CSS and JavaScript live under `tools/docs_site/`; edit those
+sources and regenerate. Generated output is committed and checked in CI.
+The header date is the latest changelog release date, not the build time.
+The site is deployed at https://ezme.sh with root-relative web links.
+
+Verify with `python tools/check_docs_links.py` after building the console
+(`cd console && npm ci && npm run build`). Serve `docs/` at the local root
+with `python -m http.server --directory docs 8765`; opening files directly
+will not resolve root-relative assets. No watch mode; regenerate after
+changing annotations, manual sources, settings/menu inputs or site assets.
 
 ### Maintenance contract
 
 - **Adding/modifying a Lua binding**: update the C++ annotation in the
   same diff. `@brief` minimum -- don't ship undocumented surface.
 - **Adding/removing a Lua-only API** (service or ezui module, no C++
-  binding): document under `docs/manual/` if user-visible, in CLAUDE.md
+  binding): document under `lua/docs/manual/` if user-visible, in CLAUDE.md
   if developer-only.
 - **New screen / app / settings panel**: add or update the matching
-  page under `docs/manual/<area>/index.md`.
+  source under `lua/docs/manual/`, then regenerate.
 - **On-disk format changes** (TDMAP, prefs, transfer protocol): keep
   the Key Components / TDMAP / MeshCore sections honest. Bump version
   constants *and* prose in the same commit.
