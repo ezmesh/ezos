@@ -13,8 +13,9 @@ under `ez.storage.set_pref`, so changes survive reboots.
   colour, and the device derives the matching deep shade and ink.
   The accent is used for focus, buttons, toggles, counters and the
   wallpaper lines, independent from the theme.
-- Text size: Enter switches Normal / Large. Large uses bigger pixel
-  fonts and taller rows on every screen, so long lists scroll sooner.
+- Text size: Enter cycles Normal / Large / Extra large (also under
+  Accessibility). Bigger pixel fonts and taller rows on every screen
+  except games, the map and the terminal, so long lists scroll sooner.
 - Animated wallpaper: moving contour lines behind the Desktop.
 - Dark mode: Dark / Light. Affects every screen including the map tiles.
 - Backlight: Screen and Keyboard sliders, in percent. Left/Right

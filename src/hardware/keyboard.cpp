@@ -560,6 +560,51 @@ bool Keyboard::findPosition(char c, uint8_t& col, uint8_t& row) {
     return false;
 }
 
+bool Keyboard::guardRejectsEdge(uint8_t col, uint8_t row) {
+    if (kb_matrix::isModifierPosition(col, row)) return false;
+    GuardCell& g = _guardCells[col][row];
+    uint32_t now = millis();
+    if (g.quarantineUntil && (int32_t)(now - g.quarantineUntil) < 0) return true;
+    g.quarantineUntil = 0;
+    if (g.edges == 0 || now - g.winStart > GUARD_WINDOW_MS) {
+        g.winStart = now;
+        g.edges = 0;
+    }
+    if (++g.edges > GUARD_MAX_EDGES) {
+        g.quarantineUntil = now + GUARD_QUARANTINE_MS;
+        g.edges = 0;
+        _guardTrips++;
+        return true;
+    }
+    return false;
+}
+
+void Keyboard::setInputGuard(bool enabled) {
+    _guard = enabled;
+    resetGuard();
+}
+
+void Keyboard::resetGuard() {
+    for (auto& col : _guardCells)
+        for (auto& g : col) g = GuardCell();
+    _guardTrips = 0;
+}
+
+uint8_t Keyboard::getGuardedKeys(char* out, uint8_t cap) const {
+    uint8_t n = 0;
+    uint32_t now = millis();
+    for (uint8_t col = 0; col < kb_matrix::COLS && n < cap; col++) {
+        for (uint8_t row = 0; row < kb_matrix::ROWS && n < cap; row++) {
+            const GuardCell& g = _guardCells[col][row];
+            bool q = g.quarantineUntil && (int32_t)(now - g.quarantineUntil) < 0;
+            if (!q && !g.stuck) continue;
+            char c = kb_matrix::BASE[col][row];
+            out[n++] = (c >= 0x21 && c < 0x7F) ? c : '?';
+        }
+    }
+    return n;
+}
+
 void Keyboard::clearKeyMap() {
     _remapCount = 0;
     _latched = 0;
@@ -711,6 +756,7 @@ void Keyboard::scanMatrix() {
             bool lShift = shift || (_latched & 1);
             bool lAlt   = alt   || (_latched & 2);
             bool lSym   = sym   || (_latched & 4);
+            if (_guard && guardRejectsEdge(col, row)) continue;
             const KeyRemap* remap = findRemap(col, row);
             if (remap && remap->isModifier()) {
                 // A surviving key standing in for a dead modifier: its
@@ -735,6 +781,29 @@ void Keyboard::scanMatrix() {
             _heldPressTime   = millis();
             _heldLastRepeat  = _heldPressTime;
             _heldRepeating   = false;
+        }
+    }
+
+    // Guard: a non-modifier key held past GUARD_STUCK_MS stops repeating
+    // and counts as a fault; releasing it clears the flag.
+    if (_guard) {
+        uint32_t now = millis();
+        for (uint8_t col = 0; col < kb_matrix::COLS; col++) {
+            for (uint8_t row = 0; row < kb_matrix::ROWS; row++) {
+                GuardCell& g = _guardCells[col][row];
+                bool down = (matrix[col] & (1 << row)) != 0;
+                if (!down) { g.downSince = 0; g.stuck = false; continue; }
+                if (g.downSince == 0) g.downSince = now;
+                if (!g.stuck && !kb_matrix::isModifierPosition(col, row)
+                        && now - g.downSince >= GUARD_STUCK_MS) {
+                    g.stuck = true;
+                    _guardTrips++;
+                    if (_heldCol == (int8_t)col && _heldRow == (int8_t)row) {
+                        _heldCol = -1;
+                        _heldRepeating = false;
+                    }
+                }
+            }
         }
     }
 

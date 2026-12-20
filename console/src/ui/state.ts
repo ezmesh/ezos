@@ -52,6 +52,9 @@ export interface WizardValues {
     key_map: string;
     sticky_mods: number;
     hi_contrast: number;
+    focus_detail: number;
+    input_guard: number;
+    osk_on: number;
     focus_strong: number;
     toast_secs: number;
 }
@@ -85,6 +88,9 @@ export function defaultWizardValues(): WizardValues {
         key_map: "",
         sticky_mods: 0,
         hi_contrast: 0,
+        focus_detail: 0,
+        input_guard: 0,
+        osk_on: 0,
         focus_strong: 0,
         toast_secs: -1,
     };
@@ -149,7 +155,7 @@ export function buildSeedValues(s: AppState): Record<string, string | number> {
     if (w.tz_posix)        out.tz_posix = w.tz_posix;
     if (w.theme)           out.theme = w.theme;
     out.accent_color = w.accent_color;
-    if (w.text_size === "large") out.text_size = "large";
+    if (w.text_size === "large" || w.text_size === "xlarge") out.text_size = w.text_size;
     if (w.wallpaper)       out.wallpaper = w.wallpaper;
     out.screen_bright = w.screen_bright;
     out.audio_volume = w.audio_volume;
@@ -163,6 +169,9 @@ export function buildSeedValues(s: AppState): Record<string, string | number> {
     if (w.sticky_mods)             out.sticky_mods = 1;
     if (w.hi_contrast)             out.hi_contrast = 1;
     if (w.focus_strong)            out.focus_strong = 1;
+    if (w.focus_detail)            out.focus_detail = 1;
+    if (w.input_guard)             out.input_guard = 1;
+    if (w.osk_on)                  out.osk_on = 1;
     if (w.toast_secs !== -1)       out.toast_secs = w.toast_secs;
     return out;
 }
@@ -195,5 +204,8 @@ export function describeInputRoutes(w: WizardValues): string {
         "Shift+Alt+A opens Settings > Accessibility from any screen" +
             (w.sticky_mods ? " (tap Shift, Alt, then A)." : "."),
     );
+    if (w.osk_on) {
+        parts.push("Shift+Alt+O opens the on-screen action palette (Enter, Back, arrows, characters).");
+    }
     return parts.join(" ");
 }

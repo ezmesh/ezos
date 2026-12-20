@@ -5,7 +5,7 @@ local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 
-local Sudoku = { title = "Sudoku", fullscreen = true }
+local Sudoku = { title = "Sudoku", fixed_text = true, fullscreen = true }
 
 local CELL = 22
 local GRID_X = 61  -- (320 - 9*22) / 2

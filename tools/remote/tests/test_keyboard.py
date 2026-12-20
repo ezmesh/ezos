@@ -87,6 +87,21 @@ def test_set_key_map_counts_usable_entries(device):
         device.lua_exec("ez.keyboard.set_key_map({})")
 
 
+def test_input_guard_status_round_trip(device):
+    """Enabling the guard clears fault state; disabling leaves it inert."""
+    try:
+        device.lua_exec("ez.keyboard.set_input_guard(true)")
+        g = device.lua_exec("return ez.keyboard.get_input_guard()")
+        assert g["enabled"] is True
+        assert g["trips"] == 0
+        assert g["keys"] == ""
+        device.lua_exec("ez.keyboard.reset_input_guard()")
+    finally:
+        device.lua_exec("ez.keyboard.set_input_guard(false)")
+    g = device.lua_exec("return ez.keyboard.get_input_guard()")
+    assert g["enabled"] is False
+
+
 # ---------------------------------------------------------------------------
 # Backlight
 # ---------------------------------------------------------------------------

@@ -206,6 +206,52 @@ local function ensure_wakelock_subscribed()
     _wakelock_subscribed = true
 end
 
+-- Shorten `text` with "..." so it fits `max_w` pixels in the current font.
+local function fit_text(text, max_w)
+    if theme.text_width(text) <= max_w then return text end
+    while #text > 1 and theme.text_width(text .. "...") > max_w do
+        text = text:sub(1, -2)
+    end
+    return text .. "..."
+end
+
+-- Accessibility `focus_detail`: a large readout of the focused control
+-- (label, value, primary action) at the bottom of the screen, for users
+-- who cannot read the small widget text. Drawn above the screen content,
+-- below toasts.
+function screen._draw_focus_detail(d)
+    local acc_ok, acc = pcall(require, "services.accessibility")
+    if not (acc_ok and acc.focus_detail()) then return end
+    local n = focus.current()
+    if not n then return end
+    local info = focus.describe(n)
+    local dl = require("ezui.dl")
+    local pad = 6
+    theme.set_font("ark16")
+    local fh16 = theme.font_height()
+    local lines = { info.label }
+    if info.value ~= "" then lines[#lines + 1] = info.value end
+    local h = fh16 * #lines + pad * 2
+    theme.set_font("ark12")
+    local fh12 = theme.font_height()
+    h = h + fh12 + 2
+    local w = theme.SCREEN_W - 8
+    local x = 4
+    local y = theme.SCREEN_H - h - 4
+    dl.box(d, x, y, w, h, 3, theme.color("INK"))
+    dl.ring(d, x, y, w, h, 3, theme.color("ACCENT"), theme.color("INK"), 2)
+    theme.set_font("ark16")
+    local ty = y + pad
+    for i, line in ipairs(lines) do
+        d.draw_text(x + pad, ty, fit_text(line, w - pad * 2),
+            theme.color(i == 1 and "TEXT" or "ACCENT"))
+        ty = ty + fh16
+    end
+    theme.set_font("ark12")
+    d.draw_text(x + pad, ty + 2, fit_text(info.action, w - pad * 2),
+        theme.color("MUTED"))
+end
+
 function screen._draw_toast(d)
     local t = screen.toast
     if not t then return end
@@ -520,6 +566,10 @@ local function play_transition(event)
     if ok then ui_sounds.play(event) end
 end
 
+-- Whether the screen below an accessibility palette / picker had a text
+-- field in edit mode; restored by pop() for defs with restore_caller_focus.
+screen.caller_editing = false
+
 --- Push.
 --- @function push(inst)
 function screen.push(inst)
@@ -534,7 +584,12 @@ function screen.push(inst)
         current:on_leave()
     end
 
+    -- Remember which control was focused so screens that act on their
+    -- caller (the accessibility palette) can hand focus back on pop.
+    if current then current._saved_focus = focus.index end
+
     table.insert(screen.stack, inst)
+    theme.sync_text_size(inst._def and inst._def.fixed_text)
 
     -- Reset focus for new screen
     focus.chain = {}
@@ -553,6 +608,9 @@ function screen.pop()
     if #screen.stack <= 1 then return end  -- Never pop the last (root) screen
     local inst = table.remove(screen.stack)
     if inst.on_exit then inst:on_exit() end
+    -- Screens that act on the screen below them (def.restore_caller_focus)
+    -- leave it focused on the same control it had before they opened.
+    local restore_focus = inst._def and inst._def.restore_caller_focus
     play_transition("transition_down")
 
     -- Clear references to help GC
@@ -566,8 +624,14 @@ function screen.pop()
         focus.chain = {}
         focus.index = 0
         focus.editing = false
+        theme.sync_text_size(current._def and current._def.fixed_text)
         if current.on_enter then current:on_enter() end
         current:_rebuild()
+        if restore_focus and current._saved_focus and #focus.chain > 0 then
+            focus.index = math.max(1, math.min(current._saved_focus, #focus.chain))
+            focus._update_marks()
+        end
+        if restore_focus then focus.editing = screen.caller_editing == true end
     end
 
     screen.dirty = true
@@ -725,12 +789,42 @@ function screen.notify_input()
     return was_dim_or_off
 end
 
---- Handle input.
---- @function handle_input()
-function screen.handle_input()
-    local key = ez.keyboard.read()
-    if not key or not key.valid then return false end
+-- Keys queued by the on-screen action palette. Each entry is
+-- { key = <key table>, after = <optional function run after the key> };
+-- they are consumed by handle_input ahead of the physical keyboard.
+screen._injected = {}
 
+--- Queue a synthetic key press as if it came from the keyboard. Used by
+--- the accessibility action palette; `after` (optional) runs once the key
+--- has been handled.
+--- @function inject_key(key, after)
+function screen.inject_key(key, after)
+    local k = { valid = true, shift = false, ctrl = false, alt = false, fn = false }
+    for name, v in pairs(key) do k[name] = v end
+    screen._injected[#screen._injected + 1] = { key = k, after = after }
+    screen.dirty = true
+end
+
+--- Open the accessibility action palette (no-op unless enabled and not
+--- already open or locked).
+--- @function open_palette()
+function screen.open_palette()
+    local acc = require("services.accessibility")
+    if not acc.osk_on() then return false end
+    local lk_ok, lk = pcall(require, "services.lockscreen")
+    if lk_ok and lk and lk.is_locked() then return false end
+    local inst = screen.peek()
+    local def = require("screens.dialog.action_palette")
+    if not inst or inst._def == def or inst._def == require("screens.dialog.osk_chars") then
+        return false
+    end
+    screen.push(screen.create(def, def.initial_state()))
+    return true
+end
+
+-- Process one key event (physical or injected). Returns true when the
+-- key was consumed.
+local function handle_key_event(key)
     -- Accessibility stage 1: Lua-side key_map targets (arrows, menu, focus).
     -- Runs first so a remapped key can still form the global chords
     -- below.
@@ -842,6 +936,14 @@ function screen.handle_input()
         return true
     end
 
+    -- On-screen action palette: Shift+Alt+O, or a key mapped to PALETTE.
+    if key.special == "PALETTE"
+            or (key.alt and key.shift and key.character
+                and (key.character == "o" or key.character == "O")) then
+        screen.open_palette()
+        return true
+    end
+
     -- Accessibility stage 2: letter keys standing in for the trackball
     -- (nav_keys preset), then the pseudo keys that move focus linearly
     -- regardless of what the focused widget does with arrows.
@@ -888,6 +990,25 @@ function screen.handle_input()
     end
 
     return true
+end
+
+--- Handle input.
+--- @function handle_input()
+function screen.handle_input()
+    local key, after
+    local inj = table.remove(screen._injected, 1)
+    if inj then
+        key, after = inj.key, inj.after
+    else
+        key = ez.keyboard.read()
+    end
+    if not key or not key.valid then return false end
+    local handled = handle_key_event(key)
+    if after then
+        local ok, err = pcall(after)
+        if not ok then ez.log("[Screen] inject follow-up failed: " .. tostring(err)) end
+    end
+    return handled
 end
 
 -- ---------------------------------------------------------------------------
@@ -947,6 +1068,9 @@ function screen.render()
         screen.dirty = true  -- keep animating
     end
 
+    -- Enlarged focused-control readout (accessibility focus_detail).
+    screen._draw_focus_detail(d)
+
     -- Toast on top of everything else so it's visible from any screen.
     screen._draw_toast(d)
 
@@ -985,6 +1109,7 @@ function screen.update()
     -- without producing a key event.
     local acc_ok, acc = pcall(require, "services.accessibility")
     if acc_ok then
+        acc.poll_guard()
         local tag = acc.status_tag()
         if tag ~= screen.status.input_tag then
             screen.status.input_tag = tag

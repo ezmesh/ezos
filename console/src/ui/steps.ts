@@ -403,8 +403,9 @@ export function renderWizard(s: AppState): HTMLElement {
         "select",
         { id: "f-textsize" },
         [
-            el("option", { value: "normal", selected: w.text_size !== "large" }, ["Normal"]),
+            el("option", { value: "normal", selected: w.text_size !== "large" && w.text_size !== "xlarge" }, ["Normal"]),
             el("option", { value: "large", selected: w.text_size === "large" }, ["Large"]),
+            el("option", { value: "xlarge", selected: w.text_size === "xlarge" }, ["Extra large"]),
         ],
     );
     const bright = el("input", {
@@ -568,6 +569,9 @@ function renderAccessibility(w: WizardValues): HTMLElement {
         checkbox("f-sticky", w.sticky_mods === 1, "Sticky Shift / Alt / Sym (tap instead of hold)"),
         checkbox("f-contrast", w.hi_contrast === 1, "High contrast colours"),
         checkbox("f-focus", w.focus_strong === 1, "Strong focus outline"),
+        checkbox("f-detail", w.focus_detail === 1, "Large readout of the focused control"),
+        checkbox("f-guard", w.input_guard === 1, "Ignore chattering / stuck keys"),
+        checkbox("f-osk", w.osk_on === 1, "On-screen action palette (Shift+Alt+O)"),
         field("Notification popups", toast),
         el("div", { class: "banner", id: "a11y-summary" }, [describeInputRoutes(w)]),
     ]);

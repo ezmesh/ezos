@@ -17,6 +17,11 @@
 --                       before layer translation (ez.keyboard.set_key_map);
 --                       the navigation targets are applied in Lua.
 --   sticky_mods  int8   1 = one-shot Shift / Alt / Sym (C++ latch)
+--   input_guard  int8   1 = ignore chattering keys, stop repeat of stuck keys
+--                       (C++ filter in Keyboard::scanMatrix)
+--   osk_on       int8   1 = on-screen action palette is available
+--                       (Shift+Alt+O, the PALETTE key_map target, and
+--                       Settings -> Accessibility)
 --   toast_secs   int32  -1 = default 4 s / 8 s, 0 = until dismissed,
 --                       N = N seconds
 --
@@ -35,6 +40,9 @@ M.PREF_NAV_KEYS  = "nav_keys"
 M.PREF_KEY_MAP   = "key_map"
 M.PREF_STICKY    = "sticky_mods"
 M.PREF_TOAST     = "toast_secs"
+M.PREF_GUARD     = "input_guard"
+M.PREF_OSK       = "osk_on"
+M.PREF_DETAIL    = "focus_detail"
 M.PREF_CONTRAST  = "hi_contrast"
 M.PREF_FOCUS     = "focus_strong"
 
@@ -51,10 +59,10 @@ M.NAV_PRESETS = {
 local TARGETS = {
     ENTER = true, BACK = true, UP = true, DOWN = true, LEFT = true,
     RIGHT = true, SPACE = true, ALT = true, SHIFT = true, SYM = true,
-    MENU = true, NEXT = true, PREV = true,
+    MENU = true, NEXT = true, PREV = true, PALETTE = true,
 }
 M.KEY_MAP_TARGETS = { "ENTER", "BACK", "UP", "DOWN", "LEFT", "RIGHT",
-                      "SPACE", "ALT", "SHIFT", "SYM", "MENU", "NEXT", "PREV" }
+                      "SPACE", "ALT", "SHIFT", "SYM", "MENU", "NEXT", "PREV", "PALETTE" }
 -- Targets the C++ matrix scan resolves by physical position. Everything
 -- else (arrows, menu, focus next/prev) is a post-translation Lua target.
 local NATIVE_TARGETS = { ENTER = true, BACK = true, ALT = true,
@@ -68,8 +76,14 @@ local cfg = {
     nav       = "auto",
     key_map   = {},   -- Lua-side (navigation) targets only
     sticky    = false,
+    guard     = false,
+    osk       = false,
+    detail    = false,
     toast     = -1,
 }
+
+-- Trip count last reported to the user by poll_guard().
+local guard_trips = 0
 
 local function pref_on(key)
     local v = ez.storage.get_pref(key, 0)
@@ -131,6 +145,9 @@ function M.apply()
     cfg.touch_off = pref_on(M.PREF_TOUCH_OFF)
     cfg.tb_off    = pref_on(M.PREF_TB_OFF)
     cfg.sticky    = pref_on(M.PREF_STICKY)
+    cfg.guard     = pref_on(M.PREF_GUARD)
+    cfg.osk       = pref_on(M.PREF_OSK)
+    cfg.detail    = pref_on(M.PREF_DETAIL)
 
     local nav = ez.storage.get_pref(M.PREF_NAV_KEYS, "auto")
     if nav ~= "off" and not M.NAV_PRESETS[nav] then nav = "auto" end
@@ -177,6 +194,10 @@ function M.apply()
     if ez.keyboard.set_sticky_modifiers then
         ez.keyboard.set_sticky_modifiers(cfg.sticky)
     end
+    if ez.keyboard.set_input_guard then
+        ez.keyboard.set_input_guard(cfg.guard)
+    end
+    guard_trips = 0
 end
 
 --- Persist one pref and re-apply. Booleans are stored as integer 0/1,
@@ -197,6 +218,35 @@ function M.touch_off()  return cfg.touch_off end
 --- Return whether physical trackball input is disabled.
 --- @function trackball_off()
 function M.trackball_off() return cfg.tb_off end
+--- Return whether the on-screen action palette is enabled.
+--- @function osk_on()
+function M.osk_on() return cfg.osk end
+--- Return whether the enlarged focused-control readout is enabled.
+--- @function focus_detail()
+function M.focus_detail() return cfg.detail end
+--- Return whether the keyboard fault filter is enabled.
+--- @function guard_on()
+function M.guard_on() return cfg.guard end
+
+--- Per-frame check of the keyboard fault filter: posts one notification
+--- each time it starts ignoring a key. Cheap when the guard is off.
+--- @function poll_guard()
+function M.poll_guard()
+    if not cfg.guard or not ez.keyboard.get_input_guard then return end
+    local g = ez.keyboard.get_input_guard()
+    if g.trips > guard_trips then
+        guard_trips = g.trips
+        require("services.notifications").post({
+            title = "Faulty key ignored",
+            body = "Keys: " .. (g.keys ~= "" and g.keys or "?")
+                .. ". Reset under Settings > Accessibility.",
+            source = "system",
+        })
+    elseif g.trips < guard_trips then
+        guard_trips = g.trips
+    end
+end
+
 --- Return whether one-shot hardware modifiers are enabled.
 --- @function sticky()
 function M.sticky() return cfg.sticky end
@@ -228,7 +278,7 @@ end
 local SPECIAL_FOR = {
     ENTER = "ENTER", BACK = "BACKSPACE", UP = "UP", DOWN = "DOWN",
     LEFT = "LEFT", RIGHT = "RIGHT",
-    NEXT = "FOCUS_NEXT", PREV = "FOCUS_PREV",
+    NEXT = "FOCUS_NEXT", PREV = "FOCUS_PREV", PALETTE = "PALETTE",
 }
 
 -- Turn `key` into the event `target` names, keeping modifier flags.
@@ -312,6 +362,15 @@ end
 
 --- @pref key_map
 --- Remap grammar v1 SRC=DST tokens; default empty.
+
+--- @pref input_guard
+--- Integer 0/1, default 0: ignore chattering keys.
+
+--- @pref osk_on
+--- Integer 0/1, default 0: on-screen action palette.
+
+--- @pref focus_detail
+--- Integer 0/1, default 0: enlarged focused-control readout.
 
 --- @pref sticky_mods
 --- Integer 0/1, default 0: one-shot hardware modifiers.

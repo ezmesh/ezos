@@ -46,7 +46,7 @@ local DEFAULT_VIEW = { lat = 52.1, lon = 5.3, zoom = 6 }
 -- ezui.theme (built-in: "dark", "light").
 local THEMES = { "dark", "light" }
 
-local Map = { title = "Map" }
+local Map = { title = "Map", fixed_text = true }
 
 -- Parse the last-view pref blob: "lat,lon,zoom". Returns nil on any failure so
 -- the caller falls back to DEFAULT_VIEW.
@@ -303,6 +303,35 @@ function Map:menu()
             screen_mod.push(screen_mod.create(def, def.initial_state()))
         end,
     }
+
+    -- Parity with the +, -, L and H shortcuts: those need the punctuation
+    -- layer or Page keys the device does not have.
+    local function set_zoom(delta)
+        local st, arc = self._state, self._state.archive
+        if not arc then return end
+        local z = math.max(arc.header.min_zoom,
+            math.min((st.zoom or 0) + delta, arc.header.max_zoom))
+        if z ~= st.zoom then
+            arc:invalidate_missing()
+            self:set_state({ zoom = z })
+        end
+    end
+    items[#items + 1] = { title = "Zoom in", on_press = function() set_zoom(1) end }
+    items[#items + 1] = { title = "Zoom out", on_press = function() set_zoom(-1) end }
+    items[#items + 1] = {
+        title = (self._state.show_labels ~= false) and "Hide labels" or "Show labels",
+        on_press = function()
+            self:set_state({ show_labels = not (self._state.show_labels ~= false) })
+        end,
+    }
+    items[#items + 1] = { title = "Centre on my position", on_press = function()
+        local loc = gps_svc.get_location()
+        if loc and loc.valid then
+            self:set_state({ center_lat = loc.lat, center_lon = loc.lon })
+        else
+            notifications.post({ title = "No GPS fix", source = "system" })
+        end
+    end }
 
     local function point() return {lat=self._state.center_lat,lon=self._state.center_lon,name="Map point"} end
     local function save(p)
