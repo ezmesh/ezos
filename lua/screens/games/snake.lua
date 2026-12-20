@@ -182,7 +182,7 @@ node.register("snake_field", {
     end,
 })
 
-local Snake = { title = "Snake" }
+local Snake = { title = "Snake", fixed_text = true }
 
 function Snake.initial_state()
     return { tick = 0 }

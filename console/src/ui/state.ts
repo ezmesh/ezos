@@ -21,6 +21,11 @@ export interface WizardValues {
 
     // Mesh / radio
     radio_freq_mhz: string;
+    radio_bw: string;
+    radio_sf: string;
+    radio_cr: string;
+    path_hash: string;
+    region: string;
     tx_throttle_ms: number;
 
     // Network
@@ -58,7 +63,13 @@ export function defaultWizardValues(): WizardValues {
     return {
         nodename: "",
         callsign: "",
-        radio_freq_mhz: "869.525", // EU default, matches lua/screens/onboarding/region.lua
+        // MeshCore NL defaults, match lua/services/radio_params.lua.
+        radio_freq_mhz: "869.618",
+        radio_bw: "62.5",
+        radio_sf: "7",
+        radio_cr: "5",
+        path_hash: "2",
+        region: "nl",
         tx_throttle_ms: 400,
         wifi_ssid: "",
         wifi_password: "",
@@ -131,6 +142,12 @@ export function buildSeedValues(s: AppState): Record<string, string | number> {
     if (w.nodename)        out.nodename = w.nodename;
     if (w.callsign)        out.callsign = w.callsign;
     if (w.radio_freq_mhz)  out.radio_freq_mhz = w.radio_freq_mhz;
+    if (w.radio_bw)        out.radio_bw = w.radio_bw;
+    if (w.radio_sf)        out.radio_sf = w.radio_sf;
+    if (w.radio_cr)        out.radio_cr = w.radio_cr;
+    if (w.path_hash)       out.path_hash = w.path_hash;
+    // Empty region means unscoped, which the device stores as "*".
+    out.region = w.region.trim() === "" ? "*" : w.region.trim().replace(/^#/, "");
     out.tx_throttle_ms = w.tx_throttle_ms;
     if (w.wifi_ssid)       out.wifi_ssid = w.wifi_ssid;
     if (w.wifi_password)   out.wifi_password = w.wifi_password;
@@ -138,7 +155,7 @@ export function buildSeedValues(s: AppState): Record<string, string | number> {
     if (w.tz_posix)        out.tz_posix = w.tz_posix;
     if (w.theme)           out.theme = w.theme;
     out.accent_color = w.accent_color;
-    if (w.text_size === "large") out.text_size = "large";
+    if (w.text_size === "large" || w.text_size === "xlarge") out.text_size = w.text_size;
     if (w.wallpaper)       out.wallpaper = w.wallpaper;
     out.screen_bright = w.screen_bright;
     out.audio_volume = w.audio_volume;

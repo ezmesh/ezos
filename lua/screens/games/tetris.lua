@@ -40,7 +40,7 @@ local function hs_key()
     return HS_KEYS[difficulty] or HS_KEYS.hard
 end
 
-local Game = { title = "Tetris", fullscreen = true }
+local Game = { title = "Tetris", fixed_text = true, fullscreen = true }
 
 local floor = math.floor
 local function rgb(r, g, b) return ez.display.rgb(r, g, b) end

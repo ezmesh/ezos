@@ -79,7 +79,11 @@ Call this inside a screen method or callback where `self` is the instance.
 Use `require("ezui.theme").color(name)` with INK, S1, S2, LINE, TEXT,
  MUTED, AMBER, RED, ACCENT, ACCENT_DEEP and ACCENT_INK. Read `theme.M`
  at build/draw time: TOP_H, HINT_H, ROW_H, ROW2_H, BTN_H, FIELD_H,
- COUNTER_H and TILE follow text size. Avoid cached pixel constants.
+ COUNTER_H and TILE follow text size, and `theme.SP` holds the spacing
+ tokens `s`, `m` and `l` (small, medium, large padding) for the same size.
+ Avoid cached pixel constants. Long labels should be cut with
+ `ezui.text.truncate` or wrapped, never drawn past the row. Games, the map,
+ the terminal and the diagnostics charts keep fixed layouts.
  `ezui.dl` draws boxes, rings, focus boxes, the dialog backdrop dim, shadows, gradients, icons, badges
  and bars through the display argument. `dl.icon(d, name, x, y, color)`
  uses generated pixel icons; add artwork to tools/icons and regenerate.

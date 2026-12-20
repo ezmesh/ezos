@@ -397,8 +397,8 @@ public:
     FontStyle getFontStyle() const { return _fontStyle; }
     static const char* getFontSizeName(FontSize size);
     // Switch the word/mono font table between Normal and Large text.
-    void setTextLarge(bool large);
-    bool isTextLarge() const { return _textLarge; }
+    void setTextStep(int step);
+    int textStep() const { return _textStep; }
 
     // Text measurement (UTF-8 aware)
     int textWidth(const char* text);
@@ -442,7 +442,7 @@ private:
     bool _proportional = false;
     bool _fakeBold = false;
     // Display > Text size = Large: word fonts one step up, Spleen 8x16 mono.
-    bool _textLarge = false;
+    int _textStep = 0;
 
     void drawBoxChar(int x, int y, char boxChar, uint16_t color);
 

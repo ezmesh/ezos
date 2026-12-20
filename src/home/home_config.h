@@ -15,6 +15,11 @@
 //   txpower <dBm>        set and save TX power (-9..22)
 //   rfmute on|off        ignore RF receptions (bench aid, saved)
 //   repeat on|off        enable / disable repeating (saved)
+//   pathhash [1-3]       path hash size for packets we originate (saved,
+//                        NVS "pathhash", default 2)
+//   region ...           flood regions (upstream CommonCLI subset: put,
+//                        remove, allowf, denyf, default; NVS "regions" and
+//                        "scope", default scope "nl")
 //   pair                 open the 2-minute pairing window (also: PRG button)
 //   pair ok | pair no    accept / reject the pending pairing request
 //   admins               list paired admin keys

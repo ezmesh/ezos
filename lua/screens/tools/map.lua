@@ -46,7 +46,7 @@ local DEFAULT_VIEW = { lat = 52.1, lon = 5.3, zoom = 6 }
 -- ezui.theme (built-in: "dark", "light").
 local THEMES = { "dark", "light" }
 
-local Map = { title = "Map" }
+local Map = { title = "Map", fixed_text = true }
 
 -- Parse the last-view pref blob: "lat,lon,zoom". Returns nil on any failure so
 -- the caller falls back to DEFAULT_VIEW.

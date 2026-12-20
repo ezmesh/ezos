@@ -10,6 +10,7 @@ import {
     KEY_MAP_MAX_LEN,
     KEY_MAP_TARGETS,
     validateKeyMap,
+    PREF_BY_KEY,
 } from "../nvs/schema";
 import type { AppState, Variant, WizardValues } from "./state";
 import { describeInputRoutes } from "./state";
@@ -319,6 +320,22 @@ export function renderWizard(s: AppState): HTMLElement {
             ),
         ),
     );
+    const opt = (id: string, values: string[], cur: string, fmt: (v: string) => string) =>
+        el("select", { id }, values.map((v) => el("option", { value: v, selected: v === cur }, [fmt(v)])));
+    const bw = opt("f-bw", PREF_BY_KEY.get("radio_bw")!.options!, w.radio_bw, (v) => `${v} kHz`);
+    const sf = opt("f-sf", ["7", "8", "9", "10", "11", "12"], w.radio_sf, (v) => `SF${v}`);
+    const cr = opt("f-cr", ["5", "6", "7", "8"], w.radio_cr, (v) => `4/${v}`);
+    const pathHash = opt("f-pathhash", ["1", "2", "3"], w.path_hash, (v) => `${v} byte${v === "1" ? "" : "s"}`);
+    const regionScope = el("input", {
+        type: "text",
+        id: "f-scope",
+        value: w.region,
+        maxlength: 30,
+        placeholder: "(empty = unscoped)",
+    });
+    const nlPreset = el("button", { type: "button", id: "f-nl-preset", class: "btn" }, [
+        "Use MeshCore NL settings",
+    ]);
     const throttle = el(
         "select",
         { id: "f-throttle" },
@@ -386,8 +403,9 @@ export function renderWizard(s: AppState): HTMLElement {
         "select",
         { id: "f-textsize" },
         [
-            el("option", { value: "normal", selected: w.text_size !== "large" }, ["Normal"]),
+            el("option", { value: "normal", selected: w.text_size !== "large" && w.text_size !== "xlarge" }, ["Normal"]),
             el("option", { value: "large", selected: w.text_size === "large" }, ["Large"]),
+            el("option", { value: "xlarge", selected: w.text_size === "xlarge" }, ["Extra large"]),
         ],
     );
     const bright = el("input", {
@@ -428,6 +446,20 @@ export function renderWizard(s: AppState): HTMLElement {
                 "Region",
                 region,
                 "Sets the LoRa carrier frequency. Picking the wrong region is illegal in most countries.",
+            ),
+            field(
+                "Preset",
+                nlPreset,
+                "Dutch MeshCore community: 869.618 MHz, BW 62.5, SF7, CR 4/5, 2-byte path hash, region nl.",
+            ),
+            field("Bandwidth", bw),
+            field("Spreading factor", sf),
+            field("Coding rate", cr, "All nodes in a mesh must share bandwidth, SF and CR."),
+            field("Path hash size", pathHash, "Bytes per hop in paths this node originates."),
+            field(
+                "Flood region",
+                regionScope,
+                "MeshCore region scope for floods, e.g. nl. Repeaters only forward regions they carry.",
             ),
             field(
                 "TX throttle",

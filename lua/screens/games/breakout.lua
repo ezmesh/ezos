@@ -10,7 +10,7 @@ local highscores = require("engine.highscores")
 
 local HS_KEY = "breakout"
 
-local Breakout = { title = "Breakout", fullscreen = true }
+local Breakout = { title = "Breakout", fixed_text = true, fullscreen = true }
 
 -- ---------------------------------------------------------------------------
 -- Geometry

@@ -7,6 +7,7 @@
 #include "identity.h"
 #include "node_store.h"
 #include "relay_logic.h"
+#include "region_scope.h"
 
 #include "node_info.h"
 
@@ -26,6 +27,7 @@ struct ParsedPacket {
     uint8_t version;
     uint8_t pathLen;        // Path length in bytes
     uint8_t pathHashSize;   // Bytes per hop hash (hops = pathLen / pathHashSize)
+    uint16_t transportCode; // transport_codes[0] (region scope), 0 when absent
     const uint8_t* path;    // Path hashes (first is originator)
     uint16_t payloadLen;
     const uint8_t* payload; // Raw payload bytes
@@ -95,7 +97,9 @@ public:
     bool sendLocal(MeshPacket& packet);
 
     // Send raw group packet (for Lua channel handling)
-    bool sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen);
+    // `scopeKey` nullptr = unscoped; pass defaultScopeKey() for the default.
+    bool sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen,
+                         const scope::Key* scopeKey);
 
     // Set callbacks for incoming messages and node discovery
     void setMessageCallback(MessageCallback cb) { _onMessage = cb; }
@@ -142,6 +146,33 @@ public:
         }
     }
     uint32_t getRelayCount() const { return _relayCount; }
+
+    // Per-hop path hash size (1..3) for packets this node originates
+    // (upstream path_hash_mode + 1). Received packets keep their own size.
+    bool setOriginHashSize(uint8_t size) {
+        if (size < 1 || size > MAX_PATH_HASH_SIZE) return false;
+        _originHashSize = size;
+        return true;
+    }
+    uint8_t getOriginHashSize() const { return _originHashSize; }
+
+    // Default flood scope (region name, see region_scope.h). Every FLOOD
+    // this node originates goes out as TRANSPORT_FLOOD in this region
+    // unless the caller picks another scope. Empty name = unscoped.
+    // Like upstream `region default`, the region is also added to the
+    // forwarding table with flooding allowed.
+    bool setDefaultScope(const char* name);
+    const char* getDefaultScope() const { return _defaultScopeName; }
+    const scope::Key* defaultScopeKey() const { return _defaultScopeName[0] ? &_defaultScope : nullptr; }
+
+    // Prepare a packet this node originates: a FLOOD with an empty path
+    // gets the origin hash size and, when `key` is non-null, is turned
+    // into a TRANSPORT_FLOOD carrying the region's transport code.
+    void prepareOrigin(MeshPacket& packet, const scope::Key* key) const;
+
+    // Repeater forwarding table (upstream RegionMap).
+    scope::RegionTable<16>& regions() { return _regions; }
+    const scope::RegionTable<16>& regions() const { return _regions; }
     bool isRepeaterMode() const { return _repeaterMode; }
 
     // LAN-link bridge (repeater mode only). Packets injected here go
@@ -162,6 +193,10 @@ private:
     Radio& _radio;
 
     bool _repeaterMode = false;
+    uint8_t _originHashSize = 2;
+    char _defaultScopeName[scope::kMaxName + 1] = {};
+    scope::Key _defaultScope;
+    scope::RegionTable<16> _regions;
     relay::SeenTable<128> _seen;
     relay::DelayedTxQueue<8, 256> _lanTx;
     RfHeardHook _onRfHeard;

@@ -371,8 +371,8 @@ LUA_FUNCTION(l_display_set_brightness) {
 // mono: Cozette 6x13 (machine data: IDs, dBm, times, keycaps).
 // Legacy aliases: tiny_aa and next11 = ark10; small_aa, medium_aa and
 // next13 = ark12; large_aa and next17 = ark16.
-// With set_text_large(true) the word sizes move one step up (ark10 ->
-// ark12, ark12 -> ark16) and mono becomes Spleen 8x16.
+// set_text_step() moves the word sizes up the ladder ark10 -> ark12 ->
+// ark16 -> Spleen 12x24 and swaps mono for Spleen 8x16 / 12x24.
 // @param size Font size string, one of the names above
 // @example
 // ez.display.set_font_size("ark12")
@@ -439,24 +439,26 @@ LUA_FUNCTION(l_display_set_font_size) {
 // ez.display.draw_text(10, 10, "Heading", colors.WHITE)
 // ez.display.set_font_style("regular")
 // @end
-// @lua ez.display.set_text_large(large) -> nil
-// @brief Switch between the Normal and Large text font tables
-// @description Large text (Display > Text size) maps ark10 -> Ark 12,
-// ark12 -> Ark 16 and mono -> Spleen 8x16. Applies to the current font
-// immediately and to every later set_font_size call.
-// @param large true for Large text, false for Normal
+// @lua ez.display.set_text_step(step) -> nil
+// @brief Move every word font up 0, 1 or 2 steps
+// @description Text size (Settings > Display). Step 1 (Large) maps ark10 ->
+// Ark 12, ark12 -> Ark 16 and mono -> Spleen 8x16. Step 2 (Extra large) maps
+// ark10 -> Ark 16, ark12 and ark16 -> Spleen 12x24 and mono -> Spleen 12x24.
+// Applies to the current font immediately and to every later
+// set_font_size call. Values outside 0..2 are clamped.
+// @param step 0 Normal, 1 Large, 2 Extra large
 // @end
-LUA_FUNCTION(l_display_set_text_large) {
-    bool large = lua_toboolean(L, 1);
-    if (display) display->setTextLarge(large);
+LUA_FUNCTION(l_display_set_text_step) {
+    int step = (int)luaL_optinteger(L, 1, 0);
+    if (display) display->setTextStep(step);
     return 0;
 }
 
-// @lua ez.display.is_text_large() -> boolean
-// @brief True while the Large text font table is active
+// @lua ez.display.get_text_step() -> integer
+// @brief Active text step (0 Normal, 1 Large, 2 Extra large)
 // @end
-LUA_FUNCTION(l_display_is_text_large) {
-    lua_pushboolean(L, display && display->isTextLarge());
+LUA_FUNCTION(l_display_get_text_step) {
+    lua_pushinteger(L, display ? display->textStep() : 0);
     return 1;
 }
 
@@ -3489,8 +3491,8 @@ static const luaL_Reg display_funcs[] = {
     {"set_brightness",    l_display_set_brightness},
     {"set_font_size",     l_display_set_font_size},
     {"set_font_style",    l_display_set_font_style},
-    {"set_text_large",    l_display_set_text_large},
-    {"is_text_large",     l_display_is_text_large},
+    {"set_text_step",     l_display_set_text_step},
+    {"get_text_step",     l_display_get_text_step},
     {"draw_text",         l_display_draw_text},
     {"draw_text_bg",      l_display_draw_text_bg},
     {"draw_text_shadow",  l_display_draw_text_shadow},

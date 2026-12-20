@@ -267,7 +267,12 @@ function screen._draw_toast(d)
     local fh = theme.font_height()
     local pad = 4
     local has_body = t.body and t.body ~= ""
-    local h = has_body and (fh * 2 + pad * 3) or (fh + pad * 2)
+    local has_action = t.action and t.action.label
+    -- Title, optional body and optional action hint each get their own
+    -- row so none overlap at any font height.
+    local rows = 1 + (has_body and 1 or 0) + (has_action and 1 or 0)
+    local h = fh * rows + pad * (rows + 1)
+    if rows == 1 then h = fh + pad * 2 end
     if h < TOAST_HEIGHT_DEFAULT then h = TOAST_HEIGHT_DEFAULT end
     local y = theme.STATUS_H + 2
     local w = theme.SCREEN_W - 8
@@ -283,9 +288,14 @@ function screen._draw_toast(d)
 
     local tx = x + 8
     local ty = y + pad
-    d.draw_text(tx, ty, t.title, theme.color("TEXT"))
+    -- Long peer-supplied titles/bodies are cut with an ellipsis so they
+    -- never run past the sheet, whatever the text size.
+    local text_util = require("ezui.text")
+    local max_tw = w - 16
+    d.draw_text(tx, ty, text_util.truncate(t.title, max_tw), theme.color("TEXT"))
     if has_body then
-        d.draw_text(tx, ty + fh + 2, t.body, theme.color("TEXT_MUTED"))
+        d.draw_text(tx, ty + fh + 2, text_util.truncate(t.body, max_tw),
+            theme.color("TEXT_MUTED"))
     end
 
     -- Action hint on the right edge so the user knows the toast is
@@ -579,6 +589,7 @@ function screen.push(inst)
     if current then current._saved_focus = focus.index end
 
     table.insert(screen.stack, inst)
+    theme.sync_text_size(inst._def and inst._def.fixed_text)
 
     -- Reset focus for new screen
     focus.chain = {}
@@ -613,6 +624,7 @@ function screen.pop()
         focus.chain = {}
         focus.index = 0
         focus.editing = false
+        theme.sync_text_size(current._def and current._def.fixed_text)
         if current.on_enter then current:on_enter() end
         current:_rebuild()
         if restore_focus and current._saved_focus and #focus.chain > 0 then
@@ -649,6 +661,16 @@ end
 --- @function depth()
 function screen.depth()
     return #screen.stack
+end
+
+--- Rebuild and re-measure every screen on the stack. Needed after the text
+--- size changes: each tree caches measured heights from the old fonts.
+--- @function rebuild_all()
+function screen.rebuild_all()
+    for _, inst in ipairs(screen.stack) do
+        if inst._rebuild then inst:_rebuild() end
+    end
+    screen.dirty = true
 end
 
 --- Invalidate.

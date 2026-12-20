@@ -5,7 +5,7 @@ local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 
-local Minesweeper = { title = "Minesweeper", fullscreen = true }
+local Minesweeper = { title = "Minesweeper", fixed_text = true, fullscreen = true }
 
 -- Game constants
 local COLS, ROWS = 16, 10
