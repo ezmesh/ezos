@@ -96,8 +96,9 @@ struct TimerEntry {
     bool active;
 };
 
-// Simple timer pool (limited number of active timers)
-static constexpr int MAX_TIMERS = 16;
+// Boot services plus desktop animation can exceed 16 slots on paired devices.
+// Keep headroom for transient callbacks and screen-local intervals.
+static constexpr int MAX_TIMERS = 32;
 static TimerEntry timers[MAX_TIMERS];
 static int nextTimerId = 1;
 // timerLuaState uses LUA_STATE macro (main state) to avoid dangling pointers
@@ -152,6 +153,7 @@ LUA_FUNCTION(l_system_delay) {
 
 // @lua ez.system.set_timer(ms, callback) -> integer
 // @brief Schedule a one-shot callback
+// @description Shares a pool of 32 active timers with set_interval; raises an error when full.
 // @param ms Delay before callback fires
 // @param callback Function to call
 // @return Timer ID for cancellation
@@ -194,6 +196,7 @@ LUA_FUNCTION(l_system_set_timer) {
 
 // @lua ez.system.set_interval(ms, callback) -> integer
 // @brief Schedule a repeating callback
+// @description Shares a pool of 32 active timers with set_timer; raises an error when full.
 // @param ms Interval between calls (minimum 10ms)
 // @param callback Function to call repeatedly
 // @return Timer ID for cancellation

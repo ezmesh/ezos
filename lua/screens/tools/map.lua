@@ -148,7 +148,7 @@ end
 -- polyline tail extends in step with the recorder's sampling cadence.
 function Map:update()
     local s = self._state
-    if gps_track.is_active() then
+    if gps_track.is_active() or require("services.live_location").accept_incoming() then
         local now = ez.system.millis()
         if (now - (self._last_track_tick or 0)) > 1000 then
             self._last_track_tick = now
@@ -287,6 +287,14 @@ end
 function Map:menu()
     local notifications = require("services.notifications")
     local items = {}
+    items[#items + 1] = {
+        title = "Live location",
+        subtitle = "Start or stop sharing with selected recipients",
+        on_press = function()
+            local def = require("screens.tools.live_location")
+            screen_mod.push(screen_mod.create(def, def.initial_state()))
+        end,
+    }
 
     items[#items + 1] = {
         title    = "Set as broadcast home",
@@ -599,12 +607,15 @@ local function gather_peers()
     local show_contact = pref_on(PEER_PREF_CONTACTS,  true)
     local show_all     = pref_on(PEER_PREF_ALL_CHAT,  false)
     local show_stale   = pref_on(PEER_PREF_STALE,     false)
-    if not (show_infra or show_contact or show_all) then return {} end
+    local live = require("services.live_location").peers()
+    if not (show_infra or show_contact or show_all) then return live end
+    local live_keys = {}
+    for _, p in ipairs(live) do if p.pub_key_hex then live_keys[p.pub_key_hex] = true end end
 
     local nodes = ez.mesh.get_nodes() or {}
     local out = {}
     for _, n in ipairs(nodes) do
-        if n.has_location then
+        if n.has_location and not live_keys[n.pub_key_hex] then
             local age = n.age_seconds or 0
             local stale = age > STALE_DIM_AGE
             local ancient = age > STALE_HIDE_AGE
@@ -631,6 +642,7 @@ local function gather_peers()
             end
         end
     end
+    for _, p in ipairs(live) do out[#out+1] = p end
     -- Chat first, infrastructure last -- the more important pin paints on top.
     table.sort(out, function(a, b) return (a.role or 0) < (b.role or 0) end)
     return out
@@ -678,6 +690,9 @@ local function make_peers_overlay()
                     -- labels from crowding the pin at typical zooms.
                     local label = peer.name
                     if #label > 10 then label = label:sub(1, 10) end
+                    if peer.live_age then
+                        label = label .. (peer.channel and " group " or " live ") .. math.floor(peer.live_age/60) .. "m"
+                    end
                     theme.set_font("ark10")
                     local tw = theme.text_width(label)
                     local lx = math.floor(px - tw / 2)

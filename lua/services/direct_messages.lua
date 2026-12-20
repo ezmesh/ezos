@@ -326,6 +326,10 @@ local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
         candidate_pub_key_hex, text, sender_name)
 
     if not handled then
+        handled = require("services.live_location").receive(text, { key = candidate_pub_key_hex, name = sender_name })
+    end
+
+    if not handled then
         local msg = {
             sender_key  = candidate_pub_key_hex,
             sender_name = sender_name,
@@ -940,6 +944,12 @@ function dm.init()
                                             candidate.pub_key_hex, text, sender_name) then
                                         handled_as_meta = true
                                     end
+                                end
+
+                                if not handled_as_meta then
+                                    handled_as_meta = require("services.live_location").receive(text, {
+                                        key = candidate.pub_key_hex, name = sender_name,
+                                    })
                                 end
 
                                 if not handled_as_meta then

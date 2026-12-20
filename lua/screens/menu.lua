@@ -80,6 +80,8 @@ local CATEGORIES = {
         label = "Tools",
         title = "Tools",
         entries = {
+            { title = "Live location", subtitle = "Share GPS with selected recipients",
+              icon = "map", mod = "screens.tools.live_location" },
             { title = "Clock", subtitle = "Timers, stopwatch and daily alarms",
               icon = "bell", mod = "screens.tools.clock" },
             { title = "Search", subtitle = "Find contacts, messages, settings",
