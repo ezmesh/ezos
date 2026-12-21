@@ -800,6 +800,20 @@ std::pair<bool, bool> onPacket(const ParsedPacket& in) {
                 }
             }
             return {false, false};
+        case PayloadType::MULTIPART:
+            // [remaining:4 | type:4][inner]; only multipart ACKs are
+            // sent upstream (Mesh.cpp onRecvPacket, sendAckTo).
+            if (in.payloadLen >= 5 && (in.payload[0] & 0x0F) == PayloadType::ACK) {
+                uint32_t ack;
+                memcpy(&ack, in.payload + 1, 4);
+                for (auto& e : g_acks) {
+                    if (e.used && e.ack == ack) {
+                        handleAck(ack);
+                        return {true, false};
+                    }
+                }
+            }
+            return {false, false};
         case PayloadType::REQ:
             return {onEzReq(in), false};
         case PayloadType::GRP_TXT:
