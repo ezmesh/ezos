@@ -647,6 +647,11 @@ void Radio::updateRxActivityTimeouts() {
     _maxPayloadMillis = (payload_us + 999) / 1000;
 }
 
+uint32_t Radio::getEstAirtimeFor(size_t len) {
+    if (!_initialized || !_radio) return 0;
+    return (uint32_t)(_radio->getTimeOnAir(len) / 1000);
+}
+
 bool Radio::isReceivingPacket() {
     if (!_initialized || !_receiving || _transmitting) return false;
     const uint32_t clearMask = RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED |

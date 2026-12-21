@@ -1706,9 +1706,30 @@ or T-Deck drivers. Build-flag seams: `EZ_BOARD_HELTEC_V3` (LoRa pins +
 1.8 V TCXO in `config.h`), `EZ_NO_LUA` (drops the `radio/raw_rx` bus
 post in `meshcore.cpp`), `EZ_NO_SD` (node store uses NVS only).
 `MeshCore::setRepeaterMode(true)` enables a 128-entry seen-table
-(SHA-256 of payload type + payload), DIRECT relaying (strip own hash,
-retransmit) and the repeater role (0x02) in ADVERTs; it is off on the
-T-Deck. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
+(SHA-256 of payload type + payload; TRACE and DIRECT packets also mix in
+the hop count, so each hop of a DIRECT route is a separate entry), DIRECT
+relaying and the repeater role (0x02) in ADVERTs; it is off on the
+T-Deck unless its charging repeater is active.
+
+Forwarding policy (`src/mesh/relay_policy.h`, pure, host test
+`sh tools/tests/mesh_relay/run.sh` in pr-build), ported from upstream
+simple_repeater (file:line references in the header): FLOOD repeats wait
+a random 0..5 x airtime x `txDelayFactor` (0.5), DIRECT forwards 0..5 x
+airtime x `directTxDelayFactor` (0.3), airtime from
+`Radio::getEstAirtimeFor()`, RNG `esp_random()`. A FLOOD is not repeated
+past the hop limits (all 64, unscoped / transport code 0 64, ADVERT 8)
+or when loop detection (default minimal: our hash already 4x / 2x / 1x
+in a 1 / 2 / 3-byte path) fires; in repeater mode the older "our hash is
+in the path" drop is skipped. DIRECT: only the named next hop forwards,
+once (`_fwdSeen`, upstream key); ACKs are re-sent as plain DIRECT ACKs, a
+multipart ACK is unwrapped and delayed (remaining+1) x 300 ms, other
+multiparts are dropped. TRACE: the route sits in the payload
+(`[tag:4][auth:4][flags:1][hashes]`, hash size 1 << (flags & 3)); the
+relay named at offset hops << size appends SNR x 4 to the path and
+forwards; a TRACE at its end is handled locally. Home-node UART:
+`txdelay`, `dtxdelay`, `floodmax <all> <unscoped> <advert>`,
+`loopdetect off|minimal|moderate|strict` (NVS `txdelay`, `dtxdelay`,
+`floodmax`, `loopdet`); `status` prints the `relay` line. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
 
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
@@ -1899,7 +1920,7 @@ TRANSPORT_FLOOD follow the wildcard; other codes must match a region
 with flood allowed. The default scope is added to the table. Home node
 UART: `region [put|remove|allowf|denyf|default]`, NVS `regions` /
 `scope`. Not ported: private `$` regions (upstream keystore is a stub),
-region hierarchy/home region, the `flood.max.unscoped` hop limits,
+region hierarchy/home region,
 TRANSPORT_DIRECT origination and the companion `CMD_SET_FLOOD_SCOPE`
 override. Host test: `sh tools/tests/region_scope/run.sh`.
 

@@ -163,6 +163,113 @@ void cmdPathHash(const char* args) {
     Serial.printf(ok ? "ok pathhash=%d (saved)\n" : "err pathhash must be 1..3\n", n);
 }
 
+const char* loopDetectName(relay::LoopDetect m) {
+    switch (m) {
+        case relay::LoopDetect::Off: return "off";
+        case relay::LoopDetect::Moderate: return "moderate";
+        case relay::LoopDetect::Strict: return "strict";
+        default: return "minimal";
+    }
+}
+
+bool parseLoopDetect(const String& v, relay::LoopDetect& out) {
+    if (v == "off") out = relay::LoopDetect::Off;
+    else if (v == "minimal") out = relay::LoopDetect::Minimal;
+    else if (v == "moderate") out = relay::LoopDetect::Moderate;
+    else if (v == "strict") out = relay::LoopDetect::Strict;
+    else return false;
+    return true;
+}
+
+// Delay factors are stored as strings ("0.5"); upstream accepts 0..2.
+bool parseDelayFactor(const String& v, float& out) {
+    if (v.length() == 0) return false;
+    float f = v.toFloat();
+    if (f == 0.0f && v != "0" && !v.startsWith("0.")) return false;
+    if (f < 0.0f || f > 2.0f) return false;
+    out = f;
+    return true;
+}
+
+// `txdelay [f]` / `dtxdelay [f]`: upstream `set txdelay` / `set direct.txdelay`.
+void cmdDelay(const char* args, bool direct) {
+    const char* name = direct ? "dtxdelay" : "txdelay";
+    if (!g_mesh) return;
+    relay::Policy& pol = g_mesh->relayPolicy();
+    float& field = direct ? pol.directTxDelayFactor : pol.txDelayFactor;
+    String v = args; v.trim();
+    if (v.length() == 0) {
+        Serial.printf("%s %.2f\n", name, field);
+        return;
+    }
+    float f;
+    if (!parseDelayFactor(v, f)) {
+        Serial.printf("err usage: %s <factor 0..2>\n", name);
+        return;
+    }
+    field = f;
+    Serial.printf(putString(name, String(f, 2)) ? "ok %s=%.2f (saved)\n" : "err %s=%.2f not saved\n", name, f);
+}
+
+// `floodmax [all unscoped advert]`: upstream flood.max / flood.max.unscoped /
+// flood.max.advert. Stored as "all,unscoped,advert" in NVS "floodmax".
+void cmdFloodMax(const char* args) {
+    if (!g_mesh) return;
+    relay::Policy& pol = g_mesh->relayPolicy();
+    String v = args; v.trim();
+    if (v.length() == 0) {
+        Serial.printf("floodmax all=%u unscoped=%u advert=%u\n", (unsigned)pol.floodMax,
+                      (unsigned)pol.floodMaxUnscoped, (unsigned)pol.floodMaxAdvert);
+        return;
+    }
+    int a = -1, u = -1, ad = -1;
+    if (sscanf(v.c_str(), "%d %d %d", &a, &u, &ad) != 3 || a < 0 || a > 64 || u < 0 || u > 64 ||
+            ad < 0 || ad > 64) {
+        Serial.println("err usage: floodmax <all> <unscoped> <advert> (0..64 hops each)");
+        return;
+    }
+    pol.floodMax = (uint8_t)a;
+    pol.floodMaxUnscoped = (uint8_t)u;
+    pol.floodMaxAdvert = (uint8_t)ad;
+    bool ok = putString("floodmax", String(a) + "," + String(u) + "," + String(ad));
+    Serial.println(ok ? "ok floodmax saved" : "err floodmax not saved");
+}
+
+void cmdLoopDetect(const char* args) {
+    if (!g_mesh) return;
+    relay::Policy& pol = g_mesh->relayPolicy();
+    String v = args; v.trim();
+    if (v.length() == 0) {
+        Serial.printf("loopdetect %s\n", loopDetectName(pol.loopDetect));
+        return;
+    }
+    relay::LoopDetect m;
+    if (!parseLoopDetect(v, m)) {
+        Serial.println("err usage: loopdetect off|minimal|moderate|strict");
+        return;
+    }
+    pol.loopDetect = m;
+    bool ok = putString("loopdet", v);
+    Serial.printf("%s loopdetect=%s\n", ok ? "ok" : "err (not saved)", v.c_str());
+}
+
+void loadRelayPolicy(Preferences& prefs) {
+    relay::Policy& pol = g_mesh->relayPolicy();
+    float f;
+    if (parseDelayFactor(prefs.getString("txdelay", ""), f)) pol.txDelayFactor = f;
+    if (parseDelayFactor(prefs.getString("dtxdelay", ""), f)) pol.directTxDelayFactor = f;
+    int a, u, ad;
+    String fm = prefs.getString("floodmax", "");
+    if (sscanf(fm.c_str(), "%d,%d,%d", &a, &u, &ad) == 3 && a >= 0 && a <= 64 && u >= 0 &&
+            u <= 64 && ad >= 0 && ad <= 64) {
+        pol.floodMax = (uint8_t)a;
+        pol.floodMaxUnscoped = (uint8_t)u;
+        pol.floodMaxAdvert = (uint8_t)ad;
+    }
+    relay::LoopDetect m;
+    if (parseLoopDetect(prefs.getString("loopdet", ""), m)) pol.loopDetect = m;
+}
+
 void printHelp() {
     Serial.println("commands:");
     Serial.println("  wifi <ssid> <pass>   save WiFi and connect (quote SSIDs with spaces)");
@@ -174,6 +281,10 @@ void printHelp() {
     Serial.println("  rfmute on|off        ignore RF receptions (bench test, saved)");
     Serial.println("  repeat on|off        enable / disable repeating (saved)");
     Serial.println("  pathhash [1-3]       path hash bytes for packets we originate (saved)");
+    Serial.println("  txdelay [f]          flood repeat delay factor, 0..2 (saved, default 0.5)");
+    Serial.println("  dtxdelay [f]         direct forward delay factor, 0..2 (saved, default 0.3)");
+    Serial.println("  floodmax [a u ad]    flood hop limits all/unscoped/advert (saved, 64 64 8)");
+    Serial.println("  loopdetect [mode]    off|minimal|moderate|strict (saved, default minimal)");
     Serial.println("  region               list flood regions and the default scope");
     Serial.println("  region put|remove <name>   add / delete a region (saved)");
     Serial.println("  region allowf|denyf <name|*>  allow / deny flood forwarding (saved)");
@@ -313,6 +424,11 @@ void cmdStatus() {
         Serial.printf("radio freq=%.3f bw=%.1f sf=%u cr=%u pathhash=%u\n", rc.frequency, rc.bandwidth,
                       (unsigned)rc.spreadingFactor, (unsigned)rc.codingRate,
                       (unsigned)g_mesh->getOriginHashSize());
+        const relay::Policy& pol = g_mesh->relayPolicy();
+        Serial.printf("relay txdelay=%.2f dtxdelay=%.2f floodmax=%u/%u/%u loopdetect=%s\n",
+                      pol.txDelayFactor, pol.directTxDelayFactor, (unsigned)pol.floodMax,
+                      (unsigned)pol.floodMaxUnscoped, (unsigned)pol.floodMaxAdvert,
+                      loopDetectName(pol.loopDetect));
         printRegions();
     }
     homeadmin::printAdmins();
@@ -332,6 +448,10 @@ void handleLine(char* line) {
     else if (cmd == "repeat") cmdOnOff(args, "repeat", setRepeat);
     else if (cmd == "region") cmdRegion(args);
     else if (cmd == "pathhash") cmdPathHash(args);
+    else if (cmd == "txdelay") cmdDelay(args, false);
+    else if (cmd == "dtxdelay") cmdDelay(args, true);
+    else if (cmd == "floodmax") cmdFloodMax(args);
+    else if (cmd == "loopdetect") cmdLoopDetect(args);
     else if (cmd == "pair") cmdPair(args);
     else if (cmd == "oled") cmdOled(args);
     else if (cmd == "admins") homeadmin::printAdmins();
@@ -409,6 +529,7 @@ void begin(MeshCore* mesh) {
                 loadRegions(prefs.getString("regions", ""));
                 String sc = prefs.getString("scope", "nl");
                 mesh->setDefaultScope(sc == "*" ? "" : sc.c_str());
+                loadRelayPolicy(prefs);
             }
             String tx = prefs.getString("txpower", "");
             if (mesh && tx.length() > 0) {

@@ -102,6 +102,11 @@ jobs:
       - name: Test on-air timestamp source
         run: sh tools/tests/wire_clock/run.sh
 
+      - name: Test mesh relay policy and home-node protocols
+        run: |
+          sh tools/tests/mesh_relay/run.sh
+          sh tools/tests/home_link/run.sh
+
       - name: Build firmware
         env:
           PIO_ENV: ${{ matrix.env }}
