@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 seconds=${1:-60}
 shift || true
 targets=("$@")
-[ ${#targets[@]} -eq 0 ] && targets=(packet advert node_store remote rle datagram lua_bindings)
+[ ${#targets[@]} -eq 0 ] && targets=(packet advert node_store remote remote_wifi rle datagram lua_bindings)
 status=0
 for target in "${targets[@]}"; do
     # Lua inputs are op streams; long ones add runtime, not coverage.
