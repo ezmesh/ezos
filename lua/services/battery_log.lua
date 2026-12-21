@@ -37,8 +37,11 @@ local state = {
     error = nil,
 }
 
+-- os.time() throws when the clock is past what a 32-bit lua_Integer
+-- holds (2038), so a bogus clock counts as unset instead of failing.
 local function clock_set()
-    return os.time() >= 1577836800  -- 2020-01-01
+    local ok, t = pcall(os.time)
+    return ok and t >= 1577836800  -- 2020-01-01
 end
 
 local function ascii(s)

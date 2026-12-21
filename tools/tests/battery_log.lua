@@ -21,4 +21,30 @@ assert(blog.unplug_index(log.rows) == nil)  -- no usb column: last row still cha
 u.rows[4].usb = 1
 assert(blog.unplug_index(u.rows) == nil)
 assert(blog.unplug_index({}) == 1)
+
+-- A clock past 2038 makes os.time() throw on 32-bit Lua builds; start()
+-- runs inside boot and must treat that clock as unset instead of failing.
+local written = {}
+ez.storage = {
+    is_sd_available = function() return true end,
+    mkdir = function() end,
+    list_dir = function() return { { name = 'n3-abc.csv' } } end,
+    append_file = function(path, text) written[#written + 1] = path; return true end,
+    get_pref = function(_, d) return d end,
+}
+ez.system = {
+    millis = function() return 5000 end,
+    get_firmware_info = function() return { version = '1', build_sha = 'abcdef0123' } end,
+    set_interval = function() return 1 end,
+    cancel_timer = function() end,
+}
+package.loaded['ezui.screen'] = { idle_stage = 0 }
+package.loaded['services.power'] = {}
+local real_time = os.time
+os.time = function() error('time result cannot be represented in this installation') end
+blog.start()
+os.time = real_time
+assert(blog.current_path() == '/sd/batlog/n4-abcdef0.csv', blog.current_path())
+assert(blog.status().rows == 1)
+blog.stop()
 print('battery_log: ok')

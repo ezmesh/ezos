@@ -358,6 +358,16 @@ Services init in order in `lua/boot.lua`:
     `away` when WiFi drops, and mailbox collection. See the Home node
     section.
 
+Each service is started through `start_service(name, fn)` in `boot.lua`,
+which pcalls the require and the init and logs failures (also kept in
+`_G._BOOT_SVC_ERRORS`), so one broken service never leaves the device on
+the boot splash. Add new services the same way.
+
+Clock range: `lua_Integer` is 32-bit, so `os.time()` throws for any clock
+past 2038-01-19. Every clock-set path (GPS sync, `ez.system.set_time`)
+rejects years outside 2024/2020..2037, and `setup()` clears an
+out-of-range RTC clock to unset at boot.
+
 After services start: `migrations.run()` runs version migrations, then
 `ntp` kicks a sync. `packages.init()` (see "Packages" below) runs
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
