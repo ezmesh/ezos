@@ -1101,20 +1101,24 @@ LUA_FUNCTION(l_system_set_cpu_scaling) {
     return 0;
 }
 
-// @lua ez.system.set_light_sleep(allowed)
-// @brief Allow the main loop to light-sleep between deadlines
-// @description Called by ezui.screen while the `light_sleep` pref is on and
-// the panel is off (idle stage 3) with GPS, audio and recording idle. The
-// loop then light-sleeps instead of blocking, except while USB is connected
-// to a host, WiFi is on or the radio is transmitting. Wake sources: timer,
-// SX1262 DIO1, touch INT, trackball. The keyboard has no interrupt line and
-// is polled after each timed wake (at most 10 ms).
+// @lua ez.system.set_light_sleep(allowed, max_wait_ms)
+// @brief Allow automatic light sleep between main-loop deadlines
+// @description Called by ezui.screen while the `light_sleep` pref is on,
+// GPS is off and no wakelock is held; the screen may be on. Inside the
+// window the chip light-sleeps whenever both cores idle, except while USB
+// is connected to a host, WiFi is on, the radio is transmitting or audio
+// is playing. Wake sources: timer, SX1262 DIO1, touch INT, trackball. The
+// keyboard has no interrupt line and is polled after each timed wake, so
+// max_wait_ms bounds the added key latency.
 // @param allowed  true inside an allowed window, false to stop sleeping
+// @param max_wait_ms  Longest single wait (10..100, default 20)
 // @example
-// ez.system.set_light_sleep(false)
+// ez.system.set_light_sleep(true, 20)
 // @end
 LUA_FUNCTION(l_system_set_light_sleep) {
-    loop_pacer::setLightSleepWindow(lua_toboolean(L, 1));
+    lua_Integer maxMs = luaL_optinteger(L, 2, loop_pacer::kSleepMaxMs);
+    if (maxMs < 0) maxMs = 0;
+    loop_pacer::setLightSleepWindow(lua_toboolean(L, 1), uint32_t(maxMs));
     return 0;
 }
 

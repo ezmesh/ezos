@@ -35,7 +35,7 @@ local function ladder_prefs(now)
         _ladder.timeout = tonumber(ez.storage.get_pref("ss_timeout", 0)) or 0
         _ladder.autodim = (ez.storage.get_pref("ss_autodim", "1") == "1")
         _ladder.off_delay = tonumber(ez.storage.get_pref("disp_off_delay", 5)) or 5
-        _ladder.light_sleep = ez.storage.get_pref("light_sleep", "0") == "1"
+        _ladder.light_sleep = ez.storage.get_pref("light_sleep", "1") == "1"
     end
     return _ladder
 end
@@ -1271,21 +1271,25 @@ function screen.update()
         end
     end
 
-    -- Light sleep (issue #309, pref `light_sleep`, default off) is only
-    -- offered while the panel is off: LEDC backlight PWM stops in light
-    -- sleep, so at any brightness other than 0 the panel would flicker.
-    -- GPS UART data and audio would also be lost while asleep.
+    -- Auto light sleep (issue #309, pref `light_sleep`, default on), also
+    -- with the screen on: the backlight PWM keeps running in light sleep.
+    -- Not while GPS is on (its UART data would be lost while asleep) or a
+    -- wakelock is held. C++ further blocks it while USB is connected to a
+    -- host, WiFi is on, the radio transmits or audio plays. The wait cap is
+    -- the added key latency (the keyboard has no wake line): 20 ms with the
+    -- panel on, 50 ms with it off.
     do
         local want = false
-        if panel_off and _ladder.light_sleep then
+        if _ladder.light_sleep then
             local gps = mod("services.gps")
-            want = not (gps and gps.is_enabled())
-                and not (ez.audio and ez.audio.is_playing and ez.audio.is_playing())
-                and not _wakelocks_held()
+            want = not (gps and gps.is_enabled()) and not _wakelocks_held()
         end
-        if want ~= screen._light_sleep and ez.system.set_light_sleep then
+        local cap = panel_off and 50 or 20
+        if (want ~= screen._light_sleep or cap ~= screen._light_sleep_cap)
+                and ez.system.set_light_sleep then
             screen._light_sleep = want
-            ez.system.set_light_sleep(want)
+            screen._light_sleep_cap = cap
+            ez.system.set_light_sleep(want, cap)
         end
     end
 
