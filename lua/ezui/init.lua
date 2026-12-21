@@ -105,7 +105,15 @@ local running = false
 -- Resolved once at ui.start() instead of a require() on every pass.
 local live_location, repeater
 local mesh_last = 0
-local mesh_interval = 50
+-- Mesh poll cadence. 50 ms normally; with the panel off (idle stage 3)
+-- once a second, which cuts the loop's wakes from ~34/s. Received
+-- packets don't wait for the poll: the radio interrupt ends the loop's
+-- wait (loop_pacer::wakeFromIsr), and while ez.mesh.has_pending() is true
+-- (RX waiting, TX queued or on air, rebroadcast scheduled) the fast
+-- cadence applies, so ACKs and relays keep their timing.
+local MESH_FAST_MS = 50
+local MESH_IDLE_MS = 1000
+local mesh_interval = MESH_FAST_MS
 local gc_last = 0
 local gc_interval = 2000
 
@@ -130,8 +138,10 @@ function ui.start(opts)
         live_location.update()
 
         -- Mesh networking update
-        if now - mesh_last >= mesh_interval then
-            if ez.mesh.is_initialized() then
+        local mesh_on = ez.mesh.is_initialized()
+        local pending = mesh_on and ez.mesh.has_pending and ez.mesh.has_pending()
+        if pending or now - mesh_last >= mesh_interval then
+            if mesh_on then
                 repeater.update()
                 ez.mesh.update()
             end
@@ -159,6 +169,12 @@ function ui.start(opts)
         -- keep the wait short; mesh housekeeping caps it at its interval.
         if _G.has_pending_coroutines and _G.has_pending_coroutines() then
             idle_ms = 0
+        end
+        if screen.idle_stage == 3 and not (mesh_on and ez.mesh.has_pending
+                and ez.mesh.has_pending()) then
+            mesh_interval = MESH_IDLE_MS
+        else
+            mesh_interval = MESH_FAST_MS
         end
         local mesh_wait = mesh_interval - (ez.system.millis() - mesh_last)
         if mesh_wait < 0 then mesh_wait = 0 end

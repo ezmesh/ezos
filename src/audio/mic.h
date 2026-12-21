@@ -41,6 +41,12 @@ struct MicSession;
 // (e.g. unpopulated board, wiring fault).
 bool probe();
 
+// Power the ES7210 down (analog front end, ADCs, clocks). No-op while a
+// recording or capture is active. Called once at boot so the codec does
+// not idle in its power-on state; every recording ends with the same
+// power-down.
+void power_down();
+
 // Start streaming PCM to `wav_path`. Path is a real filesystem path
 // (e.g. "/recordings/clip.wav" on the SD card mount). Returns the
 // session handle on success, nullptr if anything failed (I2C nack,

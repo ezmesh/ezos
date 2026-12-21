@@ -49,7 +49,7 @@ local function fire(title)
         ez.audio.play_tone(880, 1500)
     end
 end
---- Advance elapsed time, fire due timers and deliver daily alarms once per date. Called by init every 250 ms.
+--- Advance elapsed time, fire due timers and deliver daily alarms once per date. Called every 250 ms while a timer runs, else every second.
 --- @function tick()
 function M.tick()
     local ms = now()
@@ -91,7 +91,15 @@ function M.init()
         end
     end
     now()
-    ez.system.set_interval(250, M.tick)
+    -- 250 ms while a countdown runs (sub-second finish), otherwise once a
+    -- second, which is enough for minute alarms and saves loop wakes.
+    local function schedule()
+        ez.system.set_timer(#timers > 0 and 250 or 1000, function()
+            M.tick()
+            schedule()
+        end)
+    end
+    schedule()
     started = true
 end
 --- Format minutes since midnight m as HH:MM.

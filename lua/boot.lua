@@ -665,8 +665,10 @@ local function boot_sequence()
     -- Apply saved display settings
     local brightness = ez.storage.get_pref("screen_bright", 200)
     ez.display.set_brightness(brightness)
-    local kb_backlight = ez.storage.get_pref("kb_backlight", 0)
-    ez.keyboard.set_backlight(kb_backlight)
+    -- Keyboard light: off, then lit at the kb_backlight level with the
+    -- kb_bl_secs auto-off timer (ezui.screen.kb_light_wake).
+    ez.keyboard.set_backlight(0)
+    require("ezui.screen").kb_light_wake()
 
     -- Apply saved audio volume. The settings screen persists this pref
     -- when the slider moves, but the audio driver always boots at 100;

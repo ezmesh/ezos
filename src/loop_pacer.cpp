@@ -184,6 +184,14 @@ static volatile bool s_work = false;
 
 void noteWork() { s_work = true; }
 
+void IRAM_ATTR wakeFromIsr() {
+    s_work = true;
+    if (!s_loopTask) return;
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(s_loopTask, &woken);
+    if (woken) portYIELD_FROM_ISR();
+}
+
 bool takeWork() {
     bool w = s_work;
     s_work = false;

@@ -235,7 +235,12 @@ function MyScreen:handle_key(key) -- input not handled by focused nodes
 ### Main loop
 
 C++ `loop()` calls `_G.main_loop()` (set by `ui.start()`):
-1. Update mesh network (every 50ms via `ez.mesh.update()`).
+1. Update mesh network via `ez.mesh.update()`: every 50 ms, or every
+   1000 ms with the panel off (idle stage 3). The LoRa DIO1 interrupt
+   ends the loop wait (`loop_pacer::wakeFromIsr`), and while
+   `ez.mesh.has_pending()` is true (RX waiting, TX queued/on air,
+   rebroadcast scheduled) the mesh is polled every pass at the fast
+   cadence, so ACKs and relays keep their timing.
 2. Screen manager update (input + render at ~30 FPS).
 3. Incremental GC (every 2s).
 
@@ -639,6 +644,31 @@ node count and `direct_messages` unread, and a full-screen beam sweep every
 `wants_frame()` (2 fps idle, 15 fps while animating); `screen.update()` only
 sets `dirty` when it is due. Test: `require("ezui.screensaver").start()` /
 `.begin_sweep()` from the remote tool; any input stops it.
+
+### Idle power: panel sleep, keyboard light, codec
+
+- Idle stage 3 sleeps the ST7789 (`ez.display.set_sleep`, see Display
+  flush). The power service never sets the backlight while the ladder
+  is past stage 0; it only updates `screen._normal_brightness`, the
+  level the next wake restores.
+- Every Lua timer firing wakes the main loop. Periodic service timers
+  back off when idle: `services.clock` ticks at 250 ms only while a
+  countdown runs (else 1 s), `services.home_node` polls at 100 ms only
+  with a UDP socket open or a request pending (else 1 s). New periodic
+  timers should do the same.
+- At stage 3 the light-sleep wait cap is 100 ms (keyboard poll latency;
+  20 ms with the panel on).
+- Keyboard light: pref `kb_backlight` (0..255, default 0 = never lit) is
+  applied on input by `screen.kb_light_wake()` (called from
+  `notify_input`) and switched off `kb_bl_secs` seconds (default 10,
+  0 = stay lit) after the last input. The screensaver turns it off and
+  the input that dismisses it relights it.
+- The ES7210 mic codec is powered down at boot and after every recording
+  (`mic::codec_power_down`, from `i2s_rx_uninstall`). The speaker I2S
+  channel is disabled 1 s after the last write (#329).
+- GPS: GLL and VTG NMEA output is switched off on every receiver
+  power-up (`gps.trim_nmea()`); GGA/RMC/GSA/GSV stay. The MIA-M10Q
+  cannot track GLONASS at all, so there is nothing to disable there.
 
 ### Touch input and the screensaver wake gate
 

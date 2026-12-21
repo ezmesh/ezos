@@ -776,7 +776,17 @@ end
 function M.init()
     if poll_timer then return end
     load_nodes()
-    poll_timer = ez.system.set_interval(100, poll)
+    -- Poll every 100 ms while a UDP socket is open or a request waits
+    -- for its answer, otherwise once a second: each timer firing wakes
+    -- the main loop, which matters with the panel off.
+    local function schedule()
+        local fast = udp ~= nil or next(pending) ~= nil
+        poll_timer = ez.system.set_timer(fast and 100 or 1000, function()
+            poll()
+            schedule()
+        end)
+    end
+    schedule()
     -- Debounced: an import can fire contacts/changed many times.
     local sync_timer = nil
     ez.bus.subscribe("contacts/changed", function()
