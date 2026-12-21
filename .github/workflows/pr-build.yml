@@ -89,6 +89,7 @@ jobs:
           tools/bin/lua32 tools/tests/live_location.lua
 
           tools/bin/lua32 tools/tests/navigation.lua
+          tools/bin/lua32 tools/tests/chat_ascii.lua
 
       - name: Test encrypted history format and tier merge
         run: |
