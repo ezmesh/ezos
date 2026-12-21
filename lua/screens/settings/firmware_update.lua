@@ -121,6 +121,8 @@ local function fetch_manifest(self, tag)
 end
 
 function FirmwareUpdate:on_enter()
+    -- Bring WiFi back if the idle timeout turned it off (services.wifi_power).
+    require("services.wifi_power").need("fw_screen")
     if not self._sub then
         self._sub = ez.bus.subscribe("ota/progress", function(_topic, data)
             if type(data) ~= "table" then return end
@@ -145,6 +147,7 @@ function FirmwareUpdate:on_enter()
 end
 
 function FirmwareUpdate:on_exit()
+    require("services.wifi_power").release("fw_screen")
     if self._sub then
         ez.bus.unsubscribe(self._sub)
         self._sub = nil

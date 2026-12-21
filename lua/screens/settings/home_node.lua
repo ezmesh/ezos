@@ -35,6 +35,8 @@ function HomeNode:_set(t)
 end
 
 function HomeNode:on_enter()
+    -- Bring WiFi back if the idle timeout turned it off (services.wifi_power).
+    require("services.wifi_power").need("hn_screen")
     self._alive = true
     if self._sub then return end
     self._sub = ez.bus.subscribe("home_node/changed", function()
@@ -44,6 +46,7 @@ function HomeNode:on_enter()
 end
 
 function HomeNode:on_exit()
+    require("services.wifi_power").release("hn_screen")
     self._alive = false
     self._ota_poll = nil
     if self._sub then ez.bus.unsubscribe(self._sub); self._sub = nil end

@@ -25,6 +25,8 @@ Choose New daily alarm and enter local time as HH:MM (24-hour format).
 Up to eight alarms are saved across reboots. Select an alarm to toggle
 it on or off; its Delete row asks for confirmation.
 
+NTP is on by default and syncs the clock each time WiFi connects (turn it off under Settings -> Time -> NTP server).
+
 The clock must be set (GPS, NTP or Settings -> Time). Alarms fire once
 per local date during their chosen minute. They do not catch up on
 minutes missed while powered off or after a forward clock correction.

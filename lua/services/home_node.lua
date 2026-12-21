@@ -792,6 +792,14 @@ function M.set_away(away, cb, target)
     end
 end
 
+-- WiFi turned off by services.wifi_power's idle timeout is not "leaving
+-- home": skip the explicit away. Check-ins stop meanwhile, so the node's
+-- own 15-minute timeout still marks us away and starts mailboxing.
+local function wifi_idled()
+    local wp = package.loaded["services.wifi_power"]
+    return wp ~= nil and wp.is_idle_off()
+end
+
 local function heartbeat()
     if #nodes == 0 then return end
     local wifi = lan_ok()
@@ -799,7 +807,7 @@ local function heartbeat()
         if n.role ~= "a" then
             if wifi and n.ip then
                 set_away_one(n, false)
-            elseif was_wifi and not wifi then
+            elseif was_wifi and not wifi and not wifi_idled() then
                 -- Leaving home: say so over the mesh while still in range.
                 -- The node's 15-minute timeout covers the case where this
                 -- is lost.
