@@ -521,6 +521,17 @@ terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
 Settings -> Accessibility from anywhere. Remote-injected keys pass
 the trackball/touch gates, which is the documented USB recovery path.
 
+### Top-bar Wi-Fi indicator
+
+`screen.update_status()` (the once-per-second status tick, never the draw
+path) sets `screen.status.wifi_bars`: `nil` hides the glyph (radio off or
+idle), `0` means a connection attempt is running (`ez.wifi.get_status() ==
+"connecting"`), `1..3` means connected, from RSSI (> -60 dBm = 3, > -70 = 2,
+else 1). `dl.wifi(d, x, y, level)` draws the 14 x 10 px glyph (dot + two
+stepped arcs): lit parts in `TEXT`, unlit in `LINE`; level 0 draws all in
+`MUTED`. It sits left of the power tag / GPS / LIVE labels and right of the
+mesh count in `dl.draw_top_bar`.
+
 ### Power policy
 
 `services/power` polls `ez.system.get_battery_percent()` every 30 s and
