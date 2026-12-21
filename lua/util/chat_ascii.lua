@@ -1,9 +1,25 @@
 -- Display-only conversion: never apply to protocol headers or ACK inputs.
 local M = {}
---- Replace each byte outside printable ASCII with ?; nil becomes an empty string. Only use on display text.
+
+-- Common typographic characters (UTF-8 byte sequences) and their ASCII
+-- stand-ins. Applied before the catch-all so "a -- b" survives instead of
+-- turning into "a ??? b". Same set as settings/whats_new.
+local TYPOGRAPHIC = {
+    {"\xE2\x80\x94", "--"}, -- em-dash
+    {"\xE2\x80\x93", "-"},  -- en-dash
+    {"\xE2\x80\xA6", "..."},-- ellipsis
+    {"\xE2\x80\x98", "'"},  -- left single quote
+    {"\xE2\x80\x99", "'"},  -- right single quote
+    {"\xE2\x80\x9C", '"'},  -- left double quote
+    {"\xE2\x80\x9D", '"'},  -- right double quote
+    {"\xE2\x80\xA2", "*"},  -- bullet
+    {"\xC2\xB7", "*"},       -- middle dot
+}
+--- Map common typographic characters to ASCII, then replace each remaining byte outside printable ASCII with ?; nil becomes an empty string. Only use on display text.
 --- @function text(s)
 function M.text(s)
     if s == nil then return nil end
+    for _, r in ipairs(TYPOGRAPHIC) do s = s:gsub(r[1], r[2]) end
     return (s:gsub("[^ -~]", "?"))
 end
 --- Sanitize msg.sender_name and msg.text in place and return msg; do not use on binary protocol fields.

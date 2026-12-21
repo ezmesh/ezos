@@ -8,6 +8,8 @@ for i = 0, 255 do
     assert(clean:byte(i + 1) == ((i >= 32 and i <= 126) and i or 63))
 end
 assert(ascii.text(nil) == nil)
+assert(ascii.text('a \xE2\x80\x94 b \xE2\x80\x9Cq\xE2\x80\x9D it\xE2\x80\x99s\xE2\x80\xA6 \xC2\xB7') == 'a -- b "q" it\'s... *')
+assert(ascii.text('\xE2\x86\x92x') == '???x')
 
 -- Exercise the real channel receive callback, with only hardware/crypto mocked.
 local callback, event, plaintext
@@ -26,7 +28,7 @@ _G.ez = {
         is_initialized = function() return true end,
         get_nodes = function() return {{path_hash = 2, name = 'fallback\0'}} end,
     },
-    bus = { post = function(topic, msg) if topic == 'channel/message' then event = msg end end },
+    bus = { subscribe = function() end, post = function(topic, msg) if topic == 'channel/message' then event = msg end end },
 }
 local channels = require('services.channels')
 channels.init()
