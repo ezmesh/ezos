@@ -267,14 +267,7 @@ public:
     // Basic operations
     void clear();
     void flush();
-    // 0-255. Level 0 also puts the ST7789 to sleep (DISPOFF + SLPIN, the
-    // controller drops to a few uA); the next level > 0 wakes it
-    // (SLPOUT, 120 ms settle, DISPON) before the backlight comes back,
-    // so the user never sees the panel power up. flush() is skipped
-    // while asleep. Must be called from the loop task like every other
-    // display call (the SPI bus is shared with LoRa and SD).
-    void setBrightness(uint8_t level);
-    bool panelAsleep() const { return _panelAsleep; }
+    void setBrightness(uint8_t level);  // 0-255
 
     // SPI write clock: the MHz value requested (pref/build flag) and the
     // clock actually produced by the APB/n divider.
@@ -498,8 +491,6 @@ private:
     uint16_t* _shadow = nullptr;
     uint32_t _lastFullMs = 0;
     FlushStats _flushStats = {};
-    bool _panelAsleep = false;
-    uint32_t _sleptAtMs = 0;
     void pushBands(const Band* bands, int n);
     void pushBandsDMA(const Band* bands, int n);
     static constexpr int BOUNCE_PIXELS = TFT_WIDTH * 6;  // 3840 bytes each

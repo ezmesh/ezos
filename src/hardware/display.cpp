@@ -258,9 +258,6 @@ void Display::pushBandsDMA(const Band* bands, int n) {
 // than 60% of the screen, and every FULL_REFRESH_MS as a safety net in
 // case the panel ever gets out of step with the shadow.
 void Display::flush() {
-    // Asleep (backlight 0): nothing would be visible, so leave the SPI bus
-    // idle. setBrightness() invalidates the shadow on wake.
-    if (_panelAsleep) return;
     const uint32_t t0 = micros();
     const int W = TFT_WIDTH, H = TFT_HEIGHT;
     uint16_t* fb = (uint16_t*)_buffer.getBuffer();
@@ -343,31 +340,6 @@ void Display::flush() {
 }
 
 void Display::setBrightness(uint8_t level) {
-    if (level == 0) {
-        _lcd.setBrightness(0);
-        if (!_panelAsleep) {
-            _lcd.startWrite();
-            _lcd.writeCommand(0x28);  // DISPOFF
-            _lcd.endWrite();
-            _lcd.sleep();             // backlight 0 + SLPIN
-            _panelAsleep = true;
-            _sleptAtMs = millis();
-        }
-        return;
-    }
-    if (_panelAsleep) {
-        // ST7789: SLPOUT may not follow SLPIN within 120 ms.
-        uint32_t since = millis() - _sleptAtMs;
-        if (since < 120) delay(120 - since);
-        _lcd.getPanel()->setSleep(false);  // SLPOUT
-        delay(120);                   // supply and clocks settle
-        _lcd.startWrite();
-        _lcd.writeCommand(0x29);      // DISPON
-        _lcd.endWrite();
-        _panelAsleep = false;
-        // GRAM survives sleep, but push the next frame whole anyway.
-        _shadowValid = false;
-    }
     _lcd.setBrightness(level);
 }
 
