@@ -651,6 +651,11 @@ sets `dirty` when it is due. Test: `require("ezui.screensaver").start()` /
   flush). The power service never sets the backlight while the ladder
   is past stage 0; it only updates `screen._normal_brightness`, the
   level the next wake restores.
+- Every Lua timer firing wakes the main loop. Periodic service timers
+  back off when idle: `services.clock` ticks at 250 ms only while a
+  countdown runs (else 1 s), `services.home_node` polls at 100 ms only
+  with a UDP socket open or a request pending (else 1 s). New periodic
+  timers should do the same.
 - At stage 3 the light-sleep wait cap is 100 ms (keyboard poll latency;
   20 ms with the panel on).
 - Keyboard light: pref `kb_backlight` (0..255, default 0 = never lit) is
