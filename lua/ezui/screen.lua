@@ -1319,7 +1319,7 @@ function screen.update()
     do
         local ss3 = mod("ezui.screensaver")
         local ss_ok3 = ss3 ~= nil
-        if ss_ok3 and ss3.is_active() and ss3.wants_frame(ez.system.millis()) then
+        if ss_ok3 and not panel_off and ss3.is_active() and ss3.wants_frame(ez.system.millis()) then
             screen.dirty = true
         end
     end
@@ -1343,7 +1343,12 @@ function screen.update()
         local every = (inst._def and inst._def.update_ms) or screen.frame_interval
         wait = math.min(wait, every)
     end
-    local ss4 = mod("ezui.screensaver")
+    -- Not at stage 3: render() is skipped there, so the saver's next_due
+    -- never advances and next_frame_in() would report 0 on every pass,
+    -- spinning the loop flat out (no wait, no light sleep) with the
+    -- backlight off. That made panel-off draw more current than the
+    -- screensaver.
+    local ss4 = (not panel_off) and mod("ezui.screensaver") or nil
     if ss4 and ss4.next_frame_in then
         local w = ss4.next_frame_in(now)
         if w then wait = math.min(wait, w) end
