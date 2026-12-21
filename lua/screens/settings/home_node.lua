@@ -45,6 +45,7 @@ end
 
 function HomeNode:on_exit()
     self._alive = false
+    self._ota_poll = nil
     if self._sub then ez.bus.unsubscribe(self._sub); self._sub = nil end
 end
 
@@ -69,6 +70,80 @@ function HomeNode:_command(target, text, label)
         self:_set({ busy = false, message = msg })
         if status == hn.ST_OK then hn.refresh(nil, target) end
     end, target)
+end
+
+-- Polls the node's update state every few seconds while a check or
+-- download runs, so the progress line moves.
+function HomeNode:_poll_ota(target)
+    if self._ota_poll then return end
+    self._ota_poll = true
+    -- Bounded: a download takes a few minutes; give up after ~10 so a
+    -- node that never comes back does not keep the mesh busy.
+    local left = 150
+    local function tick()
+        left = left - 1
+        if not self._alive or not self._ota_poll or left <= 0 then self._ota_poll = nil return end
+        hn.update_status(function()
+            local n = hn.get_node(target)
+            local st = n and n.ota and n.ota.st
+            if st == "checking" or st == "downloading" or st == "rebooting" then
+                ez.system.set_timer(4000, tick)
+            else
+                self._ota_poll = nil
+                if st == nil then hn.refresh(nil, target) end
+            end
+        end, target)
+    end
+    ez.system.set_timer(2000, tick)
+end
+
+function HomeNode:_ota(target, action)
+    self:_set({ busy = action == "now" and "Starting update..." or "Checking..." })
+    hn.update_firmware(action, function(status, body)
+        self:_set({ busy = false, message = reason(status, body) })
+        if status == hn.ST_OK then self:_poll_ota(target) end
+    end, target)
+end
+
+local OTA_TEXT = {
+    idle = "Not checked yet", checking = "Checking...", uptodate = "Up to date",
+    available = "Update available", notnewer = "Published build is not newer",
+    downloading = "Downloading", rebooting = "Rebooting into new firmware",
+    error = "Update failed",
+}
+
+function HomeNode:_build_ota(c, node)
+    local o = node.ota
+    if not o then return end
+    local target = node.pub_hex
+    c[#c + 1] = heading("Firmware update")
+    local line = (OTA_TEXT[o.st] or o.st or "?")
+    if o.st == "downloading" and o.pct then line = line .. " " .. o.pct .. "%" end
+    if o.new and (o.st == "available" or o.st == "downloading" or o.st == "notnewer") then
+        line = line .. ": " .. o.new
+    end
+    if o.st == "error" and o.err then line = line .. ": " .. o.err end
+    c[#c + 1] = note(line .. " | channel " .. (o.ch or "?") ..
+        (o.rb == "1" and " | last update rolled back" or ""))
+    if node.role == "a" then
+        c[#c + 1] = note("Only the owner can update this node.")
+        return
+    end
+    local busy = o.st == "checking" or o.st == "downloading" or o.st == "rebooting"
+    if busy then return end
+    c[#c + 1] = ui.list_item({ title = "Check for update", on_press = function()
+        self:_ota(target, "check")
+    end })
+    if o.st == "available" then
+        c[#c + 1] = ui.list_item({ title = "Update now", subtitle = o.new,
+            on_press = function()
+                dialog.confirm({ title = "Update node?", message =
+                    "The node downloads the new build over WiFi, keeps repeating " ..
+                    "meanwhile, then reboots.", ok_label = "Update" }, function()
+                    self:_ota(target, "now")
+                end)
+            end })
+    end
 end
 
 function HomeNode:_discover()
@@ -233,6 +308,8 @@ function HomeNode:_build_node(state, c, node)
         end
         c[#c + 1] = note(line)
     end
+
+    self:_build_ota(c, node)
 
     c[#c + 1] = heading("Mailbox")
     c[#c + 1] = note(string.format("Stored messages: %s | away: %s",

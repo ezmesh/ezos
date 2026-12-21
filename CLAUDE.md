@@ -1121,7 +1121,9 @@ Pushes to `main` / `test` trigger `.github/workflows/main-artifacts.yml`
 
 - **build** (no secrets, `contents: read`): installs npm/pip/PlatformIO
   deps, builds firmware, and writes an unsigned `manifest.json` (SHA,
-  version, sha256, size, asset URL, plus `full_*` variants for the
+  version, sha256, size, asset URL, `home_*` fields for the Heltec
+  home-node app image `home-firmware.bin` (built in the same job with
+  `EZOS_VERSION` passed to `build_version.py`), plus `full_*` variants for the
   bootloader+partitions+app blob). On `main` it also runs `xtr-changelog
   release --execute --commit --tag` locally and hands the release commit
   + `vX.Y.Z` tag to the next job as a git bundle. On `test` the changelog
@@ -2006,8 +2008,32 @@ owner admin command / ADVERT. `collect [n]` body: `[remaining:2 LE]
 deletes and tells LAN peers. The T-Deck posts collected packets on
 `mesh/packet` (`from_mailbox = true`), so `direct_messages` decrypts
 them and sends the late ACK / PATH_RETURN.
+OTA (`src/home/home_ota.{h,cpp}`, manifest parsing and version
+ordering in the pure `src/home/ota_manifest.{h,cpp}`): the node reads
+the same signed `manifest.json` as the T-Deck from `rolling-<ch>` (NVS
+`ota_ch`, default `test`), verifies `manifest.json.sig` with
+`kOtaSigningPubkey` (`src/ota_pubkey.cpp` is in the env's
+`build_src_filter`), and installs `home_bin_url` only when it is newer:
+same SHA = up to date, else version core, else `built_at`; anything
+else (local builds) needs `force`. A core-0 task streams the image with
+`esp_ota_write` (HTTPS with `setInsecure`, trust from the signature;
+2 KiB buffer, no PSRAM on the Heltec), resumes stalls (20 s idle) with
+HTTP Range up to 6 attempts, checks `home_sha256`, sets the boot slot
+and reboots; the loop task keeps repeating meanwhile. CPU goes to
+160 MHz for the download. Rollback: the prebuilt bootloader has
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`; `verifyRollbackLater()` returns
+true so Arduino does not confirm the image, and `homeota::loop()` marks
+it valid after 60 s with the mesh up and WiFi connected (if configured),
+or rolls back after 10 min. A crash before that returns to the old slot
+via the bootloader. Triggers: UART `update [check|now [force]|channel
+main|test|auto on|off] [main|test]`, admin `update ...` (status for any
+admin, the rest owner-only; reply `fw= ch= st= pct= new= rb= auto= err=`,
+kept short for a mesh RESP), T-Deck Settings > Home node > Firmware
+update. `ota_auto = "1"` checks daily (never installs on its own). A
+USB upload rewrites otadata (boot_app0), so the node boots ota_0 again.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
-link frames, admin frames, `AdminList`, mailbox store and filter).
+link frames, admin frames, `AdminList`, mailbox store and filter, OTA
+manifest parsing and version ordering).
 
 ## MeshCore protocol reference
 

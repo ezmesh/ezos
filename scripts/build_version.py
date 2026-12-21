@@ -1,7 +1,8 @@
 # PlatformIO pre-build hook: stamp the firmware version and build id.
 #
 # EZOS_VERSION   release version. CI stamps the just-released version into
-#                platformio.ini's custom_version; local builds use the
+#                platformio.ini's custom_version (and passes it in the
+#                EZOS_VERSION env var, which takes precedence); local builds use the
 #                newest v* tag reachable from HEAD, else package.json.
 # EZOS_BUILD_SHA commit the build came from. CI passes the full SHA in the
 #                EZOS_BUILD_SHA env var (the firmware-update screen compares
@@ -29,7 +30,11 @@ def git(*args):
 
 build_sha = os.environ.get("EZOS_BUILD_SHA", "").strip()
 if build_sha:
-    version = env.GetProjectOption("custom_version", "") or "0.0.0"  # noqa: F821
+    # EZOS_VERSION wins over custom_version: only the t-deck-plus env has a
+    # custom_version line, and CI passes the same version to the home node
+    # build (heltec_v3_home) through this variable.
+    version = (os.environ.get("EZOS_VERSION", "").strip()
+               or env.GetProjectOption("custom_version", "") or "0.0.0")  # noqa: F821
 else:
     # The newest release whose code HEAD contains. Release tags sit on a
     # "[skip ci] chore(release)" commit that only lands on main, so instead of

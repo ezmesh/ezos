@@ -5,7 +5,8 @@ Usage: verify_release.py <artifacts-dir> <expected-tag>
 
 Checks that every asset the rolling-release workflows upload exists and is
 non-empty, that manifest.json names the expected tag, that its sizes and
-SHA-256 digests match firmware.bin / firmware-full.bin, and that
+SHA-256 digests match firmware.bin / firmware-full.bin / home-firmware.bin
+(the Heltec V3 home node image), and that
 manifest.json.sig verifies against the public key compiled into the
 firmware (kOtaSigningPubkey in src/ota_pubkey.cpp). A release that fails
 any of these would be refused by devices, so the workflow stops before
@@ -28,6 +29,7 @@ except ImportError:
 REQUIRED_ASSETS = (
     "firmware.bin",
     "firmware-full.bin",
+    "home-firmware.bin",
     "manifest.json",
     "manifest.json.sig",
     "versions.json",
@@ -95,6 +97,7 @@ def main(argv):
     for bin_name, size_key, sha_key, url_key in (
         ("firmware.bin", "size", "sha256", "bin_url"),
         ("firmware-full.bin", "full_size", "full_sha256", "full_bin_url"),
+        ("home-firmware.bin", "home_size", "home_sha256", "home_bin_url"),
     ):
         path = os.path.join(root, bin_name)
         if manifest.get(size_key) != os.path.getsize(path):

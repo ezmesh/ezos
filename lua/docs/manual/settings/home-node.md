@@ -59,6 +59,37 @@ Commands are encrypted and authenticated with your device's identity
 key and cannot be replayed. Over WiFi they use the LAN; otherwise they
 travel over the mesh, which is slower.
 
+## Firmware update
+
+The node can update itself over WiFi from the same release channels as
+the T-Deck (main or test, default test). The detail screen shows the
+node's update state under **Firmware update**:
+
+- **Check for update** makes the node fetch the signed release
+  manifest. "Update available" names the newer build.
+- **Update now** installs it. The node downloads the image while it
+  keeps repeating, shows the progress on its OLED, checks the image
+  against the signed manifest and reboots into it. A dropped download
+  resumes where it stopped.
+- If the new build does not start, or the node does not have its radio
+  and WiFi back within 10 minutes, the node returns to the previous
+  build on its own. The detail screen then says "last update rolled
+  back".
+
+Only the owner can check and install updates; admins see the state.
+On the node's serial console the same commands are:
+
+- `update` -- show the state
+- `update check [main|test]` -- check a channel
+- `update now [main|test] [force]` -- install; `force` also installs a
+  build that is not newer (or cannot be compared, like a local build)
+- `update channel main|test` -- set the default channel (saved)
+- `update auto on|off` -- check once a day (saved, off by default;
+  it never installs on its own)
+
+The node only installs images whose manifest is signed with the ezOS
+release key, so a network attacker cannot push their own firmware.
+
 ## Mailbox
 
 While you are away, the node stores DMs addressed to its owner from
