@@ -39,7 +39,9 @@ static void configurePm(bool low) {
     esp_pm_config_t pm = {};
     pm.max_freq_mhz = low ? kLowMhz : kHighMhz;
     pm.min_freq_mhz = kLowMhz;
-    pm.light_sleep_enable = false;
+    // Auto light sleep is always allowed in the config; whether it can
+    // happen is decided by s_noSleepLock (see wait()).
+    pm.light_sleep_enable = true;
     esp_err_t err = esp_pm_configure(&pm);
     if (err != ESP_OK) s_stats.pm_errors++;
 }
@@ -55,15 +57,40 @@ static void setLow(bool low) {
 }
 
 static volatile bool s_lsWindow = false;
+static volatile uint32_t s_lsMaxMs = kSleepMaxMs;
 static uint32_t s_ignoreUsbUntil = 0;
+static volatile uint32_t s_usbSeenMs = 0;
+static constexpr uint32_t kUsbHoldMs = 3000;
 
-void setLightSleepWindow(bool on) { s_lsWindow = on; }
+// NO_LIGHT_SLEEP lock. Held at all times except while the loop task is
+// blocked in wait() inside an allowed window, so auto light sleep only
+// happens when the wake pins are armed (and the trackball ISRs parked).
+static esp_pm_lock_handle_t s_noSleepLock = nullptr;
+
+void setLightSleepWindow(bool on, uint32_t maxWaitMs) {
+    s_lsWindow = on;
+    if (maxWaitMs < kMaxWaitMs) maxWaitMs = kMaxWaitMs;
+    if (maxWaitMs > 100) maxWaitMs = 100;
+    s_lsMaxMs = maxWaitMs;
+}
 void ignoreUsbFor(uint32_t ms) { s_ignoreUsbUntil = millis() + ms; }
 
 static bool lightSleepAllowed(uint32_t ms) {
-    if (!s_lsWindow || ms < kSleepMinMs) return false;
+    if (!s_lsWindow || !s_noSleepLock || ms < kSleepMinMs) return false;
     bool usbOverride = int32_t(s_ignoreUsbUntil - millis()) > 0;
-    if (!usbOverride && HWCDC::isConnected()) { s_stats.ls_usb++; return false; }
+    // HWCDC::isPlugged() (IDF SOF monitor) sees a host whether or not a
+    // port is open; isConnected() goes false when the remote tool closes
+    // the port. A short
+    // wake from light sleep can miss the SOFs of a host that is still
+    // attached, so a host counts as present for kUsbHoldMs after the last
+    // SOF or received byte; otherwise one sleep with a host attached
+    // (bench override, or a host plugged in while asleep) could keep the
+    // link down for good.
+    if (HWCDC::isPlugged()) s_usbSeenMs = millis();
+    if (!usbOverride && millis() - s_usbSeenMs < kUsbHoldMs) {
+        s_stats.ls_usb++;
+        return false;
+    }
     if (WiFi.getMode() != WIFI_MODE_NULL) { s_stats.ls_wifi++; return false; }
     if (radio && radio->isTransmitting()) { s_stats.ls_radio++; return false; }
     return true;
@@ -71,13 +98,17 @@ static bool lightSleepAllowed(uint32_t ms) {
 
 struct WakePin { int pin; int idleLevel; gpio_int_type_t restore; };
 
-// Light-sleep for up to `ms`. GPIO wakeup is level-triggered: each pin
-// wakes on the level opposite its idle level (-1 = whatever it reads now).
-// If a fixed-idle pin is away from its idle level, input or a radio event
-// is in progress and the loop just blocks instead. gpio_wakeup_disable() clears
-// the pin's interrupt type, so the edge interrupts that RadioLib and the
-// trackball ISRs registered are restored afterwards.
-static void lightSleep(uint32_t ms) {
+// Wait up to `ms` with auto light sleep allowed. The wake pins are armed
+// for GPIO wakeup first; GPIO wakeup is level-triggered, so each pin wakes
+// on the level opposite its idle level (-1 = whatever it reads now). If a
+// fixed-idle pin is already away from its idle level, input or a radio
+// event is in progress and the loop just blocks awake. While armed, the
+// pins' own interrupts are disabled: a level interrupt with RadioLib's or
+// the trackball's ISR attached would fire continuously. gpio_wakeup_disable()
+// clears the interrupt type, so the edge interrupts are restored afterwards.
+// A GPIO wake ends the wait early (see onSleepExit), so trackball motion
+// and touches are handled at once instead of at the next timed pass.
+static void sleepWait(uint32_t ms) {
     const bool tbIrq = keyboard
         && keyboard->getTrackballMode() == TrackballMode::INTERRUPT_DRIVEN;
     const gpio_int_type_t tbRestore = tbIrq ? GPIO_INTR_NEGEDGE : GPIO_INTR_DISABLE;
@@ -93,8 +124,6 @@ static void lightSleep(uint32_t ms) {
         { TRACKBALL_CLICK, 1, GPIO_INTR_DISABLE },
     };
     const size_t n = sizeof(pins) / sizeof(pins[0]);
-    // Any pin away from its idle level means input or a radio event is in
-    // progress: stay awake and let the next pass handle it.
     for (size_t i = 0; i < n; i++) {
         if (pins[i].idleLevel < 0) pins[i].idleLevel = digitalRead(pins[i].pin);
         if (digitalRead(pins[i].pin) != pins[i].idleLevel) {
@@ -104,40 +133,40 @@ static void lightSleep(uint32_t ms) {
             return;
         }
     }
-    // A wake pin keeps a level interrupt type until restored below; with
-    // its interrupt enabled (RadioLib DIO1, trackball ISRs) that level
-    // would fire the ISR continuously after the wake and trip the
-    // interrupt watchdog. Wakeup does not need the interrupt enabled.
     for (size_t i = 0; i < n; i++) {
         gpio_intr_disable(gpio_num_t(pins[i].pin));
         gpio_wakeup_enable(gpio_num_t(pins[i].pin),
             pins[i].idleLevel ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
     }
-    esp_sleep_enable_gpio_wakeup();
-    esp_sleep_enable_timer_wakeup(uint64_t(ms) * 1000);
-    int64_t t0 = esp_timer_get_time();
-    esp_err_t err = esp_light_sleep_start();
-    if (err != ESP_OK) { s_stats.sleep_errors++; s_stats.last_sleep_err = err; }
-    s_stats.slept_us += uint64_t(esp_timer_get_time() - t0);
-    s_stats.asked_us += uint64_t(ms) * 1000;
     s_stats.sleeps++;
-    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
-    switch (cause) {
-        case ESP_SLEEP_WAKEUP_TIMER: s_stats.wake_timer++; break;
-        case ESP_SLEEP_WAKEUP_GPIO:  s_stats.wake_gpio++; break;
-        default:
-            s_stats.wake_other++;
-            s_stats.last_other_cause = int32_t(cause);
-            break;
-    }
-    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
-    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+    s_stats.asked_us += uint64_t(ms) * 1000;
+    esp_pm_lock_release(s_noSleepLock);
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
+    esp_pm_lock_acquire(s_noSleepLock);
     for (size_t i = 0; i < n; i++) {
         gpio_wakeup_disable(gpio_num_t(pins[i].pin));
         gpio_set_intr_type(gpio_num_t(pins[i].pin), pins[i].restore);
         if (pins[i].restore != GPIO_INTR_DISABLE) gpio_intr_enable(gpio_num_t(pins[i].pin));
     }
     if (radio) radio->recheckIrqPin();
+}
+
+// Auto-light-sleep exit hook, run from the idle task. Counts wake causes
+// and slept time, and ends the loop's wait on a GPIO wake.
+static esp_err_t onSleepExit(int64_t slept_us, void*) {
+    s_stats.slept_us += uint64_t(slept_us);
+    s_stats.light_sleeps++;
+    uint32_t causes = esp_sleep_get_wakeup_causes();
+    if (causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) {
+        s_stats.wake_gpio++;
+        if (s_loopTask) xTaskNotifyGive(s_loopTask);
+    } else if (causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) {
+        s_stats.wake_timer++;
+    } else {
+        s_stats.wake_other++;
+        s_stats.last_other_cause = int32_t(causes);
+    }
+    return ESP_OK;
 }
 
 void boost() {
@@ -162,6 +191,7 @@ bool takeWork() {
 }
 
 static void onSerialRx(void*, esp_event_base_t, int32_t, void*) {
+    s_usbSeenMs = millis();
     wake();
 }
 
@@ -175,10 +205,22 @@ void begin() {
     esp_pm_config_t pm = {};
     pm.max_freq_mhz = kHighMhz;
     pm.min_freq_mhz = kLowMhz;
-    pm.light_sleep_enable = false;
+    pm.light_sleep_enable = true;
     esp_err_t err = esp_pm_configure(&pm);
     s_pmOk = err == ESP_OK;
     if (!s_pmOk) LOG("PACER", "esp_pm_configure failed: %s", esp_err_to_name(err));
+    // Auto light sleep (step 3): blocked by this lock except inside
+    // sleepWait(). GPIO wakeup is enabled once; which pins wake is set per
+    // wait.
+    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "loop_awake", &s_noSleepLock) == ESP_OK) {
+        esp_pm_lock_acquire(s_noSleepLock);
+        esp_sleep_enable_gpio_wakeup();
+        esp_pm_sleep_cbs_register_config_t cbs = {};
+        cbs.exit_cb = onSleepExit;
+        esp_pm_light_sleep_register_cbs(&cbs);
+    } else {
+        s_noSleepLock = nullptr;
+    }
 #if ARDUINO_USB_MODE == 1 && ARDUINO_USB_CDC_ON_BOOT == 1
     // HWCDC (USB-Serial-JTAG) posts this from the Arduino event task
     // whenever bytes arrive, so a remote-tool request ends the wait.
@@ -192,15 +234,14 @@ void wake() {
 
 void wait(uint32_t ms) {
     if (ms == 0 || !s_enabled || !s_loopTask) return;
-    if (ms > (s_lsWindow ? kSleepMaxMs : kMaxWaitMs)) {
-        ms = s_lsWindow ? kSleepMaxMs : kMaxWaitMs;
-    }
+    const uint32_t cap = s_lsWindow ? s_lsMaxMs : kMaxWaitMs;
+    if (ms > cap) ms = cap;
     // Bytes that arrived during the pass already sent a notification;
     // checking here as well covers data queued before begin().
     if (Serial.available() > 0) return;
     if (s_scaling && int32_t(millis() - s_boostUntil) >= 0) setLow(true);
     if (lightSleepAllowed(ms)) {
-        lightSleep(ms);
+        sleepWait(ms);
         return;
     }
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));

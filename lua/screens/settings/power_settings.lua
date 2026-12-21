@@ -143,9 +143,9 @@ function PowerSettings:build(state)
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
-    -- ---- Light sleep while the screen is off ----
+    -- ---- Light sleep while idle ----
     content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
-        ui.toggle("Sleep CPU when screen off", state.light_sleep, {
+        ui.toggle("Light sleep when idle", state.light_sleep, {
             on_change = function(v)
                 power.set_light_sleep(v)
                 self:set_state({ light_sleep = v })
@@ -154,10 +154,10 @@ function PowerSettings:build(state)
     )
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_widget(
-            "Experimental, off by default. Once the screen has turned " ..
-            "itself off, the CPU sleeps between tasks. Only works with " ..
-            "USB unplugged, WiFi and GPS off. Keys can take up to 50 ms " ..
-            "to wake it; messages still arrive.",
+            "On by default. The CPU sleeps between tasks, also with the " ..
+            "screen on. Not while USB is connected to a computer, WiFi " ..
+            "or GPS is on, or sound plays. Keys are checked every 20 ms " ..
+            "(50 ms with the screen off); messages still arrive.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 

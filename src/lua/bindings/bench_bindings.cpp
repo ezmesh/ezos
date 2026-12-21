@@ -434,7 +434,7 @@ static uint32_t idleRunTime(int core) {
 // under an hour.
 // @param reset  true to reset the counters after reading
 // @return { window_ms, passes, passes_per_s, waits, busy_ms, waited_ms,
-//   lua_passes, sleeps, slept_pct, ls_block_usb/wifi/radio/pin, ls_last_pin, wake_timer/gpio/other, sleep_asked_ms, scaling, low_clock_pct, clock_switches, pm_errors, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing }
+//   lua_passes, sleeps, light_sleeps, slept_pct, ls_block_usb/wifi/radio/pin, ls_last_pin, wake_timer/gpio/other, sleep_asked_ms, scaling, low_clock_pct, clock_switches, pm_errors, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing }
 // @end
 LUA_FUNCTION(l_bench_loop_stats) {
     bool reset = lua_toboolean(L, 1);
@@ -467,6 +467,7 @@ LUA_FUNCTION(l_bench_loop_stats) {
     lua_pushinteger(L, st.switches); lua_setfield(L, -2, "clock_switches");
     lua_pushinteger(L, st.pm_errors); lua_setfield(L, -2, "pm_errors");
     lua_pushinteger(L, st.sleeps); lua_setfield(L, -2, "sleeps");
+    lua_pushinteger(L, st.light_sleeps); lua_setfield(L, -2, "light_sleeps");
     lua_pushinteger(L, st.ls_usb); lua_setfield(L, -2, "ls_block_usb");
     lua_pushinteger(L, st.ls_wifi); lua_setfield(L, -2, "ls_block_wifi");
     lua_pushinteger(L, st.ls_radio); lua_setfield(L, -2, "ls_block_radio");
