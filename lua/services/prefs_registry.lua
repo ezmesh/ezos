@@ -36,6 +36,8 @@ local ENTRIES = {
       description = "LoRa coding rate (4/x)" },
     { key = "path_hash", type = "string", default = "2", options = { "1", "2", "3" },
       description = "Path hash bytes per hop for packets we originate" },
+    { key = "mesh_time", type = "string", default = "clock", options = { "clock", "counter" },
+      description = "On-air timestamps: wall clock when set, or counter only" },
     { key = "radio_preset", type = "string", default = "",
       description = "Id of the last radio preset applied (services/radio_presets.lua)" },
     { key = "region", type = "string", default = "nl",

@@ -163,6 +163,14 @@ nl, which come from the Dutch community settings.
 - Auto-advert: periodic flood announce so neighbouring nodes can
   discover this one. Disabled by default; pick an interval and
   toggle on. "Send advert now" sends a one-shot announce.
+- Mesh time: the timestamp sent with adverts, direct messages and
+  channel messages. Other MeshCore apps ignore an advert that is not
+  newer than the last one they saw from you, so it always goes up, also
+  after a restart, and no two messages share one. "Clock" (default)
+  uses the real time once it is set (GPS, WiFi, manual); before that it
+  estimates the time from the last session or from nearby nodes.
+  "Counter only" never uses a clock; choose it if this device's time is
+  often wrong. Other apps then show your messages with dates in 1970.
 
 ## GPS
 

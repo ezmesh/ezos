@@ -54,9 +54,12 @@ local seen = {}          -- [peer_hex] = { tags = {tag=true}, order = {tag,...} 
 local last_tag = 0
 local initialized = false
 
+-- Tags come from the shared on-air clock (unique, strictly increasing
+-- across reboots, see src/mesh/wire_clock.h); last_tag only guards
+-- firmware without ez.mesh.wire_time.
 local function next_tag()
-    local now = ez.system.get_time_unix and ez.system.get_time_unix() or 0
-    local t = math.max(last_tag + 1, now or 0) & 0xFFFFFFFF
+    local t = ez.mesh.wire_time and ez.mesh.wire_time() or 0
+    if t <= last_tag then t = (last_tag + 1) & 0xFFFFFFFF end
     last_tag = t
     return t
 end

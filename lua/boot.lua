@@ -134,6 +134,13 @@ local function boot_sequence()
         ez.mesh.set_announce_interval(adv_ms)
     end
 
+    -- On-air timestamp source for adverts, DMs, channel messages and
+    -- REQ tags (Settings > Radio > Mesh time): "clock" (default) or
+    -- "counter" for devices whose clock can't be trusted.
+    if ez.mesh and ez.mesh.set_time_mode then
+        ez.mesh.set_time_mode(ez.storage.get_pref("mesh_time", "clock"))
+    end
+
     -- Apply the saved radio settings: frequency, protocol profile,
     -- bandwidth / SF / CR, path hash size and default flood scope
     -- (services/radio_params.lua; defaults are the Dutch MeshCore set).
