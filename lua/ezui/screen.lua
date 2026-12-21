@@ -793,6 +793,9 @@ end
 -- Restore the LCD backlight to the user's stored brightness, or to
 -- the value cached when we first started dimming. Either way, idempotent.
 local function _restore_brightness()
+    -- Stage 3 put the LCD controller to sleep; wake it before the
+    -- backlight comes back so the first frame is not shown on a dark panel.
+    if ez.display.set_sleep then ez.display.set_sleep(false) end
     if screen._normal_brightness then
         ez.display.set_brightness(screen._normal_brightness)
         screen._normal_brightness = nil
@@ -1228,6 +1231,9 @@ function screen.update()
                             ez.storage.get_pref("screen_bright", 200)) or 200
                     end
                     ez.display.set_brightness(0)
+                    -- Backlight 0 alone leaves the ST7789 scanning its
+                    -- frame memory; DISPOFF + SLPIN stops that too.
+                    if ez.display.set_sleep then ez.display.set_sleep(true) end
                     screen.idle_stage = 3
                 end
                 panel_off = true
