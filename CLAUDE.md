@@ -324,8 +324,11 @@ Services init in order in `lua/boot.lua`:
 11. **notifications** -- toast queue + bus subscribers (OTA, DMs, file
     transfer, low battery, SD connect/disconnect, panic/brownout recovery)
 12. **apps** -- file-type → screen handler registry (used by file manager)
-13. **gps** -- `start_sync_loop()` always called; loop respects the
-    "never / at boot / hourly" pref and no-ops when GPS is disabled
+13. **gps** -- `init_power()` creates the power-on-demand state machine
+    (see "GPS power on demand"), then `start_sync_loop()`; the loop
+    respects the "never / at boot / hourly" pref, holds the receiver
+    only for each attempt (5 min at boot, 2 min hourly) and no-ops when
+    GPS is disabled
 14. **gps_track** -- boot-time `reap_unfinalised()` that flips the
     `FLAG_CLOSED` bit on any `.eztrack` session left open by a power
     loss / hard reset, so the viewer doesn't keep showing
@@ -559,7 +562,7 @@ Settings > Power > Light sleep when idle): tickless idle + esp_pm
 `light_sleep_enable`, gated by `loop_pacer`'s NO_LIGHT_SLEEP lock, which
 is released only while the loop task blocks in `wait()` inside a window
 `screen.update()` opens with `ez.system.set_light_sleep(true, cap)`
-(pref on, GPS off -- its UART data would be lost -- and no wakelock;
+(pref on, GPS receiver powered down (`gps.is_powered()` false; its UART data would be lost) -- and no wakelock;
 cap 20 ms with the panel on, 50 ms off = the added key latency). C++
 also requires: no USB host (`HWCDC::isPlugged()` SOF monitor or serial RX within the last 3 s), WiFi off, radio
 not transmitting. Then the chip sleeps whenever both cores idle and no
@@ -1576,6 +1579,52 @@ console install and peer sharing are later phases of #206.
   `src` field, so there is one copy. The built-in menu entry stays
   until the store path is proven on hardware (phase 6 removes it).
 
+### GPS power on demand (issue #327)
+
+The T-Deck Plus has no GPS power-enable GPIO, so the receiver is switched
+over its UART: `ez.gps.set_power(false)` sends UBX-RXM-PMREQ (indefinite
+software backup, wake on UART RX), `set_power(true)` writes 16 x 0xFF and
+waits 100 ms. In backup the M10 keeps its battery-backed RAM (ephemeris,
+last position, BBR config) while the board is powered, so a power-up is a
+hot start; RAM-layer config is lost, so the service re-sends
+CFG-ANA-USE_ANA 600 ms after each wake. Any UBX command wakes the receiver,
+so only talk to it while holding it. `ez.gps.get_power()` ->
+`{on, since_ms, last_byte_ms}`; `time_to_first_fix()` restarts at each
+power-up. The L76K variant ignores PMREQ and stays on.
+
+- Pure state machine `lua/util/gps_demand.lua` (host test
+  `tools/tests/gps_demand.lua`, CI pr-build): tag-keyed holds with kind
+  `user` / `background` / `sos` and optional expiry, mode
+  `demand` / `always` / `off`, tier grace 30 s / 10 s / 0 (normal / frugal
+  / survival). SOS overrides mode, master switch and tier; survival
+  ignores background holds and demotes `always`; `off` powers down without
+  grace. Comparisons are wrap-safe differences.
+- `services/gps`: `acquire(tag, opts)`, `release(tag)`,
+  `request_fix(tag, ms)` (timed user hold, default 120 s), `holding(tag)`,
+  `is_powered()`, `power_state()` (`off` / `searching` / `fix`),
+  `demand_info()`, `get_mode()` / `set_mode()`. Ticks only on
+  acquire/release, `power/mode_changed` and, while a grace period or
+  timed hold runs, a 1 s one-shot timer. Bus `gps/power` `{on}`.
+  `get_location()` marks a fix older than the current power-up (or any
+  fix while off) `valid = false, stale = true`.
+- Prefs: `gps_enabled` stays the master switch (Off); `gps_mode`
+  (`demand` default / `always`) applies while it is on. Settings > GPS
+  shows "On demand (recommended) / Always on / Off".
+- Holders: Map, Navigation and GPS settings screens (enter/exit),
+  `gps_track` (`track`), `live_location` (`live`), `coverage_walk`
+  (`walk`), `sos` (`sos`, kind sos), clock sync (`clock`, background,
+  timed), boot database restore (`dbrestore`, 20 s), chat / event
+  "Share my location" (`share`, `request_fix`). Advert location is the
+  manually set broadcast home, not GPS, so it needs no duty cycle.
+- Before an on-demand power-down after >= 5 min of fix, the DBD backup is
+  saved first if the last save is older than 10 min.
+- Status bar: `screen.status.gps_state` -> "GPS" in AMBER (searching) or
+  ACCENT (fix), hidden while off. Light sleep is allowed whenever the
+  receiver is off (`gps.is_powered()`), not only with GPS disabled.
+- Not done: u-blox power save mode (UBX-CFG-PM PSMOO/PSMCT). Backup plus
+  a hot start covers the long-interval consumers (live location every
+  5-15 min) with less config state to restore after each wake.
+
 ### GPS track recordings (`.eztrack` v1)
 
 The GPS recorder (`lua/services/gps_track.lua`) writes one
@@ -2010,9 +2059,9 @@ DMs to up to four saved contacts. Tools -> SOS and Alt+Shift+S open its
 screen; a separate confirmation starts transmission. Activation is RAM-only;
 Back leaves the screen, Stop SOS cancels, reboot stops. NVS `sos_contacts`,
 `sos_interval` (1-60 minutes), `sos_message` (40 ASCII bytes) store settings.
-The GPS service enable gate is overridden only while active; hardware GPS
-already parses continuously and survival does not gate position reads or
-DMs. No prefs are changed for this override. Wire text is `SOS/v1 ` followed
+The GPS service enable gate is overridden only while active, and SOS holds
+the receiver (`gps.acquire("sos", {kind="sos"})`), which powers it even with
+GPS off and in survival; survival does not gate position reads or DMs. No prefs are changed for this override. Wire text is `SOS/v1 ` followed
 by coordinates with `age=<seconds>s`, or `no position`, then the message.
 Saved-contact DMs with this prefix get sticky DND-exempt notifications.
 No new C++ bindings. Host coverage: `lua tools/tests/sos.lua`.

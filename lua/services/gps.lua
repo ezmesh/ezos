@@ -1,18 +1,22 @@
--- services/gps: user-facing gate around the ez.gps binding.
+-- services/gps: user-facing gate around the ez.gps binding, and owner of
+-- the receiver's power (issue #327).
 --
--- The hardware UART is always parsing NMEA on-device (see src/main.cpp),
--- so "on-demand" mode here is a UI gate rather than a power saving — screens
--- that ask for a fix via this service get nil when the user has GPS turned
--- off in settings. Time-sync runs as a long-lived coroutine started at boot.
+-- Power: consumers call gps.acquire(tag) / gps.release(tag) (or the timed
+-- gps.request_fix(tag, ms)); util/gps_demand decides from those holds, the
+-- mode and the power tier whether the receiver should be on, and this
+-- service applies it with ez.gps.set_power (UBX-RXM-PMREQ backup). Reads
+-- (get_location etc.) never power the receiver up by themselves.
 --
 -- Preferences (stored under NVS via ez.storage.get_pref):
---   gps_enabled   : boolean (default true)        power gate
+--   gps_enabled   : boolean (default true)        master switch
+--   gps_mode      : "demand" (default) | "always" power policy while enabled
 --   gps_sync_mode : "never" | "boot" | "hourly"   clock sync cadence
 
 local gps = {}
 
 local PREF_ENABLED   = "gps_enabled"
 local PREF_SYNC_MODE = "gps_sync_mode"
+local PREF_MODE      = "gps_mode"
 
 local DEFAULTS = {
     enabled   = true,
@@ -38,10 +42,33 @@ function gps.is_enabled()
     return (package.loaded["services.sos"] and package.loaded["services.sos"].active()) or pref_bool(PREF_ENABLED, DEFAULTS.enabled)
 end
 
---- Persist boolean v as the GPS enable preference.
+--- Persist boolean v as the GPS enable preference (the master switch).
 --- @function set_enabled(v)
 function gps.set_enabled(v)
     ez.storage.set_pref(PREF_ENABLED, v and true or false)
+    if gps._apply_prefs then gps._apply_prefs() end
+end
+
+--- Return the power mode: "demand" (power only while something holds the
+--- GPS), "always" or "off" (master switch off).
+--- @function get_mode()
+function gps.get_mode()
+    if not pref_bool(PREF_ENABLED, DEFAULTS.enabled) then return "off" end
+    local m = ez.storage.get_pref(PREF_MODE, "demand")
+    return m == "always" and "always" or "demand"
+end
+
+--- Set the power mode. "off" clears the master switch; "demand" and
+--- "always" set it and store the mode.
+--- @function set_mode(mode)
+function gps.set_mode(mode)
+    if mode == "off" then
+        ez.storage.set_pref(PREF_ENABLED, false)
+    else
+        ez.storage.set_pref(PREF_MODE, mode == "always" and "always" or "demand")
+        ez.storage.set_pref(PREF_ENABLED, true)
+    end
+    if gps._apply_prefs then gps._apply_prefs() end
 end
 
 --- Return never, boot or hourly; invalid saved modes fall back to boot.
@@ -68,7 +95,17 @@ end
 --- @function get_location()
 function gps.get_location()
     if not gps.is_enabled() then return nil end
-    return ez.gps.get_location()
+    local loc = ez.gps.get_location()
+    -- A fix from before the receiver was last powered up (or while it is
+    -- off) is a last-known position, not the current one.
+    if loc and loc.valid and ez.gps.get_power then
+        local p = ez.gps.get_power()
+        if not p.on or (loc.age or 0) > p.since_ms then
+            loc.valid = false
+            loc.stale = true
+        end
+    end
+    return loc
 end
 
 --- Return receiver time when enabled, otherwise nil.
@@ -83,6 +120,154 @@ end
 function gps.get_satellites()
     if not gps.is_enabled() then return nil end
     return ez.gps.get_satellites()
+end
+
+-- ---------------------------------------------------------------------------
+-- Receiver power on demand (issue #327)
+-- ---------------------------------------------------------------------------
+
+local demand_mod = require("util.gps_demand")
+local _demand = nil          -- util/gps_demand instance, created by init_power()
+local _tick_pending = false  -- a follow-up tick timer is scheduled
+local _db_before_off = nil   -- set by the database backup section below
+
+local function tier()
+    local p = package.loaded["services.power"]
+    return (p and p.current_mode and p.current_mode()) or "normal"
+end
+
+local function now() return ez.system.millis() end
+
+local function apply(on)
+    if not (ez.gps and ez.gps.set_power) then return end
+    if on then
+        ez.gps.set_power(true)
+        ez.log("[gps] receiver on")
+        -- Waking from backup reboots the receiver, which drops RAM-layer
+        -- settings; re-enable AssistNow Autonomous once it is up.
+        ez.system.set_timer(600, function()
+            if _demand and _demand.powered then
+                ez.gps.set_signal_enabled(0x10230001, true, 800)
+            end
+        end)
+        ez.bus.post("gps/power", { on = true })
+    else
+        local function off()
+            -- Something may have acquired it while the database dumped.
+            if _demand and _demand.powered then return end
+            if ez.gps.set_power(false) then
+                ez.log("[gps] receiver off")
+                ez.bus.post("gps/power", { on = false })
+            else
+                -- A database restore is still streaming: try again soon.
+                ez.system.set_timer(2000, function()
+                    if _demand and not _demand.powered then off() end
+                end)
+            end
+        end
+        if _db_before_off then _db_before_off(off) else off() end
+    end
+end
+
+local function tick()
+    if not _demand then return end
+    _demand:set_tier(tier())
+    local _, changed = _demand:tick(now())
+    if changed then apply(_demand.powered) end
+    -- Keep ticking only while something is time-based: a grace period
+    -- running or a timed hold. Otherwise acquire/release drive it, so an
+    -- idle device does not wake every second for the GPS.
+    local timed = _demand:state() == "grace"
+    for _, h in pairs(_demand.holds) do if h.dur then timed = true end end
+    if timed and not _tick_pending then
+        _tick_pending = true
+        ez.system.set_timer(1000, function()
+            _tick_pending = false
+            tick()
+        end)
+    end
+end
+
+--- Hold the receiver on under a tag until release(tag). Re-acquiring a tag
+--- refreshes it. opts.kind: "user" (default; something the user started),
+--- "background" (system duty; ignored in survival) or "sos" (overrides
+--- the master switch and every tier). opts.timeout_ms makes the hold
+--- expire on its own.
+--- @function acquire(tag, opts)
+--- @example
+--- gps.acquire("map")      -- on_enter
+--- gps.release("map")      -- on_exit
+--- @end
+function gps.acquire(tag, opts)
+    if not _demand then gps.init_power() end
+    _demand:acquire(tag, now(), opts)
+    tick()
+end
+
+--- Drop the hold for tag; the receiver powers down after the grace period
+--- (30 s, 10 s frugal, 0 survival) once nothing else holds it.
+--- @function release(tag)
+function gps.release(tag)
+    if not _demand then return end
+    _demand:release(tag)
+    tick()
+end
+
+--- Power up for at most timeout_ms (default 120 s) to get a fix for a
+--- one-off need, such as sharing the current position. Returns true when
+--- a fresh fix is already available (no wait needed).
+--- @function request_fix(tag, timeout_ms)
+function gps.request_fix(tag, timeout_ms)
+    local loc = gps.get_location()
+    if loc and loc.valid then return true end
+    gps.acquire(tag, { timeout_ms = timeout_ms or 120000 })
+    return false
+end
+
+--- Whether tag currently holds the receiver.
+--- @function holding(tag)
+function gps.holding(tag)
+    return _demand ~= nil and _demand:holding(tag)
+end
+
+--- Whether the receiver is currently powered.
+--- @function is_powered()
+function gps.is_powered()
+    if not _demand then return true end
+    return _demand.powered
+end
+
+--- "off", "searching" or "fix", for status indicators.
+--- @function power_state()
+function gps.power_state()
+    if not gps.is_powered() then return "off" end
+    local loc = gps.get_location()
+    return (loc and loc.valid) and "fix" or "searching"
+end
+
+--- Diagnostics: { mode, tier, state, holds = {"tag:kind", ...} }.
+--- @function demand_info()
+function gps.demand_info()
+    if not _demand then return nil end
+    return { mode = _demand.mode, tier = _demand.tier, state = _demand:state(),
+        holds = _demand:tags() }
+end
+
+function gps._apply_prefs()
+    if not _demand then return end
+    _demand:set_mode(gps.get_mode())
+    tick()
+end
+
+--- Create the power state machine from the prefs and start applying it.
+--- Called from boot; safe to call again. The receiver is on at boot, so
+--- without a hold it powers down after the grace period.
+--- @function init_power()
+function gps.init_power()
+    if _demand then return end
+    _demand = demand_mod.new({ mode = gps.get_mode(), tier = tier(), powered = true })
+    ez.bus.subscribe("power/mode_changed", function() tick() end)
+    tick()
 end
 
 -- ---------------------------------------------------------------------------
@@ -221,6 +406,10 @@ end
 
 local function try_sync_once(max_wait_ms)
     if power_blocks_sync() then return false end
+    if not gps.is_enabled() then return false end
+    -- Duty cycle: hold the receiver for this attempt only.
+    gps.acquire("clock", { kind = "background", timeout_ms = max_wait_ms })
+    local ok = false
     local started = ez.system.millis()
     while ez.system.millis() - started < max_wait_ms do
         if power_blocks_sync() then return false end
@@ -230,19 +419,23 @@ local function try_sync_once(max_wait_ms)
             -- from any tracked satellite, usually well before enough sats
             -- are locked for a 2D/3D fix. The year >= 2024 guard rejects
             -- the parser's initial "valid but zeroed" state.
+            -- Only time decoded since this power-up counts.
             local t = ez.gps.get_time()
-            if t and t.valid and (t.year or 0) >= 2024 then
-                local ok = ez.gps.sync_time()
-                if ok then
+            local p = ez.gps.get_power and ez.gps.get_power()
+            if t and t.valid and (t.year or 0) >= 2024
+                    and (not p or (t.age and t.age >= 0 and t.age <= p.since_ms)) then
+                if ez.gps.sync_time() then
                     ez.log("[gps] synced system clock to GPS time")
-                    return true
+                    ok = true
+                    break
                 end
             end
         end
         -- Sleep in small chunks so toggling the enable flag takes effect quickly.
         wait_ms(POLL_MS)
     end
-    return false
+    gps.release("clock")
+    return ok
 end
 
 --- Start the sync coroutine. Idempotent — safe to call from boot.
@@ -331,7 +524,8 @@ local function db_tick()
         _ttff_logged = true
         db_log("first_fix_ms " .. ez.gps.time_to_first_fix())
     end
-    if not ez.gps.is_valid() then _db_fix_since = nil return end
+    local loc = gps.get_location()
+    if not (gps.is_powered() and loc and loc.valid) then _db_fix_since = nil return end
     local now = ez.system.millis()
     _db_fix_since = _db_fix_since or now
     local due = _db_last_save and (now - _db_last_save >= DB_SAVE_EVERY_MS)
@@ -339,6 +533,32 @@ local function db_tick()
     if due and ez.gps.dump_database() then
         ez.system.set_timer(500, db_poll_dump)
     end
+end
+
+-- Before an on-demand power-down: if the receiver has had a fix long
+-- enough to collect ephemeris and the backup is older than the save
+-- interval, dump it first so the next boot starts warm. The receiver
+-- keeps its data in backup mode anyway; the file only matters after a
+-- reboot. `off` runs when the dump is done (or at once).
+local DB_SAVE_BEFORE_OFF_MS = 5 * 60 * 1000
+_db_before_off = function(off)
+    local now = ez.system.millis()
+    local due = _db_fix_since and now - _db_fix_since >= DB_SAVE_BEFORE_OFF_MS
+        and (not _db_last_save or now - _db_last_save >= DB_SAVE_EVERY_MS)
+    _db_fix_since = nil
+    if not (due and ez.gps.dump_database and ez.gps.dump_database()) then
+        off()
+        return
+    end
+    local function poll()
+        if ez.gps.database_state() == "running" then
+            ez.system.set_timer(500, poll)
+            return
+        end
+        db_poll_dump()
+        off()
+    end
+    ez.system.set_timer(500, poll)
 end
 
 --- Restore the saved database (if any) and start the periodic backup.
@@ -352,6 +572,8 @@ function gps.start_db_backup()
     -- days instead of the ~4 h broadcast ephemeris stays valid. Costs
     -- some receiver CPU (power) for a while after each new ephemeris.
     -- RAM layer only on this ROM chip, so it is set again every boot.
+    -- Keep the receiver on while the restore streams in.
+    gps.acquire("dbrestore", { kind = "background", timeout_ms = 20000 })
     local ana = ez.gps.set_signal_enabled(0x10230001, true, 800)
     db_log("ana " .. tostring(ana))
     if ez.storage.exists(gps.DB_PATH) then
@@ -375,6 +597,13 @@ end
 
 --- @pref gps_enabled
 --- Boolean, default true; active SOS temporarily overrides the read gate.
+
+--- Posted when the service powers the receiver up or down.
+--- @bus gps/power
+--- @payload { on = boolean }
+
+--- @pref gps_mode
+--- demand (default) or always; power policy while gps_enabled is on.
 
 --- @pref gps_sync_mode
 --- never, boot (default), hourly; GPS-to-system-clock sync policy.

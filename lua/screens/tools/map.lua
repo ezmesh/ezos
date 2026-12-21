@@ -81,6 +81,8 @@ end
 
 function Map:on_enter()
     local inst = self
+    -- Power the receiver while the map is open (released in on_exit).
+    gps_svc.acquire("map")
 
     -- Tap-to-recenter and drag-to-pan are handled inside the map_view
     -- widget itself (on_touch_down / on_touch_drag / on_touch_up). The
@@ -138,6 +140,7 @@ end
 
 function Map:on_exit()
     self._map_exited = true
+    gps_svc.release("map")
     local s = self._state
     if s.archive then
         map_prefs.set_view(s.archive_path, string.format(

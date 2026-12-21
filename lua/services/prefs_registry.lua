@@ -152,6 +152,9 @@ local ENTRIES = {
     -- ---- GPS --------------------------------------------------------
     { key = "gps_enabled",   type = "int8",   default = 0, min = 0, max = 1,
       description = "GPS receiver power" },
+    { key = "gps_mode",      type = "string", default = "demand",
+      options = { "demand", "always" },
+      description = "GPS power while enabled: on demand or always on" },
     { key = "gps_sync_mode", type = "string", default = "auto",
       options = { "auto", "manual", "off" },
       description = "How the system clock syncs from GPS" },

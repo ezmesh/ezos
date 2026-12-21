@@ -465,6 +465,14 @@ function screen.update_status()
         end
     end
     if gps_bars ~= s.gps_bars then s.gps_bars = gps_bars; changed = true end
+    -- GPS power indicator (#327): nothing while the receiver sleeps,
+    -- "searching" while powered without a fix, "fix" with one.
+    local gps_state = false
+    if gps_ok and gps_svc.power_state then
+        local st = gps_svc.power_state()
+        if st ~= "off" then gps_state = st end
+    end
+    if gps_state ~= s.gps_state then s.gps_state = gps_state; changed = true end
 
     -- Power tier indicator. Empty string from short_indicator() is
     -- normalised to nil so the bar renderer can skip the slot.
@@ -1273,7 +1281,7 @@ function screen.update()
 
     -- Auto light sleep (issue #309, pref `light_sleep`, default on), also
     -- with the screen on: the backlight PWM keeps running in light sleep.
-    -- Not while GPS is on (its UART data would be lost while asleep) or a
+    -- Not while the GPS receiver is powered (its UART data would be lost while asleep) or a
     -- wakelock is held. C++ further blocks it while USB is connected to a
     -- host, WiFi is on, the radio transmits or audio plays. The wait cap is
     -- the added key latency (the keyboard has no wake line): 20 ms with the
@@ -1282,7 +1290,8 @@ function screen.update()
         local want = false
         if _ladder.light_sleep then
             local gps = mod("services.gps")
-            want = not (gps and gps.is_enabled()) and not _wakelocks_held()
+            -- GPS sleeps on demand (#327): only a powered receiver blocks it.
+            want = not (gps and gps.is_powered()) and not _wakelocks_held()
         end
         local cap = panel_off and 50 or 20
         if (want ~= screen._light_sleep or cap ~= screen._light_sleep_cap)

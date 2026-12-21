@@ -632,6 +632,12 @@ function DMConversation:menu()
             local loc = gps_svc.get_location()
             if loc and loc.valid then
                 lat, lon = loc.lat, loc.lon
+            elseif gps_svc.is_enabled() and not gps_svc.holding("share") then
+                -- The receiver sleeps until something needs it (#327): wake it
+                -- for up to 2 min rather than silently sending the home point.
+                -- A retry while it is still searching falls back to home.
+                gps_svc.request_fix("share")
+                why = "GPS is starting, try again when it has a fix"
             else
                 local hlat = tonumber(ez.storage.get_pref("adv_home_lat", ""))
                 local hlon = tonumber(ez.storage.get_pref("adv_home_lon", ""))

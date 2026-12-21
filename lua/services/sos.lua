@@ -1,5 +1,14 @@
 -- SOS uses ordinary authenticated DMs; activation is deliberately RAM-only.
 local M = {}
+
+-- Hold or release the GPS receiver (services/gps power on demand, #327).
+-- pcall: host tests run this module without the GPS service.
+local function gps_hold(on, tag, opts)
+    pcall(function()
+        local g = require("services.gps")
+        if on then g.acquire(tag, opts) else g.release(tag) end
+    end)
+end
 local active, started, previous, remaining = false, false, nil, 0
 --- Return whether SOS transmission is enabled in RAM.
 --- @function active()
@@ -53,12 +62,13 @@ function M.start()
     if active then return true end
     if #M.contacts() == 0 then return false, 'Choose SOS contacts first' end
     active, previous, remaining = true, ez.system.millis(), M.interval() * 60000
+    gps_hold(true, 'sos', { kind = 'sos' })
     M.send()
     return true
 end
 --- Disable further SOS sends in RAM; already queued DMs cannot be recalled.
 --- @function stop()
-function M.stop() active = false; M.status = 'Stopped' end
+function M.stop() active = false; M.status = 'Stopped'; gps_hold(false, 'sos') end
 --- Send again when the active session reaches its elapsed-time interval.
 --- @function tick()
 function M.tick()
