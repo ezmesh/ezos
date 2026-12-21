@@ -5,6 +5,7 @@
 #include <deque>
 #include <RadioLib.h>
 #include "radio_monitor.h"
+#include "../mesh/airtime_budget.h"
 #include "../config.h"
 
 // Radio operation result codes
@@ -36,6 +37,9 @@ struct QueuedTxPacket {
     uint8_t data[256];
     size_t len;
     bool relay = false;
+    // Lower is sent first (upstream Dispatcher priorities): 0 = own packets
+    // and DIRECT forwards, FLOOD repeats use their hop count.
+    uint8_t priority = 0;
     uint32_t queuedAt;  // When packet was queued (for stats/debugging)
 };
 
@@ -113,7 +117,17 @@ public:
     RadioResult send(const uint8_t* data, size_t len);
 
     // Queued transmission (non-blocking, respects throttle)
-    RadioResult queueSend(const uint8_t* data, size_t len, bool relay = false);
+    RadioResult queueSend(const uint8_t* data, size_t len, bool relay = false,
+                          uint8_t priority = 0);
+
+    // Duty-cycle limiter (airtime_budget.h, upstream Dispatcher). Every
+    // queued transmission waits for budget; duty = 1 / (1 + factor).
+    // Default kDefaultAirtimeFactor = 9 (10 %, the ETSI limit of the
+    // 869.4-869.65 MHz sub-band MeshCore EU/NL uses). Not persisted here.
+    static constexpr float kDefaultAirtimeFactor = 9.0f;
+    void setAirtimeFactor(float factor) { budgetStart(); _budget.setFactor(factor); }
+    float getAirtimeFactor() { budgetStart(); return _budget.factor(); }
+    uint32_t getTxBudgetMs() { budgetStart(); return _budget.remaining(); }
     void cancelRelays();
 
     // Process the transmit queue and TX completion (call from main loop)
@@ -237,6 +251,12 @@ private:
     // packet -- see lua/services/direct_messages.lua dm.send.
     static constexpr uint32_t TX_THROTTLE_DEFAULT_MS = 200;
     std::deque<QueuedTxPacket> _txQueue;
+    relay::AirtimeBudget _budget;
+    bool _budgetStarted = false;
+    uint32_t _txStartMs = 0;
+    void budgetStart() {
+        if (!_budgetStarted) { _budget.begin(millis(), kDefaultAirtimeFactor); _budgetStarted = true; }
+    }
     uint32_t _lastTxTime = 0;
     uint32_t _throttleIntervalMs = TX_THROTTLE_DEFAULT_MS;
 

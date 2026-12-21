@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "mesh/airtime_budget.h"
 #include "mesh/relay_policy.h"
 
 static int g_fail = 0;
@@ -127,7 +128,34 @@ static void testDirectAck() {
     CHECK(ack.getRouteType() == RouteType::DIRECT && ack.transportCodes[0] == 0);
 }
 
+static void testBudget() {
+    relay::AirtimeBudget b;
+    b.begin(1000, 9.0f);  // 10 %: 360 s per hour
+    CHECK(b.maxBudget() == 360000);
+    CHECK(b.canSend(1000, 1000));
+    b.charge(1000, 359950);  // leaves 50 ms < 100 ms reserve
+    CHECK(b.remaining() == 50);
+    CHECK(b.waitMs(1000) == 500);  // (100 - 50) / 0.1
+    CHECK(!b.canSend(1000, 1000));   // needs 500 ms of budget
+    CHECK(b.waitMs(1000) == 4500);   // (500 - 50) / 0.1
+    CHECK(!b.canSend(5499, 1000));
+    // Float refill may land 1 ms short, as upstream; allow a few ms.
+    CHECK(b.canSend(5520, 1000));
+    CHECK(b.remaining() >= 500 && b.remaining() <= 503);
+    // Refill never exceeds the window budget; works across millis() wrap.
+    relay::AirtimeBudget w;
+    w.begin(0xFFFFFF00u, 1.0f);
+    w.charge(0xFFFFFF00u, 1000000);
+    w.refill(0x00000F00u);
+    CHECK(w.remaining() == 800000 + 0x1000 / 2);
+    w.refill(0x00000F00u + 10000000);
+    CHECK(w.remaining() == 1800000);
+    w.setFactor(9.0f);
+    CHECK(w.remaining() == 360000);
+}
+
 int main() {
+    testBudget();
     testDelay();
     testHopLimits();
     testLoop();
