@@ -484,6 +484,8 @@ bool GPS::setPower(bool on) {
         // Time to first fix is measured from this power-up.
         _initMs = _powerChangedMs;
         _ttffMs = 0;
+        // Time cached before backup is stale; wait for a fresh sentence.
+        _validTime = false;
         return true;
     }
     // UBX-RXM-PMREQ (16-byte form): version 0, 3 reserved, duration 0

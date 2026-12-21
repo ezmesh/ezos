@@ -102,7 +102,7 @@ static int l_gps_get_location(lua_State* L) {
 // (atomic clock synchronized) and available even without a position fix. The 'valid'
 // field indicates if the time data is valid. The 'synced' field shows if the system
 // clock has been synchronized to GPS time via sync_time().
-// @return Table with hour, min, sec, year, month, day, valid, synced, or nil if not initialized
+// @return Table with hour, min, sec, year, month, day, valid, synced, age (ms since the time was last decoded, -1 if never), or nil if not initialized
 // @example
 // local t = ez.gps.get_time()
 // if t and t.valid then
@@ -143,6 +143,11 @@ static int l_gps_get_time(lua_State* L) {
 
     lua_pushboolean(L, gps.hasTimeSynced());
     lua_setfield(L, -2, "synced");
+    {
+        uint32_t tAge = GPS::instance().getTimeAge();
+        lua_pushinteger(L, tAge == UINT32_MAX ? -1 : (lua_Integer)tAge);
+        lua_setfield(L, -2, "age");
+    }
 
     return 1;
 }

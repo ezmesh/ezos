@@ -423,7 +423,7 @@ local function try_sync_once(max_wait_ms)
             local t = ez.gps.get_time()
             local p = ez.gps.get_power and ez.gps.get_power()
             if t and t.valid and (t.year or 0) >= 2024
-                    and (not p or (t.age or 0) <= p.since_ms) then
+                    and (not p or (t.age and t.age >= 0 and t.age <= p.since_ms)) then
                 if ez.gps.sync_time() then
                     ez.log("[gps] synced system clock to GPS time")
                     ok = true
