@@ -32,6 +32,7 @@ Demand.__index = Demand
 
 --- Create a state machine. The receiver is assumed on (it powers up with
 --- the board), so the first tick() with no demand starts the grace period.
+--- @function new(opts)
 function M.new(opts)
     opts = opts or {}
     return setmetatable({
@@ -43,11 +44,15 @@ function M.new(opts)
     }, Demand)
 end
 
+--- Set the mode: "demand", "always" or "off" (anything else means demand).
+--- @function Demand:set_mode(mode)
 function Demand:set_mode(mode)
     if mode ~= "demand" and mode ~= "always" and mode ~= "off" then mode = "demand" end
     self.mode = mode
 end
 
+--- Set the power tier: "normal", "frugal" or "survival".
+--- @function Demand:set_tier(tier)
 function Demand:set_tier(tier)
     if M.GRACE_MS[tier] == nil then tier = "normal" end
     self.tier = tier
@@ -55,6 +60,7 @@ end
 
 --- Add or refresh a hold. opts.kind defaults to "user"; opts.timeout_ms
 --- makes it expire on its own. Re-acquiring a tag replaces its hold.
+--- @function Demand:acquire(tag, now, opts)
 function Demand:acquire(tag, now, opts)
     opts = opts or {}
     local kind = opts.kind or "user"
@@ -62,10 +68,14 @@ function Demand:acquire(tag, now, opts)
     self.holds[tag] = { kind = kind, started = now, dur = opts.timeout_ms }
 end
 
+--- Drop the hold for tag (no-op when not held).
+--- @function Demand:release(tag)
 function Demand:release(tag)
     self.holds[tag] = nil
 end
 
+--- Whether tag currently holds the receiver.
+--- @function Demand:holding(tag)
 function Demand:holding(tag)
     return self.holds[tag] ~= nil
 end
@@ -78,6 +88,7 @@ end
 
 --- Whether anything currently needs the receiver, ignoring the grace
 --- period. Second return: the reason ("sos", "always", "hold" or nil).
+--- @function Demand:wanted(now)
 function Demand:wanted(now)
     expire(self, now)
     for _, h in pairs(self.holds) do
@@ -93,6 +104,7 @@ function Demand:wanted(now)
 end
 
 --- Advance the machine. Returns (powered, changed).
+--- @function Demand:tick(now)
 function Demand:tick(now)
     local want = self:wanted(now)
     if want then
@@ -116,12 +128,14 @@ function Demand:tick(now)
 end
 
 --- "off", "on" or "grace" (on, but about to power down).
+--- @function Demand:state()
 function Demand:state()
     if not self.powered then return "off" end
     return self.grace_start and "grace" or "on"
 end
 
 --- Sorted list of held tags, for diagnostics.
+--- @function Demand:tags()
 function Demand:tags()
     local out = {}
     for tag, h in pairs(self.holds) do out[#out + 1] = tag .. ":" .. h.kind end

@@ -598,6 +598,10 @@ end
 --- @pref gps_enabled
 --- Boolean, default true; active SOS temporarily overrides the read gate.
 
+--- Posted when the service powers the receiver up or down.
+--- @bus gps/power
+--- @payload { on = boolean }
+
 --- @pref gps_mode
 --- demand (default) or always; power policy while gps_enabled is on.
 
