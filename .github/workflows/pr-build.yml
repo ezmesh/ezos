@@ -44,9 +44,10 @@ jobs:
           path: |
             ~/.platformio
             ~/.cache/pip
-          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+            managed_components
+          key: ${{ runner.os }}-pio-idf-${{ hashFiles('platformio.ini', 'sdkconfig.defaults', 'dependencies.lock') }}
           restore-keys: |
-            ${{ runner.os }}-pio-
+            ${{ runner.os }}-pio-idf-
 
       - name: Install PlatformIO
         run: |

@@ -22,7 +22,34 @@ Crypto, so firmware code must not call `mbedtls_aes_*`, `mbedtls_md_*`,
 `mbedtls_sha256_*`, `mbedtls_gcm_*` or `mbedtls_pkcs5_*`: use the
 wrappers in `src/util/ez_crypto.h` (PSA-backed, still hardware AES/SHA).
 They also build on 8.0.0 (IDF 5), which helps when bisecting a core
-regression. LovyanGFX must stay >= 1.3.1: older versions fill
+regression.
+
+The T-Deck envs (`t-deck-plus`, `t-deck-plus-sdcard`) build with
+`framework = arduino, espidf` (issue #309): ESP-IDF v6.1.1 is compiled
+from source with Arduino as a component, so sdkconfig options the
+prebuilt Arduino libs lack (power management, tickless idle) can be
+set. `heltec_v3_home` stays on plain `framework = arduino`.
+- `sdkconfig.defaults` is the source of truth: the prebuilt libs'
+  sdkconfig plus the `qio_opi` overlay (octal PSRAM, WiFi dynamic TX
+  buffers), with ezOS changes appended at the end. PlatformIO generates
+  `sdkconfig.<env>` from it (git-ignored); delete that file after
+  editing the defaults, or the old values stick.
+- `dependencies.lock` pins the IDF component-manager deps of the Arduino
+  component; they are fetched into `managed_components/` (git-ignored,
+  ~650 MB, cached in CI with the lock and defaults in the cache key).
+- `CMakeLists.txt` + `src/CMakeLists.txt` replace `build_src_filter`
+  for these envs: `src/home/` is excluded there. IDF compiles
+  components with `-Werror=all`; `src/CMakeLists.txt` turns that back
+  into warnings for our sources.
+- `CONFIG_APP_REPRODUCIBLE_BUILD=y` keeps the build date out of the
+  bootloader, so the OTA bootloader compare only fires when the
+  bootloader really changed. The first OTA from a pre-#309 build does
+  report `bootloader_differs` (same layout, new IDF build); "keep" is
+  fine. The partition table is unchanged.
+- A clean build takes ~5 minutes on 12 cores (IDF + Arduino from
+  source); incremental builds only recompile what changed.
+
+LovyanGFX must stay >= 1.3.1: older versions fill
 `spi_bus_config_t` with 0xFF, which IDF 6 reads as an invalid
 `dma_burst_size` and boot-loops in display init.
 
