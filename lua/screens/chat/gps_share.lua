@@ -154,6 +154,15 @@ function gps_share.build_actions(msg, sender_pub_key_hex)
     })
 
     out[#out + 1] = ui.list_item({
+        title = "Navigate here",
+        subtitle = "Arrow and distance to this point",
+        on_press = function()
+            require("screens.tools.navigation").open(
+                { lat = r.lat, lon = r.lon, name = label ~= "" and label or ("From " .. sender) })
+        end,
+    })
+
+    out[#out + 1] = ui.list_item({
         title = "Copy coordinates",
         subtitle = coords,
         on_press = function()

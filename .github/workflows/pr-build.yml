@@ -90,6 +90,7 @@ jobs:
           tools/bin/lua32 tools/tests/reader.lua
 
           tools/bin/lua32 tools/tests/navigation.lua
+          tools/bin/lua32 tools/tests/geo.lua
           tools/bin/lua32 tools/tests/chat_ascii.lua
 
       - name: Test encrypted history format and tier merge
