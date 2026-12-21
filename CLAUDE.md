@@ -792,6 +792,7 @@ cd tools/remote && pip install pyserial pillow
 | `--monitor` | Real-time log stream |
 | `-e "<lua>"` | Execute Lua, returns JSON |
 | `-f script.lua` | Execute Lua file |
+| `--ip <addr>` | Use the paired WiFi remote instead of a serial port (see below) |
 
 ### Picking a capture mode
 
@@ -856,6 +857,39 @@ python ez_remote.py /dev/ttyACM0 -e \
 | `0x09` | WRITE_FILE | `[path_len:2][path][data]` |
 | `0x0A` | READ_FILE | `[path_len:2][path][offset:4][length:4]` |
 | `0x0B` | WRITE_AT | `[path_len:2][path][offset:4][data]` |
+
+### Remote control over WiFi (issue #320)
+
+The same command set runs over TCP port 5003 once the user turns it on
+in Settings > Remote control (`lua/screens/settings/remote_wifi.lua`,
+`services/remote_wifi`, bindings `ez.remote.*` in
+`src/lua/bindings/remote_bindings.cpp`). Host side: `ez_remote.py --ip
+<addr>` (or `EZ_REMOTE_PORT=<addr>` / `tcp:host[:port]` for the pytest
+harness), pairing with `--pair`, host key `~/.config/ezremote/key.json`
+(`--keygen`, `--key-file`); transport in `tools/remote/ez_remote_wifi.py`.
+
+- Wire format: `src/remote/wifi_proto.{h,cpp}` (pure, fuzzed by
+  `tools/fuzz/fuzz_remote_wifi.cpp`, host tests
+  `sh tools/tests/remote_wifi/run.sh` incl. Python known-answer vectors).
+  Records `[len:2][body]`; cleartext HELLOs carry the host / device
+  Ed25519 pubkeys and 16-byte nonces; keys = SHA-256("ezremote-v1" ||
+  MeshCore ECDH || pubs || nonces), split c2s / s2c; then AES-128-GCM
+  records, nonce = direction || per-direction counter, AAD = length.
+  The decrypted stream is the USB byte stream. Pairing: sealed "PAIR",
+  6-digit `confirmCode()` accepted on the device, reply "OK" / "NO".
+- Device: `src/remote/wifi_remote.{h,cpp}`, all on the loop task,
+  serviced from `RemoteControl::update()`. WiFi requests have their own
+  parser and payload buffer; `sendResponse()` goes to the session while
+  `_toWifi` is set; responses are queued in PSRAM and sealed 4 KiB at a
+  time into non-blocking `send()`, so screenshots don't block the loop.
+- Policy: off at boot (not persisted), pref `rc_idle_min` (default 30)
+  auto-off, off on WiFi disconnect / SSID or IP change, IPv4 private and
+  link-local peers only, one client, unknown keys / bad records / slow
+  handshakes closed silently, 5 failures = 60 s lockout. Paired hosts
+  (<= 4) in NVS namespace `ezremote`, blob `hosts`. Needs an unlocked
+  identity (ECDH). `ez.remote` calls that change security state error
+  inside a WiFi-originated command (`RemoteControl::inWifiCommand()`).
+  Status bar shows `RC` while listening. No mDNS.
 
 ### Fuzzing (`tools/fuzz/`)
 

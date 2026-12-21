@@ -484,6 +484,10 @@ function screen.update_status()
         local count = repeating.relayed > 999 and "999+" or tostring(repeating.relayed)
         power_tag = (power_tag and power_tag .. " " or "") .. "R" .. count
     end
+    -- WiFi remote-control listener (issue #320) must always be visible.
+    if ez.remote and ez.remote.wifi_active() then
+        power_tag = (power_tag and power_tag .. " " or "") .. "RC"
+    end
     if power_tag ~= s.power_tag then s.power_tag = power_tag; changed = true end
 
     if changed then screen.dirty = true end

@@ -181,6 +181,8 @@ local CATEGORIES = {
               icon = "volume", mod = "screens.settings.sound_settings" },
             { title = "Home node", subtitle = "Pair, repeater, mailbox",
               icon = "tower", mod = "screens.settings.home_node" },
+            { title = "Remote control", subtitle = "Remote tool over WiFi, paired hosts",
+              icon = "terminal", mod = "screens.settings.remote_wifi" },
             { title = "Notifications", subtitle = "Do Not Disturb / quiet hours",
               icon = "bell",
               mod = "screens.settings.notifications" },

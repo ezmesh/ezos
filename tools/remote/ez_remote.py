@@ -2,7 +2,8 @@
 """
 ezOS Remote Control Client
 
-A command-line tool for controlling ezOS over USB serial.
+A command-line tool for controlling ezOS over USB serial, or over WiFi
+with --ip (see ez_remote_wifi.py; pair first with --pair).
 Supports screenshot capture, keyboard input injection, screen queries, log access,
 and Lua code execution.
 
@@ -25,6 +26,7 @@ import struct
 import argparse
 import sys
 import json
+import os
 
 
 class EzRemote:
@@ -69,9 +71,19 @@ class EzRemote:
     MOD_ALT = 0x04
     MOD_FN = 0x08
 
-    def __init__(self, port, baudrate=921600, timeout=5):
-        """Open serial connection to T-Deck."""
-        self.ser = serial.Serial(port, baudrate, timeout=timeout)
+    def __init__(self, port, baudrate=921600, timeout=5, key_path=None):
+        """Open a connection to the T-Deck.
+
+        `port` is a serial device, or a WiFi target ("192.168.1.20",
+        "tcp:host[:port]") for the paired, encrypted WiFi remote.
+        """
+        import ez_remote_wifi as wifi
+        if wifi.is_address(port):
+            host, tcp_port = wifi.split_address(port)
+            self.ser = wifi.WifiTransport(host, tcp_port, timeout=timeout,
+                                          key_path=key_path or wifi.DEFAULT_KEY)
+        else:
+            self.ser = serial.Serial(port, baudrate, timeout=timeout)
         # Flush any pending data
         self.ser.reset_input_buffer()
         self.ser.reset_output_buffer()
@@ -395,10 +407,25 @@ Examples:
   %(prog)s /dev/ttyACM0 -e "1+1"           Execute Lua and print result
   %(prog)s /dev/ttyACM0 -e "Debug.memory()"  Call debug function
   %(prog)s /dev/ttyACM0 -f script.lua      Execute Lua file
+
+WiFi (Settings > Remote control on the device must be on):
+  %(prog)s --keygen                        Create ~/.config/ezremote/key.json
+  %(prog)s --ip 192.168.1.20 --pair        Pair (after "Pair a host" on the device)
+  %(prog)s --ip 192.168.1.20 -s shot.png   Any command, over WiFi
+  EZ_REMOTE_PORT=192.168.1.20 pytest tools/remote/tests   Test suite over WiFi
         """
     )
 
-    parser.add_argument('port', help='Serial port (e.g., /dev/ttyACM0)')
+    parser.add_argument('port', nargs='?',
+                        help='Serial port (e.g., /dev/ttyACM0), or a WiFi address')
+    parser.add_argument('--ip', metavar='ADDR',
+                        help='Connect over WiFi to ADDR[:PORT] (default port 5003)')
+    parser.add_argument('--pair', action='store_true',
+                        help='Pair this host with the device over WiFi (needs --ip)')
+    parser.add_argument('--keygen', action='store_true',
+                        help='Create the WiFi host key file and print its public key')
+    parser.add_argument('--key-file', metavar='FILE',
+                        help='WiFi host key file (default ~/.config/ezremote/key.json)')
     parser.add_argument('-s', '--screenshot', metavar='FILE',
                         help='Save screenshot to file (PNG or BMP)')
     parser.add_argument('--crop', metavar='X,Y,W,H',
@@ -444,10 +471,50 @@ Examples:
 
     args = parser.parse_args()
 
+    import ez_remote_wifi as wifi
+    key_path = args.key_file or wifi.DEFAULT_KEY
+    if args.keygen:
+        try:
+            pub = wifi.keygen(key_path)
+        except FileExistsError as e:
+            print(f"{e}; delete it first to make a new key", file=sys.stderr)
+            return 1
+        print(f"wrote {key_path}\npubkey {pub.hex()}")
+        return 0
+    port = f"tcp:{args.ip}" if args.ip else args.port
+    if not port:
+        parser.error("give a serial port or --ip")
+    if args.pair:
+        if not args.ip:
+            parser.error("--pair needs --ip")
+        if not os.path.exists(key_path):
+            wifi.keygen(key_path)
+            print(f"created host key {key_path}")
+        host, tcp_port = wifi.split_address(port)
+        try:
+            t = wifi.WifiTransport(host, tcp_port, timeout=args.timeout,
+                                   key_path=key_path, mode=wifi.MODE_PAIR)
+        except (OSError, wifi.WifiError) as e:
+            print(f"Pairing failed: {e}", file=sys.stderr)
+            return 1
+        try:
+            ok = t.pair(on_code=lambda c: print(
+                f"Code {c}: accept on the device if it shows the same code..."))
+        except (OSError, wifi.WifiError) as e:
+            print(f"Pairing failed: {e}", file=sys.stderr)
+            return 1
+        finally:
+            t.close()
+        print("Paired" if ok else "Rejected or timed out")
+        return 0 if ok else 1
+
     try:
-        remote = EzRemote(args.port, args.baudrate, args.timeout)
+        remote = EzRemote(port, args.baudrate, args.timeout, key_path=key_path)
     except serial.SerialException as e:
         print(f"Error opening serial port: {e}", file=sys.stderr)
+        return 1
+    except (OSError, wifi.WifiError) as e:
+        print(f"WiFi connection failed: {e}", file=sys.stderr)
         return 1
 
     try:
