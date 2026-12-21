@@ -50,7 +50,11 @@
 #define LORA_CR_DEFAULT         5         // Coding rate (4/5, MeshCore NL)
 #define LORA_SYNC_DEFAULT       0x12    // Sync word
 #define LORA_POWER_DEFAULT      22      // dBm (max for SX1262)
-#define LORA_PREAMBLE_DEFAULT   8       // Preamble length
+// Preamble length in symbols for the default SF8. Upstream MeshCore picks
+// the length from the spreading factor (32 at SF <= 8, 16 above), see
+// meshcorePreambleForSF() in hardware/radio.h; this is that value at
+// LORA_SF_DEFAULT.
+#define LORA_PREAMBLE_DEFAULT   32
 
 // -----------------------------------------------------------------------------
 // Keyboard (I2C)

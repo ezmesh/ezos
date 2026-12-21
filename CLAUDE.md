@@ -1493,6 +1493,14 @@ Source-of-truth split:
 
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
+- MeshCore profile preamble follows upstream: 32 symbols at SF <= 8, 16
+  above (`meshcorePreambleForSF()` in `hardware/radio.h`), re-derived on
+  every SF change. Meshtastic keeps 16.
+- Listen before talk (`Radio::processQueue`): a queued TX waits while
+  `isReceivingPacket()` sees PREAMBLE_DETECTED / HEADER_VALID, retrying
+  every 200 ms and sending anyway after 4 s, as upstream
+  `Dispatcher::checkSend()`. Upstream's optional RSSI threshold and CAD
+  (both off by default) are not ported.
 
 ### Node Store (persisted ADVERT cache)
 - Storage path: native SD `/nodes.bin` (Lua `/sd/nodes.bin`) when mounted,
