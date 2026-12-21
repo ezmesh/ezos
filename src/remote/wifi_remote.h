@@ -46,7 +46,9 @@ public:
     bool pairPending(uint32_t& code) const;
     void pairDecide(bool accept);
 
-    const ezremote::HostList& hosts() const { return _hosts; }
+    // Loads the NVS list on first use, so Settings shows it before the
+    // listener was ever started.
+    const ezremote::HostList& hosts() { loadHosts(); return _hosts; }
     bool forgetHost(size_t index);
 
     // --- RemoteControl side ---
