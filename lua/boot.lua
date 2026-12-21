@@ -635,6 +635,11 @@ local function boot_sequence()
     local power_svc = require("services.power")
     power_svc.start()
 
+    -- Battery logger (off unless pref bat_log = "1"): one CSV row per
+    -- minute to /sd/batlog/ for comparing battery life between builds.
+    local bl_ok, battery_log = pcall(require, "services.battery_log")
+    if bl_ok then battery_log.init() end
+
     -- Home node client (issue #185): admin channel to a paired Heltec
     -- home node, contact sync, away/back check-ins and mailbox
     -- collection. Idle until a node is paired.

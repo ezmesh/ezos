@@ -48,6 +48,15 @@ end
 
 function PowerSettings:build(state)
     local content = {}
+    content[#content + 1] = ui.list_item({
+        title = "Battery log...",
+        subtitle = require("services.battery_log").is_enabled() and "Logging" or "Off",
+        on_press = function()
+            local scr = require("ezui.screen")
+            local def = require("screens.settings.battery_log")
+            scr.push(scr.create(def, def.initial_state()))
+        end,
+    })
     local repeater = require("services.repeater")
     local modes = { "off", "charging", "always" }
     content[#content + 1] = ui.button("Repeater: " .. repeater.mode(), {
