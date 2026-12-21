@@ -88,6 +88,19 @@ assert(prefs.reader_size == 'large')
 r = instance('/sd/notes.md')
 assert(r.body.children[1].opts.font == 'ark16')
 assert(r:handle_key({special = 'BACKSPACE'}) == 'pop')
+-- Irregular line lengths: going back from a later section must end the
+-- previous section exactly where the current one starts (no overlap).
+local parts = {}
+for i = 1, 3000 do parts[#parts + 1] = string.rep('x', (i * 37) % 113) .. '\n' end
+data = table.concat(parts)
+r = instance('/sd/prose.txt')
+for _ = 1, 3 do r.body.scroll_offset = 1840; r:handle_key({special = 'DOWN'}) end
+for _ = 1, 3 do
+    local cur = r.offset
+    r.body.scroll_offset = 0
+    r:handle_key({special = 'UP'})
+    assert(r.next_offset == cur and r.offset < cur)
+end
 -- Empty and unreadable files.
 data = ''
 r = instance('/sd/empty.txt'); assert(r.loaded and r._state.text == '')

@@ -1979,7 +1979,7 @@ Files opens TXT/MD in `screens.tools.reader`; Text Editor remains in Open in.
 Pure logic in `util.reader_text`: sections of at most 4096 bytes
 (`read_bytes`), cut after the last line break (else space, else before a
 partial UTF-8 character); the previous section starts after the first line
-break in the 4 KiB before the current offset. Text goes through
+break in the 4 KiB before the current offset and is read up to that offset only. Text goes through
 `util.charset` per line (typographic -> ASCII, other non-ASCII -> `?`).
 Up/Down scroll a line, Left/Right/Enter/Space a page, crossing sections at
 the edges; Z cycles pref `reader_size` (normal ark12 / large ark16 / xlarge

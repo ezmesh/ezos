@@ -30,15 +30,19 @@ function Reader:save()
 end
 
 -- Load the section starting at `offset`; `scroll` is the pixel offset to
--- restore inside it (BOTTOM for "end of section").
-function Reader:load(offset, scroll)
+-- restore inside it (BOTTOM for "end of section"). `limit`, when given,
+-- is the exact section length (used when paging back, so the previous
+-- section ends where the current one starts instead of overlapping it).
+function Reader:load(offset, scroll, limit)
     local data = ''
     if self.size > 0 then
-        data = ez.storage.read_bytes(self._state.path, offset, CHUNK)
+        data = ez.storage.read_bytes(self._state.path, offset, limit or CHUNK)
         if not data then self:set_state({ error = 'Could not read file' }); return end
         local skip = rt.skip_partial(data)
         offset, data = offset + skip, data:sub(skip + 1)
-        data = data:sub(1, rt.cut(data, offset + #data >= self.size))
+        if not limit then
+            data = data:sub(1, rt.cut(data, offset + #data >= self.size))
+        end
     end
     self.offset, self.next_offset, self.loaded = offset, offset + #data, true
     self.restore = scroll or 0
@@ -100,7 +104,7 @@ function Reader:scroll_by(delta)
         end
     elseif delta < 0 and cur <= 0 then
         local p = self:prev_offset()
-        if p then self:load(p, BOTTOM); self:save() end
+        if p then self:load(p, BOTTOM, self.offset - p); self:save() end
     else
         b.scroll_offset = math.max(0, math.min(max, cur + delta))
         screen.invalidate()
