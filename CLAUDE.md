@@ -860,6 +860,36 @@ top screen and the idle ladder is at stage 0. The drift speed is fixed
 (`millis() / 12`, shared with the splash via `contours::wallpaperTimeMs`);
 `wall_fps` only changes smoothness. Frugal halves it and survival caps it
 at 2 fps (re-timed on `power/mode_changed`). Timing: `ez.display.contour_stats()`.
+## Memory and storage budget
+
+Internal RAM is the scarce pool: ~315 KB heap total, ~20-30 KB free
+with WiFi up. Where things live:
+
+- Lua allocates from PSRAM (`LuaRuntime::luaAlloc`), and `malloc()`
+  above 128 B prefers PSRAM (`heap_caps_malloc_extmem_enable(128)` in
+  `main.cpp`). mbedTLS, WiFi/lwIP dynamic buffers, the NVS entry cache,
+  LittleFS caches and mDNS are put in PSRAM by `sdkconfig.defaults`
+  (T-Deck envs build IDF from source: delete `sdkconfig.t-deck-plus`
+  after editing the defaults).
+- Keep big static buffers out of `.bss`: allocate them on first use
+  with `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` (see the 16 KB log
+  ring in `src/util/log.cpp`). Exceptions: DMA buffers, ISR data, and
+  task stacks of tasks that write flash (async_io, OTA) -- flash writes
+  disable the cache, so those must stay internal.
+- `ez.system.get_memory_info()` reports internal/DMA/PSRAM heap (free,
+  total, largest block, low-water), the running app slot and image
+  size, and NVS entry usage (`nvs_get_stats`). Settings > Storage
+  (`services/storage_usage`) shows it with percentages next to the
+  LittleFS / SD walk and per-directory totals.
+- The Desktop wallpaper is decoded once per load into a PSRAM sprite
+  and blitted raw; there is no on-flash cache (reading a 150 KB raw
+  blob was no faster than decoding the JPEG). `/fs/cache` is legacy:
+  `storage_usage.clear_cache()` removes it at the first Desktop load
+  of each boot and from Settings > Storage > Clear cache.
+- Object-file sizes are misleading: `mic.cpp.o` is ~330 KB on disk
+  but almost all DWARF debug info; use `xtensa-esp32s3-elf-nm -S
+  --size-sort` on `firmware.elf` for real flash/RAM footprints.
+
 ## Display flush
 
 `Display::flush()` (`src/hardware/display.cpp`) sends the 320x240 PSRAM

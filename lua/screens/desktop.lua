@@ -24,12 +24,15 @@ local wallpaper_names = {
 --   wallpaper_raw  — 320×240 RGB565 blob in LGFX byte-order, blitted via
 --                    d.draw_bitmap (~3 ms per frame). Preferred.
 --   wallpaper_data — JPEG bytes, decoded via d.draw_jpeg (~55 ms per
---                    frame). Fallback, only hit on a cache miss.
--- The raw blob is generated on first load by decoding the JPEG into an
--- off-screen sprite and copying its pixel buffer out, then cached under
--- /fs/cache/wallpapers/<name>.rgb565 so subsequent boots skip the
--- decode entirely.
-local CACHE_DIR = "/fs/cache/wallpapers"
+--                    frame). Fallback, only hit when the PSRAM sprite alloc fails.
+-- The raw blob is produced by decoding the JPEG/PNG into an off-screen
+-- PSRAM sprite once per load and kept in RAM; every frame after that is
+-- the raw blit. There is no on-flash cache: measured on hardware, reading
+-- a 150 KB .rgb565 blob from LittleFS (~390 ms) was no faster than
+-- reading the ~17 KB JPEG and decoding it (~120 + ~300 ms), and the old
+-- cache kept one blob per wallpaper ever chosen (5.8 MB of LittleFS on a
+-- long-lived device). Leftovers are removed by storage_usage.clear_cache()
+-- at the first Desktop load of each boot.
 local wallpaper_raw = nil
 local wallpaper_data = nil
 -- Format of `wallpaper_data` for the fallback decode path: "jpeg" or
@@ -44,11 +47,7 @@ local wallpaper_index = 1
 -- function that should re-fetch their prefs from NVS.
 local function refresh_wallpaper_prefs() end
 
-local function cache_path_for(name_or_path)
-    -- Strip directory + extension to get a stable cache key.
-    local stem = name_or_path:match("([^/]+)%.[^/]+$") or name_or_path
-    return CACHE_DIR .. "/" .. stem .. ".rgb565"
-end
+local legacy_cache_cleared = false
 
 -- Format detection from the first few bytes. Cheap enough to do on
 -- every load, and avoids forcing callers to thread a format hint.
@@ -96,23 +95,15 @@ local function build_gradient()
     end
 end
 
-local function finish_load(image_path, cache_path, image_bytes)
-    -- Cache miss: decode the JPEG/PNG into a sprite, save the raw
-    -- buffer for next time, then switch the draw path to the raw
-    -- blit. Both formats produce the same RGB565 output so the cache
-    -- is format-agnostic.
+local function finish_load(image_bytes)
+    -- Decode the JPEG/PNG into a sprite and switch the draw path to the
+    -- raw blit of its pixel buffer.
     local fmt = detect_image_format(image_bytes) or "jpeg"
     local raw = decode_image_to_raw(image_bytes, fmt)
     if raw then
         wallpaper_raw = raw
         wallpaper_data = nil
         wallpaper_data_format = nil
-        -- write_file requires the parent directory to exist. mkdir is
-        -- idempotent so it's safe to call on every miss.
-        ez.storage.mkdir("/fs/cache")
-        ez.storage.mkdir(CACHE_DIR)
-        ez.storage.write_file(cache_path, raw)
-        ez.log("[Desktop] Cached " .. cache_path .. " (" .. #raw .. " bytes)")
     else
         -- Sprite alloc or decode failed -- fall back to per-frame
         -- decode. Stash the format alongside the bytes so the draw
@@ -137,31 +128,19 @@ local function load_from(image_path)
 
     local async = require("ezui.async")
     async.task(function()
-        local cache_path = cache_path_for(image_path)
-
-        -- Fast path: use the cached raw blob if its size matches the
-        -- panel. A short/corrupt file falls through to the decode path.
-        local cached = async_read(cache_path)
-        if cached and #cached == theme.SCREEN_W * theme.SCREEN_H * 2 then
-            wallpaper_raw = cached
-            wallpaper_data = nil
-            wallpaper_data_format = nil
-            ez.log("[Desktop] Raw wallpaper hit: " .. cache_path .. " (" .. #cached .. " bytes)")
-            ez.storage.set_pref("wp_load_pending", "")
-            local screen_mod = require("ezui.screen")
-            screen_mod.invalidate()
-            return
+        if not legacy_cache_cleared then
+            legacy_cache_cleared = true
+            require("services.storage_usage").clear_cache()
         end
 
-        -- Slow path: decode the source once, cache the raw output.
         local data = async_read(image_path)
         if data and #data > 0 then
-            finish_load(image_path, cache_path, data)
+            finish_load(data)
         else
             ez.log("[Desktop] Wallpaper not found: " .. image_path)
         end
-        -- Clear the pending stamp once control returns here — either the
-        -- raw cache was written successfully, or the decode silently fell
+        -- Clear the pending stamp once control returns here -- either the
+        -- raw decode succeeded, or it silently fell
         -- back to the per-frame JPEG path. In both cases the process
         -- survived, so the stamp no longer means "last load crashed".
         ez.storage.set_pref("wp_load_pending", "")
