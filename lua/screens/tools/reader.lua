@@ -43,6 +43,9 @@ function Reader:load(offset, scroll)
     self.offset, self.next_offset, self.loaded = offset, offset + #data, true
     self.restore = scroll or 0
     self:set_state({ text = rt.sanitize(data), error = false })
+    -- The rebuild copies the old scroll offset onto the new body (ezui
+    -- keeps scroll state across rebuilds); apply this section's own.
+    self.body.scroll_offset = self.restore
 end
 
 function Reader:prev_offset()
@@ -86,8 +89,11 @@ end
 -- current one is already at its top or bottom.
 function Reader:scroll_by(delta)
     local b = self.body
+    -- A section rebuilt since the last frame has no geometry yet; ignore
+    -- the key rather than treating the unmeasured body as already at its edge.
+    if not b._view_h or not b._content_h then return end
     local cur = b.scroll_offset or 0
-    local max = math.max(0, (b._content_h or 0) - (b._h or 0))
+    local max = math.max(0, b._content_h - b._view_h)
     if delta > 0 and cur >= max then
         if self.next_offset < self.size then
             self:load(self.next_offset, 0); self:save()
@@ -105,7 +111,7 @@ function Reader:handle_key(key)
     if key.special == 'BACKSPACE' or key.special == 'ESCAPE' then return 'pop' end
     if not self.loaded then return 'handled' end
     local k, c = key.special, key.character
-    local page = math.max(self.line_h, (self.body._h or 160) - self.line_h)
+    local page = math.max(self.line_h, (self.body._view_h or 160) - self.line_h)
     if k == 'UP' then self:scroll_by(-self.line_h)
     elseif k == 'DOWN' then self:scroll_by(self.line_h)
     elseif k == 'LEFT' then self:scroll_by(-page)
@@ -113,8 +119,8 @@ function Reader:handle_key(key)
     elseif c == 'z' or c == 'Z' then
         local i = rt.size_index(size_def().id) % #rt.SIZES + 1
         ez.storage.set_pref('reader_size', rt.SIZES[i].id)
-        self.restore = 0
         self:set_state({})
+        self.body.scroll_offset = 0
     else
         return nil
     end

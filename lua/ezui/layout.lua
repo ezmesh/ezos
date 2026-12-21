@@ -257,7 +257,9 @@ node.register("scroll", {
         local offset = n.scroll_offset or 0
         local content_h = n._content_h or 0
 
-        -- Clamp scroll offset
+        -- Clamp scroll offset. _view_h records the drawn viewport height,
+        -- which can be smaller than the measured _h a vbox offered.
+        n._view_h = h
         local max_scroll = content_h - h
         if max_scroll < 0 then max_scroll = 0 end
         if offset > max_scroll then offset = max_scroll end

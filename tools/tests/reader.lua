@@ -56,7 +56,7 @@ local function instance(path)
     function r:set_state(update)
         for k, v in pairs(update) do self._state[k] = v end
         self:build(self._state)
-        self.body._h, self.body._content_h = 160, 2000
+        self.body._view_h, self.body._content_h = 160, 2000
     end
     r:on_enter()
     return r
