@@ -569,6 +569,21 @@ timed wake. `ez.bench.light_sleep_ignore_usb(ms)` lets the path run with
 the remote tool attached; `ez.bench.loop_stats()` reports `sleeps`,
 `slept_pct`, wake causes, `sleep_errors` and why waits did not sleep.
 
+Battery log (`services/battery_log`, Settings > Power > Battery log,
+graph `screens/settings/battery_graph.lua`): pref `bat_log` = "1" logs
+every 60 s (plain `set_interval`, no wakelock) to
+`/sd/batlog/<start unix | n<N>>-<sha7>.csv`; pref `bat_label` names the
+run. Format v1: `# ezos-batlog v1`, `# key=value` header lines (label,
+version, sha, brightness, ss_timeout, cpu_idle_low, light_sleep), then
+`unix,uptime_s,pct,mv,charging,stage,cpu_mhz,usb` rows (`usb` =
+`ez.system.usb_connected()`, a USB host, not a charger), one
+`ez.storage.append_file` (open/write/close) each so a flat battery loses
+at most one row. `mv` comes from `ez.system.get_battery_mv()`
+(`analogReadMilliVolts` x2, eFuse-calibrated). Graph and host tool start each run at
+`unplug_index()` (row after the last usb=1 row, else charging=1). Host plot/compare tool:
+`tools/battery/plot_batlog.py` (`--pull PORT` copies logs through Lua
+`ez.storage.read_bytes` in 4 KiB chunks; READ_FILE is LittleFS only).
+
 Two prefs gate the policy from settings:
 - `pwr_always_norm` -- pin to normal regardless of battery.
 - `pwr_force_surv` -- pin to survival regardless of battery.
