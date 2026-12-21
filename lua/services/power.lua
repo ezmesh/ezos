@@ -350,6 +350,25 @@ end
 --- @function light_sleep_on()
 function power.light_sleep_on() return pref_bool("light_sleep", true) end
 
+--- Store a new user screen brightness (pref `screen_bright`, 10..255)
+--- and show it, respecting the tier: in survival the level is kept as
+--- the one to restore on leaving survival and the panel stays clamped.
+--- Used by services.power_profiles.
+--- @function set_user_brightness(level)
+--- @param level backlight level 10..255
+function power.set_user_brightness(level)
+    level = math.max(10, math.min(255, math.floor(tonumber(level) or 200)))
+    if ez and ez.storage and ez.storage.set_pref then
+        ez.storage.set_pref("screen_bright", level)
+    end
+    if _mode == "survival" then
+        _normal_brightness = level
+        safe_set_brightness(math.min(level, SURVIVAL_BRIGHT_CAP))
+    else
+        safe_set_brightness(level)
+    end
+end
+
 --- Persist the light-sleep setting; takes effect within a second.
 --- @function set_light_sleep(on)
 --- @param on true to allow light sleep while idle

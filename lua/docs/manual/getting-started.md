@@ -52,10 +52,13 @@ What happens next depends on **how the device was flashed**:
   3. **Region** -- the LoRa band that's legal in your country
      (EU 869 / US 915 / AS 433 / AU 915). All nodes in your mesh must
      be on the same band.
-  4. **Timezone** -- the wall-clock region the status-bar clock uses.
-  5. **Theme** -- dark or light, plus an accent colour.
+  4. **TX spacing** -- minimum gap between queued transmissions.
+  5. **Timezone** -- the wall-clock region the status-bar clock uses.
+  6. **Theme** -- dark or light, plus an accent colour.
+  7. **Power** -- Balanced (default), Battery saver or Performance.
+     See `Settings > Power`.
 
-  After step 5 the device is "onboarded" and every later boot lands
+  After the required steps the device is "onboarded" and every later boot lands
   straight on the desktop. Two optional screens follow before the
   desktop appears: an optional callsign for chat headers, and a
   readout of your public identity (short ID + hex public key) you can

@@ -14,7 +14,7 @@
 
 local M = {}
 
--- Order of screens. Required first, then optional. The "Step N / 5"
+-- Order of screens. Required first, then optional. The "Step N / M"
 -- progress label is computed against #REQUIRED.
 M.REQUIRED = {
     "screens.onboarding.welcome",
@@ -23,6 +23,7 @@ M.REQUIRED = {
     "screens.onboarding.tx_throttle",
     "screens.onboarding.timezone",
     "screens.onboarding.theme",
+    "screens.onboarding.power",
 }
 
 M.OPTIONAL = {
