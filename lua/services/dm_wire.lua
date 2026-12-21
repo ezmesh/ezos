@@ -120,4 +120,23 @@ function M.ack_timeout_ms(airtime, direct, hops)
     return t
 end
 
+-- Gap between our own back-to-back transmissions: listen-before-talk,
+-- TX turnaround and the radio queue poll.
+M.TX_GAP_MS = 250
+-- Time the receiver needs per queued reply: decrypt in Lua, ACK delay and
+-- the ACK or PATH_RETURN's own airtime (added to an airtime estimate).
+M.REPLY_SLOT_EXTRA_MS = 600
+
+--- ACK wait for one attempt that was queued behind other traffic.
+--- `queue_wait` is how long the packet waits for our earlier queued
+--- transmissions; `backlog` is how many earlier unacknowledged messages
+--- the same peer still has to answer first, each costing `reply_ms`.
+--- Upstream companions send one message at a time, so the plain
+--- ack_timeout_ms() is enough there; a burst from ezOS is not.
+--- @function burst_timeout_ms(base, queue_wait, backlog, reply_ms)
+function M.burst_timeout_ms(base, queue_wait, backlog, reply_ms)
+    local t = base + math.max(0, queue_wait or 0) + math.max(0, backlog or 0) * (reply_ms or 0)
+    return math.floor(math.min(t, M.MAX_TIMEOUT_MS + math.max(0, queue_wait or 0)))
+end
+
 return M
