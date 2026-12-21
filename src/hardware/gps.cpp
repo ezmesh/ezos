@@ -467,6 +467,43 @@ bool GPS::restoreDatabase(const uint8_t* frames, size_t len) {
     return true;
 }
 
+bool GPS::setPower(bool on) {
+    if (!_initialized || !_serial) return false;
+    if (on) {
+        // Any RX edge wakes the receiver from software backup; the bytes
+        // themselves are discarded. Then give it time to boot before the
+        // caller sends anything that must be understood.
+        static const uint8_t wake[16] = {
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+        _serial->write(wake, sizeof(wake));
+        _serial->flush();
+        delay(100);
+        _poweredOn = true;
+        _powerChangedMs = millis();
+        // Time to first fix is measured from this power-up.
+        _initMs = _powerChangedMs;
+        _ttffMs = 0;
+        return true;
+    }
+    // UBX-RXM-PMREQ (16-byte form): version 0, 3 reserved, duration 0
+    // (indefinite), flags bit 1 = backup, wakeupSources bit 3 = UART RX.
+    // The receiver does not acknowledge PMREQ.
+    const uint8_t pmreq[16] = {
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00,
+        0x08, 0x00, 0x00, 0x00 };
+    // Never cut a database restore short.
+    if (_restorePos < _restoreLen) return false;
+    if (!sendUbx(0x02, 0x41, pmreq, sizeof(pmreq))) return false;
+    _poweredOn = false;
+    _powerChangedMs = millis();
+    // A half-received frame would be completed by garbage after wake.
+    _ubxIdx = 0;
+    return true;
+}
+
 bool GPS::sendUbx(uint8_t cls, uint8_t id, const uint8_t* payload, uint16_t len) {
     if (!_initialized || !_serial) return false;
     uint8_t header[6] = {

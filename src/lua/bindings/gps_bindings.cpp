@@ -340,8 +340,8 @@ static int l_gps_is_valid(lua_State* L) {
 }
 
 // @lua ez.gps.time_to_first_fix() -> integer
-// @brief Milliseconds from GPS init to the first valid position, 0 until then
-// @return Time to first fix in ms, or 0 without a fix since boot
+// @brief Milliseconds from GPS init or the last power-up to the first valid position, 0 until then
+// @return Time to first fix in ms, or 0 without a fix since the receiver was last powered up
 // @end
 static int l_gps_ttff(lua_State* L) {
     lua_pushinteger(L, GPS::instance().getTimeToFirstFix());
@@ -514,7 +514,46 @@ static int l_gps_get_signal_enabled(lua_State* L) {
     return 1;
 }
 
+// @lua ez.gps.set_power(on) -> boolean
+// @brief Power the GPS receiver up or down over the UART
+// @description Off sends UBX-RXM-PMREQ (indefinite software backup, wake on
+// UART RX); the receiver keeps its satellite data while the board is powered,
+// so the next power-up is a hot start. On wakes it with a burst of 0xFF bytes
+// and waits 100 ms. Any other UBX command also wakes it. App code should use
+// services.gps acquire()/release() instead of calling this directly.
+// @param on  true to power up, false to enter backup
+// @return false if the UART is not open or a database restore is still streaming
+// @example
+// ez.gps.set_power(false)
+// @end
+static int l_gps_set_power(lua_State* L) {
+    lua_pushboolean(L, GPS::instance().setPower(lua_toboolean(L, 1)));
+    return 1;
+}
+
+// @lua ez.gps.get_power() -> table
+// @brief Receiver power state
+// @return { on = boolean, since_ms = ms since the last power change, last_byte_ms = ms since the last UART byte or -1 }
+// @example
+// local p = ez.gps.get_power()
+// print(p.on, p.since_ms, p.last_byte_ms)
+// @end
+static int l_gps_get_power(lua_State* L) {
+    GPS& g = GPS::instance();
+    lua_createtable(L, 0, 3);
+    lua_pushboolean(L, g.isPoweredOn());
+    lua_setfield(L, -2, "on");
+    lua_pushinteger(L, (lua_Integer)(millis() - g.getPowerChangedMs()));
+    lua_setfield(L, -2, "since_ms");
+    uint32_t age = g.getLastByteAge();
+    lua_pushinteger(L, age == UINT32_MAX ? -1 : (lua_Integer)age);
+    lua_setfield(L, -2, "last_byte_ms");
+    return 1;
+}
+
 static const luaL_Reg gps_funcs[] = {
+    {"set_power",              l_gps_set_power},
+    {"get_power",              l_gps_get_power},
     {"init",                   l_gps_init},
     {"update",                 l_gps_update},
     {"get_location",           l_gps_get_location},

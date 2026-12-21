@@ -465,6 +465,14 @@ function screen.update_status()
         end
     end
     if gps_bars ~= s.gps_bars then s.gps_bars = gps_bars; changed = true end
+    -- GPS power indicator (#327): nothing while the receiver sleeps,
+    -- "searching" while powered without a fix, "fix" with one.
+    local gps_state = false
+    if gps_ok and gps_svc.power_state then
+        local st = gps_svc.power_state()
+        if st ~= "off" then gps_state = st end
+    end
+    if gps_state ~= s.gps_state then s.gps_state = gps_state; changed = true end
 
     -- Power tier indicator. Empty string from short_indicator() is
     -- normalised to nil so the bar renderer can skip the slot.
@@ -1279,7 +1287,7 @@ function screen.update()
         local want = false
         if panel_off and _ladder.light_sleep then
             local gps = mod("services.gps")
-            want = not (gps and gps.is_enabled())
+            want = not (gps and gps.is_powered())
                 and not (ez.audio and ez.audio.is_playing and ez.audio.is_playing())
                 and not _wakelocks_held()
         end

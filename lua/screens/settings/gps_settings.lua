@@ -1,7 +1,6 @@
 -- GPS settings screen
--- Power gate and time-sync cadence. Changes apply immediately through
--- services.gps; the hardware UART itself is always running (see main.cpp),
--- so disabling is a UI-level gate for now.
+-- Power mode (on demand / always on / off) and time-sync cadence. Changes
+-- apply immediately through services.gps, which powers the receiver.
 
 local ui        = require("ezui")
 local gps_svc   = require("services.gps")
@@ -13,6 +12,18 @@ local GPS = { title = "GPS" }
 local SYNC_LABELS = { "Never", "At boot", "Hourly" }
 local SYNC_VALUES = { "never", "boot",   "hourly" }
 
+-- Power modes, see services.gps get_mode()/set_mode().
+local MODE_LABELS = { "On demand (recommended)", "Always on", "Off" }
+local MODE_VALUES = { "demand", "always", "off" }
+
+local function mode_index()
+    local cur = gps_svc.get_mode()
+    for i, v in ipairs(MODE_VALUES) do
+        if v == cur then return i end
+    end
+    return 1
+end
+
 local function sync_mode_index()
     local cur = gps_svc.get_sync_mode()
     for i, v in ipairs(SYNC_VALUES) do
@@ -23,7 +34,7 @@ end
 
 function GPS.initial_state()
     return {
-        enabled    = gps_svc.is_enabled(),
+        mode_index = mode_index(),
         sync_index = sync_mode_index(),
         chip       = nil,            -- filled in on_enter via UBX-MON-VER
         constellations = nil,        -- map of id -> bool, filled in on_enter
@@ -36,6 +47,9 @@ end
 -- on the build path would freeze the UI. We do them in on_enter while
 -- the screen is settling and rebuild once the data lands.
 function GPS:on_enter()
+    -- Power the receiver while this screen is open: the chip probe and
+    -- the live status below need it awake.
+    gps_svc.acquire("settings")
     spawn(function()
         local chip = gps_svc.identify_chip(800)
         if not chip then
@@ -51,6 +65,10 @@ function GPS:on_enter()
     end)
 end
 
+function GPS:on_exit()
+    gps_svc.release("settings")
+end
+
 function GPS:build(state)
     local content = {}
 
@@ -60,17 +78,21 @@ function GPS:build(state)
     )
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.toggle("GPS enabled", state.enabled, {
-            on_change = function(val)
-                state.enabled = val
-                gps_svc.set_enabled(val)
+        ui.dropdown(MODE_LABELS, {
+            label = "GPS",
+            value = state.mode_index,
+            on_change = function(idx)
+                state.mode_index = idx
+                gps_svc.set_mode(MODE_VALUES[idx])
             end,
         })
     )
 
     content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
         ui.text_widget(
-            "When off, the map hides your position and screens see no fix.",
+            "On demand: the receiver runs only while the map, navigation, a "
+            .. "track, live location, SOS or a clock sync needs it, and sleeps "
+            .. "30 s after. Off: the map hides your position and screens see no fix.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
@@ -197,6 +219,15 @@ function GPS:build(state)
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
         ui.text_widget("Status", { color = "ACCENT", font = "ark12" })
     )
+
+    local info = gps_svc.demand_info()
+    if info then
+        content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
+            ui.text_widget(string.format("Receiver: %s  |  used by: %s",
+                info.state, #info.holds > 0 and table.concat(info.holds, " ") or "-"),
+                { wrap = true, font = "ark12", color = "TEXT_SEC" })
+        )
+    end
 
     local loc = ez.gps.get_location()
     local sats = ez.gps.get_satellites()

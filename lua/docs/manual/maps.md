@@ -174,6 +174,12 @@ The T-Deck saves the GPS receiver's satellite data to
 back at boot. Within a few hours of the last save the next fix takes
 seconds instead of minutes.
 
+The GPS runs only while something needs it (see Settings -> GPS). The
+Map keeps it on while open; track recording, live location and the
+coverage walk keep it on for as long as they run, also with the Map
+closed. A last-known position from before the receiver woke is not
+treated as a fix.
+
 ## Sharing a one-off location
 
 Two share paths exist alongside the broadcast home. Both ride inside

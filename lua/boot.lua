@@ -605,9 +605,11 @@ local function boot_sequence()
         ez.log("[boot] Keyboard raw mode unavailable: reflash the keyboard controller")
     end
 
-    -- GPS: start the background clock-sync loop. Respects the user's
-    -- "never / at boot / hourly" preference; does nothing if GPS is disabled.
+    -- GPS: power state machine, then the background clock-sync loop
+    -- (never / at boot / hourly; does nothing if GPS is disabled).
     local gps_svc = require("services.gps")
+    -- Power on demand (#327): the receiver sleeps unless something holds it.
+    gps_svc.init_power()
     gps_svc.start_sync_loop()
     pcall(gps_svc.start_db_backup)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_gps") end

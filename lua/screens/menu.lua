@@ -334,6 +334,8 @@ local VALUES = {
     GPS = function()
         local ok, gps = pcall(require, "services.gps")
         if ok and gps and gps.is_enabled then
+            local m = gps.get_mode and gps.get_mode()
+            if m then return ({ demand = "Demand", always = "On", off = "Off" })[m] end
             return gps.is_enabled() and "On" or "Off"
         end
         return nil

@@ -49,6 +49,10 @@ function Nav.open(p)
     screen.push(screen.create(Nav, {}))
 end
 
+-- Power the receiver while the navigation screen is on the stack.
+function Nav:on_enter() require('services.gps').acquire('nav') end
+function Nav:on_exit() require('services.gps').release('nav') end
+
 function Nav:update()
     local t = ez.system.millis() // 1000
     if self._tick ~= t then self._tick = t; self:set_state({}) end

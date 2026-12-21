@@ -134,8 +134,26 @@ public:
     uint16_t restoreAccepted() const { return _mgaAcked; }
     uint16_t restoreRejected() const { return _mgaNaked; }
 
-    // Time from init() to the first valid position, 0 until there is one.
+    // Time from init() or the last setPower(true) to the first valid
+    // position, 0 until there is one.
     uint32_t getTimeToFirstFix() const { return _ttffMs; }
+
+    // Receiver power (issue #327). There is no GPS power-enable GPIO on
+    // the T-Deck Plus, so power is switched over the UART:
+    //   off: UBX-RXM-PMREQ, indefinite software backup, wake on UART RX.
+    //        The M10 then draws tens of uA and keeps its battery-backed
+    //        RAM (ephemeris, almanac, last position, BBR config) as long
+    //        as the board is powered, so the next power-up is a hot start.
+    //   on:  a burst of 0xFF bytes on the UART (the RX edge wakes it),
+    //        then a short wait. The receiver reboots from backup, so RAM-
+    //        layer config (e.g. AssistNow Autonomous) must be re-sent.
+    // Any other UBX command also wakes the receiver, so callers must keep
+    // the receiver logically on while they talk to it. The L76K variant
+    // ignores both frames and simply stays on.
+    bool setPower(bool on);
+    bool isPoweredOn() const { return _poweredOn; }
+    // millis() of the last power transition.
+    uint32_t getPowerChangedMs() const { return _powerChangedMs; }
 
     // Send UBX-MON-VER and block until the response arrives or the
     // timeout fires. Populates getSwVersion() / getHwVersion() on
@@ -273,6 +291,8 @@ private:
     uint32_t _lastByteTime = 0;       // 0 = no byte seen yet
     uint32_t _initMs = 0;
     uint32_t _ttffMs = 0;
+    bool _poweredOn = true;        // the receiver starts powered at boot
+    uint32_t _powerChangedMs = 0;
 
     // Database dump / restore buffers (PSRAM), see startDatabaseDump().
     static constexpr size_t DBD_CAP = 32 * 1024;
