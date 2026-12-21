@@ -1436,6 +1436,10 @@ static const luaL_Reg audio_funcs[] = {
 void registerAudioModule(lua_State* L) {
     lua_register_module(L, "audio", audio_funcs);
 
+    // The ES7210 mic codec idles in its power-on state until something
+    // records; power it down now (every recording ends the same way).
+    ezos::mic::power_down();
+
     // The capture task self-terminates when it hits the 5-minute
     // safety cap; it can't finalise the WAV / I2S itself without
     // racing the Lua main loop. It posts "audio/recording_overflow"

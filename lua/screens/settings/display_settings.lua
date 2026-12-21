@@ -61,6 +61,15 @@ local Display = { title = "Display" }
 local ROTATE_LABELS = { "Off", "On boot", "Every time shown" }
 local ROTATE_VALUES = { "off", "boot", "shown" }
 
+-- Keyboard light auto-off after the last key (pref kb_bl_secs, seconds).
+local KB_OFF_OPTIONS = {
+    { label = "Keys: off after 5 s",  value = 5 },
+    { label = "Keys: off after 10 s", value = 10 },
+    { label = "Keys: off after 30 s", value = 30 },
+    { label = "Keys: off after 60 s", value = 60 },
+    { label = "Keys: stay lit",       value = 0 },
+}
+
 local SCREENSAVER_OPTIONS = {
     { label = "Off",     value = 0 },
     { label = "1 min",   value = 60 },
@@ -100,6 +109,13 @@ function Display.initial_state()
     return {
         brightness   = tonumber(ez.storage.get_pref("screen_bright", 200)) or 200,
         kb_backlight = tonumber(ez.storage.get_pref("kb_backlight", 0)) or 0,
+        kb_off = (function()
+            local v = tonumber(ez.storage.get_pref("kb_bl_secs", 10)) or 10
+            for i, o in ipairs(KB_OFF_OPTIONS) do
+                if o.value == v then return i end
+            end
+            return 2
+        end)(),
         screensaver  = ss_idx,
         autodim      = (ez.storage.get_pref("ss_autodim", "1") == "1"),
         ss_bright    = tonumber(ez.storage.get_pref("ss_bright", 30)) or 30,
@@ -167,8 +183,22 @@ function Display:build(state)
             ez.keyboard.set_backlight(val)
             ez.storage.set_pref("kb_backlight", val)
             state.kb_backlight = val
+            local scr = require("ezui.screen")
+            scr._kb_lit = val > 0
+            scr._kb_lit_at = ez.system.millis()
         end,
     }))
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.dropdown(KB_OFF_OPTIONS, {
+            value = state.kb_off,
+            on_change = function(idx)
+                local val = KB_OFF_OPTIONS[idx].value
+                ez.storage.set_pref("kb_bl_secs", val)
+                require("ezui.screen")._kb_off_ms = val * 1000
+                state.kb_off = idx
+            end,
+        })
+    )
 
     add(ui.section_label("Screensaver"))
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },

@@ -45,6 +45,8 @@ export const PREFS: PrefDef[] = [
       description: "LCD backlight brightness" },
     { key: "kb_backlight",  type: "int32", default: 0, min: 0, max: 255,
       description: "Keyboard backlight brightness" },
+    { key: "kb_bl_secs",    type: "int32", default: 10, min: 0, max: 600,
+      description: "Keyboard backlight off after N s without input (0 = stay lit)" },
     { key: "accent_color",  type: "int32", default: 0,
       description: "Accent colour (RGB565, 0 = Mint)" },
     { key: "text_size",     type: "string", default: "normal",

@@ -148,6 +148,7 @@ local function apply(on)
         ez.system.set_timer(600, function()
             if _demand and _demand.powered then
                 ez.gps.set_signal_enabled(0x10230001, true, 800)
+                gps.trim_nmea()
             end
         end)
         ez.bus.post("gps/power", { on = true })
@@ -166,6 +167,22 @@ local function apply(on)
             end
         end
         if _db_before_off then _db_before_off(off) else off() end
+    end
+end
+
+-- NMEA sentences the parser never reads. TinyGPS++ uses GGA and RMC; the
+-- status code reads GSA (fix mode) and GSV (satellites in view). GLL and
+-- VTG repeat what RMC already carries, so they are switched off on UART1
+-- (CFG-MSGOUT-NMEA_ID_GLL_UART1 / _VTG_UART1, rate 0) to cut the bytes
+-- the ESP32 receives and parses every second. CFG-VALSET writes RAM +
+-- BBR, and this runs again on every receiver power-up.
+local NMEA_OFF_KEYS = { 0x209100CA, 0x209100B1 }
+
+--- Switch off the NMEA sentences ezOS does not parse (GLL, VTG).
+--- @function trim_nmea()
+function gps.trim_nmea()
+    for _, k in ipairs(NMEA_OFF_KEYS) do
+        ez.gps.set_signal_enabled(k, false, 300)
     end
 end
 
@@ -576,6 +593,7 @@ function gps.start_db_backup()
     gps.acquire("dbrestore", { kind = "background", timeout_ms = 20000 })
     local ana = ez.gps.set_signal_enabled(0x10230001, true, 800)
     db_log("ana " .. tostring(ana))
+    gps.trim_nmea()
     if ez.storage.exists(gps.DB_PATH) then
         local data = ez.storage.read_file(gps.DB_PATH)
         if data and ez.gps.restore_database(data) then

@@ -76,7 +76,6 @@ end
 
 local active = false
 local sub_id = nil
-local saved_kb_bl = nil
 local next_due = 0
 local data_at = -DATA_REFRESH_MS
 local data = nil               -- { nodes, count, unread, name }
@@ -385,18 +384,20 @@ function M.start()
     sweep_next = now + SWEEP_EVERY_MS
     next_due = 0
     sub_id = ez.bus.subscribe("mesh/packet", on_packet)
-    saved_kb_bl = tonumber(ez.storage.get_pref("kb_backlight", 0)) or 0
     ez.keyboard.set_backlight(0)
+    -- The input that stops the saver goes through screen.notify_input(),
+    -- which relights the keyboard (kb_light_wake) at the user's level.
+    local scr = package.loaded["ezui.screen"]
+    if scr then scr._kb_lit = false end
 end
 
---- Stop the saver and restore the keyboard backlight.
+--- Stop the saver. The keyboard light is relit by screen.notify_input().
 --- @function stop()
 function M.stop()
     if not active then return end
     active = false
     if sub_id then ez.bus.unsubscribe(sub_id); sub_id = nil end
     packet, data = nil, nil
-    if saved_kb_bl then ez.keyboard.set_backlight(saved_kb_bl) end
 end
 
 --- Is active.
