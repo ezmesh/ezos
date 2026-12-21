@@ -129,22 +129,20 @@ end
 M.is_clean_utf8 = is_clean_utf8
 
 --- Parse and validate a decrypted (MAC-verified) TXT_MSG inner plaintext
---- for retroactive delivery. Trailing AES zero padding is stripped first.
---- Returns timestamp, flags, text on success, or nil plus a reason.
+--- for retroactive delivery. Text ends at the first NUL (AES padding, or
+--- the "\0<attempt>" tail of stock retries with attempt >= 4).
+--- Returns timestamp, flags, text and the ACK hash input (header + text)
+--- on success, or nil plus a reason.
 --- @function parse_plaintext(plaintext)
 function M.parse_plaintext(plaintext)
     if type(plaintext) ~= "string" then return nil, "no plaintext" end
-    plaintext = plaintext:gsub("\0+$", "")
-    if #plaintext < 6 then return nil, "too short" end
-    local b1, b2, b3, b4 = plaintext:byte(1, 4)
-    local ts = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
-    local flags = plaintext:byte(5)
-    -- Upper 6 bits are MeshCore's txt_type; only plain text (0) is
-    -- delivered retroactively. Lower 2 bits are the retry counter.
-    if (flags >> 2) ~= 0 then return nil, "unsupported txt_type" end
-    local text = plaintext:sub(6)
-    if not is_clean_utf8(text) then return nil, "not text" end
-    return ts, flags, text, plaintext
+    local inner, err = require("services.dm_wire").parse_inner(plaintext)
+    if not inner then return nil, err end
+    -- Only plain text (txt_type 0) is delivered retroactively.
+    if inner.txt_type ~= 0 then return nil, "unsupported txt_type" end
+    if #inner.text == 0 then return nil, "too short" end
+    if not is_clean_utf8(inner.text) then return nil, "not text" end
+    return inner.timestamp, inner.flags, inner.text, inner.hashed
 end
 
 return M

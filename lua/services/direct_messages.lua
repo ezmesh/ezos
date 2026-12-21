@@ -37,6 +37,8 @@ local PAYLOAD_TXT_MSG = 2
 local PAYLOAD_ACK = 3
 local PAYLOAD_RESPONSE = 1
 local PAYLOAD_PATH = 8
+local dm_wire = require("services.dm_wire")
+local PAYLOAD_MULTIPART = dm_wire.PAYLOAD_MULTIPART
 
 local ROUTE_FLOOD = 1
 local ROUTE_DIRECT = 2
@@ -64,7 +66,18 @@ local function late_ack_window_s()
     local d = tonumber(ez.storage.get_pref("late_ack_days", "7")) or 7
     return math.max(1, d) * 86400
 end
-local ACK_TIMEOUT = 15000     -- Give up after 15 seconds with no ACK
+-- Per-attempt ACK wait is computed from airtime and hop count like
+-- upstream (services.dm_wire.ack_timeout_ms); this is the fallback when
+-- the radio config is unavailable.
+local ACK_TIMEOUT_FALLBACK = 15000
+
+-- Estimated ACK wait for a TXT_MSG of `pkt_len` bytes sent direct over
+-- `hops` hops, or flooded.
+local function ack_timeout_for(pkt_len, direct, hops)
+    local cfg = ez.radio and ez.radio.get_config and ez.radio.get_config()
+    if not cfg then return ACK_TIMEOUT_FALLBACK end
+    return dm_wire.ack_timeout_ms(dm_wire.airtime_ms(pkt_len, cfg), direct, hops)
+end
 -- Plaintext history written by firmware before the encrypted store;
 -- migrated into it once and then deleted.
 local LEGACY_PATH = "/fs/dm_history.json"
@@ -369,9 +382,8 @@ local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
     -- Replay guard (#188): a stashed copy of something we already
     -- accepted, or older than the peer's replay floor, is dropped.
     if replay.check(candidate_pub_key_hex, plaintext) ~= "new" then
-        pending_ciphertexts[id] = nil
-        pending_count = pending_count - 1
-        ez.bus.post("dm/pending", { count = pending_count })
+        dm_pending.remove(pending, id)
+        ez.bus.post("dm/pending", { count = pending.count })
         return true
     end
 
@@ -603,7 +615,9 @@ local function build_and_queue_txt_msg(pub_key_hex, encrypted)
     if not pkt then return false end
 
     local ok = ez.mesh.queue_send(pkt)
-    return ok, route == ROUTE_DIRECT
+    local hops = 0
+    if path and rp then hops = #path // (rp.hash_size or 1) end
+    return ok, route == ROUTE_DIRECT, hops, #pkt
 end
 
 -- `wire_ts` is the epoch second the caller wants embedded in the inner
@@ -636,13 +650,13 @@ local function transmit(pub_key_hex, text, attempt, wire_ts)
     local inner = build_inner(text, attempt, wire_ts)
     local encrypted = encrypt_then_mac(enc.secret, enc.key, inner)
     if not encrypted then return false end
-    local ok, used_direct = build_and_queue_txt_msg(pub_key_hex, encrypted)
+    local ok, used_direct, hops, pkt_len = build_and_queue_txt_msg(pub_key_hex, encrypted)
     if not ok then return false end
     -- The ACK hash is keyed by OUR pubkey — the receiver will do the
     -- same hash with the same key (which it knows from our identity)
     -- and send the 4 bytes back.
     local expected_ack = compute_ack_hash(inner, ez.mesh.get_public_key())
-    return true, expected_ack, used_direct
+    return true, expected_ack, used_direct, ack_timeout_for(pkt_len, used_direct, hops)
 end
 
 -- =========================================================================
@@ -860,6 +874,18 @@ local function handle_meta(peer_hex, sender_name, text)
     return handled_as_meta
 end
 
+-- One-shot 1 s timer that drives ack_sweep while pending_acks is
+-- non-empty.
+local sweep_timer = nil
+local ack_sweep  -- assigned in dm.init
+local function arm_ack_sweep()
+    if sweep_timer or not ack_sweep or next(pending_acks) == nil then return end
+    sweep_timer = ez.system.set_timer(1000, function()
+        sweep_timer = nil
+        ack_sweep()
+    end)
+end
+
 function dm.init()
     if initialized then return end
     initialized = true
@@ -894,8 +920,18 @@ function dm.init()
         -- ack hash the original sender computed over its own inner
         -- plaintext keyed by its own pubkey. Match by exact bytewise
         -- compare against each pending_acks entry's expected_ack.
-        if pkt.payload_type == PAYLOAD_ACK and #pkt.payload == ACK_HASH_SIZE then
-            process_ack_hash(pkt.payload)
+        -- Stock MeshCore v1.19 sends 6-byte ACKs (hash + extended
+        -- attempt + random byte); only the first 4 bytes are the hash.
+        if pkt.payload_type == PAYLOAD_ACK then
+            local h = dm_wire.ack_hash_from_payload(pkt.payload)
+            if h then process_ack_hash(h) end
+            return
+        end
+        -- MULTIPART carrying an ACK (stock sendAckTo with extra ACK
+        -- transmits): [remaining:4|type:4][ack...].
+        if pkt.payload_type == PAYLOAD_MULTIPART then
+            local h = dm_wire.ack_hash_from_multipart(pkt.payload)
+            if h then process_ack_hash(h) end
             return
         end
 
@@ -990,15 +1026,30 @@ function dm.init()
                 local enc = get_enc_key(candidate.pub_key_hex)
                 if enc then
                     local plaintext = mac_then_decrypt(enc.secret, enc.key, encrypted)
-                    if plaintext then
-                        plaintext = plaintext:gsub("\0+$", "")
-
-                        if #plaintext >= 6 then
-                            local b1, b2, b3, b4 = plaintext:byte(1, 4)
-                            local msg_timestamp = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
-                            local _flags = plaintext:byte(5)
-                            local text = plaintext:sub(6)
-
+                    local inner = plaintext and dm_wire.parse_inner(plaintext)
+                    if inner then
+                        -- MAC verified with this candidate: it is the
+                        -- sender, whatever the payload turns out to be.
+                        local msg_timestamp = inner.timestamp
+                        local text = inner.text
+                        local owner = dm_wire.ack_key_owner(inner.txt_type)
+                        -- ACK hash input: header + text up to the first
+                        -- NUL, keyed by the sender's pubkey for PLAIN and
+                        -- our own for SIGNED_PLAIN (BaseChatMesh.cpp
+                        -- :256, :309). CLI replies get no ACK.
+                        local function ack_hash_for()
+                            local key = (owner == "self") and ez.mesh.get_public_key()
+                                or hex_to_bytes(candidate.pub_key_hex)
+                            if not owner or not key then return nil end
+                            return compute_ack_hash(inner.hashed, key)
+                        end
+                        if inner.txt_type ~= dm_wire.TXT_PLAIN
+                                and inner.txt_type ~= dm_wire.TXT_SIGNED_PLAIN then
+                            ez.log("[DM] Ignored txt_type " .. inner.txt_type
+                                .. " from " .. candidate.pub_key_hex:sub(1, 8))
+                            return
+                        end
+                        do
                             if #text > 0 then
                                 -- Replay guard (#188). A duplicate is a
                                 -- sender retry or a replayed capture:
@@ -1008,11 +1059,8 @@ function dm.init()
                                 local verdict = replay.check(candidate.pub_key_hex, plaintext)
                                 if verdict ~= "new" then
                                     if verdict == "dup" then
-                                        local spub = hex_to_bytes(candidate.pub_key_hex)
-                                        if spub then
-                                            send_ack(compute_ack_hash(plaintext, spub),
-                                                candidate.pub_key_hex)
-                                        end
+                                        local h = ack_hash_for()
+                                        if h then send_ack(h, candidate.pub_key_hex) end
                                     else
                                         ez.log("[DM] Dropped stale DM from "
                                             .. candidate.pub_key_hex:sub(1, 8))
@@ -1068,9 +1116,8 @@ function dm.init()
                                 -- through the hop chain we received.
                                 -- For DIRECT (already has a path),
                                 -- a plain 4-byte ACK is enough.
-                                local sender_pub = hex_to_bytes(candidate.pub_key_hex)
-                                if sender_pub then
-                                    local ack_hash = compute_ack_hash(plaintext, sender_pub)
+                                local ack_hash = ack_hash_for()
+                                if ack_hash then
                                     if pkt.route_type == ROUTE_FLOOD or pkt.route_type == 0 then  -- 0 = TRANSPORT_FLOOD (scoped)
                                         send_path_return(
                                             candidate.pub_key_hex,
@@ -1149,12 +1196,14 @@ function dm.init()
         end
     end)
 
-    -- Retry timer: check pending messages every 5 seconds
-    ez.system.set_interval(5000, function()
+    -- Retry sweep: per-attempt timeouts are a few seconds on direct
+    -- routes, so it runs every second, but only while sends are in
+    -- flight (arm_ack_sweep); an idle device keeps no timer.
+    ack_sweep = function()
         local now = ez.system.millis()
         for id, pending in pairs(pending_acks) do
             local elapsed = now - pending.sent_at
-            if elapsed >= ACK_TIMEOUT then
+            if elapsed >= (pending.timeout_ms or ACK_TIMEOUT_FALLBACK) then
                 if pending.attempt < MAX_RETRIES then
                     -- Retry. If the peer still hasn't proven knowledge
                     -- of our pubkey, each retry also sends an advert —
@@ -1188,10 +1237,14 @@ function dm.init()
                             ez.mesh.send_announce()
                             wait_ms(POST_ADVERT_WAIT_MS)
                         end
-                        local ok, new_ack, direct = transmit(pk, txt, att, pending_wire_ts)
+                        local ok, new_ack, direct, tmo = transmit(pk, txt, att, pending_wire_ts)
+                        -- Time the ACK wait from the actual transmit,
+                        -- after any advert gap.
+                        entry.sent_at = ez.system.millis()
                         if ok and new_ack then
                             entry.expected_ack = new_ack
                             entry.used_direct = direct
+                            entry.timeout_ms = tmo
                             remember_ack(entry.msg_ref, new_ack)
                         end
                     end)
@@ -1219,7 +1272,9 @@ function dm.init()
                 end
             end
         end
-    end)
+        sweep_timer = nil
+        arm_ack_sweep()
+    end
 
     ez.log("[DM] Service initialized")
 end
@@ -1311,7 +1366,7 @@ function dm.send(pub_key_hex, text, opts)
             return
         end
 
-        local sent, expected_ack, used_direct = transmit(pub_key_hex, text, 0, wire_ts)
+        local sent, expected_ack, used_direct, timeout_ms = transmit(pub_key_hex, text, 0, wire_ts)
         if not sent then
             if stored then
                 stored.status = "failed"
@@ -1351,9 +1406,11 @@ function dm.send(pub_key_hex, text, opts)
                 msg_ref      = stored,
                 expected_ack = expected_ack,
                 used_direct  = used_direct,
+                timeout_ms   = timeout_ms,
                 wire_ts      = wire_ts,
             }
             remember_ack(stored, expected_ack)
+            arm_ack_sweep()
         end
     end)
 

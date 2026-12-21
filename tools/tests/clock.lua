@@ -11,6 +11,7 @@ ez = {
         millis = function() return ms end,
         get_time = function() return time end,
         set_interval = function(_, fn) interval = fn; return 1 end,
+        set_timer = function(_, fn) interval = fn; return 1 end,
     },
     audio = { play_tone = function() tones = tones + 1 end },
     bus = { post = function() end }, log = function() end,

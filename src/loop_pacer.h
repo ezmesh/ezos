@@ -47,6 +47,11 @@ void recordPass(uint32_t busy_us, uint32_t waited_us, bool ranLua);
 // (screen.dirty, set_state) is drawn without delay.
 void noteWork();
 
+// Radio DIO1 interrupt hook (Radio::setIrqHook): marks work for the next
+// pass and ends the loop's wait, so a received packet or TX-done is
+// handled at once instead of at the next timed mesh poll. ISR-safe.
+void wakeFromIsr();
+
 // Return and clear the work flag.
 bool takeWork();
 

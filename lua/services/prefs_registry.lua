@@ -70,6 +70,8 @@ local ENTRIES = {
       description = "LCD backlight brightness (10-255)" },
     { key = "kb_backlight",       type = "int32", default = 0,   min = 0,  max = 255,
       description = "Keyboard backlight brightness (0-255)" },
+    { key = "kb_bl_secs",         type = "int32", default = 10,  min = 0,  max = 600,
+      description = "Keyboard backlight off after this many seconds without input (0 stays lit)" },
     { key = "accent_color",       type = "int32", default = 0,
       description = "Accent colour (RGB565; 0 uses the first preset)" },
     { key = "ss_timeout",         type = "int32", default = 0, min = 0, max = 1800,

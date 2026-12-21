@@ -76,20 +76,6 @@ local function key_to_secret(key)
     return key .. string.rep('\0', 32 - #key)
 end
 
--- Resolve sender name from node list by path hash
-local function resolve_sender(sender_hash)
-    if not ez.mesh.is_initialized() then return nil end
-    local nodes = ez.mesh.get_nodes()
-    if nodes then
-        for _, node in ipairs(nodes) do
-            if node.path_hash == sender_hash then
-                return node.name
-            end
-        end
-    end
-    return nil
-end
-
 -- Track running signal-quality ranges across collapsed duplicates so
 -- the bubble's context menu can show e.g. "RSSI: -110..-90 dBm" instead
 -- of just the most recent value. Called both when a fresh msg first
@@ -582,16 +568,9 @@ function channels.init()
 
     -- Register the group packet callback to enable reception
     ez.mesh.on_group_packet(function(pkt)
-        -- Find which channel this packet belongs to
-        local target_name, target_info
-        for name, info in pairs(joined) do
-            if info.hash == pkt.channel_hash then
-                target_name = name
-                target_info = info
-                break
-            end
-        end
-        if not target_name then return end
+        -- The 1-byte channel hash can collide; try the MAC of every
+        -- joined channel with this hash, like upstream companion_radio
+        -- (MyMesh.cpp searchChannelsByHash + the per-channel MAC loop).
 
         -- pkt.data wire format: [MAC:2][ciphertext:N*16]. MeshCore
         -- (Utils::MACThenDecrypt) authenticates with HMAC-SHA256 keyed
@@ -604,8 +583,16 @@ function channels.init()
         local ciphertext = pkt.data:sub(MAC_SIZE + 1)
         if #ciphertext == 0 or #ciphertext % AES_BLOCK_SIZE ~= 0 then return end
 
-        local expected_mac = ez.crypto.hmac_sha256(target_info.secret, ciphertext):sub(1, MAC_SIZE)
-        if received_mac ~= expected_mac then return end
+        local target_name, target_info
+        for name, info in pairs(joined) do
+            if info.hash == pkt.channel_hash
+                    and ez.crypto.hmac_sha256(info.secret, ciphertext):sub(1, MAC_SIZE)
+                        == received_mac then
+                target_name, target_info = name, info
+                break
+            end
+        end
+        if not target_name then return end
 
         local plaintext = ez.crypto.aes128_ecb_decrypt(target_info.key, ciphertext)
         if not plaintext or #plaintext == 0 then return end
@@ -670,24 +657,17 @@ function channels.init()
 
         if not text or text == "" then return end
 
-        -- Check if this is from ourselves
-        local my_hash = ez.mesh.get_path_hash()
-        local is_self = (pkt.sender_hash == my_hash)
-
-        -- Fall back to path hash lookup or hex if no sender in plaintext
+        -- GRP_TXT carries no sender identity outside the plaintext.
+        -- pkt.sender_hash is path[0], the first repeater (or nil for a
+        -- zero-hop packet), so it is neither used to detect our own
+        -- messages nor to name the sender.
+        local is_self = false
         if not sender_name or sender_name == "" then
-            sender_name = resolve_sender(pkt.sender_hash)
-            if is_self then
-                sender_name = ez.mesh.get_node_name() or "Me"
-            end
-            if not sender_name or sender_name == "" then
-                sender_name = string.format("%02X", pkt.sender_hash)
-            end
+            sender_name = "Unknown"
         end
 
         local msg = {
             channel = target_name,
-            sender_hash = pkt.sender_hash,
             sender_name = sender_name,
             text = text,
             timestamp = msg_timestamp,

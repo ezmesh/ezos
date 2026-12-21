@@ -488,13 +488,16 @@ static int l_gps_get_chip_info(lua_State* L) {
 }
 
 // @lua ez.gps.set_signal_enabled(key_id, enabled, [timeout_ms]) -> boolean
-// @brief Toggle a UBX CFG-SIGNAL-* key
-// @description Sends UBX-CFG-VALSET writing the L1-typed key to RAM, BBR
-// and Flash so the change persists across reboots. Blocks until UBX-ACK
+// @brief Write a one-byte UBX configuration key (L or U1) as 0 or 1
+// @description Sends UBX-CFG-VALSET writing the key to the RAM and BBR
+// layers (the ROM M10Q has no writable Flash). Blocks until UBX-ACK
 // arrives or timeout fires. Returns true on ACK, false on NAK / timeout.
-// Common key IDs (u-blox M10):
+// Works for any one-byte key; for U1 message-rate keys false means rate 0
+// (sentence off). Common key IDs (u-blox M10):
 //   0x1031001F GPS, 0x10310020 SBAS, 0x10310021 Galileo,
-//   0x10310022 BeiDou, 0x10310024 QZSS, 0x10310025 GLONASS
+//   0x10310022 BeiDou, 0x10310024 QZSS, 0x10310025 GLONASS,
+//   0x10230001 AssistNow Autonomous,
+//   0x209100CA NMEA GLL rate on UART1, 0x209100B1 NMEA VTG rate on UART1
 // @end
 static int l_gps_set_signal_enabled(lua_State* L) {
     lua_Integer keyId  = luaL_checkinteger(L, 1);

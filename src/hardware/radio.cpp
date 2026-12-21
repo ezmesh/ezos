@@ -451,6 +451,7 @@ RadioResult Radio::send(const uint8_t* data, size_t len) {
     }
 
     _txAirtime = _radio->getTimeOnAir(len);
+    _txStartMs = millis();
     return RadioResult::OK;
 }
 
@@ -464,6 +465,9 @@ bool Radio::checkTxComplete() {
         _txDone = false;
         _lastTxTime = millis();
         monitor.packet(_lastTxTime, _txAirtime, true);
+        // Charge the measured airtime, as upstream Dispatcher::loop().
+        budgetStart();
+        _budget.charge(_lastTxTime, _lastTxTime - _txStartMs);
         return true;
     }
 
@@ -476,7 +480,7 @@ void Radio::cancelRelays() {
     }
 }
 
-RadioResult Radio::queueSend(const uint8_t* data, size_t len, bool relay) {
+RadioResult Radio::queueSend(const uint8_t* data, size_t len, bool relay, uint8_t priority) {
     if (!_initialized) return RadioResult::ERROR_INIT;
     if (len == 0 || len > 255) return RadioResult::ERROR_PARAM;
 
@@ -490,6 +494,7 @@ RadioResult Radio::queueSend(const uint8_t* data, size_t len, bool relay) {
     pkt.len = len;
     pkt.queuedAt = millis();
     pkt.relay = relay;
+    pkt.priority = priority;
 
     _txQueue.push_back(pkt);
     return RadioResult::OK;
@@ -520,6 +525,10 @@ void Radio::processQueue() {
         return;
     }
 
+    // Duty cycle: wait until the airtime budget covers half a max-size packet.
+    budgetStart();
+    if (!_budget.canSend(now, getEstAirtimeFor(255))) return;
+
     // Listen before talk, as upstream Dispatcher::checkSend() does: while
     // a packet is coming in, retry every 200 ms; after 4 s of continuous
     // activity assume the chip is stuck and send anyway.
@@ -534,18 +543,18 @@ void Radio::processQueue() {
     }
     _busySince = 0;
 
-    // Send the next packet (non-blocking)
-    QueuedTxPacket& pkt = _txQueue.front();
+    // Send the lowest-priority-value packet, oldest first among equals.
+    auto best = _txQueue.begin();
+    for (auto it = _txQueue.begin(); it != _txQueue.end(); ++it) {
+        if (it->priority < best->priority) best = it;
+    }
 
-    RadioResult result = send(pkt.data, pkt.len);
-    if (result == RadioResult::OK) {
-        // Packet transmission started, remove from queue
-        _txQueue.pop_front();
-    } else {
+    RadioResult result = send(best->data, best->len);
+    if (result != RadioResult::OK) {
         // On error, still remove to prevent infinite retry
         Serial.printf("[Radio] Queue send failed, dropping packet\n");
-        _txQueue.pop_front();
     }
+    _txQueue.erase(best);
 }
 
 RadioResult Radio::startReceive() {

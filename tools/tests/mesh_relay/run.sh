@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host tests for the repeater forwarding policy (src/mesh/relay_policy.h):
 # retransmit delay bounds, flood hop limits, loop detection, TRACE relay,
-# and DIRECT ACK forwarding.
+# DIRECT ACK forwarding and the airtime budget (src/mesh/airtime_budget.h).
 # Run from anywhere: sh tools/tests/mesh_relay/run.sh
 set -e
 here=$(cd "$(dirname "$0")" && pwd)

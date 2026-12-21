@@ -259,11 +259,30 @@ bool i2s_rx_install(uint32_t sample_rate) {
     return true;
 }
 
+// Put the ES7210 into its lowest-power state: per-channel analog, PGA and
+// ADC power off, analog regulator / VMID off, every clock gated, digital
+// blocks powered down. Sequence from esp-adf es7210_stop(). codec_init()
+// starts with a soft reset and rewrites all of these, so the next
+// recording brings the chip back up from here.
+void codec_power_down() {
+    static const uint8_t seq[][2] = {
+        {REG_MIC1_POWER, 0xFF}, {REG_MIC2_POWER, 0xFF},
+        {REG_MIC3_POWER, 0xFF}, {REG_MIC4_POWER, 0xFF},
+        {REG_MIC12_POWER, 0xFF}, {REG_MIC34_POWER, 0xFF},
+        {REG_ANALOG_PWR, 0xC0}, {REG_CLOCK_OFF, 0x7F},
+        {REG_POWER_DOWN, 0x07},
+    };
+    for (auto& r : seq) i2c_write(r[0], r[1]);
+}
+
+// Stops MCLK/BCLK (the channel's APB power lock goes with it, so light
+// sleep is possible again) and powers the codec down.
 void i2s_rx_uninstall() {
     if (!rxChan) return;
     i2s_channel_disable(rxChan);
     i2s_del_channel(rxChan);
     rxChan = nullptr;
+    codec_power_down();
 }
 
 // WAV header for 16-bit PCM mono. Sizes are placeholders -- the
@@ -306,6 +325,11 @@ bool is_recording() {
 bool probe() {
     Wire.beginTransmission(ES7210_I2C_ADDR);
     return Wire.endTransmission() == 0;
+}
+
+void power_down() {
+    if (g_session || rxChan) return;
+    if (probe()) codec_power_down();
 }
 
 static void capture_task(void* arg) {

@@ -235,7 +235,12 @@ function MyScreen:handle_key(key) -- input not handled by focused nodes
 ### Main loop
 
 C++ `loop()` calls `_G.main_loop()` (set by `ui.start()`):
-1. Update mesh network (every 50ms via `ez.mesh.update()`).
+1. Update mesh network via `ez.mesh.update()`: every 50 ms, or every
+   1000 ms with the panel off (idle stage 3). The LoRa DIO1 interrupt
+   ends the loop wait (`loop_pacer::wakeFromIsr`), and while
+   `ez.mesh.has_pending()` is true (RX waiting, TX queued/on air,
+   rebroadcast scheduled) the mesh is polled every pass at the fast
+   cadence, so ACKs and relays keep their timing.
 2. Screen manager update (input + render at ~30 FPS).
 3. Incremental GC (every 2s).
 
@@ -639,6 +644,31 @@ node count and `direct_messages` unread, and a full-screen beam sweep every
 `wants_frame()` (2 fps idle, 15 fps while animating); `screen.update()` only
 sets `dirty` when it is due. Test: `require("ezui.screensaver").start()` /
 `.begin_sweep()` from the remote tool; any input stops it.
+
+### Idle power: panel sleep, keyboard light, codec
+
+- Idle stage 3 sleeps the ST7789 (`ez.display.set_sleep`, see Display
+  flush). The power service never sets the backlight while the ladder
+  is past stage 0; it only updates `screen._normal_brightness`, the
+  level the next wake restores.
+- Every Lua timer firing wakes the main loop. Periodic service timers
+  back off when idle: `services.clock` ticks at 250 ms only while a
+  countdown runs (else 1 s), `services.home_node` polls at 100 ms only
+  with a UDP socket open or a request pending (else 1 s). New periodic
+  timers should do the same.
+- At stage 3 the light-sleep wait cap is 100 ms (keyboard poll latency;
+  20 ms with the panel on).
+- Keyboard light: pref `kb_backlight` (0..255, default 0 = never lit) is
+  applied on input by `screen.kb_light_wake()` (called from
+  `notify_input`) and switched off `kb_bl_secs` seconds (default 10,
+  0 = stay lit) after the last input. The screensaver turns it off and
+  the input that dismisses it relights it.
+- The ES7210 mic codec is powered down at boot and after every recording
+  (`mic::codec_power_down`, from `i2s_rx_uninstall`). The speaker I2S
+  channel is disabled 1 s after the last write (#329).
+- GPS: GLL and VTG NMEA output is switched off on every receiver
+  power-up (`gps.trim_nmea()`); GGA/RMC/GSA/GSV stay. The MIA-M10Q
+  cannot track GLONASS at all, so there is nothing to disable there.
 
 ### Touch input and the screensaver wake gate
 
@@ -1367,6 +1397,12 @@ Source-of-truth split:
 - GRP_TXT plaintext: `[timestamp:4 LE][type:1][sendername: text]`.
 - Room server relays wrap an additional
   `[timestamp:4][type:1][sender: text]` inside the text.
+- The 1-byte channel hash can collide: the receive path tries the MAC of
+  every joined channel with that hash and takes the first that verifies.
+- GRP_TXT has no sender field outside the plaintext. `pkt.sender_hash`
+  from `ez.mesh.on_group_packet` is `path[0]`, the first repeater (nil at
+  zero hops), so it is not used to name the sender or detect our own
+  messages; a plaintext without `name: ` shows as "Unknown".
 
 ### Untrusted packet data (`mesh/packet`)
 - `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
@@ -1432,7 +1468,20 @@ Source-of-truth split:
 - MAC: HMAC-SHA256 truncated to 2 bytes, keyed with full 32-byte shared
   secret.
 - Ciphertext: AES-128-ECB, zero-padded to 16-byte boundary.
-- Inner plaintext: `[timestamp:4 LE][flags:1][text:N]`.
+- Inner plaintext: `[timestamp:4 LE][flags:1][text:N]`. Pure parsing is
+  in `lua/services/dm_wire.lua` (host test `tools/tests/dm_wire.lua`).
+  `flags >> 2` is the txt_type: 0 PLAIN (shown, ACKed), 1 CLI_DATA (not
+  shown, no ACK), 2 SIGNED_PLAIN (4-byte signer prefix, text at offset 9,
+  ACK keyed with OUR pubkey), others ignored. Text ends at the first NUL;
+  stock retries with attempt >= 4 append `\0<attempt>`.
+- ACK hash = SHA-256(header + text up to NUL + key pubkey)[0..4]. ACK
+  payloads are accepted at >= 4 bytes (stock v1.19 sends 6: hash,
+  extended attempt, random) and MULTIPART (0x0A) payloads of type ACK
+  (`[remaining:4|type:4][ack]`) are matched too.
+- ACK wait per attempt follows upstream companion_radio: flood
+  500 + 16 x airtime, direct 500 + (6 x airtime + 250) x (hops + 1),
+  clamped to 3..60 s; airtime from `ez.radio.get_config()`. The retry
+  sweep is a 1 s one-shot timer armed only while sends are in flight.
 - Receiver filters by `dest_hash`, then tries contacts/nodes matching
   `src_hash`.
 - Undecryptable TXT_MSGs (no candidate sender) are stashed in
@@ -1499,7 +1548,17 @@ Source-of-truth split:
 - Listen before talk (`Radio::processQueue`): a queued TX waits while
   `isReceivingPacket()` sees PREAMBLE_DETECTED / HEADER_VALID, retrying
   every 200 ms and sending anyway after 4 s, as upstream
-  `Dispatcher::checkSend()`. Upstream's optional RSSI threshold and CAD
+  `Dispatcher::checkSend()`.
+- Duty cycle (`src/mesh/airtime_budget.h`, upstream Dispatcher airtime
+  budget): duty = 1 / (1 + factor), default factor 9 (10 %, ETSI limit
+  of the 869.4-869.65 MHz sub-band; upstream's repeater default is 1).
+  Budget = 1 h x duty, starts full, refills at duty ms per ms, charged
+  with each send's measured airtime; a queued TX waits until it covers
+  half a 255-byte packet. Applies to every TX on both boards. Home node
+  UART `af [f]` (NVS `af`); the T-Deck uses the default.
+- TX queue priority (`QueuedTxPacket::priority`, lowest first, FIFO
+  within a priority): own packets and DIRECT forwards 0, LAN-link and raw
+  repeats 1, FLOOD repeats their hop count, TRACE 5. Upstream's optional RSSI threshold and CAD
   (both off by default) are not ported.
 
 ### Node Store (persisted ADVERT cache)
@@ -1728,8 +1787,9 @@ multiparts are dropped. TRACE: the route sits in the payload
 relay named at offset hops << size appends SNR x 4 to the path and
 forwards; a TRACE at its end is handled locally. Home-node UART:
 `txdelay`, `dtxdelay`, `floodmax <all> <unscoped> <advert>`,
-`loopdetect off|minimal|moderate|strict` (NVS `txdelay`, `dtxdelay`,
-`floodmax`, `loopdet`); `status` prints the `relay` line. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
+`loopdetect off|minimal|moderate|strict`, `af [f]` (duty cycle, see
+Radio) (NVS `txdelay`, `dtxdelay`, `floodmax`, `loopdet`, `af`);
+`status` prints the `relay` line with the remaining airtime budget. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
 
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,

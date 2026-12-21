@@ -511,6 +511,8 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanK
     // Drop new arrivals when full; preserve already scheduled packets.
     if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     rb.sendAt = millis() + relayDelay(rebroadcast, _policy.txDelayFactor);
+    // Upstream routeRecvPacket: floods from further away get lower priority.
+    rb.priority = rebroadcast.hopCount();
     _pendingRebroadcasts.push_back(rb);
 }
 
@@ -521,12 +523,13 @@ uint32_t MeshCore::relayDelay(const MeshPacket& packet, float factor) {
     return bound ? esp_random() % (bound + 1) : 0;
 }
 
-void MeshCore::queueRelay(const MeshPacket& packet, uint32_t delayMs) {
+void MeshCore::queueRelay(const MeshPacket& packet, uint32_t delayMs, uint8_t priority) {
     if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
     PendingRebroadcast rb;
     rb.len = packet.serialize(rb.data, sizeof(rb.data));
     if (rb.len == 0) return;
     rb.sendAt = millis() + delayMs;
+    rb.priority = priority;
     _pendingRebroadcasts.push_back(rb);
 }
 
@@ -571,7 +574,7 @@ void MeshCore::forwardDirect(const MeshPacket& packet) {
     }
     if (!seenKey(fwd, key) || _fwdSeen.checkAndMark(key)) return;
     relay::removeFirstHop(fwd);
-    queueRelay(fwd, d);
+    queueRelay(fwd, d, 0);  // routed traffic first, as upstream
 }
 
 // Upstream Mesh.cpp:41-66: a TRACE carries its route in the payload; each
@@ -582,7 +585,7 @@ void MeshCore::forwardTrace(const MeshPacket& packet, const RxMetadata& meta) {
     if (!seenKey(packet, key) || _fwdSeen.checkAndMark(key)) return;
     MeshPacket fwd = packet;
     if (!relay::traceAppendSnr(fwd, meta.snr)) return;
-    queueRelay(fwd, relayDelay(fwd, _policy.directTxDelayFactor));
+    queueRelay(fwd, relayDelay(fwd, _policy.directTxDelayFactor), 5);  // upstream TRACE priority
 }
 
 void MeshCore::processRebroadcasts() {
@@ -591,7 +594,7 @@ void MeshCore::processRebroadcasts() {
     uint8_t lanBuf[MeshPacket::MAX_SIZE];
     size_t lanLen = 0;
     while (_lanTx.popDue(now, lanBuf, lanLen)) {
-        if (_radio.queueSend(lanBuf, lanLen, true) == RadioResult::OK) {
+        if (_radio.queueSend(lanBuf, lanLen, true, 1) == RadioResult::OK) {
             _txCount++;
             _relayCount++;
         }
@@ -601,7 +604,7 @@ void MeshCore::processRebroadcasts() {
     while (it != _pendingRebroadcasts.end()) {
         if (now >= it->sendAt) {
             // Use queued send for throttling (respects radio queue)
-            RadioResult result = _radio.queueSend(it->data, it->len, true);
+            RadioResult result = _radio.queueSend(it->data, it->len, true, it->priority);
             if (result == RadioResult::OK) {
                 _txCount++;
             _relayCount++;
@@ -626,6 +629,7 @@ void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
     rb.len = len;
     uint32_t bound = relay::retransmitDelayBound(_radio.getEstAirtimeFor(len), _policy.txDelayFactor);
     rb.sendAt = millis() + (bound ? esp_random() % (bound + 1) : 0);
+    rb.priority = 1;
     _pendingRebroadcasts.push_back(rb);
 }
 

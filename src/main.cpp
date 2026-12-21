@@ -405,6 +405,9 @@ void loop() {
         firstLoop = false;
         bootProfileMark("main_loop");
         loop_pacer::begin();
+        // DIO1 (RX done / TX done) ends the loop wait and runs Lua, which
+        // polls the mesh at once (ez.mesh.has_pending()).
+        Radio::setIrqHook(loop_pacer::wakeFromIsr);
     }
     const int64_t passStartUs = esp_timer_get_time();
 
