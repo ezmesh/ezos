@@ -8,10 +8,13 @@
 --   # ezos-batlog v1                 magic line
 --   # key=value                      build / run info (label, version, sha,
 --                                    brightness, prefs that affect power)
---   unix,uptime_s,pct,mv,charging,stage,cpu_mhz
+--   unix,uptime_s,pct,mv,charging,stage,cpu_mhz,usb
 --   <one row per sample>
 -- unix is 0 when the clock is unset; uptime_s always counts from boot.
 -- stage is screen.idle_stage (0 on, 1 dim, 2 screensaver, 3 panel off).
+-- usb is 1 while a USB host is connected (ez.system.usb_connected), empty
+-- on firmware without that binding. M.unplug_index() finds where the
+-- battery-only part of a run starts.
 --
 -- Every row is a separate ez.storage.append_file() call, which opens,
 -- writes and closes the file, so a dying battery loses at most the row
@@ -22,7 +25,7 @@ local M = {}
 
 M.DIR         = "/sd/batlog"
 M.INTERVAL_MS = 60000
-M.COLUMNS     = "unix,uptime_s,pct,mv,charging,stage,cpu_mhz"
+M.COLUMNS     = "unix,uptime_s,pct,mv,charging,stage,cpu_mhz,usb"
 
 local PREF_ON    = "bat_log"
 local PREF_LABEL = "bat_label"
@@ -117,9 +120,11 @@ local function sample_row()
     local stage = require("ezui.screen").idle_stage or 0
     local mhz = (sys.get_cpu_mhz and sys.get_cpu_mhz())
         or (sys.cpu_freq and sys.cpu_freq()) or ""
-    return string.format("%d,%d,%s,%s,%d,%d,%s\n",
+    local usb = ""
+    if sys.usb_connected then usb = sys.usb_connected() and 1 or 0 end
+    return string.format("%d,%d,%s,%s,%d,%d,%s,%s\n",
         clock_set() and os.time() or 0, sys.millis() // 1000,
-        tostring(pct), tostring(mv), chg, stage, tostring(mhz))
+        tostring(pct), tostring(mv), chg, stage, tostring(mhz), tostring(usb))
 end
 
 -- Write one sample. The file (and its header) is created lazily so a
@@ -216,11 +221,27 @@ function M.parse(text)
             end
             if f[2] then
                 rows[#rows + 1] = { unix = f[1], up = f[2], pct = f[3], mv = f[4],
-                                    charging = f[5], stage = f[6], mhz = f[7] }
+                                    charging = f[5], stage = f[6], mhz = f[7],
+                                    usb = f[8] }
             end
         end
     end
     return { info = info, rows = rows }
+end
+
+--- Index of the first row after the device was last on external power:
+--- the row after the last one with usb == 1 (or, when no row has a usb
+--- value, charging == 1). 1 when the run never was on power; nil when
+--- the last row is still on power (not unplugged yet).
+--- @function unplug_index(rows)
+function M.unplug_index(rows)
+    local has_usb = false
+    for _, r in ipairs(rows) do if r.usb ~= nil then has_usb = true; break end end
+    local key = has_usb and "usb" or "charging"
+    local last = 0
+    for i, r in ipairs(rows) do if r[key] == 1 then last = i end end
+    if last == #rows and last > 0 then return nil end
+    return last + 1
 end
 
 --- @function read(path)

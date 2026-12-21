@@ -88,11 +88,15 @@ runs on different firmware builds can be compared.
   screen on`. Changing it while logging starts a new file.
 - Pick a log to see its graph: battery % in the accent colour
   (0-100 on the left), voltage in amber (3.0-4.4 V on the right),
-  against hours since the log started. Left/Right switch logs.
+  against hours since you unplugged USB: the part of the log
+  recorded while a computer was connected is skipped, so a run can
+  sit on USB before the test starts. Enter shows the whole log;
+  "still on USB" means it has not been unplugged yet. Left/Right
+  switch logs.
 
 Each row holds the time, uptime, battery %, battery millivolts, the
 charging guess, the screen idle stage (0 on, 1 dim, 2 screensaver,
-3 off) and the CPU clock. Every row is written and closed on its
+3 off), the CPU clock and whether a USB host is connected. Every row is written and closed on its
 own, so when the battery runs flat at most the last minute is lost.
 The logger uses a plain timer and does not keep the screen or CPU
 awake.
@@ -103,5 +107,6 @@ them over USB) and run:
     python tools/battery/plot_batlog.py --pull /dev/ttyACM0 -o runs.png
     python tools/battery/plot_batlog.py a.csv b.csv -o runs.png
 
-It draws all runs on one chart and prints hours logged, hours to 0 %,
-and the drain in %/h and mV/h for each run.
+It draws all runs on one chart, each starting at its unplug moment,
+and prints hours logged, hours to 0 %, and the drain in %/h and mV/h
+for each run. Add `--include-usb` to keep the time on USB.

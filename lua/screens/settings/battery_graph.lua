@@ -1,6 +1,9 @@
 -- Battery log graph: plots one /sd/batlog CSV (services.battery_log).
 -- Battery % is drawn in the accent colour on a 0-100 scale, voltage in
 -- amber on a fixed 3.0-4.4 V scale (USB charging reads up to ~4.4 V), against hours since the first row.
+-- By default the run starts at the unplug moment (first row after the last
+-- one on USB, services.battery_log.unplug_index), so time on USB before the
+-- test began is not drawn; Enter toggles showing the whole log.
 -- Left/Right step through the other logs in the folder.
 
 local ui    = require("ezui")
@@ -30,12 +33,22 @@ if not node.handler("batlog_graph") then
             theme.set_font("ark10")
             local fh = theme.font_height()
             local log = n.log
-            local rows = log and log.rows or {}
+            local all = log and log.rows or {}
+            local rows, note = all, "whole log"
+            if not n.show_all then
+                local i = blog.unplug_index(all)
+                if i == nil then
+                    rows, note = {}, "still on USB"
+                else
+                    rows, note = {}, (i > 1 and "from unplug" or "whole log")
+                    for k = i, #all do rows[#rows + 1] = all[k] end
+                end
+            end
             local info = log and log.info or {}
             local title = (info.label ~= nil and info.label ~= "" and info.label or "(no label)")
                 .. "  " .. (info.sha or "?")
             d.draw_text(x + 4, y + 2, title, theme.color("TEXT"))
-            d.draw_text(x + 4, y + 2 + fh, summary(rows), theme.color("MUTED"))
+            d.draw_text(x + 4, y + 2 + fh, note .. "  " .. summary(rows), theme.color("MUTED"))
 
             local gx, gy = x + 26, y + 2 * fh + 8
             local gw, gh = w - 26 - 30, h - (gy - y) - fh - 6
@@ -86,7 +99,8 @@ end
 
 function Graph:load(path)
     local log = blog.read(path)
-    self._graph = { type = "batlog_graph", grow = 1, log = log }
+    self._graph = { type = "batlog_graph", grow = 1, log = log,
+                    show_all = self._show_all }
     self:set_state({ path = path, err = log == nil })
 end
 
@@ -99,12 +113,18 @@ function Graph:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Battery graph", { back = true, right = name }),
         self._graph or ui.text_widget("Loading..."),
-        ui.hint_bar({ { "left/right", "other log" }, { "back", "back" } }),
+        ui.hint_bar({ { "enter", "USB part" }, { "left/right", "log" }, { "back", "back" } }),
     })
 end
 
 function Graph:handle_key(key)
     if key.special == "BACKSPACE" or key.special == "ESCAPE" then return "pop" end
+    if key.special == "ENTER" then
+        self._show_all = not self._show_all
+        if self._graph then self._graph.show_all = self._show_all end
+        self:set_state({})
+        return "handled"
+    end
     if key.special == "LEFT" or key.special == "RIGHT" then
         local logs = blog.list()
         for i, l in ipairs(logs) do
