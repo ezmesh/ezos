@@ -13,6 +13,7 @@ small shims (`shims/`) standing in for Arduino and ESP-IDF headers.
 | `advert` | `src/mesh/advert_data.cpp` | ADVERT `app_data` (flags, location, name). |
 | `node_store` | `src/mesh/node_store_codec.cpp` | The persisted `EZNS` node blob. Checks name sanitising and re-serialise/re-parse. |
 | `remote` | `src/remote/request_parser.h` | The USB remote-control byte stream, including timeouts and allocation failure. |
+| `remote_wifi` | `src/remote/wifi_proto.cpp` | WiFi remote control: record reassembly, HELLO parsing, sealed-record open (stand-in cipher) and the paired-host blob. |
 | `rle` | `src/util/rle.cpp` | Map tile RLE data (`decodeRle`). |
 | `lua_bindings` | `ez.crypto`, `ez.compression`, `ez.storage.json_*` in the real Lua VM | Op stream, see below. |
 

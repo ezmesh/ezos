@@ -47,6 +47,7 @@ void registerNetModule(lua_State* L);
 #include "bindings/ota_bindings.h"
 // NTP module (SNTP client wrapper)
 #include "bindings/ntp_bindings.h"
+#include "bindings/remote_bindings.h"
 // Touch module (GT911 capacitive panel)
 #include "bindings/touch_bindings.h"
 // JPEG / PNG encode bindings + header peek helpers
@@ -235,6 +236,9 @@ void LuaRuntime::registerAllModules() {
 
     // NTP module (SNTP client wrapper)
     ntp_bindings::registerBindings(_state);
+
+    // Remote control over WiFi (listener, pairing, paired hosts)
+    remote_bindings::registerBindings(_state);
 
     // Touch module (GT911). Bus events are dispatched by
     // touch_bindings::update() called from the main loop.

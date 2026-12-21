@@ -71,6 +71,11 @@ and any in-app audio (games, alerts).
 Pair with an ezOS home node (Heltec V3) to manage it and to collect
 DMs it stored while you were away. See `settings/home-node.md`.
 
+## Remote control
+
+Control the device from a paired computer over WiFi with the remote
+tool. Off after every reboot. See `settings/remote-control.md`.
+
 ## Keyboard
 
 Trackball sensitivity and key repeat tuning.

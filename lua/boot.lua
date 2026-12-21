@@ -653,6 +653,12 @@ local function boot_sequence()
     -- collection. Idle until a node is paired.
     start_service("services.home_node", function(m) m.init() end)
 
+    -- Remote control over WiFi (issue #320): pairing confirm dialog and
+    -- auto-off notifications. The listener itself stays off until the
+    -- user turns it on in Settings.
+    local rw_ok, remote_wifi = pcall(require, "services.remote_wifi")
+    if rw_ok then remote_wifi.init() end
+
     ez.log("[Boot] Services started")
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end
 
