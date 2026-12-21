@@ -1088,6 +1088,31 @@ on both cores and trip the interrupt watchdog.
 Trust flows from the signature, not TLS -- `setInsecure()` is used and
 SHA-256 is re-checked against the manifest while writing.
 
+Download robustness (`pullFullTask` in `ota_bindings.cpp`):
+- The body read uses `Request.idle_timeout_ms` (30 s without a byte),
+  not a total deadline. The old 120 s total timeout cut every download
+  slower than ~30 KB/s at 2.3-2.5 MB with "body read failed" and a TCP
+  RST from the device.
+- Up to 6 attempts with 2/4/8/16/30 s backoff, waiting up to 30 s for
+  WiFi. A retry starts again at the original URL (GitHub's signed
+  redirect targets expire) with `Range: bytes=<stream_offset>-`; a 206
+  is accepted only if its `Content-Range` starts at that offset with the
+  same total, so the running SHA-256 and the flash writes stay
+  contiguous. A 200 to a resume restarts from byte 0. Flash errors,
+  4xx and range mismatches are not retried. Progress phases: `connect`,
+  `start`, `write`, `retry` (with `error` = reason and attempt), then
+  `end` / `confirm` / `error`.
+- The task holds esp_pm `CPU_FREQ_MAX` and `NO_LIGHT_SLEEP` locks.
+- mbedTLS allocates from PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC` in
+  `sdkconfig.defaults`): internal RAM is ~35 KB free after boot, too
+  little for the 2 x 16 KB TLS record buffers next to WiFi and lwIP.
+- `services/update_mode` (called by the firmware screen before
+  `apply_full_url`): closes every screen between the root and the
+  update screen, stops the audio engine, turns off display DMA flushing
+  (internal bounce buffers), holds the `ota` wakelock and runs a full
+  GC. `leave()` on error/cancel restores DMA and the wakelock; closed
+  screens stay closed. LoRa RX keeps running (its buffers are static).
+
 **Setup ceremony** (once per project):
 
 1. `pip install pynacl && python tools/ota/gen_signing_key.py`

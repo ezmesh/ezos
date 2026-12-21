@@ -284,6 +284,12 @@ not match the manifest's claim.
 - "Install update" downloads the firmware straight into the
   inactive OTA partition and stages it. Progress shows the bytes
   written so far.
+- Before the download starts, open apps are closed and the device
+  frees memory for the transfer. If the update fails you are back on
+  this screen, with the other apps closed.
+- If the connection drops, the download waits a few seconds and
+  continues where it stopped ("Connection lost, retrying"). It gives
+  up after 6 attempts and keeps the current firmware.
 - If the new firmware comes with a different bootloader or
   partition table (this happens when the underlying ESP-IDF version
   changes), the install pauses after the download with three
