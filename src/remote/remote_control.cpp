@@ -7,6 +7,8 @@
 #include <lua.hpp>
 #include <LittleFS.h>
 #include <esp_heap_caps.h>
+#include "wifi_remote.h"
+#include "../loop_pacer.h"
 
 // Miniz deflate compressor from LovyanGFX
 extern "C" size_t tdefl_compress_mem_to_mem(
@@ -61,8 +63,53 @@ static char* getErrJson() {
 }
 
 void RemoteControl::update() {
+    // Accept / handshake / stream WiFi traffic every pass, also while a
+    // frame capture is pending, so large responses keep flowing.
+    WifiRemote& wifi = WifiRemote::instance();
+    wifi.service();
+    if (wifi.busy()) loop_pacer::noteWork();
+
     // Check if we're waiting for a frame to be rendered
     if (_waitingForFrame) {
+        _toWifi = _frameToWifi;
+        updateFrameWait();
+        _toWifi = false;
+        return;
+    }
+    pollUsb();
+    pollWifi();
+}
+
+void RemoteControl::pollWifi() {
+    WifiRemote& wifi = WifiRemote::instance();
+    if (wifi.sessionId() != _wifiSession) {
+        // Drop any half-parsed request left by the previous session.
+        _wifiParser = RequestParser();
+        _wifiSession = wifi.sessionId();
+    }
+    uint8_t byte;
+    // Stop at a frame capture so the next request is not answered before
+    // the capture's response.
+    while (!_waitingForFrame && wifi.nextByte(byte)) {
+        _toWifi = true;
+        _wifiParser.feed(byte, millis(), _wifiPayload,
+            [this]() {
+                if (!_wifiPayload) _wifiPayload = (uint8_t*)ps_malloc(PAYLOAD_CAP);
+                return _wifiPayload != nullptr;
+            },
+            [this](uint8_t cmd, const uint8_t* data, uint16_t len) {
+                processCommand(cmd, data, len);
+                if (_waitingForFrame) _frameToWifi = true;
+            },
+            [this](const char* message, uint16_t len) {
+                sendResponse(RemoteStatus::ERROR, reinterpret_cast<const uint8_t*>(message), len);
+            });
+        _toWifi = false;
+    }
+}
+
+void RemoteControl::updateFrameWait() {
+    {
         if (display && display->hasFrameBeenFlushed()) {
             // Frame has been rendered, send the captured data
             char* jsonBuffer = getJsonBuffer();
@@ -144,10 +191,10 @@ void RemoteControl::update() {
             _waitingForFrame = false;
             _captureMode = CaptureMode::NONE;
         }
-        // Don't process new commands while waiting
-        return;
     }
+}
 
+void RemoteControl::pollUsb() {
     // Drop an incomplete command once the host has gone quiet, so noise or a
     // killed host process can't leave the parser stuck mid-frame. "Quiet"
     // means nothing new has arrived: _lastByteTime is when we last *read* a
@@ -161,6 +208,7 @@ void RemoteControl::update() {
             [this]() { return ensurePayload(); },
             [this](uint8_t cmd, const uint8_t* data, uint16_t len) {
                 processCommand(cmd, data, len);
+                if (_waitingForFrame) _frameToWifi = false;
             },
             [this](const char* message, uint16_t len) {
                 sendResponse(RemoteStatus::ERROR, reinterpret_cast<const uint8_t*>(message), len);
@@ -251,6 +299,10 @@ static bool writeFully(const uint8_t* data, size_t len, uint32_t deadlineMs = 20
 }
 
 void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t len) {
+    if (_toWifi) {
+        WifiRemote::instance().queueResponse(status, data, len);
+        return;
+    }
     // Hold the serial lock for the whole frame so LOG() lines from other
     // tasks can't be spliced between the header and the payload.
     SerialLockGuard lock;
@@ -745,10 +797,20 @@ void RemoteControl::handleFileRead(const uint8_t* payload, uint16_t len) {
     }
 
     if (offset > 0) f.seek(offset);
-    size_t got = f.read(_payload, readLen);
+    // Own scratch buffer: _payload may hold a USB request in flight when
+    // this command came over WiFi.
+    uint8_t* buf = (uint8_t*)heap_caps_malloc(readLen ? readLen : 1, MALLOC_CAP_SPIRAM);
+    if (!buf) buf = (uint8_t*)malloc(readLen ? readLen : 1);
+    if (!buf) {
+        f.close();
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Out of memory", 13);
+        return;
+    }
+    size_t got = f.read(buf, readLen);
     f.close();
 
-    sendResponse(RemoteStatus::OK, _payload, got);
+    sendResponse(RemoteStatus::OK, buf, got);
+    free(buf);
 }
 
 void RemoteControl::handleWriteAt(const uint8_t* payload, uint16_t len) {

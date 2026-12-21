@@ -361,14 +361,10 @@ function channels.send(name, text, opts)
     local sender = ez.mesh.get_node_name() or "?"
     local content = sender .. ": " .. text
 
-    -- Use real wall-clock time when available so receivers can render
-    -- "x mins ago" against the timestamp embedded in the plaintext;
-    -- fall back to 0 on devices that haven't synced NTP.
-    local timestamp = 0
-    if ez.system.get_time then
-        local t = ez.system.get_time()
-        if t and t.epoch then timestamp = t.epoch end
-    end
+    -- Real time when known so receivers can render "x mins ago";
+    -- unique per message so identical texts don't collide in seen
+    -- tables (see src/mesh/wire_clock.h).
+    local timestamp = ez.mesh.wire_time()
 
     local plaintext = pack_u32le(timestamp) .. string.char(0x00) .. content
     local rem = #plaintext % AES_BLOCK_SIZE

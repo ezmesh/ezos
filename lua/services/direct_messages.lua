@@ -628,15 +628,9 @@ end
 -- (legacy non-receipt sites); receipt-bearing sends MUST pass a value
 -- or read receipts won't match.
 local function build_inner(text, attempt, wire_ts)
-    local timestamp = wire_ts or 0
-    if not wire_ts then
-        if ez.system.get_time_unix then
-            timestamp = ez.system.get_time_unix() or 0
-        elseif ez.system.get_time then
-            local t = ez.system.get_time()
-            if t and t.epoch then timestamp = t.epoch end
-        end
-    end
+    -- ez.mesh.wire_time(): unique, strictly increasing, never 0 while
+    -- the clock is unset (see src/mesh/wire_clock.h).
+    local timestamp = wire_ts or ez.mesh.wire_time()
     -- Lower 2 bits of flags = attempt number
     local flags = math.min(attempt or 0, 3)
     return pack_u32le(timestamp) .. string.char(flags) .. text
@@ -745,7 +739,10 @@ local function process_late_ack(ack_hash)
         for i = #msgs, 1, -1 do
             local m = msgs[i]
             if m.acks then
-                local expired = now > 1577836800 and (m.wire_ts or 0) > 0
+                -- Counter-mode wire_ts values (mesh_time = counter) are
+                -- not epochs, so only compare real epochs against now.
+                local expired = now > 1577836800
+                    and (m.wire_ts or 0) > 1577836800
                     and now - m.wire_ts > window
                 local open = m.status == "unconfirmed" or m.status == "pending"
                 if expired or not open then
@@ -1307,13 +1304,7 @@ function dm.send(pub_key_hex, text, opts)
     -- reaction match paths both hash against `wire_ts` so the digest
     -- agrees across peers; the millis-based `timestamp` is kept for
     -- ordering / display / dedup.
-    local wire_ts = 0
-    if ez.system.get_time_unix then
-        wire_ts = ez.system.get_time_unix() or 0
-    elseif ez.system.get_time then
-        local t = ez.system.get_time()
-        wire_ts = (t and t.epoch) or 0
-    end
+    local wire_ts = ez.mesh.wire_time()
     local protocol = opts and opts.protocol or nil
     local msg = {
         sender_key  = ez.mesh.get_public_key_hex(),

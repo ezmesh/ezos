@@ -376,6 +376,26 @@ function dl.bars(d, x, y_bottom, bars)
     return 10
 end
 
+--- Wi-Fi glyph, 14 x 10 px: dot plus two stepped arcs (2 px strokes).
+--- `level` 1..3 lights the dot, middle arc and outer arc in TEXT (rest in
+--- LINE); level 0 (connecting) draws everything in MUTED.
+--- @function wifi(d, x, y, level)
+function dl.wifi(d, x, y, level)
+    local function col(n)
+        if level == 0 then return dl.c("MUTED") end
+        return level >= n and dl.c("TEXT") or dl.c("LINE")
+    end
+    local c3, c2, c1 = col(3), col(2), col(1)
+    d.fill_rect(x + 3, y, 8, 2, c3)
+    d.fill_rect(x + 1, y + 2, 2, 2, c3)
+    d.fill_rect(x + 11, y + 2, 2, 2, c3)
+    d.fill_rect(x + 4, y + 4, 6, 2, c2)
+    d.fill_rect(x + 3, y + 5, 1, 1, c2)
+    d.fill_rect(x + 10, y + 5, 1, 1, c2)
+    d.fill_rect(x + 6, y + 8, 2, 2, c1)
+    return 14
+end
+
 --- Mesh mark: 6 x 6 accent square.
 --- @function mesh_mark(d, x, y)
 function dl.mesh_mark(d, x, y)
@@ -593,8 +613,8 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
         rx = rx - 6
     end
     if st.wifi_bars then
-        rx = rx - 10
-        dl.bars(d, rx, mid + 5, st.wifi_bars)
+        rx = rx - 14
+        dl.wifi(d, rx, mid - 5, st.wifi_bars)
         rx = rx - 6
     end
     local mesh = n.mesh_count or n.mesh_nodes
