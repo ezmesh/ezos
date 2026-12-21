@@ -74,3 +74,34 @@ long.
 - NTP frugal-mode interval is the default lwIP SNTP cadence; the
   service can stop NTP but cannot reach into lwIP to slow it down.
   Survival still stops NTP cleanly.
+
+## Battery log
+
+Settings -- Power -- Battery log records how the battery drains, so
+runs on different firmware builds can be compared.
+
+- **Log battery every minute** starts a new file in `/sd/batlog/`
+  and keeps logging after a reboot until you turn it off. Each file
+  is named `<start time>-<build>.csv` (`n<number>-<build>.csv` when
+  the clock is not set yet).
+- **Label** is written into the header of the file, e.g. `B desk
+  screen on`. Changing it while logging starts a new file.
+- Pick a log to see its graph: battery % in the accent colour
+  (0-100 on the left), voltage in amber (3.0-4.4 V on the right),
+  against hours since the log started. Left/Right switch logs.
+
+Each row holds the time, uptime, battery %, battery millivolts, the
+charging guess, the screen idle stage (0 on, 1 dim, 2 screensaver,
+3 off) and the CPU clock. Every row is written and closed on its
+own, so when the battery runs flat at most the last minute is lost.
+The logger uses a plain timer and does not keep the screen or CPU
+awake.
+
+To compare runs on a computer, copy the files off the card (or pull
+them over USB) and run:
+
+    python tools/battery/plot_batlog.py --pull /dev/ttyACM0 -o runs.png
+    python tools/battery/plot_batlog.py a.csv b.csv -o runs.png
+
+It draws all runs on one chart and prints hours logged, hours to 0 %,
+and the drain in %/h and mV/h for each run.
