@@ -207,15 +207,16 @@ local function status_section(state)
         local m_ver = state.manifest.version or ""
         local size_str = format_bytes(state.manifest.size or 0)
         local built = state.manifest.built_at or ""
-        local latest_label = latest .. "  -  " .. size_str
+        local latest_label = latest
         if m_ver ~= "" then latest_label = m_ver .. "  " .. latest_label end
         nodes[#nodes + 1] = ui.padding({ 0, 8, 2, 8 },
             ui.text_widget(latest_label, { font = "default" }))
-        if built ~= "" then
-            nodes[#nodes + 1] = ui.padding({ 0, 8, 6, 8 },
-                ui.text_widget("built " .. built,
-                    { color = "TEXT_MUTED", font = "ark12" }))
-        end
+        -- Size on its own line: next to the version it was cut off at
+        -- larger text sizes.
+        local meta = size_str
+        if built ~= "" then meta = meta .. ", built " .. built:gsub("T", " "):gsub("Z$", "") end
+        nodes[#nodes + 1] = ui.padding({ 0, 8, 6, 8 },
+            ui.text_widget(meta, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
         local up_to_date = (cur ~= "(no SHA embedded)") and
                            (cur:sub(1, 7) == latest:sub(1, 7))

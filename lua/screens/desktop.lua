@@ -499,15 +499,47 @@ local function notice_w()
     return 132 + 10 * ((theme.M.TOP_H - 20) // 6)
 end
 
+-- Fit a notice text into at most two lines of `avail` px: break at the
+-- last space that fits, cut the second line with "..". Large text sizes
+-- need the second line ("Update" / "0.1.3").
+local function cut(str, avail)
+    if theme.text_width(str) <= avail then return str end
+    while #str > 1 and theme.text_width(str .. "..") > avail do
+        str = str:sub(1, -2)
+    end
+    return str .. ".."
+end
+
+local function notice_lines(text, avail)
+    if theme.text_width(text) <= avail then return { text } end
+    local best
+    for i = #text, 1, -1 do
+        if text:sub(i, i) == " " and theme.text_width(text:sub(1, i - 1)) <= avail then
+            best = i
+            break
+        end
+    end
+    if not best then return { cut(text, avail) } end
+    return { text:sub(1, best - 1), cut(text:sub(best + 1), avail) }
+end
+
+local function notice_text_x(w)
+    local pad = theme.SP.s + 2
+    return pad + 16 + theme.SP.s, w - 2 * pad - 16 - theme.SP.s
+end
+
 -- Notice card: translucent ink box, 16 px icon in the notice's tone,
--- one line of body text cut to fit. Focused: dl.focus_box (S2 fill +
+-- one or two lines of body text. Focused: dl.focus_box (S2 fill +
 -- accent ring), like other focusable rows.
 node.register("desk_notice", {
     focusable = true,
     measure = function(n, max_w, max_h)
         dl.font("body")
-        local h = math.max(16, theme.font_height()) + 2 * theme.SP.s + 2
-        return notice_w(), h
+        local w = notice_w()
+        local _, avail = notice_text_x(w)
+        local lines = #notice_lines(n.text or "", avail)
+        local h = math.max(16, lines * theme.font_height()) + 2 * theme.SP.s + 2
+        return w, h
     end,
     draw = function(n, d, x, y, w, h)
         if n._focused then
@@ -519,17 +551,13 @@ node.register("desk_notice", {
         dl.icon(d, n.icon or "info", x + pad, y + (h - 16) // 2,
             dl.c(n.tone or "ACCENT"))
         dl.font("body")
-        local tx = x + pad + 16 + theme.SP.s
-        local avail = x + w - pad - tx
-        local s = n.text or ""
-        if theme.text_width(s) > avail then
-            while #s > 1 and theme.text_width(s .. "..") > avail do
-                s = s:sub(1, -2)
-            end
-            s = s .. ".."
+        local off, avail = notice_text_x(w)
+        local lines = notice_lines(n.text or "", avail)
+        local fh = theme.font_height()
+        local ty = y + (h - #lines * fh) // 2
+        for i, l in ipairs(lines) do
+            d.draw_text(x + off, ty + (i - 1) * fh, l, dl.c("TEXT"))
         end
-        d.draw_text(tx, y + (h - theme.font_height()) // 2, s,
-            n._focused and dl.c("TEXT") or dl.c("TEXT"))
     end,
     on_activate = function(n)
         local ok, ui_sounds = pcall(require, "services.ui_sounds")
@@ -603,16 +631,26 @@ function Desktop:build(state)
     -- padding 4 on each side).
     local gap = (W - 32 - COLS * TILE_SLOT) // (COLS - 1)
     local r = get_info()
+    -- Cards stack down from under the top bar and stop above the dock
+    -- (tile slot 56 px + 6 px spacer + hint bar); at large text sizes
+    -- fewer of them fit, and the lowest-priority ones are dropped.
     local cards = {}
+    local top = theme.M.TOP_H + theme.SP.m
+    local limit = H - theme.M.HINT_H - 6 - (TILE + 16) - theme.SP.s
+    local used = top
     for _, nt in ipairs(r.notices or {}) do
-        cards[#cards + 1] = { type = "desk_notice", icon = nt.icon,
+        local card = { type = "desk_notice", icon = nt.icon,
             tone = nt.tone, text = nt.text, action = nt.action }
+        local _, ch = node.measure(card, notice_w(), H)
+        if used + ch > limit then break end
+        used = used + ch + theme.SP.s
+        cards[#cards + 1] = card
     end
     local notice_layer = { type = "spacer", h = 0, grow = 0 }
     if #cards > 0 then
         notice_layer = {
             type = "vbox", gap = theme.SP.s,
-            padding = { theme.M.TOP_H + theme.SP.m, 12, 0,
+            padding = { top, 12, 0,
                         W - 12 - notice_w() },
             children = cards,
         }

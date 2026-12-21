@@ -21,6 +21,8 @@ assert(not u.is_newer({ sha = "bbbbbbb", version = "0.1.2+test.bbbbbbb",
 assert(not u.is_newer({ sha = "bbbbbbb", version = "0.1.3" }, { version = "0.1.2" }),
     "local build never offered")
 assert(not u.is_newer(nil, cur))
+assert(not u.is_newer({ sha = "bbbbbbb", version = "0.1.2", built_at = "2026-12-02" },
+    { sha = "ccccccc", version = "0.1.2" }), "same version, no local timestamp")
 
 assert(u.short_label({ version = "0.1.2+test.abcdef12" }) == "abcdef1")
 assert(u.short_label({ version = "0.1.3" }) == "0.1.3")

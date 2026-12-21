@@ -79,8 +79,9 @@ function M.is_newer(manifest, cur)
             and c_at ~= "" then
         return m_at > c_at
     end
-    -- Different SHA and nothing to order them by: offer it.
-    return true
+    -- Same version and nothing to order the builds by (a local build
+    -- carries no timestamp): do not nag.
+    return false
 end
 
 local SUMMARY_TYPES = { feat = "New", fix = "Fix", perf = "Faster" }
