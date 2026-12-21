@@ -130,7 +130,7 @@ function focus._auto_scroll(item, scroll)
     if not item._y or not scroll._y then return end
 
     local offset = scroll.scroll_offset or 0
-    local viewport_h = scroll._ah or 0
+    local viewport_h = scroll._view_h or scroll._ah or 0
     local item_h = item._ah or 0
 
     -- Convert screen position back to content-space position
@@ -150,9 +150,29 @@ function focus._auto_scroll(item, scroll)
     -- way to 0 so any non-focusable header (section label, padding) above
     -- the item becomes visible again. Without this the viewport stops at
     -- the item's own top and clips whatever precedes it.
-    if focus.index == 1 and item._scroll_parent == scroll then
+    -- Only when the item still fits at offset 0: a lone focusable item
+    -- placed below a tall header (e.g. a Continue button after a long
+    -- text) must stay scrolled into view instead of snapping back.
+    if focus.index == 1 and item._scroll_parent == scroll
+        and content_y + item_h <= viewport_h then
         scroll.scroll_offset = 0
     end
+end
+
+-- Pixel-scroll `scroll` by `delta` when focus cannot move further in that
+-- direction but content is still hidden beyond the viewport edge. Lets
+-- UP/DOWN reveal trailing/leading non-focusable content (and a focused
+-- control that sits partly off-screen). Returns true when it scrolled.
+function focus._edge_scroll(scroll, delta)
+    if not scroll then return false end
+    local view_h = scroll._view_h or scroll._ah or 0
+    local max_off = math.max(0, (scroll._content_h or 0) - view_h)
+    local old = scroll.scroll_offset or 0
+    local new = math.max(0, math.min(max_off, old + delta))
+    if new == old then return false end
+    scroll.scroll_offset = new
+    require("ezui.screen").invalidate()
+    return true
 end
 
 --- Describe a focusable node for the enlarged focus readout
@@ -262,6 +282,15 @@ function focus.handle_key(key, screen)
 
     -- Default navigation: UP/DOWN move focus linearly, ENTER activates
     -- Only consume these keys when there are focusable nodes in the tree
+    local at_start = #focus.chain == 0 or focus.index <= 1
+    local at_end = #focus.chain == 0 or focus.index >= #focus.chain
+    if key.special == "UP" and at_start
+        and focus._edge_scroll(focus._find_scroll(screen and screen._tree), -12) then
+        return "handled"
+    elseif key.special == "DOWN" and at_end
+        and focus._edge_scroll(focus._find_scroll(screen and screen._tree), 12) then
+        return "handled"
+    end
     if key.special == "UP" and #focus.chain > 0 then
         focus.prev()
         return "handled"
