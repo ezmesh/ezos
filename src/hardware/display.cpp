@@ -258,6 +258,8 @@ void Display::pushBandsDMA(const Band* bands, int n) {
 // than 60% of the screen, and every FULL_REFRESH_MS as a safety net in
 // case the panel ever gets out of step with the shadow.
 void Display::flush() {
+    // Panel is asleep (idle stage 3) and shows nothing: skip the SPI push.
+    if (_panelAsleep) return;
     const uint32_t t0 = micros();
     const int W = TFT_WIDTH, H = TFT_HEIGHT;
     uint16_t* fb = (uint16_t*)_buffer.getBuffer();
@@ -341,6 +343,24 @@ void Display::flush() {
 
 void Display::setBrightness(uint8_t level) {
     _lcd.setBrightness(level);
+}
+
+void Display::setPanelSleep(bool on) {
+    if (on == _panelAsleep) return;
+    _lcd.startWrite();
+    if (on) {
+        _lcd.writeCommand(0x28);  // DISPOFF
+        _lcd.writeCommand(0x10);  // SLPIN
+    } else {
+        _lcd.writeCommand(0x11);  // SLPOUT
+        _lcd.endWrite();
+        delay(6);                 // ST7789: 5 ms after SLPOUT before the next command
+        _lcd.startWrite();
+        _lcd.writeCommand(0x29);  // DISPON
+    }
+    _lcd.endWrite();
+    _panelAsleep = on;
+    invalidateFlush();
 }
 
 void Display::drawText(int x, int y, const char* text, uint16_t color) {

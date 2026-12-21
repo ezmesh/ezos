@@ -340,6 +340,23 @@ LUA_FUNCTION(l_display_set_flush_mode) {
     return 0;
 }
 
+// @lua ez.display.set_sleep(on)
+// @brief Put the LCD controller to sleep or wake it
+// @description Sends DISPOFF + SLPIN (true) or SLPOUT + DISPON (false) to the
+// ST7789, which saves the panel's own drive current beyond backlight 0. The
+// controller keeps its frame memory. The idle ladder uses this at stage 3
+// (panel off); flush() is skipped while asleep.
+// @param on true to sleep, false to wake
+// @example
+// ez.display.set_brightness(0); ez.display.set_sleep(true)
+// @end
+LUA_FUNCTION(l_display_set_sleep) {
+    LUA_CHECK_ARGC(L, 1);
+    bool on = lua_toboolean(L, 1);
+    if (display) display->setPanelSleep(on);
+    return 0;
+}
+
 // @lua ez.display.set_brightness(level)
 // @brief Set backlight brightness
 // @description Controls the LCD backlight PWM level. Lower values save battery but
@@ -3489,6 +3506,7 @@ static const luaL_Reg display_funcs[] = {
     {"flush_stats",       l_display_flush_stats},
     {"set_flush_mode",    l_display_set_flush_mode},
     {"set_brightness",    l_display_set_brightness},
+    {"set_sleep",         l_display_set_sleep},
     {"set_font_size",     l_display_set_font_size},
     {"set_font_style",    l_display_set_font_style},
     {"set_text_step",     l_display_set_text_step},

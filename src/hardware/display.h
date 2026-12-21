@@ -268,6 +268,10 @@ public:
     void clear();
     void flush();
     void setBrightness(uint8_t level);  // 0-255
+    // Panel sleep: DISPOFF + SLPIN (on) or SLPOUT + DISPON (off). The
+    // ST7789 keeps its frame memory while asleep.
+    void setPanelSleep(bool on);
+    bool panelAsleep() const { return _panelAsleep; }
 
     // SPI write clock: the MHz value requested (pref/build flag) and the
     // clock actually produced by the APB/n divider.
@@ -294,6 +298,7 @@ public:
     bool dirtyFlushEnabled() const { return _dirtyEnabled; }
     void setDirtyFlush(bool on);
     void invalidateFlush() { _shadowValid = false; }
+    bool _panelAsleep = false;
 
     // DMA flushing: rows are copied from the PSRAM sprite into two
     // internal DMA-capable bounce buffers; while one is on the wire the
