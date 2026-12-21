@@ -6,8 +6,9 @@
 // the "new" Desktop. Port of the design board algorithm: per pixel
 // v = h + t, a line wherever v crosses a multiple of 4096, alpha from the
 // distance to the crossing scaled by 1/|grad h|, 17-entry palettes (every
-// 4th line uses the brighter one). Tables are baked at build time by
-// tools/contours/gen_contours.py.
+// 4th line uses the brighter one). The height/slope field is generated on
+// first use into PSRAM (contour_field.cpp, ~300 KB); the logo is baked at
+// build time by tools/contours/gen_contours.py.
 //
 // Everything here runs on the loop() task; nothing is thread-safe.
 namespace contours {
@@ -41,10 +42,12 @@ void drawLogo(uint16_t* dst, int x, int y);
 uint16_t inkColor565();
 uint16_t accentColor565();
 
-// Where the per-pixel loop reads the tables from. Flash is the default;
-// PSRAM copies the 300 KB table once (on first use of true).
-void setTablesInPsram(bool psram);
-bool tablesInPsram();
+// Generate the field into PSRAM if that has not been tried yet. render()
+// calls this itself; calling it early moves the cost out of the first
+// frame. Returns false when the PSRAM allocation failed, in which case
+// render() fills plain ink.
+bool ensureField();
+bool fieldReady();
 
 // Desktop row floor: 0 above the dock, 9 from row 162 down.
 const uint8_t* deskFloor();
@@ -56,6 +59,7 @@ struct Stats {
     uint32_t lastRenderUs;    // last field computation
     uint32_t avgRenderUs;     // EMA (1/8) of field computation
     uint32_t maxRenderUs;
+    uint32_t generateUs;      // one-off field generation (incl. allocation)
 };
 Stats& stats();
 
