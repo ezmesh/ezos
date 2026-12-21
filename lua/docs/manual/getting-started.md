@@ -7,6 +7,19 @@ the Messages tile counts unread direct messages.
 Move between them with the trackball or left/right, press Enter to
 open one, or press M for the menu.
 
+The right side of the desktop shows up to three notice cards when
+something needs you, most important first:
+
+- "N services failed" -- a part of the system did not start; opens
+  the log viewer.
+- "Battery NN%" -- the battery is low and the device saves power
+  (frugal or survival tier, not while charging); opens Power settings.
+- "Update ..." -- a newer firmware is published on your release
+  channel; opens Firmware update. U on the desktop does the same.
+
+Press Up from the dock to reach the cards, Up/Down to move between
+them, Enter (or tap) to open one, and Down to go back to the dock.
+
 Every screen draws with pixel fonts: Ark Pixel (TakWolf, SIL Open Font
 License) for words, Cozette (MIT license) for numbers and status text,
 and Spleen (BSD license) for the clock and Large text. To make the text

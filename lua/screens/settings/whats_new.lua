@@ -32,6 +32,8 @@ end
 
 -- Parse the versions.json content. Returns a list of version entries
 -- sorted newest-first, or nil on error.
+WhatsNew.ascii_safe = ascii_safe
+
 local function parse_versions(json_str)
     if not json_str or json_str == "" then return nil end
     local ok, data = pcall(ez.storage.json_decode, json_str)

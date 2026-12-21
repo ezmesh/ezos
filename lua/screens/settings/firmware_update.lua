@@ -17,22 +17,14 @@ local ui     = require("ezui")
 local dialog = require("ezui.dialog")
 local whats_new = require("screens.settings.whats_new")
 local screen_mod = require("ezui.screen")
+local update_check = require("services.update_check")
 local update_mode = require("services.update_mode")
 
 local FirmwareUpdate = { title = "Firmware Update" }
 
-local OWNER = "ezmesh"
-local REPO  = "ezos"
 
-local CHANNELS = {
-    { label = "main",  tag = "rolling-main" },
-    { label = "test",  tag = "rolling-test" },
-}
-
-local function url_for(tag, file)
-    return "https://github.com/" .. OWNER .. "/" .. REPO ..
-           "/releases/download/" .. tag .. "/" .. file
-end
+local CHANNELS = update_check.CHANNELS
+local url_for = update_check.url_for
 
 local function format_bytes(n)
     n = n or 0
@@ -41,19 +33,14 @@ local function format_bytes(n)
     return string.format("%.2f MB", n / (1024 * 1024))
 end
 
-local function parse_json(text)
-    local ok, data = pcall(ez.storage.json_decode, text)
-    if ok and type(data) == "table" then return data end
-    return nil
-end
 
 local function current_sha()
-    local info = ez.system.get_firmware_info() or {}
+    local info = update_check.firmware_info() or {}
     return info.build_sha
 end
 
 local function current_build_at()
-    local info = ez.system.get_firmware_info() or {}
+    local info = update_check.firmware_info() or {}
     return info.build_at
 end
 
@@ -103,83 +90,18 @@ local function fetch_manifest(self, tag)
         progress_bytes = 0,
         progress_phase = nil,
         progress_error = nil,
+        remote_versions = false,
     })
 
-    if not (ez.wifi.is_connected and ez.wifi.is_connected()) then
-        self:set_state({ loading = false, error = "WiFi not connected." })
-        return
-    end
-
-    local pub = ez.ota.signing_pubkey()
-    if not pub then
-        self:set_state({
-            loading = false,
-            error   = "OTA signing not configured on this device.\n" ..
-                      "Burn a firmware whose kOtaSigningPubkey matches the CI signing key.",
-        })
-        return
-    end
-
     local this = self
-    local manifest_url  = url_for(tag, "manifest.json")
-    local signature_url = manifest_url .. ".sig"
     spawn(function()
-        local mres = ez.http.fetch(manifest_url, { timeout = 15000 })
-        if not mres.ok or mres.status ~= 200 or not mres.body then
-            this:set_state({
-                loading = false,
-                error   = "Manifest fetch failed (" ..
-                          (mres.error or ("HTTP " .. tostring(mres.status))) ..
-                          ")",
-            })
+        local manifest, err = update_check.fetch_verified(tag)
+        if not manifest then
+            this:set_state({ loading = false, error = err })
             return
         end
-
-        local sres = ez.http.fetch(signature_url, { timeout = 15000 })
-        if not sres.ok or sres.status ~= 200 or not sres.body
-           or #sres.body ~= 64 then
-            this:set_state({
-                loading = false,
-                error   = "Signature fetch failed -- update refused.",
-            })
-            return
-        end
-
-        if not ez.crypto.ed25519_verify(pub, mres.body, sres.body) then
-            this:set_state({
-                loading = false,
-                error   = "Signature mismatch -- update refused.",
-            })
-            return
-        end
-
-        local manifest = parse_json(mres.body)
-        if not manifest or type(manifest.sha) ~= "string"
-           or type(manifest.bin_url) ~= "string"
-           or type(manifest.sha256) ~= "string" then
-            this:set_state({
-                loading = false,
-                error   = "Manifest malformed.",
-            })
-            return
-        end
-
-        -- Cross-check the signed channel tag against the channel the
-        -- user picked. Without this, a network-position attacker can
-        -- swap a rolling-test manifest in for a rolling-main request:
-        -- both are signed by the same key, signature verification
-        -- passes, and the device silently installs the wrong build.
-        -- The tag field is part of the signed payload, so checking
-        -- here adds no new trust assumption.
-        if manifest.tag ~= tag then
-            this:set_state({
-                loading = false,
-                error   = "Manifest channel mismatch (got '"
-                          .. tostring(manifest.tag) .. "', expected '"
-                          .. tag .. "') -- update refused.",
-            })
-            return
-        end
+        -- Share the verified result with the Desktop notice stack.
+        update_check.record(manifest, tag)
 
         this:set_state({
             loading  = false,
@@ -270,7 +192,7 @@ local function status_section(state)
     nodes[#nodes + 1] = ui.padding({ 8, 8, 4, 8 },
         ui.text_widget("Current build", { color = "ACCENT", font = "ark12" }))
 
-    local info = ez.system.get_firmware_info() or {}
+    local info = update_check.firmware_info() or {}
     local cur = current_sha() or "(no SHA embedded)"
     local is_local_build = (cur == "(no SHA embedded)")
     local cur_ver = info.version or ""
@@ -296,15 +218,16 @@ local function status_section(state)
         local m_ver = state.manifest.version or ""
         local size_str = format_bytes(state.manifest.size or 0)
         local built = state.manifest.built_at or ""
-        local latest_label = latest .. "  -  " .. size_str
+        local latest_label = latest
         if m_ver ~= "" then latest_label = m_ver .. "  " .. latest_label end
         nodes[#nodes + 1] = ui.padding({ 0, 8, 2, 8 },
             ui.text_widget(latest_label, { font = "default" }))
-        if built ~= "" then
-            nodes[#nodes + 1] = ui.padding({ 0, 8, 6, 8 },
-                ui.text_widget("built " .. built,
-                    { color = "TEXT_MUTED", font = "ark12" }))
-        end
+        -- Size on its own line: next to the version it was cut off at
+        -- larger text sizes.
+        local meta = size_str
+        if built ~= "" then meta = meta .. ", built " .. built:gsub("T", " "):gsub("Z$", "") end
+        nodes[#nodes + 1] = ui.padding({ 0, 8, 6, 8 },
+            ui.text_widget(meta, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
         local up_to_date = (cur ~= "(no SHA embedded)") and
                            (cur:sub(1, 7) == latest:sub(1, 7))
@@ -322,6 +245,34 @@ local function status_section(state)
         end
     end
 
+    return nodes
+end
+
+-- Short "what's new" list for the offered build, from the release's
+-- versions.json (the same file "What's changed" shows in full). Only
+-- shown when the manifest is a different build from the one running.
+local function summary_section(state)
+    local nodes = {}
+    local m = state.manifest
+    if not m or not state.remote_versions then return nodes end
+    local cur = update_check.current()
+    if cur.sha and m.sha and cur.sha:sub(1, 7) == m.sha:sub(1, 7) then
+        return nodes
+    end
+    local lines, total = update_check.summarize(state.remote_versions,
+        cur.version, 5, whats_new.ascii_safe)
+    if #lines == 0 then return nodes end
+    nodes[#nodes + 1] = ui.padding({ 6, 8, 2, 8 },
+        ui.text_widget("What's new", { color = "ACCENT", font = "ark12" }))
+    for _, l in ipairs(lines) do
+        nodes[#nodes + 1] = ui.padding({ 0, 8, 2, 12 },
+            ui.text_widget("- " .. l, { wrap = true, font = "ark12" }))
+    end
+    if total > #lines then
+        nodes[#nodes + 1] = ui.padding({ 0, 8, 2, 12 },
+            ui.text_widget("and " .. (total - #lines) .. " more",
+                { color = "TEXT_MUTED", font = "ark12" }))
+    end
     return nodes
 end
 
@@ -495,6 +446,11 @@ function FirmwareUpdate:build(state)
         for _, n in ipairs(status_section(state)) do
             content[#content + 1] = n
         end
+        if not is_busy(state) and state.progress_phase ~= "confirm" then
+            for _, n in ipairs(summary_section(state)) do
+                content[#content + 1] = n
+            end
+        end
         if state.progress_phase == "confirm" then
             for _, n in ipairs(confirm_section(self, state)) do
                 content[#content + 1] = n
@@ -563,6 +519,17 @@ function FirmwareUpdate:build(state)
                     on_press = function() ez.system.restart() end,
                 }))
         end
+    end
+
+    if not is_busy(state) then
+        local me = self
+        content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
+            ui.toggle("Check in background", update_check.enabled(), {
+                on_change = function(v)
+                    update_check.set_enabled(v)
+                    me:set_state({})
+                end,
+            }))
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
