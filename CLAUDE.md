@@ -1976,10 +1976,16 @@ callbacks and allocates no timers.
 ### Reader (issue #269)
 
 Files opens TXT/MD in `screens.tools.reader`; Text Editor remains in Open in.
-Reads bounded 2048-byte sections with `read_bytes`, renders Markdown per
-section, and replaces non-ASCII bytes. `reader_pos` keeps eight recent paths,
-section offsets and pixel scroll positions in NVS JSON. Large text follows
-Display settings. EPUB and the optional offline wiki index are deferred.
+Pure logic in `util.reader_text`: sections of at most 4096 bytes
+(`read_bytes`), cut after the last line break (else space, else before a
+partial UTF-8 character); the previous section starts after the first line
+break in the 4 KiB before the current offset. Text goes through
+`util.charset` per line (typographic -> ASCII, other non-ASCII -> `?`).
+Up/Down scroll a line, Left/Right/Enter/Space a page, crossing sections at
+the edges; Z cycles pref `reader_size` (normal ark12 / large ark16 / xlarge
+Spleen `large`). `reader_pos` keeps eight recent paths with byte offsets and
+pixel scroll in NVS JSON. EPUB and the offline wiki index are deferred.
+Host test: `lua tools/tests/reader.lua` (CI, pr-build).
 
 ### SOS (issue #261)
 

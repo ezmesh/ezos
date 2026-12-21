@@ -1,91 +1,130 @@
--- Bounded SD text reader. Chunk offsets are stable across font changes.
+-- SD text / Markdown reader. Keeps one section (at most util.reader_text
+-- CHUNK bytes, cut at a line break) in RAM, so file size is unbounded.
+-- Positions are byte offsets plus the scroll inside the section; they are
+-- saved per file in the NVS pref `reader_pos` (JSON, 8 newest files).
 local ui = require('ezui')
 local screen = require('ezui.screen')
+local rt = require('util.reader_text')
+
 local Reader = { title = 'Reader' }
-local CHUNK = 2048
-local function ascii(s)
-    return (s:gsub('[^\32-\126\n\r\t]', '?'))
-end
+local CHUNK = rt.CHUNK
+local BOTTOM = 1000000   -- scroll offset clamped by layout to the section end
+
 local function positions()
     local ok, value = pcall(ez.storage.json_decode,
         ez.storage.get_pref('reader_pos', '[]'))
     return ok and type(value) == 'table' and value or {}
 end
+
+local function size_def()
+    return rt.SIZES[rt.size_index(ez.storage.get_pref('reader_size', 'normal'))]
+end
+
 function Reader:save()
     if not self.loaded then return end
-    local rows = positions()
-    local out = {{ path = self._state.path, offset = self.offset,
-        scroll = self.body and self.body.scroll_offset or 0 }}
-    for _, row in ipairs(rows) do
-        if type(row) == 'table' and row.path ~= self._state.path and #out < 8 then
-            out[#out + 1] = row
-        end
+    local rows = rt.remember(positions(), self._state.path, self.offset,
+        self.body and self.body.scroll_offset or 0)
+    if not ez.storage.set_pref('reader_pos', ez.storage.json_encode(rows)) then
+        self.save_error = true
     end
-    local ok = ez.storage.set_pref('reader_pos', ez.storage.json_encode(out))
-    if not ok then self.save_error = true end
 end
+
+-- Load the section starting at `offset`; `scroll` is the pixel offset to
+-- restore inside it (BOTTOM for "end of section").
 function Reader:load(offset, scroll)
-    local data = self.size == 0 and '' or ez.storage.read_bytes(self._state.path, offset, CHUNK)
-    if not data then self:set_state({ error = 'Could not read file' }); return end
-    self.offset, self.loaded = offset, true
+    local data = ''
+    if self.size > 0 then
+        data = ez.storage.read_bytes(self._state.path, offset, CHUNK)
+        if not data then self:set_state({ error = 'Could not read file' }); return end
+        local skip = rt.skip_partial(data)
+        offset, data = offset + skip, data:sub(skip + 1)
+        data = data:sub(1, rt.cut(data, offset + #data >= self.size))
+    end
+    self.offset, self.next_offset, self.loaded = offset, offset + #data, true
     self.restore = scroll or 0
-    self:set_state({ text = ascii(data), error = false })
+    self:set_state({ text = rt.sanitize(data), error = false })
 end
+
+function Reader:prev_offset()
+    if self.offset <= 0 then return nil end
+    local start = math.max(0, self.offset - CHUNK)
+    local window = ez.storage.read_bytes(self._state.path, start, self.offset - start)
+    if not window then return 0 end
+    return rt.prev_start(window, start)
+end
+
 function Reader:on_enter()
     if self.loaded then return end
-    self.title = ascii(self._state.path:match('[^/]+$') or 'Reader')
+    self.title = rt.sanitize(self._state.path:match('[^/]+$') or 'Reader')
     self.size = ez.storage.file_size(self._state.path)
     if not self.size or self.size < 0 then
         self:set_state({ error = 'File unavailable' }); return
     end
-    local offset, scroll = 0, 0
-    for _, row in ipairs(positions()) do
-        if type(row) == 'table' and row.path == self._state.path then
-            offset = tonumber(row.offset) or 0
-            scroll = math.max(0, tonumber(row.scroll) or 0)
-        end
-    end
-    offset = math.max(0, math.min(math.floor(offset / CHUNK) * CHUNK,
-        math.floor(math.max(0, self.size - 1) / CHUNK) * CHUNK))
-    self:load(offset, scroll)
+    local offset, scroll = rt.find_position(positions(), self._state.path)
+    self:load(rt.clamp(offset, self.size), scroll)
 end
+
 function Reader:build(state)
     local content = state.error or state.text or 'Loading...'
+    local sz = size_def()
+    self.line_h = sz.line
     local md = state.path:lower():match('%.md$')
     self.body = ui.scroll({ grow = 1, id = 'reader_body' },
-        ui.padding({4, 8, 4, 8}, md and ui.markdown(content)
-            or ui.text_widget(content, {wrap = true, font = 'ark12'})))
+        ui.padding({4, 8, 4, 8}, md and ui.markdown(content, { font = sz.font })
+            or ui.text_widget(content, { wrap = true, font = sz.font })))
     self.body.scroll_offset = self.restore or 0
     return ui.vbox({gap = 0}, {
         self.body,
-        ui.text_widget(string.format('%d / %d%s', (self.offset or 0) // CHUNK + 1,
-            math.max(1, math.ceil((self.size or 0) / CHUNK)),
-            self.save_error and ' (position not saved)' or ''), {font = 'ark12'}),
-        ui.hint_bar({{'ud', 'page'}, {'lr', 'section'}, {'back', 'back'}}),
+        ui.text_widget(string.format('%d%%  %s%s',
+            rt.percent(self.offset or 0, self.size or 0), sz.label,
+            self.save_error and '  (position not saved)' or ''), {font = 'ark12'}),
+        ui.hint_bar({{'ud', 'line'}, {'lr', 'page'}, {'Z', 'size'}, {'back', 'back'}}),
     })
 end
+
+-- Scroll by `delta` pixels, moving to the neighbouring section when the
+-- current one is already at its top or bottom.
+function Reader:scroll_by(delta)
+    local b = self.body
+    local cur = b.scroll_offset or 0
+    local max = math.max(0, (b._content_h or 0) - (b._h or 0))
+    if delta > 0 and cur >= max then
+        if self.next_offset < self.size then
+            self:load(self.next_offset, 0); self:save()
+        end
+    elseif delta < 0 and cur <= 0 then
+        local p = self:prev_offset()
+        if p then self:load(p, BOTTOM); self:save() end
+    else
+        b.scroll_offset = math.max(0, math.min(max, cur + delta))
+        screen.invalidate()
+    end
+end
+
 function Reader:handle_key(key)
     if key.special == 'BACKSPACE' or key.special == 'ESCAPE' then return 'pop' end
     if not self.loaded then return 'handled' end
-    local k = key.special
-    if k == 'LEFT' or k == 'RIGHT' then
-        local next_offset = self.offset + (k == 'LEFT' and -CHUNK or CHUNK)
-        if next_offset >= 0 and next_offset < self.size then
-            self:load(next_offset)
-            -- Screen rebuild preserves scroll state; explicitly reset it.
-            self.body.scroll_offset = 0
-            self:save()
-        end
-        return 'handled'
-    elseif k == 'UP' or k == 'DOWN' or key.character == ' ' then
-        self.body.scroll_offset = math.max(0, (self.body.scroll_offset or 0)
-            + (k == 'UP' and -160 or 160))
-        screen.invalidate()
-        return 'handled'
+    local k, c = key.special, key.character
+    local page = math.max(self.line_h, (self.body._h or 160) - self.line_h)
+    if k == 'UP' then self:scroll_by(-self.line_h)
+    elseif k == 'DOWN' then self:scroll_by(self.line_h)
+    elseif k == 'LEFT' then self:scroll_by(-page)
+    elseif k == 'RIGHT' or k == 'ENTER' or c == ' ' then self:scroll_by(page)
+    elseif c == 'z' or c == 'Z' then
+        local i = rt.size_index(size_def().id) % #rt.SIZES + 1
+        ez.storage.set_pref('reader_size', rt.SIZES[i].id)
+        self.restore = 0
+        self:set_state({})
+    else
+        return nil
     end
+    return 'handled'
 end
+
 function Reader:on_exit() self:save() end
+
 function Reader.open(path)
     screen.push(screen.create(Reader, {path = path}))
 end
+
 return Reader
