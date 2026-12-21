@@ -95,7 +95,15 @@ local function user_brightness()
     return tonumber(v) or 200
 end
 
+-- While the idle ladder has the backlight dimmed or off (stage 1-3, the
+-- panel may be asleep), only change the level the next wake restores to:
+-- setting it now would light a dark or sleeping panel.
 local function safe_set_brightness(level)
+    local scr = package.loaded["ezui.screen"]
+    if scr and scr.idle_stage and scr.idle_stage ~= 0 then
+        scr._normal_brightness = level
+        return
+    end
     if ez and ez.display and ez.display.set_brightness then
         pcall(ez.display.set_brightness, level)
     end

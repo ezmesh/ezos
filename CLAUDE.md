@@ -647,11 +647,10 @@ sets `dirty` when it is due. Test: `require("ezui.screensaver").start()` /
 
 ### Idle power: panel sleep, keyboard light, codec
 
-- Idle stage 3 (`set_brightness(0)`) also puts the ST7789 to sleep
-  (`Display::setBrightness`: DISPOFF + SLPIN). Any level > 0 wakes it
-  first (SLPOUT, 120 ms, DISPON, then backlight), so a wake key costs
-  ~120-240 ms. `flush()` is a no-op while asleep. Same loop-task rule as
-  every other display call.
+- Idle stage 3 sleeps the ST7789 (`ez.display.set_sleep`, see Display
+  flush). The power service never sets the backlight while the ladder
+  is past stage 0; it only updates `screen._normal_brightness`, the
+  level the next wake restores.
 - At stage 3 the light-sleep wait cap is 100 ms (keyboard poll latency;
   20 ms with the panel on).
 - Keyboard light: pref `kb_backlight` (0..255, default 0 = never lit) is
