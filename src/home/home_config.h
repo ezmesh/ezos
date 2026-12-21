@@ -20,6 +20,10 @@
 //   region ...           flood regions (upstream CommonCLI subset: put,
 //                        remove, allowf, denyf, default; NVS "regions" and
 //                        "scope", default scope "nl")
+//   txdelay [f]          FLOOD repeat delay factor 0..2 (NVS "txdelay", 0.5)
+//   dtxdelay [f]         DIRECT forward delay factor 0..2 (NVS "dtxdelay", 0.3)
+//   floodmax [a u ad]    flood hop limits (NVS "floodmax", "64,64,8")
+//   loopdetect [mode]    off|minimal|moderate|strict (NVS "loopdet", minimal)
 //   pair                 open the 2-minute pairing window (also: PRG button)
 //   pair ok | pair no    accept / reject the pending pairing request
 //   admins               list paired admin keys

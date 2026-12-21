@@ -7,6 +7,7 @@
 #include "identity.h"
 #include "node_store.h"
 #include "relay_logic.h"
+#include "relay_policy.h"
 #include "region_scope.h"
 
 #include "node_info.h"
@@ -183,6 +184,11 @@ public:
     const scope::RegionTable<16>& regions() const { return _regions; }
     bool isRepeaterMode() const { return _repeaterMode; }
 
+    // Forwarding policy (retransmit delay factors, flood hop limits, loop
+    // detection); see relay_policy.h. The home node loads it from NVS.
+    relay::Policy& relayPolicy() { return _policy; }
+    const relay::Policy& relayPolicy() const { return _policy; }
+
     // LAN-link bridge (repeater mode only). Packets injected here go
     // through the same seen-table as RF packets, are never passed to the
     // RfHeardHook (so they cannot loop back to the LAN), and a FLOOD repeat
@@ -206,17 +212,30 @@ private:
     scope::Key _defaultScope;
     scope::RegionTable<16> _regions;
     relay::SeenTable<128> _seen;
+    // Upstream's seen-table for DIRECT forwarding: marked only when we are
+    // the named next hop and forward, so a copy overheard earlier on the
+    // route (addressed to a previous relay) does not block our forward.
+    relay::SeenTable<64> _fwdSeen;
+    relay::Policy _policy;
     relay::DelayedTxQueue<8, 256> _lanTx;
     RfHeardHook _onRfHeard;
     FirstSeenHook _onFirstSeen;
     LocalTxHook _onLocalTx;
     uint32_t _lanRxCount = 0;
 
-    // Seen-table key: SHA-256(payload type || payload), first 8 bytes.
-    static bool seenKey(const MeshPacket& packet, uint8_t key[relay::kKeyLen]);
+    // Seen-table key: first 8 bytes of SHA-256 over relay::seenKeyInput()
+    // (payload type, path length for TRACE or when withPathLen, payload).
+    static bool seenKey(const MeshPacket& packet, uint8_t key[relay::kKeyLen],
+                        bool withPathLen = false);
     // Returns true if the packet was already in the seen-table; records it otherwise.
     bool checkAndMarkSeen(const MeshPacket& packet);
     void forwardDirect(const MeshPacket& packet);
+    void forwardTrace(const MeshPacket& packet, const RxMetadata& meta);
+    // Queue a relay transmission `delayMs` from now.
+    void queueRelay(const MeshPacket& packet, uint32_t delayMs);
+    // Uniform random delay in [0, 5 * airtime * factor] (upstream
+    // getRetransmitDelay / getDirectRetransmitDelay).
+    uint32_t relayDelay(const MeshPacket& packet, float factor);
     Identity _identity;
 
     std::vector<NodeInfo> _nodes;
