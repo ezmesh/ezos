@@ -100,6 +100,11 @@ jobs:
           sudo apt-get install -y libssl-dev >/dev/null
           LUA=tools/bin/lua32 sh tools/tests/history/run.sh
 
+      - name: Test mesh relay policy and home-node protocols
+        run: |
+          sh tools/tests/mesh_relay/run.sh
+          sh tools/tests/home_link/run.sh
+
       - name: Build firmware
         env:
           PIO_ENV: ${{ matrix.env }}

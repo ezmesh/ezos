@@ -161,6 +161,10 @@ public:
     // processQueue() defers a queued TX while this is true.
     bool isReceivingPacket();
 
+    // Estimated airtime in ms of a `len`-byte packet at the current
+    // modulation (upstream RadioLibWrapper::getEstAirtimeFor). 0 before init.
+    uint32_t getEstAirtimeFor(size_t len);
+
     // Raise the DIO1 flag by hand when the pin is high. Light sleep
     // (loop_pacer) wakes on the DIO1 level, and the edge that would have
     // fired onInterrupt() can be lost while the CPU sleeps.
