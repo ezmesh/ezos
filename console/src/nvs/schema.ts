@@ -156,6 +156,8 @@ export const PREFS: PrefDef[] = [
       description: "WiFi SSID for auto-connect at boot" },
     { key: "wifi_password",  type: "string", default: "",
       description: "WiFi password for auto-connect at boot" },
+    { key: "wifi_idle_off",  type: "int32", default: 0, min: 0, max: 1440,
+      description: "Minutes without a network user before WiFi turns off (0 = never)" },
 ];
 
 export const PREF_BY_KEY: Map<string, PrefDef> = new Map(

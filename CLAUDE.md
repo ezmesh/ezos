@@ -659,8 +659,29 @@ values in the module and `lua/docs/manual/settings/power.md`).
 so a changed single setting reads "Custom". Picked in Settings > Power
 and the onboarding step `screens/onboarding/power.lua`. Profiles never
 touch `gps_enabled`, radio, adverts or DM paths; the tiers apply on
-top. Bus `power/profile_changed` `{profile}`. No WiFi idle-off exists
-yet, so WiFi (which blocks light sleep) is not in the bundle.
+top. Bus `power/profile_changed` `{profile}`. The bundle also holds
+`wifi_idle_off` (Performance 0, Balanced 15, Saver 5), applied through
+`wifi_power.set_minutes()`.
+
+WiFi idle power-off (`services/wifi_power`, started after
+`update_check` in `boot.lua`): WiFi on blocks light sleep
+(`loop_pacer.cpp`, `ls_wifi`). Pref `wifi_idle_off` (int minutes, 0 =
+never, Settings > Wi-Fi and Settings > Power) makes a 30 s check call
+`ez.wifi.set_power(false)` (saved SSID / password kept) once no claim
+has been held for that long. Network users call `need(tag)` /
+`release(tag)` (a tag set; both restart the countdown);
+`when_connected(tag, cb, timeout_ms)` claims and calls `cb(ok)` once
+connected. `need()` reconnects to the saved network only when this
+service turned WiFi off (`is_idle_off()`), never when the user did.
+Claim holders: Wi-Fi, Firmware update, Home node, Remote control and
+Dev OTA settings screens (enter/exit), `update_check` (only when a
+check is due), file-transfer receive. The check also skips while the
+soft AP, WiFi remote control or dev OTA server is active. `home_node`
+sends no `away` when WiFi drops because of the idle timeout; check-ins
+stop, so the node's own 15 min timeout marks the owner away and starts
+mailboxing (collected later, dropped as duplicates by the replay
+guard). NTP is not woken: lwIP SNTP resyncs whenever WiFi is on. Bus
+`wifi/idle_off`, `wifi/idle_resumed`.
 
 Two prefs gate the policy from settings:
 - `pwr_always_norm` -- pin to normal regardless of battery.
