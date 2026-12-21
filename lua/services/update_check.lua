@@ -283,9 +283,6 @@ function M.tick(force)
     -- Never compete with an install for RAM and the TLS stack.
     local okm, umode = pcall(require, "services.update_mode")
     if okm and umode.is_active and umode.is_active() then return end
-    if not (ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected()) then
-        return
-    end
     local every = interval_ms()
     if not every and not force then return end
     local now = ez.system.millis()
@@ -293,12 +290,18 @@ function M.tick(force)
         if last_ok_at and now - last_ok_at < every then return end
         if last_try_at and now - last_try_at < RETRY_MS then return end
     end
+    -- WiFi switched off by the idle timeout (services.wifi_power) is
+    -- brought back for a due check; any other disconnected state skips.
+    local okw, wp = pcall(require, "services.wifi_power")
+    local connected = ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected()
+    if not connected and not (okw and wp.is_idle_off()) then return end
     last_try_at = now
     running = true
-    spawn(function()
+    local function run()
         local tag = M.channel_tag()
         local ok, m, err = pcall(M.fetch_verified, tag)
         running = false
+        if okw then wp.release("update_check") end
         if ok and m then
             M.record(m, tag)
             ez.log("[update_check] " .. tag .. " " .. tostring(m.version) ..
@@ -306,6 +309,13 @@ function M.tick(force)
         else
             ez.log("[update_check] failed: " .. tostring(ok and err or m))
         end
+    end
+    if not okw then spawn(run); return end
+    wp.when_connected("update_check", function(up)
+        if up then spawn(run); return end
+        running = false
+        wp.release("update_check")
+        ez.log("[update_check] WiFi did not come back")
     end)
 end
 

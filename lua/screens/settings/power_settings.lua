@@ -15,6 +15,7 @@
 
 local ui    = require("ezui")
 local power = require("services.power")
+local profiles = require("services.power_profiles")
 
 local PowerSettings = { title = "Power" }
 
@@ -48,6 +49,28 @@ end
 
 function PowerSettings:build(state)
     local content = {}
+    -- Profiles: each row applies a bundle of display / CPU / GPS prefs.
+    -- The active one is derived from the current prefs, so a single
+    -- setting changed elsewhere shows "Custom" rather than being undone.
+    local active = profiles.current()
+    content[#content + 1] = ui.section_label("Profile: " .. profiles.name(active))
+    for _, p in ipairs(profiles.PROFILES) do
+        content[#content + 1] = ui.list_item({
+            title = (p.id == active) and (p.name .. " (active)") or p.name,
+            subtitle = p.desc,
+            on_press = function()
+                profiles.apply(p.id)
+                self:set_state(PowerSettings.initial_state())
+            end,
+        })
+    end
+    if active == "custom" then
+        content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+            ui.text_widget("Custom: settings were changed after picking a profile. "
+                .. "Pick one to reset them.",
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    end
+    content[#content + 1] = ui.section_label("Battery")
     content[#content + 1] = ui.list_item({
         title = "Battery log...",
         subtitle = require("services.battery_log").is_enabled() and "Logging" or "Off",
@@ -142,6 +165,22 @@ function PowerSettings:build(state)
             "240 MHz for input, drawing and games. On by default.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
+
+    -- ---- WiFi idle power-off (services.wifi_power) ----
+    local wp = require("services.wifi_power")
+    content[#content + 1] = ui.list_item({
+        title    = "WiFi off when idle: " .. wp.label(wp.minutes()),
+        subtitle = "WiFi blocks light sleep. Reconnects when an app needs it.",
+        icon     = "wifi",
+        on_press = function()
+            local cur, nxt = wp.minutes(), wp.CHOICES[1]
+            for i, v in ipairs(wp.CHOICES) do
+                if v == cur then nxt = wp.CHOICES[i % #wp.CHOICES + 1] end
+            end
+            wp.set_minutes(nxt)
+            self:set_state({})
+        end,
+    })
 
     -- ---- Light sleep while idle ----
     content[#content + 1] = ui.padding({ 6, 8, 2, 8 },

@@ -70,6 +70,11 @@ nodes where you are an admin they are skipped. It only ever sees the encrypted m
 - While the T-Deck is on the home WiFi it checks in every 5 minutes.
   When WiFi drops it tells the node "away" over the mesh. If the node
   hears nothing from the T-Deck for 15 minutes it treats you as away.
+- If Wi-Fi "Turn off when idle" switches WiFi off, the T-Deck does not
+  send "away" (you have not left), but the check-ins stop, so after 15
+  minutes the node starts keeping your DMs anyway. You still get them
+  over LoRa while you are in range; the node's copies are collected
+  and dropped as duplicates the next time WiFi is on.
 - When you come back on WiFi and the node holds messages, the T-Deck
   collects them, shows them as normal DMs and sends the delivery
   confirmation to each sender. Then the node deletes them.

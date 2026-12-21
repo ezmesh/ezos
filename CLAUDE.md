@@ -399,7 +399,7 @@ rejects years outside 2024/2020..2037, and `setup()` clears an
 out-of-range RTC clock to unset at boot.
 
 After services start: `migrations.run()` runs version migrations, then
-`ntp` kicks a sync. `packages.init()` (see "Packages" below) runs
+`ntp` starts its WiFi watcher (`ntp_on` defaults to on when unset; SNTP starts on every WiFi connect and is gated by `power.ntp_allowed()`; WiFi has no bus event, so it polls `ez.wifi.is_connected()` every 5 s). `packages.init()` (see "Packages" below) runs
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
 on demand. `coverage_walk` pings one peer every 20 s, alternating the
@@ -646,6 +646,42 @@ at most one row. `mv` comes from `ez.system.get_battery_mv()`
 `unplug_index()` (row after the last usb=1 row, else charging=1). Host plot/compare tool:
 `tools/battery/plot_batlog.py` (`--pull PORT` copies logs through Lua
 `ez.storage.read_bytes` in 4 KiB chunks; READ_FILE is LittleFS only).
+
+Power profiles (`services/power_profiles`, host test
+`tools/tests/power_profiles.lua` in pr-build): Performance / Balanced
+(default) / Battery saver bundles of existing prefs (`screen_bright`,
+`ss_timeout`, `ss_autodim`, `ss_bright`, `disp_off_delay`, `wall_anim`,
+`wall_fps`, `cpu_idle_low`, `light_sleep`, `kb_bl_secs`, `gps_mode`;
+values in the module and `lua/docs/manual/settings/power.md`).
+`apply(id)` writes them through the live setters (brightness via
+`power.set_user_brightness()`, which keeps a survival clamp) and stores
+`pwr_profile`; the shown profile is always `detect()`ed from the prefs,
+so a changed single setting reads "Custom". Picked in Settings > Power
+and the onboarding step `screens/onboarding/power.lua`. Profiles never
+touch `gps_enabled`, radio, adverts or DM paths; the tiers apply on
+top. Bus `power/profile_changed` `{profile}`. The bundle also holds
+`wifi_idle_off` (Performance 0, Balanced 15, Saver 5), applied through
+`wifi_power.set_minutes()`.
+
+WiFi idle power-off (`services/wifi_power`, started after
+`update_check` in `boot.lua`): WiFi on blocks light sleep
+(`loop_pacer.cpp`, `ls_wifi`). Pref `wifi_idle_off` (int minutes, 0 =
+never, Settings > Wi-Fi and Settings > Power) makes a 30 s check call
+`ez.wifi.set_power(false)` (saved SSID / password kept) once no claim
+has been held for that long. Network users call `need(tag)` /
+`release(tag)` (a tag set; both restart the countdown);
+`when_connected(tag, cb, timeout_ms)` claims and calls `cb(ok)` once
+connected. `need()` reconnects to the saved network only when this
+service turned WiFi off (`is_idle_off()`), never when the user did.
+Claim holders: Wi-Fi, Firmware update, Home node, Remote control and
+Dev OTA settings screens (enter/exit), `update_check` (only when a
+check is due), file-transfer receive. The check also skips while the
+soft AP, WiFi remote control or dev OTA server is active. `home_node`
+sends no `away` when WiFi drops because of the idle timeout; check-ins
+stop, so the node's own 15 min timeout marks the owner away and starts
+mailboxing (collected later, dropped as duplicates by the replay
+guard). NTP is not woken: lwIP SNTP resyncs whenever WiFi is on. Bus
+`wifi/idle_off`, `wifi/idle_resumed`.
 
 Two prefs gate the policy from settings:
 - `pwr_always_norm` -- pin to normal regardless of battery.
@@ -1605,7 +1641,10 @@ Source-of-truth split:
   (`[remaining:4|type:4][ack]`) are matched too.
 - ACK wait per attempt follows upstream companion_radio: flood
   500 + 16 x airtime, direct 500 + (6 x airtime + 250) x (hops + 1),
-  clamped to 3..60 s; airtime from `ez.radio.get_config()`. The retry
+  clamped to 3..60 s; airtime from `ez.radio.get_config()`. A burst
+  adds the wait for our own queued TXT_MSGs (estimated airtime + 250 ms
+  each) and, per earlier unacknowledged message to the same peer, one
+  reply slot (airtime of 40 bytes + 600 ms): `dm_wire.burst_timeout_ms`. The retry
   sweep is a 1 s one-shot timer armed only while sends are in flight.
 - Receiver filters by `dest_hash`, then tries contacts/nodes matching
   `src_hash`.
