@@ -383,6 +383,18 @@ local function confirm_section(self, state)
     return nodes
 end
 
+-- True while an update is downloading, verifying or writing (not while
+-- parked at the "confirm" prompt, which needs its own buttons, nor after
+-- "end" / "error"). The device is slow to respond then, so controls that
+-- cannot usefully act are left out of the tree entirely.
+local function is_busy(state)
+    if state.progress_phase == "confirm" or state.progress_phase == "error"
+            or state.progress_phase == "end" then
+        return false
+    end
+    return state.installing == true
+end
+
 local function progress_section(state)
     if not state.installing and not state.progress_phase then return {} end
 
@@ -410,11 +422,17 @@ local function progress_section(state)
         end
         nodes[#nodes + 1] = ui.padding({ 8, 8, 2, 8 },
             ui.progress(frac, { height = 10 }))
+        local label = (phase == "write") and "Downloading and writing: "
+            or "Preparing update... "
         nodes[#nodes + 1] = ui.padding({ 2, 8, 4, 8 },
-            ui.text_widget("Downloading: " ..
+            ui.text_widget(label ..
                 format_bytes(state.progress_bytes) ..
                 (total > 0 and (" / " .. format_bytes(total)) or ""),
                 { color = "TEXT_MUTED", font = "ark12" }))
+        nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
+            ui.text_widget("Updating. The device may respond slowly; " ..
+                "keep it powered until it finishes.",
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
     end
 
     return nodes
@@ -467,7 +485,8 @@ function FirmwareUpdate:build(state)
             end
         end
 
-        if state.remote_versions and #state.remote_versions > 0 then
+        if state.remote_versions and #state.remote_versions > 0
+                and not is_busy(state) then
             content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
                 ui.button("What's changed", {
                     on_press = function()
