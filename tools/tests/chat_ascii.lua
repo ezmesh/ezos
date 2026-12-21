@@ -42,7 +42,7 @@ local function receive(content, sender, text, timestamp)
     assert(h[#h] == event)
 end
 receive('\1\2\3BAD: hello\0world\255', '???BAD', 'hello?world?')
-receive('plain\0text', 'fallback?', 'plain?text')
+receive('plain\0text', 'Unknown', 'plain?text')
 receive('room: ' .. string.char(42,0,0,0,0) .. 'inner: a\0b', 'inner', 'a?b', 42)
 receive('room: ' .. string.char(42,0,0,0,0) .. '\1bad: text', 'room', '*?????bad: text')
 
