@@ -350,6 +350,21 @@ LUA_FUNCTION(l_system_get_battery_mv) {
     return 1;
 }
 
+// @lua ez.system.usb_connected() -> boolean
+// @brief True while a USB host is attached to the USB port
+// @description HWCDC::isPlugged(): true while the USB host sends start-of-frame
+// packets, i.e. the port is enumerated by a computer or powered hub, whether
+// or not a program has it open. A plain USB charger does not count.
+// services.battery_log logs it so a run's unplug moment can be found.
+// @return true when a USB host is connected
+// @example
+// if ez.system.usb_connected() then print("on USB") end
+// @end
+LUA_FUNCTION(l_system_usb_connected) {
+    lua_pushboolean(L, HWCDC::isPlugged());
+    return 1;
+}
+
 // @lua ez.system.is_charging() -> boolean
 // @brief Return the shared voltage-trend charging estimate
 // @description Samples every 30 seconds; requires >=4.1 V and a flat/rising
@@ -1250,6 +1265,7 @@ static const luaL_Reg system_funcs[] = {
     {"get_battery_percent", l_system_get_battery_percent},
     {"get_battery_voltage", l_system_get_battery_voltage},
     {"get_battery_mv",     l_system_get_battery_mv},
+    {"usb_connected",      l_system_usb_connected},
     {"is_charging",        l_system_is_charging},
     {"get_free_heap",      l_system_get_free_heap},
     {"get_free_psram",     l_system_get_free_psram},

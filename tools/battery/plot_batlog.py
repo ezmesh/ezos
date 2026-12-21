@@ -8,7 +8,10 @@ Usage:
 Every file becomes one run. Its legend name is the header label (or the
 file name) plus the build sha. The chart shows battery % (solid, left axis)
 and voltage (dashed, right axis) against hours since the run's first row.
-The table lists, per run: hours logged, hours until the logged % first hit
+Each run starts at t=0 = the first sample after the device was last on
+USB (column usb, or charging when the log has no usb values), so time spent
+plugged in before the test is left out of the chart and the table. Use
+--include-usb to show whole logs. The table lists, per run: hours logged, hours until the logged % first hit
 0 (blank when it never did), the drain rate in %/h and mV/h over the
 unplugged part of the run, and the last row (the device's shutdown when
 the battery ran out).
@@ -42,8 +45,22 @@ def parse(path):
             if up is None:
                 continue
             rows.append({"unix": num(0), "up": up, "pct": num(2), "mv": num(3),
-                         "charging": num(4), "stage": num(5), "mhz": num(6)})
+                         "charging": num(4), "stage": num(5), "mhz": num(6),
+                         "usb": num(7)})
     return info, rows
+
+
+def unplug_index(rows):
+    """Index of the first row after the last on-power row (Python twin of
+    services.battery_log.unplug_index); None while still on power."""
+    key = "usb" if any(r["usb"] is not None for r in rows) else "charging"
+    last = -1
+    for i, r in enumerate(rows):
+        if r[key] == 1:
+            last = i
+    if rows and last == len(rows) - 1:
+        return None
+    return last + 1
 
 
 def rate(rows, key):
@@ -103,6 +120,8 @@ def main():
     ap.add_argument("-o", "--out", default="batlog.png", help="output PNG (default batlog.png)")
     ap.add_argument("--pull", metavar="PORT", help="first copy all logs from a device on PORT")
     ap.add_argument("-d", "--dir", default="batlog", help="destination for --pull (default ./batlog)")
+    ap.add_argument("--include-usb", action="store_true",
+                    help="keep the part of each log before the last unplug")
     ap.add_argument("--no-plot", action="store_true", help="print the table only")
     args = ap.parse_args()
 
@@ -118,6 +137,15 @@ def main():
         if not rows:
             print(f"{path}: no rows, skipped", file=sys.stderr)
             continue
+        if not args.include_usb:
+            i = unplug_index(rows)
+            if i is None:
+                print(f"{path}: still on USB at the last row, skipped "
+                      "(use --include-usb)", file=sys.stderr)
+                continue
+            rows = rows[i:]
+            if not rows:
+                continue
         label = info.get("label") or os.path.splitext(os.path.basename(path))[0]
         name = f"{label} ({info.get('sha', '?')[:7]})"
         runs.append((name, info, rows))
