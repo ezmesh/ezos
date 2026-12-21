@@ -164,7 +164,7 @@ local ENTRIES = {
       description = "How the system clock syncs from GPS" },
 
     -- ---- NTP --------------------------------------------------------
-    { key = "ntp_on",        type = "int8",   default = 0, min = 0, max = 1,
+    { key = "ntp_on",        type = "int8",   default = 1, min = 0, max = 1,
       description = "SNTP client enabled (clock-sync over WiFi)" },
     { key = "ntp_preset",    type = "string", default = "pool",
       options = { "pool", "google", "cloudflare", "nist", "windows", "custom" },
