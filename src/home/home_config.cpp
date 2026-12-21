@@ -253,7 +253,33 @@ void cmdLoopDetect(const char* args) {
     Serial.printf("%s loopdetect=%s\n", ok ? "ok" : "err (not saved)", v.c_str());
 }
 
+// `af [f]`: upstream `set af`, airtime factor; duty cycle = 1 / (1 + f).
+// Stored in NVS "af". Default Radio::kDefaultAirtimeFactor (9 = 10 %).
+void cmdAirtimeFactor(const char* args) {
+    if (!g_mesh) return;
+    Radio* radio = g_mesh->getRadio();
+    String v = args; v.trim();
+    if (v.length() == 0) {
+        float f = radio->getAirtimeFactor();
+        Serial.printf("af %.2f (duty %.1f%%, budget %lu ms)\n", f, 100.0f / (1.0f + f),
+                      (unsigned long)radio->getTxBudgetMs());
+        return;
+    }
+    float f = v.toFloat();
+    if ((f == 0.0f && v != "0" && !v.startsWith("0.")) || f < 0.0f || f > 100.0f) {
+        Serial.println("err usage: af <factor 0..100> (duty = 1/(1+af))");
+        return;
+    }
+    radio->setAirtimeFactor(f);
+    Serial.printf(putString("af", String(f, 2)) ? "ok af=%.2f (saved)\n" : "err af=%.2f not saved\n", f);
+}
+
 void loadRelayPolicy(Preferences& prefs) {
+    String af = prefs.getString("af", "");
+    if (af.length() > 0) {
+        float f = af.toFloat();
+        if (f >= 0.0f && f <= 100.0f) g_mesh->getRadio()->setAirtimeFactor(f);
+    }
     relay::Policy& pol = g_mesh->relayPolicy();
     float f;
     if (parseDelayFactor(prefs.getString("txdelay", ""), f)) pol.txDelayFactor = f;
@@ -284,6 +310,7 @@ void printHelp() {
     Serial.println("  txdelay [f]          flood repeat delay factor, 0..2 (saved, default 0.5)");
     Serial.println("  dtxdelay [f]         direct forward delay factor, 0..2 (saved, default 0.3)");
     Serial.println("  floodmax [a u ad]    flood hop limits all/unscoped/advert (saved, 64 64 8)");
+    Serial.println("  af [f]               airtime factor, duty = 1/(1+af) (saved, default 9 = 10%)");
     Serial.println("  loopdetect [mode]    off|minimal|moderate|strict (saved, default minimal)");
     Serial.println("  region               list flood regions and the default scope");
     Serial.println("  region put|remove <name>   add / delete a region (saved)");
@@ -425,7 +452,9 @@ void cmdStatus() {
                       (unsigned)rc.spreadingFactor, (unsigned)rc.codingRate,
                       (unsigned)g_mesh->getOriginHashSize());
         const relay::Policy& pol = g_mesh->relayPolicy();
-        Serial.printf("relay txdelay=%.2f dtxdelay=%.2f floodmax=%u/%u/%u loopdetect=%s\n",
+        Serial.printf("relay af=%.2f budget=%lums txdelay=%.2f dtxdelay=%.2f floodmax=%u/%u/%u loopdetect=%s\n",
+                      g_mesh->getRadio()->getAirtimeFactor(),
+                      (unsigned long)g_mesh->getRadio()->getTxBudgetMs(),
                       pol.txDelayFactor, pol.directTxDelayFactor, (unsigned)pol.floodMax,
                       (unsigned)pol.floodMaxUnscoped, (unsigned)pol.floodMaxAdvert,
                       loopDetectName(pol.loopDetect));
@@ -452,6 +481,7 @@ void handleLine(char* line) {
     else if (cmd == "dtxdelay") cmdDelay(args, true);
     else if (cmd == "floodmax") cmdFloodMax(args);
     else if (cmd == "loopdetect") cmdLoopDetect(args);
+    else if (cmd == "af") cmdAirtimeFactor(args);
     else if (cmd == "pair") cmdPair(args);
     else if (cmd == "oled") cmdOled(args);
     else if (cmd == "admins") homeadmin::printAdmins();

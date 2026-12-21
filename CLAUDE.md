@@ -1499,7 +1499,17 @@ Source-of-truth split:
 - Listen before talk (`Radio::processQueue`): a queued TX waits while
   `isReceivingPacket()` sees PREAMBLE_DETECTED / HEADER_VALID, retrying
   every 200 ms and sending anyway after 4 s, as upstream
-  `Dispatcher::checkSend()`. Upstream's optional RSSI threshold and CAD
+  `Dispatcher::checkSend()`.
+- Duty cycle (`src/mesh/airtime_budget.h`, upstream Dispatcher airtime
+  budget): duty = 1 / (1 + factor), default factor 9 (10 %, ETSI limit
+  of the 869.4-869.65 MHz sub-band; upstream's repeater default is 1).
+  Budget = 1 h x duty, starts full, refills at duty ms per ms, charged
+  with each send's measured airtime; a queued TX waits until it covers
+  half a 255-byte packet. Applies to every TX on both boards. Home node
+  UART `af [f]` (NVS `af`); the T-Deck uses the default.
+- TX queue priority (`QueuedTxPacket::priority`, lowest first, FIFO
+  within a priority): own packets and DIRECT forwards 0, LAN-link and raw
+  repeats 1, FLOOD repeats their hop count, TRACE 5. Upstream's optional RSSI threshold and CAD
   (both off by default) are not ported.
 
 ### Node Store (persisted ADVERT cache)
@@ -1728,8 +1738,9 @@ multiparts are dropped. TRACE: the route sits in the payload
 relay named at offset hops << size appends SNR x 4 to the path and
 forwards; a TRACE at its end is handled locally. Home-node UART:
 `txdelay`, `dtxdelay`, `floodmax <all> <unscoped> <advert>`,
-`loopdetect off|minimal|moderate|strict` (NVS `txdelay`, `dtxdelay`,
-`floodmax`, `loopdet`); `status` prints the `relay` line. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
+`loopdetect off|minimal|moderate|strict`, `af [f]` (duty cycle, see
+Radio) (NVS `txdelay`, `dtxdelay`, `floodmax`, `loopdet`, `af`);
+`status` prints the `relay` line with the remaining airtime budget. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
 
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,

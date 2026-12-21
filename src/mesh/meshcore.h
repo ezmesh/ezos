@@ -224,7 +224,7 @@ private:
     void forwardDirect(const MeshPacket& packet);
     void forwardTrace(const MeshPacket& packet, const RxMetadata& meta);
     // Queue a relay transmission `delayMs` from now.
-    void queueRelay(const MeshPacket& packet, uint32_t delayMs);
+    void queueRelay(const MeshPacket& packet, uint32_t delayMs, uint8_t priority);
     // Uniform random delay in [0, 5 * airtime * factor] (upstream
     // getRetransmitDelay / getDirectRetransmitDelay).
     uint32_t relayDelay(const MeshPacket& packet, float factor);
@@ -261,6 +261,7 @@ private:
         uint8_t data[MeshPacket::MAX_SIZE];
         size_t len;
         uint32_t sendAt;
+        uint8_t priority = 0;  // Radio queue priority, see QueuedTxPacket
     };
     std::vector<PendingRebroadcast> _pendingRebroadcasts;
 
