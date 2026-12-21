@@ -100,7 +100,7 @@ class EzRemote:
         header = struct.pack('<BH', cmd, len(payload))
         data = header + payload
         # Pace large sends to avoid overrunning the ESP32's 256-byte serial RX buffer
-        if len(data) > 256:
+        if len(data) > 256 and isinstance(self.ser, serial.Serial):
             import time
             CHUNK = 128
             for i in range(0, len(data), CHUNK):
@@ -680,7 +680,6 @@ WiFi (Settings > Remote control on the device must be on):
                 print("\nMonitor stopped.")
 
         elif args.reload:
-            import os
 
             for filepath in args.reload:
                 # Resolve module name: lua/screens/settings/settings.lua -> screens.settings.settings

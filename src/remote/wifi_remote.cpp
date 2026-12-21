@@ -227,6 +227,13 @@ void WifiRemote::acceptClient() {
     uint32_t peer = ntohl(addr.sin_addr.s_addr);
     bool locked = _lockoutUntil != 0 && (int32_t)(_lockoutUntil - millis()) > 0;
     if (!locked) _lockoutUntil = 0;
+    // A host that runs one command per process reconnects right after
+    // closing; its FIN may not have been read yet. Drop the old socket if
+    // the peer is gone so the new connection is not refused.
+    if (_fd >= 0) {
+        uint8_t b;
+        if (recv(_fd, &b, 1, MSG_PEEK | MSG_DONTWAIT) == 0) closeClient(false);
+    }
     if (_fd >= 0 || locked || addr.sin_family != AF_INET || !ezremote::isLanAddress(peer)) {
         close(fd);
         return;
