@@ -5,11 +5,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_sleep.h"
+#include "esp_pm.h"
 #include "driver/gpio.h"
 #include <WiFi.h>
 #include "config.h"
 #include "hardware/radio.h"
 #include "hardware/keyboard.h"
+#include "util/log.h"
 
 extern Radio* radio;
 extern Keyboard* keyboard;
@@ -24,11 +26,29 @@ static bool s_low = false;
 static int64_t s_lowSinceUs = 0;
 static uint32_t s_boostUntil = 0;
 
+// esp_pm_configure() succeeded at begin(); otherwise the clock stays at
+// whatever the bootloader left (240 MHz) and setLow() only keeps stats.
+static bool s_pmOk = false;
+
+// With esp_pm, FreeRTOS holds a per-core CPU_FREQ_MAX lock whenever a core
+// runs a non-idle task, so a fixed max of kHighMhz would run every bit of
+// work at 240 MHz and drop to kLowMhz only while both cores idle. To keep
+// the step-1 policy (work outside a boost runs at kLowMhz too), the max
+// itself is lowered while the loop is not boosted.
+static void configurePm(bool low) {
+    esp_pm_config_t pm = {};
+    pm.max_freq_mhz = low ? kLowMhz : kHighMhz;
+    pm.min_freq_mhz = kLowMhz;
+    pm.light_sleep_enable = false;
+    esp_err_t err = esp_pm_configure(&pm);
+    if (err != ESP_OK) s_stats.pm_errors++;
+}
+
 static void setLow(bool low) {
     if (low == s_low) return;
     int64_t now = esp_timer_get_time();
     if (s_low) s_stats.low_us += uint64_t(now - s_lowSinceUs);
-    setCpuFrequencyMhz(low ? kLowMhz : kHighMhz);
+    if (s_pmOk) configurePm(low);
     s_low = low;
     s_lowSinceUs = now;
     s_stats.switches++;
@@ -148,6 +168,17 @@ static void onSerialRx(void*, esp_event_base_t, int32_t, void*) {
 void begin() {
     s_loopTask = xTaskGetCurrentTaskHandle();
     s_stats.since_us = esp_timer_get_time();
+    // Dynamic frequency scaling (issue #309, step 2). min = 80 MHz keeps
+    // APB at 80 MHz, so drivers that program peripheral dividers once
+    // (LovyanGFX SPI, RadioLib over Arduino SPI, SD, LEDC, I2S, UART)
+    // never see a clock change and need no APB lock of their own.
+    esp_pm_config_t pm = {};
+    pm.max_freq_mhz = kHighMhz;
+    pm.min_freq_mhz = kLowMhz;
+    pm.light_sleep_enable = false;
+    esp_err_t err = esp_pm_configure(&pm);
+    s_pmOk = err == ESP_OK;
+    if (!s_pmOk) LOG("PACER", "esp_pm_configure failed: %s", esp_err_to_name(err));
 #if ARDUINO_USB_MODE == 1 && ARDUINO_USB_CDC_ON_BOOT == 1
     // HWCDC (USB-Serial-JTAG) posts this from the Arduino event task
     // whenever bytes arrive, so a remote-tool request ends the wait.

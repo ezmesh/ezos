@@ -3143,3 +3143,8 @@ CONFIG_ARDUINO_LOOP_STACK_SIZE=10240
 # No build date or path in the bootloader and app: otherwise every OTA
 # would see a "different" bootloader and ask the user what to do.
 CONFIG_APP_REPRODUCIBLE_BUILD=y
+# Power management (issue #309, step 2): dynamic frequency scaling, set up
+# by loop_pacer::begin() with esp_pm_configure(). Profiling feeds the
+# time-in-mode table of ez.bench.pm_dump().
+CONFIG_PM_ENABLE=y
+CONFIG_PM_PROFILING=y

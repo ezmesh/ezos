@@ -50,15 +50,16 @@ void noteWork();
 // Return and clear the work flag.
 bool takeWork();
 
-// CPU clock scaling (issue #309, step 1). The prebuilt Arduino core is
-// compiled without CONFIG_PM_ENABLE, so esp_pm_configure() is not
-// available; the pacer switches the clock itself with
-// setCpuFrequencyMhz(). APB stays at 80 MHz for both settings, so SPI
+// CPU clock scaling (issue #309). begin() configures esp_pm dynamic
+// frequency scaling with min kLowMhz. FreeRTOS then runs a core at the
+// configured max whenever it executes a non-idle task and drops to
+// kLowMhz while both cores idle. The pacer moves that max: kHighMhz while
+// boosted, kLowMhz otherwise. APB stays at 80 MHz in every mode, so SPI
 // (display, LoRa, SD), I2C, UART, USB serial, esp_timer and WiFi run
-// unchanged. Policy: boost() raises the clock to kHighMhz for kBoostMs;
-// wait() drops it to kLowMhz before blocking once no boost is pending.
-// loop() boosts on input and whenever main_loop did work (drew a frame,
-// read a key, or a continuous screen is on top).
+// unchanged. Policy: boost() raises the max to kHighMhz for kBoostMs;
+// wait() lowers it before blocking once no boost is pending. loop()
+// boosts on input and whenever main_loop did work (drew a frame, read a
+// key, or a continuous screen is on top).
 constexpr uint32_t kHighMhz = 240;
 constexpr uint32_t kLowMhz = 80;
 constexpr uint32_t kBoostMs = 500;
@@ -113,7 +114,8 @@ struct Stats {
     uint64_t busy_us;
     uint64_t waited_us;
     uint64_t since_us;   // esp_timer time when the counters were reset
-    uint64_t low_us;     // time spent at kLowMhz
+    uint64_t low_us;     // time with the max clock lowered to kLowMhz
+    uint32_t pm_errors;  // esp_pm_configure() failures while switching
     uint32_t switches;   // clock changes
     uint32_t sleeps;     // light-sleep entries
     uint64_t slept_us;   // time spent in light sleep
