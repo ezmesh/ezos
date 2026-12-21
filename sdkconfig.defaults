@@ -3154,3 +3154,11 @@ CONFIG_PM_PROFILING=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=3
 CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
+# mbedTLS allocates its record buffers (16 KB in + 16 KB out per TLS
+# session) and handshake state from PSRAM. Internal RAM sits at ~35 KB
+# free after boot, and with the default internal allocator a TLS session
+# left WiFi/lwIP too little to keep a long OTA download going. PSRAM has
+# ~7 MB free; the hardware AES/SHA drivers bounce PSRAM data through
+# internal DMA buffers themselves.
+# CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC is not set
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y

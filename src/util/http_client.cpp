@@ -437,6 +437,7 @@ void fetch_streaming(const Request& req,
             // ----- Stream body to caller ---------------------------
             if (req.method != METHOD_HEAD) {
                 bool ok = true;
+                if (req.idle_timeout_ms) deadline = millis() + req.idle_timeout_ms;
                 if (chunked) {
                     while (ok) {
                         String sizeLine;
@@ -454,6 +455,7 @@ void fetch_streaming(const Request& req,
                             int want = left > CHUNK_BUF_LEN ? CHUNK_BUF_LEN : left;
                             int got = readBytes(client, (char*)cbuf, want, deadline);
                             if (got <= 0) { ok = false; break; }
+                            if (req.idle_timeout_ms) deadline = millis() + req.idle_timeout_ms;
                             if (!on_chunk(user, cbuf, (size_t)got)) {
                                 aborted_by_caller = true;
                                 ok = false;
@@ -476,6 +478,7 @@ void fetch_streaming(const Request& req,
                             int want = left > CHUNK_BUF_LEN ? CHUNK_BUF_LEN : left;
                             int got = readBytes(client, (char*)cbuf, want, deadline);
                             if (got <= 0) { ok = false; break; }
+                            if (req.idle_timeout_ms) deadline = millis() + req.idle_timeout_ms;
                             if (!on_chunk(user, cbuf, (size_t)got)) {
                                 aborted_by_caller = true;
                                 ok = false;
@@ -511,6 +514,7 @@ void fetch_streaming(const Request& req,
                             int want = avail > CHUNK_BUF_LEN ? CHUNK_BUF_LEN : avail;
                             int got = client->read(cbuf, want);
                             if (got <= 0) continue;
+                            if (req.idle_timeout_ms) deadline = millis() + req.idle_timeout_ms;
                             if (!on_chunk(user, cbuf, (size_t)got)) {
                                 aborted_by_caller = true;
                                 ok = false;
@@ -523,7 +527,8 @@ void fetch_streaming(const Request& req,
                     }
                 }
                 if (!ok && !aborted_by_caller) {
-                    setError(resp, "body read failed");
+                    setError(resp, millis() > deadline ? "body read timed out"
+                                   : "body read failed (connection closed)");
                     goto cleanup;
                 }
                 if (aborted_by_caller) {

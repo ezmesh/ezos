@@ -70,6 +70,11 @@ struct Request {
     size_t      header_count   = 0;
     uint32_t    timeout_ms     = 15000;
     int         max_redirects  = MAX_REDIRECTS;
+    // When > 0, the body read no longer has to finish within timeout_ms:
+    // instead it fails once no byte has arrived for idle_timeout_ms.
+    // Connect, status line and headers stay bound by timeout_ms. Used for
+    // multi-megabyte downloads whose duration depends on link speed.
+    uint32_t    idle_timeout_ms = 0;
 };
 
 struct Response {
