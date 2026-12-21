@@ -34,12 +34,12 @@ end
 
 
 local function current_sha()
-    local info = ez.system.get_firmware_info() or {}
+    local info = update_check.firmware_info() or {}
     return info.build_sha
 end
 
 local function current_build_at()
-    local info = ez.system.get_firmware_info() or {}
+    local info = update_check.firmware_info() or {}
     return info.build_at
 end
 
@@ -181,7 +181,7 @@ local function status_section(state)
     nodes[#nodes + 1] = ui.padding({ 8, 8, 4, 8 },
         ui.text_widget("Current build", { color = "ACCENT", font = "ark12" }))
 
-    local info = ez.system.get_firmware_info() or {}
+    local info = update_check.firmware_info() or {}
     local cur = current_sha() or "(no SHA embedded)"
     local is_local_build = (cur == "(no SHA embedded)")
     local cur_ver = info.version or ""

@@ -158,10 +158,21 @@ function M.channel_tag()
     return ch.tag
 end
 
+-- ez.system.get_firmware_info() takes about 2 s (it walks the app
+-- image); the running build never changes, so read it once.
+local fw_info = nil
+
+--- ez.system.get_firmware_info(), cached for the session.
+--- @function firmware_info()
+function M.firmware_info()
+    if not fw_info then fw_info = ez.system.get_firmware_info() or {} end
+    return fw_info
+end
+
 --- Running build as { sha, version, built_at }.
 --- @function current()
 function M.current()
-    local info = ez.system.get_firmware_info() or {}
+    local info = M.firmware_info()
     return { sha = info.build_sha, version = info.version,
              built_at = info.build_at }
 end
