@@ -659,6 +659,7 @@ local function boot_sequence()
     -- home node, contact sync, away/back check-ins and mailbox
     -- collection. Idle until a node is paired.
     start_service("services.home_node", function(m) m.init() end)
+    start_service("services.update_check", function(m) m.init() end)
 
     -- Remote control over WiFi (issue #320): pairing confirm dialog and
     -- auto-off notifications. The listener itself stays off until the

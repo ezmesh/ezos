@@ -363,6 +363,31 @@ Services init in order in `lua/boot.lua`:
     `away` when WiFi drops, and mailbox collection. See the Home node
     section.
 
+18. **update_check** -- background firmware-update check
+    (`lua/services/update_check.lua`). A 10-minute timer that only
+    compares numbers; when WiFi is already connected and the last
+    good check is older than 4 h (8 h frugal, never survival; 30 min
+    retry after a failure) it fetches `manifest.json` + `.sig` for the
+    `ota_channel` channel through `fetch_verified()` (the same
+    signature + signed-tag checks the Firmware update screen uses; the
+    screen calls it too and `record()`s its result). Result cached in
+    RAM only (`status()`), bus `update/status { available, label }`.
+    `is_newer()` compares X.Y.Z, then `built_at` for equal versions
+    (test builds), and never offers to a local build. Pref `upd_check`
+    ("0" = off, default "1"). `summarize()` turns the release's
+    `versions.json` (already published next to the manifest) into the
+    "What's new" lines on the Firmware update page; the manifest is
+    unchanged. Host test `tools/tests/update_check.lua`.
+
+Desktop notice stack (`lua/screens/desktop.lua`, ordering in pure
+`lua/util/notices.lua`): up to 3 `desk_notice` cards top right, built
+from RAM-cached signals inside the existing 3 s Desktop poll (boot
+service failures from `_G._BOOT_SVC_ERRORS` -> Logs, frugal/survival
+tier while not charging -> Power settings, `update_check` -> Firmware
+update; also bare `u`). Cards come last in the tree so the dock keeps
+focus indexes 1..4; Up from the dock enters them, Down from the last
+returns to the dock. Unread DMs are left to the Messages tile badge.
+
 Each service is started through `start_service(name, fn)` in `boot.lua`,
 which pcalls the require and the init and logs failures (also kept in
 `_G._BOOT_SVC_ERRORS`), so one broken service never leaves the device on
