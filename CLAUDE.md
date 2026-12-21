@@ -837,6 +837,11 @@ runtime (not persisted); `ez.display.flush_stats(reset)` reports
 avg/max flush time, bytes and rects per flush, full pushes, fallbacks
 and the active settings.
 
+Idle stage 3 (panel off) also calls `ez.display.set_sleep(true)`
+(DISPOFF + SLPIN); `flush()` is a no-op while asleep and
+`screen.notify_input()` wakes the controller before restoring the
+backlight.
+
 Rules: everything drawn must go through the sprite (`getBuffer()`);
 anything that writes to the panel directly must call
 `Display::invalidateFlush()`. The SPI bus is shared with the SX1262 and
