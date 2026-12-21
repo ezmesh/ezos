@@ -1592,7 +1592,10 @@ Source-of-truth split:
   (`[remaining:4|type:4][ack]`) are matched too.
 - ACK wait per attempt follows upstream companion_radio: flood
   500 + 16 x airtime, direct 500 + (6 x airtime + 250) x (hops + 1),
-  clamped to 3..60 s; airtime from `ez.radio.get_config()`. The retry
+  clamped to 3..60 s; airtime from `ez.radio.get_config()`. A burst
+  adds the wait for our own queued TXT_MSGs (estimated airtime + 250 ms
+  each) and, per earlier unacknowledged message to the same peer, one
+  reply slot (airtime of 40 bytes + 600 ms): `dm_wire.burst_timeout_ms`. The retry
   sweep is a 1 s one-shot timer armed only while sends are in flight.
 - Receiver filters by `dest_hash`, then tries contacts/nodes matching
   `src_hash`.
