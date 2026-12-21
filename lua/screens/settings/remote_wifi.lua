@@ -35,6 +35,8 @@ function RemoteWifi:_refresh(extra)
 end
 
 function RemoteWifi:on_enter()
+    -- Bring WiFi back if the idle timeout turned it off (services.wifi_power).
+    require("services.wifi_power").need("rc_screen")
     self._alive = true
     if not self._sub then
         self._sub = ez.bus.subscribe("remote/changed", function() self:_refresh() end)
@@ -51,6 +53,7 @@ function RemoteWifi:on_leave()
 end
 
 function RemoteWifi:on_exit()
+    require("services.wifi_power").release("rc_screen")
     self._alive = false
     if self._sub then ez.bus.unsubscribe(self._sub); self._sub = nil end
     if self._timer then ez.system.cancel_timer(self._timer); self._timer = nil end

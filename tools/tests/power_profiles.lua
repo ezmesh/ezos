@@ -58,6 +58,17 @@ for _, p in ipairs(P.PROFILES) do
     assert(not (p.name .. p.desc):find('[^\32-\126]'), p.id .. ' non-ASCII')
     assert(#p.desc <= 64, p.id .. ' desc too long')
 end
+-- WiFi idle-off is part of the bundle: changing it alone reads Custom.
+t, get, set = store()
+P.apply('saver', set)
+eq(t.wifi_idle_off, 5, 'saver wifi idle')
+t.wifi_idle_off = 0
+eq(P.detect(get), 'custom', 'wifi idle changed')
+t.wifi_idle_off = '5'
+eq(P.detect(get), 'saver', 'wifi idle as string')
+P.apply('performance', set)
+eq(t.wifi_idle_off, 0, 'performance never idles wifi')
+
 eq(P.name('saver'), 'Battery saver', 'name'); eq(P.name('x'), 'Custom', 'custom name')
 assert(#P.PREF <= 15)
 print('power_profiles: ok')

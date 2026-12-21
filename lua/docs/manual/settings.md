@@ -227,6 +227,17 @@ Forgetting disconnects and clears the saved password. "Scan for
 networks" lists nearby access points, strongest first; secured ones
 show a lock and ask for the password.
 
+"Turn off when idle" (Never, 2, 5, 15, 30 or 60 min; Enter cycles)
+switches the WiFi radio off after that long with nothing using the
+network. The saved network is kept. While WiFi is on the processor
+cannot light-sleep, so this saves a lot of battery. WiFi comes back by
+itself when something needs it: opening this screen, the Firmware
+update, Home node, Remote control or Dev OTA screens, a background
+update check that is due, or receiving a file. It does not turn off
+while the remote control, Dev OTA server or a file transfer is active.
+The battery profiles set it too (Balanced 15 min, Battery saver 5 min,
+Performance never).
+
 ## System
 
 Device-level operations.
@@ -296,7 +307,8 @@ there are more. "What's changed" opens the full list.
 
 "Check in background" (on by default) lets the device check the
 chosen channel by itself: about a minute after boot and then every
-4 hours, only while WiFi is already connected, every 8 hours in the
+4 hours, only while WiFi is connected (or turned off by "Turn off
+when idle", in which case it reconnects for the check), every 8 hours in the
 frugal power tier and never in survival. It downloads only the small
 signed manifest and checks its signature like this screen does. When
 a newer build is found, the desktop shows an "Update" card; press U
