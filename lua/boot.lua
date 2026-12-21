@@ -57,6 +57,27 @@ function _G.hot_reload(mod_name)
     return true
 end
 
+-- Start one service. A service whose require or init throws is logged and
+-- skipped so the rest of boot (and the UI) still comes up; a single broken
+-- service must never leave the device on the boot splash. Returns the
+-- module, or nil when it failed.
+local function start_service(name, fn)
+    local ok, mod = pcall(require, name)
+    if not ok then
+        ez.log("[Boot] " .. name .. " load failed: " .. tostring(mod))
+        _G._BOOT_SVC_ERRORS = _G._BOOT_SVC_ERRORS or {}
+        _G._BOOT_SVC_ERRORS[name] = tostring(mod)
+        return nil
+    end
+    local ok2, err = pcall(fn, mod)
+    if not ok2 then
+        ez.log("[Boot] " .. name .. " init failed: " .. tostring(err))
+        _G._BOOT_SVC_ERRORS = _G._BOOT_SVC_ERRORS or {}
+        _G._BOOT_SVC_ERRORS[name] = tostring(err)
+    end
+    return mod
+end
+
 -- The boot sequence runs inside a coroutine so load_module can yield
 local function boot_sequence()
     ez.log("[Boot] Starting ezOS v2")
@@ -169,20 +190,16 @@ local function boot_sequence()
     -- only post-mortem signal we have when the device crashes (the
     -- ring buffer is gone after a hard reset, but esp_reset_reason()
     -- survives).
-    local log_persist = require("services.log_persist")
-    log_persist.init()
+    start_service("services.log_persist", function(m) m.init() end)
 
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_log_persist") end
 
-    local contacts_svc = require("services.contacts")
-    contacts_svc.init()
+    start_service("services.contacts", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_contacts") end
 
-    local channels_svc = require("services.channels")
-    channels_svc.init()
+    start_service("services.channels", function(m) m.init() end)
 
-    local dm_svc = require("services.direct_messages")
-    dm_svc.init()
+    start_service("services.direct_messages", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_dm") end
 
     -- Sharing: encode/decode for ezme.sh share URLs that ride inside
@@ -190,47 +207,40 @@ local function boot_sequence()
     -- after dm_svc because the receive-side action card reuses the
     -- DM ECDH cache to decrypt invite tokens; nonce-replay state is
     -- loaded here from NVS.
-    local sharing_svc = require("services.sharing")
-    sharing_svc.init()
+    start_service("services.sharing", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_sharing") end
 
     -- Reminders: 30-second sweep that fires "in 10 min" / "starting
     -- now" notifications for cal/v1 share cards the user accepted.
     -- Persisted to NVS so they survive a reboot. See
     -- services/reminders.lua for the storage shape.
-    local reminders_svc = require("services.reminders")
-    reminders_svc.init()
+    start_service("services.reminders", function(m) m.init() end)
 
     -- MeshCore REQ / RESPONSE transport for ezOS peer data, and the
     -- capability handshake on top of it. Both borrow the DM crypto, so
     -- they start after direct_messages.
-    require("services.mesh_req").init()
-    require("services.peer_caps").init()
+    start_service("services.mesh_req", function(m) m.init() end)
+    start_service("services.peer_caps", function(m) m.init() end)
 
     -- Custom packets: P2P extension layer on MeshCore REQ (still
     -- accepts RAW_CUSTOM from older ezOS firmware).
     -- register_demos() installs PING / PONG / GPS\0 handlers; remove
     -- that call to strip the demo subtypes in a production build.
-    local custom = require("services.custom_packets")
-    custom.init()
-    custom.register_demos()
+    start_service("services.custom_packets", function(m) m.init(); m.register_demos() end)
 
     -- Chat reactions: tiny-emoji ACKs that ride inside a normal DM
     -- TXT_MSG as a sharing-service `https://ezme.sh/#rxn/v1` URL.
     -- direct_messages intercepts inbound reaction URLs before they
     -- bubble, so reactions inherit flood routing + MeshCore retries
     -- without cluttering the conversation as visible messages.
-    local reactions_svc = require("services.reactions")
-    reactions_svc.init()
+    start_service("services.reactions", function(m) m.init() end)
 
     -- File transfer rides on custom_packets+ACK. Registers its "FILE"
     -- subtype and listens for delivered/undelivered events so the
     -- sender pipeline advances chunk by chunk.
-    local file_transfer = require("services.file_transfer")
-    file_transfer.init()
+    start_service("services.file_transfer", function(m) m.init() end)
 
-    local ui_sounds = require("services.ui_sounds")
-    ui_sounds.init()
+    start_service("services.ui_sounds", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_files_sounds") end
 
     -- Notifications service + integrations. The service is just an
@@ -239,8 +249,8 @@ local function boot_sequence()
     -- seconds. Hooking events here means they announce themselves
     -- wherever the user happens to be.
     local notifications = require("services.notifications")
-    require("services.clock").init()
-    require("services.sos").init()
+    start_service("services.clock", function(m) m.init() end)
+    start_service("services.sos", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_notifications") end
 
     -- ---- OTA ----
@@ -607,11 +617,10 @@ local function boot_sequence()
 
     -- GPS: power state machine, then the background clock-sync loop
     -- (never / at boot / hourly; does nothing if GPS is disabled).
-    local gps_svc = require("services.gps")
     -- Power on demand (#327): the receiver sleeps unless something holds it.
-    gps_svc.init_power()
-    gps_svc.start_sync_loop()
-    pcall(gps_svc.start_db_backup)
+    start_service("services.gps", function(m) m.init_power() end)
+    start_service("services.gps", function(m) m.start_sync_loop() end)
+    start_service("services.gps", function(m) m.start_db_backup() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_gps") end
 
     -- Reap any track recording session that didn't finalise its file
@@ -626,27 +635,23 @@ local function boot_sequence()
     -- Per-peer RSSI ring buffer (issue #121). Subscribes to
     -- mesh/node_discovered; the map's coverage overlay reads it via
     -- link_quality.get_quality(pub_key_hex). Passive; in-memory only.
-    local link_quality = require("services.link_quality")
-    link_quality.init()
+    start_service("services.link_quality", function(m) m.init() end)
 
     -- Power policy: poll battery every 30 s and back off radio / GPS /
     -- NTP / display in two tiers as the battery drains. See
     -- lua/services/power.lua for the truth table. Starts after the
     -- services it gates (gps, ntp, custom_packets) so the predicates
     -- have someone listening from the first evaluation.
-    local power_svc = require("services.power")
-    power_svc.start()
+    start_service("services.power", function(m) m.start() end)
 
     -- Battery logger (off unless pref bat_log = "1"): one CSV row per
     -- minute to /sd/batlog/ for comparing battery life between builds.
-    local bl_ok, battery_log = pcall(require, "services.battery_log")
-    if bl_ok then battery_log.init() end
+    start_service("services.battery_log", function(m) m.init() end)
 
     -- Home node client (issue #185): admin channel to a paired Heltec
     -- home node, contact sync, away/back check-ins and mailbox
     -- collection. Idle until a node is paired.
-    local hn_ok, home_node = pcall(require, "services.home_node")
-    if hn_ok then home_node.init() end
+    start_service("services.home_node", function(m) m.init() end)
 
     ez.log("[Boot] Services started")
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end

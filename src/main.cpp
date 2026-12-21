@@ -30,6 +30,7 @@
 #include "loop_pacer.h"
 #include "lua/bindings/bus_bindings.h"
 #include "esp_timer.h"
+#include <sys/time.h>
 
 
 // Track initialization status
@@ -55,6 +56,20 @@ void setup() {
     // Boot profile starts as the first thing in setup() so every later
     // marker is measured relative to the same baseline.
     bootProfileMark("setup_start");
+
+    // The RTC keeps its time across a soft reset, so a bogus clock (a
+    // corrupted GPS sentence once set year 50916) survives reboots. Lua's
+    // integers are 32-bit, so os.time() throws for anything past
+    // 2038-01-19 and every caller, boot included, would fail. Clear such a
+    // clock back to "unset"; the next GPS/NTP sync sets it again.
+    {
+        struct timeval tv;
+        gettimeofday(&tv, nullptr);
+        if ((int64_t)tv.tv_sec > (int64_t)INT32_MAX || tv.tv_sec < 0) {
+            struct timeval zero = { 0, 0 };
+            settimeofday(&zero, nullptr);
+        }
+    }
 
     // Enable power - MUST be first on T-Deck Plus
     pinMode(BOARD_POWERON, OUTPUT);
