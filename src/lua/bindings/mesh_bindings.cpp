@@ -307,6 +307,23 @@ LUA_FUNCTION(l_mesh_update) {
     return 0;
 }
 
+// @lua ez.mesh.has_pending() -> boolean
+// @brief True while ez.mesh.update() has time-critical work
+// @description True when a received packet is waiting, a transmission is
+// queued or on air, or a delayed rebroadcast is scheduled. The main loop
+// polls the mesh every 50 ms normally but only every second with the panel
+// off; it uses this to drop back to the fast cadence while anything is in
+// flight. The radio interrupt also ends the loop's wait, so a received
+// packet is handled at once either way.
+// @return boolean
+// @example
+// if ez.mesh.has_pending() then ez.mesh.update() end
+// @end
+LUA_FUNCTION(l_mesh_has_pending) {
+    lua_pushboolean(L, mesh && mesh->hasPendingWork());
+    return 1;
+}
+
 // @lua ez.mesh.get_node_id() -> string
 // @brief Get this node's full ID
 // @description Returns this node's unique identifier derived from its Ed25519 public key.
@@ -1814,6 +1831,7 @@ static const luaL_Reg mesh_funcs[] = {
     {"is_initialized",       l_mesh_is_initialized},
     {"repeater", l_mesh_repeater},
     {"update",               l_mesh_update},
+    {"has_pending",          l_mesh_has_pending},
     {"get_node_id",          l_mesh_get_node_id},
     {"get_short_id",         l_mesh_get_short_id},
     {"get_node_name",        l_mesh_get_node_name},

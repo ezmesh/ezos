@@ -20,6 +20,10 @@ under `ez.storage.set_pref`, so changes survive reboots.
 - Dark mode: Dark / Light. Affects every screen including the map tiles.
 - Backlight: Screen and Keyboard sliders, in percent. Left/Right
   adjusts in 5 % steps.
+- Keys light timeout: the keyboard light (off by default; set the
+  Keyboard slider above 0 to use it) comes on with any key or touch and
+  goes off 5 / 10 / 30 / 60 s after the last one, default 10 s.
+  "Keys: stay lit" keeps it on until the screensaver starts.
 - Wallpaper: pick from the bundled set, or set any JPEG via the
   Files app's "Set as wallpaper" action. The "Rotate" dropdown
   controls when the wallpaper changes: Off, On boot, or Every time
@@ -49,7 +53,8 @@ under `ez.storage.set_pref`, so changes survive reboots.
   comfortable to glance at in your usual lighting.
 - Turn off screen after: Never / 1 / 2 / 5 / 15 / 30 min, default
   5. How long after the screensaver fires the device takes the
-  next step: backlight to 0 and the render loop suspended until
+  next step: backlight to 0, the LCD controller put to sleep, and
+  the render loop suspended until
   input arrives or a notification posts. Any key, touch, or
   incoming high-priority notification (DM, file transfer, low
   battery, OTA available) restores the screen. Set to Never to

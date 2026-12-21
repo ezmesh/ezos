@@ -809,6 +809,38 @@ local function _restore_brightness()
     end
 end
 
+-- Keyboard backlight auto-off. The light (pref kb_backlight, 0..255,
+-- default 0 = never lit) comes on at that level on any input and goes off
+-- again kb_bl_secs seconds (default 10, 0 = stay lit) after the last one.
+-- The screensaver turns it off too and clears _kb_lit, so the next input
+-- lights it again. Each set_backlight is an I2C write to the keyboard MCU,
+-- so the state is tracked here and only changes are sent.
+screen._kb_lit = false
+screen._kb_lit_at = 0
+screen._kb_off_ms = 10000
+
+--- Light the keyboard backlight at the user's level after an input and
+--- restart its auto-off timer. Called by notify_input().
+--- @function kb_light_wake()
+function screen.kb_light_wake()
+    screen._kb_lit_at = ez.system.millis()
+    if screen._kb_lit then return end
+    local level = tonumber(ez.storage.get_pref("kb_backlight", 0)) or 0
+    if level <= 0 then return end
+    screen._kb_off_ms = (tonumber(ez.storage.get_pref("kb_bl_secs", 10)) or 10) * 1000
+    ez.keyboard.set_backlight(level)
+    screen._kb_lit = true
+end
+
+-- Turn the keyboard light off once kb_bl_secs have passed without input.
+local function kb_light_tick(now)
+    if screen._kb_lit and screen._kb_off_ms > 0
+            and now - screen._kb_lit_at >= screen._kb_off_ms then
+        ez.keyboard.set_backlight(0)
+        screen._kb_lit = false
+    end
+end
+
 --- Reset the idle timer and, if the screensaver is currently up,
 --- dismiss it. Returns true when the screensaver was just dismissed
 --- so the caller can swallow the originating event (key or touch) --
@@ -818,6 +850,7 @@ end
 --- @function notify_input()
 function screen.notify_input()
     screen.last_input_time = ez.system.millis()
+    screen.kb_light_wake()
     -- Any non-zero stage clamped the LCD backlight (stage 1 dim,
     -- stage 2 screensaver-active, stage 3 panel off), so restoring
     -- on wake has to cover all three. Excluding stage 2 here would
@@ -1295,7 +1328,8 @@ function screen.update()
     -- wakelock is held. C++ further blocks it while USB is connected to a
     -- host, WiFi is on, the radio transmits or audio plays. The wait cap is
     -- the added key latency (the keyboard has no wake line): 20 ms with the
-    -- panel on, 50 ms with it off.
+    -- panel on, 100 ms (the C++ maximum) with it off, where a key press
+    -- only wakes the screen and the panel's own wake takes ~240 ms anyway.
     do
         local want = false
         if _ladder.light_sleep then
@@ -1303,7 +1337,7 @@ function screen.update()
             -- GPS sleeps on demand (#327): only a powered receiver blocks it.
             want = not (gps and gps.is_powered()) and not _wakelocks_held()
         end
-        local cap = panel_off and 50 or 20
+        local cap = panel_off and 100 or 20
         if (want ~= screen._light_sleep or cap ~= screen._light_sleep_cap)
                 and ez.system.set_light_sleep then
             screen._light_sleep = want
@@ -1311,6 +1345,8 @@ function screen.update()
             ez.system.set_light_sleep(want, cap)
         end
     end
+
+    kb_light_tick(ez.system.millis())
 
     -- Refresh global status bar state (throttled internally)
     screen.update_status()

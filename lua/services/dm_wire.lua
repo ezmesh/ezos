@@ -1,0 +1,123 @@
+-- Pure parsing helpers for MeshCore TXT_MSG / ACK wire data.
+--
+-- No ez.* calls, so tools/tests/dm_wire.lua can run it on the host.
+-- References are to ripplebiz/MeshCore a2921870:
+--   src/helpers/BaseChatMesh.cpp  onPeerDataRecv (241ff), composeMsgPacket
+--                                 (470-482), sendMessage (486-500)
+--   src/Mesh.cpp                  ACK (117-121), MULTIPART (300-311)
+--   examples/companion_radio/MyMesh.cpp  calc*TimeoutMillisFor (875-883)
+
+local M = {}
+
+M.TXT_PLAIN        = 0
+M.TXT_CLI_DATA     = 1
+M.TXT_SIGNED_PLAIN = 2
+M.TXT_CLI_COMMAND  = 3
+
+M.PAYLOAD_ACK       = 0x03
+M.PAYLOAD_MULTIPART = 0x0A
+M.ACK_HASH_SIZE     = 4
+
+--- Parse a decrypted TXT_MSG inner plaintext (AES padding included).
+--- Layout: [timestamp:4 LE][flags:1][text...]. flags >> 2 is the txt
+--- type, flags & 3 the attempt. SIGNED_PLAIN carries a 4-byte signer
+--- pubkey prefix before the text. Text ends at the first NUL, like the
+--- strlen() upstream uses (BaseChatMesh.cpp:254); attempts >= 4 append
+--- "\0<attempt>" after it (composeMsgPacket, :477-479).
+--- Returns a table or nil, err:
+---   timestamp, flags, txt_type, attempt, text, signer_prefix (signed
+---   only), hashed = the bytes the ACK hash covers (header + text).
+--- @function parse_inner(plaintext)
+function M.parse_inner(plaintext)
+    if type(plaintext) ~= "string" or #plaintext < 6 then
+        return nil, "too short"
+    end
+    local b1, b2, b3, b4 = plaintext:byte(1, 4)
+    local flags = plaintext:byte(5)
+    local txt_type = flags >> 2
+    local text_ofs = (txt_type == M.TXT_SIGNED_PLAIN) and 9 or 5
+    if #plaintext <= text_ofs then return nil, "too short" end
+    local nul = plaintext:find("\0", text_ofs + 1, true)
+    local text_end = nul and (nul - 1) or #plaintext
+    local text = plaintext:sub(text_ofs + 1, text_end)
+    local attempt = flags & 3
+    if nul and #plaintext > nul then
+        local ext = plaintext:byte(nul + 1)
+        if ext and ext > 3 then attempt = ext end
+    end
+    return {
+        timestamp = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216,
+        flags = flags,
+        txt_type = txt_type,
+        attempt = attempt,
+        text = text,
+        signer_prefix = (txt_type == M.TXT_SIGNED_PLAIN) and plaintext:sub(6, 9) or nil,
+        hashed = plaintext:sub(1, text_end),
+    }
+end
+
+--- Whose pubkey keys the ACK hash for this message, or nil when the
+--- type gets no ACK. PLAIN: the sender's (:256). SIGNED_PLAIN: ours
+--- (:309). CLI_DATA / CLI_COMMAND replies are never ACKed.
+--- @function ack_key_owner(txt_type)
+function M.ack_key_owner(txt_type)
+    if txt_type == M.TXT_PLAIN then return "sender" end
+    if txt_type == M.TXT_SIGNED_PLAIN then return "self" end
+    return nil
+end
+
+--- ACK payload -> 4-byte hash, or nil. Stock v1.19 sends 6 bytes
+--- (hash, extended attempt, random byte; BaseChatMesh.cpp:256-258);
+--- Mesh.cpp:117-121 only needs >= 4 and reads the first 4.
+--- @function ack_hash_from_payload(payload)
+function M.ack_hash_from_payload(payload)
+    if type(payload) ~= "string" or #payload < M.ACK_HASH_SIZE then return nil end
+    return payload:sub(1, M.ACK_HASH_SIZE)
+end
+
+--- MULTIPART payload -> 4-byte ACK hash, or nil if it holds no ACK.
+--- [remaining:4 bits | type:4 bits][inner...] (Mesh.cpp:300-311).
+--- @function ack_hash_from_multipart(payload)
+function M.ack_hash_from_multipart(payload)
+    if type(payload) ~= "string" or #payload < 5 then return nil end
+    if (payload:byte(1) & 0x0F) ~= M.PAYLOAD_ACK then return nil end
+    return payload:sub(2, 1 + M.ACK_HASH_SIZE)
+end
+
+--- LoRa time on air in ms for `len` bytes (Semtech AN1200.13; explicit
+--- header, CRC on). cfg = ez.radio.get_config() fields; coding_rate is
+--- the denominator (5..8).
+--- @function airtime_ms(len, cfg)
+function M.airtime_ms(len, cfg)
+    local sf = cfg.spreading_factor or 8
+    local bw = cfg.bandwidth or 62.5
+    local cr = (cfg.coding_rate or 8) - 4
+    local npre = cfg.preamble_length or 16
+    local tsym = (2 ^ sf) / bw            -- ms
+    local de = (tsym > 16) and 1 or 0
+    local num = 8 * len - 4 * sf + 28 + 16
+    local nsym = 8 + math.max(math.ceil(num / (4 * (sf - 2 * de))) * (cr + 4), 0)
+    return math.floor((npre + 4.25 + nsym) * tsym + 0.5)
+end
+
+M.SEND_TIMEOUT_BASE_MS = 500
+M.MIN_TIMEOUT_MS = 3000   -- ezOS receivers spend extra time in Lua crypto
+M.MAX_TIMEOUT_MS = 60000
+
+--- ACK wait for one attempt, like companion_radio MyMesh.cpp:875-883:
+--- flood 500 + 16 * airtime; direct 500 + (airtime * 6 + 250) * (hops + 1).
+--- @function ack_timeout_ms(airtime, direct, hops)
+function M.ack_timeout_ms(airtime, direct, hops)
+    local t
+    if direct then
+        t = M.SEND_TIMEOUT_BASE_MS + (airtime * 6 + 250) * ((hops or 0) + 1)
+    else
+        t = M.SEND_TIMEOUT_BASE_MS + 16 * airtime
+    end
+    t = math.floor(t)
+    if t < M.MIN_TIMEOUT_MS then t = M.MIN_TIMEOUT_MS end
+    if t > M.MAX_TIMEOUT_MS then t = M.MAX_TIMEOUT_MS end
+    return t
+end
+
+return M
