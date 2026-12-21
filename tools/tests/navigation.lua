@@ -25,3 +25,12 @@ fail=false; assert(nav.save(p,'Recovered')); assert(#nav.waypoints()==3)
 files['/sd/waypoints-v1.txt']='broken'; assert(not nav.waypoints()); assert(not nav.save(p,'No overwrite'))
 nav.stop(); assert(not nav.target())
 print('navigation tests passed')
+-- Fix states and course over ground from successive fixes while GPS
+-- course is unavailable (stationary or invalid movement data).
+nav.set({lat=52.001,lon=5,name='North'})
+local _,err,fs=nav.solution({lat=52,lon=5,valid=false},{}); assert(fs=='none' and err)
+_,err,fs=nav.solution({lat=52,lon=5,valid=true,age=9000},{}); assert(fs=='stale' and err:find('9 s'))
+s=nav.solution({lat=52,lon=5,valid=true,age=0},{speed=0},nil,1000); assert(not s.heading and not s.turn)
+s=nav.solution({lat=52,lon=5.0005,valid=true,age=0},{speed=0},nil,6000)
+assert(s.heading_src=='cog'); near(s.heading,90,1); assert(s.turn < -45 and not s.eta)
+print('navigation cog tests passed')

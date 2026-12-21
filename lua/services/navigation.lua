@@ -1,5 +1,6 @@
 -- Straight-line navigation; no routing or magnetic compass.
 local M = {}
+local geo = require('util.geo')
 local target
 --- Return whether p is a table with finite latitude [-90,90] and longitude [-180,180].
 --- @function valid(p)
@@ -26,25 +27,46 @@ function M.stop() target = nil end
 --- Return whether p is valid, p.valid is truthy and age is at most 5000 ms (missing age is treated as zero).
 --- @function fresh(p)
 function M.fresh(p) return M.valid(p) and p.valid and (p.age or 0) <= 5000 end
---- Calculate spherical distance and bearing from p to dest (defaults to current target).
---- @param motion Optional {valid, speed, course}; speed in km/h, course in degrees. Turn/ETA require valid motion at >=3 km/h.
---- @return {distance=meters, bearing=degrees, turn=degrees or nil, eta=seconds or nil}, or nil, error for missing destination/stale fix.
---- @function solution(p, motion, dest)
-function M.solution(p, motion, dest)
+--- Classify the fix p: "ok", "none" (no fix yet / GPS off) or "stale" (older than 5 s).
+--- @function fix_state(p)
+function M.fix_state(p)
+    if not (M.valid(p) and p.valid) then return 'none' end
+    if (p.age or 0) > 5000 then return 'stale' end
+    return 'ok'
+end
+local last_fix
+--- Calculate distance and bearing from p to dest (defaults to current target).
+--- Heading comes from the GPS course at >= 3 km/h; otherwise, when `now`
+--- (ms) is given, from course over ground between successive fixes passed
+--- to this function (util.geo.course_from_fixes). No heading means no turn.
+--- @param motion Optional {valid, speed, course}; speed in km/h, course in degrees.
+--- @param now Optional millisecond clock used for course over ground.
+--- @return {distance, bearing, heading=deg or nil, heading_src="gps"|"cog"|nil, turn, eta}, or nil, error, fix_state.
+--- @function solution(p, motion, dest, now)
+function M.solution(p, motion, dest, now)
     dest = dest or target
-    if not dest then return nil, 'Choose a destination' end
-    if not M.fresh(p) then return nil, 'Waiting for fresh GPS fix' end
-    local r = math.pi / 180
-    local a, b, dl = p.lat*r, dest.lat*r, (dest.lon-p.lon)*r
-    local h = math.sin((b-a)/2)^2 + math.cos(a)*math.cos(b)*math.sin(dl/2)^2
-    local distance = 6371000 * 2 * math.asin(math.sqrt(math.max(0, math.min(1,h))))
-    local bearing = (math.atan(math.sin(dl)*math.cos(b), math.cos(a)*math.sin(b)-math.sin(a)*math.cos(b)*math.cos(dl))/r+360)%360
+    if not dest then return nil, 'Choose a destination', 'none' end
+    local fs = M.fix_state(p)
+    if fs == 'none' then last_fix = nil; return nil, 'No GPS fix yet. Go outside with a clear view of the sky.', fs end
+    if fs == 'stale' then
+        return nil, string.format('GPS fix is %d s old. Waiting for a fresh fix.', (p.age or 0) // 1000), fs
+    end
+    local distance, bearing = geo.distance(p, dest), geo.bearing(p, dest)
     local speed = motion and motion.speed
     local course = motion and motion.course
     local moving = motion and motion.valid == true and type(speed)=='number' and speed >= 3 and speed < 1000
         and type(course)=='number' and course >= 0 and course <= 360
-    return {distance=distance, bearing=bearing,
-        turn=moving and ((bearing-course+180)%360-180) or nil,
+    local heading, src = moving and course or nil, moving and 'gps' or nil
+    if now then
+        local cur = {lat=p.lat, lon=p.lon, t=now}
+        local cog = geo.course_from_fixes(last_fix, cur)
+        if not heading and cog then heading, src = cog, 'cog' end
+        -- Keep the anchor until the user has moved far enough (or it got
+        -- too old), so slow walking still accumulates a usable baseline.
+        if not last_fix or cog or now - last_fix.t > geo.MAX_COG_GAP then last_fix = cur end
+    end
+    return {distance=distance, bearing=bearing, heading=heading, heading_src=src,
+        turn=heading and geo.relative(bearing, heading) or nil,
         eta=moving and distance/(speed/3.6) or nil}
 end
 local PATH = '/sd/waypoints-v1.txt'

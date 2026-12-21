@@ -31,6 +31,27 @@ local function show_contact_menu(self, contact)
             end,
         })
 
+        -- Navigate to the position from the contact's last signed ADVERT,
+        -- if the node store has one (repeaters and GPS clients publish it).
+        local nav = require("services.navigation")
+        for _, n in ipairs(ez.mesh.get_nodes() or {}) do
+            if n.pub_key_hex == contact.pub_key_hex and n.has_location and nav.valid(n)
+                    and not (n.lat == 0 and n.lon == 0) then
+                local age = n.age_seconds and require("util.geo").format_duration(n.age_seconds)
+                actions[#actions + 1] = ui.list_item({
+                    title = "Navigate to",
+                    subtitle = "Last known position" .. (age and (", " .. age .. " old") or ""),
+                    icon = "map",
+                    on_press = function()
+                        screen_mod.pop()  -- pop menu
+                        require("screens.tools.navigation").open(
+                            { lat = n.lat, lon = n.lon, name = contact.name })
+                    end,
+                })
+                break
+            end
+        end
+
         actions[#actions + 1] = ui.list_item({
             title = "Key " .. contact.pub_key_hex:sub(1, 16) .. "...",
             disabled = true, compact = true,

@@ -1948,9 +1948,16 @@ Host coverage: `lua tools/tests/live_location.lua`. User guide:
 
 ### Point navigation (issue #263)
 
-Map Alt+M opens `screens.tools.navigation`; `services.navigation` owns a
-RAM target and spherical distance/bearing calculations. Guidance requires
-GPS age <= 5 s; arrow/ETA require >= 3 km/h. SD waypoints are capped at
+Entry points: Map Alt+M, Contacts -> contact menu -> Navigate to (node
+store position from the contact's ADVERT), and the location share-card
+context menu (Navigate here). All open `screens.tools.navigation`;
+`services.navigation` owns a RAM target and `solution()`, which returns a
+fix state (`none` / `stale`) instead of guidance when GPS age > 5 s. Pure
+math and ASCII formatting (haversine, initial bearing, relative angle,
+course over ground from fixes >= 15 m apart within 30 s, distance /
+bearing / ETA strings) live in `util.geo`, host test `tools/tests/geo.lua`.
+Heading: GPS course at >= 3 km/h, else course over ground; with neither
+the screen explains "not moving" and draws no arrow. ETA needs >= 3 km/h. SD waypoints are capped at
 100, in `/sd/waypoints-v1.txt`: `EZWP1` newline then tab-separated decimal
 lat, lon, ASCII name rows. Saves stage `.tmp`, move the old file to `.bak`, then rename the new
 file into place. Reads fall back to `.bak` after an interrupted swap. No NVS keys.
