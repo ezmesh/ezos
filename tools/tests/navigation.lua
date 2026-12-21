@@ -34,3 +34,9 @@ s=nav.solution({lat=52,lon=5,valid=true,age=0},{speed=0},nil,1000); assert(not s
 s=nav.solution({lat=52,lon=5.0005,valid=true,age=0},{speed=0},nil,6000)
 assert(s.heading_src=='cog'); near(s.heading,90,1); assert(s.turn < -45 and not s.eta)
 print('navigation cog tests passed')
+-- The course over ground is held between fixes, then expires.
+s=nav.solution({lat=52,lon=5.0005,valid=true,age=0},{speed=0},nil,7000)
+assert(s.heading_src=='cog')
+s=nav.solution({lat=52,lon=5.0005,valid=true,age=0},{speed=0},nil,6000+nav.COG_HOLD+1)
+assert(not s.heading)
+print('navigation cog hold tests passed')

@@ -82,20 +82,27 @@ function Nav:build()
         rows[#rows+1] = txt(string.format('Target %.5f, %.5f', t.lat, t.lon), {color='MUTED'})
         return ui.vbox({gap=theme.SP.m, bg='INK'}, rows)
     end
-    rows[#rows+1] = txt(geo.format_distance(s.distance), {font='ark16', style='bold'})
-    rows[#rows+1] = txt('Bearing ' .. geo.format_bearing(s.bearing))
+    -- Extra large text leaves little room for the arrow: put distance and
+    -- bearing on one line and drop the footer (the manual covers it).
+    local xl = theme.text_size == 'xlarge'
+    if xl then
+        rows[#rows+1] = txt(geo.format_distance(s.distance) .. ' | ' .. geo.format_bearing(s.bearing))
+    else
+        rows[#rows+1] = txt(geo.format_distance(s.distance), {font='ark16', style='bold'})
+        rows[#rows+1] = txt('Bearing ' .. geo.format_bearing(s.bearing))
+    end
     if s.distance < 10 then
         rows[#rows+1] = txt('You have arrived (within GPS accuracy).', {wrap=true, color='ACCENT'})
     elseif s.turn then
         rows[#rows+1] = {type='navigation_arrow', angle=s.turn, grow=1}
-        local line = geo.format_turn(s.turn)
-        if s.eta then line = line .. ' | ETA ' .. geo.format_duration(s.eta) end
-        rows[#rows+1] = txt(line)
+        -- Separate lines so Extra large text does not truncate either one.
+        rows[#rows+1] = txt(geo.format_turn(s.turn))
+        if s.eta then rows[#rows+1] = txt('ETA ' .. geo.format_duration(s.eta)) end
     else
         rows[#rows+1] = txt('Not moving: no heading, so no arrow. Walk a few steps, '
             .. 'or face ' .. geo.cardinal(s.bearing) .. ' using the bearing.', {wrap=true, color='AMBER'})
     end
-    rows[#rows+1] = txt('Straight line; check terrain', {color='MUTED'})
+    if not xl then rows[#rows+1] = txt('Straight line only', {color='MUTED'}) end
     return ui.vbox({gap=theme.SP.s, bg='INK', grow=1}, rows)
 end
 

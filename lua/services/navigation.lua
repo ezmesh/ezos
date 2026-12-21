@@ -34,7 +34,10 @@ function M.fix_state(p)
     if (p.age or 0) > 5000 then return 'stale' end
     return 'ok'
 end
-local last_fix
+local last_fix, last_cog
+--- How long (ms) a course over ground stays valid after it was measured.
+--- @field COG_HOLD
+M.COG_HOLD = 10000
 --- Calculate distance and bearing from p to dest (defaults to current target).
 --- Heading comes from the GPS course at >= 3 km/h; otherwise, when `now`
 --- (ms) is given, from course over ground between successive fixes passed
@@ -47,7 +50,7 @@ function M.solution(p, motion, dest, now)
     dest = dest or target
     if not dest then return nil, 'Choose a destination', 'none' end
     local fs = M.fix_state(p)
-    if fs == 'none' then last_fix = nil; return nil, 'No GPS fix yet. Go outside with a clear view of the sky.', fs end
+    if fs == 'none' then last_fix, last_cog = nil, nil; return nil, 'No GPS fix yet. Go outside with a clear view of the sky.', fs end
     if fs == 'stale' then
         return nil, string.format('GPS fix is %d s old. Waiting for a fresh fix.', (p.age or 0) // 1000), fs
     end
@@ -60,7 +63,11 @@ function M.solution(p, motion, dest, now)
     if now then
         local cur = {lat=p.lat, lon=p.lon, t=now}
         local cog = geo.course_from_fixes(last_fix, cur)
-        if not heading and cog then heading, src = cog, 'cog' end
+        if cog then last_cog = {deg=cog, t=now} end
+        -- A course is only computed when the anchor moves, so hold it for
+        -- COG_HOLD ms; after that a stopped user gets "not moving" again.
+        if last_cog and now - last_cog.t > M.COG_HOLD then last_cog = nil end
+        if not heading and last_cog then heading, src = last_cog.deg, 'cog' end
         -- Keep the anchor until the user has moved far enough (or it got
         -- too old), so slow walking still accumulates a usable baseline.
         if not last_fix or cog or now - last_fix.t > geo.MAX_COG_GAP then last_fix = cur end
