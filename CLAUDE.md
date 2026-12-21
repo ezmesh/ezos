@@ -1917,6 +1917,28 @@ Route types: `TRANSPORT_FLOOD`=0x00, `FLOOD`=0x01, `DIRECT`=0x02,
 - 36: Ed25519 signature (64).
 - 100: app data (up to 32) -- name, location, metadata.
 
+### On-air timestamps (`src/mesh/wire_clock.h`)
+
+Every timestamp we put on air -- ADVERT timestamp, DM / GRP_TXT
+plaintext timestamp, ezOS REQ tags -- comes from one source:
+`MeshCore::nextWireTime()`, exposed to Lua as `ez.mesh.wire_time()`.
+Never send `ez.system.get_time_unix()` directly: it is 0 until the clock
+is set, and stock MeshCore (`BaseChatMesh::onAdvertRecv`) drops an
+ADVERT whose timestamp is <= the last one stored for that key, while
+our DM replay floor drops repeats. Values are strictly increasing and
+unique per call, also across reboots. "clock" mode (default) uses
+`max(last + 1, estimate)`: the wall clock if 2024..2037, else the
+persisted mark + uptime, or the newest signature-verified peer ADVERT
+timestamp + time since heard (peers more than a day ahead of our own
+estimate are ignored). "counter" mode is `last + 1` only. Pref
+`mesh_time` = `clock`|`counter` (Settings > Radio), applied by
+`ez.mesh.set_time_mode`. The high-water mark is NVS `wire_ts_hw` in
+namespace `meshcore`, reserved 900 ahead, so it is written about once
+per boot and once per 900 values/seconds; a reboot can jump forward by
+up to 900. A fresh device starts at 1000000 to clear the uptime-based
+ADVERT timestamps older firmware sent. Host test:
+`sh tools/tests/wire_clock/run.sh` (PR CI).
+
 **Signature is computed over**: `[pub_key:32][timestamp:4][app_data:variable]`.
 
 App data (all multi-byte ints LE):

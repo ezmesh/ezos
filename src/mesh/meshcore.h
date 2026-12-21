@@ -8,6 +8,7 @@
 #include "node_store.h"
 #include "relay_logic.h"
 #include "region_scope.h"
+#include "wire_clock.h"
 
 #include "node_info.h"
 
@@ -133,6 +134,14 @@ public:
     // Auto-announce interval setting (0 = disabled)
     void setAnnounceInterval(uint32_t ms) { _announceInterval = ms; }
     uint32_t getAnnounceInterval() const { return _announceInterval; }
+    // On-air timestamp source for ADVERT / DM / GRP_TXT / REQ tags: wall
+    // clock (with fallbacks) or counter only. Strictly increasing and
+    // unique per call, across reboots (see wire_clock.h).
+    void setWireClockMode(wireclock::Mode m) { _wireClockMode = m; }
+    wireclock::Mode getWireClockMode() const { return _wireClockMode; }
+    uint32_t getLastWireTime() const { return _wireClock.last; }
+    // Next on-air timestamp; 0 only if the 32-bit range is exhausted.
+    uint32_t nextWireTime();
 
     // Repeater mode: advertise with the repeater role (0x02), suppress
     // duplicate packets via a seen-table, and relay DIRECT packets whose
@@ -234,6 +243,10 @@ private:
     uint32_t _relayCount = 0;
     uint32_t _rxCount = 0;
     uint32_t _lastAnnounce = 0;
+    wireclock::Mode _wireClockMode = wireclock::Mode::Clock;
+    wireclock::State _wireClock;
+    bool _wireClockLoaded = false;
+    void loadWireClock();
     uint32_t _announceInterval = 0;  // Auto-announce interval in ms (0 = disabled)
     bool _pathCheckEnabled = true;  // Skip packets where our hash is in path (flood only)
 

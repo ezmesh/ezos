@@ -7,6 +7,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <cstring>
+#include <ctime>
 #include <vector>
 #include <algorithm>
 
@@ -426,6 +427,13 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
         MESH_LOG("ADVERT from %02X: %s [%s] (verified)\n", pathHash, name, roleStr);
     }
 
+    // A verified peer ADVERT time bootstraps our on-air clock when the
+    // wall clock is unset (upstream bootstrapRTCfromContacts).
+    if (sigValid) {
+        loadWireClock();
+        _wireClock.observePeer(timestamp, millis() / 1000);
+    }
+
     // Update node info with role, ADVERT timestamp, and location
     updateNode(pathHash, name, pubKey, meta, packet.hopCount(), role, timestamp, hasLocation, latitude, longitude, sigValid);
 }
@@ -826,6 +834,40 @@ static bool readBroadcastHome(int32_t& lat_e6, int32_t& lon_e6) {
     return true;
 }
 
+// NVS key (namespace "meshcore") holding the on-air timestamp high-water
+// mark from wire_clock.h. Written about once per boot and once per
+// wireclock::kBlock seconds/values, never per packet.
+static const char* kWireTsKey = "wire_ts_hw";
+
+void MeshCore::loadWireClock() {
+    if (_wireClockLoaded) return;
+    Preferences p;
+    uint32_t mark = 0;
+    if (p.begin("meshcore", true)) {
+        mark = p.getUInt(kWireTsKey, 0);
+        p.end();
+    }
+    _wireClock.restore(mark);
+    _wireClockLoaded = true;
+}
+
+uint32_t MeshCore::nextWireTime() {
+    loadWireClock();
+    uint32_t persist = 0;
+    uint32_t ts = _wireClock.next(_wireClockMode, (uint32_t)time(nullptr),
+                                  millis() / 1000, &persist);
+    if (persist) {
+        Preferences p;
+        // A failed write only risks a repeat after the next reboot; the
+        // in-RAM sequence stays strictly increasing either way.
+        if (!p.begin("meshcore", false) || p.putUInt(kWireTsKey, persist) != sizeof(uint32_t)) {
+            Serial.println("wire clock: failed to persist timestamp mark");
+        }
+        p.end();
+    }
+    return ts;
+}
+
 bool MeshCore::sendAnnounce(bool flood) {
     MeshPacket packet;
     packet.clear();
@@ -840,8 +882,10 @@ bool MeshCore::sendAnnounce(bool flood) {
     memcpy(packet.payload + offset, _identity.getPublicKey(), PUB_KEY_SIZE);
     offset += PUB_KEY_SIZE;
 
-    // Timestamp (offset 32, 4 bytes) - use Unix time if available, else uptime
-    uint32_t timestamp = millis() / 1000;
+    // Timestamp (offset 32, 4 bytes): must rise strictly across reboots,
+    // or stock MeshCore receivers drop the advert as a replay.
+    uint32_t timestamp = nextWireTime();
+    if (timestamp == 0) return false;
     memcpy(packet.payload + offset, &timestamp, 4);
     offset += 4;
 

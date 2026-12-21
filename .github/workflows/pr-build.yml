@@ -99,6 +99,9 @@ jobs:
           sudo apt-get install -y libssl-dev >/dev/null
           LUA=tools/bin/lua32 sh tools/tests/history/run.sh
 
+      - name: Test on-air timestamp source
+        run: sh tools/tests/wire_clock/run.sh
+
       - name: Build firmware
         env:
           PIO_ENV: ${{ matrix.env }}

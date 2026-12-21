@@ -169,6 +169,20 @@ bool Radio::init(const RadioConfig& config) {
         Serial.printf("Failed to set DIO2 as RF switch: %d\n", state);
     }
 
+    // Match upstream MeshCore's lilygo_tdeck and heltec_v3 variants
+    // (SX126X_CURRENT_LIMIT=140, SX126X_RX_BOOSTED_GAIN=1 applied in
+    // CustomSX1262::std_init): 140 mA OCP so the PA isn't clipped at
+    // 22 dBm, and boosted LNA gain for ~3 dB better RX sensitivity at
+    // ~2 mA extra RX current.
+    state = _radio->setCurrentLimit(140);
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("Failed to set current limit: %d\n", state);
+    }
+    state = _radio->setRxBoostedGainMode(true);
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("Failed to set RX boosted gain: %d\n", state);
+    }
+
     // Set regulator mode to DC-DC for better efficiency
     state = _radio->setRegulatorDCDC();
     if (state != RADIOLIB_ERR_NONE) {

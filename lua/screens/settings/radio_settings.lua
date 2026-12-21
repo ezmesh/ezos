@@ -375,6 +375,36 @@ function Radio:build(state)
         )
     )
 
+    -- On-air timestamp source for adverts, DMs, channel messages and REQ
+    -- tags. Pref mesh_time, applied at boot by lua/boot.lua. Both modes
+    -- rise strictly across reboots; see src/mesh/wire_clock.h.
+    do
+        local mode = ez.storage.get_pref("mesh_time", "clock")
+        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+            ui.dropdown({ "Mesh time: Clock", "Mesh time: Counter only" }, {
+                value = mode == "counter" and 2 or 1,
+                on_change = function(idx)
+                    local m = idx == 2 and "counter" or "clock"
+                    ez.storage.set_pref("mesh_time", m)
+                    if ez.mesh.set_time_mode then
+                        ez.mesh.set_time_mode(m)
+                    end
+                    state.last_action = idx == 2 and "Mesh time: counter only"
+                        or "Mesh time: clock"
+                    self:set_state({})
+                end,
+            })
+        )
+        content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
+            ui.text_widget(
+                "Timestamp on adverts and messages. Clock uses the real " ..
+                "time once it is set (GPS, WiFi). Counter only ignores " ..
+                "the clock; pick it if this device's time is often wrong.",
+                { wrap = true, color = "TEXT_MUTED", font = "ark10" }
+            )
+        )
+    end
+
     -- Section: one-shot
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
         ui.text_widget("Manual", { color = "ACCENT", font = "ark12" })
