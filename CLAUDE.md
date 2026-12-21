@@ -622,6 +622,21 @@ at most one row. `mv` comes from `ez.system.get_battery_mv()`
 `tools/battery/plot_batlog.py` (`--pull PORT` copies logs through Lua
 `ez.storage.read_bytes` in 4 KiB chunks; READ_FILE is LittleFS only).
 
+Power profiles (`services/power_profiles`, host test
+`tools/tests/power_profiles.lua` in pr-build): Performance / Balanced
+(default) / Battery saver bundles of existing prefs (`screen_bright`,
+`ss_timeout`, `ss_autodim`, `ss_bright`, `disp_off_delay`, `wall_anim`,
+`wall_fps`, `cpu_idle_low`, `light_sleep`, `kb_bl_secs`, `gps_mode`;
+values in the module and `lua/docs/manual/settings/power.md`).
+`apply(id)` writes them through the live setters (brightness via
+`power.set_user_brightness()`, which keeps a survival clamp) and stores
+`pwr_profile`; the shown profile is always `detect()`ed from the prefs,
+so a changed single setting reads "Custom". Picked in Settings > Power
+and the onboarding step `screens/onboarding/power.lua`. Profiles never
+touch `gps_enabled`, radio, adverts or DM paths; the tiers apply on
+top. Bus `power/profile_changed` `{profile}`. No WiFi idle-off exists
+yet, so WiFi (which blocks light sleep) is not in the bundle.
+
 Two prefs gate the policy from settings:
 - `pwr_always_norm` -- pin to normal regardless of battery.
 - `pwr_force_surv` -- pin to survival regardless of battery.

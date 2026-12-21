@@ -1,5 +1,35 @@
 # Settings -- Power
 
+## Profiles
+
+The top of the page lists three profiles. Each one sets a group of
+existing settings at once; nothing else changes, and DMs and radio
+receive work the same in all three.
+
+| Setting                      | Performance | Balanced | Battery saver |
+|------------------------------|-------------|----------|---------------|
+| Screen brightness (0-255)    | 230         | 140      | 90            |
+| Screensaver after            | 10 min      | 2 min    | 1 min         |
+| Auto-dim before screensaver  | off         | on       | on            |
+| Screensaver brightness       | 50 %        | 30 %     | 20 %          |
+| Screen off after screensaver | 15 min      | 2 min    | 1 min         |
+| Animated wallpaper           | on, 12 fps  | on, 8 fps | off (4 fps if turned on) |
+| Slow CPU when idle           | off         | on       | on            |
+| Light sleep when idle        | off         | on       | on            |
+| Keyboard light off after     | 30 s        | 10 s     | 5 s           |
+| GPS power (when GPS is on)   | Always on   | On demand | On demand    |
+
+The backlight is the largest consumer left (about 40 mA at
+brightness 200), so the profiles differ most in brightness and in how
+soon the screen dims and turns off. Performance keeps the CPU at full
+speed and never light-sleeps, so it uses the most.
+
+Picking a profile applies it at once. If you later change one of
+these settings yourself, the page shows "Profile: Custom"; pick a
+profile again to reset them. The battery tiers below still apply on
+top of any profile. The onboarding wizard asks for a profile too
+(Balanced by default).
+
 A battery-aware policy that backs off non-essential radio, GPS, NTP,
 and display activity as the battery drains. Three tiers with
 hysteresis so the device doesn't flap at the boundary:
