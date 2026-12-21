@@ -690,7 +690,7 @@ LUA_FUNCTION(l_system_set_time) {
     int second = luaL_checkinteger(L, 6);
 
     // Validate input ranges
-    if (year < 2020 || year > 2100 ||
+    if (year < 2020 || year > 2037 ||  // 2037: Lua os.time() is 32-bit
         month < 1 || month > 12 ||
         day < 1 || day > 31 ||
         hour < 0 || hour > 23 ||

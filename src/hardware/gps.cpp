@@ -3,6 +3,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Accept only dates the system clock can hold and Lua's 32-bit os.time()
+// can represent (2024..2037: lua_Integer is 32-bit, so 2038-01-19 is the end), with in-range month/day/time fields.
+static bool plausibleDateTime(int year, int month, int day, int hour, int minute, int second) {
+    return year >= 2024 && year <= 2037 && month >= 1 && month <= 12 &&
+           day >= 1 && day <= 31 && hour >= 0 && hour <= 23 &&
+           minute >= 0 && minute <= 59 && second >= 0 && second <= 60;
+}
+
+
 GPS::GPS()
     : _gsvSatsInViewGp(_gps, "GPGSV", 3),
       _gsaFixModeGp(_gps, "GPGSA", 2),
@@ -100,7 +109,8 @@ void GPS::update() {
     // year before accepting the fields — otherwise callers see
     // `time.valid` true with obviously-nonsense values.
     if (_gps.time.isValid() && _gps.date.isValid() && _gps.time.isUpdated()
-            && _gps.date.year() >= 2024) {
+            && plausibleDateTime(_gps.date.year(), _gps.date.month(), _gps.date.day(),
+                                 _gps.time.hour(), _gps.time.minute(), _gps.time.second())) {
         _validTime = true;
         _hour = _gps.time.hour();
         _minute = _gps.time.minute();
@@ -129,7 +139,10 @@ uint32_t GPS::getTimeAge() const {
 }
 
 bool GPS::syncSystemTime() {
-    if (!_validTime || _year < 2024) {
+    // Re-check the range: a corrupted sentence once set the clock to
+    // year 50916, after which os.time() overflowed Lua's 32-bit integers
+    // and threw inside boot, leaving the device on the splash.
+    if (!_validTime || !plausibleDateTime(_year, _month, _day, _hour, _minute, _second)) {
         return false;
     }
 
