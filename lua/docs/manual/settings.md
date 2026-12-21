@@ -276,6 +276,20 @@ Ed25519 signature, verifies the signature against a public key
 baked into the firmware, then -- and only then -- uses the URL and
 SHA-256 from the manifest to install.
 
+When the published build differs from yours, a "What's new" list
+under the version and size names up to five features and fixes it
+brings (taken from the release changelog), with "and N more" when
+there are more. "What's changed" opens the full list.
+
+"Check in background" (on by default) lets the device check the
+chosen channel by itself: about a minute after boot and then every
+4 hours, only while WiFi is already connected, every 8 hours in the
+frugal power tier and never in survival. It downloads only the small
+signed manifest and checks its signature like this screen does. When
+a newer build is found, the desktop shows an "Update" card; press U
+on the desktop or select the card to come here. Nothing is installed
+until you choose "Install update".
+
 Trust is rooted in the signature, not in TLS. A swapped or
 corrupted asset is rejected on two grounds: the manifest signature
 fails, or the SHA-256 computed while writing the firmware does

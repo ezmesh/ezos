@@ -275,6 +275,37 @@ end
 -- bitmap fonts render anything else as a missing-glyph box.
 local ascii = require("util.charset").ascii
 
+-- Notice stack (right side): signals that are already cached in RAM by
+-- their services. Nothing here touches the network or SD; the update
+-- result comes from services.update_check, which runs its own check.
+local notices_mod = require("util.notices")
+
+local function gather_notices()
+    local sig = {}
+    local errs = 0
+    for _ in pairs(_G._BOOT_SVC_ERRORS or {}) do errs = errs + 1 end
+    sig.boot_errors = errs
+    local okp, power = pcall(require, "services.power")
+    if okp and power.current_mode then sig.power_mode = power.current_mode() end
+    if sig.power_mode and sig.power_mode ~= "normal" then
+        sig.battery_pct = ez.system.get_battery_percent
+            and ez.system.get_battery_percent() or nil
+        sig.charging = ez.system.is_charging and ez.system.is_charging() or false
+    end
+    local oku, upd = pcall(require, "services.update_check")
+    if oku and upd.status then
+        local st = upd.status()
+        if st.available then sig.update = st.label end
+    end
+    return notices_mod.build(sig)
+end
+
+local function notices_key(list)
+    local t = {}
+    for _, n in ipairs(list or {}) do t[#t + 1] = n.id .. "=" .. n.text end
+    return table.concat(t, ",")
+end
+
 -- Snapshot of everything the desktop displays. Polled at most every
 -- POLL_MS from draw() and from the on_enter interval so a full frame
 -- never hits get_nodes() more than once.
@@ -306,6 +337,8 @@ local function compute_info()
         r.unread = dm.get_total_unread() or 0
     end
 
+    r.notices = gather_notices()
+
     local t = ez.system.get_time and ez.system.get_time() or nil
     if t and t.hour and t.year and t.year >= 2020 then
         local mm = t.min or t.minute or 0
@@ -329,7 +362,7 @@ end
 
 local function info_key(r)
     return table.concat({ r.name or "", r.count,
-        r.unread, r.clock, r.date }, "|")
+        r.unread, r.clock, r.date, notices_key(r.notices) }, "|")
 end
 
 local function get_info(force)
@@ -428,10 +461,102 @@ node.register("desk_tile", {
             focus.prev()
             return "handled"
         elseif key.special == "RIGHT" then
-            focus.next()
+            -- Stay in the dock: notices are reached with Up.
+            local nxt = focus.chain[focus.index + 1]
+            if nxt and nxt.type == "desk_tile" then focus.next() end
             return "handled"
         end
-        if key.special == "UP" or key.special == "DOWN" then
+        if key.special == "UP" then
+            -- Up from the dock reaches the bottom notice card, if any.
+            local last
+            for _, c in ipairs(focus.chain) do
+                if c.type == "desk_notice" then last = c end
+            end
+            if last then focus.set(last) end
+            return "handled"
+        end
+        if key.special == "DOWN" then return "handled" end
+        return nil
+    end,
+})
+
+-- Open what a notice card points at.
+local NOTICE_TARGETS = {
+    update = "screens.settings.firmware_update",
+    logs   = "screens.tools.logs",
+    power  = "screens.settings.power_settings",
+}
+
+local function open_notice(action)
+    local mod = NOTICE_TARGETS[action]
+    if not mod then return end
+    local screen_mod = require("ezui.screen")
+    local ok, def = pcall(require, mod)
+    if ok and def then screen_mod.push(screen_mod.create(def, {})) end
+end
+
+local function notice_w()
+    return 132 + 10 * ((theme.M.TOP_H - 20) // 6)
+end
+
+-- Notice card: translucent ink box, 16 px icon in the notice's tone,
+-- one line of body text cut to fit. Focused: dl.focus_box (S2 fill +
+-- accent ring), like other focusable rows.
+node.register("desk_notice", {
+    focusable = true,
+    measure = function(n, max_w, max_h)
+        dl.font("body")
+        local h = math.max(16, theme.font_height()) + 2 * theme.SP.s + 2
+        return notice_w(), h
+    end,
+    draw = function(n, d, x, y, w, h)
+        if n._focused then
+            dl.focus_box(d, x, y, w, h, 4)
+        else
+            dl.box(d, x, y, w, h, 4, dl.c("INK"), 190)
+        end
+        local pad = theme.SP.s + 2
+        dl.icon(d, n.icon or "info", x + pad, y + (h - 16) // 2,
+            dl.c(n.tone or "ACCENT"))
+        dl.font("body")
+        local tx = x + pad + 16 + theme.SP.s
+        local avail = x + w - pad - tx
+        local s = n.text or ""
+        if theme.text_width(s) > avail then
+            while #s > 1 and theme.text_width(s .. "..") > avail do
+                s = s:sub(1, -2)
+            end
+            s = s .. ".."
+        end
+        d.draw_text(tx, y + (h - theme.font_height()) // 2, s,
+            n._focused and dl.c("TEXT") or dl.c("TEXT"))
+    end,
+    on_activate = function(n)
+        local ok, ui_sounds = pcall(require, "services.ui_sounds")
+        if ok then ui_sounds.play("button") end
+        open_notice(n.action)
+        return "handled"
+    end,
+    on_key = function(n, key)
+        local sp = key.special
+        if sp == "UP" then
+            local prev = focus.chain[focus.index - 1]
+            if prev and prev.type == "desk_notice" then focus.prev() end
+            return "handled"
+        elseif sp == "DOWN" then
+            local nxt = focus.chain[focus.index + 1]
+            if nxt and nxt.type == "desk_notice" then
+                focus.next()
+            else
+                -- Back to the dock tile nearest the column (Menu).
+                local tile
+                for _, c in ipairs(focus.chain) do
+                    if c.type == "desk_tile" then tile = c end
+                end
+                if tile then focus.set(tile) end
+            end
+            return "handled"
+        elseif sp == "LEFT" or sp == "RIGHT" then
             return "handled"
         end
         return nil
@@ -478,6 +603,20 @@ function Desktop:build(state)
     -- padding 4 on each side).
     local gap = (W - 32 - COLS * TILE_SLOT) // (COLS - 1)
     local r = get_info()
+    local cards = {}
+    for _, nt in ipairs(r.notices or {}) do
+        cards[#cards + 1] = { type = "desk_notice", icon = nt.icon,
+            tone = nt.tone, text = nt.text, action = nt.action }
+    end
+    local notice_layer = { type = "spacer", h = 0, grow = 0 }
+    if #cards > 0 then
+        notice_layer = {
+            type = "vbox", gap = theme.SP.s,
+            padding = { theme.M.TOP_H + theme.SP.m, 12, 0,
+                        W - 12 - notice_w() },
+            children = cards,
+        }
+    end
     return {
         type = "zstack",
         children = {
@@ -498,6 +637,9 @@ function Desktop:build(state)
                     { type = "dl_hint_bar", hints = HINTS, glass = true },
                 },
             },
+            -- Last in the tree so the dock tiles keep focus indexes 1..4
+            -- whether or not cards are shown.
+            notice_layer,
         },
     }
 end
@@ -593,6 +735,16 @@ local function start_anim()
     end)
 end
 
+-- A finished update check changes the notice stack: refresh at once
+-- instead of waiting for the next 3 s poll.
+ez.bus.subscribe("update/status", function()
+    get_info(true)
+    local sm = require("ezui.screen")
+    local top = sm.peek and sm.peek()
+    if top and top._def == Desktop and top._rebuild then top:_rebuild() end
+    sm.invalidate()
+end)
+
 -- Re-time the wallpaper when the power tier changes while it runs.
 ez.bus.subscribe("power/mode_changed", function()
     if anim_timer then start_anim() end
@@ -679,6 +831,14 @@ function Desktop:handle_key(key)
         local ui = require("ezui")
         ui.push_screen("$screens/menu.lua")
         return "handled"
+    end
+    if key.character == "u" then
+        local ok, upd = pcall(require, "services.update_check")
+        if ok and upd.status().available then
+            if char_key_debounced("u") then return "handled" end
+            open_notice("update")
+            return "handled"
+        end
     end
     if key.character == "w" then
         if char_key_debounced("w") then return "handled" end

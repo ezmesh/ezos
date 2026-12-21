@@ -652,6 +652,7 @@ local function boot_sequence()
     -- home node, contact sync, away/back check-ins and mailbox
     -- collection. Idle until a node is paired.
     start_service("services.home_node", function(m) m.init() end)
+    start_service("services.update_check", function(m) m.init() end)
 
     ez.log("[Boot] Services started")
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end
