@@ -63,7 +63,7 @@ jobs:
       # different dependency set.
       - name: Compute PlatformIO cache key
         id: pio_key
-        run: echo "hash=$(grep -v '^custom_version' platformio.ini | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        run: echo "hash=$( (grep -v '^custom_version' platformio.ini; cat sdkconfig.defaults dependencies.lock) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Cache PlatformIO
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -71,7 +71,8 @@ jobs:
           path: |
             ~/.platformio
             ~/.cache/pip
-          key: ${{ runner.os }}-pio-py3.11-${{ steps.pio_key.outputs.hash }}
+            managed_components
+          key: ${{ runner.os }}-pio-idf-py3.11-${{ steps.pio_key.outputs.hash }}
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

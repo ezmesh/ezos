@@ -76,3 +76,10 @@ src/generated/contour_tables.h
 
 # .ezpkg archives produced by tools/pkg/build_pkg.py
 build/packages/
+
+# ESP-IDF (framework = arduino, espidf): generated per-env sdkconfig and
+# components fetched by the IDF component manager. sdkconfig.defaults and
+# dependencies.lock are the checked-in sources.
+sdkconfig.t-deck-plus
+sdkconfig.t-deck-plus-sdcard
+managed_components/
