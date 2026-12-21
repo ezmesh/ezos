@@ -19,7 +19,9 @@ from pathlib import Path
 
 # Size limits for warnings
 SIZE_WARNING_THRESHOLD = 800 * 1024  # 800KB
-SIZE_ERROR_THRESHOLD = 1024 * 1024   # 1MB
+# Soft guard against runaway growth; the hard bound is the app partition,
+# which the PlatformIO size check enforces (see "Flash:" in the build log).
+SIZE_ERROR_THRESHOLD = 1280 * 1024  # 1.25MB
 
 # Lua source directory (relative to project root)
 LUA_SOURCE_DIR = "lua"
