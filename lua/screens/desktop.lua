@@ -32,7 +32,7 @@ local wallpaper_names = {
 -- reading the ~17 KB JPEG and decoding it (~120 + ~300 ms), and the old
 -- cache kept one blob per wallpaper ever chosen (5.8 MB of LittleFS on a
 -- long-lived device). Leftovers are removed by storage_usage.clear_cache()
--- at the first Desktop load of each boot.
+-- the first time the Desktop is entered after boot.
 local wallpaper_raw = nil
 local wallpaper_data = nil
 -- Format of `wallpaper_data` for the fallback decode path: "jpeg" or
@@ -128,11 +128,6 @@ local function load_from(image_path)
 
     local async = require("ezui.async")
     async.task(function()
-        if not legacy_cache_cleared then
-            legacy_cache_cleared = true
-            require("services.storage_usage").clear_cache()
-        end
-
         local data = async_read(image_path)
         if data and #data > 0 then
             finish_load(data)
@@ -771,6 +766,13 @@ function Desktop:on_leave() stop_refresh(); stop_anim() end
 function Desktop:on_exit() stop_refresh(); stop_anim() end
 
 function Desktop:on_enter()
+    -- Once per boot, in the background: delete the legacy on-flash
+    -- wallpaper cache (see the header comment). Runs even when the
+    -- contour field replaces the image, so old caches always go.
+    if not legacy_cache_cleared then
+        legacy_cache_cleared = true
+        spawn(function() require("services.storage_usage").clear_cache(true) end)
+    end
     start_refresh()
     start_anim()
     -- The field replaces the image entirely; skip decoding it.

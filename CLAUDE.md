@@ -884,7 +884,7 @@ with WiFi up. Where things live:
 - The Desktop wallpaper is decoded once per load into a PSRAM sprite
   and blitted raw; there is no on-flash cache (reading a 150 KB raw
   blob was no faster than decoding the JPEG). `/fs/cache` is legacy:
-  `storage_usage.clear_cache()` removes it at the first Desktop load
+  `storage_usage.clear_cache()` removes it when the Desktop is first entered
   of each boot and from Settings > Storage > Clear cache.
 - Object-file sizes are misleading: `mic.cpp.o` is ~330 KB on disk
   but almost all DWARF debug info; use `xtensa-esp32s3-elf-nm -S

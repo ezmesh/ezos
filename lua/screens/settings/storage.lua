@@ -18,9 +18,11 @@ local function muted(text)
         ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 end
 
--- Read-only (non-focusable) so trackball focus lands on the actions.
+-- Focusable rows without an action: the scroll view follows focus, so
+-- non-focusable info rows above the first action could never be
+-- scrolled into view with the keyboard or trackball.
 local function row(label, value)
-    return ui.info_row({ title = label, subtitle = value })
+    return ui.list_item({ title = label, subtitle = value })
 end
 
 local fmt, pct = usage.fmt, usage.pct
