@@ -335,6 +335,21 @@ LUA_FUNCTION(l_system_get_battery_voltage) {
     return 1;
 }
 
+// @lua ez.system.get_battery_mv() -> integer
+// @brief Get calibrated battery voltage in millivolts
+// @description Reads the battery ADC pin through analogReadMilliVolts(), which
+// applies the chip's eFuse ADC calibration, and doubles it for the board's
+// 2:1 divider. More accurate than get_battery_voltage() (raw ADC scaled by
+// 3.3 V) and meant for logging discharge curves, e.g. services.battery_log.
+// @return Battery voltage in millivolts
+// @example
+// print("Battery:", ez.system.get_battery_mv(), "mV")
+// @end
+LUA_FUNCTION(l_system_get_battery_mv) {
+    lua_pushinteger(L, (lua_Integer)analogReadMilliVolts(4) * 2);
+    return 1;
+}
+
 // @lua ez.system.is_charging() -> boolean
 // @brief Return the shared voltage-trend charging estimate
 // @description Samples every 30 seconds; requires >=4.1 V and a flat/rising
@@ -1234,6 +1249,7 @@ static const luaL_Reg system_funcs[] = {
     {"cancel_timer",       l_system_cancel_timer},
     {"get_battery_percent", l_system_get_battery_percent},
     {"get_battery_voltage", l_system_get_battery_voltage},
+    {"get_battery_mv",     l_system_get_battery_mv},
     {"is_charging",        l_system_is_charging},
     {"get_free_heap",      l_system_get_free_heap},
     {"get_free_psram",     l_system_get_free_psram},
