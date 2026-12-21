@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <LovyanGFX.hpp>
 #include "../config.h"
+#include "backlight_light.h"
 
 // Default SPI write clock for the ST7789, in MHz. Overridden at boot by
 // the NVS pref `disp_spi_mhz` (namespace lua_storage). The ESP32-S3 SPI
@@ -28,7 +29,7 @@
 class LGFX : public lgfx::LGFX_Device {
     lgfx::Panel_ST7789 _panel_instance;
     lgfx::Bus_SPI _bus_instance;
-    lgfx::Light_PWM _light_instance;
+    BacklightLight _light_instance;  // LEDC on RC_FAST: keeps running in light sleep
 
 public:
     LGFX() {
@@ -75,12 +76,7 @@ public:
 
         // Backlight configuration
         {
-            auto cfg = _light_instance.config();
-            cfg.pin_bl = TFT_BL;
-            cfg.invert = false;
-            cfg.freq = 1000;            // Lower frequency for stability
-            cfg.pwm_channel = 7;
-            _light_instance.config(cfg);
+            _light_instance.configure(TFT_BL, 1000, LEDC_CHANNEL_7, LEDC_TIMER_3);
             _panel_instance.setLight(&_light_instance);
         }
 

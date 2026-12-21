@@ -546,35 +546,37 @@ On a tier transition the service:
 
 Idle CPU clock (issue #309, independent of the tiers): pref
 `cpu_idle_low` (default on, Settings > Power > Slow CPU when idle,
-`power.set_cpu_idle_low()` -> `ez.system.set_cpu_scaling()`). The
-prebuilt core has no `CONFIG_PM_ENABLE`, so there is no esp_pm DFS;
-`loop_pacer` calls `setCpuFrequencyMhz()` itself: 240 MHz for 500 ms
-after a Lua pass that did work (key, frame, continuous screen) or ran
-with keys / bus messages queued, 80 MHz before blocking in the idle
-wait otherwise. APB stays 80 MHz, so SPI, I2C, UART, USB serial, WiFi
-and esp_timer are unaffected. `ez.bench.loop_stats()` reports
-`low_clock_pct` and `clock_switches`; `ez.system.get_cpu_mhz()`.
+`power.set_cpu_idle_low()` -> `ez.system.set_cpu_scaling()`). esp_pm DFS
+(min 80 MHz, so APB stays 80 MHz and SPI, I2C, UART, USB serial, WiFi
+and esp_timer are unaffected); `loop_pacer` moves the esp_pm max to 240
+MHz for 500 ms after a Lua pass that did work (key, frame, continuous
+screen) and back to 80 MHz before blocking. `ez.bench.loop_stats()`
+reports `low_clock_pct` and `clock_switches`, `ez.bench.pm_dump()` the
+esp_pm locks and time per mode.
 
-Light sleep (issue #309 step 2, pref `light_sleep`, default **off**,
-Settings > Power > Sleep CPU when screen off): `screen.update()` calls
-`ez.system.set_light_sleep(true)` only at idle stage 3 (panel off --
-LEDC backlight PWM stops in light sleep, so any other brightness would
-flicker) with GPS off, no audio playing and no wakelock. `loop_pacer::
-wait()` then calls `esp_light_sleep_start()` (cap `kSleepMaxMs` = 50,
-min `kSleepMinMs` = 15: entry/exit overhead with PSRAM and CPU
-power-down makes shorter requests fail with
-`ESP_ERR_SLEEP_TOO_SHORT_SLEEP_DURATION`) unless USB is connected to a
-host (`HWCDC::isConnected()`; USB-Serial-JTAG stops in light sleep), WiFi
-is on or the radio is transmitting. Wake: timer, SX1262 DIO1 (high),
-GT911 INT (idles low, wakes high), trackball lines (wake on any change;
-click wakes low). Wake pins get their interrupt disabled while armed and
-their edge interrupt type restored after (a level interrupt left enabled
-trips the interrupt watchdog), and `Radio::recheckIrqPin()` raises the
-DIO1 flag in case the edge was lost. Known gap: the keyboard has no
-interrupt line (KB_INT reads low), so keys are only seen on the next
-timed wake. `ez.bench.light_sleep_ignore_usb(ms)` lets the path run with
-the remote tool attached; `ez.bench.loop_stats()` reports `sleeps`,
-`slept_pct`, wake causes, `sleep_errors` and why waits did not sleep.
+Auto light sleep (issue #309 step 3, pref `light_sleep`, default **on**,
+Settings > Power > Light sleep when idle): tickless idle + esp_pm
+`light_sleep_enable`, gated by `loop_pacer`'s NO_LIGHT_SLEEP lock, which
+is released only while the loop task blocks in `wait()` inside a window
+`screen.update()` opens with `ez.system.set_light_sleep(true, cap)`
+(pref on, GPS off -- its UART data would be lost -- and no wakelock;
+cap 20 ms with the panel on, 50 ms off = the added key latency). C++
+also requires: no USB host (`HWCDC::isPlugged()` SOF monitor or serial RX within the last 3 s), WiFi off, radio
+not transmitting. Then the chip sleeps whenever both cores idle and no
+driver lock is held: the speaker I2S channel is enabled only while
+writing and disabled after 1 s idle (`i2sWrite()` / `i2sIdleOff()` in
+`audio_bindings.cpp`). The backlight is `BacklightLight`
+(`src/hardware/backlight_light.h`): LEDC on RC_FAST with
+`LEDC_SLEEP_MODE_KEEP_ALIVE`, so the screen stays lit without flicker.
+Wake: timer, SX1262 DIO1, GT911 INT, trackball (pins armed for GPIO
+wakeup per wait, their own interrupts parked meanwhile -- a level
+interrupt left enabled trips the interrupt watchdog -- and
+`Radio::recheckIrqPin()` after); a GPIO wake ends the wait at once via
+the esp_pm exit callback. The keyboard has no interrupt line (KB_INT
+reads low), so keys are only seen on the next timed wake.
+`ez.bench.light_sleep_ignore_usb(ms)` lets the path run with the remote
+tool attached; `ez.bench.loop_stats()` reports `sleeps`, `light_sleeps`,
+`slept_pct`, wake causes and why waits did not sleep.
 
 Battery log (`services/battery_log`, Settings > Power > Battery log,
 graph `screens/settings/battery_graph.lua`): pref `bat_log` = "1" logs

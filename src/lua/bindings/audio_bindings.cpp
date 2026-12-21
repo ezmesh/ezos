@@ -32,7 +32,6 @@ static constexpr int SAMPLE_RATE_PCM = 22050;  // PCM files are at 22050Hz
 static constexpr int AMPLITUDE = 16000;
 
 // Audio state
-static TaskHandle_t audioTaskHandle = nullptr;
 static volatile bool audioRunning = false;
 static volatile uint32_t audioFrequency = 440;
 static volatile bool i2sInitialized = false;
@@ -54,7 +53,8 @@ extern "C" void ezAudioEnsureTask();
 // it directly, but expose narrow C-linkage shims so the synth bindings
 // (and any future audio source) can flip the active source without a
 // shared header.
-extern "C" void ezAudioSetSynthMode() { audioMode = AudioMode::Synth; }
+static void audioKick();
+extern "C" void ezAudioSetSynthMode() { audioMode = AudioMode::Synth; audioKick(); }
 extern "C" void ezAudioSetOffMode()   { audioMode = AudioMode::Off;   }
 
 // Async sample playback state, populated by play_preloaded_async and drained
@@ -64,8 +64,48 @@ static volatile size_t asyncSampleLen = 0;
 static volatile size_t asyncSamplePos = 0;
 static volatile uint32_t asyncSampleRate = 22050;
 
+// The TX channel is only enabled while audio is being written (issue #309,
+// step 3): an enabled I2S channel holds an APB_FREQ_MAX power lock, which
+// keeps the chip out of light sleep. i2sWrite() enables it on demand; the
+// audio task disables it after kI2sIdleMs without writes. s_i2sMutex keeps
+// a disable from racing a write from a blocking play_* call.
+static SemaphoreHandle_t s_i2sMutex = nullptr;
+static volatile bool s_i2sEnabled = false;
+static volatile uint32_t s_i2sLastUse = 0;
+static constexpr uint32_t kI2sIdleMs = 1000;
+
+static esp_err_t i2sWrite(const void* buf, size_t len, size_t* written, TickType_t timeout) {
+    xSemaphoreTake(s_i2sMutex, portMAX_DELAY);
+    if (!s_i2sEnabled && i2s_channel_enable(i2sTx) == ESP_OK) s_i2sEnabled = true;
+    esp_err_t err = i2s_channel_write(i2sTx, buf, len, written, timeout);
+    s_i2sLastUse = millis();
+    xSemaphoreGive(s_i2sMutex);
+    return err;
+}
+
+// Disable the channel once it has been idle for kI2sIdleMs. Returns true
+// when the channel is (now) disabled.
+static bool i2sIdleOff() {
+    if (!s_i2sEnabled) return true;
+    if (millis() - s_i2sLastUse < kI2sIdleMs) return false;
+    xSemaphoreTake(s_i2sMutex, portMAX_DELAY);
+    if (s_i2sEnabled && millis() - s_i2sLastUse >= kI2sIdleMs) {
+        if (i2s_channel_disable(i2sTx) == ESP_OK) s_i2sEnabled = false;
+    }
+    xSemaphoreGive(s_i2sMutex);
+    return !s_i2sEnabled;
+}
+
+static TaskHandle_t audioTaskHandle = nullptr;
+// Wake the audio task after switching audioMode away from Off: while the
+// channel is disabled and the mode is Off it blocks without a timeout.
+static void audioKick() {
+    if (audioTaskHandle) xTaskNotifyGive(audioTaskHandle);
+}
+
 static bool initI2S() {
     if (i2sInitialized) return true;
+    if (!s_i2sMutex) s_i2sMutex = xSemaphoreCreateMutex();
 
     // auto_clear: feed silence when the DMA ring underruns so a stalled
     // writer produces quiet rather than a looping buzz.
@@ -97,6 +137,10 @@ static bool initI2S() {
 
     err = i2s_channel_init_std_mode(i2sTx, &std_cfg);
     if (err == ESP_OK) err = i2s_channel_enable(i2sTx);
+    if (err == ESP_OK) {
+        s_i2sEnabled = true;
+        s_i2sLastUse = millis();
+    }
     if (err != ESP_OK) {
         Serial.printf("[Audio] I2S init failed: %d\n", err);
         i2s_del_channel(i2sTx);
@@ -140,13 +184,13 @@ static void audioTask(void* param) {
             }
 
             size_t bytes_written;
-            i2s_channel_write(i2sTx, samples, sizeof(samples), &bytes_written, portMAX_DELAY);
+            i2sWrite(samples, sizeof(samples), &bytes_written, portMAX_DELAY);
         } else if (mode == AudioMode::Sample) {
             if (!asyncSampleData || asyncSamplePos >= asyncSampleLen) {
                 audioMode = AudioMode::Off;
                 int16_t silence[256] = {0};
                 size_t written;
-                i2s_channel_write(i2sTx, silence, sizeof(silence), &written, 10);
+                i2sWrite(silence, sizeof(silence), &written, 10);
                 continue;
             }
 
@@ -160,7 +204,7 @@ static void audioTask(void* param) {
                 }
                 asyncSamplePos += chunk;
                 size_t written;
-                i2s_channel_write(i2sTx, samples, chunk * 2, &written, portMAX_DELAY);
+                i2sWrite(samples, chunk * 2, &written, portMAX_DELAY);
             } else {
                 // 22050Hz source — duplicate each sample for 2x upsample to 44100Hz.
                 size_t chunk = remain < 128 ? remain : 128;
@@ -172,7 +216,7 @@ static void audioTask(void* param) {
                 }
                 asyncSamplePos += chunk;
                 size_t written;
-                i2s_channel_write(i2sTx, up, chunk * 4, &written, portMAX_DELAY);
+                i2sWrite(up, chunk * 4, &written, portMAX_DELAY);
             }
         } else if (mode == AudioMode::Synth) {
             // Render directly into the I2S DMA chunk and push it.
@@ -180,7 +224,7 @@ static void audioTask(void* param) {
             // doesn't touch any audio_bindings state.
             synth::g.render(samples, 256);
             size_t written;
-            i2s_channel_write(i2sTx, samples, sizeof(samples), &written, portMAX_DELAY);
+            i2sWrite(samples, sizeof(samples), &written, portMAX_DELAY);
 
             // Auto-park: if every voice has gone Idle since the last
             // buffer (e.g. a one-shot SFX finished its release), drop
@@ -191,7 +235,13 @@ static void audioTask(void* param) {
                 audioMode = AudioMode::Off;
             }
         } else {
-            vTaskDelay(10 / portTICK_PERIOD_MS);
+            // Idle (or a beep between pulses). Poll every 10 ms while the
+            // channel is still enabled or a mode is set; once Off with the
+            // channel disabled, sleep until audioKick().
+            bool off = i2sIdleOff();
+            TickType_t wait = (off && audioMode == AudioMode::Off)
+                ? portMAX_DELAY : pdMS_TO_TICKS(10);
+            ulTaskNotifyTake(pdTRUE, wait);
         }
     }
 }
@@ -225,10 +275,10 @@ static void stopAudio() {
     audioMode = AudioMode::Off;
     asyncSamplePos = asyncSampleLen;
 
-    if (i2sInitialized) {
+    if (i2sInitialized && s_i2sEnabled) {
         int16_t silence[256] = {0};
         size_t bytes_written;
-        i2s_channel_write(i2sTx, silence, sizeof(silence), &bytes_written, 10);
+        i2sWrite(silence, sizeof(silence), &bytes_written, 10);
     }
 }
 
@@ -263,6 +313,7 @@ LUA_FUNCTION(l_audio_play_tone) {
     toneHasDuration = true;
     audioRunning = true;
     audioMode = AudioMode::Tone;
+    audioKick();
 
     lua_pushboolean(L, true);
     return 1;
@@ -328,6 +379,7 @@ LUA_FUNCTION(l_audio_beep) {
 
     ensureAudioTask();
     audioMode = AudioMode::Tone;
+    audioKick();
 
     for (int i = 0; i < count; i++) {
         audioFrequency = frequency;
@@ -391,6 +443,7 @@ LUA_FUNCTION(l_audio_start) {
     toneHasDuration = false;
     audioRunning = true;
     audioMode = AudioMode::Tone;
+    audioKick();
     return 0;
 }
 
@@ -488,7 +541,7 @@ LUA_FUNCTION(l_audio_play_sample) {
 
         // Write to I2S
         size_t bytesWritten;
-        i2s_channel_write(i2sTx, playBuf, samplesRead * 4, &bytesWritten, portMAX_DELAY);
+        i2sWrite(playBuf, samplesRead * 4, &bytesWritten, portMAX_DELAY);
     }
 
     file.close();
@@ -496,7 +549,7 @@ LUA_FUNCTION(l_audio_play_sample) {
     // Write silence to flush
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
+    i2sWrite(silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -707,7 +760,7 @@ LUA_FUNCTION(l_audio_play_wav) {
         // Write to I2S
         if (playPos > 0) {
             size_t bytesWritten;
-            i2s_channel_write(i2sTx, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2sWrite(playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
         }
     }
 
@@ -716,7 +769,7 @@ LUA_FUNCTION(l_audio_play_wav) {
     // Flush with silence
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
+    i2sWrite(silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -776,7 +829,7 @@ static void mp3DataCallback(MP3FrameInfo& info, short* pcm_buffer, size_t len, v
                 scaledBuf[i] = (int16_t)(pcm_buffer[i] * volumeScale);
             }
             size_t bytesWritten;
-            i2s_channel_write(i2sTx, scaledBuf, len * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2sWrite(scaledBuf, len * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
             free(scaledBuf);
         }
     } else {
@@ -803,7 +856,7 @@ static void mp3DataCallback(MP3FrameInfo& info, short* pcm_buffer, size_t len, v
 
         if (playPos > 0) {
             size_t bytesWritten;
-            i2s_channel_write(i2sTx, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2sWrite(playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
         }
     }
 }
@@ -882,7 +935,7 @@ LUA_FUNCTION(l_audio_play_mp3) {
     // Flush with silence
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
+    i2sWrite(silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -1114,14 +1167,14 @@ LUA_FUNCTION(l_audio_play_preloaded) {
 
         if (playPos > 0) {
             size_t bytesWritten;
-            i2s_channel_write(i2sTx, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2sWrite(playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
         }
     }
 
     // Flush with silence
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
+    i2sWrite(silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -1165,6 +1218,7 @@ LUA_FUNCTION(l_audio_play_preloaded_async) {
     asyncSampleRate = s.sampleRate;
     audioRunning = false;
     audioMode = AudioMode::Sample;
+    audioKick();
 
     lua_pushboolean(L, true);
     return 1;

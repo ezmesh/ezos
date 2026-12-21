@@ -70,26 +70,31 @@ void boost();
 void setScaling(bool on);
 bool scaling();
 
-// Light sleep while idle (issue #309, step 2), off by default.
+// Auto light sleep while idle (issue #309, step 3), pref `light_sleep`,
+// default on.
 //
-// Lua (ezui.screen) calls setLightSleepWindow(true) only while the pref
-// `light_sleep` is on, the panel is off (idle stage 3, backlight 0), GPS
-// is disabled and no audio is playing or recording. wait() then light-
-// sleeps instead of blocking, if also: USB is not connected to a host
-// (the USB-Serial-JTAG link stops in light sleep, which would break the
-// remote tool), WiFi is off, the radio is not transmitting and the wait
-// is at least kSleepMinMs. Wake sources: timer (the wait), SX1262 DIO1,
-// touch INT and the trackball pins. The keyboard has no usable interrupt
-// line (KB_INT reads low all the time on the T-Deck Plus), so keys are
-// still picked up by the poll after each timed wake: up to kMaxWaitMs.
-// Light sleep with PSRAM and CPU power-down has several ms of entry/exit
-// overhead (esp_light_sleep_start() rejects shorter requests with
-// ESP_ERR_SLEEP_TOO_SHORT_SLEEP_DURATION), so inside a sleep window the
-// wait cap rises to kSleepMaxMs. The panel is off then, and a key press
-// that wakes it may take that long to be seen.
-constexpr uint32_t kSleepMinMs = 15;
-constexpr uint32_t kSleepMaxMs = 50;
-void setLightSleepWindow(bool on);
+// sdkconfig enables tickless idle and esp_pm allows light sleep, but the
+// pacer holds a NO_LIGHT_SLEEP lock except while the loop task is blocked
+// in wait() inside a sleep window. Lua (ezui.screen) opens the window with
+// setLightSleepWindow(true, maxWaitMs) while the pref is on, GPS is off
+// (its UART data would be lost while asleep) and no wakelock is held.
+// wait() then also requires: USB not connected to a host (USB-Serial-JTAG
+// stops in light sleep, which would break the remote tool), WiFi off, the
+// radio not transmitting, and a wait of at least kSleepMinMs. Inside the
+// window the chip light-sleeps whenever both cores idle and no driver
+// holds a lock (the I2S channel is only enabled while audio plays).
+//
+// The display stays on: the backlight PWM runs on RC_FAST with LEDC
+// keep-alive (hardware/backlight_light.h), so it does not flicker.
+// Wake sources: timer (the next task deadline, at most maxWaitMs away),
+// SX1262 DIO1, touch INT and the trackball pins; a GPIO wake ends the wait
+// at once. The keyboard has no usable interrupt line (KB_INT reads low all
+// the time on the T-Deck Plus), so keys are polled after each timed wake:
+// maxWaitMs bounds the added key latency. The fixed wake cadence also keeps
+// the current draw even, so a meter reading settles to a stable average.
+constexpr uint32_t kSleepMinMs = 5;
+constexpr uint32_t kSleepMaxMs = 20;
+void setLightSleepWindow(bool on, uint32_t maxWaitMs = kSleepMaxMs);
 
 // Test-only: treat USB as disconnected for `ms` milliseconds so the
 // sleep path can be exercised from the remote tool. The link drops while
@@ -117,7 +122,8 @@ struct Stats {
     uint64_t low_us;     // time with the max clock lowered to kLowMhz
     uint32_t pm_errors;  // esp_pm_configure() failures while switching
     uint32_t switches;   // clock changes
-    uint32_t sleeps;     // light-sleep entries
+    uint32_t sleeps;     // waits that allowed light sleep
+    uint32_t light_sleeps;  // auto light sleep entries (exit hook)
     uint64_t slept_us;   // time spent in light sleep
     // Waits inside a sleep window that did not sleep, by reason.
     uint32_t ls_usb, ls_wifi, ls_radio, ls_pin;
@@ -126,7 +132,7 @@ struct Stats {
     int32_t last_other_cause;  // esp_sleep_wakeup_cause_t of the last "other"
     uint32_t sleep_errors;     // esp_light_sleep_start() returned an error
     int32_t last_sleep_err;
-    uint64_t asked_us;   // sleep time requested (compare with slept_us)  // last wake pin found away from its idle level
+    uint64_t asked_us;   // time spent in waits that allowed light sleep
 };
 
 Stats stats();
