@@ -580,6 +580,12 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
         d.draw_text(rx, ty, st.live_tag, dl.c("AMBER"))
         rx = rx - 6
     end
+    if st.gps_state then
+        -- GPS receiver powered: accent with a fix, amber while searching.
+        rx = rx - theme.text_width("GPS")
+        d.draw_text(rx, ty, "GPS", dl.c(st.gps_state == "fix" and "ACCENT" or "AMBER"))
+        rx = rx - 6
+    end
     if n.power_tag or st.power_tag then
         local s = n.power_tag or st.power_tag
         rx = rx - theme.text_width(s)

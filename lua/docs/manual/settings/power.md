@@ -38,20 +38,22 @@ press a key, touch the screen, a message arrives, or something animates
 half a second after. Radio, WiFi and USB keep working at either speed.
 Turn it off if something feels slower than it should.
 
-## Sleep CPU when screen off
+## Light sleep when idle
 
-Experimental and off by default. After the screen has turned itself off
-(Display > screen off delay), the processor sleeps between tasks instead
-of waiting awake. It only sleeps while:
+On by default. Whenever nothing is happening, the processor sleeps
+between tasks instead of waiting awake, also with the screen on: the
+backlight keeps running while it sleeps, so the screen does not flicker.
+It only sleeps while:
 
-- USB is not connected to a computer (USB stops during sleep),
+- USB is not connected to a computer (USB stops during sleep; a plain
+  charger is fine),
 - WiFi is off,
-- GPS is off and no sound is playing or recording.
+- GPS is off, and no sound is playing or recording.
 
 Incoming messages, a touch and the trackball wake it at once. The
-keyboard cannot wake it by itself: key presses are checked at least
-every 50 ms, so the first key after the screen went off can take that
-long.
+keyboard cannot wake it by itself: keys are checked every 20 ms (50 ms
+while the screen is off), which you should not notice while typing.
+Turn this off if input ever feels sluggish.
 
 ## Surfacing
 

@@ -64,6 +64,15 @@ state.stats = new_stats()
 
 local function changed() ez.bus.post("coverage_walk/changed", {}) end
 
+-- Hold or release the GPS receiver (services/gps power on demand, #327).
+-- pcall: host tests run this module without the GPS service.
+local function gps_hold(on, tag, opts)
+    pcall(function()
+        local g = require("services.gps")
+        if on then g.acquire(tag, opts) else g.release(tag) end
+    end)
+end
+
 local function nonce()
     -- Correlation id, not a secret: it only has to be unique within a walk.
     return string.format("%08x", ez.crypto.random_int(0, 0x7FFFFFFF))
@@ -181,6 +190,7 @@ function M.start(peer_key, peer_name)
     if not ez.storage.write_file(path, HEADER) then return nil, "could not create " .. path .. " (SD card in?)" end
 
     state.running = true
+    gps_hold(true, "walk")
     state.peer_key, state.peer_name, state.path = peer_key, peer_name, path
     state.pending, state.points, state.last, state.write_error = {}, {}, nil, nil
     state.stats = new_stats()
@@ -216,6 +226,7 @@ function M.stop()
     -- Pings still in flight count as lost: the walk is over.
     for n in pairs(state.pending) do finish(n, nil) end
     state.running = false
+    gps_hold(false, "walk")
     signal_test.stop("coverage_walk")
     if state.peer_key then pcall(signal_test.purge_dm_history, state.peer_key) end
     changed()

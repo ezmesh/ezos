@@ -161,8 +161,28 @@ nl, which come from the Dutch community settings.
 
 ## GPS
 
-Enable / disable the GPS receiver. When off, the location services
-do not poll the chip and the chip can sleep.
+GPS has three modes:
+
+- On demand (recommended, default): the receiver sleeps until something
+  needs a position, and goes back to sleep 30 s after the last user
+  is done (10 s in Frugal power, at once in Survival). Users are: the
+  Map, Navigation, this GPS screen, track recording, live location,
+  the coverage walk, SOS, "Share my location" (up to 2 minutes) and
+  the clock sync (up to 5 minutes at boot, or 2 minutes every hour).
+  In Survival only things you started, and SOS, can wake it; the
+  clock sync waits.
+- Always on: the receiver runs all the time (it still sleeps in
+  Survival unless you use it).
+- Off: no positions at all. An active SOS still turns the receiver on.
+
+While asleep the receiver keeps its satellite data, so the next fix
+usually takes seconds. The status bar shows GPS in amber while the
+receiver searches and in the accent colour once it has a fix; nothing
+while it sleeps. The Status section lists what is keeping it on.
+
+"Share my location" in a chat wakes the receiver if it is asleep and
+asks you to try again. If it still has no fix on the next try, the
+broadcast home point is sent instead (when one is set).
 
 ### Track recording
 

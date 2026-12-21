@@ -27,7 +27,7 @@ void applyRadioProfile(RadioConfig& cfg, RadioProfile profile) {
             cfg.spreadingFactor  = LORA_SF_DEFAULT;
             cfg.codingRate       = LORA_CR_DEFAULT;
             cfg.syncWord         = LORA_SYNC_DEFAULT;
-            cfg.preambleLength   = LORA_PREAMBLE_DEFAULT;
+            cfg.preambleLength   = meshcorePreambleForSF(cfg.spreadingFactor);
             break;
     }
 }
@@ -267,6 +267,15 @@ RadioResult Radio::setSpreadingFactor(uint8_t sf) {
     int state = _radio->setSpreadingFactor(sf);
     if (state == RADIOLIB_ERR_NONE) {
         _config.spreadingFactor = sf;
+        // Upstream re-derives the preamble whenever SF changes
+        // (CustomSX1262Wrapper::setParams -> updatePreamble). Meshtastic
+        // keeps its fixed 16.
+        if (_config.profile == RadioProfile::MESHCORE) {
+            uint16_t pre = meshcorePreambleForSF(sf);
+            if (_radio->setPreambleLength(pre) == RADIOLIB_ERR_NONE) {
+                _config.preambleLength = pre;
+            }
+        }
     }
     reArmAfterSetter();
     return translateStatus(state);
@@ -497,6 +506,20 @@ void Radio::processQueue() {
         return;
     }
 
+    // Listen before talk, as upstream Dispatcher::checkSend() does: while
+    // a packet is coming in, retry every 200 ms; after 4 s of continuous
+    // activity assume the chip is stuck and send anyway.
+    if ((int32_t)(now - _busyRetryAt) < 0) return;
+    if (isReceivingPacket()) {
+        if (_busySince == 0) _busySince = now ? now : 1;
+        if (now - _busySince <= BUSY_MAX_MS) {
+            _busyRetryAt = now + BUSY_RETRY_MS;
+            return;
+        }
+        Serial.println("[Radio] Channel busy for 4 s, sending anyway");
+    }
+    _busySince = 0;
+
     // Send the next packet (non-blocking)
     QueuedTxPacket& pkt = _txQueue.front();
 
@@ -518,7 +541,16 @@ RadioResult Radio::startReceive() {
     _receiving = true;
     _transmitting = false;
 
-    int state = _radio->startReceive();
+    // Enable the PREAMBLE_DETECTED status bit (not routed to DIO1, so it
+    // never raises an interrupt) so isReceivingPacket() can see a packet
+    // that has started but not finished. Same call as upstream
+    // CustomSX1262::startReceive().
+    updateRxActivityTimeouts();
+    _activityAt = 0;
+    _headerSeen = false;
+    int state = _radio->startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF,
+        RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED),
+        RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
 
     if (state != RADIOLIB_ERR_NONE) {
         _receiving = false;
@@ -578,6 +610,73 @@ int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
     startReceive();
 
     return static_cast<int>(len);
+}
+
+// Port of upstream RadioLibWrapper::calcMaxPacketMillis(): airtime of the
+// preamble + sync word + header, and of the largest payload at the
+// highest coding rate. Bounds how long a detected preamble or header
+// may keep isReceivingPacket() true before we treat it as a false hit.
+void Radio::updateRxActivityTimeouts() {
+    uint8_t sf = _config.spreadingFactor;
+    float bw = _config.bandwidth;
+    if (sf < 5 || sf > 12 || !(bw > 0.0f)) return;
+    uint32_t tsym_us = ((uint32_t)10000 << sf) / (uint32_t)(bw * 10);
+    uint32_t sfCoeff1_x4 = (sf == 5 || sf == 6) ? 25 : 17;
+    uint32_t preamble_us =
+        (((uint32_t)(_config.preambleLength + 8) * 4 + sfCoeff1_x4) * tsym_us) / 4;
+    uint32_t total_us = _radio->getTimeOnAir(255);
+    uint32_t payload_us = total_us > preamble_us ? total_us - preamble_us
+                                                 : 4000 - preamble_us;
+    uint8_t cr = _config.codingRate;
+    if (cr >= 5 && cr < 8) payload_us = (payload_us * 8) / cr;
+    _preambleMillis = (preamble_us + 999) / 1000;
+    _maxPayloadMillis = (payload_us + 999) / 1000;
+}
+
+uint32_t Radio::getEstAirtimeFor(size_t len) {
+    if (!_initialized || !_radio) return 0;
+    return (uint32_t)(_radio->getTimeOnAir(len) / 1000);
+}
+
+bool Radio::isReceivingPacket() {
+    if (!_initialized || !_receiving || _transmitting) return false;
+    const uint32_t clearMask = RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED |
+        RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_HEADER_ERR |
+        RADIOLIB_SX126X_IRQ_SYNC_WORD_VALID;
+    uint32_t irq = _radio->getIrqFlags();
+    bool preamble = irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED;
+    bool header   = irq & RADIOLIB_SX126X_IRQ_HEADER_VALID;
+    bool hdrErr   = irq & RADIOLIB_SX126X_IRQ_HEADER_ERR;
+    uint32_t now = millis();
+    if (hdrErr) {
+        _radio->clearIrqFlags(clearMask);
+        _activityAt = 0; _headerSeen = false;
+        return false;
+    }
+    if (!header && _headerSeen) {
+        _activityAt = 0; _headerSeen = false;
+        return false;
+    }
+    if (header) {
+        if (!_headerSeen) { _headerSeen = true; _activityAt = now; }
+        if (now - _activityAt > _maxPayloadMillis) {
+            _radio->clearIrqFlags(clearMask);
+            _activityAt = 0; _headerSeen = false;
+            return false;
+        }
+        return true;
+    }
+    if (preamble) {
+        if (_activityAt == 0) _activityAt = now ? now : 1;
+        if (now - _activityAt > _preambleMillis) {
+            _radio->clearIrqFlags(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
+            _activityAt = 0;
+            return false;
+        }
+        return true;
+    }
+    _activityAt = 0; _headerSeen = false;
+    return false;
 }
 
 bool Radio::isBusy() const {

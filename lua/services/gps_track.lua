@@ -28,6 +28,15 @@
 
 local gps_svc = require("services.gps")
 
+-- Hold or release the GPS receiver (services/gps power on demand, #327).
+-- pcall: host tests run this module without the GPS service.
+local function gps_hold(on, tag, opts)
+    pcall(function()
+        local g = require("services.gps")
+        if on then g.acquire(tag, opts) else g.release(tag) end
+    end)
+end
+
 local M = {}
 
 local TRACK_DIR = "/sd/tracks"
@@ -415,7 +424,7 @@ local function ensure_sampler()
     spawn(function()
         while true do
             if state.active then
-                local loc = gps_svc.is_enabled() and ez.gps.get_location() or nil
+                local loc = gps_svc.get_location()
                 if not (loc and loc.valid) then
                     -- Fix lost. Mark the gap so the next valid fix becomes a
                     -- new segment start (no implicit interpolation).
@@ -517,6 +526,7 @@ function M.start(opts)
     end
 
     state.active     = true
+    gps_hold(true, "track")
     state.path       = path
     state.start_unix = now_unix
     state.label      = label
@@ -550,6 +560,7 @@ function M.stop()
     finished.saved_points = state.saved_points
     finished.write_error = state.write_error
     state.active     = false
+    gps_hold(false, "track")
     local closed, close_err = finalise_on_disk(finished.path)
     finished.closed = closed and true or false
     finished.finalise_error = not closed and (close_err or "close failed") or nil

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <LovyanGFX.hpp>
 #include "../config.h"
+#include "backlight_light.h"
 
 // Default SPI write clock for the ST7789, in MHz. Overridden at boot by
 // the NVS pref `disp_spi_mhz` (namespace lua_storage). The ESP32-S3 SPI
@@ -28,7 +29,7 @@
 class LGFX : public lgfx::LGFX_Device {
     lgfx::Panel_ST7789 _panel_instance;
     lgfx::Bus_SPI _bus_instance;
-    lgfx::Light_PWM _light_instance;
+    BacklightLight _light_instance;  // LEDC on RC_FAST: keeps running in light sleep
 
 public:
     LGFX() {
@@ -75,12 +76,7 @@ public:
 
         // Backlight configuration
         {
-            auto cfg = _light_instance.config();
-            cfg.pin_bl = TFT_BL;
-            cfg.invert = false;
-            cfg.freq = 1000;            // Lower frequency for stability
-            cfg.pwm_channel = 7;
-            _light_instance.config(cfg);
+            _light_instance.configure(TFT_BL, 1000, LEDC_CHANNEL_7, LEDC_TIMER_3);
             _panel_instance.setLight(&_light_instance);
         }
 
@@ -272,6 +268,10 @@ public:
     void clear();
     void flush();
     void setBrightness(uint8_t level);  // 0-255
+    // Panel sleep: DISPOFF + SLPIN (on) or SLPOUT + DISPON (off). The
+    // ST7789 keeps its frame memory while asleep.
+    void setPanelSleep(bool on);
+    bool panelAsleep() const { return _panelAsleep; }
 
     // SPI write clock: the MHz value requested (pref/build flag) and the
     // clock actually produced by the APB/n divider.
@@ -298,6 +298,7 @@ public:
     bool dirtyFlushEnabled() const { return _dirtyEnabled; }
     void setDirtyFlush(bool on);
     void invalidateFlush() { _shadowValid = false; }
+    bool _panelAsleep = false;
 
     // DMA flushing: rows are copied from the PSRAM sprite into two
     // internal DMA-capable bounce buffers; while one is on the wire the

@@ -35,7 +35,7 @@ local function ladder_prefs(now)
         _ladder.timeout = tonumber(ez.storage.get_pref("ss_timeout", 0)) or 0
         _ladder.autodim = (ez.storage.get_pref("ss_autodim", "1") == "1")
         _ladder.off_delay = tonumber(ez.storage.get_pref("disp_off_delay", 5)) or 5
-        _ladder.light_sleep = ez.storage.get_pref("light_sleep", "0") == "1"
+        _ladder.light_sleep = ez.storage.get_pref("light_sleep", "1") == "1"
     end
     return _ladder
 end
@@ -465,6 +465,14 @@ function screen.update_status()
         end
     end
     if gps_bars ~= s.gps_bars then s.gps_bars = gps_bars; changed = true end
+    -- GPS power indicator (#327): nothing while the receiver sleeps,
+    -- "searching" while powered without a fix, "fix" with one.
+    local gps_state = false
+    if gps_ok and gps_svc.power_state then
+        local st = gps_svc.power_state()
+        if st ~= "off" then gps_state = st end
+    end
+    if gps_state ~= s.gps_state then s.gps_state = gps_state; changed = true end
 
     -- Power tier indicator. Empty string from short_indicator() is
     -- normalised to nil so the bar renderer can skip the slot.
@@ -789,6 +797,9 @@ end
 -- Restore the LCD backlight to the user's stored brightness, or to
 -- the value cached when we first started dimming. Either way, idempotent.
 local function _restore_brightness()
+    -- Stage 3 put the LCD controller to sleep; wake it before the
+    -- backlight comes back so the first frame is not shown on a dark panel.
+    if ez.display.set_sleep then ez.display.set_sleep(false) end
     if screen._normal_brightness then
         ez.display.set_brightness(screen._normal_brightness)
         screen._normal_brightness = nil
@@ -1224,6 +1235,9 @@ function screen.update()
                             ez.storage.get_pref("screen_bright", 200)) or 200
                     end
                     ez.display.set_brightness(0)
+                    -- Backlight 0 alone leaves the ST7789 scanning its
+                    -- frame memory; DISPOFF + SLPIN stops that too.
+                    if ez.display.set_sleep then ez.display.set_sleep(true) end
                     screen.idle_stage = 3
                 end
                 panel_off = true
@@ -1275,21 +1289,26 @@ function screen.update()
         end
     end
 
-    -- Light sleep (issue #309, pref `light_sleep`, default off) is only
-    -- offered while the panel is off: LEDC backlight PWM stops in light
-    -- sleep, so at any brightness other than 0 the panel would flicker.
-    -- GPS UART data and audio would also be lost while asleep.
+    -- Auto light sleep (issue #309, pref `light_sleep`, default on), also
+    -- with the screen on: the backlight PWM keeps running in light sleep.
+    -- Not while the GPS receiver is powered (its UART data would be lost while asleep) or a
+    -- wakelock is held. C++ further blocks it while USB is connected to a
+    -- host, WiFi is on, the radio transmits or audio plays. The wait cap is
+    -- the added key latency (the keyboard has no wake line): 20 ms with the
+    -- panel on, 50 ms with it off.
     do
         local want = false
-        if panel_off and _ladder.light_sleep then
+        if _ladder.light_sleep then
             local gps = mod("services.gps")
-            want = not (gps and gps.is_enabled())
-                and not (ez.audio and ez.audio.is_playing and ez.audio.is_playing())
-                and not _wakelocks_held()
+            -- GPS sleeps on demand (#327): only a powered receiver blocks it.
+            want = not (gps and gps.is_powered()) and not _wakelocks_held()
         end
-        if want ~= screen._light_sleep and ez.system.set_light_sleep then
+        local cap = panel_off and 50 or 20
+        if (want ~= screen._light_sleep or cap ~= screen._light_sleep_cap)
+                and ez.system.set_light_sleep then
             screen._light_sleep = want
-            ez.system.set_light_sleep(want)
+            screen._light_sleep_cap = cap
+            ez.system.set_light_sleep(want, cap)
         end
     end
 
@@ -1310,7 +1329,7 @@ function screen.update()
     do
         local ss3 = mod("ezui.screensaver")
         local ss_ok3 = ss3 ~= nil
-        if ss_ok3 and ss3.is_active() and ss3.wants_frame(ez.system.millis()) then
+        if ss_ok3 and not panel_off and ss3.is_active() and ss3.wants_frame(ez.system.millis()) then
             screen.dirty = true
         end
     end
@@ -1334,7 +1353,12 @@ function screen.update()
         local every = (inst._def and inst._def.update_ms) or screen.frame_interval
         wait = math.min(wait, every)
     end
-    local ss4 = mod("ezui.screensaver")
+    -- Not at stage 3: render() is skipped there, so the saver's next_due
+    -- never advances and next_frame_in() would report 0 on every pass,
+    -- spinning the loop flat out (no wait, no light sleep) with the
+    -- backlight off. That made panel-off draw more current than the
+    -- screensaver.
+    local ss4 = (not panel_off) and mod("ezui.screensaver") or nil
     if ss4 and ss4.next_frame_in then
         local w = ss4.next_frame_in(now)
         if w then wait = math.min(wait, w) end

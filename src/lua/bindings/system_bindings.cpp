@@ -690,7 +690,7 @@ LUA_FUNCTION(l_system_set_time) {
     int second = luaL_checkinteger(L, 6);
 
     // Validate input ranges
-    if (year < 2020 || year > 2100 ||
+    if (year < 2020 || year > 2037 ||  // 2037: Lua os.time() is 32-bit
         month < 1 || month > 12 ||
         day < 1 || day > 31 ||
         hour < 0 || hour > 23 ||
@@ -1087,8 +1087,10 @@ LUA_FUNCTION(l_system_get_firmware_info) {
 // @brief Let the CPU drop to 80 MHz while the main loop idles
 // @description On (the default), the loop runs at 240 MHz while it reads
 // input, draws or runs a continuous screen and for 500 ms after, and drops
-// to 80 MHz before it blocks waiting for the next deadline. Off keeps
-// 240 MHz. Peripheral clocks (SPI, I2C, UART, USB, WiFi) do not change.
+// to 80 MHz before it blocks waiting for the next deadline. The switch
+// goes through esp_pm dynamic frequency scaling (max clock 240 or 80, min
+// 80): any core idles at 80 MHz either way. Off keeps the max at 240 MHz.
+// Peripheral clocks (SPI, I2C, UART, USB, WiFi) do not change.
 // services.power applies the `cpu_idle_low` pref through this at boot.
 // @param on  true to scale the clock, false to pin 240 MHz
 // @example
@@ -1099,20 +1101,24 @@ LUA_FUNCTION(l_system_set_cpu_scaling) {
     return 0;
 }
 
-// @lua ez.system.set_light_sleep(allowed)
-// @brief Allow the main loop to light-sleep between deadlines
-// @description Called by ezui.screen while the `light_sleep` pref is on and
-// the panel is off (idle stage 3) with GPS, audio and recording idle. The
-// loop then light-sleeps instead of blocking, except while USB is connected
-// to a host, WiFi is on or the radio is transmitting. Wake sources: timer,
-// SX1262 DIO1, touch INT, trackball. The keyboard has no interrupt line and
-// is polled after each timed wake (at most 10 ms).
+// @lua ez.system.set_light_sleep(allowed, max_wait_ms)
+// @brief Allow automatic light sleep between main-loop deadlines
+// @description Called by ezui.screen while the `light_sleep` pref is on,
+// GPS is off and no wakelock is held; the screen may be on. Inside the
+// window the chip light-sleeps whenever both cores idle, except while USB
+// is connected to a host, WiFi is on, the radio is transmitting or audio
+// is playing. Wake sources: timer, SX1262 DIO1, touch INT, trackball. The
+// keyboard has no interrupt line and is polled after each timed wake, so
+// max_wait_ms bounds the added key latency.
 // @param allowed  true inside an allowed window, false to stop sleeping
+// @param max_wait_ms  Longest single wait (10..100, default 20)
 // @example
-// ez.system.set_light_sleep(false)
+// ez.system.set_light_sleep(true, 20)
 // @end
 LUA_FUNCTION(l_system_set_light_sleep) {
-    loop_pacer::setLightSleepWindow(lua_toboolean(L, 1));
+    lua_Integer maxMs = luaL_optinteger(L, 2, loop_pacer::kSleepMaxMs);
+    if (maxMs < 0) maxMs = 0;
+    loop_pacer::setLightSleepWindow(lua_toboolean(L, 1), uint32_t(maxMs));
     return 0;
 }
 

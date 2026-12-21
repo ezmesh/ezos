@@ -51,6 +51,14 @@ struct RadioConfig {
     RadioProfile profile = RadioProfile::MESHCORE;
 };
 
+// Preamble length (symbols) upstream MeshCore transmits at a given SF:
+// 32 at SF <= 8, 16 above (RadioLibWrapper::preambleLengthForSF in
+// src/helpers/radiolib/RadioLibWrappers.h). A longer preamble gives
+// receivers more time to lock on at low SF. Receivers accept any preamble
+// at least as long as their own setting, so this stays wire compatible
+// with nodes still sending 8.
+inline uint16_t meshcorePreambleForSF(uint8_t sf) { return sf <= 8 ? 32 : 16; }
+
 // Apply a profile's modulation params to a config, leaving frequency
 // and txPower untouched (those are user/region choices, not protocol).
 void applyRadioProfile(RadioConfig& cfg, RadioProfile profile);
@@ -146,6 +154,17 @@ public:
     bool isReceiving() const { return _receiving; }
     bool isBusy() const;
 
+    // True while the chip reports an incoming packet in progress: a
+    // preamble was detected (held for at most one preamble airtime) or a
+    // valid header was received (held for at most one max-size payload
+    // airtime). Port of upstream MeshCore's CustomSX1262::isReceiving();
+    // processQueue() defers a queued TX while this is true.
+    bool isReceivingPacket();
+
+    // Estimated airtime in ms of a `len`-byte packet at the current
+    // modulation (upstream RadioLibWrapper::getEstAirtimeFor). 0 before init.
+    uint32_t getEstAirtimeFor(size_t len);
+
     // Raise the DIO1 flag by hand when the pin is high. Light sleep
     // (loop_pacer) wakes on the DIO1 level, and the edge that would have
     // fired onInterrupt() can be lost while the CPU sleeps.
@@ -190,6 +209,21 @@ private:
     void reArmAfterSetter();
 
     uint32_t _noiseAt = 0, _txAirtime = 0;
+
+    // Pre-TX busy check state (see isReceivingPacket / processQueue).
+    // Timeouts are recomputed in startReceive() from the current
+    // modulation; the initial values are upstream's defaults.
+    uint32_t _preambleMillis = 66;
+    uint32_t _maxPayloadMillis = 3934;
+    uint32_t _activityAt = 0;
+    bool _headerSeen = false;
+    // millis() when the current run of busy deferrals began, 0 if none.
+    uint32_t _busySince = 0;
+    // Upstream Dispatcher::getCADFailRetryDelay / getCADFailMaxDuration.
+    static constexpr uint32_t BUSY_RETRY_MS = 200;
+    static constexpr uint32_t BUSY_MAX_MS = 4000;
+    uint32_t _busyRetryAt = 0;
+    void updateRxActivityTimeouts();
     float _lastRssi = 0;
     float _lastSnr = 0;
 

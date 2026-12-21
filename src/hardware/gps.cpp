@@ -3,6 +3,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Accept only dates the system clock can hold and Lua's 32-bit os.time()
+// can represent (2024..2037: lua_Integer is 32-bit, so 2038-01-19 is the end), with in-range month/day/time fields.
+static bool plausibleDateTime(int year, int month, int day, int hour, int minute, int second) {
+    return year >= 2024 && year <= 2037 && month >= 1 && month <= 12 &&
+           day >= 1 && day <= 31 && hour >= 0 && hour <= 23 &&
+           minute >= 0 && minute <= 59 && second >= 0 && second <= 60;
+}
+
+
 GPS::GPS()
     : _gsvSatsInViewGp(_gps, "GPGSV", 3),
       _gsaFixModeGp(_gps, "GPGSA", 2),
@@ -100,7 +109,8 @@ void GPS::update() {
     // year before accepting the fields — otherwise callers see
     // `time.valid` true with obviously-nonsense values.
     if (_gps.time.isValid() && _gps.date.isValid() && _gps.time.isUpdated()
-            && _gps.date.year() >= 2024) {
+            && plausibleDateTime(_gps.date.year(), _gps.date.month(), _gps.date.day(),
+                                 _gps.time.hour(), _gps.time.minute(), _gps.time.second())) {
         _validTime = true;
         _hour = _gps.time.hour();
         _minute = _gps.time.minute();
@@ -129,7 +139,10 @@ uint32_t GPS::getTimeAge() const {
 }
 
 bool GPS::syncSystemTime() {
-    if (!_validTime || _year < 2024) {
+    // Re-check the range: a corrupted sentence once set the clock to
+    // year 50916, after which os.time() overflowed Lua's 32-bit integers
+    // and threw inside boot, leaving the device on the splash.
+    if (!_validTime || !plausibleDateTime(_year, _month, _day, _hour, _minute, _second)) {
         return false;
     }
 
@@ -464,6 +477,45 @@ bool GPS::restoreDatabase(const uint8_t* frames, size_t len) {
     _restoreLen = len;
     _restorePos = 0;
     _mgaAcked = _mgaNaked = 0;
+    return true;
+}
+
+bool GPS::setPower(bool on) {
+    if (!_initialized || !_serial) return false;
+    if (on) {
+        // Any RX edge wakes the receiver from software backup; the bytes
+        // themselves are discarded. Then give it time to boot before the
+        // caller sends anything that must be understood.
+        static const uint8_t wake[16] = {
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+        _serial->write(wake, sizeof(wake));
+        _serial->flush();
+        delay(100);
+        _poweredOn = true;
+        _powerChangedMs = millis();
+        // Time to first fix is measured from this power-up.
+        _initMs = _powerChangedMs;
+        _ttffMs = 0;
+        // Time cached before backup is stale; wait for a fresh sentence.
+        _validTime = false;
+        return true;
+    }
+    // UBX-RXM-PMREQ (16-byte form): version 0, 3 reserved, duration 0
+    // (indefinite), flags bit 1 = backup, wakeupSources bit 3 = UART RX.
+    // The receiver does not acknowledge PMREQ.
+    const uint8_t pmreq[16] = {
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00,
+        0x08, 0x00, 0x00, 0x00 };
+    // Never cut a database restore short.
+    if (_restorePos < _restoreLen) return false;
+    if (!sendUbx(0x02, 0x41, pmreq, sizeof(pmreq))) return false;
+    _poweredOn = false;
+    _powerChangedMs = millis();
+    // A half-received frame would be completed by garbage after wake.
+    _ubxIdx = 0;
     return true;
 }
 

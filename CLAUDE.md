@@ -46,6 +46,13 @@ set. `heltec_v3_home` stays on plain `framework = arduino`.
   bootloader really changed. The first OTA from a pre-#309 build does
   report `bootloader_differs` (same layout, new IDF build); "keep" is
   fine. The partition table is unchanged.
+- `CONFIG_PM_ENABLE` is on (step 2): `loop_pacer::begin()` calls
+  `esp_pm_configure()` with min 80 MHz, so APB stays 80 MHz and no
+  driver needs an APB lock; the pacer moves the max between 240 and 80
+  instead of calling `setCpuFrequencyMhz()` (don't call that: it
+  bypasses esp_pm). `ez.bench.pm_dump()` returns `esp_pm_dump_locks()`
+  with time-in-mode (`CONFIG_PM_PROFILING`). Known lock holder: the I2S
+  driver keeps an APB_FREQ_MAX lock while its channel is enabled.
 - A clean build takes ~5 minutes on 12 cores (IDF + Arduino from
   source); incremental builds only recompile what changed.
 
@@ -317,8 +324,11 @@ Services init in order in `lua/boot.lua`:
 11. **notifications** -- toast queue + bus subscribers (OTA, DMs, file
     transfer, low battery, SD connect/disconnect, panic/brownout recovery)
 12. **apps** -- file-type → screen handler registry (used by file manager)
-13. **gps** -- `start_sync_loop()` always called; loop respects the
-    "never / at boot / hourly" pref and no-ops when GPS is disabled
+13. **gps** -- `init_power()` creates the power-on-demand state machine
+    (see "GPS power on demand"), then `start_sync_loop()`; the loop
+    respects the "never / at boot / hourly" pref, holds the receiver
+    only for each attempt (5 min at boot, 2 min hourly) and no-ops when
+    GPS is disabled
 14. **gps_track** -- boot-time `reap_unfinalised()` that flips the
     `FLAG_CLOSED` bit on any `.eztrack` session left open by a power
     loss / hard reset, so the viewer doesn't keep showing
@@ -347,6 +357,16 @@ Services init in order in `lua/boot.lua`:
     sync on `contacts/changed`, 5-minute `back` check-ins on WiFi,
     `away` when WiFi drops, and mailbox collection. See the Home node
     section.
+
+Each service is started through `start_service(name, fn)` in `boot.lua`,
+which pcalls the require and the init and logs failures (also kept in
+`_G._BOOT_SVC_ERRORS`), so one broken service never leaves the device on
+the boot splash. Add new services the same way.
+
+Clock range: `lua_Integer` is 32-bit, so `os.time()` throws for any clock
+past 2038-01-19. Every clock-set path (GPS sync, `ez.system.set_time`)
+rejects years outside 2024/2020..2037, and `setup()` clears an
+out-of-range RTC clock to unset at boot.
 
 After services start: `migrations.run()` runs version migrations, then
 `ntp` kicks a sync. `packages.init()` (see "Packages" below) runs
@@ -539,35 +559,37 @@ On a tier transition the service:
 
 Idle CPU clock (issue #309, independent of the tiers): pref
 `cpu_idle_low` (default on, Settings > Power > Slow CPU when idle,
-`power.set_cpu_idle_low()` -> `ez.system.set_cpu_scaling()`). The
-prebuilt core has no `CONFIG_PM_ENABLE`, so there is no esp_pm DFS;
-`loop_pacer` calls `setCpuFrequencyMhz()` itself: 240 MHz for 500 ms
-after a Lua pass that did work (key, frame, continuous screen) or ran
-with keys / bus messages queued, 80 MHz before blocking in the idle
-wait otherwise. APB stays 80 MHz, so SPI, I2C, UART, USB serial, WiFi
-and esp_timer are unaffected. `ez.bench.loop_stats()` reports
-`low_clock_pct` and `clock_switches`; `ez.system.get_cpu_mhz()`.
+`power.set_cpu_idle_low()` -> `ez.system.set_cpu_scaling()`). esp_pm DFS
+(min 80 MHz, so APB stays 80 MHz and SPI, I2C, UART, USB serial, WiFi
+and esp_timer are unaffected); `loop_pacer` moves the esp_pm max to 240
+MHz for 500 ms after a Lua pass that did work (key, frame, continuous
+screen) and back to 80 MHz before blocking. `ez.bench.loop_stats()`
+reports `low_clock_pct` and `clock_switches`, `ez.bench.pm_dump()` the
+esp_pm locks and time per mode.
 
-Light sleep (issue #309 step 2, pref `light_sleep`, default **off**,
-Settings > Power > Sleep CPU when screen off): `screen.update()` calls
-`ez.system.set_light_sleep(true)` only at idle stage 3 (panel off --
-LEDC backlight PWM stops in light sleep, so any other brightness would
-flicker) with GPS off, no audio playing and no wakelock. `loop_pacer::
-wait()` then calls `esp_light_sleep_start()` (cap `kSleepMaxMs` = 50,
-min `kSleepMinMs` = 15: entry/exit overhead with PSRAM and CPU
-power-down makes shorter requests fail with
-`ESP_ERR_SLEEP_TOO_SHORT_SLEEP_DURATION`) unless USB is connected to a
-host (`HWCDC::isConnected()`; USB-Serial-JTAG stops in light sleep), WiFi
-is on or the radio is transmitting. Wake: timer, SX1262 DIO1 (high),
-GT911 INT (idles low, wakes high), trackball lines (wake on any change;
-click wakes low). Wake pins get their interrupt disabled while armed and
-their edge interrupt type restored after (a level interrupt left enabled
-trips the interrupt watchdog), and `Radio::recheckIrqPin()` raises the
-DIO1 flag in case the edge was lost. Known gap: the keyboard has no
-interrupt line (KB_INT reads low), so keys are only seen on the next
-timed wake. `ez.bench.light_sleep_ignore_usb(ms)` lets the path run with
-the remote tool attached; `ez.bench.loop_stats()` reports `sleeps`,
-`slept_pct`, wake causes, `sleep_errors` and why waits did not sleep.
+Auto light sleep (issue #309 step 3, pref `light_sleep`, default **on**,
+Settings > Power > Light sleep when idle): tickless idle + esp_pm
+`light_sleep_enable`, gated by `loop_pacer`'s NO_LIGHT_SLEEP lock, which
+is released only while the loop task blocks in `wait()` inside a window
+`screen.update()` opens with `ez.system.set_light_sleep(true, cap)`
+(pref on, GPS receiver powered down (`gps.is_powered()` false; its UART data would be lost) -- and no wakelock;
+cap 20 ms with the panel on, 50 ms off = the added key latency). C++
+also requires: no USB host (`HWCDC::isPlugged()` SOF monitor or serial RX within the last 3 s), WiFi off, radio
+not transmitting. Then the chip sleeps whenever both cores idle and no
+driver lock is held: the speaker I2S channel is enabled only while
+writing and disabled after 1 s idle (`i2sWrite()` / `i2sIdleOff()` in
+`audio_bindings.cpp`). The backlight is `BacklightLight`
+(`src/hardware/backlight_light.h`): LEDC on RC_FAST with
+`LEDC_SLEEP_MODE_KEEP_ALIVE`, so the screen stays lit without flicker.
+Wake: timer, SX1262 DIO1, GT911 INT, trackball (pins armed for GPIO
+wakeup per wait, their own interrupts parked meanwhile -- a level
+interrupt left enabled trips the interrupt watchdog -- and
+`Radio::recheckIrqPin()` after); a GPIO wake ends the wait at once via
+the esp_pm exit callback. The keyboard has no interrupt line (KB_INT
+reads low), so keys are only seen on the next timed wake.
+`ez.bench.light_sleep_ignore_usb(ms)` lets the path run with the remote
+tool attached; `ez.bench.loop_stats()` reports `sleeps`, `light_sleeps`,
+`slept_pct`, wake causes and why waits did not sleep.
 
 Battery log (`services/battery_log`, Settings > Power > Battery log,
 graph `screens/settings/battery_graph.lua`): pref `bat_log` = "1" logs
@@ -788,6 +810,11 @@ sprite to the ST7789. Three independent switches, read at display init
 runtime (not persisted); `ez.display.flush_stats(reset)` reports
 avg/max flush time, bytes and rects per flush, full pushes, fallbacks
 and the active settings.
+
+Idle stage 3 (panel off) also calls `ez.display.set_sleep(true)`
+(DISPOFF + SLPIN); `flush()` is a no-op while asleep and
+`screen.notify_input()` wakes the controller before restoring the
+backlight.
 
 Rules: everything drawn must go through the sprite (`getBuffer()`);
 anything that writes to the panel directly must call
@@ -1500,6 +1527,14 @@ Source-of-truth split:
 
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
+- MeshCore profile preamble follows upstream: 32 symbols at SF <= 8, 16
+  above (`meshcorePreambleForSF()` in `hardware/radio.h`), re-derived on
+  every SF change. Meshtastic keeps 16.
+- Listen before talk (`Radio::processQueue`): a queued TX waits while
+  `isReceivingPacket()` sees PREAMBLE_DETECTED / HEADER_VALID, retrying
+  every 200 ms and sending anyway after 4 s, as upstream
+  `Dispatcher::checkSend()`. Upstream's optional RSSI threshold and CAD
+  (both off by default) are not ported.
 
 ### Node Store (persisted ADVERT cache)
 - Storage path: native SD `/nodes.bin` (Lua `/sd/nodes.bin`) when mounted,
@@ -1601,6 +1636,52 @@ console install and peer sharing are later phases of #206.
   `src` field, so there is one copy. The built-in menu entry stays
   until the store path is proven on hardware (phase 6 removes it).
 
+### GPS power on demand (issue #327)
+
+The T-Deck Plus has no GPS power-enable GPIO, so the receiver is switched
+over its UART: `ez.gps.set_power(false)` sends UBX-RXM-PMREQ (indefinite
+software backup, wake on UART RX), `set_power(true)` writes 16 x 0xFF and
+waits 100 ms. In backup the M10 keeps its battery-backed RAM (ephemeris,
+last position, BBR config) while the board is powered, so a power-up is a
+hot start; RAM-layer config is lost, so the service re-sends
+CFG-ANA-USE_ANA 600 ms after each wake. Any UBX command wakes the receiver,
+so only talk to it while holding it. `ez.gps.get_power()` ->
+`{on, since_ms, last_byte_ms}`; `time_to_first_fix()` restarts at each
+power-up. The L76K variant ignores PMREQ and stays on.
+
+- Pure state machine `lua/util/gps_demand.lua` (host test
+  `tools/tests/gps_demand.lua`, CI pr-build): tag-keyed holds with kind
+  `user` / `background` / `sos` and optional expiry, mode
+  `demand` / `always` / `off`, tier grace 30 s / 10 s / 0 (normal / frugal
+  / survival). SOS overrides mode, master switch and tier; survival
+  ignores background holds and demotes `always`; `off` powers down without
+  grace. Comparisons are wrap-safe differences.
+- `services/gps`: `acquire(tag, opts)`, `release(tag)`,
+  `request_fix(tag, ms)` (timed user hold, default 120 s), `holding(tag)`,
+  `is_powered()`, `power_state()` (`off` / `searching` / `fix`),
+  `demand_info()`, `get_mode()` / `set_mode()`. Ticks only on
+  acquire/release, `power/mode_changed` and, while a grace period or
+  timed hold runs, a 1 s one-shot timer. Bus `gps/power` `{on}`.
+  `get_location()` marks a fix older than the current power-up (or any
+  fix while off) `valid = false, stale = true`.
+- Prefs: `gps_enabled` stays the master switch (Off); `gps_mode`
+  (`demand` default / `always`) applies while it is on. Settings > GPS
+  shows "On demand (recommended) / Always on / Off".
+- Holders: Map, Navigation and GPS settings screens (enter/exit),
+  `gps_track` (`track`), `live_location` (`live`), `coverage_walk`
+  (`walk`), `sos` (`sos`, kind sos), clock sync (`clock`, background,
+  timed), boot database restore (`dbrestore`, 20 s), chat / event
+  "Share my location" (`share`, `request_fix`). Advert location is the
+  manually set broadcast home, not GPS, so it needs no duty cycle.
+- Before an on-demand power-down after >= 5 min of fix, the DBD backup is
+  saved first if the last save is older than 10 min.
+- Status bar: `screen.status.gps_state` -> "GPS" in AMBER (searching) or
+  ACCENT (fix), hidden while off. Light sleep is allowed whenever the
+  receiver is off (`gps.is_powered()`), not only with GPS disabled.
+- Not done: u-blox power save mode (UBX-CFG-PM PSMOO/PSMCT). Backup plus
+  a hot start covers the long-interval consumers (live location every
+  5-15 min) with less config state to restore after each wake.
+
 ### GPS track recordings (`.eztrack` v1)
 
 The GPS recorder (`lua/services/gps_track.lua`) writes one
@@ -1659,9 +1740,30 @@ or T-Deck drivers. Build-flag seams: `EZ_BOARD_HELTEC_V3` (LoRa pins +
 1.8 V TCXO in `config.h`), `EZ_NO_LUA` (drops the `radio/raw_rx` bus
 post in `meshcore.cpp`), `EZ_NO_SD` (node store uses NVS only).
 `MeshCore::setRepeaterMode(true)` enables a 128-entry seen-table
-(SHA-256 of payload type + payload), DIRECT relaying (strip own hash,
-retransmit) and the repeater role (0x02) in ADVERTs; it is off on the
-T-Deck. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
+(SHA-256 of payload type + payload; TRACE and DIRECT packets also mix in
+the hop count, so each hop of a DIRECT route is a separate entry), DIRECT
+relaying and the repeater role (0x02) in ADVERTs; it is off on the
+T-Deck unless its charging repeater is active.
+
+Forwarding policy (`src/mesh/relay_policy.h`, pure, host test
+`sh tools/tests/mesh_relay/run.sh` in pr-build), ported from upstream
+simple_repeater (file:line references in the header): FLOOD repeats wait
+a random 0..5 x airtime x `txDelayFactor` (0.5), DIRECT forwards 0..5 x
+airtime x `directTxDelayFactor` (0.3), airtime from
+`Radio::getEstAirtimeFor()`, RNG `esp_random()`. A FLOOD is not repeated
+past the hop limits (all 64, unscoped / transport code 0 64, ADVERT 8)
+or when loop detection (default minimal: our hash already 4x / 2x / 1x
+in a 1 / 2 / 3-byte path) fires; in repeater mode the older "our hash is
+in the path" drop is skipped. DIRECT: only the named next hop forwards,
+once (`_fwdSeen`, upstream key); ACKs are re-sent as plain DIRECT ACKs, a
+multipart ACK is unwrapped and delayed (remaining+1) x 300 ms, other
+multiparts are dropped. TRACE: the route sits in the payload
+(`[tag:4][auth:4][flags:1][hashes]`, hash size 1 << (flags & 3)); the
+relay named at offset hops << size appends SNR x 4 to the path and
+forwards; a TRACE at its end is handled locally. Home-node UART:
+`txdelay`, `dtxdelay`, `floodmax <all> <unscoped> <advert>`,
+`loopdetect off|minimal|moderate|strict` (NVS `txdelay`, `dtxdelay`,
+`floodmax`, `loopdet`); `status` prints the `relay` line. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
 
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
@@ -1852,7 +1954,7 @@ TRANSPORT_FLOOD follow the wildcard; other codes must match a region
 with flood allowed. The default scope is added to the table. Home node
 UART: `region [put|remove|allowf|denyf|default]`, NVS `regions` /
 `scope`. Not ported: private `$` regions (upstream keystore is a stub),
-region hierarchy/home region, the `flood.max.unscoped` hop limits,
+region hierarchy/home region,
 TRANSPORT_DIRECT origination and the companion `CMD_SET_FLOOD_SCOPE`
 override. Host test: `sh tools/tests/region_scope/run.sh`.
 
@@ -1982,9 +2084,16 @@ Host coverage: `lua tools/tests/live_location.lua`. User guide:
 
 ### Point navigation (issue #263)
 
-Map Alt+M opens `screens.tools.navigation`; `services.navigation` owns a
-RAM target and spherical distance/bearing calculations. Guidance requires
-GPS age <= 5 s; arrow/ETA require >= 3 km/h. SD waypoints are capped at
+Entry points: Map Alt+M, Contacts -> contact menu -> Navigate to (node
+store position from the contact's ADVERT), and the location share-card
+context menu (Navigate here). All open `screens.tools.navigation`;
+`services.navigation` owns a RAM target and `solution()`, which returns a
+fix state (`none` / `stale`) instead of guidance when GPS age > 5 s. Pure
+math and ASCII formatting (haversine, initial bearing, relative angle,
+course over ground from fixes >= 15 m apart within 30 s, distance /
+bearing / ETA strings) live in `util.geo`, host test `tools/tests/geo.lua`.
+Heading: GPS course at >= 3 km/h, else course over ground; with neither
+the screen explains "not moving" and draws no arrow. ETA needs >= 3 km/h. SD waypoints are capped at
 100, in `/sd/waypoints-v1.txt`: `EZWP1` newline then tab-separated decimal
 lat, lon, ASCII name rows. Saves stage `.tmp`, move the old file to `.bak`, then rename the new
 file into place. Reads fall back to `.bak` after an interrupted swap. No NVS keys.
@@ -2010,10 +2119,16 @@ callbacks and allocates no timers.
 ### Reader (issue #269)
 
 Files opens TXT/MD in `screens.tools.reader`; Text Editor remains in Open in.
-Reads bounded 2048-byte sections with `read_bytes`, renders Markdown per
-section, and replaces non-ASCII bytes. `reader_pos` keeps eight recent paths,
-section offsets and pixel scroll positions in NVS JSON. Large text follows
-Display settings. EPUB and the optional offline wiki index are deferred.
+Pure logic in `util.reader_text`: sections of at most 4096 bytes
+(`read_bytes`), cut after the last line break (else space, else before a
+partial UTF-8 character); the previous section starts after the first line
+break in the 4 KiB before the current offset and is read up to that offset only. Text goes through
+`util.charset` per line (typographic -> ASCII, other non-ASCII -> `?`).
+Up/Down scroll a line, Left/Right/Enter/Space a page, crossing sections at
+the edges; Z cycles pref `reader_size` (normal ark12 / large ark16 / xlarge
+Spleen `large`). `reader_pos` keeps eight recent paths with byte offsets and
+pixel scroll in NVS JSON. EPUB and the offline wiki index are deferred.
+Host test: `lua tools/tests/reader.lua` (CI, pr-build).
 
 ### SOS (issue #261)
 
@@ -2022,9 +2137,9 @@ DMs to up to four saved contacts. Tools -> SOS and Alt+Shift+S open its
 screen; a separate confirmation starts transmission. Activation is RAM-only;
 Back leaves the screen, Stop SOS cancels, reboot stops. NVS `sos_contacts`,
 `sos_interval` (1-60 minutes), `sos_message` (40 ASCII bytes) store settings.
-The GPS service enable gate is overridden only while active; hardware GPS
-already parses continuously and survival does not gate position reads or
-DMs. No prefs are changed for this override. Wire text is `SOS/v1 ` followed
+The GPS service enable gate is overridden only while active, and SOS holds
+the receiver (`gps.acquire("sos", {kind="sos"})`), which powers it even with
+GPS off and in survival; survival does not gate position reads or DMs. No prefs are changed for this override. Wire text is `SOS/v1 ` followed
 by coordinates with `age=<seconds>s`, or `no position`, then the message.
 Saved-contact DMs with this prefix get sticky DND-exempt notifications.
 No new C++ bindings. Host coverage: `lua tools/tests/sos.lua`.

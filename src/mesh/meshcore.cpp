@@ -17,10 +17,6 @@
 #define MESH_LOG(...) do {} while(0)
 #endif
 
-// Rebroadcast delay range (ms)
-constexpr uint32_t REBROADCAST_DELAY_MIN = 50;
-constexpr uint32_t REBROADCAST_DELAY_MAX = 200;
-
 // Default announce interval removed - now configurable via setAnnounceInterval()
 // Default is 0 (disabled), can be set to: 1h, 4h, 8h, 12h, 24h via settings
 
@@ -219,8 +215,13 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     uint8_t lanKey[relay::kKeyLen];
     const uint8_t* lanKeyPtr = nullptr;
     if (_repeaterMode) {
+        // DIRECT packets are keyed per hop (path length mixed in): the copy
+        // a previous relay sends to us must not count as a duplicate of the
+        // copy we overheard on its way to that relay. Forwarding itself is
+        // deduplicated by _fwdSeen with upstream's key.
+        bool direct = relay::isDirectRoute(packet);
         uint8_t key[relay::kKeyLen];
-        if (seenKey(packet, key) && _seen.checkAndMark(key)) {
+        if (seenKey(packet, key, direct) && _seen.checkAndMark(key)) {
             // Heard again over RF: a LAN copy still waiting out its delay
             // is now redundant in this area.
             if (!fromLan) {
@@ -235,8 +236,15 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
         } else if (_onRfHeard) {
             _onRfHeard(data, len, packet, meta);
         }
-        if ((routeType == RouteType::DIRECT || routeType == RouteType::TRANSPORT_DIRECT)
-                && packet.pathLen > 0) {
+        if (direct && packet.getPayloadType() == PayloadType::TRACE) {
+            // The path of a TRACE holds SNR bytes, not hops; the route is
+            // in the payload. Only a TRACE that reached its end is handled
+            // locally (upstream onTraceRecv).
+            if (relay::traceStep(packet, _identity.getPublicKey()) != relay::TraceStep::EndOfPath) {
+                forwardTrace(packet, meta);
+                return;
+            }
+        } else if (direct && packet.pathLen > 0) {
             forwardDirect(packet);
             return;
         }
@@ -247,7 +255,10 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     // For FLOOD routing, check if we've already seen this packet (our hash in path)
     // For DIRECT routing, skip this check - destination hash IS in the path by design
     // This check can be disabled via settings for debugging
-    if (_pathCheckEnabled) {
+    // A repeater relies on the seen-table and loop detection instead, as
+    // upstream does: with short path hashes another node often shares our
+    // hash, and dropping its floods would cut the mesh.
+    if (_pathCheckEnabled && !_repeaterMode) {
         if (routeType == RouteType::FLOOD || routeType == RouteType::TRANSPORT_FLOOD) {
             if (packet.isInPath(_identity.getPublicKey())) {
                 return;
@@ -462,6 +473,12 @@ void MeshCore::handleGroupTextPacket(const MeshPacket& packet, const RxMetadata&
 void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanKey,
                                    uint32_t lanDelayMs) {
     if (!_repeaterMode) return;
+    // Upstream allowPacketForward: flood hop limits and loop detection are
+    // checked on the path as received, before we append ourselves.
+    if (!relay::floodForwardPolicyAllows(packet, _identity.getPublicKey(), _policy)) {
+        MESH_LOG("Flood not repeated: hop limit or loop\n");
+        return;
+    }
     // Add our hash to path and rebroadcast
     MeshPacket rebroadcast = packet;
 
@@ -485,19 +502,34 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanK
     }
     // Drop new arrivals when full; preserve already scheduled packets.
     if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
-    rb.sendAt = millis() + random(REBROADCAST_DELAY_MIN, REBROADCAST_DELAY_MAX);
+    rb.sendAt = millis() + relayDelay(rebroadcast, _policy.txDelayFactor);
     _pendingRebroadcasts.push_back(rb);
 }
 
-bool MeshCore::seenKey(const MeshPacket& packet, uint8_t key[relay::kKeyLen]) {
-    // Same identity upstream MeshCore uses for its seen-table: the
-    // payload type plus the payload bytes. The path is excluded so the
-    // same packet arriving over different routes collapses to one entry.
-    uint8_t buf[1 + MAX_PACKET_PAYLOAD];
-    buf[0] = packet.getPayloadType();
-    memcpy(buf + 1, packet.payload, packet.payloadLen);
+uint32_t MeshCore::relayDelay(const MeshPacket& packet, float factor) {
+    uint32_t airtime = _radio.getEstAirtimeFor(relay::delayAirtimeBytes(packet));
+    uint32_t bound = relay::retransmitDelayBound(airtime, factor);
+    // Hardware RNG: retransmit timing must not be predictable by peers.
+    return bound ? esp_random() % (bound + 1) : 0;
+}
+
+void MeshCore::queueRelay(const MeshPacket& packet, uint32_t delayMs) {
+    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
+    PendingRebroadcast rb;
+    rb.len = packet.serialize(rb.data, sizeof(rb.data));
+    if (rb.len == 0) return;
+    rb.sendAt = millis() + delayMs;
+    _pendingRebroadcasts.push_back(rb);
+}
+
+bool MeshCore::seenKey(const MeshPacket& packet, uint8_t key[relay::kKeyLen], bool withPathLen) {
+    // Upstream Packet::calculatePacketHash: payload type (+ path length for
+    // TRACE) + payload. The path itself is excluded so the same packet
+    // arriving over different routes collapses to one entry.
+    uint8_t buf[2 + MAX_PACKET_PAYLOAD];
+    size_t n = relay::seenKeyInput(packet, buf, withPathLen);
     uint8_t digest[32];
-    if (!ezcrypto::sha256(buf, 1 + packet.payloadLen, digest)) {
+    if (!ezcrypto::sha256(buf, n, digest)) {
         return false;
     }
     memcpy(key, digest, relay::kKeyLen);
@@ -509,28 +541,40 @@ bool MeshCore::checkAndMarkSeen(const MeshPacket& packet) {
     return seenKey(packet, key) && _seen.checkAndMark(key);
 }
 
+// Upstream Mesh::onRecvPacket DIRECT branch (Mesh.cpp:75-110): only the
+// named next hop forwards, once per packet, after stripping itself off the
+// path. ACKs are re-created as plain DIRECT ACKs (routeDirectRecvAcks), a
+// multipart ACK is unwrapped first (forwardMultipartDirect) and any other
+// multipart is dropped. upstream's onAckRecv for passing ACKs only feeds a
+// companion's own ACK table, which a repeater does not keep.
 void MeshCore::forwardDirect(const MeshPacket& packet) {
-    if (_pendingRebroadcasts.size() >= kMaxPendingRebroadcasts) return;
-    // DIRECT path holds the remaining hops; the first entry is the next
-    // relay. Only the named relay strips itself off and retransmits.
-    uint8_t hs = packet.pathHashSize ? packet.pathHashSize : 1;
-    if (packet.pathLen < hs ||
-            memcmp(packet.path, _identity.getPublicKey(), hs) != 0) {
-        return;
+    if (!relay::isNextHop(packet, _identity.getPublicKey())) return;
+    uint32_t d = relayDelay(packet, _policy.directTxDelayFactor);
+    MeshPacket fwd;
+    uint8_t key[relay::kKeyLen];
+    uint8_t pt = packet.getPayloadType();
+    if (pt == PayloadType::MULTIPART) {
+        uint8_t remaining = 0;
+        if (!relay::unwrapMultipartAck(packet, fwd, remaining)) return;
+        d += relay::multipartAckExtraDelay(remaining);
+    } else {
+        fwd = packet;
+        if (pt == PayloadType::ACK) relay::normaliseDirectAck(fwd);
     }
-    MeshPacket fwd = packet;
-    memmove(fwd.path, fwd.path + hs, fwd.pathLen - hs);
-    fwd.pathLen -= hs;
+    if (!seenKey(fwd, key) || _fwdSeen.checkAndMark(key)) return;
+    relay::removeFirstHop(fwd);
+    queueRelay(fwd, d);
+}
 
-    PendingRebroadcast rb;
-    rb.len = fwd.serialize(rb.data, sizeof(rb.data));
-    if (rb.len == 0) {
-        return;
-    }
-    // DIRECT has a single designated relay, so there is no contention
-    // to spread out; a short jitter is enough.
-    rb.sendAt = millis() + random(0, REBROADCAST_DELAY_MIN);
-    _pendingRebroadcasts.push_back(rb);
+// Upstream Mesh.cpp:41-66: a TRACE carries its route in the payload; each
+// relay named there appends its receive SNR to the path and forwards.
+void MeshCore::forwardTrace(const MeshPacket& packet, const RxMetadata& meta) {
+    if (relay::traceStep(packet, _identity.getPublicKey()) != relay::TraceStep::Forward) return;
+    uint8_t key[relay::kKeyLen];
+    if (!seenKey(packet, key) || _fwdSeen.checkAndMark(key)) return;
+    MeshPacket fwd = packet;
+    if (!relay::traceAppendSnr(fwd, meta.snr)) return;
+    queueRelay(fwd, relayDelay(fwd, _policy.directTxDelayFactor));
 }
 
 void MeshCore::processRebroadcasts() {
@@ -572,7 +616,8 @@ void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
     PendingRebroadcast rb;
     memcpy(rb.data, data, len);
     rb.len = len;
-    rb.sendAt = millis() + random(REBROADCAST_DELAY_MIN, REBROADCAST_DELAY_MAX);
+    uint32_t bound = relay::retransmitDelayBound(_radio.getEstAirtimeFor(len), _policy.txDelayFactor);
+    rb.sendAt = millis() + (bound ? esp_random() % (bound + 1) : 0);
     _pendingRebroadcasts.push_back(rb);
 }
 
@@ -750,6 +795,10 @@ const NodeInfo* MeshCore::findNodeByPubKey(const uint8_t* pubKey) const {
 bool MeshCore::sendPacket(MeshPacket& packet) {
     // Add our hash to path
     packet.addToPath(_identity.getPublicKey());
+    // As sendLocal: a neighbour's repeat of our own packet is a duplicate.
+    if (_repeaterMode) {
+        checkAndMarkSeen(packet);
+    }
 
     uint8_t buffer[MeshPacket::MAX_SIZE];
     size_t len = packet.serialize(buffer, sizeof(buffer));

@@ -3,6 +3,14 @@ local M = {}
 local PREFIX = "[EZLIVE1]"
 local session, last_tick
 local pins = {}
+-- Hold or release the GPS receiver (services/gps power on demand, #327).
+-- pcall: host tests run this module without the GPS service.
+local function gps_hold(on, tag)
+    pcall(function()
+        local g = require("services.gps")
+        if on then g.acquire(tag) else g.release(tag) end
+    end)
+end
 local now_ms, last_ms = 0, nil
 local function clock()
     local raw = ez.system.millis()
@@ -60,6 +68,7 @@ end
 function M.stop()
     local s = session
     session = nil -- Stop first, even if the transport fails.
+    if s then gps_hold(false, "live") end
     if s and s.last and epoch() >= 1577836800
         and (require("services.power").current_mode() ~= "survival"
             or require("services.sos").active()) then
@@ -96,6 +105,7 @@ function M.start(opts)
         duration = duration, distance = moved, started = clock(),
         id = (id:gsub(".", function(c) return string.format("%02x", c:byte()) end)),
         status = "Waiting for GPS", count = 0 }
+    gps_hold(true, "live")
     return true
 end
 --- Return {active, text, count?, remaining?}; remaining is seconds.
