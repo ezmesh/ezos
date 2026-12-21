@@ -1,14 +1,15 @@
 -- Firmware update: pull the rolling-main or rolling-test manifest from
 -- GitHub Releases, verify its Ed25519 signature against the embedded
--- ez.ota.signing_pubkey(), and stream the firmware-full.bin (bootloader
--- + partition table + app) straight into the inactive OTA partition via
--- ez.ota.apply_full_url. Authenticity comes entirely from the
+-- ez.ota.signing_pubkey(), and stream firmware-full.bin.zz (the zlib-
+-- compressed bootloader + partition table + app) into the inactive OTA
+-- partition via ez.ota.apply_full_url, which inflates while downloading. Authenticity comes entirely from the
 -- signature -- TLS is opportunistic (setInsecure).
 --
 -- Flow:
 --   on_enter: fetch manifest.json + manifest.json.sig, verify, compare
 --             current build_sha against manifest.sha.
---   Install:  call ez.ota.apply_full_url(full_bin_url, full_sha256).
+--   Install:  call ez.ota.apply_full_url with the manifest's full_z_url,
+--             full_z_size, full_z_sha256, full_size and full_sha256.
 --             Progress arrives via the "ota/progress" bus topic.
 --   On end:   ez.ota.pending_partition() flips non-nil; surface a
 --             "Reboot to apply" button.
@@ -156,10 +157,11 @@ end
 
 local function install(self)
     local m = self._state.manifest
-    if not m or not m.full_bin_url or not m.full_sha256 then
+    if not m or not m.full_z_url or not m.full_z_sha256 or not m.full_sha256
+        or not m.full_z_size or not m.full_size then
         self:set_state({
             progress_phase = "error",
-            progress_error = "manifest missing full_bin_url -- republish " ..
+            progress_error = "manifest missing full_z_url -- republish " ..
                 "the rolling-" .. (CHANNELS[self._state.channel] or {}).label
                 .. " release",
         })
@@ -178,7 +180,10 @@ local function install(self)
     spawn(function()
         defer()
         update_mode.enter(me)
-        local res = ez.ota.apply_full_url(m.full_bin_url, m.full_sha256)
+        local res = ez.ota.apply_full_url({
+            url = m.full_z_url, z_size = m.full_z_size, z_sha256 = m.full_z_sha256,
+            size = m.full_size, sha256 = m.full_sha256,
+        })
         if not res.ok then
             update_mode.leave()
             me:set_state({
@@ -219,7 +224,8 @@ local function status_section(state)
 
         local latest = state.manifest.short_sha or short(state.manifest.sha)
         local m_ver = state.manifest.version or ""
-        local size_str = format_bytes(state.manifest.size or 0)
+        -- Download size: the compressed full image.
+        local size_str = format_bytes(state.manifest.full_z_size or state.manifest.size or 0)
         local built = state.manifest.built_at or ""
         local latest_label = latest
         if m_ver ~= "" then latest_label = m_ver .. "  " .. latest_label end
@@ -381,8 +387,8 @@ local function progress_section(state)
                 ". Reboot to apply.",
                 { wrap = true, color = "ACCENT", font = "ark12" }))
     else
-        -- Compute progress fraction from manifest size
-        local total = state.manifest and (state.manifest.full_size or state.manifest.size) or 0
+        -- Progress bytes count the compressed download (full_z_size).
+        local total = state.manifest and state.manifest.full_z_size or 0
         local frac = 0
         if total > 0 then
             frac = math.min(1, state.progress_bytes / total)

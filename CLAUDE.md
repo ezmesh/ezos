@@ -1214,9 +1214,21 @@ On-device update (`lua/screens/settings/firmware_update.lua`): user
 picks `main` / `test`, screen fetches `manifest.json` and
 `manifest.json.sig`, calls `ez.crypto.ed25519_verify` against the
 embedded `kOtaSigningPubkey` (`src/ota_pubkey.cpp`), and only on valid
-signature passes `full_bin_url` + `full_sha256` into
-`ez.ota.apply_full_url`. The streamer writes the firmware straight into
-the inactive OTA partition and SHA-verifies it, then compares the
+signature passes `full_z_url`, `full_z_size`, `full_z_sha256`,
+`full_size` and `full_sha256` into `ez.ota.apply_full_url{...}`.
+Devices download `firmware-full.bin.zz`, a zlib stream (level 9, 32 KB
+window) of `firmware-full.bin` made by `tools/ota/compress_image.py`;
+`full_z_*` describe the download, `full_size` / `full_sha256` the inflated
+image, and both hashes must match. The streamer inflates with the ROM
+tinfl (state and 32 KB window in PSRAM) and writes the firmware straight
+into the inactive OTA partition. Resume: every 128 KB of compressed input
+it snapshots the tinfl state, window, both SHA-256 contexts
+(`ezcrypto::Sha256::copyFrom`) and offsets; a retry restores the snapshot
+and asks for `Range: bytes=<snapshot>-`, rewriting the image bytes after
+it with identical data. Without a snapshot (or if the server answers 200)
+it starts again from byte 0. `firmware-full.bin` and `firmware.bin` stay
+published for the web console and manual flashing. After verifying, it
+compares the
 image's bootloader (0x0) and partition table (0x8000) with flash. If
 both match it switches the boot slot via direct otadata write. If
 either differs it stops with an `ota/progress` `phase = "confirm"`

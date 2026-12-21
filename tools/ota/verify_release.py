@@ -5,7 +5,8 @@ Usage: verify_release.py <artifacts-dir> <expected-tag>
 
 Checks that every asset the rolling-release workflows upload exists and is
 non-empty, that manifest.json names the expected tag, that its sizes and
-SHA-256 digests match firmware.bin / firmware-full.bin, and that
+SHA-256 digests match firmware.bin / firmware-full.bin /
+firmware-full.bin.zz (which must inflate to firmware-full.bin), and that
 manifest.json.sig verifies against the public key compiled into the
 firmware (kOtaSigningPubkey in src/ota_pubkey.cpp). A release that fails
 any of these would be refused by devices, so the workflow stops before
@@ -17,6 +18,7 @@ import json
 import os
 import re
 import sys
+import zlib
 
 try:
     from nacl.exceptions import BadSignatureError
@@ -28,6 +30,7 @@ except ImportError:
 REQUIRED_ASSETS = (
     "firmware.bin",
     "firmware-full.bin",
+    "firmware-full.bin.zz",
     "manifest.json",
     "manifest.json.sig",
     "versions.json",
@@ -95,6 +98,7 @@ def main(argv):
     for bin_name, size_key, sha_key, url_key in (
         ("firmware.bin", "size", "sha256", "bin_url"),
         ("firmware-full.bin", "full_size", "full_sha256", "full_bin_url"),
+        ("firmware-full.bin.zz", "full_z_size", "full_z_sha256", "full_z_url"),
     ):
         path = os.path.join(root, bin_name)
         if manifest.get(size_key) != os.path.getsize(path):
@@ -103,6 +107,14 @@ def main(argv):
             fail(f"manifest {sha_key} does not match {bin_name}")
         if not str(manifest.get(url_key, "")).endswith(f"/releases/download/{tag}/{bin_name}"):
             fail(f"manifest {url_key} does not point at {tag}/{bin_name}")
+
+    # Devices write what the compressed stream inflates to, and check it
+    # against full_sha256; make sure that is firmware-full.bin.
+    with open(os.path.join(root, "firmware-full.bin.zz"), "rb") as f:
+        inflated = zlib.decompress(f.read())
+    with open(os.path.join(root, "firmware-full.bin"), "rb") as f:
+        if inflated != f.read():
+            fail("firmware-full.bin.zz does not inflate to firmware-full.bin")
 
     print(f"verify_release: {root} OK for {tag} (version {manifest.get('version')})")
 
