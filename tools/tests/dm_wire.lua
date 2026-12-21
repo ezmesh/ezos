@@ -64,6 +64,13 @@ assert(w.ack_timeout_ms(500, true, 2) == 500 + (3000 + 250) * 3)
 assert(w.ack_timeout_ms(10, true, 0) == w.MIN_TIMEOUT_MS)
 assert(w.ack_timeout_ms(5000, false) == w.MAX_TIMEOUT_MS)
 
+-- Burst sends: queue wait and the peer's reply backlog extend the wait;
+-- the cap applies on top of the queue wait.
+assert(w.burst_timeout_ms(5000, 0, 0, 800) == 5000)
+assert(w.burst_timeout_ms(5000, 1200, 3, 800) == 5000 + 1200 + 2400)
+assert(w.burst_timeout_ms(5000, -50, 0, 800) == 5000)
+assert(w.burst_timeout_ms(59000, 3000, 10, 800) == w.MAX_TIMEOUT_MS + 3000)
+
 -- Retroactive delivery parse uses the same rules.
 local dmp = require('services.dm_pending')
 local ts, flags, text, hashed = dmp.parse_plaintext(TS .. string.char(3) .. 'yo\0' .. string.char(4))
