@@ -56,6 +56,7 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 #include <esp_task_wdt.h>
+#include <esp_pm.h>
 #include <esp_flash.h>
 #include <esp_idf_version.h>
 #if ESP_IDF_VERSION_MAJOR >= 6
@@ -970,22 +971,89 @@ struct FullOtaState {
     // Progress
     size_t last_report = 0;
     char error[80] = {0};
+
+    // Set when error[] describes a failure that a retry cannot fix
+    // (flash write error, server answering a resume for another file).
+    bool fatal = false;
 };
+
+// Download attempts before giving up, and the wait before each retry.
+// A retry resumes with an HTTP Range request from stream_offset.
+static constexpr int      FULL_MAX_ATTEMPTS = 6;
+static constexpr uint32_t FULL_BACKOFF_MS[FULL_MAX_ATTEMPTS - 1] = {
+    2000, 4000, 8000, 16000, 30000 };
+// A body read fails after this long without a single byte.
+static constexpr uint32_t FULL_IDLE_TIMEOUT_MS = 30000;
 
 // Region boundaries in the merged binary
 static constexpr size_t FULL_BL_END  = 0x8000;  // bootloader region end
 static constexpr size_t FULL_PT_END  = 0x9000;  // partition table end (one 4 KB sector)
 static constexpr size_t FULL_APP_OFF = 0x10000;  // app image start
 
+// Parse "bytes <first>-<last>/<total>" from a Content-Range header.
+static bool parseContentRange(const http_client::HeaderPair* headers, size_t count,
+                              size_t& first, size_t& total) {
+    for (size_t i = 0; i < count; ++i) {
+        if (strcasecmp(headers[i].key, "Content-Range") != 0) continue;
+        unsigned long a = 0, b = 0, t = 0;
+        if (sscanf(headers[i].value, "bytes %lu-%lu/%lu", &a, &b, &t) != 3) return false;
+        first = a;
+        total = t;
+        return true;
+    }
+    return false;
+}
+
+// Throw away everything received so far, for a resume the server
+// answered with the whole file (200) instead of the requested range.
+static void fullResetForRestart(FullOtaState* s) {
+    LOG("OTA", "server ignored Range; restarting from byte 0");
+    s->stream_offset = 0;
+    s->bl_len = 0;
+    s->pt_len = 0;
+    s->app_written = 0;
+    s->last_report = 0;
+    memset(s->bl_buf, 0xFF, FULL_BL_END);
+    memset(s->pt_buf, 0xFF, 0x1000);
+    if (s->sha_inited) { s->sha.abort(); s->sha_inited = false; }
+}
+
 static bool fullOnHeaders(void* user, int status, long content_length,
-                          const http_client::HeaderPair*, size_t) {
+                          const http_client::HeaderPair* headers, size_t header_count) {
     FullOtaState* s = (FullOtaState*)user;
+
+    // Resumed attempt: accept 206 only when it continues exactly where
+    // the previous attempt stopped, so the running SHA-256 (which has
+    // seen bytes [0, stream_offset)) stays valid.
+    if (s->stream_offset > 0 && status == 206) {
+        size_t first = 0, total = 0;
+        if (!parseContentRange(headers, header_count, first, total)) {
+            snprintf(s->error, sizeof(s->error), "resume: no Content-Range");
+            s->fatal = true;
+            return false;
+        }
+        if (first != s->stream_offset || total != s->total_size) {
+            snprintf(s->error, sizeof(s->error), "resume: range %u/%u, expected %u/%u",
+                     (unsigned)first, (unsigned)total,
+                     (unsigned)s->stream_offset, (unsigned)s->total_size);
+            s->fatal = true;
+            return false;
+        }
+        LOG("OTA", "resuming at %u of %u", (unsigned)first, (unsigned)total);
+        return true;
+    }
+    if (s->stream_offset > 0 && status == 200) fullResetForRestart(s);
+
     if (status != 200) {
         snprintf(s->error, sizeof(s->error), "HTTP %d", status);
+        // 408, 429 and 5xx are worth another attempt; any other status
+        // (404 for a replaced asset, 403 for a bad link) will not change.
+        s->fatal = !(status == 408 || status == 429 || status >= 500);
         return false;
     }
     if (content_length <= (long)FULL_APP_OFF) {
         snprintf(s->error, sizeof(s->error), "too small for full image");
+        s->fatal = true;
         return false;
     }
     s->total_size = (size_t)content_length;
@@ -1003,9 +1071,11 @@ static bool fullOnHeaders(void* user, int status, long content_length,
     esp_err_t err = esp_partition_erase_range(s->ota_partition, 0, s->ota_partition->size);
     if (err != ESP_OK) {
         snprintf(s->error, sizeof(s->error), "partition erase: %s", esp_err_to_name(err));
+        s->fatal = true;
         return false;
     }
 
+    if (s->sha_inited) s->sha.abort();
     s->sha.begin();
     s->sha_inited = true;
 
@@ -1051,6 +1121,7 @@ static bool fullOnChunk(void* user, const uint8_t* chunk, size_t n) {
             if (err != ESP_OK) {
                 snprintf(s->error, sizeof(s->error), "partition write: %s",
                          esp_err_to_name(err));
+                s->fatal = true;
                 return false;
             }
             s->app_written += remaining;
@@ -1283,9 +1354,31 @@ const char* finishFullOta(const FullOtaFinish& f, bool writeSystem, char* errbuf
     return nullptr;
 }
 
+// Holds the CPU at full speed and blocks automatic light sleep while a
+// download runs. With tickless idle the chip could otherwise doze
+// between TCP segments and the transfer slowed down enough to hit the
+// read timeout. Released when the task returns (on every exit path).
+struct DownloadPmLock {
+    esp_pm_lock_handle_t cpu = nullptr;
+    esp_pm_lock_handle_t awake = nullptr;
+    DownloadPmLock() {
+        if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "ota_cpu", &cpu) == ESP_OK)
+            esp_pm_lock_acquire(cpu);
+        else cpu = nullptr;
+        if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "ota_awake", &awake) == ESP_OK)
+            esp_pm_lock_acquire(awake);
+        else awake = nullptr;
+    }
+    ~DownloadPmLock() {
+        if (cpu)   { esp_pm_lock_release(cpu);   esp_pm_lock_delete(cpu); }
+        if (awake) { esp_pm_lock_release(awake); esp_pm_lock_delete(awake); }
+    }
+};
+
 void pullFullTask(void* arg) {
     PullParams* p = (PullParams*)arg;
     FullOtaState state;
+    DownloadPmLock* pmLock = new DownloadPmLock();
 
     vTaskDelay(pdMS_TO_TICKS(50));
     esp_err_t wdt_rc = setTaskWdtTimeout(60);
@@ -1303,6 +1396,7 @@ void pullFullTask(void* arg) {
         setTaskWdtTimeout(5);
         if (state.bl_buf) free(state.bl_buf);
         if (state.pt_buf) free(state.pt_buf);
+        delete pmLock;
         delete p;
         vTaskDelete(nullptr);
         return;
@@ -1318,6 +1412,7 @@ void pullFullTask(void* arg) {
         g_pullRunning = false;
         setTaskWdtTimeout(5);
         free(state.bl_buf); free(state.pt_buf);
+        delete pmLock;
         delete p;
         vTaskDelete(nullptr);
         return;
@@ -1333,39 +1428,85 @@ void pullFullTask(void* arg) {
         g_pullRunning = false;
         setTaskWdtTimeout(5);
         free(state.bl_buf); free(state.pt_buf);
+        delete pmLock;
         delete p;
         vTaskDelete(nullptr);
     };
 
-    if (!WiFi.isConnected()) { fail("WiFi not connected"); return; }
+    // Stream the download. A transient failure (connection dropped,
+    // read stalled, 5xx) is retried with "Range: bytes=<offset>-" so the
+    // bytes already hashed and written are not fetched again. Each
+    // attempt starts again from the original URL: GitHub's signed
+    // redirect targets expire after a few minutes.
+    char rangeHdr[40];
+    const char* hkeys[] = { "User-Agent", "Range" };
+    const char* hvals[] = { "ezos-ota", rangeHdr };
+    char lastErr[80] = {0};
+    bool done = false;
+    for (int attempt = 0; attempt < FULL_MAX_ATTEMPTS && !done; ++attempt) {
+        if (attempt > 0) {
+            uint32_t wait = FULL_BACKOFF_MS[attempt - 1];
+            char msg[128];
+            snprintf(msg, sizeof(msg), "%s; retry %d of %d",
+                     lastErr, attempt, FULL_MAX_ATTEMPTS - 1);
+            LOG("OTA", "%s in %u ms (at %u bytes)", msg, (unsigned)wait,
+                (unsigned)state.stream_offset);
+            postProgress("retry", state.stream_offset, msg);
+            vTaskDelay(pdMS_TO_TICKS(wait));
+            // Give a dropped WiFi link up to 30 s to come back.
+            for (int i = 0; i < 60 && !WiFi.isConnected(); ++i) {
+                vTaskDelay(pdMS_TO_TICKS(500));
+            }
+        }
+        if (!WiFi.isConnected()) {
+            snprintf(lastErr, sizeof(lastErr), "WiFi not connected");
+            continue;
+        }
 
-    // Stream the download
-    const char* hkeys[] = { "User-Agent" };
-    const char* hvals[] = { "ezos-ota" };
-    http_client::Request req;
-    req.url           = p->url.c_str();
-    req.method        = http_client::METHOD_GET;
-    req.header_keys   = hkeys;
-    req.header_vals   = hvals;
-    req.header_count  = 1;
-    req.timeout_ms    = 120000;  // full image is larger
-    req.max_redirects = http_client::MAX_REDIRECTS;
+        http_client::Request req;
+        req.url           = p->url.c_str();
+        req.method        = http_client::METHOD_GET;
+        req.header_keys   = hkeys;
+        req.header_vals   = hvals;
+        req.header_count  = 1;
+        if (state.stream_offset > 0) {
+            snprintf(rangeHdr, sizeof(rangeHdr), "bytes=%u-", (unsigned)state.stream_offset);
+            req.header_count = 2;
+        }
+        req.timeout_ms      = 30000;   // connect + redirects + headers
+        req.idle_timeout_ms = FULL_IDLE_TIMEOUT_MS;
+        req.max_redirects   = http_client::MAX_REDIRECTS;
 
-    http_client::Response resp;
-    http_client::fetch_streaming(req, fullOnHeaders, fullOnChunk,
-                                 &state, resp);
+        if (attempt == 0) postProgress("connect", 0, nullptr);
+        state.error[0] = '\0';
+        http_client::Response resp;
+        http_client::fetch_streaming(req, fullOnHeaders, fullOnChunk,
+                                     &state, resp);
+        LOG("OTA", "attempt %d: ok=%d at %u/%u, internal heap free=%u largest=%u",
+            attempt + 1, (int)resp.ok, (unsigned)state.stream_offset,
+            (unsigned)state.total_size,
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 
-    if (!resp.ok) {
-        const char* msg = state.error[0] ? state.error
-                          : (resp.error[0] ? resp.error : "fetch failed");
+        if (resp.ok && state.total_size > 0 && state.stream_offset == state.total_size) {
+            done = true;
+        } else {
+            const char* msg = state.error[0] ? state.error
+                              : (resp.error[0] ? resp.error
+                                 : (resp.ok ? "short read" : "fetch failed"));
+            strncpy(lastErr, msg, sizeof(lastErr) - 1);
+            lastErr[sizeof(lastErr) - 1] = '\0';
+        }
         http_client::response_free(resp);
-        fail(msg);
-        return;
+        if (!done && state.fatal) break;
     }
-    http_client::response_free(resp);
 
-    if (state.stream_offset != state.total_size) {
-        fail("short read");
+    if (!done) {
+        char msg[128];
+        if (state.fatal) snprintf(msg, sizeof(msg), "%s", lastErr);
+        else snprintf(msg, sizeof(msg), "%s (gave up after %d attempts)",
+                      lastErr, FULL_MAX_ATTEMPTS);
+        fail(msg);
         return;
     }
 
@@ -1402,6 +1543,7 @@ void pullFullTask(void* arg) {
         postConfirmNeeded(*fin);
         g_pullRunning = false;
         setTaskWdtTimeout(5);
+        delete pmLock;
         delete p;
         vTaskDelete(nullptr);
         return;
@@ -1421,6 +1563,7 @@ void pullFullTask(void* arg) {
     setTaskWdtTimeout(5);
     free(state.bl_buf);
     free(state.pt_buf);
+    delete pmLock;
     delete p;
     vTaskDelete(nullptr);
 }

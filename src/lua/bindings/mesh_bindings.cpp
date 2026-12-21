@@ -1810,6 +1810,57 @@ LUA_FUNCTION(l_mesh_set_announce_interval) {
     return 0;
 }
 
+// @lua ez.mesh.wire_time() -> integer
+// @brief Next timestamp to put on air (DM, channel message, REQ tag)
+// @description Strictly increasing and unique per call, also across
+// reboots (a high-water mark is kept in NVS). In "clock" mode it is the
+// wall clock when set and plausible (2024..2037), else an estimate from
+// the last boot or from signed peer adverts; in "counter" mode a plain
+// counter. ADVERTs draw from the same sequence. Returns 0 only when the
+// 32-bit range is exhausted or mesh is not initialised.
+// @return Unix-style seconds, or a counter value in "counter" mode
+// @example
+// local ts = ez.mesh.wire_time()
+// @end
+LUA_FUNCTION(l_mesh_wire_time) {
+    lua_pushinteger(L, mesh ? (lua_Integer)mesh->nextWireTime() : 0);
+    return 1;
+}
+
+// @lua ez.mesh.set_time_mode(mode) -> boolean
+// @brief Choose the on-air timestamp source: "clock" or "counter"
+// @description "clock" (default) uses the wall clock with fallbacks;
+// "counter" never reads any clock. Both rise strictly across reboots,
+// because stock MeshCore drops adverts whose timestamp is not newer than
+// the last one it saw. Not persisted here: boot.lua applies pref
+// `mesh_time`.
+// @param mode "clock" or "counter"
+// @return true when the mode was recognised and applied
+// @example
+// ez.mesh.set_time_mode("counter")
+// @end
+LUA_FUNCTION(l_mesh_set_time_mode) {
+    LUA_CHECK_ARGC(L, 1);
+    const char* m = luaL_checkstring(L, 1);
+    bool ok = mesh && (strcmp(m, "clock") == 0 || strcmp(m, "counter") == 0);
+    if (ok) {
+        mesh->setWireClockMode(strcmp(m, "counter") == 0 ? wireclock::Mode::Counter
+                                                          : wireclock::Mode::Clock);
+    }
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+// @lua ez.mesh.get_time_mode() -> string, integer
+// @brief Current on-air timestamp mode and the last value handed out
+// @return "clock" or "counter", and the last on-air timestamp (0 if none since boot)
+LUA_FUNCTION(l_mesh_get_time_mode) {
+    bool counter = mesh && mesh->getWireClockMode() == wireclock::Mode::Counter;
+    lua_pushstring(L, counter ? "counter" : "clock");
+    lua_pushinteger(L, mesh ? (lua_Integer)mesh->getLastWireTime() : 0);
+    return 2;
+}
+
 // @lua ez.mesh.get_announce_interval() -> integer
 // @brief Get current auto-announce interval
 // @description Returns the current auto-announce interval setting.
@@ -1882,6 +1933,9 @@ static const luaL_Reg mesh_funcs[] = {
     {"get_path_check",       l_mesh_get_path_check},
     // Auto-announce interval setting
     {"set_announce_interval", l_mesh_set_announce_interval},
+    {"wire_time",            l_mesh_wire_time},
+    {"set_time_mode",        l_mesh_set_time_mode},
+    {"get_time_mode",        l_mesh_get_time_mode},
     {"set_path_hash_size",  l_mesh_set_path_hash_size},
     {"get_path_hash_size",  l_mesh_get_path_hash_size},
     {"set_default_scope",   l_mesh_set_default_scope},

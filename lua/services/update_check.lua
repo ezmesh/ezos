@@ -280,6 +280,9 @@ end
 --- @function tick(force)
 function M.tick(force)
     if running or not M.enabled() then return end
+    -- Never compete with an install for RAM and the TLS stack.
+    local okm, umode = pcall(require, "services.update_mode")
+    if okm and umode.is_active and umode.is_active() then return end
     if not (ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected()) then
         return
     end

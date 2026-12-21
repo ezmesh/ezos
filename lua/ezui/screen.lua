@@ -437,8 +437,10 @@ function screen.update_status()
     local nid = (radio_ok and ez.mesh.get_short_id) and ez.mesh.get_short_id() or nil
     if nid ~= s.node_id then s.node_id = nid; changed = true end
 
-    -- WiFi: show bars only while connected. Map RSSI (dBm) to 0..3:
-    --   better than -60 → 3, better than -70 → 2, connected → 1, else nothing.
+    -- WiFi: nil while the radio is off or idle (indicator hidden), 0 while a
+    -- connection attempt is running (drawn muted), 1..3 once connected,
+    -- from RSSI: better than -60 dBm -> 3, better than -70 -> 2, else 1.
+    -- Read here, once per status tick, never from the draw path.
     local wifi_bars = nil
     if ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected() then
         local rssi = ez.wifi.get_rssi and ez.wifi.get_rssi() or 0
@@ -446,6 +448,8 @@ function screen.update_status()
         elseif rssi > -70 then wifi_bars = 2
         else                   wifi_bars = 1
         end
+    elseif ez.wifi and ez.wifi.get_status and ez.wifi.get_status() == "connecting" then
+        wifi_bars = 0
     end
     if wifi_bars ~= s.wifi_bars then s.wifi_bars = wifi_bars; changed = true end
 
@@ -491,6 +495,10 @@ function screen.update_status()
     if repeating.active then
         local count = repeating.relayed > 999 and "999+" or tostring(repeating.relayed)
         power_tag = (power_tag and power_tag .. " " or "") .. "R" .. count
+    end
+    -- WiFi remote-control listener (issue #320) must always be visible.
+    if ez.remote and ez.remote.wifi_active() then
+        power_tag = (power_tag and power_tag .. " " or "") .. "RC"
     end
     if power_tag ~= s.power_tag then s.power_tag = power_tag; changed = true end
 

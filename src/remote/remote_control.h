@@ -55,8 +55,17 @@ public:
     // Called from main loop to process incoming serial commands
     void update();
 
+    // True while a command that arrived over WiFi is being handled. The
+    // ez.remote bindings use it to refuse security changes from a WiFi
+    // session (enable, pairing, host list).
+    bool inWifiCommand() const { return _toWifi; }
+
 private:
     RemoteControl() = default;
+
+    void updateFrameWait();
+    void pollUsb();
+    void pollWifi();
 
     // Command handlers
     void processCommand(uint8_t cmd, const uint8_t* payload, uint16_t len);
@@ -82,6 +91,15 @@ private:
     static constexpr uint32_t FRAME_WAIT_TIMEOUT_MS = 2000;
 
     RequestParser _parser;
+    // WiFi requests get their own parser and payload buffer so a USB frame
+    // in flight is never overwritten. _toWifi routes sendResponse() to the
+    // WiFi session while a WiFi command runs; _frameToWifi remembers it
+    // for a frame capture that completes in a later update().
+    RequestParser _wifiParser;
+    uint8_t* _wifiPayload = nullptr;
+    bool _toWifi = false;
+    bool _frameToWifi = false;
+    uint32_t _wifiSession = 0;
     // Lazily allocated in PSRAM on first use. Used to be a 16 KiB
     // inline array which sat in internal DRAM forever -- that's
     // 5% of the chip's total internal RAM dedicated to a buffer

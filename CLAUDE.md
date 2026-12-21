@@ -546,6 +546,17 @@ terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
 Settings -> Accessibility from anywhere. Remote-injected keys pass
 the trackball/touch gates, which is the documented USB recovery path.
 
+### Top-bar Wi-Fi indicator
+
+`screen.update_status()` (the once-per-second status tick, never the draw
+path) sets `screen.status.wifi_bars`: `nil` hides the glyph (radio off or
+idle), `0` means a connection attempt is running (`ez.wifi.get_status() ==
+"connecting"`), `1..3` means connected, from RSSI (> -60 dBm = 3, > -70 = 2,
+else 1). `dl.wifi(d, x, y, level)` draws the 14 x 10 px glyph (dot + two
+stepped arcs): lit parts in `TEXT`, unlit in `LINE`; level 0 draws all in
+`MUTED`. It sits left of the power tag / GPS / LIVE labels and right of the
+mesh count in `dl.draw_top_bar`.
+
 ### Power policy
 
 `services/power` polls `ez.system.get_battery_percent()` every 30 s and
@@ -901,6 +912,7 @@ cd tools/remote && pip install pyserial pillow
 | `--monitor` | Real-time log stream |
 | `-e "<lua>"` | Execute Lua, returns JSON |
 | `-f script.lua` | Execute Lua file |
+| `--ip <addr>` | Use the paired WiFi remote instead of a serial port (see below) |
 
 ### Picking a capture mode
 
@@ -965,6 +977,39 @@ python ez_remote.py /dev/ttyACM0 -e \
 | `0x09` | WRITE_FILE | `[path_len:2][path][data]` |
 | `0x0A` | READ_FILE | `[path_len:2][path][offset:4][length:4]` |
 | `0x0B` | WRITE_AT | `[path_len:2][path][offset:4][data]` |
+
+### Remote control over WiFi (issue #320)
+
+The same command set runs over TCP port 5003 once the user turns it on
+in Settings > Remote control (`lua/screens/settings/remote_wifi.lua`,
+`services/remote_wifi`, bindings `ez.remote.*` in
+`src/lua/bindings/remote_bindings.cpp`). Host side: `ez_remote.py --ip
+<addr>` (or `EZ_REMOTE_PORT=<addr>` / `tcp:host[:port]` for the pytest
+harness), pairing with `--pair`, host key `~/.config/ezremote/key.json`
+(`--keygen`, `--key-file`); transport in `tools/remote/ez_remote_wifi.py`.
+
+- Wire format: `src/remote/wifi_proto.{h,cpp}` (pure, fuzzed by
+  `tools/fuzz/fuzz_remote_wifi.cpp`, host tests
+  `sh tools/tests/remote_wifi/run.sh` incl. Python known-answer vectors).
+  Records `[len:2][body]`; cleartext HELLOs carry the host / device
+  Ed25519 pubkeys and 16-byte nonces; keys = SHA-256("ezremote-v1" ||
+  MeshCore ECDH || pubs || nonces), split c2s / s2c; then AES-128-GCM
+  records, nonce = direction || per-direction counter, AAD = length.
+  The decrypted stream is the USB byte stream. Pairing: sealed "PAIR",
+  6-digit `confirmCode()` accepted on the device, reply "OK" / "NO".
+- Device: `src/remote/wifi_remote.{h,cpp}`, all on the loop task,
+  serviced from `RemoteControl::update()`. WiFi requests have their own
+  parser and payload buffer; `sendResponse()` goes to the session while
+  `_toWifi` is set; responses are queued in PSRAM and sealed 4 KiB at a
+  time into non-blocking `send()`, so screenshots don't block the loop.
+- Policy: off at boot (not persisted), pref `rc_idle_min` (default 30)
+  auto-off, off on WiFi disconnect / SSID or IP change, IPv4 private and
+  link-local peers only, one client, unknown keys / bad records / slow
+  handshakes closed silently, 5 failures = 60 s lockout. Paired hosts
+  (<= 4) in NVS namespace `ezremote`, blob `hosts`. Needs an unlocked
+  identity (ECDH). `ez.remote` calls that change security state error
+  inside a WiFi-originated command (`RemoteControl::inWifiCommand()`).
+  Status bar shows `RC` while listening. No mDNS.
 
 ### Fuzzing (`tools/fuzz/`)
 
@@ -1112,6 +1157,31 @@ chip descriptor with the `region_protected` OS hook cleared
 on both cores and trip the interrupt watchdog.
 Trust flows from the signature, not TLS -- `setInsecure()` is used and
 SHA-256 is re-checked against the manifest while writing.
+
+Download robustness (`pullFullTask` in `ota_bindings.cpp`):
+- The body read uses `Request.idle_timeout_ms` (30 s without a byte),
+  not a total deadline. The old 120 s total timeout cut every download
+  slower than ~30 KB/s at 2.3-2.5 MB with "body read failed" and a TCP
+  RST from the device.
+- Up to 6 attempts with 2/4/8/16/30 s backoff, waiting up to 30 s for
+  WiFi. A retry starts again at the original URL (GitHub's signed
+  redirect targets expire) with `Range: bytes=<stream_offset>-`; a 206
+  is accepted only if its `Content-Range` starts at that offset with the
+  same total, so the running SHA-256 and the flash writes stay
+  contiguous. A 200 to a resume restarts from byte 0. Flash errors,
+  4xx and range mismatches are not retried. Progress phases: `connect`,
+  `start`, `write`, `retry` (with `error` = reason and attempt), then
+  `end` / `confirm` / `error`.
+- The task holds esp_pm `CPU_FREQ_MAX` and `NO_LIGHT_SLEEP` locks.
+- mbedTLS allocates from PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC` in
+  `sdkconfig.defaults`): internal RAM is ~35 KB free after boot, too
+  little for the 2 x 16 KB TLS record buffers next to WiFi and lwIP.
+- `services/update_mode` (called by the firmware screen before
+  `apply_full_url`): closes every screen between the root and the
+  update screen, stops the audio engine, turns off display DMA flushing
+  (internal bounce buffers), holds the `ota` wakelock and runs a full
+  GC. `leave()` on error/cancel restores DMA and the wakelock; closed
+  screens stay closed. LoRa RX keeps running (its buffers are static).
 
 **Setup ceremony** (once per project):
 
@@ -2022,6 +2092,28 @@ Route types: `TRANSPORT_FLOOD`=0x00, `FLOOD`=0x01, `DIRECT`=0x02,
 - 32: timestamp (4 LE).
 - 36: Ed25519 signature (64).
 - 100: app data (up to 32) -- name, location, metadata.
+
+### On-air timestamps (`src/mesh/wire_clock.h`)
+
+Every timestamp we put on air -- ADVERT timestamp, DM / GRP_TXT
+plaintext timestamp, ezOS REQ tags -- comes from one source:
+`MeshCore::nextWireTime()`, exposed to Lua as `ez.mesh.wire_time()`.
+Never send `ez.system.get_time_unix()` directly: it is 0 until the clock
+is set, and stock MeshCore (`BaseChatMesh::onAdvertRecv`) drops an
+ADVERT whose timestamp is <= the last one stored for that key, while
+our DM replay floor drops repeats. Values are strictly increasing and
+unique per call, also across reboots. "clock" mode (default) uses
+`max(last + 1, estimate)`: the wall clock if 2024..2037, else the
+persisted mark + uptime, or the newest signature-verified peer ADVERT
+timestamp + time since heard (peers more than a day ahead of our own
+estimate are ignored). "counter" mode is `last + 1` only. Pref
+`mesh_time` = `clock`|`counter` (Settings > Radio), applied by
+`ez.mesh.set_time_mode`. The high-water mark is NVS `wire_ts_hw` in
+namespace `meshcore`, reserved 900 ahead, so it is written about once
+per boot and once per 900 values/seconds; a reboot can jump forward by
+up to 900. A fresh device starts at 1000000 to clear the uptime-based
+ADVERT timestamps older firmware sent. Host test:
+`sh tools/tests/wire_clock/run.sh` (PR CI).
 
 **Signature is computed over**: `[pub_key:32][timestamp:4][app_data:variable]`.
 

@@ -18,6 +18,7 @@ local dialog = require("ezui.dialog")
 local whats_new = require("screens.settings.whats_new")
 local screen_mod = require("ezui.screen")
 local update_check = require("services.update_check")
+local update_mode = require("services.update_mode")
 
 local FirmwareUpdate = { title = "Firmware Update" }
 
@@ -123,6 +124,7 @@ function FirmwareUpdate:on_enter()
     if not self._sub then
         self._sub = ez.bus.subscribe("ota/progress", function(_topic, data)
             if type(data) ~= "table" then return end
+            if data.phase == "error" then update_mode.leave() end
             self:set_state({
                 progress_phase = data.phase,
                 progress_bytes = data.bytes or 0,
@@ -160,20 +162,29 @@ local function install(self)
         })
         return
     end
+    -- Show the busy state (and hide the Install button) right away; the
+    -- update-mode cleanup and the task start run one frame later, after
+    -- this state has been drawn.
     self:set_state({
         installing     = true,
         progress_phase = "start",
         progress_bytes = 0,
         progress_error = nil,
     })
-    local res = ez.ota.apply_full_url(m.full_bin_url, m.full_sha256)
-    if not res.ok then
-        self:set_state({
-            installing     = false,
-            progress_phase = "error",
-            progress_error = res.error or "failed to start",
-        })
-    end
+    local me = self
+    spawn(function()
+        defer()
+        update_mode.enter(me)
+        local res = ez.ota.apply_full_url(m.full_bin_url, m.full_sha256)
+        if not res.ok then
+            update_mode.leave()
+            me:set_state({
+                installing     = false,
+                progress_phase = "error",
+                progress_error = res.error or "failed to start",
+            })
+        end
+    end)
 end
 
 local function status_section(state)
@@ -270,8 +281,10 @@ end
 local function confirm_system(self, choice)
     local res = ez.ota.confirm_system_write(choice)
     if choice == "cancel" then
+        update_mode.leave()
         self:set_state({ installing = false, progress_phase = nil })
     elseif not res.ok then
+        update_mode.leave()
         self:set_state({
             installing     = false,
             progress_phase = "error",
@@ -374,12 +387,19 @@ local function progress_section(state)
         nodes[#nodes + 1] = ui.padding({ 8, 8, 2, 8 },
             ui.progress(frac, { height = 10 }))
         local label = (phase == "write") and "Downloading and writing: "
+            or (phase == "connect") and "Connecting... "
+            or (phase == "retry") and "Connection lost, retrying: "
             or "Preparing update... "
         nodes[#nodes + 1] = ui.padding({ 2, 8, 4, 8 },
             ui.text_widget(label ..
                 format_bytes(state.progress_bytes) ..
                 (total > 0 and (" / " .. format_bytes(total)) or ""),
                 { color = "TEXT_MUTED", font = "ark12" }))
+        if phase == "retry" and state.progress_error then
+            nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
+                ui.text_widget(state.progress_error,
+                    { wrap = true, color = "AMBER", font = "ark12" }))
+        end
         nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_widget("Updating. The device may respond slowly; " ..
                 "keep it powered until it finishes.",
