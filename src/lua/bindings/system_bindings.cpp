@@ -1087,8 +1087,10 @@ LUA_FUNCTION(l_system_get_firmware_info) {
 // @brief Let the CPU drop to 80 MHz while the main loop idles
 // @description On (the default), the loop runs at 240 MHz while it reads
 // input, draws or runs a continuous screen and for 500 ms after, and drops
-// to 80 MHz before it blocks waiting for the next deadline. Off keeps
-// 240 MHz. Peripheral clocks (SPI, I2C, UART, USB, WiFi) do not change.
+// to 80 MHz before it blocks waiting for the next deadline. The switch
+// goes through esp_pm dynamic frequency scaling (max clock 240 or 80, min
+// 80): any core idles at 80 MHz either way. Off keeps the max at 240 MHz.
+// Peripheral clocks (SPI, I2C, UART, USB, WiFi) do not change.
 // services.power applies the `cpu_idle_low` pref through this at boot.
 // @param on  true to scale the clock, false to pin 240 MHz
 // @example

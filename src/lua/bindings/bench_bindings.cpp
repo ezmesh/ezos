@@ -27,6 +27,8 @@
 // @end
 
 #include "bench_bindings.h"
+#include "esp_pm.h"
+#include <stdio.h>
 #include "../lua_bindings.h"
 #include "../../loop_pacer.h"
 #include "esp_timer.h"
@@ -432,7 +434,7 @@ static uint32_t idleRunTime(int core) {
 // under an hour.
 // @param reset  true to reset the counters after reading
 // @return { window_ms, passes, passes_per_s, waits, busy_ms, waited_ms,
-//   lua_passes, sleeps, slept_pct, ls_block_usb/wifi/radio/pin, ls_last_pin, wake_timer/gpio/other, sleep_asked_ms, scaling, low_clock_pct, clock_switches, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing }
+//   lua_passes, sleeps, slept_pct, ls_block_usb/wifi/radio/pin, ls_last_pin, wake_timer/gpio/other, sleep_asked_ms, scaling, low_clock_pct, clock_switches, pm_errors, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing }
 // @end
 LUA_FUNCTION(l_bench_loop_stats) {
     bool reset = lua_toboolean(L, 1);
@@ -463,6 +465,7 @@ LUA_FUNCTION(l_bench_loop_stats) {
     lua_pushboolean(L, loop_pacer::scaling()); lua_setfield(L, -2, "scaling");
     lua_pushnumber(L, 100.0 * double(st.low_us) / windowUs); lua_setfield(L, -2, "low_clock_pct");
     lua_pushinteger(L, st.switches); lua_setfield(L, -2, "clock_switches");
+    lua_pushinteger(L, st.pm_errors); lua_setfield(L, -2, "pm_errors");
     lua_pushinteger(L, st.sleeps); lua_setfield(L, -2, "sleeps");
     lua_pushinteger(L, st.ls_usb); lua_setfield(L, -2, "ls_block_usb");
     lua_pushinteger(L, st.ls_wifi); lua_setfield(L, -2, "ls_block_wifi");
@@ -520,7 +523,30 @@ LUA_FUNCTION(l_bench_light_sleep_ignore_usb) {
     return 0;
 }
 
+// @lua ez.bench.pm_dump() -> string
+// @brief esp_pm lock and time-in-mode report (test-only)
+// @description Text from esp_pm_dump_locks(): every power-management lock
+// with its holder count and, with CONFIG_PM_PROFILING, how long the chip
+// spent in each mode (CPU_MAX / APB_MAX / APB_MIN / sleep) since boot.
+// @return The report, or an error string if it could not be captured
+// @end
+LUA_FUNCTION(l_bench_pm_dump) {
+    char* buf = nullptr;
+    size_t len = 0;
+    FILE* f = open_memstream(&buf, &len);
+    if (!f) {
+        lua_pushstring(L, "open_memstream failed");
+        return 1;
+    }
+    esp_pm_dump_locks(f);
+    fclose(f);
+    lua_pushlstring(L, buf ? buf : "", len);
+    free(buf);
+    return 1;
+}
+
 static const luaL_Reg bench_funcs[] = {
+    {"pm_dump",      l_bench_pm_dump},
     {"light_sleep_ignore_usb", l_bench_light_sleep_ignore_usb},
     {"micros",       l_bench_micros},
     {"loop_stats",   l_bench_loop_stats},

@@ -46,6 +46,13 @@ set. `heltec_v3_home` stays on plain `framework = arduino`.
   bootloader really changed. The first OTA from a pre-#309 build does
   report `bootloader_differs` (same layout, new IDF build); "keep" is
   fine. The partition table is unchanged.
+- `CONFIG_PM_ENABLE` is on (step 2): `loop_pacer::begin()` calls
+  `esp_pm_configure()` with min 80 MHz, so APB stays 80 MHz and no
+  driver needs an APB lock; the pacer moves the max between 240 and 80
+  instead of calling `setCpuFrequencyMhz()` (don't call that: it
+  bypasses esp_pm). `ez.bench.pm_dump()` returns `esp_pm_dump_locks()`
+  with time-in-mode (`CONFIG_PM_PROFILING`). Known lock holder: the I2S
+  driver keeps an APB_FREQ_MAX lock while its channel is enabled.
 - A clean build takes ~5 minutes on 12 cores (IDF + Arduino from
   source); incremental builds only recompile what changed.
 
