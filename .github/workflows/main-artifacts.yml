@@ -198,6 +198,9 @@ jobs:
           # Devices download this zlib-compressed copy and inflate it
           # while writing (ez.ota.apply_full_url).
           python tools/ota/compress_image.py artifacts/firmware-full.bin artifacts/firmware-full.bin.zz
+          # The home node streams this copy through the ROM tinfl
+          # (src/home/home_ota.cpp) and falls back to home-firmware.bin.
+          python tools/ota/compress_image.py artifacts/home-firmware.bin artifacts/home-firmware.bin.zz
 
       - name: Build unsigned manifest
         env:
@@ -235,6 +238,9 @@ jobs:
               'home_size': os.path.getsize('artifacts/home-firmware.bin'),
               'home_sha256': digest('artifacts/home-firmware.bin'),
               'home_bin_url': f'{base}/home-firmware.bin',
+              'home_z_size': os.path.getsize('artifacts/home-firmware.bin.zz'),
+              'home_z_sha256': digest('artifacts/home-firmware.bin.zz'),
+              'home_z_url': f'{base}/home-firmware.bin.zz',
           }
           with open('artifacts/manifest.json', 'w') as f:
               json.dump(m, f, sort_keys=True, separators=(',', ':'))
@@ -359,6 +365,7 @@ jobs:
           - firmware-full.bin -- bootloader + partitions + app for fresh flashing
           - firmware-full.bin.zz -- the same image zlib-compressed, for on-device updates
           - home-firmware.bin -- Heltec V3 home node application image (OTA)
+          - home-firmware.bin.zz -- the same image zlib-compressed, for home node updates
           - manifest.json + manifest.json.sig -- consumed by the on-device firmware-update screen
           EOF
 
@@ -380,7 +387,7 @@ jobs:
           # rejects a stale binary -- never an accepted mismatch.
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/home-firmware.bin.zz artifacts/versions.json
             gh release upload "$TAG" --clobber \
               artifacts/manifest.json artifacts/manifest.json.sig
             gh release edit "$TAG" \
@@ -390,7 +397,7 @@ jobs:
               --latest
           else
             gh release create "$TAG" \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json \
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/home-firmware.bin.zz artifacts/versions.json \
               artifacts/manifest.json artifacts/manifest.json.sig \
               --title "ezOS v${VERSION}" \
               --notes-file "$NOTES_FILE" \
