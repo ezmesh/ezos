@@ -1,5 +1,8 @@
--- Settings > Storage: flash and SD totals, a per-category breakdown
--- (services/storage_usage) and actions to clear DM or channel history.
+-- Settings > Storage: an overview of every storage and memory pool with
+-- percentages (app slot, LittleFS, SD, NVS, internal RAM, PSRAM, Lua
+-- heap), the per-category and per-directory flash breakdown
+-- (services/storage_usage), and actions to clear the cache or DM /
+-- channel history.
 
 local ui = require("ezui")
 local usage = require("services.storage_usage")
@@ -15,9 +18,59 @@ local function muted(text)
         ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 end
 
--- Read-only (non-focusable) so trackball focus lands on the actions.
+-- Focusable rows without an action: the scroll view follows focus, so
+-- non-focusable info rows above the first action could never be
+-- scrolled into view with the keyboard or trackball.
 local function row(label, value)
-    return ui.info_row({ title = label, subtitle = value })
+    return ui.list_item({ title = label, subtitle = value })
+end
+
+local fmt, pct = usage.fmt, usage.pct
+
+-- "<used> of <total> (NN%)" for a used/total pair.
+local function of(used, total)
+    return fmt(used) .. " of " .. fmt(total) .. "  (" .. pct(used, total) .. ")"
+end
+
+-- Heap pools: show used share, free bytes and the largest free block
+-- (fragmentation decides whether a big allocation still fits).
+local function heap_row(label, h)
+    if not h or not h.total or h.total == 0 then return row(label, "n/a") end
+    local used = h.total - h.free
+    return row(label, fmt(h.free) .. " free of " .. fmt(h.total)
+        .. "  (" .. pct(used, h.total) .. " used), largest " .. fmt(h.largest))
+end
+
+local function overview_rows(out, res)
+    local m = res.mem or {}
+    out[#out + 1] = ui.section_label("Overview")
+    local app = m.app or {}
+    if app.slot_size and (app.image_size or 0) > 0 then
+        out[#out + 1] = row("Firmware (" .. (app.label or "app") .. ")",
+            of(app.image_size, app.slot_size))
+    end
+    out[#out + 1] = row("Flash files (LittleFS)", of(res.flash.used, res.flash.total))
+    if res.sd then
+        out[#out + 1] = row("SD card", of(res.sd.used, res.sd.total))
+    end
+    if m.nvs then
+        out[#out + 1] = row("Settings store (NVS)", string.format(
+            "%d of %d entries  (%s)", m.nvs.used, m.nvs.total, pct(m.nvs.used, m.nvs.total)))
+    end
+    out[#out + 1] = heap_row("Internal RAM", m.internal)
+    out[#out + 1] = heap_row("PSRAM", m.psram)
+    if m.lua_heap then out[#out + 1] = row("Lua heap", fmt(m.lua_heap)) end
+end
+
+-- Top-level directories by size, biggest first (at most `max`).
+local function dir_rows(out, t, max)
+    local list = {}
+    for d, v in pairs(t.dirs or {}) do list[#list + 1] = { d, v } end
+    table.sort(list, function(a, b) return a[2] > b[2] end)
+    for i = 1, math.min(#list, max) do
+        out[#out + 1] = row(list[i][1], fmt(list[i][2]) .. "  ("
+            .. pct(list[i][2], t.used) .. ")")
+    end
 end
 
 local function tier_rows(out, title, t)
@@ -38,6 +91,8 @@ local function tier_rows(out, title, t)
             end
         end
     end
+    out[#out + 1] = muted("Largest folders")
+    dir_rows(out, t, 6)
 end
 
 local function confirm_clear(self, title, message, fn)
@@ -57,6 +112,7 @@ function Storage:build(state)
         items[#items + 1] = muted("Measuring storage...")
     end
     if res then
+        overview_rows(items, res)
         tier_rows(items, "Internal flash", res.flash)
         if res.sd then
             tier_rows(items, "SD card", res.sd)
@@ -65,6 +121,20 @@ function Storage:build(state)
             items[#items + 1] = muted("No SD card inserted.")
         end
     end
+
+    local cache_bytes = res and res.flash.dirs[usage.CACHE_DIR] or 0
+    items[#items + 1] = ui.list_item({
+        title = "Clear cache",
+        subtitle = cache_bytes > 0 and (fmt(cache_bytes) .. " in " .. usage.CACHE_DIR)
+            or "Nothing cached",
+        on_press = function()
+            spawn(function()
+                usage.clear_cache(true)
+                usage.scan()
+            end)
+            self:set_state({ scanning = true })
+        end,
+    })
 
     items[#items + 1] = ui.section_label("History")
     items[#items + 1] = muted("Messages are saved encrypted with a key derived "

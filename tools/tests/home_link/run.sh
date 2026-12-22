@@ -16,3 +16,8 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_home_admin.cpp" "$root/src/home/admin_proto.cpp" \
     "$root/src/home/mailbox_store.cpp" -lcrypto -o "${out}_admin"
 "${out}_admin"
+# OTA manifest parsing and version ordering.
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_home_ota.cpp" "$root/src/home/ota_manifest.cpp" \
+    -o "${out}_ota"
+"${out}_ota"

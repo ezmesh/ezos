@@ -532,13 +532,52 @@ local function refresh_one(n, cb)
                     end
                     changed()
                 end
-                if cb then cb(status, body) end
+                M.update_status(function() if cb then cb(status, body) end end, n)
             end, n, false)
             return
         end
         n.status_error = ascii(body)
         changed()
         if cb then cb(status, body) end
+    end, n, false)
+end
+
+--- Ask `target` for its firmware update state (`update` admin command)
+--- and cache it as node.ota: { fw, ch, st, pct, new, err, rb, auto }.
+--- st is idle | checking | uptodate | available | notnewer | downloading
+--- | rebooting | error. Firmware without OTA support leaves node.ota nil.
+--- cb(status, body) when done.
+--- @function update_status(cb, target)
+function M.update_status(cb, target)
+    local n = resolve(target)
+    if not n then if cb then cb(nil, "not paired") end return end
+    send_request("update", function(st, body)
+        if st == M.ST_OK then
+            local text = ascii(body)
+            local t = M.parse_kv(text)
+            -- err= is always last and may contain spaces.
+            t.err = text:match(" err=(.*)$")
+            n.ota = t
+            changed()
+        elseif st ~= nil then
+            n.ota = nil
+            changed()
+        end
+        if cb then cb(st, body) end
+    end, n, false)
+end
+
+--- Owner only: `action` "check" asks the node to fetch the signed release
+--- manifest; "now" also installs the build when it is newer (the node
+--- reboots into it). force = true installs even when not newer.
+--- @function update_firmware(action, cb, target, force)
+function M.update_firmware(action, cb, target, force)
+    local n = resolve(target)
+    if not n then if cb then cb(nil, "not paired") end return end
+    local text = "update " .. (action == "now" and "now" or "check")
+    if force then text = text .. " force" end
+    send_request(text, function(st, body)
+        if cb then cb(st, body) end
     end, n, false)
 end
 
@@ -753,6 +792,14 @@ function M.set_away(away, cb, target)
     end
 end
 
+-- WiFi turned off by services.wifi_power's idle timeout is not "leaving
+-- home": skip the explicit away. Check-ins stop meanwhile, so the node's
+-- own 15-minute timeout still marks us away and starts mailboxing.
+local function wifi_idled()
+    local wp = package.loaded["services.wifi_power"]
+    return wp ~= nil and wp.is_idle_off()
+end
+
 local function heartbeat()
     if #nodes == 0 then return end
     local wifi = lan_ok()
@@ -760,7 +807,7 @@ local function heartbeat()
         if n.role ~= "a" then
             if wifi and n.ip then
                 set_away_one(n, false)
-            elseif was_wifi and not wifi then
+            elseif was_wifi and not wifi and not wifi_idled() then
                 -- Leaving home: say so over the mesh while still in range.
                 -- The node's 15-minute timeout covers the case where this
                 -- is lost.

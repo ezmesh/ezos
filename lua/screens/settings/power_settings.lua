@@ -166,6 +166,22 @@ function PowerSettings:build(state)
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
+    -- ---- WiFi idle power-off (services.wifi_power) ----
+    local wp = require("services.wifi_power")
+    content[#content + 1] = ui.list_item({
+        title    = "WiFi off when idle: " .. wp.label(wp.minutes()),
+        subtitle = "WiFi blocks light sleep. Reconnects when an app needs it.",
+        icon     = "wifi",
+        on_press = function()
+            local cur, nxt = wp.minutes(), wp.CHOICES[1]
+            for i, v in ipairs(wp.CHOICES) do
+                if v == cur then nxt = wp.CHOICES[i % #wp.CHOICES + 1] end
+            end
+            wp.set_minutes(nxt)
+            self:set_state({})
+        end,
+    })
+
     -- ---- Light sleep while idle ----
     content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
         ui.toggle("Light sleep when idle", state.light_sleep, {

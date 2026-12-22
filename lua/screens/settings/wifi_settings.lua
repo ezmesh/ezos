@@ -345,6 +345,23 @@ function WiFi:build(state)
             }))
     end
 
+    -- Idle power-off (services.wifi_power): Enter cycles the choices.
+    local wp = require("services.wifi_power")
+    content[#content + 1] = ui.list_item({
+        title    = "Turn off when idle",
+        subtitle = wp.label(wp.minutes()) ..
+            " -- WiFi off allows light sleep; it reconnects when needed",
+        icon     = "power",
+        on_press = function()
+            local cur, nxt = wp.minutes(), wp.CHOICES[1]
+            for i, v in ipairs(wp.CHOICES) do
+                if v == cur then nxt = wp.CHOICES[i % #wp.CHOICES + 1] end
+            end
+            wp.set_minutes(nxt)
+            self:set_state({})
+        end,
+    })
+
     content[#content + 1] = ui.section_label("Networks",
         state.networks and { count = #state.networks } or nil)
     content[#content + 1] = ui.list_item({
@@ -399,7 +416,13 @@ function WiFi:build(state)
     })
 end
 
+function WiFi:on_enter()
+    -- Opening WiFi settings reconnects after an idle power-off.
+    require("services.wifi_power").need("wifi_screen")
+end
+
 function WiFi:on_exit()
+    require("services.wifi_power").release("wifi_screen")
     -- Cancel an in-flight scan poll so we don't keep ticking after
     -- the user has navigated away.
     if self._scan_timer then

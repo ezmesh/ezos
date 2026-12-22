@@ -42,7 +42,7 @@ local function classify(path, ch_files)
 end
 
 local function new_tier()
-    local t = { by_cat = {}, channels = {} }
+    local t = { by_cat = {}, channels = {}, dirs = {} }
     for _, c in ipairs(M.CATEGORIES) do t.by_cat[c.id] = 0 end
     return t
 end
@@ -60,6 +60,10 @@ local function walk(root, tier, ch_files, tick)
                     local cat, ch = classify(p, ch_files)
                     local size = e.size or 0
                     tier.by_cat[cat] = tier.by_cat[cat] + size
+                    -- Per top-level directory ("/fs/cache", ...); files in
+                    -- the root count under the root itself.
+                    local top = p:match("^(" .. root:gsub("%p", "%%%0") .. "/[^/]+)/") or root
+                    tier.dirs[top] = (tier.dirs[top] or 0) + size
                     if ch then tier.channels[ch] = (tier.channels[ch] or 0) + size end
                 end
                 tick()
@@ -110,12 +114,65 @@ function M.scan()
                     si.total_bytes or 0, si.used_bytes or 0, si.free_bytes or 0
                 walk("/sd", res.sd, ch_files, tick)
             end
+            res.mem = M.memory()
             cache = res
         end)
         running = false
         if not ok then ez.log("[Storage] scan failed: " .. tostring(err)) end
         ez.bus.post("storage/usage", cache)
     end)
+end
+
+--- Directory holding regenerable data. Nothing in ezOS writes here any
+--- more (the Desktop wallpaper cache was removed); kept so old caches
+--- can be measured and cleared.
+M.CACHE_DIR = "/fs/cache"
+
+--- Delete everything under CACHE_DIR, including the directory itself.
+--- Pass yield = true only from a spawn() coroutine: it then defer()s
+--- between files. Returns the number of bytes freed.
+--- @function clear_cache(yield)
+function M.clear_cache(yield)
+    if not ez.storage.exists(M.CACHE_DIR) then return 0 end
+    local can_yield = yield == true
+    local freed = 0
+    local function rm(dir, depth)
+        for _, e in ipairs(ez.storage.list_dir(dir) or {}) do
+            if not e.is_embedded then
+                local p = dir .. "/" .. e.name
+                if e.is_dir then
+                    if depth < MAX_DEPTH then rm(p, depth + 1) end
+                    ez.storage.rmdir(p)
+                else
+                    if ez.storage.remove(p) then freed = freed + (e.size or 0) end
+                    if can_yield then defer() end
+                end
+            end
+        end
+    end
+    rm(M.CACHE_DIR, 0)
+    ez.storage.rmdir(M.CACHE_DIR)
+    if freed > 0 then
+        ez.log("[Storage] Cleared cache: " .. freed .. " bytes")
+    end
+    return freed
+end
+
+--- Memory snapshot from ez.system.get_memory_info() plus the Lua heap
+--- (collectgarbage("count"), bytes). Cheap except for the first call
+--- after boot, which measures the app image once.
+--- @function memory()
+function M.memory()
+    local m = ez.system.get_memory_info and ez.system.get_memory_info() or {}
+    m.lua_heap = math.floor(collectgarbage("count") * 1024)
+    return m
+end
+
+--- Format "used of total (NN%)" for two byte counts.
+--- @function pct(used, total)
+function M.pct(used, total)
+    if not total or total <= 0 then return "--" end
+    return string.format("%d%%", math.floor(used * 100 / total + 0.5))
 end
 
 --- Format a byte count as B / KB / MB / GB (ASCII).

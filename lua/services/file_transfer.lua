@@ -234,6 +234,10 @@ local function fetch_file(xfer_id)
     -- if the AP comes up a second later. Each attempt does a fresh
     -- WiFi.begin() and waits JOIN_TIMEOUT_S / attempts; between
     -- attempts we disconnect so the next begin() re-scans.
+    -- Keeps services.wifi_power's idle timeout away while joining and
+    -- fetching; released on every exit below.
+    local wp = require("services.wifi_power")
+    wp.need("file_rx")
     local up = false
     local attempts = 5
     local per_attempt = math.max(2, math.floor(JOIN_TIMEOUT_S / attempts))
@@ -246,6 +250,7 @@ local function fetch_file(xfer_id)
     end
     if not up then
         ez.wifi.disconnect()
+        wp.release("file_rx")
         rx[xfer_id] = nil
         ez.bus.post("file/error", {
             xfer_id = xfer_id, role = "rx",
@@ -257,6 +262,7 @@ local function fetch_file(xfer_id)
     local gw = ez.wifi.get_gateway()
     if not gw or gw == "0.0.0.0" then
         ez.wifi.disconnect()
+        wp.release("file_rx")
         rx[xfer_id] = nil
         ez.bus.post("file/error", {
             xfer_id = xfer_id, role = "rx",
@@ -277,6 +283,7 @@ local function fetch_file(xfer_id)
 
     local blob = ez.wifi.tcp_fetch_blob(gw, TCP_PORT, r.size, TCP_TIMEOUT_MS)
     ez.wifi.disconnect()
+    wp.release("file_rx")
 
     if not blob then
         rx[xfer_id] = nil

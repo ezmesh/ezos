@@ -73,10 +73,35 @@ local ACK_TIMEOUT_FALLBACK = 15000
 
 -- Estimated ACK wait for a TXT_MSG of `pkt_len` bytes sent direct over
 -- `hops` hops, or flooded.
-local function ack_timeout_for(pkt_len, direct, hops)
+local pending_acks = {}     -- { [id] = { pub_key_hex, text, attempt, sent_at, msg_ref, expected_ack, used_direct, timeout_ms } }
+
+-- Estimated millis() at which the TXT_MSGs we queued so far have left
+-- the radio. A burst of sends queues back to back, so the ACK wait of
+-- each one starts only after the packets ahead of it.
+local tx_free_at = nil
+
+-- `backlog` = earlier unacknowledged messages to the same peer, which it
+-- has to decrypt and answer first.
+local function ack_timeout_for(pkt_len, direct, hops, backlog)
     local cfg = ez.radio and ez.radio.get_config and ez.radio.get_config()
     if not cfg then return ACK_TIMEOUT_FALLBACK end
-    return dm_wire.ack_timeout_ms(dm_wire.airtime_ms(pkt_len, cfg), direct, hops)
+    local air = dm_wire.airtime_ms(pkt_len, cfg)
+    local now = ez.system.millis()
+    local start = now
+    if tx_free_at and tx_free_at - now > 0 then start = tx_free_at end
+    tx_free_at = start + air + dm_wire.TX_GAP_MS
+    local reply_ms = dm_wire.airtime_ms(40, cfg) + dm_wire.REPLY_SLOT_EXTRA_MS
+    return dm_wire.burst_timeout_ms(dm_wire.ack_timeout_ms(air, direct, hops),
+        start - now, backlog, reply_ms)
+end
+
+-- Unacknowledged sends to `pub_key_hex`, not counting `except`.
+local function inflight_to(pub_key_hex, except)
+    local n = 0
+    for _, p in pairs(pending_acks) do
+        if p.pub_key_hex == pub_key_hex and p ~= except then n = n + 1 end
+    end
+    return n
 end
 -- Plaintext history written by firmware before the encrypted store;
 -- migrated into it once and then deleted.
@@ -120,7 +145,6 @@ local return_paths = {}
 -- after expiry falls back to FLOOD, which produces a fresh PATH_RETURN.
 local RETURN_PATH_TTL_MS    = 24 * 3600 * 1000
 local RETURN_PATH_SWEEP_MS  = 15 * 60 * 1000
-local pending_acks = {}     -- { [id] = { pub_key_hex, text, attempt, sent_at, msg_ref, expected_ack, used_direct } }
 -- TXT_MSG packets whose sender pubkey wasn't known at arrival. Retried
 -- when a signature-verified ADVERT or a contact add gives us a matching
 -- pubkey. Caps, TTL, try-once bookkeeping and plaintext validation live
@@ -644,7 +668,7 @@ end
 --   used_direct — true if the packet went out via ROUTE_DIRECT using a
 --                 cached return path; the caller tags pending_acks so
 --                 an ACK timeout can drop the stale path.
-local function transmit(pub_key_hex, text, attempt, wire_ts)
+local function transmit(pub_key_hex, text, attempt, wire_ts, entry)
     local enc = get_enc_key(pub_key_hex)
     if not enc then return false end
     local inner = build_inner(text, attempt, wire_ts)
@@ -656,7 +680,8 @@ local function transmit(pub_key_hex, text, attempt, wire_ts)
     -- same hash with the same key (which it knows from our identity)
     -- and send the 4 bytes back.
     local expected_ack = compute_ack_hash(inner, ez.mesh.get_public_key())
-    return true, expected_ack, used_direct, ack_timeout_for(pkt_len, used_direct, hops)
+    return true, expected_ack, used_direct,
+        ack_timeout_for(pkt_len, used_direct, hops, inflight_to(pub_key_hex, entry))
 end
 
 -- =========================================================================
@@ -1237,7 +1262,7 @@ function dm.init()
                             ez.mesh.send_announce()
                             wait_ms(POST_ADVERT_WAIT_MS)
                         end
-                        local ok, new_ack, direct, tmo = transmit(pk, txt, att, pending_wire_ts)
+                        local ok, new_ack, direct, tmo = transmit(pk, txt, att, pending_wire_ts, entry)
                         -- Time the ACK wait from the actual transmit,
                         -- after any advert gap.
                         entry.sent_at = ez.system.millis()

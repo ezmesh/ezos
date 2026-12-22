@@ -19,6 +19,7 @@
 #include "admin.h"
 #include "companion.h"
 #include "home_config.h"
+#include "home_ota.h"
 #include "lan_link.h"
 #include "mailbox.h"
 
@@ -114,6 +115,22 @@ void drawStatus() {
         return;
     }
 
+    homeota::State ota = homeota::state();
+    if (ota == homeota::State::kDownloading || ota == homeota::State::kRebooting) {
+        oled.drawStr(0, 10, "Firmware update");
+        oled.drawHLine(0, 13, 128);
+        char ver[22];
+        asciiSafe(ver, sizeof(ver), homeota::availableVersion().c_str());
+        oled.drawStr(0, 26, ver);
+        int pct = ota == homeota::State::kRebooting ? 100 : homeota::progress();
+        oled.drawFrame(0, 34, 128, 10);
+        oled.drawBox(2, 36, (124 * pct) / 100, 6);
+        snprintf(line, sizeof(line), ota == homeota::State::kRebooting ? "Done, rebooting" : "%d%%  still repeating", pct);
+        oled.drawStr(0, 58, line);
+        oled.sendBuffer();
+        return;
+    }
+
     char name[22];
     asciiSafe(name, sizeof(name), mesh->getIdentity().getNodeName());
     oled.drawStr(0, 10, name);
@@ -167,7 +184,9 @@ void drawStatus() {
 // pairing code is pending (the code must be readable on the node) and
 // while the radio or mesh failed to start (the error is the only signal).
 void updateOledPower() {
-    bool forceOn = !radioOk || !mesh || homeadmin::pendingCode() >= 0;
+    homeota::State ota = homeota::state();
+    bool forceOn = !radioOk || !mesh || homeadmin::pendingCode() >= 0
+        || ota == homeota::State::kDownloading || ota == homeota::State::kRebooting;
     if (forceOn || digitalRead(PIN_PRG) == LOW) homecfg::noteActivity();
     uint32_t to = homecfg::oledTimeoutS();
     bool want = forceOn || to == 0
@@ -218,6 +237,7 @@ void setup() {
         }
     }
     homecfg::begin(mesh);
+    homeota::begin(mesh != nullptr);
     drawStatus();
 }
 
@@ -231,6 +251,7 @@ void loop() {
     }
 
     homecfg::loop();
+    homeota::loop();
     if (mesh) {
         companion::loop();
         lanlink::loop();

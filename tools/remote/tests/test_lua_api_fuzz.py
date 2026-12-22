@@ -85,7 +85,7 @@ ALLOW: dict[str, set[str]] = {
     },
     "system": {
         "millis", "uptime", "get_battery_percent", "get_battery_voltage",
-        "is_charging", "get_free_heap", "get_free_psram", "get_total_heap",
+        "is_charging", "get_free_heap", "get_free_psram", "get_memory_info", "get_total_heap",
         "get_total_psram", "get_reset_reason", "coredump_status", "get_time",
         "get_time_unix", "get_timezone", "chip_model", "cpu_freq", "gc",
         "gc_step", "get_lua_memory", "is_low_memory", "get_last_error",

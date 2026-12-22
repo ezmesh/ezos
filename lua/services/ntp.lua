@@ -8,7 +8,7 @@
 --   * the on/off toggle,
 --   * the persisted choice (so a reboot resumes whatever the user
 --     trusted last),
---   * boot-time start, gated on WiFi being up first.
+--   * a WiFi watcher that starts SNTP whenever WiFi connects.
 --
 -- Settings → Time → NTP server lets the user pick which preset is
 -- trusted; the choice persists under `ntp_preset` (12 chars,
@@ -66,14 +66,14 @@ function ntp.find_preset(id)
     return nil
 end
 
---- Read the persisted enabled flag. Default OFF: NTP only adjusts the
---- system clock when the user has explicitly opted in, so a fresh
---- device with bad WiFi doesn't end up making periodic outbound calls
---- the user didn't ask for.
+--- Read the persisted enabled flag. Default ON: a device with unset
+--- prefs (fresh flash, NVS reset) must get its clock from WiFi without
+--- the user hunting for a toggle. An explicit "0"/false/0 still turns
+--- it off.
 --- @function is_enabled()
 function ntp.is_enabled()
     local v = ez.storage.get_pref(PREF_ON, nil)
-    if v == nil then return false end
+    if v == nil then return true end
     if type(v) == "boolean" then return v end
     if type(v) == "number"  then return v ~= 0 end
     if type(v) == "string"  then return v == "1" or v == "true" end
@@ -165,33 +165,51 @@ function ntp.stop()
     if ez.ntp and ez.ntp.stop then ez.ntp.stop() end
 end
 
---- Boot helper. Called from boot.lua after WiFi auto-connect: polls
---- the link until it's up (capped at 30 s) and then kicks off NTP.
---- Same shape as the dev-OTA auto-start so the boot path stays
---- predictable.
+local subscribed = false
+
+--- True when SNTP may run: enabled by pref and not suppressed by the
+--- power policy (survival tier stops NTP).
+local function allowed()
+    if not ntp.is_enabled() then return false end
+    local ok, power = pcall(require, "services.power")
+    if ok and power and power.ntp_allowed and not power.ntp_allowed() then
+        return false
+    end
+    return true
+end
+
+--- Start SNTP if allowed. Called on every wifi/connected event (boot,
+--- user enabling WiFi, reconnect after a drop).
+--- @function on_wifi_connected()
+function ntp.on_wifi_connected()
+    if not allowed() then return end
+    if ntp.start_if_enabled() then
+        ez.log("[NTP] started (WiFi connected)")
+    end
+end
+
+--- Subscribe to the wifi/connected bus event so SNTP starts whenever
+--- WiFi connects, not only at boot. Idempotent; no periodic timer. If
+--- WiFi is already up at subscribe time, starts immediately.
+--- @function watch_wifi()
+function ntp.watch_wifi()
+    if subscribed then return end
+    subscribed = true
+    ez.bus.subscribe("wifi/connected", function() ntp.on_wifi_connected() end)
+    if ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected() then
+        ntp.on_wifi_connected()
+    end
+end
+
+--- Boot helper. Called from boot.lua; kept under its old name.
 --- @function kick_after_wifi()
 function ntp.kick_after_wifi()
-    if not ntp.is_enabled() then return end
-    local attempts_left = 15
-    local function try_start()
-        if ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected() then
-            ntp.start_if_enabled()
-            ez.log("[Boot] NTP auto-started")
-            return
-        end
-        attempts_left = attempts_left - 1
-        if attempts_left <= 0 then
-            ez.log("[Boot] NTP: WiFi never came up, skipping")
-            return
-        end
-        ez.system.set_timer(2000, try_start)
-    end
-    ez.system.set_timer(2000, try_start)
+    ntp.watch_wifi()
 end
 
 
 --- @pref ntp_on
---- Boolean, default false; enable network time sync.
+--- Boolean, default true when unset; enable network time sync.
 
 --- @pref ntp_preset
 --- Server preset id, default pool.

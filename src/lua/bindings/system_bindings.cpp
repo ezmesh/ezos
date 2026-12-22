@@ -19,6 +19,8 @@ static ChargingTrend chargingTrend;
 #include <esp_ota_ops.h>
 #include <esp_sleep.h>
 #include <esp_mac.h>
+#include <esp_image_format.h>
+#include <nvs.h>
 #include <LittleFS.h>
 #include <SD.h>
 #include <sys/time.h>
@@ -395,6 +397,83 @@ LUA_FUNCTION(l_system_is_charging) {
 // @end
 LUA_FUNCTION(l_system_get_free_heap) {
     lua_pushinteger(L, ESP.getFreeHeap());
+    return 1;
+}
+
+namespace {
+void set_int(lua_State* L, const char* k, lua_Integer v) {
+    lua_pushinteger(L, v);
+    lua_setfield(L, -2, k);
+}
+
+// Push { free, total, largest, min_free } for one heap capability set.
+void push_heap(lua_State* L, uint32_t caps) {
+    lua_newtable(L);
+    set_int(L, "free", heap_caps_get_free_size(caps));
+    set_int(L, "total", heap_caps_get_total_size(caps));
+    set_int(L, "largest", heap_caps_get_largest_free_block(caps));
+    set_int(L, "min_free", heap_caps_get_minimum_free_size(caps));
+}
+
+// Size of the running app image. esp_image_verify walks every segment,
+// so the result is computed once and cached (the image cannot change
+// while it runs).
+uint32_t running_image_size(const esp_partition_t* part) {
+    static uint32_t cached = 0;
+    if (cached || !part) return cached;
+    esp_image_metadata_t meta = {};
+    const esp_partition_pos_t pos = { part->address, part->size };
+    if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &meta) == ESP_OK) {
+        cached = meta.image_len;
+    }
+    return cached;
+}
+}  // namespace
+
+// @lua ez.system.get_memory_info() -> table
+// @brief Memory and flash usage overview for Settings > Storage
+// @description Returns one table with:
+// `internal` and `dma` (internal 8-bit / DMA-capable RAM), `psram` -- each
+// `{ free, total, largest, min_free }` in bytes (`largest` = biggest single
+// free block, `min_free` = low-water mark since boot);
+// `app` -- `{ label, slot_size, image_size }` for the running OTA slot
+// (image_size is 0 if the image could not be measured; the first call
+// reads the whole image, later calls are cached);
+// `nvs` -- `{ used, free, total, namespaces }` in 32-byte entries from
+// nvs_get_stats() for the default "nvs" partition, or nil on error.
+// @return Table described above
+// @example
+// local m = ez.system.get_memory_info()
+// print(m.internal.free, m.internal.largest, m.nvs.used .. "/" .. m.nvs.total)
+// @end
+LUA_FUNCTION(l_system_get_memory_info) {
+    lua_newtable(L);
+    push_heap(L, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    lua_setfield(L, -2, "internal");
+    push_heap(L, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    lua_setfield(L, -2, "dma");
+    push_heap(L, MALLOC_CAP_SPIRAM);
+    lua_setfield(L, -2, "psram");
+
+    const esp_partition_t* part = esp_ota_get_running_partition();
+    lua_newtable(L);
+    if (part) {
+        lua_pushstring(L, part->label);
+        lua_setfield(L, -2, "label");
+        set_int(L, "slot_size", part->size);
+        set_int(L, "image_size", running_image_size(part));
+    }
+    lua_setfield(L, -2, "app");
+
+    nvs_stats_t st = {};
+    if (nvs_get_stats(NULL, &st) == ESP_OK) {
+        lua_newtable(L);
+        set_int(L, "used", st.used_entries);
+        set_int(L, "free", st.free_entries);
+        set_int(L, "total", st.total_entries);
+        set_int(L, "namespaces", st.namespace_count);
+        lua_setfield(L, -2, "nvs");
+    }
     return 1;
 }
 
@@ -1320,6 +1399,7 @@ static const luaL_Reg system_funcs[] = {
     {"is_charging",        l_system_is_charging},
     {"get_free_heap",      l_system_get_free_heap},
     {"get_free_psram",     l_system_get_free_psram},
+    {"get_memory_info",    l_system_get_memory_info},
     {"get_total_heap",     l_system_get_total_heap},
     {"get_total_psram",    l_system_get_total_psram},
     {"restart",            l_system_restart},
@@ -1411,10 +1491,9 @@ static bool loadScriptFile(lua_State* L, const char* path) {
 
 // Try loading an embedded script by path, return 2 on success (loader + path on stack)
 static int tryEmbedded(lua_State* L, const char* path) {
-    size_t size = 0;
-    const char* data = embedded_lua::get_script(path, &size);
-    if (data != nullptr) {
-        int status = luaL_loadbuffer(L, data, size, path);
+    embedded_lua::EmbeddedScript script(path);
+    if (script) {
+        int status = luaL_loadbuffer(L, script.data, script.size, path);
         if (status == LUA_OK) {
             lua_pushstring(L, path);
             return 2;

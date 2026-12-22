@@ -164,7 +164,7 @@ local ENTRIES = {
       description = "How the system clock syncs from GPS" },
 
     -- ---- NTP --------------------------------------------------------
-    { key = "ntp_on",        type = "int8",   default = 0, min = 0, max = 1,
+    { key = "ntp_on",        type = "int8",   default = 1, min = 0, max = 1,
       description = "SNTP client enabled (clock-sync over WiFi)" },
     { key = "ntp_preset",    type = "string", default = "pool",
       options = { "pool", "google", "cloudflare", "nist", "windows", "custom" },
@@ -198,6 +198,8 @@ local ENTRIES = {
     { key = "upd_check",       type = "string", default = "1",
       options = { "0", "1" },
       description = "Check for firmware updates in the background while WiFi is up" },
+    { key = "wifi_idle_off",   type = "int32",  default = 0, min = 0, max = 1440,
+      description = "Minutes without a network user before WiFi turns off (0 = never)" },
     { key = "touch_mode",      type = "string", default = "direct",
       options = { "direct", "mouse" },
       description = "Touch input style: direct tap or relative cursor (mouse mode)" },

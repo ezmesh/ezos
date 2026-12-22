@@ -16,6 +16,16 @@ Lua scripts under `lua/` are embedded into the firmware at build time, and
 `require()` resolves embedded scripts before LittleFS -- so both Lua and
 C++ changes require a full rebuild and flash.
 
+`scripts/embed_lua_scripts.py` strips each script, compiles it to Lua 5.4
+bytecode (`tools/bin/luac32`) and stores it raw-deflated (level 9), one
+stream per module; markdown under `lua/docs/` is deflated the same way.
+`embedded_lua::load_script()` / `embedded_docs::load_doc()` inflate one
+entry into a new PSRAM buffer with the ROM tinfl (`src/util/ez_inflate`),
+and the caller `free()`s it (`embedded_lua::EmbeddedScript` does that
+for you); `has_script()` checks existence without inflating. The size
+guard in the embedder applies to the deflated total (warn at 512 KB,
+fail at 640 KB, about 1.1-1.4 MB of bytecode at the current ratio).
+
 The platform is pinned (`espressif32@9.0.0` = Arduino-ESP32 4.0 on
 ESP-IDF 6 / mbedtls 4). Don't float it. mbedtls 4 only exposes PSA
 Crypto, so firmware code must not call `mbedtls_aes_*`, `mbedtls_md_*`,
@@ -399,7 +409,7 @@ rejects years outside 2024/2020..2037, and `setup()` clears an
 out-of-range RTC clock to unset at boot.
 
 After services start: `migrations.run()` runs version migrations, then
-`ntp` kicks a sync. `packages.init()` (see "Packages" below) runs
+`ntp` starts its WiFi watcher (`ntp_on` defaults to on when unset; SNTP starts on every WiFi connect and is gated by `power.ntp_allowed()`; it subscribes to the `wifi/connected` bus event, which C++ posts from the loop task; `wifi/disconnected` is the counterpart). `packages.init()` (see "Packages" below) runs
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
 on demand. `coverage_walk` pings one peer every 20 s, alternating the
@@ -659,8 +669,29 @@ values in the module and `lua/docs/manual/settings/power.md`).
 so a changed single setting reads "Custom". Picked in Settings > Power
 and the onboarding step `screens/onboarding/power.lua`. Profiles never
 touch `gps_enabled`, radio, adverts or DM paths; the tiers apply on
-top. Bus `power/profile_changed` `{profile}`. No WiFi idle-off exists
-yet, so WiFi (which blocks light sleep) is not in the bundle.
+top. Bus `power/profile_changed` `{profile}`. The bundle also holds
+`wifi_idle_off` (Performance 0, Balanced 15, Saver 5), applied through
+`wifi_power.set_minutes()`.
+
+WiFi idle power-off (`services/wifi_power`, started after
+`update_check` in `boot.lua`): WiFi on blocks light sleep
+(`loop_pacer.cpp`, `ls_wifi`). Pref `wifi_idle_off` (int minutes, 0 =
+never, Settings > Wi-Fi and Settings > Power) makes a 30 s check call
+`ez.wifi.set_power(false)` (saved SSID / password kept) once no claim
+has been held for that long. Network users call `need(tag)` /
+`release(tag)` (a tag set; both restart the countdown);
+`when_connected(tag, cb, timeout_ms)` claims and calls `cb(ok)` once
+connected. `need()` reconnects to the saved network only when this
+service turned WiFi off (`is_idle_off()`), never when the user did.
+Claim holders: Wi-Fi, Firmware update, Home node, Remote control and
+Dev OTA settings screens (enter/exit), `update_check` (only when a
+check is due), file-transfer receive. The check also skips while the
+soft AP, WiFi remote control or dev OTA server is active. `home_node`
+sends no `away` when WiFi drops because of the idle timeout; check-ins
+stop, so the node's own 15 min timeout marks the owner away and starts
+mailboxing (collected later, dropped as duplicates by the replay
+guard). NTP is not woken: lwIP SNTP resyncs whenever WiFi is on. Bus
+`wifi/idle_off`, `wifi/idle_resumed`.
 
 Two prefs gate the policy from settings:
 - `pwr_always_norm` -- pin to normal regardless of battery.
@@ -889,6 +920,36 @@ top screen and the idle ladder is at stage 0. The drift speed is fixed
 (`millis() / 12`, shared with the splash via `contours::wallpaperTimeMs`);
 `wall_fps` only changes smoothness. Frugal halves it and survival caps it
 at 2 fps (re-timed on `power/mode_changed`). Timing: `ez.display.contour_stats()`.
+## Memory and storage budget
+
+Internal RAM is the scarce pool: ~315 KB heap total, ~20-30 KB free
+with WiFi up. Where things live:
+
+- Lua allocates from PSRAM (`LuaRuntime::luaAlloc`), and `malloc()`
+  above 128 B prefers PSRAM (`heap_caps_malloc_extmem_enable(128)` in
+  `main.cpp`). mbedTLS, WiFi/lwIP dynamic buffers, the NVS entry cache,
+  LittleFS caches and mDNS are put in PSRAM by `sdkconfig.defaults`
+  (T-Deck envs build IDF from source: delete `sdkconfig.t-deck-plus`
+  after editing the defaults).
+- Keep big static buffers out of `.bss`: allocate them on first use
+  with `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` (see the 16 KB log
+  ring in `src/util/log.cpp`). Exceptions: DMA buffers, ISR data, and
+  task stacks of tasks that write flash (async_io, OTA) -- flash writes
+  disable the cache, so those must stay internal.
+- `ez.system.get_memory_info()` reports internal/DMA/PSRAM heap (free,
+  total, largest block, low-water), the running app slot and image
+  size, and NVS entry usage (`nvs_get_stats`). Settings > Storage
+  (`services/storage_usage`) shows it with percentages next to the
+  LittleFS / SD walk and per-directory totals.
+- The Desktop wallpaper is decoded once per load into a PSRAM sprite
+  and blitted raw; there is no on-flash cache (reading a 150 KB raw
+  blob was no faster than decoding the JPEG). `/fs/cache` is legacy:
+  `storage_usage.clear_cache()` removes it when the Desktop is first entered
+  of each boot and from Settings > Storage > Clear cache.
+- Object-file sizes are misleading: `mic.cpp.o` is ~330 KB on disk
+  but almost all DWARF debug info; use `xtensa-esp32s3-elf-nm -S
+  --size-sort` on `firmware.elf` for real flash/RAM footprints.
+
 ## Display flush
 
 `Display::flush()` (`src/hardware/display.cpp`) sends the 320x240 PSRAM
@@ -1135,7 +1196,9 @@ Pushes to `main` / `test` trigger `.github/workflows/main-artifacts.yml`
 
 - **build** (no secrets, `contents: read`): installs npm/pip/PlatformIO
   deps, builds firmware, and writes an unsigned `manifest.json` (SHA,
-  version, sha256, size, asset URL, plus `full_*` variants for the
+  version, sha256, size, asset URL, `home_*` fields for the Heltec
+  home-node app image `home-firmware.bin` (built in the same job with
+  `EZOS_VERSION` passed to `build_version.py`), plus `full_*` variants for the
   bootloader+partitions+app blob). On `main` it also runs `xtr-changelog
   release --execute --commit --tag` locally and hands the release commit
   + `vX.Y.Z` tag to the next job as a git bundle. On `test` the changelog
@@ -1604,7 +1667,10 @@ Source-of-truth split:
   (`[remaining:4|type:4][ack]`) are matched too.
 - ACK wait per attempt follows upstream companion_radio: flood
   500 + 16 x airtime, direct 500 + (6 x airtime + 250) x (hops + 1),
-  clamped to 3..60 s; airtime from `ez.radio.get_config()`. The retry
+  clamped to 3..60 s; airtime from `ez.radio.get_config()`. A burst
+  adds the wait for our own queued TXT_MSGs (estimated airtime + 250 ms
+  each) and, per earlier unacknowledged message to the same peer, one
+  reply slot (airtime of 40 bytes + 600 ms): `dm_wire.burst_timeout_ms`. The retry
   sweep is a 1 s one-shot timer armed only while sends are in flight.
 - Receiver filters by `dest_hash`, then tries contacts/nodes matching
   `src_hash`.
@@ -2020,8 +2086,32 @@ owner admin command / ADVERT. `collect [n]` body: `[remaining:2 LE]
 deletes and tells LAN peers. The T-Deck posts collected packets on
 `mesh/packet` (`from_mailbox = true`), so `direct_messages` decrypts
 them and sends the late ACK / PATH_RETURN.
+OTA (`src/home/home_ota.{h,cpp}`, manifest parsing and version
+ordering in the pure `src/home/ota_manifest.{h,cpp}`): the node reads
+the same signed `manifest.json` as the T-Deck from `rolling-<ch>` (NVS
+`ota_ch`, default `test`), verifies `manifest.json.sig` with
+`kOtaSigningPubkey` (`src/ota_pubkey.cpp` is in the env's
+`build_src_filter`), and installs `home_bin_url` only when it is newer:
+same SHA = up to date, else version core, else `built_at`; anything
+else (local builds) needs `force`. A core-0 task streams the image with
+`esp_ota_write` (HTTPS with `setInsecure`, trust from the signature;
+2 KiB buffer, no PSRAM on the Heltec), resumes stalls (20 s idle) with
+HTTP Range up to 6 attempts, checks `home_sha256`, sets the boot slot
+and reboots; the loop task keeps repeating meanwhile. CPU goes to
+160 MHz for the download. Rollback: the prebuilt bootloader has
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`; `verifyRollbackLater()` returns
+true so Arduino does not confirm the image, and `homeota::loop()` marks
+it valid after 60 s with the mesh up and WiFi connected (if configured),
+or rolls back after 10 min. A crash before that returns to the old slot
+via the bootloader. Triggers: UART `update [check|now [force]|channel
+main|test|auto on|off] [main|test]`, admin `update ...` (status for any
+admin, the rest owner-only; reply `fw= ch= st= pct= new= rb= auto= err=`,
+kept short for a mesh RESP), T-Deck Settings > Home node > Firmware
+update. `ota_auto = "1"` checks daily (never installs on its own). A
+USB upload rewrites otadata (boot_app0), so the node boots ota_0 again.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
-link frames, admin frames, `AdminList`, mailbox store and filter).
+link frames, admin frames, `AdminList`, mailbox store and filter, OTA
+manifest parsing and version ordering).
 
 ## MeshCore protocol reference
 
