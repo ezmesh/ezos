@@ -78,6 +78,17 @@ delivered, two accent squares read, red failed. Enter on a message
 opens its actions (react, retry, delete, and for shared contacts,
 channels, times, places and events the matching action).
 
+In a channel, the actions for someone else's message also offer:
+
+- Reply: puts "@name " in the message box.
+- Message name: opens a private conversation with the sender.
+- Add name to contacts: shown when the sender has been heard but is
+  not a contact yet.
+
+A channel message only carries the sender's name, so Message and Add
+appear only when exactly one node you have heard uses that name. If
+several do, the menu says so; pick the right one in Contacts.
+
 ## Range and coverage
 
 Direct line-of-sight LoRa range is highly variable -- a few hundred
