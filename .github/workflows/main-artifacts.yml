@@ -87,7 +87,7 @@ jobs:
           pip install platformio esptool
 
       - name: Fetch PlatformIO dependencies
-        run: pio pkg install -e t-deck-plus
+        run: pio pkg install -e t-deck-plus -e heltec_v3_home
 
       - name: Configure git for release commit
         run: |
@@ -162,6 +162,17 @@ jobs:
           EZOS_BUILD_AT:  ${{ steps.build_stamp.outputs.built_at }}
         run: pio run -e t-deck-plus
 
+      # Heltec V3 home node (src/home/). Same version stamp as the T-Deck:
+      # build_version.py reads EZOS_VERSION because custom_version lives
+      # in the t-deck-plus env only. The node fetches home-firmware.bin
+      # through the home_* fields of the same signed manifest.
+      - name: Build home node firmware
+        env:
+          EZOS_BUILD_SHA: ${{ github.sha }}
+          EZOS_BUILD_AT:  ${{ steps.build_stamp.outputs.built_at }}
+          EZOS_VERSION:   ${{ steps.changelog.outputs.version }}
+        run: pio run -e heltec_v3_home
+
       - name: Stage release artifacts
         run: |
           mkdir -p artifacts
@@ -169,6 +180,7 @@ jobs:
           cp .pio/build/t-deck-plus/firmware.bin    artifacts/firmware.bin
           cp .pio/build/t-deck-plus/bootloader.bin  artifacts/bootloader.bin
           cp .pio/build/t-deck-plus/partitions.bin  artifacts/partitions.bin
+          cp .pio/build/heltec_v3_home/firmware.bin artifacts/home-firmware.bin
           esptool.py --chip esp32s3 merge_bin \
             -o artifacts/firmware-full.bin \
             --flash_mode dio \
@@ -213,6 +225,10 @@ jobs:
               'full_z_size': os.path.getsize('artifacts/firmware-full.bin.zz'),
               'full_z_sha256': digest('artifacts/firmware-full.bin.zz'),
               'full_z_url': f'{base}/firmware-full.bin.zz',
+              # Heltec V3 home node app image (src/home/home_ota.cpp).
+              'home_size': os.path.getsize('artifacts/home-firmware.bin'),
+              'home_sha256': digest('artifacts/home-firmware.bin'),
+              'home_bin_url': f'{base}/home-firmware.bin',
           }
           with open('artifacts/manifest.json', 'w') as f:
               json.dump(m, f, sort_keys=True, separators=(',', ':'))
@@ -336,6 +352,7 @@ jobs:
           - firmware.bin -- application image (use this for OTA)
           - firmware-full.bin -- bootloader + partitions + app for fresh flashing
           - firmware-full.bin.zz -- the same image zlib-compressed, for on-device updates
+          - home-firmware.bin -- Heltec V3 home node application image (OTA)
           - manifest.json + manifest.json.sig -- consumed by the on-device firmware-update screen
           EOF
 
@@ -357,7 +374,7 @@ jobs:
           # rejects a stale binary -- never an accepted mismatch.
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/versions.json
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json
             gh release upload "$TAG" --clobber \
               artifacts/manifest.json artifacts/manifest.json.sig
             gh release edit "$TAG" \
@@ -367,7 +384,7 @@ jobs:
               --latest
           else
             gh release create "$TAG" \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/versions.json \
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json \
               artifacts/manifest.json artifacts/manifest.json.sig \
               --title "ezOS v${VERSION}" \
               --notes-file "$NOTES_FILE" \

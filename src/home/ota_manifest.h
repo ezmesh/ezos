@@ -1,0 +1,64 @@
+// Home-node OTA manifest handling (pure C++, no Arduino), shared by
+// home_ota.cpp and the host test in tools/tests/home_link/.
+//
+// The rolling-main / rolling-test releases publish one signed
+// manifest.json for both the T-Deck and the home node. The home node
+// reads these top-level fields (the T-Deck ones are ignored):
+//   version       "0.2.0" on main, "0.2.0+test.<sha7>" on test
+//   sha           full commit SHA the release was built from
+//   built_at      ISO 8601 UTC build time ("2026-12-22T10:00:00Z")
+//   home_bin_url  https URL of home-firmware.bin
+//   home_sha256   64 lower-case hex digits
+//   home_size     image size in bytes
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace homeota {
+
+// Largest image accepted: the default 8 MB table's ota slots are 0x330000.
+constexpr uint32_t kMaxImageSize = 0x330000;
+
+struct Manifest {
+    std::string version;
+    std::string sha;
+    std::string builtAt;
+    std::string homeUrl;
+    std::string homeSha256;
+    uint32_t homeSize = 0;
+};
+
+// Finds a top-level key of a JSON object and returns its string value
+// (no escape sequences allowed) or its unsigned integer value. Nested
+// objects and arrays are skipped. Returns false if the key is absent,
+// the type differs or the JSON is malformed.
+bool jsonString(const char* json, size_t len, const char* key, std::string& out);
+bool jsonUint(const char* json, size_t len, const char* key, uint32_t& out);
+
+// Parses and validates the home-node fields. On failure `err` names the
+// first bad field.
+bool parseManifest(const char* json, size_t len, Manifest& out, const char*& err);
+
+// Compares the numeric "major.minor.patch" cores of two version strings
+// (anything after the first '+' or '-' is ignored). Returns -1, 0 or 1,
+// or -2 when either is not of that form.
+int compareVersions(const std::string& a, const std::string& b);
+
+enum class Decision {
+    kUpToDate,   // the manifest names the build we run
+    kNewer,      // the manifest build is newer: update
+    kOlder,      // the manifest build is older: refuse unless forced
+    kUnknown,    // cannot order the two (local build): refuse unless forced
+};
+
+// curSha may be a 7-char prefix or a full SHA, with an optional "-dirty"
+// suffix (dirty builds never match). curBuiltAt may be empty (local
+// builds). Ordering: version core first, then built_at.
+Decision decide(const std::string& curVersion, const std::string& curSha,
+                const std::string& curBuiltAt, const Manifest& m);
+
+const char* decisionName(Decision d);
+
+}  // namespace homeota
