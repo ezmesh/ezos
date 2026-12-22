@@ -31,7 +31,22 @@ blocks) may still be split at a part boundary.
 ## Characters
 
 The screen fonts only draw plain ASCII. Dashes, curly quotes, ellipses,
-bullets and arrows are shown as their ASCII look-alikes; other non-ASCII
-characters (accented letters, emoji) show as "?".
+bullets and arrows are shown as their ASCII look-alikes, and accented
+Latin letters lose their accent (an accented e shows as e, the German
+sharp s as ss).
+Other non-ASCII characters (Greek, Cyrillic, emoji) show as "?".
 
-EPUB and a searchable offline wiki title index are not yet supported.
+## Offline wiki
+
+A wiki is a pair of files made on a computer with
+tools/wiki/build_wiki.py: an index (name.ezwiki) and the articles
+(name.wiki.md). Copy both into the same folder on the SD card and open
+the .ezwiki file from Files.
+
+Type the start of a title; the list shows up to 20 matching titles.
+Search matches the beginning of titles only, not words inside them or
+article text. Pick a title to read the article in the Reader, with the
+same keys as above. The position in each article is remembered like a
+book's. Back from the search field (when empty) closes the wiki.
+
+EPUB is not yet supported.

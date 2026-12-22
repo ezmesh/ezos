@@ -580,6 +580,10 @@ local function boot_sequence()
         open = function(path) require("screens.tools.reader").open(path) end,
     })
     apps.register({
+        id = "wiki", label = "Wiki", exts = { "ezwiki" },
+        open = function(path) require("screens.tools.wiki").open_path(path) end,
+    })
+    apps.register({
         id    = "text_editor",
         label = "Text Editor",
         exts  = { "md", "txt", "log", "csv", "lua", "json", "ini", "conf" },

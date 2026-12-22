@@ -2426,8 +2426,20 @@ break in the 4 KiB before the current offset and is read up to that offset only.
 Up/Down scroll a line, Left/Right/Enter/Space a page, crossing sections at
 the edges; Z cycles pref `reader_size` (normal ark12 / large ark16 / xlarge
 Spleen `large`). `reader_pos` keeps eight recent paths with byte offsets and
-pixel scroll in NVS JSON. EPUB and the offline wiki index are deferred.
-Host test: `lua tools/tests/reader.lua` (CI, pr-build).
+pixel scroll in NVS JSON. Sanitising first folds UTF-8 Latin-1 letters
+(U+00C0..U+00FF, plus OE/oe) to ASCII base letters. `Reader.open(path,
+{start, stop, md, name})` shows only a byte range; its position key is
+`path#start`.
+
+Offline wiki: `tools/wiki/build_wiki.py <dir|jsonl> -o name` writes
+`name.ezwiki` (fixed 128-byte records: header `EZWIKI1 <count> <body>`,
+then `[title:96 ASCII, space padded][" "][offset:15][" "][length:14]["\n"]`
+sorted by lowercased title) and `name.wiki.md` (articles, each starting
+`# Title`). `util.wiki_index.search()` binary-searches title prefixes with
+one 96-byte read per probe; `screens.tools.wiki` (Files handler for
+`.ezwiki`) debounces typing and opens hits in the Reader's range mode.
+Prefix search only; no full-text search. EPUB is deferred.
+Host tests: `lua tools/tests/reader.lua`, `lua tools/tests/wiki.lua` (CI, pr-build).
 
 ### SOS (issue #261)
 
