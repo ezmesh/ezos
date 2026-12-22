@@ -156,6 +156,8 @@ export const PREFS: PrefDef[] = [
       description: "WiFi SSID for auto-connect at boot" },
     { key: "wifi_password",  type: "string", default: "",
       description: "WiFi password for auto-connect at boot" },
+    { key: "ble_on",         type: "string", default: "0", options: ["0", "1"],
+      description: "Bluetooth link for the MeshCore phone apps (1 = on; takes effect at boot)" },
     { key: "wifi_idle_off",  type: "int32", default: 0, min: 0, max: 1440,
       description: "Minutes without a network user before WiFi turns off (0 = never)" },
 ];

@@ -3173,3 +3173,38 @@ CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y
 CONFIG_LITTLEFS_MALLOC_STRATEGY_SPIRAM_PREFER=y
 # CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT is not set
 CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+# Bluetooth LE companion link (issue #258, src/hardware/ble_link.cpp).
+# NimBLE host allocations (mbufs, GATT tables, bond store cache) go to
+# PSRAM; only the controller and the host task stack stay internal. One
+# connection (the phone app), a few bonds. No NimBLE log output: it would
+# print from the host task without the serial lock and corrupt
+# remote-control frames.
+# CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL is not set
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_MAX_BONDS=4
+CONFIG_BT_NIMBLE_MAX_CCCDS=8
+# CONFIG_BT_NIMBLE_LOG_LEVEL_INFO is not set
+CONFIG_BT_NIMBLE_LOG_LEVEL_NONE=y
+CONFIG_BT_NIMBLE_LOG_LEVEL=0
+# Controller code in flash instead of IRAM: saves ~20 KB of internal RAM
+# that would otherwise be lost on every device, Bluetooth on or off. The
+# cost is that a connection can stall while flash is erased (NVS,
+# LittleFS, OTA); the phone app reconnects.
+CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY=y
+# Legacy advertising only (phones scan legacy adverts; the extended API
+# replaces ble_gap_adv_start) and small buffer pools for one connection:
+# with the defaults the stack took ~35 KB of internal RAM next to WiFi.
+# CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT is not set
+# CONFIG_BT_NIMBLE_EXT_ADV is not set
+# CONFIG_BT_NIMBLE_EXT_SCAN is not set
+# CONFIG_BT_NIMBLE_ENABLE_PERIODIC_ADV is not set
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=12
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=8
+CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=8
+CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT=12
+CONFIG_BT_NIMBLE_TRANSPORT_EVT_DISCARD_COUNT=4
+CONFIG_BT_CTRL_BLE_MAX_ACT=3
+CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=20
+CONFIG_BT_CTRL_BLE_ADV_REPORT_DISCARD_THRSHOLD=10
+CONFIG_BT_CTRL_SCAN_DUPL_CACHE_SIZE=20

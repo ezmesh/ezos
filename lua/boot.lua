@@ -672,6 +672,10 @@ local function boot_sequence()
     local rw_ok, remote_wifi = pcall(require, "services.remote_wifi")
     if rw_ok then remote_wifi.init() end
 
+    -- Bluetooth LE link for the MeshCore phone apps (issue #258). Starts
+    -- the stack only when pref ble_on is "1"; off costs nothing.
+    start_service("services.ble_companion", function(m) m.init() end)
+
     ez.log("[Boot] Services started")
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end
 

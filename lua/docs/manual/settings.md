@@ -73,6 +73,12 @@ DMs it stored while you were away. See `settings/home-node.md`. The
 node can also fetch a weather forecast for you (Tools -> Weather, see
 `weather.md`).
 
+## Bluetooth
+
+Link for the official MeshCore phone app, paired with a code shown on
+screen. Off by default; the first time on needs a restart. See
+`settings/bluetooth.md`.
+
 ## Remote control
 
 Control the device from a paired computer over WiFi with the remote
