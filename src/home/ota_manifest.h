@@ -10,10 +10,6 @@
 //   home_bin_url  https URL of home-firmware.bin
 //   home_sha256   64 lower-case hex digits
 //   home_size     image size in bytes
-//   home_z_url    https URL of home-firmware.bin.zz (zlib stream that
-//                 inflates to home-firmware.bin); optional, all three
-//   home_z_sha256 z fields must be valid or the node ignores them and
-//   home_z_size   downloads home_bin_url
 #pragma once
 
 #include <cstddef>
@@ -32,11 +28,6 @@ struct Manifest {
     std::string homeUrl;
     std::string homeSha256;
     uint32_t homeSize = 0;
-    // Compressed copy; zUrl is empty when the manifest has none (older
-    // releases) or its z fields are invalid.
-    std::string zUrl;
-    std::string zSha256;
-    uint32_t zSize = 0;
 };
 
 // Finds a top-level key of a JSON object and returns its string value
