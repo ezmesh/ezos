@@ -1646,6 +1646,42 @@ Source-of-truth split:
   zero hops), so it is not used to name the sender or detect our own
   messages; a plaintext without `name: ` shows as "Unknown".
 
+### ESP-NOW local link (issue #336)
+
+Fast authenticated exchange between nearby ezOS devices; #260
+(push-to-talk) is meant to sit on it as app 3.
+- C++ `ez.espnow` (`src/lua/bindings/espnow_bindings.{h,cpp}`): start
+  (powers the radio up in STA mode if off, remembers that), stop (radio
+  back off only if it turned it on and no STA link / attempt / soft AP
+  uses it), send(mac|nil, data) (v2 frames <= 1470 B, LRU table of 16
+  unicast peers, "busy" when the driver queue is full), recv(), status().
+  RX callback copies into a 32-slot PSRAM ring; `espnow_link::pump()`
+  (from `wifiUdpPump()` in the loop) posts `espnow/rx` once until Lua
+  drains to nil. `ez.wifi.set_power(false)` shuts ESP-NOW down first.
+  Frames are unauthenticated at this layer.
+- Wire + keys: `lua/util/local_link_wire.lua` (pure, host test
+  `tools/tests/local_link.lua`). HELLO (beacon, display only), OPEN /
+  ACCEPT (nonces, ACCEPT carries a GCM key-confirm tag), DATA
+  `[EN\1][4][sid:4][seq:4][ct][tag]`. Keys = SHA-256 over the MeshCore
+  X25519 secret + both nonces + both pubkeys, per direction; 64-frame
+  replay window; 6-digit code for first contact.
+- `services/local_link`: `hold(tag, {discoverable})` / `release(tag)`,
+  `connect(pub, cb)` (hops channels 1..13 when not STA-connected),
+  `send(pub, app, bytes)`, `register_app(id, fn)`, `nearby()`. Radio on
+  only while a hold, pending OPEN or session exists (sessions idle out
+  after 60 s; 5 s sweep timer only then). OPENs answered for contacts,
+  or anyone while a discoverable hold exists. A new session becomes the
+  peer's primary only after its first valid frame. `wifi_power` treats
+  an active ESP-NOW as busy. Apps: 1 Nearby cards, 2 files, 3 PTT.
+- `services/local_files`: app 2, streams from storage in 1432-byte
+  chunks, window 24, cumulative ACK every 8, go-back on 800 ms stall,
+  receiver writes `<target>.part` in 16 KB appends then renames. Cap
+  64 MB. `file_transfer.send()` tries it first and falls back to the
+  LoRa offer + SoftAP path; `arm_receive()` holds the link (`file_rx`).
+- `screens/tools/nearby.lua` (Tools -> Nearby): discoverable hold,
+  contact swap with code confirmation; contact is added only via the
+  confirm dialog, pubkey from the session, never from the payload.
+
 ### Untrusted packet data (`mesh/packet`)
 - `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
   packet, posted **before** any signature or MAC check. Its payload table

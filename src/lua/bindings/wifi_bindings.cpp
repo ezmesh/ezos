@@ -10,6 +10,7 @@
 #include <WiFiClient.h>
 #include <esp_wifi.h>
 #include "bus_bindings.h"
+#include "espnow_bindings.h"
 
 // @module ez.wifi
 // @brief WiFi connectivity for network access
@@ -60,6 +61,20 @@ static void ensureWifiInit() {
         wifiInitialized = true;
         Serial.println("[WiFi] Initialized in STA mode (power-save off, TX max)");
     }
+}
+
+bool wifiRadioEnsureOn() {
+    if (wifiInitialized) return false;
+    ensureWifiInit();
+    return true;
+}
+
+void wifiRadioOffIfUnused() {
+    if (!wifiInitialized || apActive || connecting) return;
+    if (WiFi.status() == WL_CONNECTED) return;
+    WiFi.mode(WIFI_OFF);
+    wifiInitialized = false;
+    Serial.println("[WiFi] Radio off (ESP-NOW done)");
 }
 
 // Pick the wifi_mode_t that matches the combination of STA / AP flags we
@@ -523,6 +538,7 @@ LUA_FUNCTION(l_wifi_set_power) {
     if (enabled) {
         ensureWifiInit();
     } else if (wifiInitialized) {
+        espnow_link::shutdown();
         WiFi.disconnect();
         WiFi.mode(WIFI_OFF);
         wifiInitialized = false;
@@ -748,6 +764,7 @@ static void wifiPostLinkChange() {
 // parsePacket() poll that returns 0).
 void wifiUdpPump() {
     wifiPostLinkChange();
+    espnow_link::pump();
     if (!echoActive) return;
     int pktSize = echoServer.parsePacket();
     if (pktSize <= 0) return;

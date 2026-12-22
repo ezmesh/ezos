@@ -13,6 +13,7 @@ work even with no SD card and no network.
 - Mesh basics
 - Maps
 - Sharing
+- Nearby (ESP-NOW)
 - Search
 - Settings
 - Input lock

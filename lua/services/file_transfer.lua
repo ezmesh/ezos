@@ -333,7 +333,7 @@ local function fetch_file(xfer_id)
     })
 
     rx[xfer_id] = nil
-    armed_dir = nil
+    M.arm_receive(nil)
 end
 
 -- Uniqueness-protect the target path so a fresh transfer of the same
@@ -425,6 +425,11 @@ end
 --- @function arm_receive(target_dir)
 function M.arm_receive(target_dir)
     armed_dir = target_dir
+    -- An armed receiver also listens on the ESP-NOW local link, which
+    -- the sender tries before the LoRa + SoftAP path.
+    local link = require("services.local_link")
+    require("services.local_files")   -- registers the link's file app
+    if target_dir then link.hold("file_rx") else link.release("file_rx") end
     ez.bus.post("file/armed", { dir = armed_dir })
 end
 
@@ -440,6 +445,25 @@ end
 --- monolithic so "1 chunk of N bytes" is what we report.
 --- @function send(pub_key_hex, path)
 function M.send(pub_key_hex, path)
+    local xfer_id = ez.crypto.random_int(1, 0x7FFFFFFF)
+    local name = basename(path)
+    -- Nearby armed receivers get the file over ESP-NOW (no size limit
+    -- beyond local_files' cap); otherwise fall back to the LoRa offer
+    -- plus SoftAP body.
+    require("services.local_files").send(pub_key_hex, path, xfer_id, function(reason)
+        ez.log("[FileTransfer] ESP-NOW unavailable (" .. tostring(reason)
+            .. "), using LoRa offer")
+        local ok, err = M._send_legacy(pub_key_hex, path, xfer_id)
+        if not ok then
+            ez.bus.post("file/error", { xfer_id = xfer_id, role = "tx", error = err })
+        end
+    end)
+    return xfer_id, name, 1
+end
+
+--- LoRa offer + SoftAP body path (the fallback). Returns true or nil, error.
+--- @function _send_legacy(pub_key_hex, path, xfer_id)
+function M._send_legacy(pub_key_hex, path, xfer_id)
     local content = ez.storage.read_file(path)
     if not content then return nil, "read failed: " .. path end
     if #content == 0 then return nil, "empty file" end
@@ -450,8 +474,6 @@ function M.send(pub_key_hex, path)
 
     local name = basename(path)
     if #name > 255 then return nil, "name too long" end
-
-    local xfer_id = ez.crypto.random_int(1, 0x7FFFFFFF)
 
     tx[xfer_id] = {
         pub_key_hex = pub_key_hex,
@@ -465,13 +487,23 @@ function M.send(pub_key_hex, path)
     local frame = string.char(OP_OFFER) .. pack_u32le(xfer_id)
         .. pack_u32le(#content) .. string.char(#name) .. name
     cp.send(pub_key_hex, SUBTYPE, frame, { ack = true })
-
-    return xfer_id, name, 1
+    return true
 end
+
+--- Take the armed receive directory for one transfer (clears the arm).
+--- @function _claim_armed()
+function M._claim_armed()
+    local d = armed_dir
+    if d then M.arm_receive(nil) end
+    return d
+end
+
+M._unique_target_path = function(p) return unique_target_path(p) end
 
 --- Cancel a local transmit session identified by xfer_id and emit file/error if it existed.
 --- @function cancel(xfer_id)
 function M.cancel(xfer_id)
+    if require("services.local_files").cancel(xfer_id) then return end
     if tx[xfer_id] then
         local t = tx[xfer_id]
         tx[xfer_id] = nil
