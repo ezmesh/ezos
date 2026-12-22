@@ -11,7 +11,8 @@
 --   UP   / DOWN   : move focus through the items of the current tab
 --   ENTER         : open the focused item
 --   ESC / BKSP    : back to desktop
--- The current tab + focus + scroll are persisted in the transient
+-- The current tab + focus + scroll (and the focus + scroll of every
+-- other visited tab) are persisted in the transient
 -- store so re-opening the menu lands you back where you were, and so
 -- does coming back from a sub-screen (on_leave/on_exit save).
 
@@ -537,23 +538,57 @@ end
 -- to the menu lands back on the same row the user launched a sub-
 -- screen from. Called both when the menu pauses under a pushed screen
 -- (on_leave) and when it's popped off the stack (on_exit).
-function Menu:_remember()
-    local scroll_off = 0
-    -- The scroll node is now at children[3] (title bar, tab strip,
-    -- scroll). Walk defensively rather than hard-coding the index in
-    -- case the layout grows another header.
+-- Per-tab position memory, scoped to one boot. Maps tab index to
+-- { focus = <focus chain index>, scroll = <scroll offset> } so that
+-- switching tabs, or leaving the menu and reopening it, lands on the
+-- row the user last had focused in each tab. Kept in the transient
+-- store (RAM only) rather than NVS: it is cheap to lose on reboot and
+-- not worth a flash write per tab switch.
+local function tab_positions()
+    local saved = transient.load(MENU_STATE_KEY)
+    if not saved then
+        saved = {}
+        transient.save(MENU_STATE_KEY, saved)
+    end
+    saved.tabs = saved.tabs or {}
+    return saved.tabs
+end
+
+-- Current vertical scroll offset of the item list. The scroll node is
+-- a direct child of the root vbox; walk instead of hard-coding the
+-- index in case the layout grows another header.
+function Menu:_scroll_offset()
     if self._tree and self._tree.children then
         for _, c in ipairs(self._tree.children) do
             if c and c.type == "scroll" then
-                scroll_off = c.scroll_offset or 0
-                break
+                return c.scroll_offset or 0
             end
         end
     end
+    return 0
+end
+
+-- Record the focus + scroll of the active tab in the per-tab memory.
+function Menu:_store_tab_pos()
+    local idx = (self._state and self._state.tab_idx) or 1
+    tab_positions()[idx] = {
+        focus  = focus_mod.index,
+        scroll = self:_scroll_offset(),
+    }
+end
+
+-- Capture the focused item, scroll offset and active tab so returning
+-- to the menu lands back on the same row the user launched a sub-
+-- screen from. Called both when the menu pauses under a pushed screen
+-- (on_leave) and when it's popped off the stack (on_exit).
+function Menu:_remember()
+    self:_store_tab_pos()
+    local tabs = tab_positions()
     transient.save(MENU_STATE_KEY, {
         focus   = focus_mod.index,
-        scroll  = scroll_off,
+        scroll  = self:_scroll_offset(),
         tab_idx = (self._state and self._state.tab_idx) or 1,
+        tabs    = tabs,
     })
 end
 
@@ -751,11 +786,14 @@ function Menu:_set_tab(idx)
     -- module-load order.
     local ok, sounds = pcall(require, "services.ui_sounds")
     if ok and sounds and sounds.play then sounds.play("tap") end
-    -- Reset focus + scroll to the top of the new tab; keeping the old
-    -- focus index would land us on a row that no longer exists once
-    -- the entry list is replaced, and silently scrolled-down content
-    -- looks like a stuck screen on a fresh tab open.
-    focus_mod.index = 1
+    -- Save where the user was in the tab being left, then restore the
+    -- remembered row of the new tab (top of the list on first visit).
+    -- focus.rebuild clamps the index against the new chain, so a tab
+    -- whose entry list shrank (e.g. an uninstalled package) degrades
+    -- to its last row instead of an invalid focus.
+    self:_store_tab_pos()
+    local pos = tab_positions()[idx] or {}
+    focus_mod.index = pos.focus or 1
     -- Tell the strip its auto-scroll-to-active calculation should run
     -- on the next draw. The strip otherwise leaves the user-set
     -- scroll alone so a finger drag isn't fighting the auto-centre
@@ -763,7 +801,18 @@ function Menu:_set_tab(idx)
     if self._tab_strip_node then
         self._tab_strip_node._scroll_dirty = true
     end
-    self:set_state({ tab_idx = idx, scroll = 0 })
+    self:set_state({ tab_idx = idx, scroll = pos.scroll or 0 })
+    -- The rebuild copies scroll_offset over from the previous tree
+    -- (screen.lua _persist_state), which would keep the old tab's
+    -- offset. Set the new tab's offset on the rebuilt node directly.
+    if self._tree and self._tree.children then
+        for _, c in ipairs(self._tree.children) do
+            if c and c.type == "scroll" then
+                c.scroll_offset = pos.scroll or 0
+                break
+            end
+        end
+    end
 end
 
 function Menu:handle_key(key)

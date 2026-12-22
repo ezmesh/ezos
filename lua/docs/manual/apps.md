@@ -1,6 +1,8 @@
 # Everyday apps
 
-Open Menu to browse the Apps, Tools and Games tabs. The screenshots in
+Open Menu to browse the Apps, Tools and Games tabs. Each tab remembers
+the item you last had selected until the device restarts, so switching
+tabs or closing and reopening the menu returns you to the same row. The screenshots in
 this guide's web edition show real T-Deck screens with demonstration text.
 
 ## Text Editor
