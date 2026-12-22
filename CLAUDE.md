@@ -1599,7 +1599,17 @@ Source-of-truth split:
   text with `util.chat_ascii`: one `?` per byte outside 0x20..0x7E.
   Run after relay parsing; never alter binary headers or ACK/replay inputs.
 - Default `#Public`, joined automatically at startup.
-- Encrypted channels: AES-128-ECB with password-derived keys.
+- Encrypted channels: AES-128-ECB. Key = SHA-256(password)[0..16], or a
+  raw 16-byte key (issue #362). Raw keys use the stock MeshCore share
+  format: 32 hex digits (meshcore_py `channel_secret.hex()`). Hashtag
+  channels in stock MeshCore use SHA-256("#name")[0..16], which ezOS
+  matches when the password is left empty (password = name).
+  `util/channel_key.lua` parses/formats; the join screen treats a
+  32-hex-digit password field as a key. `channels.join_with_key()`,
+  `get_key_hex()`, `is_private()`. Pref `joined_channels` entries are
+  `name|password|hidden`, or `name||hidden|<hex key>` for raw-key
+  channels (older firmware drops those entries). Channel invites put
+  0x00 + key in the password slot for raw-key channels.
 - GRP_TXT plaintext: `[timestamp:4 LE][type:1][sendername: text]`.
 - Room server relays wrap an additional
   `[timestamp:4][type:1][sender: text]` inside the text.

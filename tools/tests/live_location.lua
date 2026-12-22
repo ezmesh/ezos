@@ -19,6 +19,7 @@ end
 package.loaded['services.contacts'] = { is_contact=function(k) return known[k] end }
 package.loaded['services.channels'] = {
     get_info=function(n) if n=='private' then return {password='test-only'} end end,
+    is_private=function(n) return n=='private' end,
     send=transmit,
 }
 package.loaded['services.direct_messages'] = {send=transmit}

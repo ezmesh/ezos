@@ -12,8 +12,8 @@ Open Alt+M in a chat (DM or channel) to see the Attach options:
 
 - **Share a contact** -- pick one of your contacts. The receiver gets
   an "Add to contacts" card. Plaintext, since pubkeys are public.
-- **Invite to a channel** -- pick one of your password-protected
-  channels. The receiver gets a "Join channel" card. The invite is
+- **Invite to a channel** -- pick one of your private channels
+  (joined by password or by key). The receiver gets a "Join channel" card. The invite is
   encrypted to the recipient's identity, so only they can open it.
 - **Share time** -- one tap. Receiver gets a "Sync clock" card with
   the round-trip delay applied for accuracy.

@@ -1,8 +1,12 @@
 -- Add/Edit channel screen
--- Form with channel name and password fields.
+-- Form with channel name and password fields. The password field also
+-- takes a raw channel key: exactly 32 hex digits (the format stock
+-- MeshCore apps share) join with that key as-is instead of deriving
+-- one from a password.
 
 local ui = require("ezui")
 local channels_svc = require("services.channels")
+local channel_key = require("util.channel_key")
 
 local ChannelAdd = { title = "Add channel" }
 
@@ -26,7 +30,7 @@ function ChannelAdd:build(state)
     )
 
     form_items[#form_items + 1] = ui.padding({ 4, 0, 2, 0 },
-        ui.section_label("Password (optional)")
+        ui.section_label("Password or key (optional)")
     )
     form_items[#form_items + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_input({
@@ -39,7 +43,9 @@ function ChannelAdd:build(state)
     )
 
     form_items[#form_items + 1] = ui.padding({ 4, 8, 4, 8 },
-        ui.text_widget("All members must use the same name and password.", {
+        ui.text_widget("All members must use the same name and password. "
+            .. "32 hex digits are used as the channel key itself, "
+            .. "as shared by the MeshCore app.", {
             font = "ark10",
             color = "TEXT_MUTED",
             wrap = true,
@@ -74,7 +80,17 @@ function ChannelAdd:build(state)
                     return
                 end
 
-                -- Use channel name as password if none provided
+                local raw = channel_key.parse_hex(password)
+                if raw then
+                    channels_svc.join_with_key(name, raw)
+                    require("ezui.screen").pop()
+                    require("screens.chat.ask_save_history").ask(name)
+                    return
+                end
+
+                -- Use channel name as password if none provided. This
+                -- gives key = SHA-256("#name")[0..16], the same key
+                -- stock MeshCore uses for "#name" hashtag channels.
                 if password == "" then
                     password = name
                 end

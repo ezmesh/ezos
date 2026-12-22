@@ -181,6 +181,10 @@ function sharing.encode_contact(pub_key_hex, name)
     return url
 end
 
+-- Leading byte of the invite password slot when it carries a raw
+-- 16-byte channel key instead of a password.
+local RAW_KEY_MARK = "\0"
+
 --- Encode a channel name + password into an invite URL targeted at a
 --- specific recipient. Returns the URL on success, or (nil, "reason")
 --- on failure (recipient unknown, channel too long, no shared secret).
@@ -190,8 +194,17 @@ end
 --- who picks up the URL but doesn't share an ECDH secret with the
 --- sender (i.e. anyone other than the intended recipient) cannot
 --- decrypt the token.
---- @function encode_channel_invite(recipient_pub_key_hex, channel_name, channel_password)
-function sharing.encode_channel_invite(recipient_pub_key_hex, channel_name, channel_password)
+---
+--- Raw-key channels (joined by their 128-bit key, no password) pass
+--- `raw_key` (16 bytes) instead of a password. The password slot then
+--- carries 0x00 followed by the key: a typed password never contains a
+--- NUL byte, so decode_channel_invite can tell the two apart.
+--- @function encode_channel_invite(recipient_pub_key_hex, channel_name, channel_password, raw_key)
+function sharing.encode_channel_invite(recipient_pub_key_hex, channel_name, channel_password, raw_key)
+    if (not channel_password or channel_password == "")
+            and type(raw_key) == "string" and #raw_key == 16 then
+        channel_password = RAW_KEY_MARK .. raw_key
+    end
     if not recipient_pub_key_hex or #recipient_pub_key_hex ~= PUBKEY_HEX_LEN then
         return nil, "invalid recipient"
     end
@@ -654,7 +667,8 @@ function sharing.is_protocol_message(msg)
 end
 
 --- Decrypt a channel-invite token from a known sender. Returns the
---- recovered { name, password } on success, or (nil, "reason") on
+--- recovered { name, password } (or { name, key } for a raw-key
+--- channel, key = 16 bytes) on success, or (nil, "reason") on
 --- cryptographic failure (bad pubkey, MAC fail, malformed plaintext).
 --- The 8-byte nonce in the wire format is consumed but not exposed:
 --- it exists to make every invite produce different ciphertext, not
@@ -693,6 +707,10 @@ function sharing.decode_channel_invite(token, sender_pub_key_hex)
     end
     local password = plaintext:sub(3 + name_len, 2 + name_len + pwd_len)
 
+    if password:sub(1, 1) == RAW_KEY_MARK then
+        if #password ~= 17 then return nil, "malformed key" end
+        return { name = name, key = password:sub(2) }
+    end
     return { name = name, password = password }
 end
 

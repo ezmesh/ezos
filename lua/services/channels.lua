@@ -53,7 +53,10 @@ end
 --             (Utils::encryptThenMAC). For 128-bit channel keys the
 --             upper 16 bytes are zero, which we mirror here so wire
 --             format stays compatible with the reference firmware.
-local joined = {}       -- { [name] = { key=16B, secret=32B, hash=int, hidden=bool, password=str|nil } }
+-- raw_key is true for channels joined by their 128-bit key (stock
+-- MeshCore share format) instead of a password; password is nil then.
+local joined = {}       -- { [name] = { key=16B, secret=32B, hash=int, hidden=bool, password=str|nil, raw_key=bool } }
+local channel_key = require("util.channel_key")
 local history = {}      -- { [name] = { messages... } }
 local unread = {}       -- { [name] = count }
 local initialized = false
@@ -211,6 +214,7 @@ local function save_channels()
                 name = name,
                 password = info.password,
                 hidden = info.hidden or false,
+                key_hex = info.raw_key and channel_key.to_hex(info.key) or nil,
             }
         else
             -- Only save hidden state for Public
@@ -220,9 +224,14 @@ local function save_channels()
         end
     end
     -- Encode as simple string: "name|password|hidden;name|password|hidden;..."
+    -- Raw-key channels add a fourth field and leave the password empty:
+    -- "name||hidden|<32 hex key>". Password channels keep the original
+    -- three-field form, so existing prefs load unchanged.
     local parts = {}
     for _, ch in ipairs(data) do
-        parts[#parts + 1] = (ch.name or "") .. "|" .. (ch.password or "") .. "|" .. (ch.hidden and "1" or "0")
+        local entry = (ch.name or "") .. "|" .. (ch.password or "") .. "|" .. (ch.hidden and "1" or "0")
+        if ch.key_hex then entry = entry .. "|" .. ch.key_hex end
+        parts[#parts + 1] = entry
     end
     ez.storage.set_pref(PREF_KEY, table.concat(parts, ";"))
 end
@@ -233,14 +242,21 @@ local function load_channels()
     if raw == "" then return end
     for entry in raw:gmatch("[^;]+") do
         local name, password, hidden_str = entry:match("^([^|]*)|([^|]*)|([^|]*)$")
+        local raw
+        if not name then
+            name, password, hidden_str, raw = entry:match("^([^|]*)|([^|]*)|([^|]*)|(%x+)$")
+            raw = raw and channel_key.parse_hex(raw)
+            if not raw then name = nil end
+        end
         if name and name ~= "" and name ~= "#Public" then
-            local key = ez.crypto.derive_channel_key(password)
+            local key = raw or ez.crypto.derive_channel_key(password)
             local hash = ez.crypto.channel_hash(key)
             joined[name] = {
                 key = key,
                 secret = key_to_secret(key),
                 hash = hash,
-                password = password,
+                password = (not raw) and password or nil,
+                raw_key = raw ~= nil,
                 hidden = hidden_str == "1",
             }
             if not history[name] then history[name] = {} end
@@ -287,6 +303,47 @@ function channels.join(name, password)
     ez.log("[Channels] Joined: " .. name .. " (hash=" .. hash .. ")")
     ez.bus.post("channel/list_changed", name)
     return true
+end
+
+--- Join a channel by its raw 16-byte AES key (the key itself, as
+--- stock MeshCore apps share it; see util/channel_key for the hex
+--- form). The key is stored as-is, no password is involved.
+--- @function join_with_key(name, key)
+function channels.join_with_key(name, key)
+    if not name or name == "" or name == "#Public" then return false end
+    if type(key) ~= "string" or #key ~= channel_key.KEY_LEN then return false end
+    local hash = ez.crypto.channel_hash(key)
+    joined[name] = {
+        key = key,
+        secret = key_to_secret(key),
+        hash = hash,
+        raw_key = true,
+        hidden = false,
+    }
+    if not history[name] then history[name] = {} end
+    if not unread[name] then unread[name] = 0 end
+    save_channels()
+    ez.log("[Channels] Joined by key: " .. name .. " (hash=" .. hash .. ")")
+    ez.bus.post("channel/list_changed", name)
+    return true
+end
+
+--- The channel's 128-bit key as 32 lowercase hex digits, the format
+--- stock MeshCore apps and meshcore-cli use to share a channel.
+--- Works for password and raw-key channels alike; nil if not joined.
+--- @function get_key_hex(name)
+function channels.get_key_hex(name)
+    local info = joined[name]
+    return info and channel_key.to_hex(info.key) or nil
+end
+
+--- True for a joined channel other than #Public (has a password or a
+--- raw key), i.e. one that can be shared by invite.
+--- @function is_private(name)
+function channels.is_private(name)
+    local info = joined[name]
+    if not info or name == "#Public" then return false end
+    return info.raw_key == true or (type(info.password) == "string" and #info.password > 0)
 end
 
 --- Leave/delete a channel (cannot delete Public)
