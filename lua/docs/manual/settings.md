@@ -125,8 +125,12 @@ isolates you from the rest of the network.
 - Protocol: switches the air-protocol profile between MeshCore (the
   default) and Meshtastic. The radio is single-tuner, so this is a
   hard switch -- while Meshtastic is selected the device cannot see
-  any MeshCore traffic and auto-advert is paused. Frequency is
-  preserved across the switch.
+  any MeshCore traffic and sends nothing: messages, adverts and
+  repeats are refused. ezOS has no Meshtastic decoder, so no
+  Meshtastic messages show up either; the setting only retunes the
+  radio (LongFast: SF11, BW 250 kHz, sync 0x2B) for developer tools.
+  Frequency is preserved across the switch, so set it to the
+  Meshtastic slot for your region first (869.525 MHz for EU_868).
 
 ### Radio presets
 

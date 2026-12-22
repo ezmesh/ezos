@@ -1376,6 +1376,7 @@ LUA_FUNCTION(l_mesh_make_header) {
 // @description Transmits a packet immediately without queueing or throttling.
 // Blocks until transmission completes. Use queue_send() for non-blocking throttled
 // transmission in most cases.
+// Refused (returns false) while a non-MeshCore radio profile is active.
 // @param data Binary string of serialized packet
 // @return true if sent successfully
 // @example
@@ -1388,7 +1389,7 @@ LUA_FUNCTION(l_mesh_send_raw) {
     size_t dataLen;
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
-    if (!mesh) {
+    if (!mesh || !mesh->canTransmit()) {
         lua_pushboolean(L, false);
         return 1;
     }
@@ -1409,6 +1410,7 @@ LUA_FUNCTION(l_mesh_send_raw) {
 // @description Adds a packet to the transmit queue for throttled sending. Returns
 // immediately without blocking. Packets are sent at the throttle interval to avoid
 // flooding the radio channel. Preferred over send_raw() for most uses.
+// Refused (returns false) while a non-MeshCore radio profile is active.
 // @param data Binary string of serialized packet
 // @return true if queued successfully, false if queue full or error
 // @example
@@ -1423,7 +1425,7 @@ LUA_FUNCTION(l_mesh_queue_send) {
     size_t dataLen;
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
-    if (!mesh) {
+    if (!mesh || !mesh->canTransmit()) {
         lua_pushboolean(L, false);
         return 1;
     }
