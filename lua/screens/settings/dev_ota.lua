@@ -26,6 +26,8 @@ function DevOTA.initial_state()
 end
 
 function DevOTA:on_enter()
+    -- Bring WiFi back if the idle timeout turned it off (services.wifi_power).
+    require("services.wifi_power").need("devota_screen")
     -- Subscribe to progress events. The push handler runs on the main
     -- loop (not a worker task) so events arrive in step with redraws,
     -- but we still subscribe so we don't have to poll at frame rate.
@@ -40,6 +42,7 @@ function DevOTA:on_enter()
 end
 
 function DevOTA:on_exit()
+    require("services.wifi_power").release("devota_screen")
     if self._sub then ez.bus.unsubscribe(self._sub); self._sub = nil end
 end
 

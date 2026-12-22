@@ -1,18 +1,40 @@
 # Settings -- Storage
 
 Settings -- Storage shows how much space is used on the internal
-flash and on the SD card, and what uses it.
+flash and on the SD card, what uses it, and how much memory is free.
 
-## What it shows
+## Overview
+
+One line per pool, with the share in use:
+
+- Firmware: the size of the running firmware and of its slot.
+- Flash files (LittleFS): files on the internal flash.
+- SD card, when one is inserted.
+- Settings store (NVS): entries used of the 20 KB settings area that
+  holds preferences, contacts, keys and WiFi networks.
+- Internal RAM and PSRAM: free memory, the share used and the largest
+  free block. Low internal RAM (under ~20 KB) can make WiFi and TLS
+  downloads fail.
+- Lua heap: memory used by the apps and screens.
+
+## What uses the space
 
 For internal flash and, when one is inserted, the SD card:
 
 - Used, total and free space.
 - DM history, channel history (one line per channel), maps, GPS
   tracks, apps (packages), logs, the node store, and everything else.
+- The largest folders, with their share of the used space.
 
 The numbers come from a scan that runs in the background the first
 time you open the screen. Choose Rescan to measure again.
+
+## Clearing the cache
+
+Clear cache deletes /fs/cache. Older firmware kept a decoded copy of
+every wallpaper you ever picked there (about 150 KB each); the
+current firmware decodes the wallpaper in memory instead and removes
+the old copies once at startup. Nothing you made is stored there.
 
 ## Clearing history
 

@@ -659,8 +659,29 @@ values in the module and `lua/docs/manual/settings/power.md`).
 so a changed single setting reads "Custom". Picked in Settings > Power
 and the onboarding step `screens/onboarding/power.lua`. Profiles never
 touch `gps_enabled`, radio, adverts or DM paths; the tiers apply on
-top. Bus `power/profile_changed` `{profile}`. No WiFi idle-off exists
-yet, so WiFi (which blocks light sleep) is not in the bundle.
+top. Bus `power/profile_changed` `{profile}`. The bundle also holds
+`wifi_idle_off` (Performance 0, Balanced 15, Saver 5), applied through
+`wifi_power.set_minutes()`.
+
+WiFi idle power-off (`services/wifi_power`, started after
+`update_check` in `boot.lua`): WiFi on blocks light sleep
+(`loop_pacer.cpp`, `ls_wifi`). Pref `wifi_idle_off` (int minutes, 0 =
+never, Settings > Wi-Fi and Settings > Power) makes a 30 s check call
+`ez.wifi.set_power(false)` (saved SSID / password kept) once no claim
+has been held for that long. Network users call `need(tag)` /
+`release(tag)` (a tag set; both restart the countdown);
+`when_connected(tag, cb, timeout_ms)` claims and calls `cb(ok)` once
+connected. `need()` reconnects to the saved network only when this
+service turned WiFi off (`is_idle_off()`), never when the user did.
+Claim holders: Wi-Fi, Firmware update, Home node, Remote control and
+Dev OTA settings screens (enter/exit), `update_check` (only when a
+check is due), file-transfer receive. The check also skips while the
+soft AP, WiFi remote control or dev OTA server is active. `home_node`
+sends no `away` when WiFi drops because of the idle timeout; check-ins
+stop, so the node's own 15 min timeout marks the owner away and starts
+mailboxing (collected later, dropped as duplicates by the replay
+guard). NTP is not woken: lwIP SNTP resyncs whenever WiFi is on. Bus
+`wifi/idle_off`, `wifi/idle_resumed`.
 
 Two prefs gate the policy from settings:
 - `pwr_always_norm` -- pin to normal regardless of battery.
@@ -875,6 +896,36 @@ top screen and the idle ladder is at stage 0. The drift speed is fixed
 (`millis() / 12`, shared with the splash via `contours::wallpaperTimeMs`);
 `wall_fps` only changes smoothness. Frugal halves it and survival caps it
 at 2 fps (re-timed on `power/mode_changed`). Timing: `ez.display.contour_stats()`.
+## Memory and storage budget
+
+Internal RAM is the scarce pool: ~315 KB heap total, ~20-30 KB free
+with WiFi up. Where things live:
+
+- Lua allocates from PSRAM (`LuaRuntime::luaAlloc`), and `malloc()`
+  above 128 B prefers PSRAM (`heap_caps_malloc_extmem_enable(128)` in
+  `main.cpp`). mbedTLS, WiFi/lwIP dynamic buffers, the NVS entry cache,
+  LittleFS caches and mDNS are put in PSRAM by `sdkconfig.defaults`
+  (T-Deck envs build IDF from source: delete `sdkconfig.t-deck-plus`
+  after editing the defaults).
+- Keep big static buffers out of `.bss`: allocate them on first use
+  with `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` (see the 16 KB log
+  ring in `src/util/log.cpp`). Exceptions: DMA buffers, ISR data, and
+  task stacks of tasks that write flash (async_io, OTA) -- flash writes
+  disable the cache, so those must stay internal.
+- `ez.system.get_memory_info()` reports internal/DMA/PSRAM heap (free,
+  total, largest block, low-water), the running app slot and image
+  size, and NVS entry usage (`nvs_get_stats`). Settings > Storage
+  (`services/storage_usage`) shows it with percentages next to the
+  LittleFS / SD walk and per-directory totals.
+- The Desktop wallpaper is decoded once per load into a PSRAM sprite
+  and blitted raw; there is no on-flash cache (reading a 150 KB raw
+  blob was no faster than decoding the JPEG). `/fs/cache` is legacy:
+  `storage_usage.clear_cache()` removes it when the Desktop is first entered
+  of each boot and from Settings > Storage > Clear cache.
+- Object-file sizes are misleading: `mic.cpp.o` is ~330 KB on disk
+  but almost all DWARF debug info; use `xtensa-esp32s3-elf-nm -S
+  --size-sort` on `firmware.elf` for real flash/RAM footprints.
+
 ## Display flush
 
 `Display::flush()` (`src/hardware/display.cpp`) sends the 320x240 PSRAM

@@ -34,6 +34,7 @@ M.PREF_DEFAULTS = {
     light_sleep    = "1",
     kb_bl_secs     = 10,
     gps_mode       = "demand",
+    wifi_idle_off  = 0,
 }
 
 -- Order matters: the settings list and onboarding show them in this
@@ -58,12 +59,13 @@ M.PROFILES = {
             light_sleep    = "0",
             kb_bl_secs     = 30,
             gps_mode       = "always",
+            wifi_idle_off  = 0,
         },
     },
     {
         id = "balanced",
         name = "Balanced",
-        desc = "Medium brightness, dims after 2 min. Good for daily use.",
+        desc = "Medium brightness, dims after 2 min, WiFi off after 15 min idle.",
         prefs = {
             screen_bright  = 140,
             ss_timeout     = 120,
@@ -76,12 +78,13 @@ M.PROFILES = {
             light_sleep    = "1",
             kb_bl_secs     = 10,
             gps_mode       = "demand",
+            wifi_idle_off  = 15,
         },
     },
     {
         id = "saver",
         name = "Battery saver",
-        desc = "Dim, still wallpaper, screen off after 2 min. Longest life.",
+        desc = "Dim, still wallpaper, WiFi off after 5 min idle. Longest life.",
         prefs = {
             screen_bright  = 90,
             ss_timeout     = 60,
@@ -94,6 +97,7 @@ M.PROFILES = {
             light_sleep    = "1",
             kb_bl_secs     = 5,
             gps_mode       = "demand",
+            wifi_idle_off  = 5,
         },
     },
 }
@@ -185,6 +189,9 @@ function M.apply(id, set)
     st.set_pref("gps_mode", v.gps_mode)
     local gps = package.loaded["services.gps"]
     if gps and gps._apply_prefs then pcall(gps._apply_prefs) end
+
+    -- WiFi idle power-off; the countdown restarts from now.
+    require("services.wifi_power").set_minutes(v.wifi_idle_off)
 
     st.set_pref(M.PREF, id)
     if ez.bus and ez.bus.post then ez.bus.post("power/profile_changed", { profile = id }) end

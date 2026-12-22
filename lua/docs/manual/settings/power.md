@@ -18,6 +18,7 @@ receive work the same in all three.
 | Light sleep when idle        | off         | on       | on            |
 | Keyboard light off after     | 30 s        | 10 s     | 5 s           |
 | GPS power (when GPS is on)   | Always on   | On demand | On demand    |
+| WiFi off when idle           | never       | 15 min   | 5 min         |
 
 The backlight is the largest consumer left (about 40 mA at
 brightness 200), so the profiles differ most in brightness and in how
@@ -68,6 +69,14 @@ press a key, touch the screen, a message arrives, or something animates
 half a second after. Radio, WiFi and USB keep working at either speed.
 Turn it off if something feels slower than it should.
 
+## WiFi off when idle
+
+The same setting as Settings -- Wi-Fi -- Turn off when idle; Enter
+cycles Never, 2, 5, 15, 30 and 60 min. WiFi on keeps the processor
+from light-sleeping, so after this long with nothing using the network
+the radio is switched off (the saved network stays). It reconnects by
+itself when an app or service needs the network.
+
 ## Light sleep when idle
 
 On by default. Whenever nothing is happening, the processor sleeps
@@ -95,7 +104,8 @@ Turn this off if input ever feels sluggish.
 ## What is NOT changed
 
 - DM TXT_MSG traffic flows at full cadence in every tier.
-- WiFi state is not touched (use Settings -- WiFi to power-cycle).
+- The battery tiers do not touch WiFi; only the profiles' "WiFi off
+  when idle" does.
 - The screensaver / idle ladder is unaffected by the tier; pick a
   short `ss_timeout` in Settings -- Display if you want it tighter.
 

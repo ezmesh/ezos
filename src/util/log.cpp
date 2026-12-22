@@ -42,7 +42,12 @@ namespace {
 // one chunked Lua string buffer on the host side without paging.
 constexpr size_t LOG_BUF_SIZE = 16 * 1024;
 
-char     g_buf[LOG_BUF_SIZE];
+// Allocated on first use, in PSRAM when available: as a static array it
+// took 16 KiB of internal DRAM (.bss), which is the scarcest memory on
+// the board once WiFi is up. Only touched under g_mutex from tasks (never
+// from an ISR), so PSRAM is safe. g_mutex stays null until the buffer
+// exists, and every reader/writer already checks g_mutex.
+char*    g_buf   = nullptr;
 size_t   g_head  = 0;   // next write position
 size_t   g_count = 0;   // bytes currently stored, capped at LOG_BUF_SIZE
 // Cumulative byte counters for the streaming drain API. uint64_t
@@ -53,6 +58,12 @@ uint64_t g_drained = 0;  // bytes already returned by drain()
 SemaphoreHandle_t g_mutex = nullptr;
 
 void ensure_init() {
+    if (!g_buf) {
+        g_buf = static_cast<char*>(heap_caps_malloc(
+            LOG_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!g_buf) g_buf = static_cast<char*>(malloc(LOG_BUF_SIZE));
+        if (!g_buf) return;
+    }
     if (!g_mutex) {
         g_mutex = xSemaphoreCreateMutex();
     }
