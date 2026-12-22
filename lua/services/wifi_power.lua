@@ -15,7 +15,7 @@
 -- configured stays off. The idle countdown restarts on every need() /
 -- release(), so "N minutes" always means N minutes after the last user.
 --
--- The radio also stays on while the soft AP is up (file transfer
+-- The radio also stays on while ESP-NOW is active, the soft AP is up (file transfer
 -- sender), the WiFi remote control is enabled, or the dev OTA server
 -- runs; those manage their own sockets and have no claim API.
 
@@ -121,6 +121,9 @@ end
 -- Something without a claim API keeps the radio busy.
 local function busy()
     if next(needs) then return true end
+    -- ESP-NOW (services/local_link) runs on this radio and powers it
+    -- down itself when done.
+    if ez.espnow and ez.espnow.is_active() then return true end
     if ez.wifi.is_ap_active and ez.wifi.is_ap_active() then return true end
     if ez.remote and ez.remote.wifi_active and ez.remote.wifi_active() then
         return true
