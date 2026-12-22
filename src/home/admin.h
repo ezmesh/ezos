@@ -17,6 +17,7 @@
 //   owner only: unpair | admin add <pubkey hex> | admin del <id hex>
 //   mailbox (mailbox.h): contacts <bitmap hex> | away | back | mbox |
 //                        collect [max] | ack <id hex> ...
+//   feeds (feeds.h): feeds | feed <name> [since] | wx [now|loc <lat> <lon>|off]
 #pragma once
 
 #include <Arduino.h>

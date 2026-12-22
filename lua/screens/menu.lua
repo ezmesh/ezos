@@ -87,6 +87,8 @@ local CATEGORIES = {
             { title = "SOS", subtitle = "Emergency contact alerts", icon = "bell", mod = "screens.tools.sos" },
             { title = "Clock", subtitle = "Timers, stopwatch and daily alarms",
               icon = "bell", mod = "screens.tools.clock" },
+            { title = "Weather", subtitle = "Forecast from your home node",
+              icon = "globe", mod = "screens.tools.weather" },
             { title = "Search", subtitle = "Find contacts, messages, settings",
               icon = "search", mod = "screens.tools.search" },
             { title = "Notifications", subtitle = "Recent system events",
