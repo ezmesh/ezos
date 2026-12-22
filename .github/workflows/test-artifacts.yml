@@ -158,15 +158,20 @@ jobs:
         env:
           EZOS_BUILD_SHA: ${{ github.sha }}
           EZOS_BUILD_AT:  ${{ steps.build_stamp.outputs.built_at }}
-        run: pio run -e t-deck-plus
+        # Copy the T-Deck images out right away: the heltec_v3_home build
+        # below clears .pio/build/t-deck-plus (main-artifacts.yml builds
+        # the home node first for the same reason).
+        run: |
+          pio run -e t-deck-plus
+          mkdir -p artifacts
+          cp .pio/build/t-deck-plus/firmware.bin    artifacts/firmware.bin
+          cp .pio/build/t-deck-plus/bootloader.bin  artifacts/bootloader.bin
+          cp .pio/build/t-deck-plus/partitions.bin  artifacts/partitions.bin
 
       - name: Stage release artifacts
         run: |
           mkdir -p artifacts
           cp changelog/versions.json artifacts/versions.json
-          cp .pio/build/t-deck-plus/firmware.bin    artifacts/firmware.bin
-          cp .pio/build/t-deck-plus/bootloader.bin  artifacts/bootloader.bin
-          cp .pio/build/t-deck-plus/partitions.bin  artifacts/partitions.bin
           esptool.py --chip esp32s3 merge_bin \
             -o artifacts/firmware-full.bin \
             --flash_mode dio \
