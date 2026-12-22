@@ -280,5 +280,5 @@ Out of scope, separate work: PKI direct messages (X25519 + AES-CCM), AEAD
 channels, rebroadcasting as a Meshtastic router, delivery reports,
 telemetry and waypoints.
 
-Flash: the image grew from 2,970 KB to 2,988 KB (embedded Lua +9 KB, C++
-+7 KB), 73% of the app slot.
+Flash: the image grew by about 17 KB (embedded Lua +9 KB, C++
++7 KB) and sits at 73% of the app slot.
