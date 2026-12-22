@@ -802,6 +802,17 @@ function Menu:_set_tab(idx)
         self._tab_strip_node._scroll_dirty = true
     end
     self:set_state({ tab_idx = idx, scroll = pos.scroll or 0 })
+    -- The rebuild copies scroll_offset over from the previous tree
+    -- (screen.lua _persist_state), which would keep the old tab's
+    -- offset. Set the new tab's offset on the rebuilt node directly.
+    if self._tree and self._tree.children then
+        for _, c in ipairs(self._tree.children) do
+            if c and c.type == "scroll" then
+                c.scroll_offset = pos.scroll or 0
+                break
+            end
+        end
+    end
 end
 
 function Menu:handle_key(key)
