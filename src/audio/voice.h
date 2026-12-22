@@ -19,8 +19,8 @@ namespace ezos {
 namespace voice {
 
 static constexpr uint32_t kRate = 16000;
-static constexpr uint32_t kPrebufferMs = 80;
-static constexpr uint32_t kMaxBufferMs = 400;   // older audio is dropped
+static constexpr uint32_t kPrebufferMs = 160;
+static constexpr uint32_t kMaxBufferMs = 500;   // older audio is dropped
 static constexpr uint16_t kMaxConcealFrames = 4;
 
 struct Stats {

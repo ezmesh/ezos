@@ -1497,7 +1497,7 @@ LUA_FUNCTION(l_voice_tx_stop) {
 // @lua ez.voice.rx_push(seq, frame) -> boolean
 // @brief Queue a received frame for playback
 // @description Decodes into the jitter buffer and starts the speaker task.
-// Playback begins once 80 ms is buffered. Frames older than the last one
+// Playback begins once 160 ms is buffered. Frames older than the last one
 // are dropped; gaps of up to 4 frames are filled with silence.
 // @param seq Sender's 16-bit frame counter
 // @param frame ADPCM frame from tx_read()

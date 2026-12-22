@@ -1696,7 +1696,8 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   down. `test_tone_hz` replaces mic samples with a sine (test hook).
 - Playback: `src/audio/voice.{h,cpp}` decodes into a 1 s PSRAM ring;
   `AudioMode::Voice` in the speaker task resamples 16 -> 44.1 kHz.
-  Starts at 80 ms buffered, re-prebuffers on underrun, caps at 400 ms,
+  Starts at 160 ms buffered (the Lua loops on both ends deliver frames
+  in bursts up to ~200 ms apart), re-prebuffers on underrun, caps at 500 ms,
   fills gaps up to 4 frames with silence, drops late frames.
 - Bindings `ez.voice.*` (in `audio_bindings.cpp`): tx_start/tx_read/
   tx_stop, rx_push/rx_end/rx_reset, stats, decode.

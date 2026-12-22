@@ -30,6 +30,6 @@ you are done.
 ## Sound quality
 
 Voice is sent as 16 kHz 4-bit ADPCM (about 64 kbit/s), in 40 ms
-frames. The receiver buffers 80 ms before it plays, so speech arrives
-roughly a fifth of a second after it is spoken. Lost frames are played
+frames. The receiver buffers 160 ms before it plays, so speech arrives
+roughly a quarter of a second after it is spoken. Lost frames are played
 as short silences.
