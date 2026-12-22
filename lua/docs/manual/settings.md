@@ -36,6 +36,10 @@ under `ez.storage.set_pref`, so changes survive reboots.
   Accessibility). Bigger pixel fonts and taller rows on every screen
   except games, the map and the terminal, so long lists scroll sooner.
 - Animated wallpaper: moving contour lines behind the Desktop.
+- Scroll momentum (under Touch): on by default. After a quick swipe a
+  list keeps gliding and slows to a stop; lift the finger after a pause
+  and it stops where it is. Touch the screen or press any key to stop
+  a glide.
 - Dark mode: Dark / Light. Affects every screen including the map tiles.
 - Backlight: Screen and Keyboard sliders, in percent. Left/Right
   adjusts in 5 % steps.

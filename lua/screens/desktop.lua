@@ -566,11 +566,12 @@ node.register("desk_notice", {
 })
 
 -- Key hints. The device has no Tab key; the desktop opens the menu on
--- a bare "m" press (see Desktop:handle_key), so the hint names M.
+-- "m" with or without Alt (see Desktop:handle_key). The hint names
+-- Alt+M, the menu key that works on every screen.
 local HINTS = {
     { "enter", "open" },
     { "lr",    "move" },
-    { "M",     "menu" },
+    { "Alt+M", "menu" },
     { "Q",     "quick" },
 }
 

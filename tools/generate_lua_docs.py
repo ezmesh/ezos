@@ -1518,7 +1518,12 @@ def main():
     bus_anchors = {m.topic: m.anchor for m in all_bus_messages}
     for name, module in sorted(modules.items()):
         messages = [m for m in all_bus_messages if m.related_module == name]
-        source = next((f.source_file for f in module.functions if f.source_file), "")
+        # A module's functions can be spread over several files (ez.storage:
+        # storage_bindings.cpp and prefs_bindings.cpp). Link the file named
+        # after the module when there is one, else the first function's file.
+        source = f"{name}_bindings.cpp"
+        if not any(p.name == source for p in binding_files):
+            source = next((f.source_file for f in module.functions if f.source_file), "")
         source = next((str(p.relative_to(project_root)) for p in binding_files
                        if p.name == Path(source).name), "tools/generate_lua_docs.py")
         add(f"api/{name}/index.md",
