@@ -789,14 +789,6 @@ in the screensaver wake-event flow:
   -- they don't fight the user's chosen `ss_timeout` for the *next* idle
   period after release.
 
-- **USB host plug wake** (issue #326): `usb_tick()` in
-  `lua/ezui/screen.lua` polls `ez.system.usb_connected()` every 400 ms
-  (2 matching polls to confirm), posts `power/usb_changed
-  { connected, host = true }` on each change and calls `notify_input()`
-  on plug. Only a host sending SOFs is seen; the T-Deck Plus has no VBUS
-  sense pin, so a wall charger is not detected (only later via the
-  ~3 min `is_charging()` trend).
-
 - **`touch_input.is_wake_event()`** -- true for ~250ms after a touch
   dismissed the screensaver (or any non-zero idle stage). The bridge
   sets the timestamp inside its own `screensaver_swallow()` guard
