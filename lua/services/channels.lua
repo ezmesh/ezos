@@ -779,4 +779,19 @@ end
 --- @field NOTIFY_MODES
 --- Array all, mentions, none.
 
+--- Write every channel history with a pending save now. Used before
+--- power off.
+--- @function flush_pending()
+function channels.flush_pending()
+    local names = {}
+    for name, id in pairs(save_timers) do
+        ez.system.cancel_timer(id)
+        names[#names + 1] = name
+    end
+    for _, name in ipairs(names) do
+        save_timers[name] = nil
+        save_history_now(name)
+    end
+end
+
 return channels

@@ -48,6 +48,13 @@ local SURVIVAL_BRIGHT_CAP  = 80           -- 80/255 ~ 30 %
 
 local POLL_MS = 30 * 1000
 
+-- Auto power off (pref pwr_auto_off, off by default): two polls in a
+-- row (~1 min) at or below this percentage while not charging, so one
+-- noisy ADC reading can't switch the device off.
+local AUTO_OFF_PCT   = 3
+local AUTO_OFF_POLLS = 2
+local _low_polls = 0
+
 local _mode       = "normal"
 local _started    = false
 local _normal_brightness = nil  -- cached on entry to survival so we can restore
@@ -255,7 +262,24 @@ function power.evaluate()
     local chg = is_charging()
     local next_mode = decide(pct, chg, _mode)
     transition_to(next_mode, chg)
+    if pct and not chg and pct <= AUTO_OFF_PCT and power.auto_off_on() then
+        _low_polls = _low_polls + 1
+        if _low_polls >= AUTO_OFF_POLLS then
+            ez.log("[Power] battery " .. pct .. "%, auto power off")
+            require("services.power_off").run()
+        end
+    else
+        _low_polls = 0
+    end
 end
+
+--- Whether the device powers itself off at <= 3 % battery.
+--- @function auto_off_on()
+function power.auto_off_on() return pref_bool("pwr_auto_off", false) end
+
+--- Persist the auto power off pref.
+--- @function set_auto_off(on)
+function power.set_auto_off(on) set_pref_bool("pwr_auto_off", on and true or false) end
 
 --- Return normal, frugal or survival.
 --- @function current_mode()
@@ -417,6 +441,9 @@ end
 
 --- @pref light_sleep
 --- String 0/1, default 1; light-sleep between deadlines while idle (screen on or off).
+
+--- @pref pwr_auto_off
+--- String 0/1, default 0; power off (rail cut + deep sleep) after ~1 min at <= 3 % battery while not charging.
 
 --- @pref pwr_force_surv
 --- String 0/1, default 0; force survival. Mutually exclusive with always-normal.

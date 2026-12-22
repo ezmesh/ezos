@@ -48,6 +48,26 @@ backed-off tier as soon as you plug it in.
 DM traffic is never gated by Power. Someone in trouble might be on
 4 % battery; their DMs go through.
 
+## Power off
+
+**Power off...** (also in the menu's Settings tab) really turns the
+device off. After you confirm, it saves message history, the node
+list and any GPS track being recorded, puts the radio, GPS and screen
+to sleep and switches off the power to the keyboard, touch, LoRa,
+GPS and audio. Only the main chip keeps a tiny standby current.
+
+While it is off nothing is received: no DMs, no channel messages. A
+paired home node keeps DMs in its mailbox until you collect them.
+
+To turn it back on, **hold the trackball click for about a second**.
+A short press (for example in a pocket) is ignored and the device
+stays off. Starting up is a normal boot of a few seconds.
+
+**Power off at 3% battery** (off by default): when the battery stays
+at 3 % or less for about a minute and no charger is connected, the
+device powers itself off the same way, instead of running flat and
+browning out.
+
 ## Manual overrides
 
 Two toggles let the user pin a tier:

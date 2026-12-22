@@ -25,6 +25,7 @@ function PowerSettings.initial_state()
         force_surv    = power.force_survival_on(),
         cpu_low       = power.cpu_idle_low_on(),
         light_sleep   = power.light_sleep_on(),
+        auto_off      = power.auto_off_on(),
     }
 end
 
@@ -70,6 +71,12 @@ function PowerSettings:build(state)
                 .. "Pick one to reset them.",
                 { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
     end
+    content[#content + 1] = ui.list_item({
+        title    = "Power off...",
+        subtitle = "Rail off + deep sleep. Hold trackball click to wake.",
+        icon     = "power",
+        on_press = function() require("services.power_off").confirm() end,
+    })
     content[#content + 1] = ui.section_label("Battery")
     content[#content + 1] = ui.list_item({
         title = "Battery log...",
@@ -197,6 +204,22 @@ function PowerSettings:build(state)
             "screen on. Not while USB is connected to a computer, WiFi " ..
             "or GPS is on, or sound plays. Keys are checked every 20 ms " ..
             "(50 ms with the screen off); messages still arrive.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
+    )
+
+    content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
+        ui.toggle("Power off at 3% battery", state.auto_off, {
+            on_change = function(v)
+                power.set_auto_off(v)
+                self:set_state({ auto_off = v })
+            end,
+        })
+    )
+    content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
+        ui.text_widget(
+            "Off by default. When the battery stays at 3% or less for " ..
+            "a minute without a charger, the device saves everything " ..
+            "and powers off instead of browning out.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
