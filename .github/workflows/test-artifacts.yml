@@ -136,12 +136,6 @@ jobs:
         id: build_stamp
         run: echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
-      - name: Build firmware
-        env:
-          EZOS_BUILD_SHA: ${{ github.sha }}
-          EZOS_BUILD_AT:  ${{ steps.build_stamp.outputs.built_at }}
-        run: pio run -e t-deck-plus
-
       # Heltec V3 home node (src/home/). Same version stamp as the T-Deck:
       # build_version.py reads EZOS_VERSION because custom_version lives
       # in the t-deck-plus env only. The node fetches home-firmware.bin
@@ -151,7 +145,20 @@ jobs:
           EZOS_BUILD_SHA: ${{ github.sha }}
           EZOS_BUILD_AT:  ${{ steps.build_stamp.outputs.built_at }}
           EZOS_VERSION:   ${{ steps.changelog.outputs.version }}
-        run: pio run -e heltec_v3_home
+        # Built before the T-Deck and copied out at once: when this ran
+        # second, its `pio run` removed .pio/build/t-deck-plus (PlatformIO
+        # cleans all build dirs when the project checksum changes between
+        # runs), so neither image may rely on the other's build dir.
+        run: |
+          pio run -e heltec_v3_home
+          mkdir -p artifacts
+          cp .pio/build/heltec_v3_home/firmware.bin artifacts/home-firmware.bin
+
+      - name: Build firmware
+        env:
+          EZOS_BUILD_SHA: ${{ github.sha }}
+          EZOS_BUILD_AT:  ${{ steps.build_stamp.outputs.built_at }}
+        run: pio run -e t-deck-plus
 
       - name: Stage release artifacts
         run: |
@@ -160,7 +167,6 @@ jobs:
           cp .pio/build/t-deck-plus/firmware.bin    artifacts/firmware.bin
           cp .pio/build/t-deck-plus/bootloader.bin  artifacts/bootloader.bin
           cp .pio/build/t-deck-plus/partitions.bin  artifacts/partitions.bin
-          cp .pio/build/heltec_v3_home/firmware.bin artifacts/home-firmware.bin
           esptool.py --chip esp32s3 merge_bin \
             -o artifacts/firmware-full.bin \
             --flash_mode dio \
