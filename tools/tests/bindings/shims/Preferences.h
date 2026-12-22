@@ -54,6 +54,18 @@ public:
     int64_t getLong64(const char* k, int64_t d = 0) { return get(k, host_nvs::I64, d); }
     uint64_t getULong64(const char* k, uint64_t d = 0) { return get(k, host_nvs::U64, d); }
     bool getBool(const char* k, bool d = false) { return getUChar(k, d ? 1 : 0) == 1; }
+    size_t getBytesLength(const char* k) {
+        const host_nvs::Entry* e = _started ? host_nvs::find(k, host_nvs::BLOB) : nullptr;
+        return e ? e->bytes.size() : 0;
+    }
+    float getFloat(const char* k, float d = 0) {
+        // The real library copies the blob only when it fits in a float.
+        const host_nvs::Entry* e = _started ? host_nvs::find(k, host_nvs::BLOB) : nullptr;
+        if (!e || e->bytes.empty() || e->bytes.size() > sizeof(float)) return d;
+        float v = d;
+        memcpy(&v, e->bytes.data(), e->bytes.size());
+        return v;
+    }
     String getString(const char* k, const char* d = "") {
         const host_nvs::Entry* e = _started ? host_nvs::find(k, host_nvs::STR) : nullptr;
         return e ? e->bytes : String(d);

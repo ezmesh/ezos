@@ -143,10 +143,10 @@ t.test("a subscriber added during delivery gets the next message, not this one",
     t.eq(late, { { "s", "second" } })
 end)
 
-t.test("unsubscribing another subscriber during delivery", function()
-    -- The subscriber list is copied per message before the callbacks run.
-    -- So the victim still receives the message being delivered, and
-    -- nothing after it, including messages queued in the same pass.
+t.test("a subscriber unsubscribed during delivery does not get that message", function()
+    -- The victim is removed by an earlier subscriber's callback for the
+    -- same message, so it receives neither that message nor any later one,
+    -- including messages queued in the same pass.
     local victim_cb, victim = recorder()
     local victim_id
     bus.subscribe("d", function() bus.unsubscribe(victim_id) end)
@@ -154,10 +154,36 @@ t.test("unsubscribing another subscriber during delivery", function()
     bus.post("d", "first")
     bus.post("d", "second")
     host.tick()
-    t.eq(victim, { { "d", "first" } })
+    t.eq(victim, {})
     bus.post("d", "third")
     host.tick()
-    t.eq(#victim, 1)
+    t.eq(#victim, 0)
+end)
+
+t.test("unsubscribe releases the callback so it can be collected", function()
+    local seen = setmetatable({}, { __mode = "k" })
+    local ids = {}
+    for i = 1, 50 do
+        local cb = function() end
+        seen[cb] = true
+        ids[i] = bus.subscribe("gc", cb)
+    end
+    for _, id in ipairs(ids) do t.eq(bus.unsubscribe(id), true) end
+    collectgarbage("collect")
+    collectgarbage("collect")
+    t.eq(next(seen), nil, "no unsubscribed callback is still referenced")
+    t.eq(bus.unsubscribe(ids[1]), false, "the entry is gone")
+end)
+
+t.test("a callback still subscribed is kept alive", function()
+    local seen = setmetatable({}, { __mode = "k" })
+    do
+        local cb = function() end
+        seen[cb] = true
+        bus.subscribe("alive", cb)
+    end
+    collectgarbage("collect")
+    t.ok(next(seen) ~= nil)
 end)
 
 t.test("a subscriber can unsubscribe itself from its callback", function()

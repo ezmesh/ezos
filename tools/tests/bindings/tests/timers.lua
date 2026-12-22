@@ -386,3 +386,36 @@ t.test("an error in a deferred coroutine is logged", function()
     t.ok(logs:find("deferred boom", 1, true))
     t.ok(after, "the next coroutine still ran")
 end)
+
+-- millis() is a uint32_t and wraps to 0 after 49.7 days of uptime.
+local NEAR_WRAP = 4294967040  -- 0xFFFFFF00, 256 ms before the wrap
+
+t.test("a one-shot whose deadline is past the millis() wrap waits for it", function()
+    host.set_millis(NEAR_WRAP)
+    local fired = 0
+    ez.system.set_timer(500, function() fired = fired + 1 end)
+    host.tick()
+    t.eq(fired, 0, "not due straight after arming")
+    host.advance(499)
+    t.eq(fired, 0, "not due 1 ms early, after the wrap")
+    host.advance(1)
+    t.eq(fired, 1, "due on time")
+end)
+
+t.test("an interval keeps its period across the millis() wrap", function()
+    host.set_millis(NEAR_WRAP)
+    local fired = 0
+    ez.system.set_interval(100, function() fired = fired + 1 end)
+    host.advance(1000)
+    t.eq(fired, 10)
+end)
+
+t.test("a timer armed just before the wrap is still due just after it", function()
+    host.set_millis(4294967295)  -- 0xFFFFFFFF
+    local fired = 0
+    ez.system.set_timer(1, function() fired = fired + 1 end)
+    host.tick()
+    t.eq(fired, 0)
+    host.advance(1)
+    t.eq(fired, 1)
+end)

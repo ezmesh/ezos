@@ -1200,11 +1200,17 @@ when a built file has no entry. After adding tests run
 only raises numbers. Lowering one is a hand edit with the reason in the
 commit message.
 
-Behaviour the tests pin that looks wrong but is what Lua code sees today:
-`set_pref(key, true)` reads back as `1` (stored as uint8), a float pref
-reads back as `""` (stored as a blob), and `set_pref(key, "")` stores the
-value but returns false. Change the binding and `tests/prefs.lua`
-together.
+Pref type rules (`tests/prefs.lua`): `get_pref` returns the Lua type
+`set_pref` stored, decided by the NVS entry type. uint8 is a boolean
+(`putBool`; nothing else writes uint8 into `lua_storage`, the flasher
+seeds int8 0/1, which stays an integer), a 4-byte blob is a float
+(`putFloat`, single precision), other integer widths are integers.
+Entries from older firmware use the same types, so they read the same
+way; before this, booleans read back as `1`/`0` and floats as `""`.
+`set_pref(key, "")` returns true. Bus: `ez.bus.unsubscribe` erases the
+entry and releases the callback ref, and a subscriber removed during
+delivery does not get the message being delivered. Timers compare
+deadlines with signed differences, so they survive the millis() wrap.
 
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
