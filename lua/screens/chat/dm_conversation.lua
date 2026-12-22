@@ -122,7 +122,11 @@ local function build_share_actions(msg, sender_pub_key_hex)
                     ok_label = "Join",
                     cancel_label = "Cancel",
                 }, function()
-                    channels_svc.join(invite.name, invite.password)
+                    if invite.key then
+                        channels_svc.join_with_key(invite.name, invite.key)
+                    else
+                        channels_svc.join(invite.name, invite.password)
+                    end
                     screen_mod.pop()
                     require("screens.chat.ask_save_history").ask(invite.name)
                 end)
@@ -574,8 +578,7 @@ function DMConversation:menu()
                 -- pointless (every device is already on it). Hidden
                 -- channels are still listed -- the user opted in by
                 -- joining them, so making them shareable is fine.
-                local info = channels_svc.get_info(ch.name)
-                if info and info.password and info.password ~= "" then
+                if channels_svc.is_private(ch.name) then
                     picker[#picker + 1] = {
                         title = ch.name,
                         subtitle = "Invite to this private channel",
@@ -586,7 +589,8 @@ function DMConversation:menu()
             push_picker("Invite to channel", picker, function(channel_name)
                 local info = channels_svc.get_info(channel_name)
                 if not info then return end
-                local url, err = sharing_svc.encode_channel_invite(key, channel_name, info.password)
+                local url, err = sharing_svc.encode_channel_invite(key, channel_name, info.password,
+                    info.raw_key and info.key or nil)
                 if url then
                     dm_svc.send(key, url)
                 else

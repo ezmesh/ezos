@@ -138,6 +138,24 @@ function ChannelSettings:build(state)
             .. "Agree the scope with your local community.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
 
+    -- ---- Key ----
+    -- The raw 128-bit key in the 32-hex-digit form stock MeshCore apps
+    -- and meshcore-cli use, so other apps can join an ezOS channel.
+    local key_hex = channels_svc.get_key_hex(channel)
+    if key_hex then
+        local info = channels_svc.get_info(channel) or {}
+        content[#content + 1] = ui.section_label("Channel key")
+        content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
+            ui.text_widget(require("util.channel_key").grouped(key_hex),
+                { color = "TEXT", font = "mono" }))
+        content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+            ui.text_widget(
+                (info.raw_key and "Joined by key. " or "Derived from the password. ")
+                .. "Enter these 32 hex digits as the channel key in the "
+                .. "MeshCore app or on another ezOS device to join.",
+                { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+    end
+
     -- ---- Hide ----
     content[#content + 1] = ui.padding({ 8, 6, 2, 6 },
         ui.toggle("Hide channel", state.hidden, {

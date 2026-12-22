@@ -28,8 +28,7 @@ end
 local function ascii(s) return tostring(s or "?"):gsub("[^ -~]", "?"):sub(1, 24) end
 local function private_channel(name)
     if type(name) ~= "string" or name == "#Public" then return false end
-    local info = require("services.channels").get_info(name)
-    return info and type(info.password) == "string" and #info.password > 0
+    return require("services.channels").is_private(name)
 end
 --- Return whether incoming live pins are enabled (default false).
 --- @function accept_incoming()

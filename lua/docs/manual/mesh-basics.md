@@ -15,6 +15,23 @@ Two kinds of message exist:
   recipient's public key. Add a contact first; you cannot DM a node
   you have not met.
 
+## Joining a channel by key
+
+The MeshCore app and meshcore-cli share a private channel as its key:
+32 hex digits, such as `3f9a1c0e7b25d4e86a0c19f2b7e3d541`. To join
+one, add a channel and type the 32 digits in the "Password or key"
+field. Spaces between groups are allowed. Anything else in that field
+is a password.
+
+To share an ezOS channel with someone using the MeshCore app, open the
+channel, press Alt+M and open the channel settings. "Channel key"
+shows the 32 hex digits for that channel; they enter them as the
+channel secret.
+
+A channel added with no password uses its own name, so `#hiking` on
+ezOS and the hashtag channel `#hiking` in the MeshCore app use the
+same key.
+
 ## Channel scope
 
 MeshCore repeaters can limit flooding to regions, such as "nl" for the
