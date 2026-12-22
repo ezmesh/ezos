@@ -127,6 +127,25 @@ jobs:
           PIO_ENV: ${{ matrix.env }}
         run: pio run -e "$PIO_ENV"
 
+      # Flash budget check (tools/size/size_report.py, see
+      # .claude/skills/size-report). Fails when the app image fills more
+      # than 90% of its OTA slot and warns on growth over 50 KB against
+      # the report committed on test. The report lands in the job summary.
+      - name: Firmware size report
+        if: matrix.env == 't-deck-plus'
+        run: |
+          git fetch --depth=1 origin test || true
+          git show FETCH_HEAD:docs/size/flash-usage.md > "$RUNNER_TEMP/size_base.md" 2>/dev/null || : > "$RUNNER_TEMP/size_base.md"
+          set +e
+          python tools/size/size_report.py --env t-deck-plus \
+            --baseline "$RUNNER_TEMP/size_base.md" --out "$RUNNER_TEMP/size.md" \
+            --label "PR #${{ github.event.pull_request.number }}" \
+            --max-slot-pct 90 --warn-delta-kb 50
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/size.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
   console:
     name: Console tests
     runs-on: ubuntu-latest

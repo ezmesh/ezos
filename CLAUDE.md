@@ -22,9 +22,11 @@ stream per module; markdown under `lua/docs/` is deflated the same way.
 `embedded_lua::load_script()` / `embedded_docs::load_doc()` inflate one
 entry into a new PSRAM buffer with the ROM tinfl (`src/util/ez_inflate`),
 and the caller `free()`s it (`embedded_lua::EmbeddedScript` does that
-for you); `has_script()` checks existence without inflating. The size
-guard in the embedder applies to the deflated total (warn at 512 KB,
-fail at 640 KB, about 1.1-1.4 MB of bytecode at the current ratio).
+for you); `has_script()` checks existence without inflating. The
+embedder's budget covers Lua and docs together, deflated: warn at 700 KB,
+fail at 768 KB. It is a growth guard, not a hardware limit; the 4 MB app
+slot is the real bound (see the flash usage report under "Memory and
+storage budget").
 
 The platform is pinned (`espressif32@9.0.0` = Arduino-ESP32 4.0 on
 ESP-IDF 6 / mbedtls 4). Don't float it. mbedtls 4 only exposes PSA
@@ -972,6 +974,17 @@ with WiFi up. Where things live:
   `mbedtls_strerror` returns only the numeric code). Keep
   `ESP_ERR_TO_NAME_LOOKUP` (OTA errors shown to the user use
   `esp_err_to_name`) and assertion level 2 (panic output keeps file/line).
+- Flash usage report: `python tools/size/size_report.py --env t-deck-plus`
+  (after `pio run`) writes `docs/size/flash-usage.md`: partitions, the app
+  image split into parts (embedded Lua, WiFi, BT, fonts, ...) with % of
+  image / slot and a delta against the previous report, free slot space
+  and static RAM. Parts come from the linker map's input sections, plus
+  `SYMBOL_RULES` (nm) for things like fonts that sit inside a C++ object.
+  The `size-report` skill (`.claude/skills/size-report/`) regenerates and
+  commits it on PRs that touch firmware. CI: pr-build fails above 90% of
+  the 4 MB app slot and warns on > 50 KB growth (job summary has the
+  report); every test build appends a row to `size-history.csv` on the
+  `rolling-test` release.
 - Object-file sizes are misleading: `mic.cpp.o` is ~330 KB on disk
   but almost all DWARF debug info; use `xtensa-esp32s3-elf-nm -S
   --size-sort` on `firmware.elf` for real flash/RAM footprints.
