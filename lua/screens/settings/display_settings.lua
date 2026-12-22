@@ -311,6 +311,19 @@ function Display:build(state)
                 .. "scrub, paint freehand, drag-scroll).",
                 { wrap = true, color = "TEXT_MUTED", font = "ark10" })
         )
+        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+            ui.toggle("Scroll momentum", touch_input.fling_enabled(), {
+                on_change = function(on)
+                    touch_input.set_fling_enabled(on)
+                end,
+            })
+        )
+        content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
+            ui.text_widget(
+                "Lists keep gliding after a quick swipe and slow down "
+                .. "on their own. Touch the screen or press a key to stop.",
+                { wrap = true, color = "TEXT_MUTED", font = "ark10" })
+        )
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {

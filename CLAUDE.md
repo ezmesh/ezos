@@ -836,6 +836,18 @@ a wake-tap in Paint would seed a stroke, a pocket touch with the device
 every subscriber, so the bridge can't suppress them on its own -- each
 direct subscriber has to opt in.
 
+Momentum scrolling: when a drag-to-scroll in a bridge-handled scroll
+container ends, `touch_input` takes the release velocity from the drag
+samples of the last 90 ms (`util/kinetic.lua`, host test
+`tools/tests/kinetic.lua`) and keeps scrolling with time-based friction
+(`v * exp(-dt / 300 ms)`), hard-stopping at the content bounds.
+`screen.update()` calls `touch_input.tick_fling(now)` each pass and caps
+its wait at one frame while it returns true; nothing is polled after the
+fling ends. Any `touch/down`, key or trackball event
+(`touch_input.stop_fling()` in `screen.handle_input`) or a screen change
+stops it. Pref `scroll_fling` (`"0"` = off; Settings > Display > Touch).
+Screens with their own drag code (Logs, Paint, the map) are unaffected.
+
 `touch/tap` and `touch/long_press` subscribers (games, custom views)
 are **not** affected -- those are synthesised inside the bridge's
 `on_up`, which already returns early on wake events AND while locked.

@@ -206,6 +206,9 @@ local ENTRIES = {
     { key = "touch_mode",      type = "string", default = "direct",
       options = { "direct", "mouse" },
       description = "Touch input style: direct tap or relative cursor (mouse mode)" },
+    { key = "scroll_fling",    type = "string", default = "1",
+      options = { "0", "1" },
+      description = "Momentum scrolling after a touch swipe (1 = on)" },
 }
 
 local by_key = {}
