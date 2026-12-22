@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host tests for the home-node LAN link (issue #185): frame auth, replay
+# Host tests for the home node (issues #185, #267): frame auth, replay
 # window, rate cap, seen-table dedup and RF-heard suppression.
 # Run from anywhere: sh tools/tests/home_link/run.sh
 # Needs a C++17 compiler and OpenSSL's libcrypto (HMAC-SHA256 reference).
@@ -21,3 +21,7 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_home_ota.cpp" "$root/src/home/ota_manifest.cpp" \
     -o "${out}_ota"
 "${out}_ota"
+# Weather feed codec (issue #267).
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_feed_wx.cpp" "$root/src/home/feed_wx.cpp" -o "${out}_wx"
+"${out}_wx"

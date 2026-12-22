@@ -119,3 +119,10 @@ nodes where you are an admin they are skipped. It only ever sees the encrypted m
 
 Senders using stock MeshCore may show the message as failed, because
 their app stopped waiting before you collected it.
+
+## Weather
+
+The node can fetch an hourly forecast over its WiFi and pass it to
+paired devices on request; see Tools -> Weather. The owner sets the
+place (rounded to about 11 km) from the Weather screen or with
+`wx loc <lat> <lon>` on the node's USB console.

@@ -21,6 +21,7 @@
 #include "home_config.h"
 #include "home_ota.h"
 #include "lan_link.h"
+#include "feeds.h"
 #include "mailbox.h"
 
 namespace {
@@ -231,6 +232,7 @@ void setup() {
             lanlink::begin(mesh);
             homeadmin::begin(mesh);
             mailbox::begin(mesh);
+            feeds::begin();
         } else {
             delete mesh;
             mesh = nullptr;
@@ -257,6 +259,7 @@ void loop() {
         lanlink::loop();
         homeadmin::loop();
         mailbox::loop();
+        feeds::loop();
     }
 
     uint32_t now = millis();

@@ -14,6 +14,7 @@
 #include "companion.h"
 #include "lan_link.h"
 #include "home_ota.h"
+#include "feeds.h"
 #include "mailbox.h"
 
 namespace homecfg {
@@ -323,6 +324,9 @@ void printHelp() {
     Serial.println("  admins               list admin keys");
     Serial.println("  unpair               forget admins, contacts and mail");
     Serial.println("  mbox                 mailbox state");
+    Serial.println("  wx                   weather feed state");
+    Serial.println("  wx loc <lat> <lon>   weather location, rounded to 0.1 deg (saved)");
+    Serial.println("  wx off | wx now      forget the location / fetch now");
     Serial.println("  version              firmware version");
     Serial.println("  update               firmware update state");
     Serial.println("  update check|now [main|test] [force]  check / install the release build");
@@ -468,6 +472,7 @@ void cmdStatus() {
     homeadmin::printAdmins();
     mailbox::printDetails();
     Serial.println(homeota::statusText());
+    Serial.println(feeds::statusText());
 }
 
 void handleLine(char* line) {
@@ -494,6 +499,7 @@ void handleLine(char* line) {
     else if (cmd == "unpair") { homeadmin::unpairAll(); Serial.println("ok unpaired"); }
     else if (cmd == "mbox") mailbox::printDetails();
     else if (cmd == "update") homeota::uartCommand(args);
+    else if (cmd == "wx") feeds::uartCommand(args);
     else if (cmd == "help") printHelp();
     else if (cmd == "version") Serial.printf("version %s\n", firmwareVersion());
     else Serial.println("err unknown command (try help)");
