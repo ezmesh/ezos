@@ -836,6 +836,13 @@ a wake-tap in Paint would seed a stroke, a pocket touch with the device
 every subscriber, so the bridge can't suppress them on its own -- each
 direct subscriber has to opt in.
 
+Top-bar Back tap: on a pushed, non-fullscreen screen, a tap on the
+global top bar's back chevron + title (full `STATUS_H` height, width
+from `screen.back_hit_w`, set by `dl.draw_top_bar`, at least 64 px)
+injects a `BACKSPACE` key on release via `screen.inject_key`, so the
+screen's own back handling still decides. A drag off the target
+cancels it; it never starts a scroll or a fling.
+
 Momentum scrolling: when a drag-to-scroll in a bridge-handled scroll
 container ends, `touch_input` takes the release velocity from the drag
 samples of the last 90 ms (`util/kinetic.lua`, host test

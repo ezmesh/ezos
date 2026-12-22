@@ -539,6 +539,9 @@ function screen._draw_status_bar(d, title, transparent, extras)
     _status_node.mesh_nodes = extras and extras.mesh_nodes or nil
     _status_node.mesh_bars  = extras and extras.mesh_bars or nil
     node.draw(_status_node, d, 0, 0, theme.SCREEN_W, theme.STATUS_H)
+    -- Tap target for "Back" in the top bar (chevron + title), consumed
+    -- by ezui.touch_input; nil on the root screen.
+    screen.back_hit_w = _status_node._back_w
 end
 
 -- ---------------------------------------------------------------------------
