@@ -17,6 +17,7 @@ M.HEX_LEN = 32
 --- (either case); spaces, ':' and '-' between digits are ignored so a
 --- key copied in groups still parses. Returns the 16-byte key, or nil
 --- when the input is not a raw key (it is then a password).
+--- @function parse_hex(s)
 function M.parse_hex(s)
     if type(s) ~= "string" then return nil end
     local hex = s:gsub("[%s:%-]", "")
@@ -25,12 +26,14 @@ function M.parse_hex(s)
 end
 
 --- True when the input would be taken as a raw key by parse_hex.
+--- @function is_hex_key(s)
 function M.is_hex_key(s)
     return M.parse_hex(s) ~= nil
 end
 
 --- Format a 16-byte key as the 32 lowercase hex digits stock MeshCore
 --- uses. Returns nil for anything that is not 16 bytes.
+--- @function to_hex(key)
 function M.to_hex(key)
     if type(key) ~= "string" or #key ~= M.KEY_LEN then return nil end
     return (key:gsub(".", function(c) return string.format("%02x", c:byte()) end))
@@ -38,6 +41,7 @@ end
 
 --- Split a 32-digit hex key into four groups of eight for display on
 --- the narrow screen ("0011aabb ccddeeff ...").
+--- @function grouped(hex)
 function M.grouped(hex)
     if type(hex) ~= "string" then return "" end
     return (hex:gsub("(%x%x%x%x%x%x%x%x)", "%1 "):gsub(" $", ""))

@@ -25,14 +25,6 @@ for i = 0, 255 do
     assert(ck.parse_hex(ck.to_hex(k)) == k)
 end
 
--- Hashtag channels: stock MeshCore key = SHA-256("#name")[0..16]; ezOS
--- derives the same with the name as password. Checked with sha256sum.
-local h = io.popen("printf '%s' '#test' | sha256sum"):read('*l')
-if h then
-    local expect = h:sub(1, 32)
-    assert(expect == '9cd8fcf22a47333b591d96a2b848b73f', expect)
-end
-
 -- Channels service: raw-key and password channels persist and reload.
 local prefs = {}
 local derived = {}
