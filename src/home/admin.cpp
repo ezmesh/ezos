@@ -13,6 +13,7 @@
 #include "admin_proto.h"
 #include "home_ota.h"
 #include "home_config.h"
+#include "feeds.h"
 #include "mailbox.h"
 
 namespace homeadmin {
@@ -299,6 +300,7 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
     uint8_t st;
     if (mailbox::handleCommand(cmd, args, owner, cap, st, body, bodyLen)) return st;
     if (homeota::handleCommand(cmd, args, owner, cap, st, body, bodyLen)) return st;
+    if (feeds::handleCommand(cmd, args, owner, cap, st, body, bodyLen)) return st;
     (void)via;
     text("unknown command");
     return ezadmin::kStErr;

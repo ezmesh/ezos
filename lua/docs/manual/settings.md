@@ -69,7 +69,9 @@ and any in-app audio (games, alerts).
 ## Home node
 
 Pair with an ezOS home node (Heltec V3) to manage it and to collect
-DMs it stored while you were away. See `settings/home-node.md`.
+DMs it stored while you were away. See `settings/home-node.md`. The
+node can also fetch a weather forecast for you (Tools -> Weather, see
+`weather.md`).
 
 ## Bluetooth
 

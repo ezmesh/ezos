@@ -1730,6 +1730,35 @@ The official MeshCore phone apps connect over BLE as to a stock companion.
 - Not yet: BLE HID keyboards (phase 2), stopping advertising in survival,
   room/repeater logins, telemetry, signed messages.
 
+### Push-to-talk (issue #260)
+
+Voice over the ESP-NOW local link, app 3. Tools -> Push to talk
+(`lua/screens/tools/ptt.lua`) picks a contact; `services/ptt.lua` owns
+the session (link hold `ptt` + display wakelock `ptt` while open).
+- Codec: 16 kHz IMA ADPCM, 640 samples (40 ms) per frame, 323 bytes
+  `[predictor:2 LE][index:1][nibbles, low first]`; each frame carries its
+  state, so a loss does not corrupt the next. Pure code in
+  `src/audio/adpcm.h`, host test `sh tools/tests/adpcm/run.sh`.
+- Capture: `mic::stream_start()` powers the ES7210 up only while talking
+  and fills a 1 s PSRAM ring (task `mic_strm`); `stream_stop()` powers it
+  down. `test_tone_hz` replaces mic samples with a sine (test hook).
+- Playback: `src/audio/voice.{h,cpp}` decodes into a 1 s PSRAM ring;
+  `AudioMode::Voice` in the speaker task resamples 16 -> 44.1 kHz.
+  Starts at 160 ms buffered (the Lua loops on both ends deliver frames
+  in bursts up to ~200 ms apart), re-prebuffers on underrun, caps at 500 ms,
+  fills gaps up to 4 frames with silence, drops late frames.
+- Bindings `ez.voice.*` (in `audio_bindings.cpp`): tx_start/tx_read/
+  tx_stop, rx_push/rx_end/rx_reset, stats, decode.
+- App 3 payloads: AUDIO `[1][seq:2 LE][frame]`, END `[2][seq:2]`, PING
+  `[3][t:4]`, PONG `[4][t:4]` (keepalive every 20 s while open, RTT in
+  `ptt.stats().rtt_ms`). Half duplex: incoming audio holds the floor
+  until END or 600 ms silence; audio received while talking is counted
+  as a collision and dropped. The 20 ms pump timer runs only while
+  talking.
+- Keys: hold the mic key (`is_held("0")`, matrix 0,6) or Space; Enter
+  latches. Test hooks: `ptt.talk_start({test_tone_hz=})`,
+  `ptt.capture(true/false)`.
+
 ### Untrusted packet data (`mesh/packet`)
 - `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
   packet, posted **before** any signature or MAC check. Its payload table
@@ -2250,6 +2279,18 @@ admin, the rest owner-only; reply `fw= ch= st= pct= new= rb= auto= err=`,
 kept short for a mesh RESP), T-Deck Settings > Home node > Firmware
 update. `ota_auto = "1"` checks daily (never installs on its own). A
 USB upload rewrites otadata (boot_app0), so the node boots ota_0 again.
+Feeds (issue #267, `src/home/feeds.{h,cpp}`, record codec in
+`src/home/feed_wx.{h,cpp}`): with a location set (`wx loc <lat> <lon>`,
+UART or owner admin command, stored rounded to 0.1 deg in NVS `wx_lat` /
+`wx_lon`), the node fetches a 24-hour Open-Meteo forecast hourly in a
+worker task (10 min retry, skipped during an OTA download), RAM only.
+`feed wx [since]` returns the 110-byte record (`[fmt][fetched][start]
+[hours][lat10][lon10]` + 4 bytes/hour), or an empty body when not newer
+than `since`; `feeds` / `wx` give status text. The node never pushes.
+T-Deck: `lua/services/home_feeds.lua` (cache `/fs/feed_wx.bin`, asks
+only when Tools -> Weather opens with a copy older than 1 h or on
+Refresh; at most every 5 min over LAN / 30 min over mesh unless forced;
+bus `home_feeds/changed`) and `lua/screens/tools/weather.lua`.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames, admin frames, `AdminList`, mailbox store and filter, OTA
 manifest parsing and version ordering).
@@ -2538,8 +2579,20 @@ break in the 4 KiB before the current offset and is read up to that offset only.
 Up/Down scroll a line, Left/Right/Enter/Space a page, crossing sections at
 the edges; Z cycles pref `reader_size` (normal ark12 / large ark16 / xlarge
 Spleen `large`). `reader_pos` keeps eight recent paths with byte offsets and
-pixel scroll in NVS JSON. EPUB and the offline wiki index are deferred.
-Host test: `lua tools/tests/reader.lua` (CI, pr-build).
+pixel scroll in NVS JSON. Sanitising first folds UTF-8 Latin-1 letters
+(U+00C0..U+00FF, plus OE/oe) to ASCII base letters. `Reader.open(path,
+{start, stop, md, name})` shows only a byte range; its position key is
+`path#start`.
+
+Offline wiki: `tools/wiki/build_wiki.py <dir|jsonl> -o name` writes
+`name.ezwiki` (fixed 128-byte records: header `EZWIKI1 <count> <body>`,
+then `[title:96 ASCII, space padded][" "][offset:15][" "][length:14]["\n"]`
+sorted by lowercased title) and `name.wiki.md` (articles, each starting
+`# Title`). `util.wiki_index.search()` binary-searches title prefixes with
+one 96-byte read per probe; `screens.tools.wiki` (Files handler for
+`.ezwiki`) debounces typing and opens hits in the Reader's range mode.
+Prefix search only; no full-text search. EPUB is deferred.
+Host tests: `lua tools/tests/reader.lua`, `lua tools/tests/wiki.lua` (CI, pr-build).
 
 ### SOS (issue #261)
 

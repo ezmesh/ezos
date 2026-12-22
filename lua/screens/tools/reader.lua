@@ -2,6 +2,8 @@
 -- CHUNK bytes, cut at a line break) in RAM, so file size is unbounded.
 -- Positions are byte offsets plus the scroll inside the section; they are
 -- saved per file in the NVS pref `reader_pos` (JSON, 8 newest files).
+-- Opened with `start`/`stop` (the offline wiki does this), only that byte
+-- range of the file is shown and its position is saved as "path#start".
 local ui = require('ezui')
 local screen = require('ezui.screen')
 local rt = require('util.reader_text')
@@ -22,7 +24,7 @@ end
 
 function Reader:save()
     if not self.loaded then return end
-    local rows = rt.remember(positions(), self._state.path, self.offset,
+    local rows = rt.remember(positions(), self.key, self.offset,
         self.body and self.body.scroll_offset or 0)
     if not ez.storage.set_pref('reader_pos', ez.storage.json_encode(rows)) then
         self.save_error = true
@@ -35,8 +37,9 @@ end
 -- section ends where the current one starts instead of overlapping it).
 function Reader:load(offset, scroll, limit)
     local data = ''
-    if self.size > 0 then
-        data = ez.storage.read_bytes(self._state.path, offset, limit or CHUNK)
+    if self.size > offset then
+        data = ez.storage.read_bytes(self._state.path, offset,
+            limit or math.min(CHUNK, self.size - offset))
         if not data then self:set_state({ error = 'Could not read file' }); return end
         local skip = rt.skip_partial(data)
         offset, data = offset + skip, data:sub(skip + 1)
@@ -53,29 +56,38 @@ function Reader:load(offset, scroll, limit)
 end
 
 function Reader:prev_offset()
-    if self.offset <= 0 then return nil end
-    local start = math.max(0, self.offset - CHUNK)
+    local base = self.base
+    if self.offset <= base then return nil end
+    local start = math.max(base, self.offset - CHUNK)
     local window = ez.storage.read_bytes(self._state.path, start, self.offset - start)
-    if not window then return 0 end
-    return rt.prev_start(window, start)
+    if not window then return base end
+    return base + rt.prev_start(window, start - base)
 end
 
 function Reader:on_enter()
     if self.loaded then return end
-    self.title = rt.sanitize(self._state.path:match('[^/]+$') or 'Reader')
-    self.size = ez.storage.file_size(self._state.path)
+    local st = self._state
+    self.title = rt.sanitize(st.name or st.path:match('[^/]+$') or 'Reader')
+    self.size = ez.storage.file_size(st.path)
     if not self.size or self.size < 0 then
         self:set_state({ error = 'File unavailable' }); return
     end
-    local offset, scroll = rt.find_position(positions(), self._state.path)
-    self:load(rt.clamp(offset, self.size), scroll)
+    self.base, self.key = 0, st.path
+    if st.start then
+        self.base = math.max(0, math.min(st.start, self.size))
+        self.size = math.max(self.base, math.min(st.stop or self.size, self.size))
+        self.key = st.path .. '#' .. self.base
+    end
+    local offset, scroll = rt.find_position(positions(), self.key)
+    if offset < self.base then offset, scroll = self.base, 0 end
+    self:load(math.max(self.base, rt.clamp(offset, self.size)), scroll)
 end
 
 function Reader:build(state)
     local content = state.error or state.text or 'Loading...'
     local sz = size_def()
     self.line_h = sz.line
-    local md = state.path:lower():match('%.md$')
+    local md = state.md or state.path:lower():match('%.md$')
     self.body = ui.scroll({ grow = 1, id = 'reader_body' },
         ui.padding({4, 8, 4, 8}, md and ui.markdown(content, { font = sz.font })
             or ui.text_widget(content, { wrap = true, font = sz.font })))
@@ -83,7 +95,8 @@ function Reader:build(state)
     return ui.vbox({gap = 0}, {
         self.body,
         ui.text_widget(string.format('%d%%  %s%s',
-            rt.percent(self.offset or 0, self.size or 0), sz.label,
+            rt.percent((self.offset or 0) - (self.base or 0),
+                (self.size or 0) - (self.base or 0)), sz.label,
             self.save_error and '  (position not saved)' or ''), {font = 'ark12'}),
         ui.hint_bar({{'ud', 'line'}, {'lr', 'page'}, {'Z', 'size'}, {'back', 'back'}}),
     })
@@ -133,8 +146,12 @@ end
 
 function Reader:on_exit() self:save() end
 
-function Reader.open(path)
-    screen.push(screen.create(Reader, {path = path}))
+--- Open `path`. `opts` (optional): start/stop byte range, md (render as
+--- Markdown), name (title shown instead of the file name).
+function Reader.open(path, opts)
+    local st = {path = path}
+    for k, v in pairs(opts or {}) do st[k] = v end
+    screen.push(screen.create(Reader, st))
 end
 
 return Reader
