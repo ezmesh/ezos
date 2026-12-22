@@ -90,6 +90,30 @@ bool aes128EcbDecrypt(const uint8_t key[16], const uint8_t* in, uint8_t* out, si
     return k.decrypt(in, out, len);
 }
 
+bool aesCtr(const uint8_t* key, size_t keyLen, const uint8_t iv[16],
+            const uint8_t* in, uint8_t* out, size_t len) {
+    if (keyLen != 16 && keyLen != 32) return false;
+    // Built on single-block ECB, which every PSA configuration we ship
+    // has, rather than PSA_ALG_CTR, which the prebuilt core may leave out.
+    psa_key_id_t id = importKey(PSA_KEY_TYPE_AES, PSA_ALG_ECB_NO_PADDING,
+                                PSA_KEY_USAGE_ENCRYPT, key, keyLen);
+    if (!id) return false;
+    uint8_t counter[16];
+    uint8_t stream[16];
+    memcpy(counter, iv, 16);
+    bool ok = true;
+    for (size_t off = 0; off < len && ok; off += 16) {
+        ok = ecb(id, true, counter, stream, 16);
+        size_t n = len - off < 16 ? len - off : 16;
+        for (size_t i = 0; i < n; i++) out[off + i] = in[off + i] ^ stream[i];
+        for (int i = 15; i >= 12; i--) {
+            if (++counter[i] != 0) break;
+        }
+    }
+    psa_destroy_key(id);
+    return ok;
+}
+
 bool pbkdf2Sha256(const uint8_t* pw, size_t pwLen, const uint8_t* salt, size_t saltLen,
                   uint32_t iterations, uint8_t* out, size_t outLen) {
     if (!init()) return false;

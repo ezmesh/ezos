@@ -139,6 +139,8 @@ local CATEGORIES = {
               icon = "wifi", mod = "screens.tools.wifi_test" },
             { title = "HTTP Test", subtitle = "Host a status page on :80",
               icon = "globe", mod = "screens.tools.http_test" },
+            { title = "Meshtastic", subtitle = "Listen to and text a Meshtastic mesh",
+              icon = "radio", mod = "screens.tools.meshtastic" },
             { title = "Channel Sniffer", subtitle = "Live GRP_TXT channel hashes seen on the air",
               icon = "radio", mod = "screens.tools.channel_sniffer" },
             { title = "Packet Sniffer", subtitle = "Every packet the radio decodes (ADVERT, DM, ACK, ...)",

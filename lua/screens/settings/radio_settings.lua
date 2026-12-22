@@ -269,15 +269,15 @@ function Radio:build(state)
                 on_change = function(idx)
                     local preset = PROFILE_PRESETS[idx]
                     if not preset then return end
-                    state.profile_idx = idx
-                    if ez.radio and ez.radio.set_profile then
-                        ez.radio.set_profile(preset.id)
+                    -- radio_params keeps the pref only when the radio
+                    -- accepted the switch, and retunes frequency and
+                    -- modulation for the chosen protocol.
+                    if radio_params.set_profile(preset.id) then
+                        state.profile_idx = idx
+                        state.last_action = "Protocol: " .. preset.label
+                    else
+                        state.last_action = "Could not switch to " .. preset.label
                     end
-                    ez.storage.set_pref(PREF_RADIO_PROFILE, preset.id)
-                    -- The MeshCore profile resets BW/SF/CR to firmware
-                    -- defaults; restore the user's saved values.
-                    radio_params.apply_modulation()
-                    state.last_action = "Protocol: " .. preset.label
                     self:set_state({})
                 end,
             })
@@ -286,10 +286,10 @@ function Radio:build(state)
 
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(
-            "MeshCore is the native ezOS protocol. Meshtastic re-tunes " ..
-            "the radio (SF11 / BW250 / sync 0x2B) for developer use: " ..
-            "ezOS cannot read or send Meshtastic messages. Nothing is " ..
-            "sent or received until you switch back.",
+            "MeshCore is the native ezOS protocol. Meshtastic moves " ..
+            "the radio to a Meshtastic mesh (Tools > Meshtastic shows " ..
+            "its messages and nodes). MeshCore messages are neither " ..
+            "received nor sent until you switch back.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }
         )
     )

@@ -675,6 +675,7 @@ local function boot_sequence()
     -- Bluetooth LE link for the MeshCore phone apps (issue #258). Starts
     -- the stack only when pref ble_on is "1"; off costs nothing.
     start_service("services.ble_companion", function(m) m.init() end)
+    start_service("services.meshtastic", function(m) m.init() end)
 
     ez.log("[Boot] Services started")
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end
