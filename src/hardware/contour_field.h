@@ -30,7 +30,10 @@ constexpr int kPad = 16;    // working pixels of padding per side
 constexpr int PW = W / kScale + 2 * kPad;
 constexpr int PH = H / kScale + 2 * kPad;
 
-constexpr uint32_t kSeed = 21;
+// Default seed (the field the design boards were drawn from). The seed in
+// use is set with setSeed() before the first generate(); contours.cpp
+// picks it at boot from pref wall_seed or the hardware RNG.
+constexpr uint32_t kDefaultSeed = 21;
 constexpr int kLevels = 16;
 constexpr float kWarp = 30.0f;
 constexpr float kWarpCell = 90.0f;
@@ -44,5 +47,10 @@ constexpr size_t kScratchFloats = (size_t)PW * PH * 2 + (PW > PH ? PW : PH);
 // `mark`, when given, is called with the step number (1..5) as each step
 // finishes, so the caller can time them.
 void generate(uint32_t* out, float* scratch, void (*mark)(int step) = nullptr);
+
+// Seed for the next generate(): octaves use seed+0..2, the warp layers
+// seed+50 / seed+60.
+void setSeed(uint32_t seed);
+uint32_t seed();
 
 }  // namespace contour_field

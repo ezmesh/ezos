@@ -5,6 +5,8 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_heap_caps.h>
+#include <esp_random.h>
+#include <bootloader_random.h>
 #include <cstring>
 
 namespace contours {
@@ -140,9 +142,33 @@ void markStep(int step) {
 }
 }  // namespace
 
+// Seed for this boot: pref wall_seed (lua_storage, string or int) when it
+// is a nonzero number, otherwise a fresh hardware-random seed, so every
+// boot shows a different landscape. The field is generated before WiFi
+// or BT is up, when esp_random() alone is deterministic, so the SAR ADC
+// entropy source is switched on around the read.
+uint32_t pickSeed() {
+    Preferences p;
+    if (p.begin("lua_storage", true)) {
+        uint32_t v = 0;
+        if (p.isKey("wall_seed")) {
+            PreferenceType t = p.getType("wall_seed");
+            if (t == PT_STR) v = strtoul(p.getString("wall_seed", "0").c_str(), nullptr, 10);
+            else if (t == PT_I32) v = (uint32_t)p.getInt("wall_seed", 0);
+        }
+        p.end();
+        if (v != 0) return v;
+    }
+    bootloader_random_enable();
+    uint32_t r = esp_random();
+    bootloader_random_disable();
+    return r ? r : contour_field::kDefaultSeed;
+}
+
 bool ensureField() {
     if (s_fieldTried) return s_field != nullptr;
     s_fieldTried = true;
+    contour_field::setSeed(pickSeed());
     const uint32_t t0 = micros();
     auto* field = (uint32_t*)heap_caps_malloc(sizeof(uint32_t) * W * H, MALLOC_CAP_SPIRAM);
     auto* scratch = (float*)heap_caps_malloc(sizeof(float) * contour_field::kScratchFloats,
