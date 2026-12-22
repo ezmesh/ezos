@@ -2005,8 +2005,21 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
 - MeshCore profile preamble follows upstream: 32 symbols at SF <= 8, 16
-  above (`meshcorePreambleForSF()` in `hardware/radio.h`), re-derived on
-  every SF change. Meshtastic keeps 16.
+  above (`meshcorePreambleForSF()` in `hardware/radio_profile.h`),
+  re-derived on every SF change. Meshtastic keeps 16.
+- Meshtastic is a radio profile only (`RadioProfile::MESHTASTIC` in
+  `hardware/radio_profile.h`, pref `radio_profile`, Settings > Radio >
+  Protocol): LongFast modulation and sync word 0x2B on the frequency the
+  user already has. No Meshtastic decoder, channel, node list or UI
+  exists; received frames are posted raw on `radio/raw_rx`, which has no
+  subscriber in firmware. The profile is receive-only:
+  `MeshCore::canTransmit()` (from `radioProfileAllowsMeshTx()`) makes
+  `sendPacket`, `sendLocal`, repeats and `ez.mesh.queue_send` /
+  `send_raw` refuse, and `Radio::setProfile()` empties the TX queue.
+  `ez.radio.send` is not gated. Host reference for the wire format:
+  `tools/meshtastic/mt_wire.py`, with `sniff.py` to decode live traffic
+  through the remote tool; tests `sh tools/tests/meshtastic/run.sh`.
+  Audit and open issues: `docs/audits/meshtastic-2026-12.md`.
 - Listen before talk (`Radio::processQueue`): a queued TX waits while
   `isReceivingPacket()` sees PREAMBLE_DETECTED / HEADER_VALID, retrying
   every 200 ms and sending anyway after 4 s, as upstream
