@@ -150,8 +150,6 @@ export const PREFS: PrefDef[] = [
       description: "On-air timestamps: wall clock when set, or counter only" },
     { key: "tx_throttle_ms", type: "int32", default: 400, min: 50, max: 2000,
       description: "Tx queue drain interval (ms)" },
-    { key: "callsign",       type: "string", default: "",
-      description: "User callsign (optional)" },
 
     // WiFi (set by lua/screens/settings/wifi_settings.lua, consumed by
     // lua/boot.lua's auto-connect at line 548).
