@@ -1,4 +1,5 @@
 #include "contours.h"
+#include "contour_field.h"
 #include "generated/contour_tables.h"
 
 #include <Arduino.h>
@@ -22,8 +23,12 @@ uint16_t s_ink565 = 0;
 uint16_t s_accent565 = 0;
 bool s_paletteReady = false;
 
-const uint32_t* s_field = kContourField;
-uint32_t* s_psramField = nullptr;
+static_assert(W == contour_field::W && H == contour_field::H, "field size mismatch");
+
+// Generated once, on first use, into PSRAM. nullptr after a failed
+// allocation: render() then fills plain ink.
+uint32_t* s_field = nullptr;
+bool s_fieldTried = false;
 
 uint8_t s_deskFloor[H];
 uint8_t s_bootFloor[H];
@@ -126,23 +131,35 @@ void loadAccentFromPrefs() {
     setAccent(acc, deep);
 }
 
-void setTablesInPsram(bool psram) {
-    if (psram) {
-        if (!s_psramField) {
-            s_psramField = (uint32_t*)heap_caps_malloc(sizeof(kContourField), MALLOC_CAP_SPIRAM);
-            if (s_psramField) memcpy(s_psramField, kContourField, sizeof(kContourField));
-        }
-        if (s_psramField) s_field = s_psramField;
+namespace {
+uint32_t s_markUs = 0;
+void markStep(int step) {
+    const uint32_t now = micros();
+    if (step >= 1 && step <= 5) s_stats.generateStepUs[step - 1] = now - s_markUs;
+    s_markUs = now;
+}
+}  // namespace
+
+bool ensureField() {
+    if (s_fieldTried) return s_field != nullptr;
+    s_fieldTried = true;
+    const uint32_t t0 = micros();
+    auto* field = (uint32_t*)heap_caps_malloc(sizeof(uint32_t) * W * H, MALLOC_CAP_SPIRAM);
+    auto* scratch = (float*)heap_caps_malloc(sizeof(float) * contour_field::kScratchFloats,
+                                             MALLOC_CAP_SPIRAM);
+    if (field && scratch) {
+        s_markUs = micros();
+        contour_field::generate(field, scratch, markStep);
+        s_field = field;
     } else {
-        s_field = kContourField;
-        if (s_psramField) {
-            heap_caps_free(s_psramField);
-            s_psramField = nullptr;
-        }
+        heap_caps_free(field);
     }
+    heap_caps_free(scratch);
+    s_stats.generateUs = micros() - t0;
+    return s_field != nullptr;
 }
 
-bool tablesInPsram() { return s_field != kContourField; }
+bool fieldReady() { return s_field != nullptr; }
 
 const uint8_t* deskFloor() { if (!s_floorsReady) buildFloors(); return s_deskFloor; }
 const uint8_t* bootFloor() { if (!s_floorsReady) buildFloors(); return s_bootFloor; }
@@ -158,6 +175,7 @@ void render(uint16_t* dst, uint16_t t, const uint8_t* rowFloor, uint8_t fade) {
     const uint16_t* minor = s_minor;
     const uint16_t* major = s_major;
     const uint16_t bg = s_minor[16];
+    ensureField();
     const uint32_t* field = s_field;
 
     for (int y = 0; y < H; y++) {
@@ -165,7 +183,7 @@ void render(uint16_t* dst, uint16_t t, const uint8_t* rowFloor, uint8_t fade) {
         if (fade > lo) lo = fade;
         uint16_t* out = dst + y * W;
         const uint32_t* src = field + y * W;
-        if (lo >= 16) {
+        if (lo >= 16 || !field) {
             for (int x = 0; x < W; x++) out[x] = bg;
             continue;
         }

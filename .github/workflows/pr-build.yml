@@ -75,6 +75,14 @@ jobs:
           (cd "$LUA_SRC" && cc -O2 -DLUA_32BITS=1 -o "$GITHUB_WORKSPACE/tools/bin/luac32" \
               luac.c $(ls l*.c | grep -vE '^(lua|luac)\.c$') -lm)
 
+      - name: Test contour field generator on the host
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -o /tmp/cfdump \
+              tools/tests/contour_field/dump.cpp src/hardware/contour_field.cpp
+          /tmp/cfdump /tmp/contour_field.bin
+          python3 -m pip install --quiet numpy pillow scipy
+          python3 tools/tests/contour_field/compare.py /tmp/contour_field.bin /tmp
+
       - name: Test Lua services with firmware numeric types
         env:
           PIO_ENV: ${{ matrix.env }}

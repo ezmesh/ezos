@@ -215,26 +215,17 @@ LUA_FUNCTION(l_display_contour_accent) {
     return 0;
 }
 
-// @lua ez.display.contour_tables_psram(enable) -> boolean
-// @brief Choose where the contour renderer reads its 300 KB table from
-// @description false (default) reads straight from flash; true copies the
-// table into PSRAM once and reads from there. Returns whether PSRAM is in
-// use afterwards (false if the allocation failed). For benchmarking.
-// @param enable  true for PSRAM, false for flash
-// @end
-LUA_FUNCTION(l_display_contour_tables_psram) {
-    contours::setTablesInPsram(lua_toboolean(L, 1));
-    lua_pushboolean(L, contours::tablesInPsram());
-    return 1;
-}
-
 // @lua ez.display.contour_stats() -> table
 // @brief Timing numbers for the contour wallpaper and animated boot splash
 // @description Returns { frames, render_us, render_avg_us, render_max_us,
-// tables_psram, desk = { frames, fps, busy_pct, push_us, push_avg_us,
+// field_ready, generate_us, generate_steps_us = { noise, warp, blur,
+// upsample, slope }, desk = { frames, fps, busy_pct, push_us, push_avg_us,
 // frame_us, frame_avg_us }, boot = { animated, active, start_ms, end_ms,
 // frames, fps, render_avg_us, push_avg_us, overhead_ms }, heap = {
 // internal_free, psram_free } }. render_* is the field loop alone;
+// generate_us is the one-off generation of the height field into PSRAM
+// (field_ready false means the allocation failed and the wallpaper is
+// drawn as plain ink);
 // desk.frame_* spans draw_contours() to the end of flush() (field + Lua
 // widgets + SPI push); busy_pct is that time as a share of wall time over
 // the last second. boot.overhead_ms is the total time the splash spent
@@ -250,7 +241,14 @@ LUA_FUNCTION(l_display_contour_stats) {
     lua_pushinteger(L, cs.lastRenderUs);  lua_setfield(L, -2, "render_us");
     lua_pushinteger(L, cs.avgRenderUs);   lua_setfield(L, -2, "render_avg_us");
     lua_pushinteger(L, cs.maxRenderUs);   lua_setfield(L, -2, "render_max_us");
-    lua_pushboolean(L, contours::tablesInPsram()); lua_setfield(L, -2, "tables_psram");
+    lua_pushboolean(L, contours::fieldReady()); lua_setfield(L, -2, "field_ready");
+    lua_pushinteger(L, cs.generateUs);    lua_setfield(L, -2, "generate_us");
+    lua_createtable(L, 5, 0);
+    for (int i = 0; i < 5; i++) {
+        lua_pushinteger(L, cs.generateStepUs[i]);
+        lua_rawseti(L, -2, i + 1);
+    }
+    lua_setfield(L, -2, "generate_steps_us");
 
     lua_newtable(L);
     lua_pushinteger(L, s_desk.frames);      lua_setfield(L, -2, "frames");
@@ -3501,7 +3499,6 @@ static const luaL_Reg display_funcs[] = {
     {"flush",             l_display_flush},
     {"draw_contours",     l_display_draw_contours},
     {"contour_accent",    l_display_contour_accent},
-    {"contour_tables_psram", l_display_contour_tables_psram},
     {"contour_stats",     l_display_contour_stats},
     {"flush_stats",       l_display_flush_stats},
     {"set_flush_mode",    l_display_set_flush_mode},
