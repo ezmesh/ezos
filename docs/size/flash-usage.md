@@ -39,6 +39,34 @@ Delta column: compared with the previous version of this report.
 | Contour wallpaper / boot logo | 13 | 0% | 0% | -0 |
 | **Free in the slot** | **1,128** | - | **28%** | +0 |
 
+## Embedded Lua by folder
+
+206 modules, 603 KB in flash (1,108 KB of stripped bytecode, deflated). The embedder warns at 512 KB and fails the build at 640 KB: over the warning, 37 KB left.
+
+| Folder | Modules | Bytecode KB | Flash KB | % of Lua |
+|---|---:|---:|---:|---:|
+| `screens/` | 114 | 652 | 357 | 59% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`screens/tools/` | 33 | 184 | 103 | 17% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`screens/settings/` | 29 | 149 | 79 | 13% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`screens/games/` | 9 | 130 | 68 | 11% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`screens/chat/` | 14 | 61 | 34 | 6% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`screens/apps/` | 3 | 40 | 20 | 3% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`screens/onboarding/` | 12 | 24 | 15 | 3% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`screens/dialog/` | 6 | 13 | 8 | 1% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`screens/dev/` | 2 | 10 | 5 | 1% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`screens/pickers/` | 1 | 6 | 4 | 1% |
+| `services/` | 54 | 280 | 152 | 25% |
+| `ezui/` | 19 | 121 | 64 | 11% |
+| &nbsp;&nbsp;&nbsp;&nbsp;`ezui/widgets/` | 1 | 5 | 3 | 1% |
+| `util/` | 14 | 26 | 16 | 3% |
+| `engine/` | 3 | 10 | 5 | 1% |
+| `core/` | 1 | 3 | 2 | 0% |
+| `(top level)` | 1 | 16 | 8 | 1% |
+
+Largest modules (flash KB): `screens/games/wasteland.lua` 28, `screens/games/shooter.lua` 15, `screens/apps/paint.lua` 14, `ezui/widgets.lua` 12, `services/direct_messages.lua` 11, `screens/tools/map.lua` 11, `screens/menu.lua` 10, `ezui/screen.lua` 10, `screens/tools/file_manager.lua` 9, `services/home_node.lua` 9.
+
+Embedded docs: 37 files, 58 KB in flash (120 KB raw markdown); not counted in the Lua budget.
+
 ## Static RAM (fixed at build time)
 
 | Region | KB |

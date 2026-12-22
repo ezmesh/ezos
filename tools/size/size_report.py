@@ -183,6 +183,93 @@ def pct(a: int, b: int) -> str:
     return f"{100.0 * a / b:.0f}%" if b else "-"
 
 
+# The embedders (scripts/embed_lua_scripts.py, embed_docs) write one comment
+# per module into the generated sources: "// $path.lua (N bytes, M deflated)".
+# N is the stripped bytecode (or raw markdown), M what sits in flash.
+MODULE_RE = re.compile(r"^// [$@](\S+) \((\d+) bytes, (\d+) deflated\)")
+LUA_LIMIT_WARN = 512 * 1024   # keep in step with scripts/embed_lua_scripts.py
+LUA_LIMIT_FAIL = 640 * 1024
+
+
+def read_modules(path: str):
+    mods = []
+    if os.path.exists(path):
+        for line in open(path):
+            m = MODULE_RE.match(line)
+            if m:
+                mods.append((m.group(1), int(m.group(2)), int(m.group(3))))
+    return mods
+
+
+def read_folder_baseline(path: str):
+    """Folder -> on-flash KB from the 'Embedded Lua by folder' table."""
+    base, on = {}, False
+    if not path or not os.path.exists(path):
+        return base
+    for line in open(path):
+        if line.startswith("## Embedded Lua by folder"):
+            on = True
+            continue
+        if on and line.startswith("## "):
+            break
+        m = re.match(r"\| (?:&nbsp;)*`([^`]+)` \| \d+ \| [\d,]+ \| ([\d,]+) \|", line)
+        if on and m:
+            base[m.group(1)] = float(m.group(2).replace(",", ""))
+    return base
+
+
+def lua_section(mods, docs, base, depth=2, top=10):
+    """Markdown lines: per-folder tree of embedded Lua plus the largest modules."""
+    if not mods:
+        return []
+    agg = {}
+    for path, byte, flash in mods:
+        parts = path.split("/")[:-1]
+        for i in range(0, min(len(parts), depth) + 1):
+            key = "/".join(parts[:i]) + "/" if i else "lua/"
+            a = agg.setdefault(key, [0, 0, 0])
+            a[0] += 1; a[1] += byte; a[2] += flash
+    total = agg["lua/"][2]
+    has_base = bool(base)
+    state = ("over the fail limit" if total > LUA_LIMIT_FAIL else
+             "over the warning" if total > LUA_LIMIT_WARN else "within budget")
+    L = ["## Embedded Lua by folder", "",
+         f"{len(mods)} modules, {kb(total)} KB in flash ({kb(sum(m[1] for m in mods))} KB "
+         f"of stripped bytecode, deflated). The embedder warns at {kb(LUA_LIMIT_WARN)} KB and "
+         f"fails the build at {kb(LUA_LIMIT_FAIL)} KB: {state}, "
+         f"{kb(LUA_LIMIT_FAIL - total)} KB left.", "",
+         "| Folder | Modules | Bytecode KB | Flash KB | % of Lua |" + (" Delta KB |" if has_base else ""),
+         "|---|---:|---:|---:|---:|" + ("---:|" if has_base else "")]
+
+    def walk(prefix, level):
+        kids = [k for k in agg if k != prefix and k.startswith(prefix if prefix != "lua/" else "")
+                and k.count("/") == level + 1 and k != "lua/"]
+        for k in sorted(kids, key=lambda k: -agg[k][2]):
+            n, b, f = agg[k]
+            row = f"| `{k}` | {n} | {kb(b)} | {kb(f)} | {pct(f, total)} |"
+            if has_base:
+                old = base.get(k)
+                row += f" {'new' if old is None else f'{f / 1024 - old:+,.0f}'} |"
+            L.append(row.replace(f"| `{k}`", "| " + "&nbsp;&nbsp;" * level * 2 + f"`{k}`", 1)
+                     if level else row)
+            if level + 1 < depth:
+                walk(k, level + 1)
+    # Modules at the top level (boot.lua) form the "/" row.
+    walk("lua/", 0)
+    root_files = [m for m in mods if "/" not in m[0]]
+    if root_files:
+        f = sum(m[2] for m in root_files)
+        L.append(f"| `(top level)` | {len(root_files)} | {kb(sum(m[1] for m in root_files))} | {kb(f)} | {pct(f, total)} |"
+                 + (" |" if has_base else ""))
+    L += ["", f"Largest modules (flash KB): " + ", ".join(
+        f"`{p}` {kb(f)}" for p, _, f in sorted(mods, key=lambda m: -m[2])[:top]) + "."]
+    if docs:
+        L += ["", f"Embedded docs: {len(docs)} files, {kb(sum(d[2] for d in docs))} KB in flash "
+              f"({kb(sum(d[1] for d in docs))} KB raw markdown); not counted in the Lua budget."]
+    L.append("")
+    return L
+
+
 def read_baseline(path: str):
     """Map 'Part' -> KB from the app table of an earlier report; the image
     total is stored under the key "_image"."""
@@ -315,6 +402,9 @@ def main() -> int:
         row += f" {'' if old is None else f'{free / 1024 - old:+,.0f}'} |"
     L.append(row)
     L.append("")
+    L += lua_section(read_modules("src/lua/embedded_lua_scripts.cpp"),
+                     read_modules("src/lua/embedded_docs.cpp"),
+                     read_folder_baseline(args.baseline))
     L.append("## Static RAM (fixed at build time)")
     L.append("")
     L.append("| Region | KB |")
