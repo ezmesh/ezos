@@ -49,6 +49,7 @@
 #include <WiFi.h>
 #include "../../util/http_client.h"
 #include "../../util/ez_crypto.h"
+#include "miniz.h"  // ROM miniz: streaming tinfl for the compressed image
 #include <esp_ota_ops.h>
 #include <ESPAsyncWebServer.h>
 #include <AsyncTCP.h>
@@ -898,8 +899,8 @@ LUA_FUNCTION(l_ota_rollback_and_reboot) {
 // fetches manifest.json + manifest.sig from the rolling-{main,test}
 // release, verifies the Ed25519 signature against the embedded
 // kOtaSigningPubkey via ez.crypto.ed25519_verify, and only then passes
-// the manifest's full_bin_url + full_sha256 down to apply_full_url. We
-// re-check the hash while streaming so a swapped-out asset still gets
+// the manifest's full_z_* / full_* fields down to apply_full_url. We
+// re-check both hashes while streaming so a swapped-out asset still gets
 // rejected even though we drop full TLS cert validation (setInsecure --
 // cert pinning would double the flash budget for no extra security on
 // top of the signature).
@@ -914,7 +915,10 @@ namespace {
 
 struct PullParams {
     String url;
-    uint8_t expectedSha[32];
+    uint8_t zSha[32];       // SHA-256 of the zlib stream (the download)
+    size_t  zSize = 0;      // bytes of the zlib stream
+    uint8_t imageSha[32];   // SHA-256 of the inflated firmware-full.bin
+    size_t  imageSize = 0;  // bytes of the inflated firmware-full.bin
 };
 
 volatile bool g_pullRunning = false;
@@ -938,14 +942,50 @@ bool parseHexSha(const char* hex, size_t len, uint8_t out[32]) {
 }
 
 // ---------------------------------------------------------------------------
-// Full-image OTA: streams firmware-full.bin (bootloader + partition table +
-// app) and writes each segment to the correct flash region.
+// Full-image OTA: streams firmware-full.bin.zz (zlib-compressed
+// bootloader + partition table + app), inflates it on the fly and writes
+// each segment of the inflated image to the correct flash region.
+//
+// Resume: an inflater cannot restart at an arbitrary compressed offset,
+// so every FULL_CKPT_INTERVAL compressed bytes the streamer snapshots
+// everything needed to continue from there (tinfl state, the 32 KB
+// window, both running SHA-256s, the offsets). A retry restores the last
+// snapshot and sends "Range: bytes=<snapshot offset>-". Image bytes after
+// the snapshot are decoded again and rewritten with identical contents,
+// which NOR flash accepts. At most FULL_CKPT_INTERVAL bytes are fetched
+// twice. If the SHA backend cannot clone its state, no snapshot exists
+// and a retry starts again from byte 0.
 // ---------------------------------------------------------------------------
 
+// tinfl's back-reference window; must be a power of two >= 32 KB.
+static constexpr size_t FULL_DICT_SIZE = TINFL_LZ_DICT_SIZE;
+static constexpr size_t FULL_CKPT_INTERVAL = 128 * 1024;
+
+struct FullOtaCheckpoint {
+    bool valid = false;
+    size_t z_offset = 0;
+    size_t img_offset = 0;
+    size_t dict_ofs = 0;
+    size_t bl_len = 0;
+    size_t pt_len = 0;
+    tinfl_decompressor* inf = nullptr;  // PSRAM copy
+    uint8_t* dict = nullptr;            // PSRAM copy, FULL_DICT_SIZE
+    ezcrypto::Sha256 sha_z;
+    ezcrypto::Sha256 sha_img;
+};
+
 struct FullOtaState {
-    // Stream position
-    size_t stream_offset = 0;
-    size_t total_size    = 0;
+    // Compressed stream (what HTTP delivers) and inflated image positions
+    size_t stream_offset = 0;   // compressed bytes consumed
+    size_t total_size    = 0;   // compressed size (manifest full_z_size)
+    size_t img_offset    = 0;   // inflated bytes handled
+    size_t img_size      = 0;   // inflated size (manifest full_size)
+
+    // Streaming inflater: state and 32 KB wrapping window, both in PSRAM
+    tinfl_decompressor* inf = nullptr;
+    uint8_t* dict = nullptr;
+    size_t dict_ofs = 0;
+    bool inflate_done = false;
 
     // Bootloader buffer (PSRAM, max 32 KB)
     uint8_t* bl_buf = nullptr;
@@ -959,16 +999,16 @@ struct FullOtaState {
     esp_ota_handle_t ota_handle = 0;
     const esp_partition_t* ota_partition = nullptr;
     bool ota_began = false;
+    size_t app_expected = 0;
 
-    // SHA-256 over the full stream
+    // SHA-256 over the compressed stream and over the inflated image
+    ezcrypto::Sha256 sha_z;
     ezcrypto::Sha256 sha;
     bool sha_inited = false;
 
-    // App bytes tracking
-    size_t app_written = 0;
-    size_t app_expected = 0;
+    FullOtaCheckpoint ckpt;
 
-    // Progress
+    // Progress (compressed bytes)
     size_t last_report = 0;
     char error[80] = {0};
 
@@ -978,14 +1018,14 @@ struct FullOtaState {
 };
 
 // Download attempts before giving up, and the wait before each retry.
-// A retry resumes with an HTTP Range request from stream_offset.
+// A retry resumes with an HTTP Range request from the last checkpoint.
 static constexpr int      FULL_MAX_ATTEMPTS = 6;
 static constexpr uint32_t FULL_BACKOFF_MS[FULL_MAX_ATTEMPTS - 1] = {
     2000, 4000, 8000, 16000, 30000 };
 // A body read fails after this long without a single byte.
 static constexpr uint32_t FULL_IDLE_TIMEOUT_MS = 30000;
 
-// Region boundaries in the merged binary
+// Region boundaries in the inflated merged binary
 static constexpr size_t FULL_BL_END  = 0x8000;  // bootloader region end
 static constexpr size_t FULL_PT_END  = 0x9000;  // partition table end (one 4 KB sector)
 static constexpr size_t FULL_APP_OFF = 0x10000;  // app image start
@@ -1004,18 +1044,61 @@ static bool parseContentRange(const http_client::HeaderPair* headers, size_t cou
     return false;
 }
 
-// Throw away everything received so far, for a resume the server
-// answered with the whole file (200) instead of the requested range.
+// Snapshot the decoder at the current compressed offset. Only called
+// between chunks, when every inflated byte has been written out.
+static void fullTakeCheckpoint(FullOtaState* s) {
+    FullOtaCheckpoint& c = s->ckpt;
+    c.valid = false;
+    if (!c.sha_z.copyFrom(s->sha_z) || !c.sha_img.copyFrom(s->sha)) return;
+    memcpy(c.inf, s->inf, sizeof(tinfl_decompressor));
+    memcpy(c.dict, s->dict, FULL_DICT_SIZE);
+    c.z_offset = s->stream_offset;
+    c.img_offset = s->img_offset;
+    c.dict_ofs = s->dict_ofs;
+    c.bl_len = s->bl_len;
+    c.pt_len = s->pt_len;
+    c.valid = true;
+}
+
+// Rewind to the last checkpoint before a resumed request. Returns false
+// when there is none (the retry then starts from byte 0).
+static bool fullRestoreCheckpoint(FullOtaState* s) {
+    FullOtaCheckpoint& c = s->ckpt;
+    if (!c.valid || !s->sha_inited) return false;
+    if (!s->sha_z.copyFrom(c.sha_z) || !s->sha.copyFrom(c.sha_img)) {
+        c.valid = false;
+        return false;
+    }
+    memcpy(s->inf, c.inf, sizeof(tinfl_decompressor));
+    memcpy(s->dict, c.dict, FULL_DICT_SIZE);
+    s->stream_offset = c.z_offset;
+    s->img_offset = c.img_offset;
+    s->dict_ofs = c.dict_ofs;
+    s->bl_len = c.bl_len;
+    s->pt_len = c.pt_len;
+    s->last_report = c.z_offset;
+    s->inflate_done = false;
+    return true;
+}
+
+// Throw away everything received so far: no checkpoint to resume from,
+// or the server answered a resume with the whole file (200).
 static void fullResetForRestart(FullOtaState* s) {
-    LOG("OTA", "server ignored Range; restarting from byte 0");
     s->stream_offset = 0;
+    s->img_offset = 0;
+    s->dict_ofs = 0;
+    s->inflate_done = false;
     s->bl_len = 0;
     s->pt_len = 0;
-    s->app_written = 0;
     s->last_report = 0;
+    s->ckpt.valid = false;
     memset(s->bl_buf, 0xFF, FULL_BL_END);
     memset(s->pt_buf, 0xFF, 0x1000);
-    if (s->sha_inited) { s->sha.abort(); s->sha_inited = false; }
+    if (s->sha_inited) {
+        s->sha.abort();
+        s->sha_z.abort();
+        s->sha_inited = false;
+    }
 }
 
 static bool fullOnHeaders(void* user, int status, long content_length,
@@ -1042,7 +1125,10 @@ static bool fullOnHeaders(void* user, int status, long content_length,
         LOG("OTA", "resuming at %u of %u", (unsigned)first, (unsigned)total);
         return true;
     }
-    if (s->stream_offset > 0 && status == 200) fullResetForRestart(s);
+    if (s->stream_offset > 0 && status == 200) {
+        LOG("OTA", "server ignored Range; restarting from byte 0");
+        fullResetForRestart(s);
+    }
 
     if (status != 200) {
         snprintf(s->error, sizeof(s->error), "HTTP %d", status);
@@ -1051,16 +1137,23 @@ static bool fullOnHeaders(void* user, int status, long content_length,
         s->fatal = !(status == 408 || status == 429 || status >= 500);
         return false;
     }
-    if (content_length <= (long)FULL_APP_OFF) {
-        snprintf(s->error, sizeof(s->error), "too small for full image");
+    if (content_length != (long)s->total_size) {
+        snprintf(s->error, sizeof(s->error), "size %ld, manifest says %u",
+                 content_length, (unsigned)s->total_size);
         s->fatal = true;
         return false;
     }
-    s->total_size = (size_t)content_length;
-    size_t app_size = content_length - FULL_APP_OFF;
-    s->app_expected = app_size;
+    if (s->img_size <= FULL_APP_OFF ||
+        s->img_size - FULL_APP_OFF > s->ota_partition->size) {
+        snprintf(s->error, sizeof(s->error), "image size %u does not fit",
+                 (unsigned)s->img_size);
+        s->fatal = true;
+        return false;
+    }
+    s->app_expected = s->img_size - FULL_APP_OFF;
 
-    LOG("OTA", "full image: %u bytes, app=%u", (unsigned)s->total_size, (unsigned)app_size);
+    LOG("OTA", "full image: %u bytes compressed, %u inflated, app=%u",
+        (unsigned)s->total_size, (unsigned)s->img_size, (unsigned)s->app_expected);
 
     // Erase the target OTA partition upfront so we can write directly
     // via esp_partition_write. We bypass esp_ota_begin/write/end
@@ -1075,22 +1168,32 @@ static bool fullOnHeaders(void* user, int status, long content_length,
         return false;
     }
 
-    if (s->sha_inited) s->sha.abort();
+    if (s->sha_inited) { s->sha.abort(); s->sha_z.abort(); }
     s->sha.begin();
+    s->sha_z.begin();
     s->sha_inited = true;
+    tinfl_init(s->inf);
+    s->dict_ofs = 0;
+    s->inflate_done = false;
+    s->ckpt.valid = false;
 
     postProgress("start", 0, nullptr);
     return true;
 }
 
-static bool fullOnChunk(void* user, const uint8_t* chunk, size_t n) {
-    FullOtaState* s = (FullOtaState*)user;
-
+// Route `n` inflated image bytes to the bootloader buffer, partition
+// table buffer or OTA partition, by their offset in firmware-full.bin.
+static bool fullOnImageBytes(FullOtaState* s, const uint8_t* chunk, size_t n) {
+    if (n > s->img_size - s->img_offset) {
+        snprintf(s->error, sizeof(s->error), "image larger than manifest size");
+        s->fatal = true;
+        return false;
+    }
     s->sha.update(chunk, n);
 
     size_t pos = 0;
     while (pos < n) {
-        size_t abs_off = s->stream_offset;
+        size_t abs_off = s->img_offset;
         size_t remaining = n - pos;
 
         if (abs_off < FULL_BL_END) {
@@ -1099,7 +1202,7 @@ static bool fullOnChunk(void* user, const uint8_t* chunk, size_t n) {
             memcpy(s->bl_buf + abs_off, chunk + pos, take);
             if (abs_off + take > s->bl_len) s->bl_len = abs_off + take;
             pos += take;
-            s->stream_offset += take;
+            s->img_offset += take;
         } else if (abs_off < FULL_PT_END) {
             // Partition table — buffer in PSRAM
             size_t pt_off = abs_off - FULL_BL_END;
@@ -1107,12 +1210,12 @@ static bool fullOnChunk(void* user, const uint8_t* chunk, size_t n) {
             memcpy(s->pt_buf + pt_off, chunk + pos, take);
             if (pt_off + take > s->pt_len) s->pt_len = pt_off + take;
             pos += take;
-            s->stream_offset += take;
+            s->img_offset += take;
         } else if (abs_off < FULL_APP_OFF) {
             // Gap between partition table and app — skip
             size_t take = std::min(remaining, FULL_APP_OFF - abs_off);
             pos += take;
-            s->stream_offset += take;
+            s->img_offset += take;
         } else {
             // App region — write directly to OTA partition
             size_t part_offset = abs_off - FULL_APP_OFF;
@@ -1124,12 +1227,63 @@ static bool fullOnChunk(void* user, const uint8_t* chunk, size_t n) {
                 s->fatal = true;
                 return false;
             }
-            s->app_written += remaining;
             pos += remaining;
-            s->stream_offset += remaining;
+            s->img_offset += remaining;
         }
     }
 
+    return true;
+}
+
+// HTTP body callback: hash and inflate one chunk of the zlib stream.
+static bool fullOnChunk(void* user, const uint8_t* chunk, size_t n) {
+    FullOtaState* s = (FullOtaState*)user;
+    if (s->inflate_done) {
+        snprintf(s->error, sizeof(s->error), "data after end of zlib stream");
+        s->fatal = true;
+        return false;
+    }
+    s->sha_z.update(chunk, n);
+
+    const uint8_t* in = chunk;
+    size_t left = n;
+    for (;;) {
+        size_t in_n = left;
+        size_t out_n = FULL_DICT_SIZE - s->dict_ofs;
+        tinfl_status st = tinfl_decompress(
+            s->inf, in, &in_n, s->dict, s->dict + s->dict_ofs, &out_n,
+            TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_HAS_MORE_INPUT);
+        in += in_n;
+        left -= in_n;
+        if (out_n > 0) {
+            if (!fullOnImageBytes(s, s->dict + s->dict_ofs, out_n)) return false;
+            s->dict_ofs = (s->dict_ofs + out_n) & (FULL_DICT_SIZE - 1);
+        }
+        if (st == TINFL_STATUS_DONE) {
+            s->inflate_done = true;
+            if (left > 0) {
+                snprintf(s->error, sizeof(s->error), "data after end of zlib stream");
+                s->fatal = true;
+                return false;
+            }
+            break;
+        }
+        if (st < 0) {
+            // Corrupt stream or Adler-32 mismatch. A resend from the
+            // last checkpoint may fix a transport glitch, so not fatal.
+            snprintf(s->error, sizeof(s->error), "inflate failed (%d)", (int)st);
+            return false;
+        }
+        if (st == TINFL_STATUS_NEEDS_MORE_INPUT && left == 0) break;
+        // TINFL_STATUS_HAS_MORE_OUTPUT: window filled, loop to drain it.
+    }
+    s->stream_offset += n;
+
+    // ckpt.z_offset is 0 until the first snapshot, so this also takes the
+    // first one; a failed snapshot is retried on the next chunk.
+    if (!s->inflate_done && s->stream_offset - s->ckpt.z_offset >= FULL_CKPT_INTERVAL) {
+        fullTakeCheckpoint(s);
+    }
     if (s->stream_offset - s->last_report >= PROGRESS_INTERVAL) {
         postProgress("write", s->stream_offset, nullptr);
         log_panic_flush("ota_full_progress");
@@ -1375,10 +1529,23 @@ struct DownloadPmLock {
     }
 };
 
+// Free the inflater buffers (state + checkpoint). Safe on nullptrs.
+static void fullFreeInflate(FullOtaState& s) {
+    free(s.inf);       s.inf = nullptr;
+    free(s.dict);      s.dict = nullptr;
+    free(s.ckpt.inf);  s.ckpt.inf = nullptr;
+    free(s.ckpt.dict); s.ckpt.dict = nullptr;
+    s.ckpt.valid = false;
+    s.ckpt.sha_z.abort();
+    s.ckpt.sha_img.abort();
+}
+
 void pullFullTask(void* arg) {
     PullParams* p = (PullParams*)arg;
     FullOtaState state;
     DownloadPmLock* pmLock = new DownloadPmLock();
+    state.total_size = p->zSize;
+    state.img_size = p->imageSize;
 
     vTaskDelay(pdMS_TO_TICKS(50));
     esp_err_t wdt_rc = setTaskWdtTimeout(60);
@@ -1387,7 +1554,14 @@ void pullFullTask(void* arg) {
     // Allocate PSRAM buffers
     state.bl_buf = (uint8_t*)heap_caps_calloc(1, FULL_BL_END, MALLOC_CAP_SPIRAM);
     state.pt_buf = (uint8_t*)heap_caps_calloc(1, 0x1000, MALLOC_CAP_SPIRAM);
-    if (!state.bl_buf || !state.pt_buf) {
+    // Inflater state + window, and the same again for the resume
+    // checkpoint: about 2 x 43 KB of PSRAM, no internal RAM.
+    state.inf = (tinfl_decompressor*)heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM);
+    state.dict = (uint8_t*)heap_caps_malloc(FULL_DICT_SIZE, MALLOC_CAP_SPIRAM);
+    state.ckpt.inf = (tinfl_decompressor*)heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM);
+    state.ckpt.dict = (uint8_t*)heap_caps_malloc(FULL_DICT_SIZE, MALLOC_CAP_SPIRAM);
+    if (!state.bl_buf || !state.pt_buf || !state.inf || !state.dict ||
+        !state.ckpt.inf || !state.ckpt.dict) {
         LOG("OTA", "PSRAM alloc failed");
         g_lastResult = -1;
         strncpy(g_lastError, "PSRAM alloc failed", MAX_ERROR_LEN);
@@ -1396,6 +1570,7 @@ void pullFullTask(void* arg) {
         setTaskWdtTimeout(5);
         if (state.bl_buf) free(state.bl_buf);
         if (state.pt_buf) free(state.pt_buf);
+        fullFreeInflate(state);
         delete pmLock;
         delete p;
         vTaskDelete(nullptr);
@@ -1412,6 +1587,7 @@ void pullFullTask(void* arg) {
         g_pullRunning = false;
         setTaskWdtTimeout(5);
         free(state.bl_buf); free(state.pt_buf);
+        fullFreeInflate(state);
         delete pmLock;
         delete p;
         vTaskDelete(nullptr);
@@ -1420,7 +1596,7 @@ void pullFullTask(void* arg) {
 
     auto fail = [&](const char* msg) {
         LOG("OTA", "full pull failed: %s", msg);
-        if (state.sha_inited) state.sha.abort();
+        if (state.sha_inited) { state.sha.abort(); state.sha_z.abort(); }
         g_lastResult = -1;
         strncpy(g_lastError, msg, MAX_ERROR_LEN - 1);
         g_lastError[MAX_ERROR_LEN - 1] = '\0';
@@ -1428,14 +1604,16 @@ void pullFullTask(void* arg) {
         g_pullRunning = false;
         setTaskWdtTimeout(5);
         free(state.bl_buf); free(state.pt_buf);
+        fullFreeInflate(state);
         delete pmLock;
         delete p;
         vTaskDelete(nullptr);
     };
 
     // Stream the download. A transient failure (connection dropped,
-    // read stalled, 5xx) is retried with "Range: bytes=<offset>-" so the
-    // bytes already hashed and written are not fetched again. Each
+    // read stalled, 5xx, corrupt deflate data) is retried with
+    // "Range: bytes=<checkpoint>-" so at most FULL_CKPT_INTERVAL bytes
+    // already hashed and written are fetched again. Each
     // attempt starts again from the original URL: GitHub's signed
     // redirect targets expire after a few minutes.
     char rangeHdr[40];
@@ -1463,6 +1641,11 @@ void pullFullTask(void* arg) {
             continue;
         }
 
+        if (state.stream_offset > 0 && !fullRestoreCheckpoint(&state)) {
+            LOG("OTA", "no resume checkpoint; restarting from byte 0");
+            fullResetForRestart(&state);
+        }
+
         http_client::Request req;
         req.url           = p->url.c_str();
         req.method        = http_client::METHOD_GET;
@@ -1488,12 +1671,15 @@ void pullFullTask(void* arg) {
             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 
-        if (resp.ok && state.total_size > 0 && state.stream_offset == state.total_size) {
+        if (resp.ok && state.stream_offset == state.total_size && state.inflate_done &&
+            state.img_offset == state.img_size) {
             done = true;
         } else {
             const char* msg = state.error[0] ? state.error
                               : (resp.error[0] ? resp.error
-                                 : (resp.ok ? "short read" : "fetch failed"));
+                                 : (resp.ok ? (state.stream_offset == state.total_size
+                                               ? "inflated size mismatch" : "short read")
+                                            : "fetch failed"));
             strncpy(lastErr, msg, sizeof(lastErr) - 1);
             lastErr[sizeof(lastErr) - 1] = '\0';
         }
@@ -1510,13 +1696,19 @@ void pullFullTask(void* arg) {
         return;
     }
 
-    // Verify SHA-256
-    uint8_t digest[32];
-    state.sha.finish(digest);
+    // Verify both SHA-256s: the download against full_z_sha256, the
+    // inflated image against full_sha256.
+    uint8_t digest[32], zdigest[32];
+    bool hashed = state.sha.finish(digest) && state.sha_z.finish(zdigest);
     state.sha_inited = false;
+    fullFreeInflate(state);
 
-    if (memcmp(digest, p->expectedSha, 32) != 0) {
-        fail("sha256 mismatch");
+    if (!hashed || memcmp(zdigest, p->zSha, 32) != 0) {
+        fail("sha256 mismatch (download)");
+        return;
+    }
+    if (memcmp(digest, p->imageSha, 32) != 0) {
+        fail("sha256 mismatch (image)");
         return;
     }
 
@@ -1528,7 +1720,7 @@ void pullFullTask(void* arg) {
     fin->ota_partition = state.ota_partition;
     fin->bl_buf = state.bl_buf; fin->bl_len = state.bl_len;
     fin->pt_buf = state.pt_buf; fin->pt_len = state.pt_len;
-    fin->total_bytes = state.stream_offset;
+    fin->total_bytes = state.img_offset;
     fin->bl_differs = state.bl_len > 0 && regionDiffers(0, state.bl_buf, state.bl_len);
     fin->pt_differs = state.pt_len > 0 && regionDiffers(FULL_BL_END, state.pt_buf, state.pt_len);
     state.bl_buf = nullptr;  // ownership moved to `fin`
@@ -1570,49 +1762,68 @@ void pullFullTask(void* arg) {
 
 }  // anonymous
 
-// @lua ez.ota.apply_full_url(url, expected_sha256_hex) -> table
-// @brief Download a full firmware image (bootloader + partitions + app) and apply it
+// @lua ez.ota.apply_full_url(opts) -> table
+// @brief Download a compressed full firmware image (bootloader + partitions + app) and apply it
 // @description
-// Like apply_url but streams firmware-full.bin which includes the bootloader
-// and partition table alongside the app image. The bootloader and partition
-// table are buffered in PSRAM and written to flash only after the app has
-// been validated. This ensures the device can always receive OTA updates
-// even when the bootloader changes between versions. Only writes flash
-// regions that actually differ to minimize brick risk and flash wear.
-// @param url  HTTPS URL to the firmware-full.bin
-// @param expected_sha256_hex  Required 64-char hex SHA-256 the download must match
+// Streams firmware-full.bin.zz (the zlib-compressed merged image), inflates
+// it while downloading and writes the bootloader, partition table and app
+// to their flash regions. The bootloader and partition table are buffered
+// in PSRAM and written only after the app has been verified, and only when
+// they differ from flash. Both the downloaded stream and the inflated image
+// must match the SHA-256 digests from the signed manifest. Interrupted
+// downloads resume with HTTP Range from the last 128 KB checkpoint.
+// @param opts  Table from the signed manifest: { url = full_z_url,
+//   z_size = full_z_size, z_sha256 = full_z_sha256, size = full_size,
+//   sha256 = full_sha256 }
 // @return Table { ok = boolean, error?: string }
+// @example
+// local r = ez.ota.apply_full_url({ url = m.full_z_url, z_size = m.full_z_size,
+//     z_sha256 = m.full_z_sha256, size = m.full_size, sha256 = m.full_sha256 })
 // @end
 LUA_FUNCTION(l_ota_apply_full_url) {
-    uint8_t expectedSha[32];
+    auto refuse = [L](const char* msg) {
+        lua_newtable(L);
+        lua_pushboolean(L, false); lua_setfield(L, -2, "ok");
+        lua_pushstring(L, msg); lua_setfield(L, -2, "error");
+        return 1;
+    };
+    if (!lua_istable(L, 1)) return refuse("opts table required");
+
+    PullParams params;
     size_t hexLen = 0;
-    const char* hex = lua_type(L, 2) == LUA_TSTRING ? lua_tolstring(L, 2, &hexLen) : nullptr;
-    if (!hex || !parseHexSha(hex, hexLen, expectedSha)) {
-        lua_newtable(L);
-        lua_pushboolean(L, false); lua_setfield(L, -2, "ok");
-        lua_pushstring(L, "sha required: expected 64 hex characters");
-        lua_setfield(L, -2, "error");
-        return 1;
+    lua_getfield(L, 1, "url");
+    const char* url = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : nullptr;
+    if (url) params.url = url;
+    lua_pop(L, 1);
+    if (!url) return refuse("url required");
+
+    lua_getfield(L, 1, "z_sha256");
+    const char* zhex = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &hexLen) : nullptr;
+    bool zok = zhex && parseHexSha(zhex, hexLen, params.zSha);
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "sha256");
+    const char* ihex = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &hexLen) : nullptr;
+    bool iok = ihex && parseHexSha(ihex, hexLen, params.imageSha);
+    lua_pop(L, 1);
+    if (!zok || !iok) return refuse("sha required: expected 64 hex characters");
+
+    lua_getfield(L, 1, "z_size");
+    lua_Integer zsize = lua_isinteger(L, -1) ? lua_tointeger(L, -1) : 0;
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "size");
+    lua_Integer isize = lua_isinteger(L, -1) ? lua_tointeger(L, -1) : 0;
+    lua_pop(L, 1);
+    // The inflated image holds the app partition plus 64 KB of
+    // bootloader/partition-table prefix; anything bigger is bogus.
+    if (zsize <= 0 || isize <= (lua_Integer)FULL_APP_OFF || isize > 16 * 1024 * 1024) {
+        return refuse("z_size and size required");
     }
-    if (!ota_signing_configured()) {
-        lua_newtable(L);
-        lua_pushboolean(L, false); lua_setfield(L, -2, "ok");
-        lua_pushstring(L, "signing not configured");
-        lua_setfield(L, -2, "error");
-        return 1;
-    }
-    if (g_pullRunning || g_updateRunning) {
-        lua_newtable(L);
-        lua_pushboolean(L, false); lua_setfield(L, -2, "ok");
-        lua_pushstring(L, "busy"); lua_setfield(L, -2, "error");
-        return 1;
-    }
-    if (!WiFi.isConnected()) {
-        lua_newtable(L);
-        lua_pushboolean(L, false); lua_setfield(L, -2, "ok");
-        lua_pushstring(L, "WiFi not connected"); lua_setfield(L, -2, "error");
-        return 1;
-    }
+    params.zSize = (size_t)zsize;
+    params.imageSize = (size_t)isize;
+
+    if (!ota_signing_configured()) return refuse("signing not configured");
+    if (g_pullRunning || g_updateRunning) return refuse("busy");
+    if (!WiFi.isConnected()) return refuse("WiFi not connected");
 
     esp_ota_mark_app_valid_cancel_rollback();
 
@@ -1621,11 +1832,7 @@ LUA_FUNCTION(l_ota_apply_full_url) {
     freeFinish(g_pendingFinish);
     g_pendingFinish = nullptr;
 
-    const char* url = luaL_checkstring(L, 1);
-    PullParams* p = new PullParams();
-    p->url = url;
-
-    memcpy(p->expectedSha, expectedSha, sizeof(expectedSha));
+    PullParams* p = new PullParams(params);
 
     g_pullRunning = true;
     BaseType_t ok = xTaskCreatePinnedToCore(
