@@ -82,6 +82,8 @@ local CATEGORIES = {
               icon = "map", mod = "screens.tools.live_location" },
             { title = "Nearby", subtitle = "Swap contacts with ezOS devices in WiFi range",
               icon = "wifi", mod = "screens.tools.nearby" },
+            { title = "Push to talk", subtitle = "Voice with a contact in WiFi range",
+              icon = "wifi", mod = "screens.tools.ptt" },
             { title = "SOS", subtitle = "Emergency contact alerts", icon = "bell", mod = "screens.tools.sos" },
             { title = "Clock", subtitle = "Timers, stopwatch and daily alarms",
               icon = "bell", mod = "screens.tools.clock" },

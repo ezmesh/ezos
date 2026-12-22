@@ -1682,6 +1682,34 @@ Fast authenticated exchange between nearby ezOS devices; #260
   contact swap with code confirmation; contact is added only via the
   confirm dialog, pubkey from the session, never from the payload.
 
+### Push-to-talk (issue #260)
+
+Voice over the ESP-NOW local link, app 3. Tools -> Push to talk
+(`lua/screens/tools/ptt.lua`) picks a contact; `services/ptt.lua` owns
+the session (link hold `ptt` + display wakelock `ptt` while open).
+- Codec: 16 kHz IMA ADPCM, 640 samples (40 ms) per frame, 323 bytes
+  `[predictor:2 LE][index:1][nibbles, low first]`; each frame carries its
+  state, so a loss does not corrupt the next. Pure code in
+  `src/audio/adpcm.h`, host test `sh tools/tests/adpcm/run.sh`.
+- Capture: `mic::stream_start()` powers the ES7210 up only while talking
+  and fills a 1 s PSRAM ring (task `mic_strm`); `stream_stop()` powers it
+  down. `test_tone_hz` replaces mic samples with a sine (test hook).
+- Playback: `src/audio/voice.{h,cpp}` decodes into a 1 s PSRAM ring;
+  `AudioMode::Voice` in the speaker task resamples 16 -> 44.1 kHz.
+  Starts at 80 ms buffered, re-prebuffers on underrun, caps at 400 ms,
+  fills gaps up to 4 frames with silence, drops late frames.
+- Bindings `ez.voice.*` (in `audio_bindings.cpp`): tx_start/tx_read/
+  tx_stop, rx_push/rx_end/rx_reset, stats, decode.
+- App 3 payloads: AUDIO `[1][seq:2 LE][frame]`, END `[2][seq:2]`, PING
+  `[3][t:4]`, PONG `[4][t:4]` (keepalive every 20 s while open, RTT in
+  `ptt.stats().rtt_ms`). Half duplex: incoming audio holds the floor
+  until END or 600 ms silence; audio received while talking is counted
+  as a collision and dropped. The 20 ms pump timer runs only while
+  talking.
+- Keys: hold the mic key (`is_held("0")`, matrix 0,6) or Space; Enter
+  latches. Test hooks: `ptt.talk_start({test_tone_hz=})`,
+  `ptt.capture(true/false)`.
+
 ### Untrusted packet data (`mesh/packet`)
 - `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
   packet, posted **before** any signature or MAC check. Its payload table

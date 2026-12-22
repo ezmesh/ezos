@@ -14,6 +14,7 @@ work even with no SD card and no network.
 - Maps
 - Sharing
 - Nearby (ESP-NOW)
+- Push to talk
 - Search
 - Settings
 - Input lock
