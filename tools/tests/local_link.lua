@@ -1,18 +1,25 @@
 -- Host tests for util.local_link_wire (ESP-NOW local link, issue #336).
 -- Run: lua tools/tests/local_link.lua
--- Crypto is stubbed: sha256 shells out to sha256sum, and the "GCM" is
+-- Crypto is stubbed: sha256 is an FNV-based stand-in, and the "GCM" is
 -- plaintext || sha256(key, nonce, plaintext, aad)[1..16]. That checks
 -- framing, key/direction pairing, AAD binding and the replay window,
 -- not AES itself (covered by the crypto bindings' fuzzers).
 package.path = 'lua/?.lua;' .. package.path
 local W = require('util.local_link_wire')
 
+-- Not SHA-256: eight FNV-1a lanes with different seeds give a
+-- deterministic 32-byte digest that changes with every input byte, which
+-- is all these structural tests need. Runs on the 32-bit firmware Lua.
 local function sha256(s)
-    local tmp = os.tmpname()
-    local f = assert(io.open(tmp, 'wb')); f:write(s); f:close()
-    local p = io.popen('sha256sum ' .. tmp); local h = p:read('*l'); p:close()
-    os.remove(tmp)
-    return (h:sub(1, 64):gsub('..', function(x) return string.char(tonumber(x, 16)) end))
+    local out = {}
+    for lane = 1, 8 do
+        local h = (0x811C9DC5 ~ (lane * 0x9E3779B1)) & 0xFFFFFFFF
+        for i = 1, #s do
+            h = ((h ~ s:byte(i)) * 0x01000193) & 0xFFFFFFFF
+        end
+        out[lane] = string.char(h & 0xFF, (h >> 8) & 0xFF, (h >> 16) & 0xFF, (h >> 24) & 0xFF)
+    end
+    return table.concat(out)
 end
 local C = {
     sha256 = sha256,
