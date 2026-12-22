@@ -1,5 +1,24 @@
 # Settings
 
+## Quick settings
+
+Press Shift+Alt+Q on any screen, or Q on the Desktop, for a panel
+with the switches you change most:
+
+- Wi-Fi: on reconnects to the saved network, off disconnects but
+  keeps the saved password. Greyed out until a network is saved in
+  Settings > Wi-Fi.
+- Bluetooth: the MeshCore phone app link.
+- Brightness: Left/Right in 5 % steps.
+- Do Not Disturb: the manual switch (quiet hours stay as set).
+- GPS: Off, On demand or Always on.
+- UI sounds.
+- Battery percentage and power tier.
+- Lock now: only shown when a lockscreen PIN or passphrase is set.
+
+Alt+M in the panel lists the full settings screen for each row.
+Back closes it.
+
 Open Settings from the app menu. Each section persists its values
 under `ez.storage.set_pref`, so changes survive reboots.
 

@@ -572,6 +572,7 @@ local HINTS = {
     { "enter", "open" },
     { "lr",    "move" },
     { "Alt+M", "menu" },
+    { "Q",     "quick" },
 }
 
 
@@ -847,6 +848,13 @@ local function char_key_debounced(ch)
 end
 
 function Desktop:handle_key(key)
+    -- q: quick settings sheet (also Shift+Alt+Q on every screen).
+    if key.character == "q" and not key.alt then
+        local scr = require("ezui.screen")
+        local def = require("screens.dialog.quick_settings")
+        scr.push(scr.create(def, def.initial_state()))
+        return "handled"
+    end
     if key.special == "TAB" or key.character == "m" then
         local ui = require("ezui")
         ui.push_screen("$screens/menu.lua")
