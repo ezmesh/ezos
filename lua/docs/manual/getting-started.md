@@ -59,10 +59,9 @@ What happens next depends on **how the device was flashed**:
      See `Settings > Power`.
 
   After the required steps the device is "onboarded" and every later boot lands
-  straight on the desktop. Two optional screens follow before the
-  desktop appears: an optional callsign for chat headers, and a
-  readout of your public identity (short ID + hex public key) you can
-  share with another node. Both can be skipped.
+  straight on the desktop. An optional screen follows before the
+  desktop appears: a readout of your public identity (short ID + hex
+  public key) you can share with another node. It can be skipped.
 
 To re-run the wizard later in either case, open
 `Settings > System > Repeat onboarding`.
