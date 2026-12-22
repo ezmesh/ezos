@@ -23,9 +23,8 @@ it; see [Hardware](#hardware).
 One real bug is fixed in this PR: while the profile was active, ezOS kept
 transmitting MeshCore frames with Meshtastic modulation (F1).
 
-Recommendation: treat the profile as a developer tool, receive-only, and
-take the option out of Settings until a decoder exists (#411). Details in
-[Recommendation](#recommendation).
+This PR makes the profile receive-only. The missing receive side is built
+in a follow-up PR; see [Recommendation](#recommendation).
 
 ## What exists
 
@@ -219,22 +218,20 @@ estimated 5-8 KB of embedded Lua.
 
 ## Recommendation
 
-Scope down to receive-only, which this PR enforces, and hide the user-facing
-option (#411).
+As audited, the choice was between hiding the option (#411) and building
+the missing receive side. Sending as a full Meshtastic node (PKI direct
+messages, routing and rebroadcast as a router) is a separate, larger piece
+and cannot be tested without Meshtastic hardware.
 
-- Not "fix and test properly" as a full Meshtastic node. Sending needs
-  channel management, PKI, the routing and rebroadcast rules, duty-cycle
-  handling and a second chat stack, and none of it can be tested without
-  Meshtastic hardware. The single radio can also only be on one mesh at a
-  time, so a Meshtastic mode means leaving MeshCore.
-- Not "remove" either. The switch itself is 1 KB, works, and with the host
-  sniffer it is a usable developer tool for looking at Meshtastic traffic.
-- A receive-only sniffer on the device (#410, after #409) is a contained
-  piece of work with tested vectors ready. It is worth doing only if seeing
-  nearby Meshtastic traffic is a feature the project wants; decide that
-  before starting.
-- Before any of it: one confirmed reception of a real Meshtastic frame.
-  Until then the profile is untested where it matters.
+Decision taken after the audit: fix it. The follow-up PR builds on this one
+and covers #409 (frequency slot, presets), #410 (header, channel hash, key
+expansion, AES-CTR, protobuf decoding of text / node info / position,
+duplicate and hop handling, a screen) and #412 (clean profile switching),
+each with host tests from the vectors here. It stays open until a real
+Meshtastic frame has been received and a text has been exchanged with a
+Meshtastic node on a private channel, because neither can be proven from
+this desk. #411 then becomes "show the mode in the status bar" rather than
+"hide it".
 
 ## Issues
 
