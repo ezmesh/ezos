@@ -1,8 +1,9 @@
 name: PR Build
 
-# Compiles every PlatformIO environment and runs the web-console tests
-# on each PR into main or test, so a broken firmware build or Lua embed
-# is caught before merge instead of in the post-merge release workflow.
+# Compiles every PlatformIO environment and runs the host binding tests and
+# the web-console tests on each PR into main or test, so a broken firmware
+# build, Lua embed or binding is caught before merge instead of in the
+# post-merge release workflow.
 # The job names below are required status checks; see
 # scripts/branch-protection.sh.
 
@@ -100,6 +101,7 @@ jobs:
 
           tools/bin/lua32 tools/tests/navigation.lua
           tools/bin/lua32 tools/tests/geo.lua
+          tools/bin/lua32 tools/tests/kinetic.lua
           tools/bin/lua32 tools/tests/chat_ascii.lua
           tools/bin/lua32 tools/tests/channel_key.lua
           tools/bin/lua32 tools/tests/dm_wire.lua
@@ -150,6 +152,85 @@ jobs:
           set -e
           cat "$RUNNER_TEMP/size.md" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+
+  bindings:
+    # Host tests for the C++ Lua bindings (tools/tests/bindings): the real
+    # binding sources in the real Lua VM, with a line-coverage gate against
+    # tools/tests/bindings/coverage-baseline.json. The job name is a
+    # required status check; keep it in sync with REQUIRED_CHECKS in
+    # scripts/branch-protection.sh.
+    name: Binding tests
+    # Pinned image and compiler: the coverage baseline is measured with gcc 13.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CC: gcc-13
+      CXX: g++-13
+      GCOV: gcov-13
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-13 g++-13 make libssl-dev zlib1g-dev
+
+      # Only the two libraries the host VM is built from, at the versions
+      # platformio.ini pins; not the ESP32 toolchain.
+      - name: Fetch Lua and ArduinoJson sources
+        run: |
+          pip install platformio==6.2.0
+          mkdir -p "$RUNNER_TEMP/libdeps"
+          pio pkg install --storage-dir "$RUNNER_TEMP/libdeps" \
+            -l "fischer-simon/Esp32Lua@^5.4.7" -l "bblanchon/ArduinoJson@^7.0.0"
+
+      - name: Run binding tests (ASan + UBSan)
+        working-directory: tools/tests/bindings
+        run: |
+          set -o pipefail
+          make LIBDEPS="$RUNNER_TEMP/libdeps" -j"$(nproc)" build/asan/bindtest
+          make LIBDEPS="$RUNNER_TEMP/libdeps" test | tee "$RUNNER_TEMP/bindtest.log"
+
+      - name: Coverage gate
+        working-directory: tools/tests/bindings
+        run: |
+          make LIBDEPS="$RUNNER_TEMP/libdeps" -j"$(nproc)" build/cov/bindtest
+          make LIBDEPS="$RUNNER_TEMP/libdeps" coverage \
+            COVERAGE_ARGS="--markdown $RUNNER_TEMP/coverage.md --json $RUNNER_TEMP/coverage.json"
+
+      - name: Publish summary
+        if: always()
+        run: |
+          {
+            echo "### Binding tests"
+            echo
+            echo '```'
+            grep -E '^(#|FAIL|    )' "$RUNNER_TEMP/bindtest.log" 2>/dev/null || echo "no test output"
+            echo '```'
+            echo
+            cat "$RUNNER_TEMP/coverage.md" 2>/dev/null || echo "No coverage report: the tests or the build failed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # coverage.json has the measured numbers in the baseline's format, for
+      # raising tools/tests/bindings/coverage-baseline.json without gcc 13.
+      - name: Upload coverage numbers
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: binding-coverage
+          path: |
+            ${{ runner.temp }}/coverage.json
+            ${{ runner.temp }}/coverage.md
+          if-no-files-found: warn
+          retention-days: 14
 
   console:
     name: Console tests
