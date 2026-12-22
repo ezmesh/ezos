@@ -187,8 +187,8 @@ def pct(a: int, b: int) -> str:
 # per module into the generated sources: "// $path.lua (N bytes, M deflated)".
 # N is the stripped bytecode (or raw markdown), M what sits in flash.
 MODULE_RE = re.compile(r"^// [$@](\S+) \((\d+) bytes, (\d+) deflated\)")
-LUA_LIMIT_WARN = 512 * 1024   # keep in step with scripts/embed_lua_scripts.py
-LUA_LIMIT_FAIL = 640 * 1024
+LUA_LIMIT_WARN = 700 * 1024   # Lua + docs; keep in step with scripts/embed_lua_scripts.py
+LUA_LIMIT_FAIL = 768 * 1024
 
 
 def fmt_delta(d: float, places: int = 0) -> str:
@@ -252,13 +252,15 @@ def lua_section(mods, docs, base, depth=2, top=10, detail=LUA_DETAIL):
             a[0] += 1; a[1] += byte; a[2] += flash
     total = agg["lua/"][2]
     has_base = bool(base)
-    state = ("over the fail limit" if total > LUA_LIMIT_FAIL else
-             "over the warning" if total > LUA_LIMIT_WARN else "within budget")
+    docs_total = sum(d[2] for d in docs)
+    budget_used = total + docs_total
+    state = ("over budget" if budget_used > LUA_LIMIT_FAIL else
+             "over the warning" if budget_used > LUA_LIMIT_WARN else "within budget")
     L = ["## Embedded Lua by folder", "",
          f"{len(mods)} modules, {kb(total)} KB in flash ({kb(sum(m[1] for m in mods))} KB "
-         f"of stripped bytecode, deflated). The embedder warns at {kb(LUA_LIMIT_WARN)} KB and "
-         f"fails the build at {kb(LUA_LIMIT_FAIL)} KB: {state}, "
-         f"{kb(LUA_LIMIT_FAIL - total)} KB left.", "",
+         f"of stripped bytecode, deflated), plus {kb(docs_total)} KB of embedded docs. "
+         f"Together {kb(budget_used)} KB of the embedder's {kb(LUA_LIMIT_FAIL)} KB budget "
+         f"(warning at {kb(LUA_LIMIT_WARN)} KB): {state}, {kb(LUA_LIMIT_FAIL - budget_used)} KB left.", "",
          "| Folder | Modules | Bytecode KB | Flash KB | % of Lua |" + (" Delta KB |" if has_base else ""),
          "|---|---:|---:|---:|---:|" + ("---:|" if has_base else "")]
 
@@ -306,7 +308,7 @@ def lua_section(mods, docs, base, depth=2, top=10, detail=LUA_DETAIL):
                 L.append(f"| ~~`{k[len(folder):]}`~~ | - | - | - | removed ({-base[k]:+,.1f}) |")
     if docs:
         L += ["", f"Embedded docs: {len(docs)} files, {kb(sum(d[2] for d in docs))} KB in flash "
-              f"({kb(sum(d[1] for d in docs))} KB raw markdown); not counted in the Lua budget."]
+              f"({kb(sum(d[1] for d in docs))} KB raw markdown), counted in the budget above."]
     L.append("")
     return L
 

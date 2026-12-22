@@ -22,9 +22,11 @@ stream per module; markdown under `lua/docs/` is deflated the same way.
 `embedded_lua::load_script()` / `embedded_docs::load_doc()` inflate one
 entry into a new PSRAM buffer with the ROM tinfl (`src/util/ez_inflate`),
 and the caller `free()`s it (`embedded_lua::EmbeddedScript` does that
-for you); `has_script()` checks existence without inflating. The size
-guard in the embedder applies to the deflated total (warn at 512 KB,
-fail at 640 KB, about 1.1-1.4 MB of bytecode at the current ratio).
+for you); `has_script()` checks existence without inflating. The
+embedder's budget covers Lua and docs together, deflated: warn at 700 KB,
+fail at 768 KB. It is a growth guard, not a hardware limit; the 4 MB app
+slot is the real bound (see the flash usage report under "Memory and
+storage budget").
 
 The platform is pinned (`espressif32@9.0.0` = Arduino-ESP32 4.0 on
 ESP-IDF 6 / mbedtls 4). Don't float it. mbedtls 4 only exposes PSA

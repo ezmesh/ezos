@@ -41,7 +41,7 @@ Delta column: compared with the previous version of this report.
 
 ## Embedded Lua by folder
 
-206 modules, 603 KB in flash (1,108 KB of stripped bytecode, deflated). The embedder warns at 512 KB and fails the build at 640 KB: over the warning, 37 KB left.
+206 modules, 603 KB in flash (1,108 KB of stripped bytecode, deflated), plus 58 KB of embedded docs. Together 661 KB of the embedder's 768 KB budget (warning at 700 KB): within budget, 107 KB left.
 
 | Folder | Modules | Bytecode KB | Flash KB | % of Lua |
 |---|---:|---:|---:|---:|
@@ -243,7 +243,7 @@ Largest modules (flash KB): `screens/games/wasteland.lua` 28, `screens/games/sho
 | `repeater.lua` | 0.6 | 0.4 | 0% |
 | `input_lock.lua` | 0.5 | 0.3 | 0% |
 
-Embedded docs: 37 files, 58 KB in flash (120 KB raw markdown); not counted in the Lua budget.
+Embedded docs: 37 files, 58 KB in flash (120 KB raw markdown), counted in the budget above.
 
 ## Static RAM (fixed at build time)
 

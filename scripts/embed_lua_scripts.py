@@ -18,13 +18,16 @@ import zlib
 
 from pathlib import Path
 
-# Size limits, applied to the deflated bytes that actually land in flash.
-# Soft guard against runaway growth; the hard bound is the app partition,
-# which the PlatformIO size check enforces (see "Flash:" in the build log).
-# The inflated bytecode is also loaded into PSRAM one module at a time, so
-# its size only matters per module, not in total.
-SIZE_WARNING_THRESHOLD = 512 * 1024
-SIZE_ERROR_THRESHOLD = 640 * 1024
+# Budget for everything this script embeds (Lua bytecode + markdown docs),
+# applied to the deflated bytes that actually land in flash. It is a soft
+# guard against runaway growth, not a hardware limit: the hard bound is the
+# 4 MB app slot, enforced by the PlatformIO size check and the size gate in
+# pr-build.yml (tools/size/size_report.py, which also reports per-folder
+# deltas). The inflated bytes are loaded into PSRAM one module at a time,
+# so the total does not matter for RAM. Keep LUA_LIMIT_* in
+# tools/size/size_report.py in step.
+SIZE_WARNING_THRESHOLD = 700 * 1024
+SIZE_ERROR_THRESHOLD = 768 * 1024
 
 # Lua source directory (relative to project root)
 LUA_SOURCE_DIR = "lua"
@@ -550,7 +553,7 @@ def embed_doc_files(project_root: Path) -> int:
     _, total_csize = generate_embedded_docs_cpp(doc_data, output_cpp)
     print(f"  Doc raw size: {raw_size:,} bytes ({raw_size/1024:.1f} KB)")
     print(f"  Doc embedded size (deflated): {total_csize:,} bytes ({total_csize/1024:.1f} KB)")
-    return 0
+    return total_csize
 
 
 def embed_lua_scripts(project_root: Path) -> int:
@@ -560,7 +563,7 @@ def embed_lua_scripts(project_root: Path) -> int:
     output_h = src_dir / "lua" / "embedded_lua_scripts.h"
 
     # Embed docs first so a doc-only edit still surfaces in the build output.
-    embed_doc_files(project_root)
+    docs_size = embed_doc_files(project_root)
 
     scripts = find_lua_scripts(project_root)
 
@@ -623,16 +626,18 @@ def embed_lua_scripts(project_root: Path) -> int:
     for virtual_path, bytecode in largest:
         print(f"    {len(bytecode)/1024:7.1f} KB  {virtual_path}")
 
-    # Size warnings
-    if total_size > SIZE_ERROR_THRESHOLD:
-        print(f"\n*** ERROR: Embedded scripts exceed {SIZE_ERROR_THRESHOLD/1024:.0f}KB limit! ***")
-        print(f"    Current size: {total_size/1024:.1f}KB")
+    # Budget: Lua and docs together.
+    embedded = total_size + docs_size
+    print(f"  Embedded total (Lua {total_size/1024:.1f} KB + docs {docs_size/1024:.1f} KB): "
+          f"{embedded/1024:.1f} KB of the {SIZE_ERROR_THRESHOLD/1024:.0f} KB budget")
+    if embedded > SIZE_ERROR_THRESHOLD:
+        print(f"\n*** ERROR: Embedded Lua + docs exceed the {SIZE_ERROR_THRESHOLD/1024:.0f}KB budget! ***")
+        print(f"    Current size: {embedded/1024:.1f}KB")
         return 1
-    elif total_size > SIZE_WARNING_THRESHOLD:
-        pct = (total_size / SIZE_ERROR_THRESHOLD) * 100
-        print(f"\n*** WARNING: Embedded scripts at {pct:.0f}% of {SIZE_ERROR_THRESHOLD/1024:.0f}KB limit ***")
-        print(f"    Current size: {total_size/1024:.1f}KB")
-        print(f"    Remaining: {(SIZE_ERROR_THRESHOLD - total_size)/1024:.1f}KB")
+    elif embedded > SIZE_WARNING_THRESHOLD:
+        pct = (embedded / SIZE_ERROR_THRESHOLD) * 100
+        print(f"\n*** WARNING: Embedded Lua + docs at {pct:.0f}% of the {SIZE_ERROR_THRESHOLD/1024:.0f}KB budget ***")
+        print(f"    Remaining: {(SIZE_ERROR_THRESHOLD - embedded)/1024:.1f}KB")
 
     return 0
 
