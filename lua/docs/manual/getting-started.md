@@ -5,7 +5,7 @@ top bar counts the nodes heard) and a dock of four shortcuts:
 Messages, Contacts, Map, and Menu (the full app menu). A number on
 the Messages tile counts unread direct messages.
 Move between them with the trackball or left/right, press Enter to
-open one, or press M for the menu.
+open one, or press M (or Alt+M) for the menu.
 
 The right side of the desktop shows up to three notice cards when
 something needs you, most important first:

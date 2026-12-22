@@ -1,13 +1,13 @@
-# Settings -- Notifications
+# Settings -- Do Not Disturb
 
-Settings -- Notifications gates how the device alerts you when
+Settings -- Do Not Disturb gates how the device alerts you when
 events arrive (DMs, channel messages, file transfers, low battery,
-OTA progress, etc.). The sub-screen lives at Settings --
-Notifications and covers Do Not Disturb only; per-source mute
+OTA progress, etc.). The sub-screen lives at System -- Do Not
+Disturb and covers Do Not Disturb only; per-source mute
 toggles live in the wiring of the services that post the
 notifications.
 
-The Notifications screen (Menu, or the bell on the home screen)
+The Notifications screen (Communication tab, or the bell on the home screen)
 lists recent notifications with their age. With nothing pending it
 shows "All quiet". Press D there to flip Manual DND without opening
 Settings; Enter on an entry with an action opens a menu so the action
