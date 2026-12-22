@@ -16,6 +16,16 @@ Lua scripts under `lua/` are embedded into the firmware at build time, and
 `require()` resolves embedded scripts before LittleFS -- so both Lua and
 C++ changes require a full rebuild and flash.
 
+`scripts/embed_lua_scripts.py` strips each script, compiles it to Lua 5.4
+bytecode (`tools/bin/luac32`) and stores it raw-deflated (level 9), one
+stream per module; markdown under `lua/docs/` is deflated the same way.
+`embedded_lua::load_script()` / `embedded_docs::load_doc()` inflate one
+entry into a new PSRAM buffer with the ROM tinfl (`src/util/ez_inflate`),
+and the caller `free()`s it (`embedded_lua::EmbeddedScript` does that
+for you); `has_script()` checks existence without inflating. The size
+guard in the embedder applies to the deflated total (warn at 512 KB,
+fail at 640 KB, about 1.1-1.4 MB of bytecode at the current ratio).
+
 The platform is pinned (`espressif32@9.0.0` = Arduino-ESP32 4.0 on
 ESP-IDF 6 / mbedtls 4). Don't float it. mbedtls 4 only exposes PSA
 Crypto, so firmware code must not call `mbedtls_aes_*`, `mbedtls_md_*`,

@@ -712,10 +712,9 @@ int AsyncIO::l_async_read(lua_State* L) {
 
     // Handle $ prefix: embedded system scripts (synchronous, instant)
     if (path[0] == '$') {
-        size_t embeddedSize = 0;
-        const char* embedded = embedded_lua::get_script(path, &embeddedSize);
-        if (embedded != nullptr) {
-            lua_pushlstring(L, embedded, embeddedSize);
+        embedded_lua::EmbeddedScript embedded(path);
+        if (embedded) {
+            lua_pushlstring(L, embedded.data, embedded.size);
         } else {
             lua_pushnil(L);
         }
@@ -725,10 +724,9 @@ int AsyncIO::l_async_read(lua_State* L) {
     // Handle /img/ (embedded) - returns synchronously
     if (strncmp(path, "/img/", 5) == 0) {
         const char* embeddedPath = path + 4;  // Strip "/img"
-        size_t embeddedSize = 0;
-        const char* embedded = embedded_lua::get_script(embeddedPath, &embeddedSize);
-        if (embedded != nullptr) {
-            lua_pushlstring(L, embedded, embeddedSize);
+        embedded_lua::EmbeddedScript embedded(embeddedPath);
+        if (embedded) {
+            lua_pushlstring(L, embedded.data, embedded.size);
             return 1;
         }
         lua_pushnil(L);
@@ -845,10 +843,9 @@ int AsyncIO::l_async_read(lua_State* L) {
         }
 
         // 3. Fall back to embedded scripts
-        size_t embeddedSize = 0;
-        const char* embedded = embedded_lua::get_script(path, &embeddedSize);
-        if (embedded != nullptr) {
-            lua_pushlstring(L, embedded, embeddedSize);
+        embedded_lua::EmbeddedScript embedded(path);
+        if (embedded) {
+            lua_pushlstring(L, embedded.data, embedded.size);
             return 1;
         }
 

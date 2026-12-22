@@ -308,10 +308,9 @@ bool LuaRuntime::executeFile(const char* path) {
 
     // Handle $ prefix: embedded system scripts (instant, no I/O)
     if (path[0] == '$') {
-        size_t size = 0;
-        const char* embedded = embedded_lua::get_script(path, &size);
-        if (embedded != nullptr) {
-            return executeBuffer(embedded, size, path);
+        embedded_lua::EmbeddedScript embedded(path);
+        if (embedded) {
+            return executeBuffer(embedded.data, embedded.size, path);
         }
         char err[128];
         snprintf(err, sizeof(err), "System script not found: %s", path);
@@ -379,10 +378,9 @@ bool LuaRuntime::executeFile(const char* path) {
     // Handle explicit /img/ path
     if (strncmp(path, "/img/", 5) == 0) {
         const char* embeddedPath = path + 4;  // Strip "/img"
-        size_t size = 0;
-        const char* embedded = embedded_lua::get_script(embeddedPath, &size);
-        if (embedded != nullptr) {
-            return executeBuffer(embedded, size, path);
+        embedded_lua::EmbeddedScript embedded(embeddedPath);
+        if (embedded) {
+            return executeBuffer(embedded.data, embedded.size, path);
         }
         char err[128];
         snprintf(err, sizeof(err), "Embedded script not found: %s", path);
@@ -435,10 +433,9 @@ bool LuaRuntime::executeFile(const char* path) {
         }
 
         // 3. Fall back to embedded
-        size_t size = 0;
-        const char* embedded = embedded_lua::get_script(path, &size);
-        if (embedded != nullptr) {
-            return executeBuffer(embedded, size, path);
+        embedded_lua::EmbeddedScript embedded(path);
+        if (embedded) {
+            return executeBuffer(embedded.data, embedded.size, path);
         }
     }
 

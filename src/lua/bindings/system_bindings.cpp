@@ -1491,10 +1491,9 @@ static bool loadScriptFile(lua_State* L, const char* path) {
 
 // Try loading an embedded script by path, return 2 on success (loader + path on stack)
 static int tryEmbedded(lua_State* L, const char* path) {
-    size_t size = 0;
-    const char* data = embedded_lua::get_script(path, &size);
-    if (data != nullptr) {
-        int status = luaL_loadbuffer(L, data, size, path);
+    embedded_lua::EmbeddedScript script(path);
+    if (script) {
+        int status = luaL_loadbuffer(L, script.data, script.size, path);
         if (status == LUA_OK) {
             lua_pushstring(L, path);
             return 2;

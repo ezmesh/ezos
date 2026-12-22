@@ -353,10 +353,9 @@ LUA_FUNCTION(l_storage_read_file) {
         char embeddedPath[256];
         snprintf(embeddedPath, sizeof(embeddedPath), "/scripts%s", adjustedPath);
 
-        size_t size = 0;
-        const char* content = embedded_lua::get_script(embeddedPath, &size);
+        embedded_lua::EmbeddedScript content(embeddedPath);
         if (content) {
-            lua_pushlstring(L, content, size);
+            lua_pushlstring(L, content.data, content.size);
             return 1;
         }
         lua_pushnil(L);
@@ -616,8 +615,7 @@ LUA_FUNCTION(l_storage_exists) {
         size_t embeddedPathLen = strlen(embeddedPath);
 
         // Check if it's an embedded script
-        const char* content = embedded_lua::get_script(embeddedPath, nullptr);
-        if (content) {
+        if (embedded_lua::has_script(embeddedPath)) {
             lua_pushboolean(L, true);
             return 1;
         }
@@ -1482,15 +1480,13 @@ LUA_FUNCTION(l_storage_read_embedded) {
     LUA_CHECK_ARGC(L, 1);
     const char* path = checkStoragePath(L, 1);
 
-    size_t size = 0;
-    const char* content = embedded_lua::get_script(path, &size);
-
+    embedded_lua::EmbeddedScript content(path);
     if (!content) {
         lua_pushnil(L);
         return 1;
     }
 
-    lua_pushlstring(L, content, size);
+    lua_pushlstring(L, content.data, content.size);
     return 1;
 }
 
@@ -1509,8 +1505,7 @@ LUA_FUNCTION(l_storage_is_embedded) {
     LUA_CHECK_ARGC(L, 1);
     const char* path = checkStoragePath(L, 1);
 
-    const char* content = embedded_lua::get_script(path, nullptr);
-    lua_pushboolean(L, content != nullptr);
+    lua_pushboolean(L, embedded_lua::has_script(path));
     return 1;
 }
 
