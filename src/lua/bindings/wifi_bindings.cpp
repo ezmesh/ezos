@@ -9,6 +9,7 @@
 #include <WiFiServer.h>
 #include <WiFiClient.h>
 #include <esp_wifi.h>
+#include "bus_bindings.h"
 
 // @module ez.wifi
 // @brief WiFi connectivity for network access
@@ -710,10 +711,43 @@ static uint16_t echoPort = 0;
 // internal .bss compared to the default 512.
 static uint8_t echoBuf[128];
 
+// WiFi link events arrive on the ESP event task, where posting to the Lua
+// message bus is unsafe. The handler only raises a flag; wifiPostLinkChange()
+// runs on the loop task and posts wifi/connected or wifi/disconnected when
+// the link state differs from the last one posted. Auto-reconnect retries
+// therefore produce no repeated disconnect events.
+static volatile bool linkDirty = false;
+static bool linkPosted = false;
+
+static void onWifiEvent(arduino_event_id_t event) {
+    if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP ||
+        event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED ||
+        event == ARDUINO_EVENT_WIFI_STA_STOP) {
+        linkDirty = true;
+    }
+}
+
+static void wifiPostLinkChange() {
+    if (!linkDirty) return;
+    linkDirty = false;
+    bool up = wifiInitialized && WiFi.status() == WL_CONNECTED;
+    if (up == linkPosted) return;
+    linkPosted = up;
+    MessageBus::instance().postTable(up ? "wifi/connected" : "wifi/disconnected",
+        [up](lua_State* L) {
+            lua_newtable(L);
+            if (up) {
+                lua_pushstring(L, WiFi.localIP().toString().c_str());
+                lua_setfield(L, -2, "ip");
+            }
+        });
+}
+
 // Called from the main loop to drain any pending datagrams on the echo
 // server and mirror them back to their sender. Cheap when idle (a single
 // parsePacket() poll that returns 0).
 void wifiUdpPump() {
+    wifiPostLinkChange();
     if (!echoActive) return;
     int pktSize = echoServer.parsePacket();
     if (pktSize <= 0) return;
@@ -726,6 +760,14 @@ void wifiUdpPump() {
     echoServer.write(echoBuf, n);
     echoServer.endPacket();
 }
+
+// @bus wifi/connected
+// @brief Station link came up and has an IP address
+// @payload { ip: string }
+
+// @bus wifi/disconnected
+// @brief Station link was lost or WiFi was switched off
+// @payload {}
 
 // @lua ez.wifi.udp_echo_start(port) -> boolean
 // @brief Start a UDP echo server
@@ -1048,5 +1090,6 @@ static const luaL_Reg wifi_funcs[] = {
 // Register the wifi module
 void registerWifiModule(lua_State* L) {
     lua_register_module(L, "wifi", wifi_funcs);
+    WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t) { onWifiEvent(event); });
     Serial.println("[LuaRuntime] Registered ez.wifi");
 }
