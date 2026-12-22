@@ -218,7 +218,10 @@ def read_folder_baseline(path: str):
     return base
 
 
-def lua_section(mods, docs, base, depth=2, top=10):
+LUA_DETAIL = ("screens/tools/", "services/")  # folders listed module by module
+
+
+def lua_section(mods, docs, base, depth=2, top=10, detail=LUA_DETAIL):
     """Markdown lines: per-folder tree of embedded Lua plus the largest modules."""
     if not mods:
         return []
@@ -263,6 +266,17 @@ def lua_section(mods, docs, base, depth=2, top=10):
                  + (" |" if has_base else ""))
     L += ["", f"Largest modules (flash KB): " + ", ".join(
         f"`{p}` {kb(f)}" for p, _, f in sorted(mods, key=lambda m: -m[2])[:top]) + "."]
+    # Per-module tables for the folders that dominate the budget.
+    for folder in detail:
+        rows = sorted((m for m in mods if m[0].startswith(folder)), key=lambda m: -m[2])
+        if not rows:
+            continue
+        ftot = sum(m[2] for m in rows)
+        L += ["", f"### `{folder}` ({len(rows)} modules, {kb(ftot)} KB in flash)", "",
+              "| Module | Bytecode KB | Flash KB | % of folder |",
+              "|---|---:|---:|---:|"]
+        for path, byte, flash in rows:
+            L.append(f"| `{path[len(folder):]}` | {byte / 1024:,.1f} | {flash / 1024:,.1f} | {pct(flash, ftot)} |")
     if docs:
         L += ["", f"Embedded docs: {len(docs)} files, {kb(sum(d[2] for d in docs))} KB in flash "
               f"({kb(sum(d[1] for d in docs))} KB raw markdown); not counted in the Lua budget."]

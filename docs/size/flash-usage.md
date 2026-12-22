@@ -65,6 +65,103 @@ Delta column: compared with the previous version of this report.
 
 Largest modules (flash KB): `screens/games/wasteland.lua` 28, `screens/games/shooter.lua` 15, `screens/apps/paint.lua` 14, `ezui/widgets.lua` 12, `services/direct_messages.lua` 11, `screens/tools/map.lua` 11, `screens/menu.lua` 10, `ezui/screen.lua` 10, `screens/tools/file_manager.lua` 9, `services/home_node.lua` 9.
 
+### `screens/tools/` (33 modules, 103 KB in flash)
+
+| Module | Bytecode KB | Flash KB | % of folder |
+|---|---:|---:|---:|
+| `map.lua` | 22.3 | 10.9 | 11% |
+| `file_manager.lua` | 18.0 | 9.1 | 9% |
+| `terminal.lua` | 11.5 | 5.8 | 6% |
+| `text_editor.lua` | 9.5 | 5.1 | 5% |
+| `network.lua` | 7.9 | 4.5 | 4% |
+| `signal_test.lua` | 7.6 | 4.3 | 4% |
+| `search.lua` | 7.2 | 4.2 | 4% |
+| `wifi_test.lua` | 7.0 | 3.9 | 4% |
+| `logs.lua` | 6.4 | 3.7 | 4% |
+| `image_viewer.lua` | 5.5 | 3.1 | 3% |
+| `coverage_walk.lua` | 4.6 | 2.6 | 3% |
+| `reader.lua` | 4.3 | 2.6 | 2% |
+| `track_viewer.lua` | 4.3 | 2.6 | 2% |
+| `http_test.lua` | 4.2 | 2.5 | 2% |
+| `help.lua` | 4.4 | 2.4 | 2% |
+| `notifications.lua` | 4.2 | 2.4 | 2% |
+| `live_location.lua` | 4.1 | 2.3 | 2% |
+| `map_loader.lua` | 4.1 | 2.3 | 2% |
+| `packet_sniffer.lua` | 3.5 | 2.2 | 2% |
+| `touch_test.lua` | 3.8 | 2.2 | 2% |
+| `navigation.lua` | 3.6 | 2.2 | 2% |
+| `clock.lua` | 3.6 | 2.1 | 2% |
+| `nearby.lua` | 3.2 | 2.0 | 2% |
+| `file_transfer.lua` | 3.6 | 2.0 | 2% |
+| `weather.lua` | 3.2 | 2.0 | 2% |
+| `pixel_fix.lua` | 3.2 | 1.9 | 2% |
+| `wiki.lua` | 3.1 | 1.9 | 2% |
+| `channel_sniffer.lua` | 3.0 | 1.9 | 2% |
+| `radio_monitor.lua` | 2.7 | 1.9 | 2% |
+| `ptt.lua` | 2.9 | 1.8 | 2% |
+| `sos.lua` | 2.8 | 1.7 | 2% |
+| `lockscreen.lua` | 2.6 | 1.5 | 1% |
+| `file_manager_xfer_picker.lua` | 1.7 | 1.1 | 1% |
+
+### `services/` (54 modules, 152 KB in flash)
+
+| Module | Bytecode KB | Flash KB | % of folder |
+|---|---:|---:|---:|
+| `direct_messages.lua` | 22.4 | 11.4 | 8% |
+| `home_node.lua` | 16.6 | 8.6 | 6% |
+| `channels.lua` | 11.8 | 5.9 | 4% |
+| `ble_companion.lua` | 11.9 | 5.7 | 4% |
+| `packages.lua` | 10.0 | 5.3 | 4% |
+| `gps_track.lua` | 9.9 | 5.1 | 3% |
+| `prefs_registry.lua` | 8.3 | 5.0 | 3% |
+| `sharing.lua` | 9.7 | 4.9 | 3% |
+| `gps.lua` | 10.0 | 4.8 | 3% |
+| `map_archive.lua` | 8.2 | 4.8 | 3% |
+| `local_link.lua` | 8.5 | 4.6 | 3% |
+| `local_files.lua` | 7.3 | 4.1 | 3% |
+| `file_transfer.lua` | 7.2 | 3.9 | 3% |
+| `live_location.lua` | 6.8 | 3.8 | 3% |
+| `update_check.lua` | 6.1 | 3.4 | 2% |
+| `coverage_walk.lua` | 6.2 | 3.4 | 2% |
+| `accessibility.lua` | 5.6 | 3.2 | 2% |
+| `battery_log.lua` | 5.5 | 3.1 | 2% |
+| `clock.lua` | 4.8 | 2.7 | 2% |
+| `power.lua` | 6.2 | 2.7 | 2% |
+| `mesh_req.lua` | 4.4 | 2.6 | 2% |
+| `custom_packets.lua` | 4.8 | 2.6 | 2% |
+| `identity_lock.lua` | 5.4 | 2.6 | 2% |
+| `contacts.lua` | 4.8 | 2.5 | 2% |
+| `storage_usage.lua` | 4.2 | 2.4 | 2% |
+| `lockscreen.lua` | 4.7 | 2.3 | 2% |
+| `ptt.lua` | 4.2 | 2.2 | 1% |
+| `notifications.lua` | 4.1 | 2.2 | 1% |
+| `reminders.lua` | 3.6 | 2.1 | 1% |
+| `history_store.lua` | 3.8 | 2.1 | 1% |
+| `sos.lua` | 3.5 | 2.1 | 1% |
+| `navigation.lua` | 3.5 | 2.0 | 1% |
+| `peer_caps.lua` | 3.3 | 2.0 | 1% |
+| `home_feeds.lua` | 3.2 | 2.0 | 1% |
+| `radio_params.lua` | 4.2 | 2.0 | 1% |
+| `dm_replay.lua` | 2.9 | 1.9 | 1% |
+| `signal_test.lua` | 3.2 | 1.8 | 1% |
+| `power_profiles.lua` | 2.6 | 1.6 | 1% |
+| `reactions.lua` | 2.6 | 1.5 | 1% |
+| `wifi_power.lua` | 3.1 | 1.5 | 1% |
+| `ntp.lua` | 3.0 | 1.5 | 1% |
+| `dm_wire.lua` | 2.4 | 1.5 | 1% |
+| `dm_pending.lua` | 2.0 | 1.2 | 1% |
+| `radio_presets.lua` | 1.8 | 1.2 | 1% |
+| `log_persist.lua` | 1.9 | 1.1 | 1% |
+| `remote_wifi.lua` | 1.7 | 1.0 | 1% |
+| `ui_sounds.lua` | 1.7 | 1.0 | 1% |
+| `power_off.lua` | 1.4 | 0.9 | 1% |
+| `link_quality.lua` | 1.3 | 0.8 | 1% |
+| `update_mode.lua` | 1.2 | 0.8 | 1% |
+| `migrations.lua` | 1.0 | 0.7 | 0% |
+| `apps.lua` | 0.9 | 0.6 | 0% |
+| `repeater.lua` | 0.6 | 0.4 | 0% |
+| `input_lock.lua` | 0.5 | 0.3 | 0% |
+
 Embedded docs: 37 files, 58 KB in flash (120 KB raw markdown); not counted in the Lua budget.
 
 ## Static RAM (fixed at build time)
