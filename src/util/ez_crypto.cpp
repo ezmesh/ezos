@@ -157,4 +157,10 @@ void Sha256::abort() {
     psa_hash_abort(&_op);
 }
 
+bool Sha256::copyFrom(const Sha256& other) {
+    abort();
+    _op = PSA_HASH_OPERATION_INIT;
+    return psa_hash_clone(&other._op, &_op) == PSA_SUCCESS;
+}
+
 }  // namespace ezcrypto

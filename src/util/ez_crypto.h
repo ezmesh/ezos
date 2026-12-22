@@ -54,6 +54,12 @@ public:
     void update(const uint8_t* data, size_t len);
     bool finish(uint8_t out[32]);
     void abort();
+    // Replace this operation with a copy of `other`'s running state, so
+    // both can continue independently (OTA resume checkpoints). Returns
+    // false if the backend cannot clone; this operation is then inactive.
+    bool copyFrom(const Sha256& other);
+    Sha256(const Sha256&) = delete;
+    Sha256& operator=(const Sha256&) = delete;
 private:
     psa_hash_operation_t _op;
 };
