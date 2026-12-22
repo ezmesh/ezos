@@ -58,7 +58,7 @@ jobs:
       # libraries are fetched, not the ESP32 toolchain.
       - name: Fetch Lua and ArduinoJson sources
         run: |
-          pip install platformio
+          pip install platformio==6.2.0
           mkdir -p "$RUNNER_TEMP/libdeps"
           pio pkg install --storage-dir "$RUNNER_TEMP/libdeps" \
             -l "fischer-simon/Esp32Lua@^5.4.7" -l "bblanchon/ArduinoJson@^7.0.0"

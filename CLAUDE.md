@@ -1228,10 +1228,17 @@ points at a newer commit. Signed builds are kept as `firmware-main-*` /
 `firmware-test-*` run artefacts (prune caps at 3 per channel).
 
 `paths-ignore` excludes generated files (`changelog/versions.json`,
-`changelog/archive.json`, `lua/docs/changelog.json`, `CHANGELOG.md`,
-`platformio.ini`) so the workflow's own release commit doesn't retrigger
-itself. The release commit also changes `package.json`, which is not
+`changelog/archive.json`, `lua/docs/changelog.json`, `CHANGELOG.md`).
+`platformio.ini` is deliberately not excluded: a dependency, flag or
+platform change there must produce a build. The release commit also
+changes `package.json` and `platformio.ini` (version stamp), neither
 excluded, so its `[skip ci]` prefix is what actually breaks the loop.
+
+CI tooling is pinned: actions by commit SHA, `platformio==6.2.0` and
+`esptool==5.7.0` via pip. `.github/dependabot.yml` opens weekly PRs
+against `test` for action SHAs and the npm lockfiles. Claude review
+cancels superseded runs and skips draft PRs; the Pages deploy job alone
+holds `pages: write` / `id-token: write`.
 
 On-device update (`lua/screens/settings/firmware_update.lua`): user
 picks `main` / `test`, screen fetches `manifest.json` and
