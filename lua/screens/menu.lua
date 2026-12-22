@@ -306,11 +306,23 @@ local function package_entries(cat_id)
     end)
     if not ok or type(list) ~= "table" then return {} end
     local known = {}
-    for _, c in ipairs(CATEGORIES) do known[c.id] = true end
+    -- Module basenames of the built-in entries (screens.games.wasteland
+    -- -> "wasteland"). A package with the same id is the sideloaded
+    -- copy of a built-in app; listing both shows the app twice, so the
+    -- built-in entry wins until the built-in is retired.
+    local builtin = {}
+    for _, c in ipairs(CATEGORIES) do
+        known[c.id] = true
+        for _, e in ipairs(c.entries or {}) do
+            if type(e.mod) == "string" then
+                builtin[e.mod:match("([^.]+)$")] = true
+            end
+        end
+    end
     local out = {}
     for _, e in ipairs(list) do
         local cat = known[e.category] and e.category or "apps"
-        if cat == cat_id then
+        if cat == cat_id and not builtin[e.id] then
             out[#out + 1] = {
                 title = e.title, subtitle = e.subtitle,
                 icon = (e.icon and dl.has_icon(e.icon)) and e.icon or "package",

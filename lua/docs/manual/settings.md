@@ -285,6 +285,10 @@ Installed app packages (`.ezpkg`): list, open, uninstall, install
 from `/pkg/inbox/` on the SD card, and the "Allow sideloading" switch
 for packages that are not signed by the ezOS store. See
 `settings/apps.md` in the manual for details.
+A package with the same name as a built-in app (for example the
+Wasteland package) is not listed a second time in the menu; the
+built-in entry opens. It still shows, and can be opened or removed,
+under System > Apps.
 
 ## Firmware
 
