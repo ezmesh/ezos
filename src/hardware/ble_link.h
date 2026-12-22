@@ -32,7 +32,10 @@ enum class State : uint8_t { Off, Advertising, Connected, Secured };
 // Starts the stack and advertises as `<prefix><name>`. Returns false with
 // a reason in *err ("restart" when the controller memory was released at
 // boot, "init" when the stack failed to start).
-bool enable(const char* name, const char** err);
+// minFree: internal heap that must be free before starting (0 = the
+// default 40 KB). services/ble_companion.resume() passes a lower value to
+// restart after an OTA pause, back to the state the device was in before.
+bool enable(const char* name, const char** err, size_t minFree = 0);
 void disable();
 bool enabled();
 // True when the controller memory was kept at boot, so enable() can work
