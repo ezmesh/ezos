@@ -191,6 +191,13 @@ LUA_LIMIT_WARN = 512 * 1024   # keep in step with scripts/embed_lua_scripts.py
 LUA_LIMIT_FAIL = 640 * 1024
 
 
+def fmt_delta(d: float, places: int = 0) -> str:
+    """Signed KB delta; anything that rounds to zero prints as 0."""
+    if round(d, places) == 0:
+        return "0"
+    return f"{d:+,.{places}f}"
+
+
 def read_modules(path: str):
     mods = []
     if os.path.exists(path):
@@ -203,7 +210,7 @@ def read_modules(path: str):
 
 def read_folder_baseline(path: str):
     """Folder -> on-flash KB from the 'Embedded Lua by folder' table."""
-    base, on = {}, False
+    base, on, sub = {}, False, None
     if not path or not os.path.exists(path):
         return base
     for line in open(path):
@@ -212,9 +219,20 @@ def read_folder_baseline(path: str):
             continue
         if on and line.startswith("## "):
             break
+        if not on:
+            continue
+        h = re.match(r"### `([^`]+)`", line)
+        if h:
+            sub = h.group(1)
+            continue
         m = re.match(r"\| (?:&nbsp;)*`([^`]+)` \| \d+ \| [\d,]+ \| ([\d,]+) \|", line)
-        if on and m:
+        if m:
             base[m.group(1)] = float(m.group(2).replace(",", ""))
+            continue
+        # Module rows: | `rel` | bytecode | flash | % | -> key "<folder><rel>"
+        m = re.match(r"\| `([^`]+)` \| [\d,.]+ \| ([\d,.]+) \|", line)
+        if m and sub:
+            base[sub + m.group(1)] = float(m.group(2).replace(",", ""))
     return base
 
 
@@ -273,10 +291,19 @@ def lua_section(mods, docs, base, depth=2, top=10, detail=LUA_DETAIL):
             continue
         ftot = sum(m[2] for m in rows)
         L += ["", f"### `{folder}` ({len(rows)} modules, {kb(ftot)} KB in flash)", "",
-              "| Module | Bytecode KB | Flash KB | % of folder |",
-              "|---|---:|---:|---:|"]
+              "| Module | Bytecode KB | Flash KB | % of folder |" + (" Delta KB |" if has_base else ""),
+              "|---|---:|---:|---:|" + ("---:|" if has_base else "")]
         for path, byte, flash in rows:
-            L.append(f"| `{path[len(folder):]}` | {byte / 1024:,.1f} | {flash / 1024:,.1f} | {pct(flash, ftot)} |")
+            row = f"| `{path[len(folder):]}` | {byte / 1024:,.1f} | {flash / 1024:,.1f} | {pct(flash, ftot)} |"
+            if has_base:
+                old = base.get(path)
+                row += f" {'new' if old is None else fmt_delta(flash / 1024 - old, 1)} |"
+            L.append(row)
+        if has_base:
+            gone = sorted(k for k in base if k.startswith(folder) and not k.endswith("/")
+                          and k not in {m[0] for m in rows})
+            for k in gone:
+                L.append(f"| ~~`{k[len(folder):]}`~~ | - | - | - | removed ({-base[k]:+,.1f}) |")
     if docs:
         L += ["", f"Embedded docs: {len(docs)} files, {kb(sum(d[2] for d in docs))} KB in flash "
               f"({kb(sum(d[1] for d in docs))} KB raw markdown); not counted in the Lua budget."]
