@@ -1197,9 +1197,12 @@ Pushes to `main` / `test` trigger `.github/workflows/main-artifacts.yml`
 - **build** (no secrets, `contents: read`): installs npm/pip/PlatformIO
   deps, builds firmware, and writes an unsigned `manifest.json` (SHA,
   version, sha256, size, asset URL, `home_*` fields for the Heltec
-  home-node app image `home-firmware.bin` (built in the same job with
-  `EZOS_VERSION` passed to `build_version.py`), plus `full_*` variants for the
-  bootloader+partitions+app blob). On `main` it also runs `xtr-changelog
+  home-node app image `home-firmware.bin` (built first in the same job
+  with `EZOS_VERSION` passed to `build_version.py`) and `home_z_*` for its
+  zlib copy `home-firmware.bin.zz`, plus `full_*` / `full_z_*` variants
+  for the bootloader+partitions+app blob). `verify_release.py` checks
+  that both `.zz` streams use a window of at most 32 KB and inflate
+  exactly to their plain image. On `main` it also runs `xtr-changelog
   release --execute --commit --tag` locally and hands the release commit
   + `vX.Y.Z` tag to the next job as a git bundle. On `test` the changelog
   is regenerated in the workspace only; nothing is committed.
@@ -2105,11 +2108,26 @@ the same signed `manifest.json` as the T-Deck from `rolling-<ch>` (NVS
 `kOtaSigningPubkey` (`src/ota_pubkey.cpp` is in the env's
 `build_src_filter`), and installs `home_bin_url` only when it is newer:
 same SHA = up to date, else version core, else `built_at`; anything
-else (local builds) needs `force`. A core-0 task streams the image with
-`esp_ota_write` (HTTPS with `setInsecure`, trust from the signature;
-2 KiB buffer, no PSRAM on the Heltec), resumes stalls (20 s idle) with
-HTTP Range up to 6 attempts, checks `home_sha256`, sets the boot slot
-and reboots; the loop task keeps repeating meanwhile. CPU goes to
+else (local builds) needs `force`. A core-0 task downloads over HTTPS
+(`setInsecure`, trust from the signature; 2 KiB buffer, no PSRAM on the
+Heltec). When the manifest has valid `home_z_url` / `home_z_size` /
+`home_z_sha256` (all three, else they are ignored) it streams
+`home-firmware.bin.zz` through the ROM tinfl (`src/home/ota_zstream.{h,cpp}`,
+pure) and writes the output with `esp_ota_write_with_offset`. The
+decoder plus its 32 KB window (~43 KB) come from internal RAM and are
+used only if 60 KB stays free for TLS afterwards; resume snapshots
+(another ~43 KB, every 64 KB of compressed data, both SHA-256 states
+cloned) only if that still holds with them, otherwise a dropped
+connection restarts the stream from 0. Measured on home-b with the
+plain path: ~131 KB internal free at the low point with TLS up. Any
+compressed failure except a broken OTA slot (no memory, HTTP errors,
+inflate error, size or `home_z_sha256` / `home_sha256` mismatch)
+falls back to `home_bin_url`, which resumes stalls (20 s idle) with
+HTTP Range. Up to 6 attempts per path. Then it checks `home_sha256`,
+sets the boot slot and reboots; the loop task keeps repeating
+meanwhile. The path, time and internal-heap low-water of the last
+download (`z,9.8s,52k`; `z0` = compressed without snapshots, `bin` =
+plain) go to NVS `ota_last` and show as `last=` in the status reply. CPU goes to
 160 MHz for the download. Rollback: the prebuilt bootloader has
 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`; `verifyRollbackLater()` returns
 true so Arduino does not confirm the image, and `homeota::loop()` marks
@@ -2117,13 +2135,15 @@ it valid after 60 s with the mesh up and WiFi connected (if configured),
 or rolls back after 10 min. A crash before that returns to the old slot
 via the bootloader. Triggers: UART `update [check|now [force]|channel
 main|test|auto on|off] [main|test]`, admin `update ...` (status for any
-admin, the rest owner-only; reply `fw= ch= st= pct= new= rb= auto= err=`,
+admin, the rest owner-only; reply `fw= ch= st= pct= new= rb= auto= last= err=`,
 kept short for a mesh RESP), T-Deck Settings > Home node > Firmware
 update. `ota_auto = "1"` checks daily (never installs on its own). A
 USB upload rewrites otadata (boot_app0), so the node boots ota_0 again.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames, admin frames, `AdminList`, mailbox store and filter, OTA
-manifest parsing and version ordering).
+manifest parsing and version ordering, and the compressed OTA stream
+with snapshot/resume; the last one downloads the pinned miniz 3.0.2
+release for a host tinfl, or uses `MINIZ_DIR`, and needs zlib).
 
 ## MeshCore protocol reference
 
