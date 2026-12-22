@@ -12,7 +12,6 @@ on:
       - 'changelog/archive.json'
       - 'lua/docs/changelog.json'
       - 'CHANGELOG.md'
-      - 'platformio.ini'
   workflow_dispatch:
 
 # Only one publisher per channel at a time. cancel-in-progress is false so
@@ -85,7 +84,7 @@ jobs:
       - name: Install PlatformIO and esptool
         run: |
           python -m pip install --upgrade pip
-          pip install platformio esptool
+          pip install platformio==6.2.0 esptool==5.7.0
 
       - name: Fetch PlatformIO dependencies
         run: pio pkg install -e t-deck-plus -e heltec_v3_home
