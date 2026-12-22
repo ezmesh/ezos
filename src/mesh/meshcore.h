@@ -139,6 +139,9 @@ public:
     // Path check setting (prevents reprocessing packets we've seen)
     void setPathCheckEnabled(bool enabled) { _pathCheckEnabled = enabled; }
     bool isPathCheckEnabled() const { return _pathCheckEnabled; }
+    // Record a packet we originate in the seen-table, so a neighbour's
+    // repeat of it is dropped instead of being handled or relayed again.
+    void markOwnPacket(const MeshPacket& packet);
 
     // Auto-announce interval setting (0 = disabled)
     void setAnnounceInterval(uint32_t ms) { _announceInterval = ms; }

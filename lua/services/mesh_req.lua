@@ -84,7 +84,8 @@ end
 local function route_for(peer_hex, zero_hop)
     if zero_hop then return ROUTE_DIRECT, nil, nil end
     local path, hash_size = dm.get_return_path_bytes(peer_hex)
-    if path and #path > 0 then return ROUTE_DIRECT, path, hash_size end
+    -- An empty path is a direct neighbour: zero-hop DIRECT, as upstream.
+    if path then return ROUTE_DIRECT, path, hash_size end
     return ROUTE_FLOOD, nil, nil
 end
 

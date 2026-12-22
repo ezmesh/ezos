@@ -1298,21 +1298,18 @@ LUA_FUNCTION(l_mesh_build_packet) {
     pkt.payloadLen = payloadLen;
     memcpy(pkt.payload, payload, payloadLen);
 
-    // FLOOD packets must carry the originator's path hash so receivers
-    // can detect a loop-back and skip rebroadcast. The C++ sender path
-    // (MeshCore::sendAnnounce, scheduleRebroadcast) does this; before
-    // this hook, Lua-built FLOOD packets went on-air with an empty path
-    // and bounced back to us via every neighbour's rebroadcast -- which
-    // we then re-flooded ourselves, and that re-flood TX coincided with
-    // the receiver's PATH_RETURN, eating the ACK. Match the C++ behavior
-    // when the caller didn't supply an explicit path. DIRECT packets
-    // (with a cached return path) are left alone -- the supplied path
-    // already encodes the routing.
+    // A FLOOD we originate leaves the path empty, as upstream does: the
+    // path lists the repeaters the packet passed through, and receivers
+    // turn it into their DIRECT route back to us. Our own hash in it would
+    // name a hop that does not exist, so stock nodes drop the reply.
+    // Neighbours' repeats of the packet are recognised through the
+    // seen-table instead (markOwnPacket). DIRECT packets keep the caller's
+    // path, which already encodes the route.
     if (pathLen == 0 && mesh != nullptr && isFlood) {
         mesh->prepareOrigin(pkt, scopeKey);
         // An explicit path_hash_size wins over the origin default.
         pkt.pathHashSize = (uint8_t)hashSize;
-        pkt.addToPath(mesh->getIdentity().getPublicKey());
+        mesh->markOwnPacket(pkt);
     }
 
     // Serialize

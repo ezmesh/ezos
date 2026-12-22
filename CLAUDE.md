@@ -2160,7 +2160,15 @@ reserved and rejected). Path bytes on air = hops * hash size.
 optional 5th `path_hash_size` arg. Floods we originate use the origin
 size (`MeshCore::setOriginHashSize`, upstream `path_hash_mode + 1`,
 default 2; T-Deck pref `path_hash`, home node NVS `pathhash`) and we
-append the matching prefix of our pubkey when forwarding.
+append the matching prefix of our pubkey when forwarding. A packet we
+originate goes out with an empty path, as upstream: receivers turn the
+path into their DIRECT route back, so our own hash in it names a hop that
+does not exist and stock nodes drop the reply. `MeshCore::markOwnPacket()`
+records our own packets in the seen-table, which outside repeater mode
+holds only those, so a neighbour's repeat is dropped. An empty cached
+return path means a direct neighbour: DMs and requests go out as a
+zero-hop DIRECT. Auto-adverts from `direct_messages` (first-contact DMs
+and their retries) are limited to one per 60 s.
 
 ### Radio defaults and prefs
 
