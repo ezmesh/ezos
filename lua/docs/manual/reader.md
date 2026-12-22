@@ -45,7 +45,8 @@ the .ezwiki file from Files.
 
 Type the start of a title; the list shows up to 20 matching titles.
 Search matches the beginning of titles only, not words inside them or
-article text. Pick a title to read the article in the Reader, with the
+article text. Press Enter to move from the search field to the list,
+Up/Down to pick a title and Enter to read it in the Reader, with the
 same keys as above. The position in each article is remembered like a
 book's. Back from the search field (when empty) closes the wiki.
 

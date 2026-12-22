@@ -62,6 +62,17 @@ function Wiki:build(state)
             state.query = v
             state.typed_ms = ez.system.millis()
         end,
+        -- Enter leaves the text field and moves focus to the first title,
+        -- so Up/Down then walk the list and Enter opens one.
+        on_submit = function(v)
+            if self.header and v ~= state.ran then self:run(v) end
+            local focus = require('ezui.focus')
+            if #focus.chain > 1 then
+                focus.index = 2
+                focus._update_marks()
+                screen.invalidate()
+            end
+        end,
         on_empty_backspace = function() screen.pop(); return 'handled' end,
     }))
     local body = {}
@@ -81,7 +92,7 @@ function Wiki:build(state)
     end
     items[#items + 1] = ui.scroll({ grow = 1 },
         ui.padding({2, 4, 2, 4}, ui.vbox({ gap = 0 }, body)))
-    items[#items + 1] = ui.hint_bar({{'ud', 'pick'}, {'enter', 'open'}, {'back', 'back'}})
+    items[#items + 1] = ui.hint_bar({{'enter', 'list/open'}, {'ud', 'pick'}, {'back', 'back'}})
     return ui.vbox({ gap = 0, bg = 'BG' }, items)
 end
 
