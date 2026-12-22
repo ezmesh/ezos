@@ -66,7 +66,6 @@ What happens next depends on **how the device was flashed**:
     sets itself and the device checks for a firmware update.
   - **Phone app** -- switches Bluetooth on and shows the pairing code
     for the MeshCore phone app.
-  - **Callsign** -- an optional callsign for chat headers.
   - **Identity** -- your short ID and public key, to share with
     another node.
 

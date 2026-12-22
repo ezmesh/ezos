@@ -258,6 +258,8 @@ C++ `loop()` calls `_G.main_loop()` (set by `ui.start()`):
 
 Timers and bus messages are processed by C++ `LuaRuntime::update()`
 before the Lua main loop runs.
+Timer handles from `ez.system.set_timer` / `set_interval` are unique ids, not
+pool slots; `cancel_timer` with a handle that already fired is a no-op.
 
 Pacing and events (issue #308, `src/loop_pacer.{h,cpp}`): `main_loop()`
 returns how many ms it can wait before it next needs to run
@@ -834,6 +836,18 @@ a wake-tap in Paint would seed a stroke, a pocket touch with the device
 every subscriber, so the bridge can't suppress them on its own -- each
 direct subscriber has to opt in.
 
+Momentum scrolling: when a drag-to-scroll in a bridge-handled scroll
+container ends, `touch_input` takes the release velocity from the drag
+samples of the last 90 ms (`util/kinetic.lua`, host test
+`tools/tests/kinetic.lua`) and keeps scrolling with time-based friction
+(`v * exp(-dt / 300 ms)`), hard-stopping at the content bounds.
+`screen.update()` calls `touch_input.tick_fling(now)` each pass and caps
+its wait at one frame while it returns true; nothing is polled after the
+fling ends. Any `touch/down`, key or trackball event
+(`touch_input.stop_fling()` in `screen.handle_input`) or a screen change
+stops it. Pref `scroll_fling` (`"0"` = off; Settings > Display > Touch).
+Screens with their own drag code (Logs, Paint, the map) are unaffected.
+
 `touch/tap` and `touch/long_press` subscribers (games, custom views)
 are **not** affected -- those are synthesised inside the bridge's
 `on_up`, which already returns early on wake events AND while locked.
@@ -1154,6 +1168,56 @@ touch those directories. `tools/remote/tests/test_lua_api_fuzz.py`
 `ez.*` functions are skipped there until added to `ALLOW`. See
 `tools/fuzz/README.md`.
 
+### Host binding tests (`tools/tests/bindings/`)
+
+Runs the real C++ Lua bindings inside the real Lua VM on a PC (gcc or
+clang, OpenSSL, zlib; no device, no PlatformIO build) and asserts on
+behaviour. Tests are Lua scripts under `tools/tests/bindings/tests/` that
+call `ez.*`; `lib/t.lua` has the asserts and the `host` table plays the
+hardware (`host.advance(ms)` moves `millis()` and runs the update pass,
+`host.logs()`, `host.nvs_seed()`, ...). Each case runs in its own forked
+process. `tools/tests/bindings/README.md` has the full reference.
+
+```bash
+make -C tools/tests/bindings                 # ASan + UBSan build, all tests
+make -C tools/tests/bindings FILTER=cancel   # cases whose name matches
+make -C tools/tests/bindings coverage        # gcov table + gate
+```
+
+`LIBDEPS` defaults to `.pio/libdeps/t-deck-plus` (any `pio run` fills
+it). The VM build rules live in `tools/host/lua_vm.mk` and the Arduino
+shim in `tools/fuzz/shims/`; both are shared with the fuzzers.
+
+**A fix to a binding comes with a host test that fails without it.**
+Write the test first, see it fail, then fix. If the binding sits in a
+file that needs hardware headers, move the pure part into its own
+`*_bindings.cpp` with a `register...Functions(L)` and add it to
+`FIRMWARE_SRCS` in the Makefile and to `createVm()` in `host/main.cpp`.
+Built today: `timer_bindings.cpp` (`ez.system.set_timer` / `set_interval`
+/ `cancel_timer`, `defer()`, `processLuaTimers`), `bus_bindings.cpp`,
+`prefs_bindings.cpp` (`ez.storage.*_pref*`), `mesh_codec_bindings.cpp`
+(`ez.mesh.req_*` / `resp_*` / `caps_*`), `companion_bindings.cpp`,
+`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`. The
+rest of `system`, `storage` and `mesh`, and every binding that needs a
+display, radio or filesystem, is only reachable from
+`tools/remote/tests/` on a device.
+
+Coverage gate: the "Binding tests" job in `pr-build.yml` (required check)
+runs the tests and `make coverage` on every PR and writes the per-file
+table to the job summary. `coverage-baseline.json` holds a `baseline` and
+a `floor` per file plus a `total`. The job fails when a file is more than
+1 point under its baseline or under its floor, when the total drops, or
+when a built file has no entry. After adding tests run
+`make -C tools/tests/bindings coverage-update` and commit the JSON; it
+only raises numbers. Lowering one is a hand edit with the reason in the
+commit message.
+
+Behaviour the tests pin that looks wrong but is what Lua code sees today:
+`set_pref(key, true)` reads back as `1` (stored as uint8), a float pref
+reads back as `""` (stored as a blob), and `set_pref(key, "")` stores the
+value but returns false. Change the binding and `tests/prefs.lua`
+together.
+
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
 `ez.debug.*` (AsyncIO queue stats, SD remount, heap snapshots, last
@@ -1329,8 +1393,10 @@ Download robustness (`pullFullTask` in `ota_bindings.cpp`):
 - `services/update_mode` (called by the firmware screen before
   `apply_full_url`): closes every screen between the root and the
   update screen, stops the audio engine, turns off display DMA flushing
-  (internal bounce buffers), holds the `ota` wakelock and runs a full
-  GC. `leave()` on error/cancel restores DMA and the wakelock; closed
+  (internal bounce buffers), pauses Bluetooth
+  (`ble_companion.pause()`, issue #382), holds the `ota` wakelock and
+  runs a full GC. `leave()` on error/cancel restores DMA, resumes
+  Bluetooth and drops the wakelock; closed
   screens stay closed. LoRa RX keeps running (its buffers are static).
 
 **Setup ceremony** (once per project):
@@ -1409,8 +1475,9 @@ Has bitten this codebase twice:
   coroutine's state, crashed once GC'd. Fixed by switching to
   `LUA_STATE` at call sites (`mesh_bindings.cpp:166`).
 - `timerLuaState` in `system_bindings.cpp` -- stored boot coroutine's
-  state, crashed on 30-second timer. Now uses `LUA_STATE`
-  (`system_bindings.cpp:103`).
+  state, crashed on 30-second timer. The timers (now in
+  `timer_bindings.cpp`) use `LUA_STATE`; `tools/tests/bindings/tests/timers.lua`
+  has a case for it.
 
 **Fix pattern**: use the `LUA_STATE` macro
 (`LuaRuntime::instance().getState()`), which always returns the main
@@ -1719,6 +1786,22 @@ The official MeshCore phone apps connect over BLE as to a stock companion.
   Bluetooth off no internal RAM is spent, and the first switch-on needs a
   restart (`ez.ble.available()` false -> enable() returns "restart"). While
   on, the controller holds a no-light-sleep lock.
+- Runtime off/on works once the memory was kept at boot:
+  `nimble_port_deinit()` also disables + deinits the controller and gives
+  its RAM back, and a later `enable()` starts it again without a reboot.
+  `disable()` first terminates the connection (waits <= 500 ms for the
+  DISCONNECT event, no re-advertising while stopping) so the phone sees a
+  clean disconnect. `services/ble_companion.pause()` / `resume()` use this
+  without touching `ble_on`; `services/update_mode` pauses Bluetooth for
+  the firmware download, and the Firmware update screen pauses it from
+  `on_enter` to `on_exit` because even the manifest TLS connect fails
+  with ~5 KB free (issue #382). The background `update_check` does not
+  pause (it would drop the phone every check); its fetch can fail while
+  BLE is on. Measured on Node-F7A575 with WiFi
+  up: ~5.5 KB internal free with BLE on, ~35.5 KB paused. If `resume()` can not start the
+  stack (resume passes `min_free` 32 KB to `ez.ble.enable`; a user
+  switch-on keeps the 40 KB guard), it posts a "restart"
+  notification.
 - RAM: with Bluetooth off the build costs ~4.8 KB of internal RAM (BT
   static data plus what stays in IRAM; `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY`
   moves ~20 KB of controller code to flash, at the price of possible
@@ -1766,7 +1849,9 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   `[3][t:4]`, PONG `[4][t:4]` (keepalive every 20 s while open, RTT in
   `ptt.stats().rtt_ms`). Half duplex: incoming audio holds the floor
   until END or 600 ms silence; audio received while talking is counted
-  as a collision and dropped. Audio whose seq is not newer than the
+  as a collision and dropped. The 600 ms is one `set_timer` re-armed
+  (cancel + set) on every frame, so it relies on `cancel_timer` taking
+  the handle `set_timer` returned. Audio whose seq is not newer than the
   last END (within 2 s of it) is dropped as stale, so frames reordered
   behind the END don't re-take the floor. The 20 ms pump timer runs
   only while talking.

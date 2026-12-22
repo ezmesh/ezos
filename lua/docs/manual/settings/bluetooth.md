@@ -51,3 +51,13 @@ signed messages and Bluetooth keyboards.
 The Paired phones list (shown while Bluetooth is on) has every phone
 that paired. Select one and confirm to forget it; it must pair again
 with a new code. Up to 4 phones can be paired.
+
+## During a firmware update
+
+Bluetooth and WiFi together leave too little memory for a firmware
+update, so Bluetooth is paused while the Firmware update screen is open.
+The phone app shows the device as disconnected. When you leave the
+screen (also after a failed or cancelled update), Bluetooth starts again
+by itself; after a successful update the device
+restarts with Bluetooth on as before. If Bluetooth can not start again
+after a failed update, a message asks you to restart the device.
