@@ -44,6 +44,7 @@ void registerCompanionModule(lua_State* L);
 void registerNetModule(lua_State* L);
 // Message bus module
 #include "bindings/bus_bindings.h"
+#include "bindings/timer_bindings.h"
 // HTTP module
 #include "bindings/http_bindings.h"
 // OTA module (firmware update push server + rollback helpers)
@@ -629,11 +630,13 @@ void LuaRuntime::releaseRef(int ref) {
     luaL_unref(_state, LUA_REGISTRYINDEX, ref);
 }
 
-// Forward declaration for timer processing
-extern void processLuaTimers();
+// Defined in system_bindings.cpp; samples the battery for the charging detector.
+extern void sampleChargingTrend();
 
 void LuaRuntime::update() {
     if (_state == nullptr) return;
+
+    sampleChargingTrend();
 
     // Process pending timers
     processLuaTimers();

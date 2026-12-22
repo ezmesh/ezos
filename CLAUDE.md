@@ -258,6 +258,8 @@ C++ `loop()` calls `_G.main_loop()` (set by `ui.start()`):
 
 Timers and bus messages are processed by C++ `LuaRuntime::update()`
 before the Lua main loop runs.
+Timer handles from `ez.system.set_timer` / `set_interval` are unique ids, not
+pool slots; `cancel_timer` with a handle that already fired is a no-op.
 
 Pacing and events (issue #308, `src/loop_pacer.{h,cpp}`): `main_loop()`
 returns how many ms it can wait before it next needs to run
@@ -1166,6 +1168,56 @@ touch those directories. `tools/remote/tests/test_lua_api_fuzz.py`
 `ez.*` functions are skipped there until added to `ALLOW`. See
 `tools/fuzz/README.md`.
 
+### Host binding tests (`tools/tests/bindings/`)
+
+Runs the real C++ Lua bindings inside the real Lua VM on a PC (gcc or
+clang, OpenSSL, zlib; no device, no PlatformIO build) and asserts on
+behaviour. Tests are Lua scripts under `tools/tests/bindings/tests/` that
+call `ez.*`; `lib/t.lua` has the asserts and the `host` table plays the
+hardware (`host.advance(ms)` moves `millis()` and runs the update pass,
+`host.logs()`, `host.nvs_seed()`, ...). Each case runs in its own forked
+process. `tools/tests/bindings/README.md` has the full reference.
+
+```bash
+make -C tools/tests/bindings                 # ASan + UBSan build, all tests
+make -C tools/tests/bindings FILTER=cancel   # cases whose name matches
+make -C tools/tests/bindings coverage        # gcov table + gate
+```
+
+`LIBDEPS` defaults to `.pio/libdeps/t-deck-plus` (any `pio run` fills
+it). The VM build rules live in `tools/host/lua_vm.mk` and the Arduino
+shim in `tools/fuzz/shims/`; both are shared with the fuzzers.
+
+**A fix to a binding comes with a host test that fails without it.**
+Write the test first, see it fail, then fix. If the binding sits in a
+file that needs hardware headers, move the pure part into its own
+`*_bindings.cpp` with a `register...Functions(L)` and add it to
+`FIRMWARE_SRCS` in the Makefile and to `createVm()` in `host/main.cpp`.
+Built today: `timer_bindings.cpp` (`ez.system.set_timer` / `set_interval`
+/ `cancel_timer`, `defer()`, `processLuaTimers`), `bus_bindings.cpp`,
+`prefs_bindings.cpp` (`ez.storage.*_pref*`), `mesh_codec_bindings.cpp`
+(`ez.mesh.req_*` / `resp_*` / `caps_*`), `companion_bindings.cpp`,
+`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`. The
+rest of `system`, `storage` and `mesh`, and every binding that needs a
+display, radio or filesystem, is only reachable from
+`tools/remote/tests/` on a device.
+
+Coverage gate: the "Binding tests" job in `pr-build.yml` (required check)
+runs the tests and `make coverage` on every PR and writes the per-file
+table to the job summary. `coverage-baseline.json` holds a `baseline` and
+a `floor` per file plus a `total`. The job fails when a file is more than
+1 point under its baseline or under its floor, when the total drops, or
+when a built file has no entry. After adding tests run
+`make -C tools/tests/bindings coverage-update` and commit the JSON; it
+only raises numbers. Lowering one is a hand edit with the reason in the
+commit message.
+
+Behaviour the tests pin that looks wrong but is what Lua code sees today:
+`set_pref(key, true)` reads back as `1` (stored as uint8), a float pref
+reads back as `""` (stored as a blob), and `set_pref(key, "")` stores the
+value but returns false. Change the binding and `tests/prefs.lua`
+together.
+
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
 `ez.debug.*` (AsyncIO queue stats, SD remount, heap snapshots, last
@@ -1421,8 +1473,9 @@ Has bitten this codebase twice:
   coroutine's state, crashed once GC'd. Fixed by switching to
   `LUA_STATE` at call sites (`mesh_bindings.cpp:166`).
 - `timerLuaState` in `system_bindings.cpp` -- stored boot coroutine's
-  state, crashed on 30-second timer. Now uses `LUA_STATE`
-  (`system_bindings.cpp:103`).
+  state, crashed on 30-second timer. The timers (now in
+  `timer_bindings.cpp`) use `LUA_STATE`; `tools/tests/bindings/tests/timers.lua`
+  has a case for it.
 
 **Fix pattern**: use the `LUA_STATE` macro
 (`LuaRuntime::instance().getState()`), which always returns the main
@@ -1778,7 +1831,9 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   `[3][t:4]`, PONG `[4][t:4]` (keepalive every 20 s while open, RTT in
   `ptt.stats().rtt_ms`). Half duplex: incoming audio holds the floor
   until END or 600 ms silence; audio received while talking is counted
-  as a collision and dropped. Audio whose seq is not newer than the
+  as a collision and dropped. The 600 ms is one `set_timer` re-armed
+  (cancel + set) on every frame, so it relies on `cancel_timer` taking
+  the handle `set_timer` returned. Audio whose seq is not newer than the
   last END (within 2 s of it) is dropped as stale, so frames reordered
   behind the END don't re-take the floor. The 20 ms pump timer runs
   only while talking.
