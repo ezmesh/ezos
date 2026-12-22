@@ -16,6 +16,12 @@
 --   * Stops the audio engine (I2S DMA buffers live in internal RAM).
 --   * Turns off display DMA flushing, whose two bounce buffers are
 --     internal DMA memory (7.5 KB). Restored by leave().
+--   * Pauses Bluetooth (services.ble_companion.pause): the NimBLE host
+--     and controller hold ~25-30 KB of internal RAM, and with BLE and
+--     WiFi both on only ~15 KB is left, too little for the download
+--     task. The phone sees a normal disconnect. leave() resumes it; the
+--     ble_on pref is never touched, so after a successful update the
+--     reboot brings Bluetooth back as before.
 --   * Holds a wakelock so the progress stays visible.
 --   * Runs two full Lua GC cycles.
 -- The LoRa radio keeps receiving: its buffers are allocated at boot and
@@ -65,6 +71,9 @@ function M.enter(keep)
         ez.display.set_flush_mode({ dma = false })
     end
 
+    local ok_ble, ble = pcall(require, "services.ble_companion")
+    if ok_ble and ble.pause and ble.pause() then active.resume_ble = true end
+
     screen.acquire_wakelock("ota")
 
     collectgarbage("collect")
@@ -79,11 +88,15 @@ function M.enter(keep)
 end
 
 --- Leave update mode after a failed or cancelled update: restores display
---- DMA flushing and releases the wakelock. No-op when not active.
+--- DMA flushing, resumes Bluetooth if enter() paused it and releases the
+--- wakelock. No-op when not active.
 --- @function leave()
 function M.leave()
     if not active then return end
     if active.restore_dma then ez.display.set_flush_mode({ dma = true }) end
+    if active.resume_ble then
+        pcall(function() require("services.ble_companion").resume() end)
+    end
     require("ezui.screen").release_wakelock("ota")
     active = nil
     ez.log("[update_mode] leave")
