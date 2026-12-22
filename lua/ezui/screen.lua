@@ -500,6 +500,14 @@ function screen.update_status()
     if ez.remote and ez.remote.wifi_active() then
         power_tag = (power_tag and power_tag .. " " or "") .. "RC"
     end
+    -- Bluetooth link (issue #258): "BT" while on, "BT+" with a paired
+    -- phone connected.
+    if ez.ble then
+        local bst = ez.ble.status().state
+        if bst ~= "off" then
+            power_tag = (power_tag and power_tag .. " " or "") .. (bst == "secured" and "BT+" or "BT")
+        end
+    end
     if power_tag ~= s.power_tag then s.power_tag = power_tag; changed = true end
 
     if changed then screen.dirty = true end

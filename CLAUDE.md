@@ -1682,6 +1682,54 @@ Fast authenticated exchange between nearby ezOS devices; #260
   contact swap with code confirmation; contact is added only via the
   confirm dialog, pubkey from the session, never from the payload.
 
+### Bluetooth LE companion (issue #258, phase 1)
+
+The official MeshCore phone apps connect over BLE as to a stock companion.
+- Transport `src/hardware/ble_link.{h,cpp}` (NimBLE, IDF component; host
+  allocations in PSRAM via `CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL`, 1
+  connection, 4 bonds, NimBLE logs off so the host task never prints
+  without the serial lock). Upstream service and UUIDs
+  6E400001/2/3-B5A3-F393-E0A9-E50E24DCCA9E: one write = one companion
+  frame in, one notification = one frame out (<= 172 B, sent >= 60 ms
+  apart from `pump()` on the loop task, as upstream). Both
+  characteristics need an encrypted MITM link: we are DisplayOnly with a
+  random 6-digit passkey per enable(); SC + bonding, bonds in NVS
+  namespace `nimble_bond`; repeat pairing deletes our old bond. Advertises
+  the service UUID, name `MeshCore-<node name>` in the scan response,
+  400-500 ms interval. Host-task callbacks only fill PSRAM rings / flags;
+  `ble_link::pump()` (main loop, after `wifiUdpPump()`) posts `ble/state`,
+  `ble/passkey`, `ble/pair_failed` and `ble/rx` (once until drained).
+- Off = no stack: `enable()` runs `nimble_port_init()` (controller +
+  host), `disable()` stops and deinits it. The controller's static RAM is
+  released by Arduino at boot unless `bleInUse()` returns true; our strong
+  `bleInUse()` (in `ble_link.cpp`) reads pref `ble_on` from NVS, so with
+  Bluetooth off no internal RAM is spent, and the first switch-on needs a
+  restart (`ez.ble.available()` false -> enable() returns "restart"). While
+  on, the controller holds a no-light-sleep lock.
+- RAM: with Bluetooth off the build costs ~4.8 KB of internal RAM (BT
+  static data plus what stays in IRAM; `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY`
+  moves ~20 KB of controller code to flash, at the price of possible
+  stalls during flash erase). On, `nimble_port_init()` takes ~25 KB and
+  the host task ~5 KB internal (measured with WiFi up: 44.8 KB free ->
+  14.8 KB), even with host pools in PSRAM, legacy advertising only
+  (`CONFIG_BT_NIMBLE_EXT_ADV` off; the extended API would replace
+  `ble_gap_adv_start`) and small pools. `enable()` refuses ("memory")
+  below 40 KB free internal.
+- Protocol: frame codes and encoders are shared with the home node in the
+  pure `src/mesh/companion_proto.{h,cpp}` (host test in
+  `tools/tests/home_link/run.sh`); Lua reaches them as `ez.companion.*`
+  (`src/lua/bindings/companion_bindings.cpp`, `ez.companion.code` names).
+  `lua/services/ble_companion.lua` handles the commands on top of the ezOS
+  services: contacts (`services.contacts` + node store), channels (index =
+  `channels.get_list()` order, max 8, SET_CHANNEL -> `join_with_key` /
+  `leave`), DMs via `dm.send` (same conversation as on-device sends; the
+  SENT ack id is ours and PUSH_SEND_CONFIRMED follows `dm/status`
+  delivered), and a 32-frame queue of received DMs / channel messages for
+  SYNC_NEXT_MESSAGE. Pref `ble_on` ("0"/"1", default "0"). Settings >
+  Bluetooth (`screens/settings/bluetooth.lua`); status tag `BT` / `BT+`.
+- Not yet: BLE HID keyboards (phase 2), stopping advertising in survival,
+  room/repeater logins, telemetry, signed messages.
+
 ### Untrusted packet data (`mesh/packet`)
 - `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
   packet, posted **before** any signature or MAC check. Its payload table
@@ -2078,7 +2126,9 @@ Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
 WiFi credentials live in NVS namespace `ezhome` and are never echoed.
 Once WiFi is up the node syncs NTP and serves the upstream MeshCore
 companion protocol on TCP 5000 (`src/home/companion.cpp`, `meshcli -t
-<ip>`); the file header lists the supported command subset. Contacts are
+<ip>`); the file header lists the supported command subset. Frame codes
+and encoders come from `src/mesh/companion_proto.h`, shared with the
+T-Deck BLE companion. Contacts are
 the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
 persist in NVS. Locally built packets go out via `MeshCore::sendLocal()`,
 which, unlike `sendPacket()`, leaves the path as given (upstream

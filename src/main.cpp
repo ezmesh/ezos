@@ -5,6 +5,7 @@
  * UI is now fully controlled by Lua.
  */
 
+#include "hardware/ble_link.h"
 #include "power_off.h"
 #include "util/ez_crypto.h"
 #include <Arduino.h>
@@ -443,6 +444,10 @@ void loop() {
     // inactive is a single boolean check.
     extern void wifiUdpPump();
     wifiUdpPump();
+
+    // Bluetooth LE companion link: bus events and paced notifications.
+    // One boolean check while Bluetooth is off.
+    ble_link::pump();
 
     // Read the keyboard and trackball into the prefetch queue so this
     // pass knows whether there is input without running Lua.

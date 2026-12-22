@@ -21,3 +21,8 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_home_ota.cpp" "$root/src/home/ota_manifest.cpp" \
     -o "${out}_ota"
 "${out}_ota"
+# MeshCore companion frame encoders shared by the home node and the T-Deck.
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_companion_proto.cpp" "$root/src/mesh/companion_proto.cpp" \
+    -o "${out}_companion"
+"${out}_companion"

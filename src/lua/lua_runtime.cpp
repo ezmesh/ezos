@@ -38,6 +38,8 @@ void registerDocsModule(lua_State* L);
 // WiFi module
 void registerWifiModule(lua_State* L);
 void registerEspNowModule(lua_State* L);
+void registerBleModule(lua_State* L);
+void registerCompanionModule(lua_State* L);
 // Net module (generic TCP + UDP sockets)
 void registerNetModule(lua_State* L);
 // Message bus module
@@ -226,6 +228,8 @@ void LuaRuntime::registerAllModules() {
     // WiFi module
     registerWifiModule(_state);
     registerEspNowModule(_state);
+    registerBleModule(_state);
+    registerCompanionModule(_state);
 
     // Net module (socket-style TCP + UDP)
     registerNetModule(_state);

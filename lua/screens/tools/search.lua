@@ -45,6 +45,8 @@ local SETTINGS_PANELS = {
       mod = "screens.settings.sound_settings" },
     { title = "Home node", subtitle = "Pair, repeater, mailbox",
       mod = "screens.settings.home_node" },
+    { title = "Bluetooth", subtitle = "MeshCore phone app, pairing",
+      mod = "screens.settings.bluetooth" },
     { title = "Remote control", subtitle = "Remote tool over WiFi, pairing",
       mod = "screens.settings.remote_wifi" },
     { title = "Firmware",  subtitle = "OTA update, install rolling-main",

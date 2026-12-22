@@ -71,6 +71,12 @@ and any in-app audio (games, alerts).
 Pair with an ezOS home node (Heltec V3) to manage it and to collect
 DMs it stored while you were away. See `settings/home-node.md`.
 
+## Bluetooth
+
+Link for the official MeshCore phone app, paired with a code shown on
+screen. Off by default; the first time on needs a restart. See
+`settings/bluetooth.md`.
+
 ## Remote control
 
 Control the device from a paired computer over WiFi with the remote

@@ -33,6 +33,7 @@
 #include <deque>
 #include <vector>
 
+#include "../mesh/companion_proto.h"
 #include "../mesh/datagram.h"
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
@@ -43,59 +44,12 @@
 namespace companion {
 namespace {
 
-// Command codes (client -> node).
-constexpr uint8_t CMD_APP_START = 1;
-constexpr uint8_t CMD_SEND_TXT_MSG = 2;
-constexpr uint8_t CMD_SEND_CHANNEL_TXT_MSG = 3;
-constexpr uint8_t CMD_GET_CONTACTS = 4;
-constexpr uint8_t CMD_GET_DEVICE_TIME = 5;
-constexpr uint8_t CMD_SET_DEVICE_TIME = 6;
-constexpr uint8_t CMD_SEND_SELF_ADVERT = 7;
-constexpr uint8_t CMD_SET_ADVERT_NAME = 8;
-constexpr uint8_t CMD_SYNC_NEXT_MESSAGE = 10;
-constexpr uint8_t CMD_RESET_PATH = 13;
-constexpr uint8_t CMD_GET_BATT_AND_STORAGE = 20;
-constexpr uint8_t CMD_DEVICE_QUERY = 22;
-constexpr uint8_t CMD_GET_CONTACT_BY_KEY = 30;
-constexpr uint8_t CMD_GET_CHANNEL = 31;
-constexpr uint8_t CMD_SET_CHANNEL = 32;
+using namespace companion_proto;
 
-// Response / push codes (node -> client).
-constexpr uint8_t RESP_OK = 0;
-constexpr uint8_t RESP_ERR = 1;
-constexpr uint8_t RESP_CONTACTS_START = 2;
-constexpr uint8_t RESP_CONTACT = 3;
-constexpr uint8_t RESP_END_OF_CONTACTS = 4;
-constexpr uint8_t RESP_SELF_INFO = 5;
-constexpr uint8_t RESP_SENT = 6;
-constexpr uint8_t RESP_CURR_TIME = 9;
-constexpr uint8_t RESP_NO_MORE_MESSAGES = 10;
-constexpr uint8_t RESP_BATT_AND_STORAGE = 12;
-constexpr uint8_t RESP_DEVICE_INFO = 13;
-constexpr uint8_t RESP_CONTACT_MSG_RECV_V3 = 16;
-constexpr uint8_t RESP_CHANNEL_MSG_RECV_V3 = 17;
-constexpr uint8_t RESP_CHANNEL_INFO = 18;
-constexpr uint8_t PUSH_ADVERT = 0x80;
-constexpr uint8_t PUSH_PATH_UPDATED = 0x81;
-constexpr uint8_t PUSH_SEND_CONFIRMED = 0x82;
-constexpr uint8_t PUSH_MSG_WAITING = 0x83;
-
-constexpr uint8_t ERR_UNSUPPORTED_CMD = 1;
-constexpr uint8_t ERR_NOT_FOUND = 2;
-constexpr uint8_t ERR_TABLE_FULL = 3;
-constexpr uint8_t ERR_ILLEGAL_ARG = 6;
-
-// Protocol level reported in DEVICE_INFO. 10 = has the repeat flag (v9)
-// and path_hash_mode (v10) bytes, which we fill in.
-constexpr uint8_t kFirmwareVerCode = 10;
 constexpr uint8_t kMaxChannels = 8;
 constexpr uint8_t kMaxContactsReported = 64;
-constexpr size_t kMaxFrame = 172;      // upstream MAX_FRAME_SIZE
-constexpr size_t kMaxText = 160;       // upstream MAX_TEXT_LEN
 constexpr size_t kOfflineQueueMax = 32;
-constexpr size_t kUpstreamPathSize = 64;
-constexpr uint8_t kOutPathUnknown = 0xFF;
-constexpr uint8_t TXT_TYPE_PLAIN = 0;
+constexpr size_t kUpstreamPathSize = kPathSize;
 
 // Default channel 0: the MeshCore public channel PSK
 // ("izOH6cXN6mrJ5e26oRXNcg==").
@@ -164,13 +118,13 @@ void writeFrame(const uint8_t* data, size_t len) {
 }
 
 void writeOk() {
-    uint8_t b = RESP_OK;
-    writeFrame(&b, 1);
+    uint8_t b[1];
+    writeFrame(b, encodeOk(b));
 }
 
 void writeErr(uint8_t code) {
-    uint8_t b[2] = {RESP_ERR, code};
-    writeFrame(b, 2);
+    uint8_t b[2];
+    writeFrame(b, encodeErr(code, b));
 }
 
 void queueOffline(const uint8_t* frame, size_t len) {
@@ -236,6 +190,12 @@ const uint8_t* secretFor(PeerState& p) {
 }
 
 // Upstream contact type codes match NodeRole for 1..3; sensors are 4.
+uint32_t plainTs(const uint8_t* plain) {
+    uint32_t ts;
+    memcpy(&ts, plain, 4);
+    return ts;
+}
+
 uint8_t contactType(const NodeInfo& n) {
     switch (n.role) {
         case ROLE_REPEATER: return 2;
@@ -246,25 +206,19 @@ uint8_t contactType(const NodeInfo& n) {
 }
 
 void writeContact(uint8_t code, const NodeInfo& n) {
-    uint8_t f[kMaxFrame];
-    size_t i = 0;
     PeerState& p = peerFor(n.publicKey);
-    f[i++] = code;
-    memcpy(f + i, n.publicKey, 32); i += 32;
-    f[i++] = contactType(n);
-    f[i++] = 0;  // flags
-    f[i++] = p.outPathLenByte;
-    memcpy(f + i, p.outPath, kUpstreamPathSize); i += kUpstreamPathSize;
-    memset(f + i, 0, 32);
-    strncpy((char*)f + i, n.name, 31); i += 32;
-    uint32_t lastAdvert = n.advertTimestamp;
-    memcpy(f + i, &lastAdvert, 4); i += 4;
-    int32_t lat = n.hasLocation ? (int32_t)(n.latitude * 1e6f) : 0;
-    int32_t lon = n.hasLocation ? (int32_t)(n.longitude * 1e6f) : 0;
-    memcpy(f + i, &lat, 4); i += 4;
-    memcpy(f + i, &lon, 4); i += 4;
-    memcpy(f + i, &lastAdvert, 4); i += 4;  // lastmod
-    writeFrame(f, i);
+    Contact c = {};
+    memcpy(c.pub, n.publicKey, 32);
+    c.type = contactType(n);
+    c.outPathLen = p.outPathLenByte;
+    memcpy(c.outPath, p.outPath, kPathSize);
+    strncpy(c.name, n.name, sizeof(c.name) - 1);
+    c.lastAdvert = n.advertTimestamp;
+    c.latE6 = n.hasLocation ? (int32_t)(n.latitude * 1e6f) : 0;
+    c.lonE6 = n.hasLocation ? (int32_t)(n.longitude * 1e6f) : 0;
+    c.lastMod = n.advertTimestamp;
+    uint8_t f[kMaxFrame];
+    writeFrame(f, encodeContact(code, c, f));
 }
 
 const NodeInfo* findContactByPrefix(const uint8_t* prefix, size_t len) {
@@ -323,10 +277,6 @@ bool saveChannel(uint8_t idx) {
 // ---------------------------------------------------------------------------
 // Outgoing mesh traffic
 
-uint8_t encodePathLen(uint8_t pathBytes, uint8_t hashSize) {
-    uint8_t hs = hashSize ? hashSize : 1;
-    return (uint8_t)(((hs - 1) << 6) | ((pathBytes / hs) & 0x3F));
-}
 
 // Signal-test replies wait before going on air, plus up to 300 ms jitter:
 // the pinging T-Deck only re-arms its receiver at its next mesh update after
@@ -430,11 +380,7 @@ void handleAck(uint32_t ack) {
         if (e.used && e.ack == ack) {
             e.used = false;
             uint8_t f[9];
-            f[0] = PUSH_SEND_CONFIRMED;
-            memcpy(f + 1, &ack, 4);
-            uint32_t rtt = millis() - e.sentAt;
-            memcpy(f + 5, &rtt, 4);
-            writeFrame(f, sizeof(f));
+            writeFrame(f, encodeSendConfirmed(ack, millis() - e.sentAt, f));
             return;
         }
     }
@@ -678,18 +624,9 @@ bool onTextMsg(const ParsedPacket& in) {
 
     bool flood = in.routeType == RouteType::FLOOD || in.routeType == RouteType::TRANSPORT_FLOOD;
     uint8_t f[kMaxFrame];
-    size_t i = 0;
-    f[i++] = RESP_CONTACT_MSG_RECV_V3;
-    f[i++] = (uint8_t)(int8_t)(in.snr * 4);
-    f[i++] = 0;
-    f[i++] = 0;
-    memcpy(f + i, from->publicKey, 6); i += 6;
-    f[i++] = flood ? encodePathLen(in.pathLen, in.pathHashSize) : 0xFF;
-    f[i++] = TXT_TYPE_PLAIN;
-    memcpy(f + i, plain, 4); i += 4;
-    size_t copy = textLen;
-    if (i + copy > kMaxFrame) copy = kMaxFrame - i;
-    memcpy(f + i, plain + 5, copy); i += copy;
+    size_t i = encodeContactMsg((int8_t)(in.snr * 4), from->publicKey,
+                                flood ? encodePathLen(in.pathLen, in.pathHashSize) : 0xFF,
+                                TXT_TYPE_PLAIN, plainTs(plain), plain + 5, textLen, f);
     queueOffline(f, i);
 
     // ACK = sha256(timestamp + flags + text + sender pubkey)[0..4]
@@ -763,18 +700,9 @@ void onGroupText(const ParsedPacket& in) {
         size_t textLen = strnlen((const char*)plain + 5, len - 5);
         bool flood = in.routeType == RouteType::FLOOD || in.routeType == RouteType::TRANSPORT_FLOOD;
         uint8_t f[kMaxFrame];
-        size_t i = 0;
-        f[i++] = RESP_CHANNEL_MSG_RECV_V3;
-        f[i++] = (uint8_t)(int8_t)(in.snr * 4);
-        f[i++] = 0;
-        f[i++] = 0;
-        f[i++] = idx;
-        f[i++] = flood ? encodePathLen(in.pathLen, in.pathHashSize) : 0xFF;
-        f[i++] = TXT_TYPE_PLAIN;
-        memcpy(f + i, plain, 4); i += 4;
-        size_t copy = textLen;
-        if (i + copy > kMaxFrame) copy = kMaxFrame - i;
-        memcpy(f + i, plain + 5, copy); i += copy;
+        size_t i = encodeChannelMsg((int8_t)(in.snr * 4), idx,
+                                    flood ? encodePathLen(in.pathLen, in.pathHashSize) : 0xFF,
+                                    TXT_TYPE_PLAIN, plainTs(plain), plain + 5, textLen, f);
         queueOffline(f, i);
         return;
     }
@@ -836,46 +764,32 @@ std::pair<bool, bool> onPacket(const ParsedPacket& in) {
 // Command handling
 
 void cmdDeviceQuery() {
-    uint8_t f[kMaxFrame] = {};
-    size_t i = 0;
-    f[i++] = RESP_DEVICE_INFO;
-    f[i++] = kFirmwareVerCode;
-    f[i++] = kMaxContactsReported / 2;
-    f[i++] = kMaxChannels;
-    i += 4;  // BLE pin: none
-    strncpy((char*)f + i, __DATE__, 11); i += 12;
-    strncpy((char*)f + i, "Heltec V3 (ezOS home node)", 39); i += 40;
-    strncpy((char*)f + i, "ezos-home", 19); i += 20;
-    f[i++] = g_mesh->isRepeaterMode() ? 1 : 0;
-    f[i++] = 0;  // path_hash_mode: 1-byte hashes
-    writeFrame(f, i);
+    DeviceInfo d = {};
+    d.maxContactsHalf = kMaxContactsReported / 2;
+    d.maxChannels = kMaxChannels;
+    d.buildDate = __DATE__;
+    d.model = "Heltec V3 (ezOS home node)";
+    d.version = "ezos-home";
+    d.repeat = g_mesh->isRepeaterMode() ? 1 : 0;
+    uint8_t f[kMaxFrame];
+    writeFrame(f, encodeDeviceInfo(d, f));
 }
 
 void cmdAppStart() {
     const RadioConfig& rc = g_mesh->getRadio()->getConfig();
-    uint8_t f[kMaxFrame] = {};
-    size_t i = 0;
-    f[i++] = RESP_SELF_INFO;
+    SelfInfo s = {};
     // adv_type: what this node advertises (repeater while repeating).
-    f[i++] = g_mesh->isRepeaterMode() ? 2 : 1;
-    f[i++] = (uint8_t)rc.txPower;
-    f[i++] = 22;  // SX1262 max
-    memcpy(f + i, selfPub(), 32); i += 32;
-    i += 8;       // lat/lon: not configured
-    f[i++] = 0;   // multi_acks
-    f[i++] = 0;   // advert location policy
-    f[i++] = 0;   // telemetry modes
-    f[i++] = 0;   // manual_add_contacts
-    uint32_t freq = (uint32_t)(rc.frequency * 1000.0f + 0.5f);
-    uint32_t bw = (uint32_t)(rc.bandwidth * 1000.0f + 0.5f);
-    memcpy(f + i, &freq, 4); i += 4;
-    memcpy(f + i, &bw, 4); i += 4;
-    f[i++] = rc.spreadingFactor;
-    f[i++] = rc.codingRate;
-    const char* name = g_mesh->getIdentity().getNodeName();
-    size_t nl = strnlen(name, kMaxFrame - i);
-    memcpy(f + i, name, nl); i += nl;
-    writeFrame(f, i);
+    s.advType = g_mesh->isRepeaterMode() ? 2 : 1;
+    s.txPower = (uint8_t)rc.txPower;
+    s.maxTxPower = 22;  // SX1262 max
+    memcpy(s.pub, selfPub(), 32);
+    s.freqKhz = (uint32_t)(rc.frequency * 1000.0f + 0.5f);
+    s.bwHz = (uint32_t)(rc.bandwidth * 1000.0f + 0.5f);
+    s.sf = rc.spreadingFactor;
+    s.cr = rc.codingRate;
+    s.name = g_mesh->getIdentity().getNodeName();
+    uint8_t f[kMaxFrame];
+    writeFrame(f, encodeSelfInfo(s, f));
 }
 
 void cmdGetContacts(const uint8_t* cmd, size_t len) {
@@ -885,18 +799,16 @@ void cmdGetContacts(const uint8_t* cmd, size_t len) {
     for (const auto& n : g_mesh->getNodes()) {
         if (n.hasPublicKey) count++;
     }
-    uint8_t start[5] = {RESP_CONTACTS_START};
-    memcpy(start + 1, &count, 4);
-    writeFrame(start, 5);
+    uint8_t start[5];
+    writeFrame(start, encodeCodeU32(RESP_CONTACTS_START, count, start));
     uint32_t newest = 0;
     for (const auto& n : g_mesh->getNodes()) {
         if (!n.hasPublicKey || n.advertTimestamp <= since) continue;
         writeContact(RESP_CONTACT, n);
         if (n.advertTimestamp > newest) newest = n.advertTimestamp;
     }
-    uint8_t end[5] = {RESP_END_OF_CONTACTS};
-    memcpy(end + 1, &newest, 4);
-    writeFrame(end, 5);
+    uint8_t end[5];
+    writeFrame(end, encodeCodeU32(RESP_END_OF_CONTACTS, newest, end));
 }
 
 // Encrypt and send a plain TXT_MSG to `to`. Returns false when the secret or
@@ -959,11 +871,7 @@ void cmdSendTxt(uint8_t* cmd, size_t len) {
     // Suggested timeout, roughly upstream's: flood waits longer than direct.
     uint32_t timeout = flood ? 12000 : 4000 + 2000 * (p.outPathLenByte & 0x3F);
     uint8_t f[10];
-    f[0] = RESP_SENT;
-    f[1] = flood ? 1 : 0;
-    memcpy(f + 2, &expectedAck, 4);
-    memcpy(f + 6, &timeout, 4);
-    writeFrame(f, sizeof(f));
+    writeFrame(f, encodeSent(flood, expectedAck, timeout, f));
 }
 
 void cmdSendChannelTxt(uint8_t* cmd, size_t len) {
@@ -1038,10 +946,8 @@ void handleCommand(uint8_t* cmd, size_t len) {
             }
             return;
         case CMD_GET_DEVICE_TIME: {
-            uint8_t f[5] = {RESP_CURR_TIME};
-            uint32_t now = (uint32_t)time(nullptr);
-            memcpy(f + 1, &now, 4);
-            writeFrame(f, 5);
+            uint8_t f[5];
+            writeFrame(f, encodeCodeU32(RESP_CURR_TIME, (uint32_t)time(nullptr), f));
             return;
         }
         case CMD_SET_DEVICE_TIME:
@@ -1072,18 +978,16 @@ void handleCommand(uint8_t* cmd, size_t len) {
             }
             break;
         case CMD_GET_BATT_AND_STORAGE: {
-            uint8_t f[11] = {RESP_BATT_AND_STORAGE};
-            writeFrame(f, sizeof(f));
+            uint8_t f[11];
+            writeFrame(f, encodeBattAndStorage(0, 0, 0, f));
             return;
         }
         case CMD_GET_CHANNEL:
             if (len >= 2) {
                 uint8_t idx = cmd[1];
                 if (idx >= kMaxChannels) { writeErr(ERR_NOT_FOUND); return; }
-                uint8_t f[2 + 32 + 16] = {RESP_CHANNEL_INFO, idx};
-                memcpy(f + 2, g_channels[idx].name, 32);
-                memcpy(f + 34, g_channels[idx].secret, 16);
-                writeFrame(f, sizeof(f));
+                uint8_t f[kMaxFrame];
+                writeFrame(f, encodeChannelInfo(idx, g_channels[idx].name, g_channels[idx].secret, f));
                 return;
             }
             break;
