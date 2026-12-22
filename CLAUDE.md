@@ -954,6 +954,13 @@ with WiFi up. Where things live:
   blob was no faster than decoding the JPEG). `/fs/cache` is legacy:
   `storage_usage.clear_cache()` removes it when the Desktop is first entered
   of each boot and from Settings > Storage > Clear cache.
+- Flash string budget: IDF log levels are already at ERROR
+  (`CONFIG_LOG_DEFAULT_LEVEL` = `CONFIG_LOG_MAXIMUM_LEVEL` = 1, bootloader
+  ERROR), so IDF/WiFi log format strings are not compiled in.
+  `CONFIG_MBEDTLS_ERROR_STRINGS` is off (saves ~9.4 KB of firmware.bin;
+  `mbedtls_strerror` returns only the numeric code). Keep
+  `ESP_ERR_TO_NAME_LOOKUP` (OTA errors shown to the user use
+  `esp_err_to_name`) and assertion level 2 (panic output keeps file/line).
 - Object-file sizes are misleading: `mic.cpp.o` is ~330 KB on disk
   but almost all DWARF debug info; use `xtensa-esp32s3-elf-nm -S
   --size-sort` on `firmware.elf` for real flash/RAM footprints.
