@@ -49,10 +49,26 @@ end
 function Weather:build(state)
     local rows = {}
     local wx = feeds.get_wx()
+    local function actions()
+        if state.msg ~= "" then
+            rows[#rows + 1] = ui.text_widget(state.msg, { wrap = true, color = "AMBER" })
+        end
+        rows[#rows + 1] = ui.list_item({ title = "Refresh", subtitle = "Ask the home node now",
+            on_press = function() self:refresh(true) end })
+        rows[#rows + 1] = ui.list_item({ title = "Set location from GPS",
+            subtitle = "Owner only, rounded to about 11 km",
+            on_press = function()
+                self:set_state({ msg = "Setting location..." })
+                feeds.set_location_from_gps(function(ok, msg)
+                    self:set_state({ msg = ok and "Location set; refresh in a minute" or msg })
+                end)
+            end })
+    end
     if not wx then
         rows[#rows + 1] = ui.text_widget(
             "No forecast yet. The home node needs WiFi and a location (owner: Set location from GPS).",
             { wrap = true, color = "MUTED" })
+        actions()
     else
         -- First hour that has not ended yet.
         local now = ez.system.get_time_unix()
@@ -66,7 +82,7 @@ function Weather:build(state)
         local cur = wx.hours[first]
         if cur then
             rows[#rows + 1] = ui.text_widget(temp_text(cur.temp) .. "  " .. feeds.wmo_label(cur.code),
-                { color = "ACCENT" })
+                { color = "TEXT" })
             rows[#rows + 1] = ui.text_widget(string.format("Wind %s km/h  Rain %s mm",
                 cur.wind or "?", cur.precip and string.format("%.1f", cur.precip) or "?"))
         else
@@ -74,6 +90,7 @@ function Weather:build(state)
         end
         rows[#rows + 1] = ui.text_widget(string.format("Area %.1f, %.1f | %s",
             wx.lat, wx.lon, age_text(wx.fetched)), { color = "MUTED" })
+        actions()
         for i = first + 1, #wx.hours do
             local h = wx.hours[i]
             local rain = (h.precip and h.precip > 0) and string.format("  %.1fmm", h.precip) or ""
@@ -81,19 +98,6 @@ function Weather:build(state)
                 hour_label(h.time), temp_text(h.temp), feeds.wmo_label(h.code), rain))
         end
     end
-    if state.msg ~= "" then
-        rows[#rows + 1] = ui.text_widget(state.msg, { wrap = true, color = "AMBER" })
-    end
-    rows[#rows + 1] = ui.list_item({ title = "Refresh", subtitle = "Ask the home node now",
-        on_press = function() self:refresh(true) end })
-    rows[#rows + 1] = ui.list_item({ title = "Set location from GPS",
-        subtitle = "Owner only, rounded to about 11 km",
-        on_press = function()
-            self:set_state({ msg = "Setting location..." })
-            feeds.set_location_from_gps(function(ok, msg)
-                self:set_state({ msg = ok and "Location set; refresh in a minute" or msg })
-            end)
-        end })
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Weather", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 2 }, rows)),
