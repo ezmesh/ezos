@@ -331,10 +331,31 @@ local function on_dm(_, msg)
     }))
 end
 
+-- A flood message arrives once per repeater that relays it, and
+-- services.channels posts channel/message for every copy (its own
+-- history folds them into one bubble with a count). The app has no
+-- such folding, so forward each (channel, timestamp, sender, text)
+-- only once; the last SEEN_MAX keys are remembered.
+local SEEN_MAX = 32
+local seen_ring, seen_set = {}, {}
+
+local function first_copy(msg)
+    local key = table.concat({ msg.channel, tostring(msg.timestamp or 0),
+        msg.sender_name or "", msg.text or "" }, "\0")
+    if seen_set[key] then return false end
+    seen_set[key] = true
+    seen_ring[#seen_ring + 1] = key
+    if #seen_ring > SEEN_MAX then
+        seen_set[table.remove(seen_ring, 1)] = nil
+    end
+    return true
+end
+
 local function on_channel(_, msg)
     if type(msg) ~= "table" or msg.is_self or not msg.channel then return end
     local idx = channel_index(msg.channel)
     if not idx then return end
+    if not first_copy(msg) then return end
     enqueue(ez.companion.channel_msg({
         snr = math.floor((msg.snr or 0) * 4),
         channel = idx,
@@ -404,6 +425,7 @@ local function unsubscribe()
     subs = {}
     queue = {}
     acks = {}
+    seen_ring, seen_set = {}, {}
     clear_passkey_note()
 end
 
