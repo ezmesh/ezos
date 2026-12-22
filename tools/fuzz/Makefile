@@ -8,13 +8,12 @@ BINS := $(addprefix build/fuzz_,$(TARGETS))
 
 # Lua bindings target: real Lua VM + ArduinoJson from the PlatformIO library
 # folder (populated by any `pio run`, or by `pio pkg install`; see README).
-LIBDEPS ?= $(ROOT)/.pio/libdeps/t-deck-plus
-LUA_DIR := $(LIBDEPS)/Esp32Lua/src/lua
-JSON_DIR := $(LIBDEPS)/ArduinoJson/src
-LUA_SRCS := $(filter-out %/lua.c %/luac.c %/linit.c %/liolib.c %/loslib.c %/loadlib.c %/ldblib.c,$(wildcard $(LUA_DIR)/*.c))
-LUA_OBJS := $(patsubst $(LUA_DIR)/%.c,build/lua/%.o,$(LUA_SRCS))
+# The VM build rules are shared with tools/tests/bindings.
 CC := $(or $(FUZZ_CC),clang)
 CFLAGS := -g -O1 -fno-omit-frame-pointer -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all -w
+include $(ROOT)/tools/host/lua_vm.mk
+$(eval $(call LUA_VM_RULES,build/lua,$(CC),$(CFLAGS)))
+LUA_OBJS := $(LUA_OBJS_build/lua)
 .PHONY: all seeds run clean
 all: $(BINS)
 build:
@@ -42,10 +41,6 @@ seeds:
 run: all
 	./run.sh $(SECONDS_PER_TARGET)
 
-build/lua/%.o: $(LUA_DIR)/%.c | build
-	@test -d $(LUA_DIR) || { echo "Lua sources not found in $(LUA_DIR); run 'pio pkg install' (see tools/fuzz/README.md) or set LIBDEPS="; exit 1; }
-	mkdir -p build/lua
-	$(CC) $(CFLAGS) -I$(LUA_DIR) -c $< -o $@
 LUA_BINDINGS := $(ROOT)/src/lua/bindings/crypto_bindings.cpp $(ROOT)/src/lua/bindings/compression_bindings.cpp \
     $(ROOT)/src/lua/bindings/json_codec.cpp lua_host/ez_crypto_host.cpp
 build/fuzz_lua_bindings: fuzz_lua_bindings.cpp $(LUA_BINDINGS) $(LUA_OBJS) | build

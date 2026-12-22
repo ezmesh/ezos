@@ -15,7 +15,7 @@
 local ui            = require("ezui")
 local notifications = require("services.notifications")
 
-local Notifications = { title = "Notifications" }
+local Notifications = { title = "Do Not Disturb" }
 
 local DEFAULT_START = 22 * 60   -- 22:00
 local DEFAULT_END   =  7 * 60   --  7:00
@@ -178,7 +178,7 @@ function Notifications:build(state)
     )
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Notifications", { back = true }),
+        ui.title_bar("Do Not Disturb", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar({ { "enter", "toggle" }, { "lr", "adjust" }, { "back", "back" } }),
     })

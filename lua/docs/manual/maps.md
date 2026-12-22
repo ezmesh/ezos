@@ -6,7 +6,7 @@ SD card. There is no online tile fetch -- all data is on disk.
 ## Choosing the initial view
 
 Open Map. The loader screen lists every `.tdmap` file under
-`/sd/maps/`. Press Enter on a file to start at its saved view or bounds; press M for actions:
+`/sd/maps/`. Press Enter on a file to start at its saved view or bounds; press M or Alt+M for actions:
 
 - Open: start here, with all archives available.
 - Set as default: skip the picker on subsequent opens.

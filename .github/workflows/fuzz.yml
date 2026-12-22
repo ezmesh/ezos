@@ -11,6 +11,7 @@ on:
       - 'src/util/**'
       - 'src/lua/**'
       - 'tools/fuzz/**'
+      - 'tools/host/**'
       - '.github/workflows/fuzz.yml'
   schedule:
     - cron: '17 3 * * 1'
