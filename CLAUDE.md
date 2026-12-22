@@ -1753,10 +1753,14 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   `[3][t:4]`, PONG `[4][t:4]` (keepalive every 20 s while open, RTT in
   `ptt.stats().rtt_ms`). Half duplex: incoming audio holds the floor
   until END or 600 ms silence; audio received while talking is counted
-  as a collision and dropped. The 20 ms pump timer runs only while
-  talking.
+  as a collision and dropped. Audio whose seq is not newer than the
+  last END (within 2 s of it) is dropped as stale, so frames reordered
+  behind the END don't re-take the floor. The 20 ms pump timer runs
+  only while talking.
 - Keys: hold the mic key (`is_held("0")`, matrix 0,6) or Space; Enter
-  latches. Test hooks: `ptt.talk_start({test_tone_hz=})`,
+  latches. A released key ends the transmission only after 400 ms
+  (`RELEASE_GRACE_MS` in the screen); pressing again within that window
+  continues it. Test hooks: `ptt.talk_start({test_tone_hz=})`,
   `ptt.capture(true/false)`.
 
 ### Untrusted packet data (`mesh/packet`)

@@ -37,6 +37,7 @@ local st = {
     talking = false,
     peer_talking = false,
     seq = 0,
+    end_seq = nil,       -- seq of the peer's last END; older audio is stale
 }
 local counters = { tx_sent = 0, tx_busy = 0, collisions = 0, rtt_ms = nil }
 local pump_timer, floor_timer, keep_timer = nil, nil, nil
@@ -78,6 +79,17 @@ local function on_app(peer, payload)
             return
         end
         local seq = rd16(payload, 2)
+        -- Audio sent before the peer's END can arrive after it (the END
+        -- is sent twice and frames may be reordered). Accepting it would
+        -- mark the floor busy again for FLOOR_MS and flip the screen
+        -- back to "talking". The sender's seq keeps counting across
+        -- transmissions, so a new one is always newer than end_seq.
+        -- Only within 2 s of the END: late frames come within ms, and
+        -- a peer that rebooted restarts its seq from 0.
+        if st.end_seq and ez.system.millis() - st.end_at < 2000 then
+            local d = (seq - st.end_seq) & 0xFFFF
+            if d == 0 or d >= 0x8000 then return end
+        end
         local frame = payload:sub(4)
         ez.voice.rx_push(seq, frame)
         if capture and #capture < 400 then
@@ -93,6 +105,9 @@ local function on_app(peer, payload)
             floor_free()
         end)
     elseif t == T_END then
+        if #payload >= 3 then
+            st.end_seq, st.end_at = rd16(payload, 2), ez.system.millis()
+        end
         floor_free()
     elseif t == T_PING and #payload >= 5 then
         link.send(peer, link.APP_PTT, string.char(T_PONG) .. payload:sub(2, 5))
@@ -128,6 +143,7 @@ function M.open(pub_key_hex, cb)
     pub_key_hex = pub_key_hex:upper()
     if st.peer and st.peer ~= pub_key_hex then M.close() end
     st.peer = pub_key_hex
+    st.end_seq = nil
     if not link.hold("ptt") then
         if cb then cb(false, "radio") end
         return
