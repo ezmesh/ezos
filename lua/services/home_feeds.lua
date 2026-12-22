@@ -31,7 +31,8 @@ M.last_error = nil
 --- { fetched, start, lat, lon, hours = { {time, temp, code, precip, wind}, ... } }
 --- with nil for unknown values, or nil when malformed.
 --- @function decode_wx(bytes)
-function M.decode_wx(b)
+function M.decode_wx(bytes)
+    local b = bytes
     if type(b) ~= "string" or #b < HDR or b:byte(1) ~= 1 then return nil end
     local fetched, start, n, lat, lon = string.unpack("<I4I4Bi2i2", b, 2)
     if n > 24 or #b ~= HDR + n * HOUR then return nil end
