@@ -5,6 +5,8 @@
 #include "../../config.h"
 #include "../../audio/synth.h"
 #include "../../audio/mic.h"
+#include "../../audio/voice.h"
+#include "../../audio/adpcm.h"
 #include "bus_bindings.h"
 #include <Arduino.h>
 #include <driver/i2s_std.h>
@@ -42,7 +44,7 @@ static volatile uint8_t audioVolume = 100;  // 0-100 volume level
 // What the audio task should be doing each iteration.
 // `Off` parks the task; blocking play_wav/play_mp3/play_sample set this so
 // the task doesn't race the calling thread on the I2S bus.
-enum class AudioMode : uint8_t { Off = 0, Tone = 1, Sample = 2, Synth = 3 };
+enum class AudioMode : uint8_t { Off = 0, Tone = 1, Sample = 2, Synth = 3, Voice = 4 };
 static volatile AudioMode audioMode = AudioMode::Off;
 
 // `ensureAudioTask` exposed forward so synth bindings can hand off to
@@ -234,6 +236,13 @@ static void audioTask(void* param) {
             if (!synth::g.any_active()) {
                 audioMode = AudioMode::Off;
             }
+        } else if (mode == AudioMode::Voice) {
+            // Push-to-talk playback (audio/voice.cpp). render() returns
+            // false once the talk spurt has played out.
+            bool more = ezos::voice::render(samples, 256, SAMPLE_RATE, audioVolume);
+            size_t written;
+            i2sWrite(samples, sizeof(samples), &written, portMAX_DELAY);
+            if (!more && audioMode == AudioMode::Voice) audioMode = AudioMode::Off;
         } else {
             // Idle (or a beep between pulses). Poll every 10 ms while the
             // channel is still enabled or a mode is set; once Off with the
@@ -1406,6 +1415,186 @@ LUA_FUNCTION(l_audio_record_buffer) {
     return 1;
 }
 
+// ---- Voice (push-to-talk, #260) ----
+
+// @module ez.voice
+// @brief Live voice stream for push-to-talk
+// @description
+// Low-level halves of the push-to-talk path. Capture: tx_start() powers the
+// ES7210 mic codec up and buffers 16 kHz mono; tx_read() returns one IMA
+// ADPCM frame at a time. Playback: rx_push() decodes received frames into
+// a jitter buffer that the speaker task plays at 44.1 kHz. Transport and
+// encryption are up to the caller (services/ptt.lua uses the ESP-NOW
+// local link). Frame format: [predictor:2 LE][step index:1][4-bit codes,
+// low nibble first]; 640 samples (40 ms) = 323 bytes.
+// @end
+
+static uint32_t s_voice_tx_frames = 0;
+static ezos::adpcm::State s_voice_enc;
+
+// @lua ez.voice.tx_start(opts) -> boolean
+// @brief Power the mic up and start buffering 16 kHz audio
+// @description Fails while a recording runs or the mic is missing.
+// Call tx_stop() when the talk key is released: the codec is powered
+// down again there.
+// @param opts Optional table: gain_db (0..36, default 24), test_tone_hz
+// (replace mic samples with a sine, for automated tests)
+// @return true when capture started
+// @example
+// if ez.voice.tx_start({ gain_db = 24 }) then talking = true end
+// @end
+LUA_FUNCTION(l_voice_tx_start) {
+    ezos::mic::RecordOpts opts{16000, 16, 24};
+    uint16_t tone = 0;
+    if (lua_istable(L, 1)) {
+        lua_getfield(L, 1, "gain_db");
+        if (lua_isnumber(L, -1)) opts.gain_db = (uint8_t)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 1, "test_tone_hz");
+        if (lua_isnumber(L, -1)) tone = (uint16_t)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+    }
+    if (tone > 7900) tone = 7900;
+    s_voice_enc = ezos::adpcm::State{};
+    s_voice_tx_frames = 0;
+    lua_pushboolean(L, ezos::mic::stream_start(opts, tone));
+    return 1;
+}
+
+// @lua ez.voice.tx_read(samples) -> string|nil
+// @brief Encode the next frame of captured audio
+// @param samples Samples per frame, even, 2..1024 (default 640 = 40 ms)
+// @return ADPCM frame, or nil until enough audio is buffered
+// @example
+// local f = ez.voice.tx_read()
+// while f do send(f); f = ez.voice.tx_read() end
+// @end
+LUA_FUNCTION(l_voice_tx_read) {
+    lua_Integer n = luaL_optinteger(L, 1, 640);
+    if (n < 2 || n > 1024 || (n & 1)) return luaL_error(L, "samples: even, 2..1024");
+    static int16_t pcm[1024];
+    static uint8_t out[3 + 512];
+    if (!ezos::mic::stream_read(pcm, (size_t)n)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    size_t len = ezos::adpcm::encode(s_voice_enc, pcm, (size_t)n, out);
+    s_voice_tx_frames++;
+    lua_pushlstring(L, (const char*)out, len);
+    return 1;
+}
+
+// @lua ez.voice.tx_stop()
+// @brief Stop capture and power the mic codec down
+// @example
+// ez.voice.tx_stop()
+// @end
+LUA_FUNCTION(l_voice_tx_stop) {
+    ezos::mic::stream_stop();
+    return 0;
+}
+
+// @lua ez.voice.rx_push(seq, frame) -> boolean
+// @brief Queue a received frame for playback
+// @description Decodes into the jitter buffer and starts the speaker task.
+// Playback begins once 160 ms is buffered. Frames older than the last one
+// are dropped; gaps of up to 4 frames are filled with silence.
+// @param seq Sender's 16-bit frame counter
+// @param frame ADPCM frame from tx_read()
+// @return false when the frame was dropped (late or malformed)
+// @example
+// ez.voice.rx_push(seq, payload:sub(4))
+// @end
+LUA_FUNCTION(l_voice_rx_push) {
+    lua_Integer seq = luaL_checkinteger(L, 1);
+    size_t len = 0;
+    const char* f = luaL_checklstring(L, 2, &len);
+    bool ok = ezos::voice::push_frame((uint16_t)seq, (const uint8_t*)f, len);
+    if (ok && audioMode != AudioMode::Voice) {
+        ensureAudioTask();
+        audioMode = AudioMode::Voice;
+        audioKick();
+    }
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+// @lua ez.voice.rx_end()
+// @brief The talker released: play out the buffer, then stop
+// @example
+// ez.voice.rx_end()
+// @end
+LUA_FUNCTION(l_voice_rx_end) {
+    ezos::voice::end_spurt();
+    return 0;
+}
+
+// @lua ez.voice.rx_reset()
+// @brief Drop buffered audio and stop playback now
+// @example
+// ez.voice.rx_reset()
+// @end
+LUA_FUNCTION(l_voice_rx_reset) {
+    ezos::voice::reset();
+    return 0;
+}
+
+// @lua ez.voice.stats(reset) -> table
+// @brief Stream counters
+// @param reset Optional; true clears the receive counters after reading
+// @return {rx_frames, lost, late, underruns, dropped_ms, buffered_ms,
+// playing, tx_active, tx_frames, tx_overruns}
+// @example
+// local s = ez.voice.stats()
+// print(s.lost, s.underruns)
+// @end
+LUA_FUNCTION(l_voice_stats) {
+    auto s = ezos::voice::stats();
+    if (lua_toboolean(L, 1)) ezos::voice::reset_stats();
+    lua_createtable(L, 0, 10);
+    lua_pushinteger(L, s.frames);      lua_setfield(L, -2, "rx_frames");
+    lua_pushinteger(L, s.lost);        lua_setfield(L, -2, "lost");
+    lua_pushinteger(L, s.late);        lua_setfield(L, -2, "late");
+    lua_pushinteger(L, s.underruns);   lua_setfield(L, -2, "underruns");
+    lua_pushinteger(L, s.dropped_ms);  lua_setfield(L, -2, "dropped_ms");
+    lua_pushinteger(L, s.buffered_ms); lua_setfield(L, -2, "buffered_ms");
+    lua_pushboolean(L, s.playing);     lua_setfield(L, -2, "playing");
+    lua_pushboolean(L, ezos::mic::stream_active()); lua_setfield(L, -2, "tx_active");
+    lua_pushinteger(L, s_voice_tx_frames); lua_setfield(L, -2, "tx_frames");
+    lua_pushinteger(L, ezos::mic::stream_overruns()); lua_setfield(L, -2, "tx_overruns");
+    return 1;
+}
+
+// @lua ez.voice.decode(frame) -> string|nil
+// @brief Decode one ADPCM frame to 16-bit little-endian PCM
+// @description For tests and analysis; playback goes through rx_push().
+// @param frame ADPCM frame
+// @return PCM bytes, or nil when malformed
+// @example
+// local pcm = ez.voice.decode(frame)
+// @end
+LUA_FUNCTION(l_voice_decode) {
+    size_t len = 0;
+    const char* f = luaL_checklstring(L, 1, &len);
+    static int16_t pcm[2048];
+    size_t n = ezos::adpcm::decode((const uint8_t*)f, len, pcm, 2048);
+    if (!n) { lua_pushnil(L); return 1; }
+    lua_pushlstring(L, (const char*)pcm, n * 2);
+    return 1;
+}
+
+static const luaL_Reg voice_funcs[] = {
+    {"tx_start", l_voice_tx_start},
+    {"tx_read",  l_voice_tx_read},
+    {"tx_stop",  l_voice_tx_stop},
+    {"rx_push",  l_voice_rx_push},
+    {"rx_end",   l_voice_rx_end},
+    {"rx_reset", l_voice_rx_reset},
+    {"stats",    l_voice_stats},
+    {"decode",   l_voice_decode},
+    {nullptr, nullptr}
+};
+
 // Function table for ez.audio
 static const luaL_Reg audio_funcs[] = {
     {"play",          l_audio_play},
@@ -1435,6 +1624,7 @@ static const luaL_Reg audio_funcs[] = {
 // Register the audio module
 void registerAudioModule(lua_State* L) {
     lua_register_module(L, "audio", audio_funcs);
+    lua_register_module(L, "voice", voice_funcs);
 
     // The ES7210 mic codec idles in its power-on state until something
     // records; power it down now (every recording ends the same way).

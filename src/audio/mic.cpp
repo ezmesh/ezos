@@ -417,7 +417,7 @@ static void capture_task(void* arg) {
 }
 
 MicSession* start_recording(const char* wav_path, const RecordOpts& opts) {
-    if (g_session) {
+    if (g_session || rxChan) {
         LOG("Mic", "start_recording: already active");
         return nullptr;
     }
@@ -514,7 +514,7 @@ bool stop_recording(MicSession* sess, uint32_t* out_bytes_written) {
 
 int16_t* capture_buffer(uint32_t duration_ms, const RecordOpts& opts,
                         size_t* out_size) {
-    if (g_session) {
+    if (g_session || rxChan) {
         LOG("Mic", "capture_buffer: session already active");
         return nullptr;
     }
@@ -557,6 +557,105 @@ int16_t* capture_buffer(uint32_t duration_ms, const RecordOpts& opts,
     i2s_rx_uninstall();
     if (out_size) *out_size = mono_written;
     return mono;
+}
+
+// ---- Live stream ------------------------------------------------------
+
+namespace {
+constexpr size_t kStreamCap = 16000;        // samples (1 s at 16 kHz)
+int16_t* s_ring = nullptr;                  // PSRAM
+volatile size_t s_head = 0, s_tail = 0;     // head = write, tail = read
+volatile uint32_t s_overruns = 0;
+volatile bool s_stream_stop = false;
+TaskHandle_t s_stream_task = nullptr;
+SemaphoreHandle_t s_stream_done = nullptr;
+portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+uint16_t s_tone_hz = 0;
+
+void stream_task(void*) {
+    constexpr size_t kBufBytes = 1024;
+    uint8_t* buf = (uint8_t*)heap_caps_malloc(kBufBytes, MALLOC_CAP_DMA);
+    // Same warm-up as capture_task: the first ~60 ms are DMA zeros and
+    // codec start-up.
+    size_t warmup = 16000 * 6 / 100;
+    uint32_t phase = 0;   // tone phase in 1/65536 cycles
+    uint32_t inc = ((uint32_t)s_tone_hz << 16) / 16000;
+    while (buf && !s_stream_stop) {
+        size_t got = 0;
+        if (i2s_channel_read(rxChan, buf, kBufBytes, &got, pdMS_TO_TICKS(100)) != ESP_OK
+            || got < 4) continue;
+        int16_t* s16 = reinterpret_cast<int16_t*>(buf);
+        size_t frames = got / 4;
+        for (size_t f = 0; f < frames; ++f) {
+            if (warmup) { --warmup; continue; }
+            int16_t v = s16[f * 2];
+            if (inc) {
+                v = (int16_t)(8000.0f * sinf((float)phase * (2.0f * (float)M_PI / 65536.0f)));
+                phase = (phase + inc) & 0xFFFF;
+            }
+            portENTER_CRITICAL(&s_mux);
+            size_t next = (s_head + 1) % kStreamCap;
+            if (next == s_tail) {
+                s_overruns = s_overruns + 1;
+            } else {
+                s_ring[s_head] = v;
+                s_head = next;
+            }
+            portEXIT_CRITICAL(&s_mux);
+        }
+    }
+    free(buf);
+    xSemaphoreGive(s_stream_done);
+    vTaskDelete(nullptr);
+}
+}  // namespace
+
+bool stream_active() { return s_stream_task != nullptr; }
+uint32_t stream_overruns() { return s_overruns; }
+
+bool stream_start(const RecordOpts& opts, uint16_t tone_hz) {
+    if (g_session || s_stream_task || rxChan) return false;
+    if (!probe()) return false;
+    if (!s_ring) s_ring = (int16_t*)ps_malloc(kStreamCap * sizeof(int16_t));
+    if (!s_ring) return false;
+    if (!s_stream_done) s_stream_done = xSemaphoreCreateBinary();
+    if (!codec_init(opts.sample_rate, opts.gain_db)) { codec_power_down(); return false; }
+    if (!i2s_rx_install(opts.sample_rate)) { codec_power_down(); return false; }
+    s_head = s_tail = 0;
+    s_overruns = 0;
+    s_stream_stop = false;
+    s_tone_hz = tone_hz;
+    if (xTaskCreatePinnedToCore(stream_task, "mic_strm", 3072, nullptr, 4,
+                                &s_stream_task, 1) != pdPASS) {
+        s_stream_task = nullptr;
+        i2s_rx_uninstall();
+        return false;
+    }
+    return true;
+}
+
+bool stream_read(int16_t* out, size_t n) {
+    if (!s_ring) return false;
+    bool ok = false;
+    portENTER_CRITICAL(&s_mux);
+    size_t avail = (s_head + kStreamCap - s_tail) % kStreamCap;
+    if (avail >= n) {
+        for (size_t i = 0; i < n; ++i) {
+            out[i] = s_ring[s_tail];
+            s_tail = (s_tail + 1) % kStreamCap;
+        }
+        ok = true;
+    }
+    portEXIT_CRITICAL(&s_mux);
+    return ok;
+}
+
+void stream_stop() {
+    if (!s_stream_task) return;
+    s_stream_stop = true;
+    xSemaphoreTake(s_stream_done, portMAX_DELAY);
+    s_stream_task = nullptr;
+    i2s_rx_uninstall();   // also powers the codec down
 }
 
 }  // namespace mic
