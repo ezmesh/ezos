@@ -12,7 +12,8 @@ the same keys as the Nearby link, so only that contact can listen.
    to swap contacts first.
 2. "Ready" means the link is up.
 3. Hold the mic key (bottom left, marked 0) or Space while you speak.
-   The screen shows TALKING. Release to listen.
+   The screen shows TALKING. Release to listen. If your thumb slips
+   off the key for less than half a second, the transmission continues.
 4. Enter switches talking on and off without holding a key.
 5. Back closes the session.
 

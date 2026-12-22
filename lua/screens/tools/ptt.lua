@@ -27,18 +27,34 @@ local function open(self, c)
     end)
 end
 
+-- Time the talk key may be up before the transmission ends. A thumb
+-- that slips off the key for a moment, or a single missed matrix scan,
+-- then continues the same transmission instead of sending END and
+-- starting a new one (which also flips the listener's screen between
+-- "talking" and "Ready").
+local RELEASE_GRACE_MS = 400
+
 -- Hold-to-talk: polled because the keyboard sends no release events.
 -- "0" is the mic key (matrix 0,6), " " the space bar.
 function S:update()
     if not self._state or not self._state.peer then return end
     local held = ez.keyboard.is_held("0") or ez.keyboard.is_held(" ")
-    if held and not self._key_talk then
-        self._key_talk = true
-        local ok, err = ptt.talk_start()
-        if not ok then self:set_state({ status = "Cannot talk: " .. tostring(err) }) end
-    elseif not held and self._key_talk then
-        self._key_talk = false
-        if not self._latched then ptt.talk_stop() end
+    if held then
+        self._release_at = nil
+        if not self._key_talk then
+            self._key_talk = true
+            local ok, err = ptt.talk_start()
+            if not ok then self:set_state({ status = "Cannot talk: " .. tostring(err) }) end
+        end
+    elseif self._key_talk then
+        local now = ez.system.millis()
+        if not self._release_at then
+            self._release_at = now + RELEASE_GRACE_MS
+        elseif now - self._release_at >= 0 then
+            self._release_at = nil
+            self._key_talk = false
+            if not self._latched then ptt.talk_stop() end
+        end
     end
 end
 
