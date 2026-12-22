@@ -218,7 +218,7 @@ def read_folder_baseline(path: str):
     return base
 
 
-LUA_DETAIL = ("screens/tools/", "services/")  # folders listed module by module
+LUA_DETAIL = ("screens/", "services/")  # folders listed module by module
 
 
 def lua_section(mods, docs, base, depth=2, top=10, detail=LUA_DETAIL):
