@@ -167,6 +167,14 @@ jobs:
           cp .pio/build/t-deck-plus/bootloader.bin  artifacts/bootloader.bin
           cp .pio/build/t-deck-plus/partitions.bin  artifacts/partitions.bin
 
+      # One row per test build for the size history (size-history.csv on
+      # the rolling-test release; the publish job appends it there).
+      - name: Size history row
+        run: |
+          python tools/size/size_report.py --env t-deck-plus \
+            --out "$RUNNER_TEMP/size.md" --history artifacts/size-row.csv
+          cat "$RUNNER_TEMP/size.md" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Stage release artifacts
         run: |
           mkdir -p artifacts
@@ -336,7 +344,19 @@ jobs:
           # device reading a half-updated release sees either the old
           # manifest or a new manifest whose SHA-256 rejects a stale
           # binary -- never an accepted mismatch.
+          # Append this build's row to the size history (header kept
+          # from the existing file; a missing asset starts a new one).
+          if [ -f artifacts/size-row.csv ]; then
+            if gh release download "$TAG" -p size-history.csv -D "$RUNNER_TEMP/hist" 2>/dev/null; then
+              cp "$RUNNER_TEMP/hist/size-history.csv" artifacts/size-history.csv
+              tail -n 1 artifacts/size-row.csv >> artifacts/size-history.csv
+            else
+              cp artifacts/size-row.csv artifacts/size-history.csv
+            fi
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
+            [ -f artifacts/size-history.csv ] && gh release upload "$TAG" --clobber artifacts/size-history.csv
             gh release upload "$TAG" --clobber \
               artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json
             gh release upload "$TAG" --clobber \

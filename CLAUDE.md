@@ -972,6 +972,17 @@ with WiFi up. Where things live:
   `mbedtls_strerror` returns only the numeric code). Keep
   `ESP_ERR_TO_NAME_LOOKUP` (OTA errors shown to the user use
   `esp_err_to_name`) and assertion level 2 (panic output keeps file/line).
+- Flash usage report: `python tools/size/size_report.py --env t-deck-plus`
+  (after `pio run`) writes `docs/size/flash-usage.md`: partitions, the app
+  image split into parts (embedded Lua, WiFi, BT, fonts, ...) with % of
+  image / slot and a delta against the previous report, free slot space
+  and static RAM. Parts come from the linker map's input sections, plus
+  `SYMBOL_RULES` (nm) for things like fonts that sit inside a C++ object.
+  The `size-report` skill (`.claude/skills/size-report/`) regenerates and
+  commits it on PRs that touch firmware. CI: pr-build fails above 90% of
+  the 4 MB app slot and warns on > 50 KB growth (job summary has the
+  report); every test build appends a row to `size-history.csv` on the
+  `rolling-test` release.
 - Object-file sizes are misleading: `mic.cpp.o` is ~330 KB on disk
   but almost all DWARF debug info; use `xtensa-esp32s3-elf-nm -S
   --size-sort` on `firmware.elf` for real flash/RAM footprints.
