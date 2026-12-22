@@ -99,30 +99,6 @@ int main() {
         CHECK(decide("0.2.0", "fedcba9", "", m) == Decision::kUnknown);
         CHECK(decide("garbage", "fedcba9", "", m) == Decision::kUnknown);
     }
-    // Compressed copy: optional, and any bad z field drops all three.
-    {
-        const std::string z = std::string("\"home_z_sha256\":\"") + kHash +
-            "\",\"home_z_size\":812000,\"home_z_url\":\"https://x/home-firmware.bin.zz\",";
-        std::string j = manifest("0.2.0", "", z);
-        Manifest m;
-        const char* err = nullptr;
-        CHECK(parseManifest(j.data(), j.size(), m, err));
-        CHECK(m.zUrl == "https://x/home-firmware.bin.zz");
-        CHECK(m.zSize == 812000);
-        CHECK(m.zSha256 == kHash);
-        j = manifest("0.2.0", "");
-        CHECK(parseManifest(j.data(), j.size(), m, err));
-        CHECK(m.zUrl.empty() && m.zSize == 0);
-        std::string bad = manifest("0.2.0", "", z);
-        bad.replace(bad.find("https://x/home-firmware.bin.zz"), 8, "http://");
-        CHECK(parseManifest(bad.data(), bad.size(), m, err));
-        CHECK(m.zUrl.empty());
-        bad = manifest("0.2.0", "", z);
-        bad.replace(bad.find("812000"), 6, "9999999");
-        CHECK(parseManifest(bad.data(), bad.size(), m, err));
-        CHECK(m.zUrl.empty());
-        CHECK(m.homeUrl.size() > 0);
-    }
     if (g_fail) {
         std::printf("home_ota: %d failure(s)\n", g_fail);
         return 1;

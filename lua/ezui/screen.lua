@@ -394,47 +394,6 @@ function screen.content_area(inst)
     return 0, top, theme.SCREEN_W, theme.SCREEN_H - top
 end
 
--- USB host plug detection (issue #326). ez.system.usb_connected() is
--- true while a host sends USB start-of-frame packets, so this sees a
--- computer or powered hub but not a plain wall charger (the T-Deck Plus
--- has no VBUS sense pin). Polled every USB_POLL_MS; a new state must be
--- seen on two polls in a row before it counts, so a single missed SOF
--- window (e.g. right after a light-sleep wake) does not flap. Plugging
--- in wakes the idle ladder like a key press; unplugging only posts the
--- bus event.
-local USB_POLL_MS = 400
-screen._usb_state = nil      -- last confirmed state, nil until first poll
-screen._usb_pending = nil    -- candidate new state awaiting confirmation
-screen._usb_last = 0
-
-local function usb_tick(now)
-    if not ez.system.usb_connected then return end
-    if now - screen._usb_last < USB_POLL_MS then return end
-    screen._usb_last = now
-    local cur = ez.system.usb_connected() and true or false
-    if screen._usb_state == nil then
-        screen._usb_state = cur
-        return
-    end
-    if cur == screen._usb_state then
-        screen._usb_pending = nil
-        return
-    end
-    if screen._usb_pending ~= cur then
-        screen._usb_pending = cur
-        return
-    end
-    screen._usb_pending = nil
-    screen._usb_state = cur
-    if ez.bus and ez.bus.post then
-        ez.bus.post("power/usb_changed", { connected = cur, host = true })
-    end
-    -- Showing the screen is allowed while input is locked: notify_input
-    -- only restores the backlight and dismisses the screensaver, it
-    -- does not deliver any input to the screen.
-    if cur then screen.notify_input() end
-end
-
 --- Update status.
 --- @function update_status()
 function screen.update_status()
@@ -1392,7 +1351,6 @@ function screen.update()
     end
 
     kb_light_tick(ez.system.millis())
-    usb_tick(ez.system.millis())
 
     -- Refresh global status bar state (throttled internally)
     screen.update_status()

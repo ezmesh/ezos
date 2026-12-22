@@ -177,17 +177,6 @@ bool parseManifest(const char* json, size_t len, Manifest& m, const char*& err) 
         err = "home_size";
         return false;
     }
-    // The compressed copy is optional: any bad z field drops all three so
-    // the node falls back to the plain image instead of failing.
-    std::string zUrl, zSha;
-    uint32_t zSize = 0;
-    if (jsonString(json, len, "home_z_url", zUrl) && zUrl.compare(0, 8, "https://") == 0
-        && zUrl.size() <= 300 && jsonString(json, len, "home_z_sha256", zSha) && isHex(zSha, 64)
-        && jsonUint(json, len, "home_z_size", zSize) && zSize >= 64 && zSize <= kMaxImageSize) {
-        m.zUrl = zUrl;
-        m.zSha256 = zSha;
-        m.zSize = zSize;
-    }
     err = nullptr;
     return true;
 }

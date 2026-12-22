@@ -5,7 +5,6 @@
 #include <Preferences.h>
 #include <Ed25519.h>
 #include <esp_ota_ops.h>
-#include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -16,7 +15,6 @@
 #include "admin_proto.h"
 #include "home_config.h"
 #include "ota_manifest.h"
-#include "ota_zstream.h"
 
 // Arduino's initArduino() confirms a PENDING_VERIFY image straight away
 // unless this returns true; loop() confirms it after a health check.
@@ -53,19 +51,6 @@ bool g_rolledBack = false;
 uint32_t g_rebootAt = 0;
 uint32_t g_lastAuto = 0;
 bool g_autoDone = false;
-// Result of the last download ("z,9.8s,52k": path, time, free internal
-// heap low-water), kept in NVS so it is still readable after the reboot.
-String g_lastDl;
-
-// Compressed download (home_z_*). The inflater needs ZStream::workBytes()
-// (~43 KB) of internal RAM on top of TLS; it is only used when at least
-// kTlsReserve stays free after allocating it, and the snapshot copies
-// (another ~43 KB) only when that still holds after them too. Otherwise
-// the node downloads home_bin_url as before.
-constexpr size_t kTlsReserve = 60 * 1024;
-// A snapshot every 64 KB of compressed data: a dropped connection costs
-// at most that much again.
-constexpr uint32_t kSnapEvery = 64 * 1024;
 
 struct Job {
     String channel;
@@ -183,14 +168,10 @@ void hexOf(const uint8_t* d, size_t n, char* out) {
     out[n * 2] = 0;
 }
 
-bool saveString(const char* key, const String& v);
-
-size_t freeInternal() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL); }
-
-// Streams the uncompressed image into the next ota slot. Resumes dropped
-// transfers with an HTTP Range request (or by skipping bytes if the
-// server ignores it) and checks the SHA-256 of the full stream.
-bool downloadPlain(const Manifest& m, String& err, size_t& heapMin) {
+// Streams the image into the next ota slot. Resumes dropped transfers
+// with an HTTP Range request (or by skipping bytes if the server ignores
+// it) and checks the SHA-256 of the full stream.
+bool download(const Manifest& m, String& err) {
     const esp_partition_t* part = esp_ota_get_next_update_partition(nullptr);
     if (!part) { err = "no ota slot"; return false; }
     if (m.homeSize > part->size) { err = "image too big"; return false; }
@@ -257,8 +238,6 @@ bool downloadPlain(const Manifest& m, String& err, size_t& heapMin) {
             sha.update(p, r);
             done += r;
             g_progress = (int)((uint64_t)done * 100 / m.homeSize);
-            size_t f = freeInternal();
-            if (f < heapMin) heapMin = f;
         }
         http.end();
         if (done >= m.homeSize) ok = true;
@@ -283,222 +262,6 @@ out:
     if (esp_ota_end(h) != ESP_OK) { err = "image invalid"; return false; }
     if (esp_ota_set_boot_partition(part) != ESP_OK) { err = "set boot"; return false; }
     Serial.printf("ota: wrote %lu bytes to %s\n", (unsigned long)done, part->label);
-    return true;
-}
-
-struct ZSink {
-    esp_ota_handle_t h;
-    ezcrypto::Sha256* sha;
-    bool failed;
-};
-
-// Writes inflated bytes at their image offset. After a resume the bytes
-// from the snapshot on are written again with the same contents.
-bool zSinkWrite(void* ctx, uint32_t off, const uint8_t* p, size_t n) {
-    ZSink* z = (ZSink*)ctx;
-    if (esp_ota_write_with_offset(z->h, p, n, off) != ESP_OK) {
-        z->failed = true;
-        return false;
-    }
-    z->sha->update(p, n);
-    return true;
-}
-
-// First byte of a "bytes <first>-<last>/<total>" Content-Range, or -1.
-long rangeStart(const String& v) {
-    unsigned long a = 0, b = 0, t = 0;
-    if (sscanf(v.c_str(), "bytes %lu-%lu/%lu", &a, &b, &t) != 3) return -1;
-    return (long)a;
-}
-
-// Streams home-firmware.bin.zz, inflating into the next ota slot with the
-// ROM tinfl. Returns false with `fatal` set when the slot itself failed
-// (no point falling back); any other failure lets the caller fall back to
-// the uncompressed image. See ota_zstream.h for how resume works.
-bool downloadZ(const Manifest& m, String& err, bool& fatal, size_t& heapMin, bool& snaps) {
-    fatal = false;
-    snaps = false;
-    const esp_partition_t* part = esp_ota_get_next_update_partition(nullptr);
-    if (!part) { err = "no ota slot"; fatal = true; return false; }
-    if (m.homeSize > part->size) { err = "image too big"; fatal = true; return false; }
-
-    ZStream zs;
-    if (!zs.alloc()) { err = "z: no memory"; return false; }
-    if (freeInternal() < kTlsReserve) {
-        err = "z: low memory (" + String(freeInternal() / 1024) + "k free)";
-        return false;
-    }
-    if (zs.allocSnapshot()) {
-        if (freeInternal() < kTlsReserve) {
-            zs.release();
-            if (!zs.alloc()) { err = "z: no memory"; return false; }
-        } else {
-            snaps = true;
-        }
-    }
-    const size_t kBuf = 2048;
-    uint8_t* buf = (uint8_t*)malloc(kBuf);
-    if (!buf) { err = "z: no memory"; return false; }
-    Serial.printf("ota: compressed %lu -> %lu bytes, free=%u snapshots=%d\n",
-                  (unsigned long)m.zSize, (unsigned long)m.homeSize, (unsigned)freeInternal(),
-                  snaps ? 1 : 0);
-
-    esp_ota_handle_t h = 0;
-    if (esp_ota_begin(part, m.homeSize, &h) != ESP_OK) {
-        free(buf);
-        err = "ota begin";
-        fatal = true;
-        return false;
-    }
-    ezcrypto::Sha256 shaZ, shaImg, snapZ, snapImg;
-    ZSink sink{h, &shaImg, false};
-    bool ok = false;
-    bool started = false;
-    for (int attempt = 0; attempt < kMaxAttempts && !ok && !fatal; attempt++) {
-        if (attempt > 0) vTaskDelay(pdMS_TO_TICKS(2000 * attempt));
-        // Rewind to the snapshot, or start over when there is none.
-        if (started && zs.hasSnapshot() && shaZ.copyFrom(snapZ) && shaImg.copyFrom(snapImg)
-            && zs.restore()) {
-            Serial.printf("ota: resume at %lu (attempt %d)\n", (unsigned long)zs.zOffset(), attempt + 1);
-        } else {
-            if (started) Serial.printf("ota: restart from 0 (attempt %d)\n", attempt + 1);
-            zs.reset(m.homeSize);
-            shaZ.abort();
-            shaImg.abort();
-            shaZ.begin();
-            shaImg.begin();
-            started = true;
-        }
-        if (!homecfg::wifiConnected()) { err = "wifi down"; continue; }
-        NetworkClientSecure client;
-        client.setInsecure();
-        HTTPClient http;
-        http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-        http.setTimeout(15000);
-        const char* hdrs[] = {"Content-Range"};
-        http.collectHeaders(hdrs, 1);
-        if (!http.begin(client, m.zUrl.c_str())) { err = "http begin"; continue; }
-        uint32_t from = zs.zOffset();
-        if (from > 0) http.addHeader("Range", "bytes=" + String(from) + "-");
-        int code = http.GET();
-        size_t f = freeInternal();
-        if (f < heapMin) heapMin = f;
-        if (from > 0 && code == 206 && rangeStart(http.header("Content-Range")) != (long)from) {
-            // A resume we cannot line up: retry from 0.
-            zs.dropSnapshot();
-            err = "bad range";
-            http.end();
-            continue;
-        }
-        if (from > 0 && code == 200) {
-            // Server ignored Range: take the whole stream from byte 0.
-            zs.reset(m.homeSize);
-            shaZ.abort();
-            shaImg.abort();
-            shaZ.begin();
-            shaImg.begin();
-        } else if (!(code == 200 && from == 0) && !(code == 206 && from > 0)) {
-            err = "http " + String(code);
-            http.end();
-            continue;
-        }
-        NetworkClient* s = http.getStreamPtr();
-        uint32_t last = millis();
-        err = "stalled";
-        while (zs.zOffset() < m.zSize && millis() - last < kIdleTimeoutMs) {
-            int n = s->available();
-            if (n <= 0) {
-                if (!s->connected()) break;
-                vTaskDelay(pdMS_TO_TICKS(5));
-                continue;
-            }
-            uint32_t want = m.zSize - zs.zOffset();
-            if ((uint32_t)n > want) n = want;
-            if ((size_t)n > kBuf) n = kBuf;
-            int r = s->read(buf, n);
-            if (r <= 0) continue;
-            last = millis();
-            shaZ.update(buf, r);
-            ZStream::Result res = zs.feed(buf, r, zSinkWrite, &sink);
-            if (res == ZStream::Result::kSinkFailed) { err = "flash write"; fatal = true; break; }
-            if (res == ZStream::Result::kCorrupt) { err = "inflate"; break; }
-            if (res == ZStream::Result::kTrailing || res == ZStream::Result::kTooLong) {
-                err = "z: size";
-                break;
-            }
-            g_progress = (int)((uint64_t)zs.outOffset() * 100 / m.homeSize);
-            f = freeInternal();
-            if (f < heapMin) heapMin = f;
-            if (res == ZStream::Result::kDone) { ok = true; break; }
-            if (snaps && zs.zOffset() - zs.snapshotZOffset() >= kSnapEvery) {
-                if (snapZ.copyFrom(shaZ) && snapImg.copyFrom(shaImg)) zs.snapshot();
-                else zs.dropSnapshot();
-            }
-        }
-        http.end();
-        if (err == "z: size") break;  // a resend will not change the file
-    }
-    free(buf);
-    snapZ.abort();
-    snapImg.abort();
-    uint8_t digest[32];
-    char hex[65];
-    if (ok && (zs.zOffset() != m.zSize || zs.outOffset() != m.homeSize)) { err = "z: size"; ok = false; }
-    if (ok) {
-        shaZ.finish(digest);
-        hexOf(digest, 32, hex);
-        if (m.zSha256 != hex) { err = "z: sha256 mismatch"; ok = false; }
-    } else {
-        shaZ.abort();
-    }
-    if (ok) {
-        shaImg.finish(digest);
-        hexOf(digest, 32, hex);
-        if (m.homeSha256 != hex) { err = "sha256 mismatch"; ok = false; }
-    } else {
-        shaImg.abort();
-    }
-    if (!ok) {
-        esp_ota_abort(h);
-        return false;
-    }
-    if (esp_ota_end(h) != ESP_OK) { err = "image invalid"; return false; }
-    if (esp_ota_set_boot_partition(part) != ESP_OK) { err = "set boot"; fatal = true; return false; }
-    Serial.printf("ota: wrote %lu bytes to %s\n", (unsigned long)m.homeSize, part->label);
-    return true;
-}
-
-// Compressed image first when the manifest has one; on any failure other
-// than a broken ota slot, the uncompressed image. Records the outcome in
-// g_lastDl / NVS "ota_last".
-bool download(const Manifest& m, String& err) {
-    uint32_t t0 = millis();
-    size_t heapMin = freeInternal();
-    bool ok = false;
-    const char* path = "bin";
-    if (m.zUrl.size()) {
-        bool fatal = false, snaps = false;
-        ok = downloadZ(m, err, fatal, heapMin, snaps);
-        if (ok) {
-            path = snaps ? "z" : "z0";  // z0: compressed without resume snapshots
-        } else if (fatal) {
-            return false;
-        } else {
-            Serial.printf("ota: compressed download failed (%s), using home_bin_url\n", err.c_str());
-        }
-    }
-    if (!ok) ok = downloadPlain(m, err, heapMin);
-    if (!ok) return false;
-    // The since-boot minimum also covers TLS handshakes inside GET.
-    size_t bootMin = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
-    uint32_t ms = millis() - t0;
-    char line[40];
-    snprintf(line, sizeof(line), "%s,%lu.%lus,%uk", path, (unsigned long)(ms / 1000),
-             (unsigned long)(ms % 1000 / 100), (unsigned)(heapMin / 1024));
-    Serial.printf("ota: download %s, heap low %u (since boot %u)\n", line, (unsigned)heapMin,
-                  (unsigned)bootMin);
-    g_lastDl = line;
-    saveString("ota_last", g_lastDl);
     return true;
 }
 
@@ -628,7 +391,6 @@ void begin(bool meshOk) {
         String c = p.getString("ota_ch", "test");
         if (validChannel(c)) g_channel = c;
         g_auto = p.getString("ota_auto", "0") == "1";
-        g_lastDl = p.getString("ota_last", "");
         p.end();
     }
     const esp_partition_t* run = esp_ota_get_running_partition();
@@ -712,7 +474,6 @@ String statusText() {
     xSemaphoreGive(g_lock);
     if (g_rolledBack) s += " rb=1";
     if (g_auto) s += " auto=1";
-    if (g_lastDl.length() && err.length() == 0) s += " last=" + g_lastDl;
     if (err.length()) s += " err=" + err;
     return s;
 }
