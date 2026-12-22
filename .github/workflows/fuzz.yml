@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [packet, advert, node_store, remote, remote_wifi, rle, datagram, lua_bindings]
+        target: [packet, advert, node_store, remote, remote_wifi, rle, datagram, meshtastic, lua_bindings]
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '600' }}
     timeout-minutes: 45

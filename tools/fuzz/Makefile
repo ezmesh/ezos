@@ -3,7 +3,7 @@ CXX := $(or $(FUZZ_CXX),clang++)
 ROOT := ../..
 CPPFLAGS := -Ishims -I$(ROOT)/src
 CXXFLAGS := -std=c++17 -g -O1 -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Wall -Wextra
-TARGETS := packet advert node_store remote remote_wifi rle datagram lua_bindings
+TARGETS := packet advert node_store remote remote_wifi rle datagram meshtastic lua_bindings
 BINS := $(addprefix build/fuzz_,$(TARGETS))
 
 # Lua bindings target: real Lua VM + ArduinoJson from the PlatformIO library
@@ -30,6 +30,8 @@ build/fuzz_remote: fuzz_remote.cpp | build
 build/fuzz_remote_wifi: fuzz_remote_wifi.cpp $(ROOT)/src/remote/wifi_proto.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
 build/fuzz_datagram: fuzz_datagram.cpp $(ROOT)/src/mesh/datagram.cpp | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
+build/fuzz_meshtastic: fuzz_meshtastic.cpp $(ROOT)/src/mesh/meshtastic_wire.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
 build/fuzz_rle: fuzz_rle.cpp $(ROOT)/src/util/rle.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
