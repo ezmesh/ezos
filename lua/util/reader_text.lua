@@ -59,12 +59,25 @@ function M.prev_start(window, window_start)
     return window_start + M.skip_partial(window)
 end
 
---- Text safe for the bitmap fonts: CR dropped, tab -> four spaces, every
---- line passed through util.charset (typographic characters mapped to
---- ASCII, other non-ASCII to "?"). Line breaks are kept.
+-- Latin-1 letters U+00C0..U+00FF folded to ASCII (one entry per code
+-- point; "x" and "/" are the multiplication and division signs). Books in
+-- Dutch, German, French or Spanish stay readable instead of showing "?".
+local LATIN1 = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"
+local FOLD = { ["\195\134"] = "AE", ["\195\166"] = "ae", ["\195\159"] = "ss",
+               ["\197\146"] = "OE", ["\197\147"] = "oe" }
+for i = 0, 63 do
+    local seq = "\195" .. string.char(0x80 + i)
+    FOLD[seq] = FOLD[seq] or LATIN1:sub(i + 1, i + 1)
+end
+
+--- Text safe for the bitmap fonts: CR dropped, tab -> four spaces, Latin-1
+--- accented letters folded to their base letter, every line then passed
+--- through util.charset (typographic characters mapped to ASCII, other
+--- non-ASCII to "?"). Line breaks are kept.
 --- @function sanitize(s)
 function M.sanitize(s)
     s = s:gsub("\r", ""):gsub("\t", "    ")
+    s = s:gsub("[\195\197][\128-\191]", FOLD)
     return (s:gsub("[^\n]+", charset.ascii))
 end
 
