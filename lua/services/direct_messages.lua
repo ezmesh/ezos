@@ -120,6 +120,26 @@ local SAVE_DELAY = 2000       -- Debounce: write at most every 2 seconds
 -- so we hold the TXT_MSG back until the rebroadcast cycle has settled.
 local POST_ADVERT_WAIT_MS = 2500
 
+-- Auto-adverts (first-contact DMs and their retries) are FLOOD adverts that
+-- every repeater re-broadcasts. A burst of DMs to a peer that has not yet
+-- proven it knows us used to send one per message and per retry; one
+-- advert per this interval is enough to teach the peer our key.
+local AUTO_ADVERT_MIN_GAP_MS = 60000
+local last_auto_advert_ms = nil
+
+-- Sends an auto-advert unless one went out within AUTO_ADVERT_MIN_GAP_MS.
+-- Returns true when an advert was queued, so the caller waits for it.
+local function auto_advert()
+    if not ez.mesh.send_announce then return false end
+    local now = ez.system.millis()
+    if last_auto_advert_ms and now - last_auto_advert_ms < AUTO_ADVERT_MIN_GAP_MS then
+        return false
+    end
+    last_auto_advert_ms = now
+    ez.mesh.send_announce()
+    return true
+end
+
 -- Pending-ciphertext cap and TTL. If the sender never advertises and
 -- never gets added as a contact, we drop the ciphertext after this
 -- window so a hostile peer can't pin a growing buffer on us. 48 h is
@@ -568,7 +588,9 @@ local function send_ack(ack_hash, sender_pub_hex)
     if not ack_hash or #ack_hash ~= ACK_HASH_SIZE then return end
     local rp = sender_pub_hex and return_paths[sender_pub_hex]
     local path = rp and rp.bytes
-    local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
+    -- An empty cached path means a direct neighbour: a zero-hop DIRECT,
+    -- as upstream sends to a contact with out_path_len 0.
+    local route = path and ROUTE_DIRECT or ROUTE_FLOOD
     local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path, rp and rp.hash_size)
     if pkt then
         ez.mesh.queue_send(pkt)
@@ -634,7 +656,9 @@ local function build_and_queue_txt_msg(pub_key_hex, encrypted)
 
     local rp = return_paths[pub_key_hex]
     local path = rp and rp.bytes
-    local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
+    -- An empty cached path means a direct neighbour: a zero-hop DIRECT,
+    -- as upstream sends to a contact with out_path_len 0.
+    local route = path and ROUTE_DIRECT or ROUTE_FLOOD
     local pkt = ez.mesh.build_packet(route, PAYLOAD_TXT_MSG, payload, path, rp and rp.hash_size)
     if not pkt then return false end
 
@@ -1258,8 +1282,7 @@ function dm.init()
                     local entry = pending
                     local need_advert = not contacts_svc.is_known_by(pk)
                     spawn(function()
-                        if need_advert and ez.mesh.send_announce then
-                            ez.mesh.send_announce()
+                        if need_advert and auto_advert() then
                             wait_ms(POST_ADVERT_WAIT_MS)
                         end
                         local ok, new_ack, direct, tmo = transmit(pk, txt, att, pending_wire_ts, entry)
@@ -1367,8 +1390,7 @@ function dm.send(pub_key_hex, text, opts)
         -- POST_ADVERT_WAIT_MS for the airtime/rebroadcast math.
         if contacts_svc.is_contact(pub_key_hex)
                 and not contacts_svc.is_known_by(pub_key_hex) then
-            if ez.mesh.send_announce then
-                ez.mesh.send_announce()
+            if auto_advert() then
                 wait_ms(POST_ADVERT_WAIT_MS)
             end
         end

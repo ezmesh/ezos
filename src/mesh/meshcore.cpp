@@ -264,6 +264,13 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
             if (packet.isInPath(_identity.getPublicKey())) {
                 return;
             }
+            // Outside repeater mode the seen-table holds only packets we
+            // originated (markOwnPacket). Our floods carry an empty path,
+            // so a neighbour's repeat of one is recognised here instead.
+            uint8_t ownKey[relay::kKeyLen];
+            if (seenKey(packet, ownKey) && _seen.contains(ownKey)) {
+                return;
+            }
         }
     }
 
@@ -547,6 +554,10 @@ bool MeshCore::seenKey(const MeshPacket& packet, uint8_t key[relay::kKeyLen], bo
     return true;
 }
 
+void MeshCore::markOwnPacket(const MeshPacket& packet) {
+    checkAndMarkSeen(packet);
+}
+
 bool MeshCore::checkAndMarkSeen(const MeshPacket& packet) {
     uint8_t key[relay::kKeyLen];
     return seenKey(packet, key) && _seen.checkAndMark(key);
@@ -805,12 +816,12 @@ const NodeInfo* MeshCore::findNodeByPubKey(const uint8_t* pubKey) const {
 // =============================================================================
 
 bool MeshCore::sendPacket(MeshPacket& packet) {
-    // Add our hash to path
-    packet.addToPath(_identity.getPublicKey());
+    // The originator leaves the path empty, as upstream does: the path
+    // lists the repeaters a packet passed through. A receiver turns it
+    // into its DIRECT route back to us, so our own hash in it would name
+    // a hop that does not exist and stock nodes would drop the reply.
     // As sendLocal: a neighbour's repeat of our own packet is a duplicate.
-    if (_repeaterMode) {
-        checkAndMarkSeen(packet);
-    }
+    markOwnPacket(packet);
 
     uint8_t buffer[MeshPacket::MAX_SIZE];
     size_t len = packet.serialize(buffer, sizeof(buffer));
@@ -841,9 +852,7 @@ bool MeshCore::sendLocal(MeshPacket& packet) {
     }
     // Record our own packet so a neighbour's repeat of it is dropped as a
     // duplicate instead of being handled or relayed again.
-    if (_repeaterMode) {
-        checkAndMarkSeen(packet);
-    }
+    markOwnPacket(packet);
     if (_radio.queueSend(buffer, len) != RadioResult::OK) {
         return false;
     }
