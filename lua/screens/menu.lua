@@ -387,12 +387,21 @@ if not node_mod.handler("dl_tab_strip") then
             local active = n.active or 1
             local start = 0
             for i = 1, active - 1 do start = start + widths[i] end
-            local scroll = n._scroll or 0
-            if start + widths[active] > scroll + w - 4 then
-                scroll = start + widths[active] - (w - 4)
+            -- Only pull the active tab into view on the first draw or
+            -- after a tab switch (_scroll_dirty); otherwise keep the
+            -- offset a finger drag or fling left, clamped to the content.
+            local scroll = n._scroll
+            if scroll == nil or n._scroll_dirty then
+                scroll = scroll or 0
+                if start + widths[active] > scroll + w - 4 then
+                    scroll = start + widths[active] - (w - 4)
+                end
+                if start < scroll then scroll = start end
+                n._scroll_dirty = false
             end
-            if start < scroll then scroll = start end
-            if total <= w - 4 then scroll = 0 end
+            n._max_scroll = math.max(0, total - (w - 4))
+            if scroll > n._max_scroll then scroll = n._max_scroll end
+            if scroll < 0 then scroll = 0 end
             n._scroll = scroll
             n._x0 = x + 2 - scroll
             dl.font("mono")
@@ -632,7 +641,8 @@ function Menu:on_enter()
     --                 activate it) but they're drag-only -- a tap
     --                 here doesn't switch tabs because the user
     --                 didn't really mean to land on the strip.
-    local TAB_TAP_SLOP  = 4
+    -- 8 px: capacitive jitter alone often exceeds 4 px on this panel.
+    local TAB_TAP_SLOP  = 8
     local STRIP_HIT_PAD = 12
     local touch_input   = require("ezui.touch_input")
     self._touch_subs = self._touch_subs or {}
@@ -640,21 +650,7 @@ function Menu:on_enter()
         local me = self
         local pending = nil
 
-        local function strip_widths(strip)
-            if strip._widths and strip.type == "dl_tab_strip" then
-                local total = 0
-                for _, w in ipairs(strip._widths) do total = total + w end
-                return strip._widths, total
-            end
-            theme.set_font(TAB_BAR_FONT)
-            local widths, total = {}, 0
-            for i, label in ipairs(strip.tabs) do
-                widths[i] = theme.text_width(label) + TAB_PAD_X * 2
-                total = total + widths[i]
-                            + ((i < #strip.tabs) and TAB_GAP or 0)
-            end
-            return widths, total
-        end
+        local kinetic = require("util.kinetic")
 
         local function in_strip_visual(strip, x, y)
             if not strip or not strip._x then return false end
@@ -703,6 +699,7 @@ function Menu:on_enter()
                 -- the strip.
                 touch_input.claim()
                 pending = {
+                    track   = kinetic.tracker(),
                     x0      = data.x,
                     y0      = data.y,
                     scroll0 = strip._scroll or 0,
@@ -724,10 +721,9 @@ function Menu:on_enter()
                 local dx = data.x - pending.x0
                 if math.abs(dx) > TAB_TAP_SLOP then
                     pending.dragged = true
-                    local _, total = strip_widths(strip)
-                    local viewport = strip._aw or 0
-                    local max_off  = math.max(0, total - viewport)
+                    local max_off  = strip._max_scroll or 0
                     local new_off  = pending.scroll0 - dx
+                    kinetic.add(pending.track, ez.system.millis(), new_off)
                     if new_off < 0 then new_off = 0 end
                     if new_off > max_off then new_off = max_off end
                     if strip._scroll ~= new_off then
@@ -745,22 +741,28 @@ function Menu:on_enter()
                 end
                 local p = pending
                 pending = nil
-                if not p or p.dragged or not p.tappable
-                        or type(data) ~= "table" then
+                local strip = me._tab_strip_node
+                if not p or not strip or type(data) ~= "table" then return end
+                if p.dragged then
+                    touch_input.start_fling(
+                        kinetic.release(p.track, ez.system.millis()),
+                        function() return strip._scroll or 0 end,
+                        function(off) strip._scroll = off end,
+                        function() return strip._max_scroll or 0 end)
                     return
                 end
-                local strip = me._tab_strip_node
-                if not strip then return end
-                local widths = strip_widths(strip)
-                local scroll = strip._scroll or 0
-                local rel_x  = (p.x0 - strip._x) + scroll
-                local cursor = 0
-                for i, w in ipairs(widths) do
-                    if rel_x < cursor + w then
-                        me:_set_tab(i)
+                if not p.tappable or not strip._widths or not strip._x0 then
+                    return
+                end
+                -- Labels are laid out from _x0 (strip x + 2 - scroll)
+                -- with no gap between them, exactly as draw() does.
+                local cursor = strip._x0
+                for i, w in ipairs(strip._widths) do
+                    if p.x0 < cursor + w then
+                        if p.x0 >= cursor then me:_set_tab(i) end
                         return
                     end
-                    cursor = cursor + w + TAB_GAP
+                    cursor = cursor + w
                 end
             end))
     end

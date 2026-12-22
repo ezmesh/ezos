@@ -116,6 +116,9 @@ export const PREFS: PrefDef[] = [
     { key: "touch_mode",     type: "string", default: "direct",
       options: ["direct", "mouse"],
       description: "Touch input style" },
+    { key: "scroll_fling",   type: "string", default: "1",
+      options: ["0", "1"],
+      description: "Momentum scrolling after a touch swipe" },
 
     // Theme (used by the map renderer; also consumed by the on-device
     // theme system as a hint of what the user last picked).
