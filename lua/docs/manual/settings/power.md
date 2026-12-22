@@ -25,6 +25,12 @@ brightness 200), so the profiles differ most in brightness and in how
 soon the screen dims and turns off. Performance keeps the CPU at full
 speed and never light-sleeps, so it uses the most.
 
+Plugging the T-Deck into a computer or powered USB hub wakes the
+screen within about a second, even when it is dimmed, showing the
+screensaver or turned off. A plain wall charger does not wake it: the
+board cannot tell that only power is connected. Unplugging never wakes
+the screen.
+
 Picking a profile applies it at once. If you later change one of
 these settings yourself, the page shows "Profile: Custom"; pick a
 profile again to reset them. The battery tiers below still apply on
