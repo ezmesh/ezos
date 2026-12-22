@@ -768,8 +768,14 @@ sends the chip back to sleep unless the click is still held 700 ms
 after boot (pocket-press filter). `ez.system.was_powered_off()` reports
 a wake from power off; `wake_seconds > 0` adds a timer wake for tests.
 USB CDC disappears while off. Entry points: Settings > Power >
-"Power off...", the menu's Settings tab, and pref `pwr_auto_off`
-(default off: two 30 s polls at <= 3 % without charging).
+"Power off...", the menu's Settings tab, and auto power off (issue
+#375): pref `pwr_off_pct` (0 = off, default; legacy `pwr_auto_off` = "1"
+reads as 3). Without a charger, `services/power` toasts "Battery
+critical" at level + 2, and after two 30 s polls at or below the level
+pushes `screens/dialog/power_countdown.lua` (20 s, panel woken via
+`notify_input`). Any key / Cancel or plugging in cancels and snoozes
+5 min; zero calls `services.power_off.run()`. Test hook:
+`power._check_auto_off(pct, charging)`.
 
 ### Touch input and the screensaver wake gate
 
