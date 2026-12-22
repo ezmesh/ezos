@@ -555,7 +555,9 @@ Key translation happens in `screen.handle_input` in two stages:
 NEXT/PREV become pseudo specials `FOCUS_NEXT`/`FOCUS_PREV`, handled in
 `handle_input`. Screens that read raw letters as text (editor,
 terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
-Settings -> Accessibility from anywhere. Remote-injected keys pass
+Settings -> Accessibility from anywhere; Shift+Alt+Q opens the quick
+settings sheet (`screens/dialog/quick_settings.lua`, also `q` on the
+Desktop), refused while the lockscreen is locked. Remote-injected keys pass
 the trackball/touch gates, which is the documented USB recovery path.
 
 ### Top-bar Wi-Fi indicator
