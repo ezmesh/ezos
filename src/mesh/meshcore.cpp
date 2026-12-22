@@ -125,18 +125,23 @@ void MeshCore::update() {
         }
     }
 
-    // Debounced node-list persistence. Save once the dirty window has
-    // been quiet for kNodesSaveDebounceMs; a steady ADVERT stream
-    // doesn't extend the window because _nodesDirtyAt is only stamped
-    // on the *first* unsaved change (see updateNode()).
-    if (_nodesDirty &&
-        (millis() - _nodesDirtyAt) >= kNodesSaveDebounceMs) {
-        if (_nodeStore.save(_nodes)) {
-            _nodesDirty = false;
-        } else {
-            // Defer the next attempt by another debounce window rather
-            // than spinning on a flaky backend (e.g. SD pulled out).
-            _nodesDirtyAt = millis();
+    // Node-list persistence; see the _nodesDirty comment in meshcore.h
+    // for the urgent / routine split.
+    if (_nodesDirty) {
+        const uint32_t now = millis();
+        const bool due = (now - _nodesDirtyAt) >= kNodesSaveDebounceMs ||
+            (_nodesUrgent && (now - _nodesLastSaveAt) >= kNodesUrgentGapMs);
+        if (due) {
+            _nodesLastSaveAt = now;
+            if (_nodeStore.save(_nodes)) {
+                _nodesDirty = false;
+                _nodesUrgent = false;
+            } else {
+                // Retry after another full window rather than spinning
+                // on a flaky backend (e.g. SD pulled out).
+                _nodesDirtyAt = now;
+                _nodesUrgent = false;
+            }
         }
     }
 }
@@ -145,6 +150,8 @@ bool MeshCore::flushNodes() {
     if (!_nodesDirty) return true;
     if (!_nodeStore.save(_nodes)) return false;
     _nodesDirty = false;
+    _nodesUrgent = false;
+    _nodesLastSaveAt = millis();
     return true;
 }
 
@@ -661,12 +668,15 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
                           float latitude, float longitude, bool sigValid) {
     // Helper: stamp the dirty flag the first time a save-worthy change
     // happens, but leave _nodesDirtyAt alone if we're already dirty so
-    // the 30 s debounce in update() measures from the first change.
-    auto markDirty = [&]() {
+    // the routine debounce in update() measures from the first change.
+    // urgent marks changes worth saving within seconds (see meshcore.h);
+    // only signed ADVERTs qualify so unsigned spam cannot force writes.
+    auto markDirty = [&](bool urgent = false) {
         if (!_nodesDirty) {
             _nodesDirty = true;
             _nodesDirtyAt = millis();
         }
+        if (urgent && sigValid) _nodesUrgent = true;
     };
 
     // Look for existing node
@@ -689,7 +699,7 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
                 if (strncmp(node.name, name, MAX_NODE_NAME) != 0) {
                     strncpy(node.name, name, MAX_NODE_NAME);
                     node.name[MAX_NODE_NAME] = '\0';
-                    markDirty();
+                    markDirty(true);
                 }
             }
             if (publicKey) {
@@ -697,7 +707,7 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
                     memcmp(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE) != 0) {
                     memcpy(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE);
                     node.hasPublicKey = true;
-                    markDirty();
+                    markDirty(true);
                 }
             }
             node.lastSeen = meta.timestamp;
@@ -775,7 +785,7 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     } else {
         _nodes.push_back(node);
     }
-    markDirty();
+    markDirty(node.hasPublicKey);
 
     if (_onNode) {
         _onNode(node);

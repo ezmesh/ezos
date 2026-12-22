@@ -1943,12 +1943,14 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   current wall clock are dropped at load time. Skipped when the
   system clock is unset (year < 2020), so a cold boot before NTP/GPS
   sync doesn't wipe the list.
-- Save policy: `_nodesDirty` flips true the first time `updateNode()`
-  changes a persisted field (new node, name, pubkey, role, location,
-  advert timestamp). `MeshCore::update()` flushes once
-  `millis() - _nodesDirtyAt >= 30000`. The dirty timestamp is *not*
-  re-armed on subsequent changes so a steady ADVERT stream still
-  gets persisted promptly.
+- Save policy (issue #376): `updateNode()` marks changes urgent or
+  routine. Urgent = new node with a pubkey, pubkey change or rename,
+  and only from a signed ADVERT; `MeshCore::update()` saves those on
+  its next pass, at most once per 10 s (`kNodesUrgentGapMs`). Routine
+  (advert timestamp, role, location, unsigned nodes) saves 10 min
+  after the first unsaved change (`kNodesSaveDebounceMs`); that stamp
+  is not re-armed, so a steady ADVERT stream still gets saved. No
+  timer: a save waits for the next loop pass.
 - What is NOT persisted: `lastRssi`, `lastSnr`, `hopCount` describe
   the last *packet*, not the node, and would be stale and misleading
   after a reboot. They are zeroed on restore and refilled by the next
@@ -1964,6 +1966,21 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   blobs or older-firmware saves can't poison `draw_text` callers.
   Live ADVERT names still flow unsanitized through `updateNode()`;
   fixing that seam is out of scope.
+
+### Power-cut loss windows (issue #376)
+
+The hardware power switch cuts the battery with no warning. Menu
+Power off (`services/power_off`) flushes everything first. On a cut:
+
+| Store | Write policy | Loss window |
+|-------|--------------|-------------|
+| Node store | urgent changes next loop pass (>= 10 s apart), routine 10 min | 10 s new nodes / renames, 10 min timestamps / location |
+| DM history + unread | one-shot 2 s timer (`SAVE_DELAY`) | 2 s |
+| Channel history (opt-in) | one-shot 5 s timer per channel | 5 s |
+| Contacts, `dm_replay`, `home_node`, prefs | written on change | none |
+| GPS track | `append_file` opens/writes/closes per record | none; flag fixed by boot reaper |
+| `log_persist` | 1 s drain | 1 s |
+| `dm_pending` | RAM only by design | all |
 
 ### Packages (`.ezpkg` v1, issue #206)
 

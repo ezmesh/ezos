@@ -59,6 +59,21 @@ GPS and audio. Only the main chip keeps a tiny standby current.
 While it is off nothing is received: no DMs, no channel messages. A
 paired home node keeps DMs in its mailbox until you collect them.
 
+If you use the hardware power switch instead, the battery is cut at
+once and nothing gets a chance to save. What a sudden cut can lose:
+
+- DMs and their unread counts: the last 2 seconds.
+- Saved channel history: the last 5 seconds.
+- Contacts, the DM replay list, settings: nothing (saved at once).
+- GPS track: nothing already recorded; the track is closed at the
+  next boot.
+- Node list: new nodes and renames from the last 10 seconds; for
+  nodes already known, position and advert times from the last 10
+  minutes.
+- Log: the last second.
+
+Use **Power off...** when you can.
+
 To turn it back on, **hold the trackball click for about a second**.
 A short press (for example in a pocket) is ignored and the device
 stays off. Starting up is a normal boot of a few seconds.
