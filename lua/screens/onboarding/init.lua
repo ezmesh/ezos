@@ -27,7 +27,6 @@ M.REQUIRED = {
 }
 
 M.OPTIONAL = {
-    "screens.onboarding.callsign",
     "screens.onboarding.identity",
 }
 
