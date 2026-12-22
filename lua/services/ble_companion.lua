@@ -463,6 +463,7 @@ function M.start()
 end
 
 local paused = false
+local RESUME_MIN_FREE = 32 * 1024
 
 --- Stop the Bluetooth stack for a while without changing the ble_on pref,
 --- to give its ~25 KB of internal RAM to something that needs it (the
@@ -481,14 +482,18 @@ function M.pause()
 end
 
 --- Undo pause(): start the stack again if the user still has Bluetooth
---- on. When it cannot start (not enough RAM left), a notification asks
+--- on. When it cannot start (less than 32 KB internal RAM free), a notification asks
 --- for a restart; the pref stays on, so Bluetooth is back after it.
 --- @function resume()
 function M.resume()
     if not paused then return true end
     paused = false
     if not M.is_enabled() then return true end
-    local ok, e = ez.ble.enable(ez.mesh.get_node_name() or "ezOS")
+    -- The default 40 KB guard is for a user switching Bluetooth on. Here
+    -- the stack ran before the pause (measured: ~5 KB internal free with
+    -- BLE + WiFi on, ~35 KB paused), so only require room for the stack
+    -- itself (~30 KB) plus a small margin.
+    local ok, e = ez.ble.enable(ez.mesh.get_node_name() or "ezOS", RESUME_MIN_FREE)
     ez.log("[BLE] resume: " .. tostring(ok) .. " " .. tostring(e or "")
         .. ", internal free " .. tostring(ez.system.get_free_heap()))
     if not ok then

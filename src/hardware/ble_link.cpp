@@ -311,7 +311,7 @@ void hostTask(void*) {
 
 bool available() { return s_memKept; }
 
-bool enable(const char* name, const char** err) {
+bool enable(const char* name, const char** err, size_t minFree) {
     if (s_enabled) return true;
     if (!s_memKept) {
         if (err) *err = "restart";
@@ -324,7 +324,7 @@ bool enable(const char* name, const char** err) {
     // The controller and host task take ~30 KB of internal RAM (measured:
     // 44.8 KB free with WiFi up before, 14.8 KB after). Refuse when that
     // would leave WiFi/LoRa/display too little.
-    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kMinInternalFree) {
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < (minFree ? minFree : kMinInternalFree)) {
         if (err) *err = "memory";
         return false;
     }

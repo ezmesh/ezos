@@ -1715,8 +1715,14 @@ The official MeshCore phone apps connect over BLE as to a stock companion.
   DISCONNECT event, no re-advertising while stopping) so the phone sees a
   clean disconnect. `services/ble_companion.pause()` / `resume()` use this
   without touching `ble_on`; `services/update_mode` pauses Bluetooth for
-  the firmware download (issue #382). If `resume()` can not start the
-  stack (enable() needs 40 KB internal free), it posts a "restart"
+  the firmware download, and the Firmware update screen pauses it from
+  `on_enter` to `on_exit` because even the manifest TLS connect fails
+  with ~5 KB free (issue #382). The background `update_check` does not
+  pause (it would drop the phone every check); its fetch can fail while
+  BLE is on. Measured on Node-F7A575 with WiFi
+  up: ~5.5 KB internal free with BLE on, ~35.5 KB paused. If `resume()` can not start the
+  stack (resume passes `min_free` 32 KB to `ez.ble.enable`; a user
+  switch-on keeps the 40 KB guard), it posts a "restart"
   notification.
 - RAM: with Bluetooth off the build costs ~4.8 KB of internal RAM (BT
   static data plus what stays in IRAM; `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY`
