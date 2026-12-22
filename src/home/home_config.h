@@ -30,6 +30,9 @@
 //   admins               list paired admin keys
 //   unpair               forget all admin keys, contacts and stored mail
 //   mbox                 mailbox state
+//   update [...]         firmware update over WiFi (home_ota.h): update,
+//                        update check|now [main|test] [force],
+//                        update channel main|test, update auto on|off
 //   status               print the status line plus WiFi / companion state
 //   help                 list commands
 // Secrets are never echoed or logged.
@@ -47,6 +50,9 @@ void begin(MeshCore* mesh);
 void loop();
 
 bool wifiConnected();
+// True when WiFi credentials are saved (the OTA health check waits for
+// WiFi only then).
+bool wifiConfigured();
 // Dotted IP when connected, otherwise a short state word ("off", "join").
 String wifiSummary();
 

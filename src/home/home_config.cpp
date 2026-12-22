@@ -13,6 +13,7 @@
 #include "admin.h"
 #include "companion.h"
 #include "lan_link.h"
+#include "home_ota.h"
 #include "mailbox.h"
 
 namespace homecfg {
@@ -323,6 +324,10 @@ void printHelp() {
     Serial.println("  unpair               forget admins, contacts and mail");
     Serial.println("  mbox                 mailbox state");
     Serial.println("  version              firmware version");
+    Serial.println("  update               firmware update state");
+    Serial.println("  update check|now [main|test] [force]  check / install the release build");
+    Serial.println("  update channel main|test   release channel (saved, default test)");
+    Serial.println("  update auto on|off   check for updates daily (saved, default off)");
     Serial.println("  status               show status");
 }
 
@@ -462,6 +467,7 @@ void cmdStatus() {
     }
     homeadmin::printAdmins();
     mailbox::printDetails();
+    Serial.println(homeota::statusText());
 }
 
 void handleLine(char* line) {
@@ -487,6 +493,7 @@ void handleLine(char* line) {
     else if (cmd == "admins") homeadmin::printAdmins();
     else if (cmd == "unpair") { homeadmin::unpairAll(); Serial.println("ok unpaired"); }
     else if (cmd == "mbox") mailbox::printDetails();
+    else if (cmd == "update") homeota::uartCommand(args);
     else if (cmd == "help") printHelp();
     else if (cmd == "version") Serial.printf("version %s\n", firmwareVersion());
     else Serial.println("err unknown command (try help)");
@@ -678,6 +685,8 @@ String statusText() {
 }
 
 bool wifiConnected() { return WiFi.status() == WL_CONNECTED; }
+
+bool wifiConfigured() { return g_ssid.length() > 0; }
 
 String wifiSummary() {
     if (WiFi.status() == WL_CONNECTED) return WiFi.localIP().toString();
