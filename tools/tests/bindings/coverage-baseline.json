@@ -1,0 +1,54 @@
+{
+  "_about": [
+    "Line coverage gate for the host binding tests (see README.md, 'Coverage gate').",
+    "baseline: last committed coverage of the file in percent. CI fails when a file is more than tolerance_pp points below it.",
+    "floor: hard minimum for the file. Set when the file entered the harness, 10 points under what the tests reached then, rounded down to a multiple of 5.",
+    "total: covered lines over all listed files. CI fails when it drops at all.",
+    "Raise with `make coverage-update` (never lowers a number). Lower by hand only, with the reason in the commit message.",
+    "Measured with gcc 13 on Ubuntu 24.04, the compiler the CI job uses."
+  ],
+  "tolerance_pp": 1.0,
+  "total": 94.4,
+  "files": {
+    "src/lua/bindings/bus_bindings.cpp": {
+      "baseline": 89.2,
+      "floor": 75
+    },
+    "src/lua/bindings/companion_bindings.cpp": {
+      "baseline": 100.0,
+      "floor": 90
+    },
+    "src/lua/bindings/compression_bindings.cpp": {
+      "baseline": 80.4,
+      "floor": 70
+    },
+    "src/lua/bindings/crypto_bindings.cpp": {
+      "baseline": 91.8,
+      "floor": 80
+    },
+    "src/lua/bindings/json_codec.cpp": {
+      "baseline": 97.3,
+      "floor": 85
+    },
+    "src/lua/bindings/mesh_codec_bindings.cpp": {
+      "baseline": 100.0,
+      "floor": 90
+    },
+    "src/lua/bindings/prefs_bindings.cpp": {
+      "baseline": 96.6,
+      "floor": 85
+    },
+    "src/lua/bindings/timer_bindings.cpp": {
+      "baseline": 100.0,
+      "floor": 90
+    },
+    "src/mesh/companion_proto.cpp": {
+      "baseline": 97.5,
+      "floor": 85
+    },
+    "src/mesh/datagram.cpp": {
+      "baseline": 87.3,
+      "floor": 75
+    }
+  }
+}
