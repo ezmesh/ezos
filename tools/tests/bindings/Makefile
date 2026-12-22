@@ -28,9 +28,14 @@ FIRMWARE_SRCS := \
     lua/bindings/crypto_bindings.cpp \
     lua/bindings/compression_bindings.cpp \
     lua/bindings/json_codec.cpp \
+    lua/bindings/spam_bindings.cpp \
     mesh/datagram.cpp \
     mesh/companion_proto.cpp
-HOST_SRCS := host/main.cpp host/ed25519_openssl.cpp ../history/ez_crypto_openssl.cpp
+# spam_filter.cpp is firmware code the spam bindings link against; its
+# filtering logic has its own host test (tools/tests/spam_filter), so it
+# is built here without counting toward the binding coverage gate.
+HOST_SRCS := host/main.cpp host/ed25519_openssl.cpp ../history/ez_crypto_openssl.cpp \
+    $(ROOT)/src/mesh/spam_filter.cpp
 
 # This directory's shims come first so they shadow the fuzzers' where a
 # test needs more (a real Ed25519 verify).
@@ -61,6 +66,9 @@ build/$(1)/host/%.o: host/%.cpp
 	@mkdir -p $$(dir $$@)
 	$$(CXX) -std=c++17 $$(CPPFLAGS) $(2) $$(WARN) -MMD -MP -c $$< -o $$@
 build/$(1)/host/%.o: ../history/%.cpp
+	@mkdir -p $$(dir $$@)
+	$$(CXX) -std=c++17 $$(CPPFLAGS) $(2) $$(WARN) -MMD -MP -c $$< -o $$@
+build/$(1)/host/%.o: $$(ROOT)/src/mesh/%.cpp
 	@mkdir -p $$(dir $$@)
 	$$(CXX) -std=c++17 $$(CPPFLAGS) $(2) $$(WARN) -MMD -MP -c $$< -o $$@
 build/$(1)/bindtest: $$(FW_OBJS_$(1)) $$(HOST_OBJS_$(1)) $$(LUA_OBJS_build/$(1)/lua)

@@ -22,3 +22,6 @@ The battery icon, power policy and repeater use this same estimate. Disabling
 repeating cancels pending relays but cannot recall a packet already on air.
 
 The status count is capped at R999+ to leave room for other indicators.
+
+Settings -> Radio -> Relay spam filter limits what the repeater passes on
+(block or allow lists, advert rate limit). See the Relay spam filter page.

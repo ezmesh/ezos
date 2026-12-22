@@ -251,6 +251,7 @@ private:
     void queueRelay(const MeshPacket& packet, uint32_t delayMs, uint8_t priority);
     // Uniform random delay in [0, 5 * airtime * factor] (upstream
     // getRetransmitDelay / getDirectRetransmitDelay).
+    bool spamAllows(const MeshPacket& packet);
     uint32_t relayDelay(const MeshPacket& packet, float factor);
     Identity _identity;
 

@@ -127,6 +127,9 @@ isolates you from the rest of the network.
   hard switch -- while Meshtastic is selected the device cannot see
   any MeshCore traffic and auto-advert is paused. Frequency is
   preserved across the switch.
+- Relay spam filter: what the charging repeater refuses to repeat
+  (block list, allow list, advert and per-sender rate limits). See
+  the Relay spam filter page.
 
 ### Radio presets
 

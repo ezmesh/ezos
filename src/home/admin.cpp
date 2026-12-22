@@ -15,6 +15,7 @@
 #include "home_config.h"
 #include "feeds.h"
 #include "mailbox.h"
+#include "spam_admin.h"
 
 namespace homeadmin {
 namespace {
@@ -297,6 +298,14 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
         text("usage: admin add|del");
         return ezadmin::kStErr;
     }
+    {
+        String reply;
+        bool ok = true;
+        if (homespam::handleCommand(cmd, args, owner, reply, ok)) {
+            text(reply);
+            return ok ? ezadmin::kStOk : (reply == "owner only" ? ezadmin::kStDenied : ezadmin::kStErr);
+        }
+    }
     uint8_t st;
     if (mailbox::handleCommand(cmd, args, owner, cap, st, body, bodyLen)) return st;
     if (homeota::handleCommand(cmd, args, owner, cap, st, body, bodyLen)) return st;
@@ -462,6 +471,7 @@ bool onReqFrame(const uint8_t* frame, size_t len, ReqReplyFn send, void* ctx) {
 
 bool paired() { return g_admins.paired(); }
 size_t adminCount() { return g_admins.count(); }
+const uint8_t* adminPubAt(size_t i) { return i < g_admins.count() ? g_admins.at(i).pub : nullptr; }
 const uint8_t* ownerPub() {
     const ezadmin::AdminEntry* o = g_admins.owner();
     return o ? o->pub : nullptr;

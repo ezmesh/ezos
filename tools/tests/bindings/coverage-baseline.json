@@ -38,6 +38,10 @@
       "baseline": 96.6,
       "floor": 85
     },
+    "src/lua/bindings/spam_bindings.cpp": {
+      "baseline": 97.8,
+      "floor": 85
+    },
     "src/lua/bindings/timer_bindings.cpp": {
       "baseline": 100.0,
       "floor": 90

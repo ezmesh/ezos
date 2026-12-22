@@ -9,6 +9,7 @@
 #include "bus_bindings.h"
 #include "mesh_bindings.h"
 #include "mesh_codec_bindings.h"
+#include "spam_bindings.h"
 #include "../../util/ez_crypto.h"
 #include <deque>
 
@@ -1823,6 +1824,7 @@ void registerMeshModule(lua_State* L) {
     lua_register_module(L, "mesh", mesh_funcs);
     // req/resp/caps codecs and the EZ_REQ / EZ_FEAT constants
     registerMeshCodecFunctions(L);
+    registerSpamFunctions(L);
 
     // Register route type constants
     lua_getglobal(L, "ez");

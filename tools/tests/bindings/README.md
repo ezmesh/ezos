@@ -62,6 +62,7 @@ gdb --args build/asan/bindtest --no-fork --filter "re-armed" lib/t.lua tests/tim
 | `tests/bus.lua` | `bus_bindings.cpp` | `ez.bus.*`, `MessageBus` posting from C++ |
 | `tests/prefs.lua` | `prefs_bindings.cpp` | `ez.storage.get_pref`, `set_pref`, `remove_pref`, `clear_prefs`, `list_prefs` |
 | `tests/mesh_codec.lua` | `mesh_codec_bindings.cpp`, `mesh/datagram.cpp` | `ez.mesh.req_pack` / `req_unpack` / `resp_pack` / `resp_unpack` / `caps_pack` / `caps_unpack` |
+| `tests/spam.lua` | `spam_bindings.cpp` (links `mesh/spam_filter.cpp`, not gated: its logic is tested by `tools/tests/spam_filter`) | `ez.mesh.spam_*` |
 | `tests/companion.lua` | `companion_bindings.cpp`, `mesh/companion_proto.cpp` | `ez.companion.*` |
 | `tests/crypto.lua` | `crypto_bindings.cpp` | `ez.crypto.*` |
 | `tests/compression.lua` | `compression_bindings.cpp` | `ez.compression.inflate` |

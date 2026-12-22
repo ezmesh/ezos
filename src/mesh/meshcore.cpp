@@ -1,4 +1,6 @@
 #include "meshcore.h"
+#include "spam_filter.h"
+#include <time.h>
 #include "advert_data.h"
 #ifndef EZ_NO_LUA
 #include "../lua/bindings/bus_bindings.h"
@@ -508,6 +510,7 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanK
         MESH_LOG("Flood not repeated: hop limit or loop\n");
         return;
     }
+    if (!spamAllows(packet)) return;
     // Add our hash to path and rebroadcast
     MeshPacket rebroadcast = packet;
 
@@ -535,6 +538,18 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanK
     // Upstream routeRecvPacket: floods from further away get lower priority.
     rb.priority = rebroadcast.hopCount();
     _pendingRebroadcasts.push_back(rb);
+}
+
+// Relay spam filter (spam_filter.h). Only consulted for packets we are
+// about to repeat, never for our own sends or local handling.
+bool MeshCore::spamAllows(const MeshPacket& packet) {
+    time_t now = time(nullptr);
+    // Wall clock before 2024 counts as unset: timed list entries stay in force.
+    uint32_t unixNow = now >= 1704067200 && now < 0x7FFFFFFF ? (uint32_t)now : 0;
+    spam::Verdict v = spam::instance().check(packet, millis(), unixNow);
+    if (v == spam::Verdict::Pass) return true;
+    MESH_LOG("Relay dropped by spam filter: %s\n", spam::verdictName(v));
+    return false;
 }
 
 uint32_t MeshCore::relayDelay(const MeshPacket& packet, float factor) {
@@ -585,6 +600,7 @@ bool MeshCore::checkAndMarkSeen(const MeshPacket& packet) {
 // companion's own ACK table, which a repeater does not keep.
 void MeshCore::forwardDirect(const MeshPacket& packet) {
     if (!relay::isNextHop(packet, _identity.getPublicKey())) return;
+    if (!spamAllows(packet)) return;
     uint32_t d = relayDelay(packet, _policy.directTxDelayFactor);
     MeshPacket fwd;
     uint8_t key[relay::kKeyLen];

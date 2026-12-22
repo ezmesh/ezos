@@ -122,6 +122,7 @@ jobs:
         run: |
           sh tools/tests/mesh_relay/run.sh
           sh tools/tests/home_link/run.sh
+          sh tools/tests/spam_filter/run.sh
 
       - name: Build firmware
         env:
