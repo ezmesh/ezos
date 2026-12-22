@@ -239,3 +239,46 @@ this desk. #411 then becomes "show the mode in the status bar" rather than
 - #410 Meshtastic: receive-only decoder and sniffer screen for radio/raw_rx
 - #411 Hide the Meshtastic protocol option until ezOS can decode Meshtastic
 - #412 Radio profile switch: unchecked results and state mismatches
+
+## Follow-up: receive and text (added with the second PR)
+
+What the follow-up PR adds, and how each part was checked.
+
+| Part | Where | Check |
+|---|---|---|
+| Presets, regions, frequency slot | `src/mesh/meshtastic_wire.cpp` | Host vectors: LongFast slot 20/104 906.875 MHz (US), 1/1 869.525 (EU_868), 4/4 433.875 (EU_433), 20/52 919.875 (ANZ); a preset wider than the region is refused |
+| Header, hop count | same | Byte-exact header, `hop_start` rules of upstream `getHopsAway` |
+| Keys, channel hash, nonce | same | Default key and its 1-byte indexes, zero padding, hash 0x08 (LongFast) and 0x1F (MediumFast) |
+| AES-CTR | `ezcrypto::aesCtr` on the device, libcrypto in the host test | NIST SP 800-38A F.5.1; known frame `...6b080012 d416e529c602` decoded on the device |
+| Data / User / Position / Routing | `meshtastic_wire.cpp` | Byte-exact encodings, strict wire types, fuzz target `meshtastic` |
+| Duplicates | `mt::Dedup` | Host test; flag surfaced as `duplicate` |
+| Policy (ACKs, node info, caps, sanitising) | `lua/services/meshtastic.lua` | `tools/tests/meshtastic_service.lua` |
+| Profile switch | `radio_params.set_profile()` | On hardware, see below |
+
+Hardware (Node-F7A575), nothing transmitted:
+
+| Step | Result |
+|---|---|
+| Start (EU_868, LongFast) | 869.525 MHz, BW 250, SF 11, CR 4/5, sync 0x2B, preamble 16, pref saved |
+| Preset to MediumFast while active | SF 9, BW 250 on the same slot; LongTurbo refused for EU_868 |
+| Known frame through `services.meshtastic.on_frame` | Shown on the screen as `!12345678: hi`, LongFast, direct |
+| `ez.meshtastic.send` under MeshCore | false |
+| Stop | 869.618 MHz, BW 62.5, SF 7, CR 4/5, sync 0x12, preamble 32 |
+| Listening, about 10 minutes on LongFast | No frames; none were heard during the audit either |
+
+Still unproven, and the reason the PR stays open:
+
+1. Reception of a frame from a real Meshtastic node. The decoder is checked
+   against upstream source and vectors, not against a live node.
+2. Transmission. `send_text`, the ACK for a direct message and the node
+   info broadcast have never been on air. They need a Meshtastic device
+   and a private channel with a random name and key.
+3. Whether stock nodes accept a direct message under the channel key from
+   a node that advertises no public key, and send theirs the same way.
+
+Out of scope, separate work: PKI direct messages (X25519 + AES-CCM), AEAD
+channels, rebroadcasting as a Meshtastic router, delivery reports,
+telemetry and waypoints.
+
+Flash: the image grew from 2,970 KB to 2,988 KB (embedded Lua +9 KB, C++
++7 KB), 73% of the app slot.
