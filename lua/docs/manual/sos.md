@@ -1,6 +1,6 @@
 # SOS
 
-Open Tools -> SOS or press Alt+Shift+S. Choose up to four contacts,
+Open Communication -> SOS or press Alt+Shift+S. Choose up to four contacts,
 a repeat interval (1-60 minutes), and a message (40 ASCII characters).
 Select Start SOS and confirm. A shortcut alone never transmits.
 

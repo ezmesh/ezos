@@ -15,7 +15,7 @@ local link = require("services.local_link")
 local contacts = require("services.contacts")
 
 local OP_CARD, OP_ADDED = 1, 2
-local S = { title = "Nearby" }
+local S = { title = "Swap contacts" }
 local active = nil   -- the open screen instance
 
 local function clean(s) return (s or ""):gsub("[^\32-\126]", "?"):sub(1, 32) end
@@ -113,7 +113,7 @@ function S:build(state)
         })
     end
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Nearby", { back = true }),
+        ui.title_bar("Swap contacts", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 2 }, rows)),
         ui.hint_bar({ { "enter", "send contact" }, { "back", "back" } }),
     })

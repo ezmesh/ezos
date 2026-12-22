@@ -17,7 +17,6 @@ export type Variant = "full" | "app";
 export interface WizardValues {
     // Identity
     nodename: string;
-    callsign: string;
 
     // Mesh / radio
     radio_freq_mhz: string;
@@ -62,7 +61,6 @@ export interface WizardValues {
 export function defaultWizardValues(): WizardValues {
     return {
         nodename: "",
-        callsign: "",
         // MeshCore NL defaults, match lua/services/radio_params.lua.
         radio_freq_mhz: "869.618",
         radio_bw: "62.5",
@@ -140,7 +138,6 @@ export function buildSeedValues(s: AppState): Record<string, string | number> {
         // "never migrated" and just stamps the current version on boot.
     };
     if (w.nodename)        out.nodename = w.nodename;
-    if (w.callsign)        out.callsign = w.callsign;
     if (w.radio_freq_mhz)  out.radio_freq_mhz = w.radio_freq_mhz;
     if (w.radio_bw)        out.radio_bw = w.radio_bw;
     if (w.radio_sf)        out.radio_sf = w.radio_sf;
