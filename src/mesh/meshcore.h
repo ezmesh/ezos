@@ -257,16 +257,23 @@ private:
     std::vector<NodeInfo> _nodes;
     std::vector<Message> _messages;
 
-    // Persistence: see node_store.h. _nodesDirty flips true the moment
-    // updateNode() makes a user-visible change to a persisted field;
-    // _nodesDirtyAt records when that happened so the 30 s debounce
-    // window is measured from the *first* unsaved change, not the
-    // latest one. Without that, a steady stream of ADVERTs could
-    // re-arm the timer indefinitely and we'd never save.
+    // Persistence: see node_store.h. Changes come in two classes so a
+    // power-switch cut loses little without writing on every ADVERT:
+    //  - urgent (new node with a public key, key change, rename from a
+    //    signed ADVERT): saved on the next update() pass, at most once
+    //    per kNodesUrgentGapMs, so a burst of new nodes is one write.
+    //  - routine (advert timestamp, role, location, unsigned nodes):
+    //    saved kNodesSaveDebounceMs after the first unsaved change.
+    //    _nodesDirtyAt is only stamped on that first change, so a steady
+    //    ADVERT stream cannot postpone the save forever.
+    // Both run inside update(); no timer or extra wake is added.
     NodeStore _nodeStore;
     bool _nodesDirty = false;
+    bool _nodesUrgent = false;
     uint32_t _nodesDirtyAt = 0;
-    static constexpr uint32_t kNodesSaveDebounceMs = 30 * 1000;
+    uint32_t _nodesLastSaveAt = 0;
+    static constexpr uint32_t kNodesSaveDebounceMs = 10 * 60 * 1000;
+    static constexpr uint32_t kNodesUrgentGapMs = 10 * 1000;
 
     MessageCallback _onMessage;
     NodeCallback _onNode;
