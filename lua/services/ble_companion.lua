@@ -443,6 +443,7 @@ end
 --- @function set_enabled(on)
 function M.set_enabled(on)
     ez.storage.set_pref("ble_on", on and "1" or "0")
+    paused = false
     if not on then
         ez.ble.disable()
         unsubscribe()
@@ -460,6 +461,49 @@ function M.start()
     if ok then subscribe() end
     return ok, e
 end
+
+local paused = false
+
+--- Stop the Bluetooth stack for a while without changing the ble_on pref,
+--- to give its ~25 KB of internal RAM to something that needs it (the
+--- firmware download, see services.update_mode). The phone gets a normal
+--- disconnect. Messages queued for the app are kept. Returns true when
+--- Bluetooth was running and is now paused.
+--- @function pause()
+function M.pause()
+    if paused or not ez.ble then return false end
+    local st = ez.ble.status()
+    if not (st and st.enabled) then return false end
+    ez.ble.disable()
+    paused = true
+    ez.log("[BLE] paused, internal free " .. tostring(ez.system.get_free_heap()))
+    return true
+end
+
+--- Undo pause(): start the stack again if the user still has Bluetooth
+--- on. When it cannot start (not enough RAM left), a notification asks
+--- for a restart; the pref stays on, so Bluetooth is back after it.
+--- @function resume()
+function M.resume()
+    if not paused then return true end
+    paused = false
+    if not M.is_enabled() then return true end
+    local ok, e = ez.ble.enable(ez.mesh.get_node_name() or "ezOS")
+    ez.log("[BLE] resume: " .. tostring(ok) .. " " .. tostring(e or "")
+        .. ", internal free " .. tostring(ez.system.get_free_heap()))
+    if not ok then
+        require("services.notifications").post({
+            title = "Bluetooth paused",
+            body = "Could not restart Bluetooth after the update. Restart the device to use it again.",
+            source = "ble",
+        })
+    end
+    return ok, e
+end
+
+--- True while pause() holds Bluetooth off.
+--- @function is_paused()
+function M.is_paused() return paused end
 
 --- Number of messages waiting for the app.
 --- @function queued()

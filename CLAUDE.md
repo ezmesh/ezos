@@ -1316,8 +1316,10 @@ Download robustness (`pullFullTask` in `ota_bindings.cpp`):
 - `services/update_mode` (called by the firmware screen before
   `apply_full_url`): closes every screen between the root and the
   update screen, stops the audio engine, turns off display DMA flushing
-  (internal bounce buffers), holds the `ota` wakelock and runs a full
-  GC. `leave()` on error/cancel restores DMA and the wakelock; closed
+  (internal bounce buffers), pauses Bluetooth
+  (`ble_companion.pause()`, issue #382), holds the `ota` wakelock and
+  runs a full GC. `leave()` on error/cancel restores DMA, resumes
+  Bluetooth and drops the wakelock; closed
   screens stay closed. LoRa RX keeps running (its buffers are static).
 
 **Setup ceremony** (once per project):
@@ -1706,6 +1708,16 @@ The official MeshCore phone apps connect over BLE as to a stock companion.
   Bluetooth off no internal RAM is spent, and the first switch-on needs a
   restart (`ez.ble.available()` false -> enable() returns "restart"). While
   on, the controller holds a no-light-sleep lock.
+- Runtime off/on works once the memory was kept at boot:
+  `nimble_port_deinit()` also disables + deinits the controller and gives
+  its RAM back, and a later `enable()` starts it again without a reboot.
+  `disable()` first terminates the connection (waits <= 500 ms for the
+  DISCONNECT event, no re-advertising while stopping) so the phone sees a
+  clean disconnect. `services/ble_companion.pause()` / `resume()` use this
+  without touching `ble_on`; `services/update_mode` pauses Bluetooth for
+  the firmware download (issue #382). If `resume()` can not start the
+  stack (enable() needs 40 KB internal free), it posts a "restart"
+  notification.
 - RAM: with Bluetooth off the build costs ~4.8 KB of internal RAM (BT
   static data plus what stays in IRAM; `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY`
   moves ~20 KB of controller code to flash, at the price of possible

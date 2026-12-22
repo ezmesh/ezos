@@ -81,6 +81,10 @@ portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 Ring s_rx, s_tx;
 
 bool s_enabled = false;
+// Set by disable() while it terminates the connection, so the disconnect
+// and adv-complete events do not start advertising again just before the
+// stack goes down. Written on the loop task, read on the host task.
+volatile bool s_stopping = false;
 volatile State s_state = State::Off;
 volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 volatile bool s_subscribed = false;
@@ -155,6 +159,7 @@ bool parseAddr(const char* s, ble_addr_t* out) {
 int gapEvent(struct ble_gap_event* event, void* arg);
 
 void startAdvertising() {
+    if (s_stopping) return;
     ble_hs_adv_fields fields = {};
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
     fields.uuids128 = &kSvcUuid;
@@ -363,7 +368,22 @@ bool enable(const char* name, const char** err) {
 
 void disable() {
     if (!s_enabled) return;
+    // Terminate the link first so the phone gets a proper disconnect
+    // (reason "remote user terminated") instead of waiting for the
+    // supervision timeout after the controller goes silent. Wait up to
+    // 500 ms for the host task to see the DISCONNECT event.
+    s_stopping = true;
+    if (s_conn != BLE_HS_CONN_HANDLE_NONE &&
+        ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM) == 0) {
+        uint32_t t0 = millis();
+        while (s_conn != BLE_HS_CONN_HANDLE_NONE && millis() - t0 < 500) delay(10);
+    }
+    ble_gap_adv_stop();
     s_enabled = false;
+    // nimble_port_deinit() also disables and deinitialises the controller
+    // (esp_bt_controller_disable/deinit), which returns its ~25 KB of
+    // internal RAM; enable() can start it again without a reboot as long
+    // as the memory was kept at boot (bleInUse()).
     nimble_port_stop();
     nimble_port_deinit();
     s_conn = BLE_HS_CONN_HANDLE_NONE;
@@ -373,7 +393,9 @@ void disable() {
     ringClear(s_tx);
     s_rxPosted = false;
     setState(State::Off);
-    Serial.println("[BLE] off");
+    s_stopping = false;
+    Serial.printf("[BLE] off, internal free %u\n",
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
 bool enabled() { return s_enabled; }
