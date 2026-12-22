@@ -399,7 +399,7 @@ rejects years outside 2024/2020..2037, and `setup()` clears an
 out-of-range RTC clock to unset at boot.
 
 After services start: `migrations.run()` runs version migrations, then
-`ntp` starts its WiFi watcher (`ntp_on` defaults to on when unset; SNTP starts on every WiFi connect and is gated by `power.ntp_allowed()`; WiFi has no bus event, so it polls `ez.wifi.is_connected()` every 5 s). `packages.init()` (see "Packages" below) runs
+`ntp` starts its WiFi watcher (`ntp_on` defaults to on when unset; SNTP starts on every WiFi connect and is gated by `power.ntp_allowed()`; it subscribes to the `wifi/connected` bus event, which C++ posts from the loop task; `wifi/disconnected` is the counterpart). `packages.init()` (see "Packages" below) runs
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
 on demand. `coverage_walk` pings one peer every 20 s, alternating the

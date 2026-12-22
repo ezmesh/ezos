@@ -165,9 +165,7 @@ function ntp.stop()
     if ez.ntp and ez.ntp.stop then ez.ntp.stop() end
 end
 
-local WATCH_MS = 5000
-local watch_id = nil
-local was_connected = false
+local subscribed = false
 
 --- True when SNTP may run: enabled by pref and not suppressed by the
 --- power policy (survival tier stops NTP).
@@ -180,33 +178,27 @@ local function allowed()
     return true
 end
 
---- One watcher tick. Starts SNTP on every disconnected -> connected
---- transition (boot, user enabling WiFi, reconnect after a drop) and
---- also when WiFi is already up but SNTP is not running (NTP just got
---- enabled, or survival ended). Starting only on the edge keeps
---- repeated ticks from restarting SNTP and resetting its schedule.
---- @function poll_wifi()
-function ntp.poll_wifi()
-    local connected = ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected() or false
-    local edge = connected and not was_connected
-    was_connected = connected
-    if not connected or not allowed() then return end
-    local running = ez.ntp and ez.ntp.is_running and ez.ntp.is_running()
-    if edge or not running then
-        if ntp.start_if_enabled() then
-            ez.log("[NTP] started (WiFi connected)")
-        end
+--- Start SNTP if allowed. Called on every wifi/connected event (boot,
+--- user enabling WiFi, reconnect after a drop).
+--- @function on_wifi_connected()
+function ntp.on_wifi_connected()
+    if not allowed() then return end
+    if ntp.start_if_enabled() then
+        ez.log("[NTP] started (WiFi connected)")
     end
 end
 
---- Begin watching the WiFi link so SNTP starts whenever WiFi connects,
---- not only at boot. Idempotent. Polls because ez.wifi posts no
---- connect event on the bus.
+--- Subscribe to the wifi/connected bus event so SNTP starts whenever
+--- WiFi connects, not only at boot. Idempotent; no periodic timer. If
+--- WiFi is already up at subscribe time, starts immediately.
 --- @function watch_wifi()
 function ntp.watch_wifi()
-    if watch_id then return end
-    watch_id = ez.system.set_interval(WATCH_MS, ntp.poll_wifi)
-    ntp.poll_wifi()
+    if subscribed then return end
+    subscribed = true
+    ez.bus.subscribe("wifi/connected", function() ntp.on_wifi_connected() end)
+    if ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected() then
+        ntp.on_wifi_connected()
+    end
 end
 
 --- Boot helper. Called from boot.lua; kept under its old name.
