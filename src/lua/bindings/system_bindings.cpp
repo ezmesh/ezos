@@ -99,6 +99,7 @@ struct TimerEntry {
     int callbackRef;     // Registry reference to Lua callback
     uint32_t interval;   // Interval in ms (0 for one-shot)
     uint32_t nextTrigger;
+    uint32_t id;         // Handle returned to Lua; unique, never 0
     bool active;
 };
 
@@ -106,7 +107,24 @@ struct TimerEntry {
 // Boot services plus foreground screens need more than 16 concurrent timers.
 static constexpr int MAX_TIMERS = 32;
 static TimerEntry timers[MAX_TIMERS];
-static int nextTimerId = 1;
+static uint32_t nextTimerId = 1;
+
+// Handles are not slot indices: a freed slot is reused by the next timer,
+// so a stale handle held by Lua (a timer that already fired, or one that
+// was cancelled) must not reach whatever timer took the slot since.
+static uint32_t allocTimerId() {
+    uint32_t id = nextTimerId++;
+    if (nextTimerId == 0) nextTimerId = 1;
+    return id;
+}
+
+static int findTimerSlot(lua_Integer id) {
+    if (id <= 0) return -1;
+    for (int i = 0; i < MAX_TIMERS; i++) {
+        if (timers[i].active && timers[i].id == uint32_t(id)) return i;
+    }
+    return -1;
+}
 // timerLuaState uses LUA_STATE macro (main state) to avoid dangling pointers
 // when timers are registered from coroutines that later get garbage collected.
 // Previously this stored the registering coroutine's lua_State* which would
@@ -192,11 +210,10 @@ LUA_FUNCTION(l_system_set_timer) {
     timers[slot].callbackRef = ref;
     timers[slot].interval = 0;  // One-shot
     timers[slot].nextTrigger = millis() + ms;
+    timers[slot].id = allocTimerId();
     timers[slot].active = true;
 
-    // Return timer ID (slot + base)
-    int timerId = nextTimerId++;
-    lua_pushinteger(L, timerId);
+    lua_pushinteger(L, timers[slot].id);
     return 1;
 }
 
@@ -239,9 +256,10 @@ LUA_FUNCTION(l_system_set_interval) {
     timers[slot].callbackRef = ref;
     timers[slot].interval = ms;
     timers[slot].nextTrigger = millis() + ms;
+    timers[slot].id = allocTimerId();
     timers[slot].active = true;
 
-    lua_pushinteger(L, slot);
+    lua_pushinteger(L, timers[slot].id);
     return 1;
 }
 
@@ -258,9 +276,9 @@ LUA_FUNCTION(l_system_set_interval) {
 // @end
 LUA_FUNCTION(l_system_cancel_timer) {
     LUA_CHECK_ARGC(L, 1);
-    int slot = luaL_checkinteger(L, 1);
+    int slot = findTimerSlot(luaL_checkinteger(L, 1));
 
-    if (slot >= 0 && slot < MAX_TIMERS && timers[slot].active) {
+    if (slot >= 0) {
         luaL_unref(L, LUA_REGISTRYINDEX, timers[slot].callbackRef);
         timers[slot].active = false;
     }
@@ -1681,6 +1699,10 @@ void processLuaTimers() {
 
         if (now >= timers[i].nextTrigger) {
             loop_pacer::noteWork();
+            // The callback may cancel this timer and start another one,
+            // which can land in this same slot; only finish the timer
+            // that actually fired.
+            const uint32_t firedId = timers[i].id;
             // Get callback from registry
             lua_rawgeti(L, LUA_REGISTRYINDEX, timers[i].callbackRef);
 
@@ -1689,6 +1711,8 @@ void processLuaTimers() {
                 LOG("Lua Timer", "Error: %s", lua_tostring(L, -1));
                 lua_pop(L, 1);
             }
+
+            if (!timers[i].active || timers[i].id != firedId) continue;
 
             // Handle one-shot vs interval
             if (timers[i].interval == 0) {

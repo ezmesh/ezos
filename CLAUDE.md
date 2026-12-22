@@ -258,6 +258,8 @@ C++ `loop()` calls `_G.main_loop()` (set by `ui.start()`):
 
 Timers and bus messages are processed by C++ `LuaRuntime::update()`
 before the Lua main loop runs.
+Timer handles from `ez.system.set_timer` / `set_interval` are unique ids, not
+pool slots; `cancel_timer` with a handle that already fired is a no-op.
 
 Pacing and events (issue #308, `src/loop_pacer.{h,cpp}`): `main_loop()`
 returns how many ms it can wait before it next needs to run
@@ -1766,7 +1768,9 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   `[3][t:4]`, PONG `[4][t:4]` (keepalive every 20 s while open, RTT in
   `ptt.stats().rtt_ms`). Half duplex: incoming audio holds the floor
   until END or 600 ms silence; audio received while talking is counted
-  as a collision and dropped. Audio whose seq is not newer than the
+  as a collision and dropped. The 600 ms is one `set_timer` re-armed
+  (cancel + set) on every frame, so it relies on `cancel_timer` taking
+  the handle `set_timer` returned. Audio whose seq is not newer than the
   last END (within 2 s of it) is dropped as stale, so frames reordered
   behind the END don't re-take the floor. The 20 ms pump timer runs
   only while talking.
