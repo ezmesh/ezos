@@ -131,6 +131,15 @@ void loadAccentFromPrefs() {
     setAccent(acc, deep);
 }
 
+namespace {
+uint32_t s_markUs = 0;
+void markStep(int step) {
+    const uint32_t now = micros();
+    if (step >= 1 && step <= 5) s_stats.generateStepUs[step - 1] = now - s_markUs;
+    s_markUs = now;
+}
+}  // namespace
+
 bool ensureField() {
     if (s_fieldTried) return s_field != nullptr;
     s_fieldTried = true;
@@ -139,7 +148,8 @@ bool ensureField() {
     auto* scratch = (float*)heap_caps_malloc(sizeof(float) * contour_field::kScratchFloats,
                                              MALLOC_CAP_SPIRAM);
     if (field && scratch) {
-        contour_field::generate(field, scratch);
+        s_markUs = micros();
+        contour_field::generate(field, scratch, markStep);
         s_field = field;
     } else {
         heap_caps_free(field);

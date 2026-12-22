@@ -27,6 +27,8 @@
 // @end
 
 #include "bench_bindings.h"
+#include "../../hardware/contour_field.h"
+#include <esp_heap_caps.h>
 #include "esp_pm.h"
 #include <stdio.h>
 #include "../lua_bindings.h"
@@ -160,6 +162,25 @@ void scenario_sha256_1k() {
     asm volatile("" :: "r"(hash[0]));
 }
 
+// Contour wallpaper field generator (contour_field.cpp) into PSRAM buffers
+// allocated once, i.e. the boot-time cost without the allocation.
+struct ContourFixture {
+    uint32_t* out = nullptr;
+    float* scratch = nullptr;
+};
+ContourFixture g_contour;
+
+void ensureContourFixture() {
+    if (!g_contour.out)
+        g_contour.out = (uint32_t*)heap_caps_malloc(4 * contour_field::W * contour_field::H, MALLOC_CAP_SPIRAM);
+    if (!g_contour.scratch)
+        g_contour.scratch = (float*)heap_caps_malloc(sizeof(float) * contour_field::kScratchFloats, MALLOC_CAP_SPIRAM);
+}
+
+void scenario_contour_field() {
+    if (g_contour.out && g_contour.scratch) contour_field::generate(g_contour.out, g_contour.scratch);
+}
+
 struct Scenario {
     const char* name;
     const char* description;
@@ -171,6 +192,7 @@ const Scenario kScenarios[] = {
     {"crypto.ed25519_sign",      "Ed25519 sign of a 64-byte payload",   ensureEd25519Fixture, scenario_ed25519_sign},
     {"crypto.ed25519_verify",    "Ed25519 verify of a 64-byte payload", ensureEd25519Fixture, scenario_ed25519_verify},
     {"crypto.aes_decrypt_128_ecb", "AES-128-ECB decrypt of 256 bytes",  ensureAesFixture,     scenario_aes_decrypt},
+    {"display.contour_field",    "Contour wallpaper field generation (PSRAM)", ensureContourFixture, scenario_contour_field},
     {"crypto.sha256_1k",         "SHA-256 of a 1 KiB buffer",           ensureShaFixture,     scenario_sha256_1k},
 };
 const size_t kScenarioCount = sizeof(kScenarios) / sizeof(kScenarios[0]);

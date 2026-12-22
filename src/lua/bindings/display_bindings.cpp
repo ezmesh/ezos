@@ -218,7 +218,8 @@ LUA_FUNCTION(l_display_contour_accent) {
 // @lua ez.display.contour_stats() -> table
 // @brief Timing numbers for the contour wallpaper and animated boot splash
 // @description Returns { frames, render_us, render_avg_us, render_max_us,
-// field_ready, generate_us, desk = { frames, fps, busy_pct, push_us, push_avg_us,
+// field_ready, generate_us, generate_steps_us = { noise, warp, blur,
+// upsample, slope }, desk = { frames, fps, busy_pct, push_us, push_avg_us,
 // frame_us, frame_avg_us }, boot = { animated, active, start_ms, end_ms,
 // frames, fps, render_avg_us, push_avg_us, overhead_ms }, heap = {
 // internal_free, psram_free } }. render_* is the field loop alone;
@@ -242,6 +243,12 @@ LUA_FUNCTION(l_display_contour_stats) {
     lua_pushinteger(L, cs.maxRenderUs);   lua_setfield(L, -2, "render_max_us");
     lua_pushboolean(L, contours::fieldReady()); lua_setfield(L, -2, "field_ready");
     lua_pushinteger(L, cs.generateUs);    lua_setfield(L, -2, "generate_us");
+    lua_createtable(L, 5, 0);
+    for (int i = 0; i < 5; i++) {
+        lua_pushinteger(L, cs.generateStepUs[i]);
+        lua_rawseti(L, -2, i + 1);
+    }
+    lua_setfield(L, -2, "generate_steps_us");
 
     lua_newtable(L);
     lua_pushinteger(L, s_desk.frames);      lua_setfield(L, -2, "frames");

@@ -60,6 +60,7 @@ struct Stats {
     uint32_t avgRenderUs;     // EMA (1/8) of field computation
     uint32_t maxRenderUs;
     uint32_t generateUs;      // one-off field generation (incl. allocation)
+    uint32_t generateStepUs[5];  // per step: noise, warp, blur, upsample, slope
 };
 Stats& stats();
 

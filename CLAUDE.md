@@ -864,11 +864,15 @@ field. The height + inverse-slope field (uint32 per pixel: low 16 =
 height 0..65535, high 16 = 65536/|grad|) is generated on first render
 into PSRAM by `src/hardware/contour_field.cpp` ("noise topo": seed 21,
 value-noise octaves 220/110/55 px with Catmull-Rom interpolation, domain
-warp 30 px, three box blurs ~ Gaussian sigma 4, 16 levels). The domain is
-padded 32 px per side so the warp never clamps inside the screen. It is
-deterministic (hashed lattice, no `esp_random`); `contour_stats()`
-reports `generate_us` and `field_ready` (false = PSRAM allocation failed,
-the wallpaper is then plain ink). Host check:
+warp 30 px, two box blurs ~ Gaussian sigma 4, 16 levels). Steps up to the
+slope run at half resolution on a grid padded 32 screen px per side (so
+the warp never clamps inside the screen), then height and slope are
+upsampled bilinearly in fixed point. About 95 ms at boot (the file builds
+with `-O2`; the rest of the firmware is `-Os`). It is deterministic
+(hashed lattice, no `esp_random`); `contour_stats()` reports
+`generate_us`, `generate_steps_us` and `field_ready` (false = PSRAM
+allocation failed, the wallpaper is then plain ink). Bench scenario
+`display.contour_field` reruns it. Host check:
 `tools/tests/contour_field/` (`dump.cpp` + `compare.py`, run in
 `pr-build.yml`) renders the C++ field and compares it with the numpy
 prototype. `tools/contours/gen_contours.py` (pre-build script) only bakes
