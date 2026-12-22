@@ -5,6 +5,7 @@
  * UI is now fully controlled by Lua.
  */
 
+#include "power_off.h"
 #include "util/ez_crypto.h"
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -70,6 +71,10 @@ void setup() {
             settimeofday(&zero, nullptr);
         }
     }
+
+    // A trackball wake from power off must be a held click; a short
+    // press goes back to deep sleep here, before the rail comes up.
+    powerOffCheckWake();
 
     // Enable power - MUST be first on T-Deck Plus
     pinMode(BOARD_POWERON, OUTPUT);

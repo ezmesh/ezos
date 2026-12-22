@@ -8,6 +8,7 @@
 #include "../../util/log.h"
 #include "../../loop_pacer.h"
 #include "ota_bindings.h"
+#include "../../power_off.h"
 #include <Arduino.h>
 #include "../../util/charging_trend.h"
 static ChargingTrend chargingTrend;
@@ -1303,6 +1304,35 @@ LUA_FUNCTION(l_system_deep_sleep) {
     return 0;  // Never reached
 }
 
+// @lua ez.system.power_off(wake_seconds) -> nil
+// @brief Power the device off: peripheral rail cut + deep sleep
+// @description Saves the node list, puts the LoRa radio, GPS (UBX backup),
+// panel and keyboard backlight to sleep, unmounts SD and LittleFS, drives
+// BOARD_POWERON (GPIO10) low to cut the peripheral rail and enters deep
+// sleep. Does not return. Holding the trackball click for about a second
+// powers the device on again (a cold boot); a shorter press goes straight
+// back to sleep. Lua callers should use services.power_off.run(), which
+// also stops a GPS track and flushes the log first. USB serial disappears
+// while off.
+// @param wake_seconds Optional timer wake in seconds (test hook; 0 or nil = click only)
+// @example
+// ez.system.power_off(10)  -- off, back on after 10 s
+// @end
+LUA_FUNCTION(l_system_power_off) {
+    lua_Integer secs = luaL_optinteger(L, 1, 0);
+    if (secs < 0) secs = 0;
+    if (secs > 86400) secs = 86400;
+    powerOffNow((uint32_t)secs);
+    return 0;
+}
+
+// @lua ez.system.was_powered_off() -> boolean
+// @brief True when this boot is a wake from ez.system.power_off()
+LUA_FUNCTION(l_system_was_powered_off) {
+    lua_pushboolean(L, powerOffWasOff());
+    return 1;
+}
+
 // @lua ez.system.light_sleep(seconds) -> string
 // @brief Enter light sleep mode, execution continues on wake
 // @param seconds Sleep duration (0 = indefinite, wake on GPIO only)
@@ -1437,6 +1467,8 @@ static const luaL_Reg system_funcs[] = {
     {"get_loop_delay",     l_system_get_loop_delay},
     // Power management
     {"deep_sleep",         l_system_deep_sleep},
+    {"power_off",          l_system_power_off},
+    {"was_powered_off",    l_system_was_powered_off},
     {"light_sleep",        l_system_light_sleep},
     {"get_wake_reason",    l_system_get_wake_reason},
     {"get_mac_address",    l_system_get_mac_address},

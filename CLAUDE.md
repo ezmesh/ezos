@@ -752,6 +752,25 @@ sets `dirty` when it is due. Test: `require("ezui.screensaver").start()` /
   power-up (`gps.trim_nmea()`); GGA/RMC/GSA/GSV stay. The MIA-M10Q
   cannot track GLONASS at all, so there is nothing to disable there.
 
+### Power off (issue #335)
+
+`lua/services/power_off.lua` `run()` stops an active GPS track,
+flushes pending DM/channel history (`flush_pending()` on both
+services) and the log buffer, draws "Powering off..." and calls
+`ez.system.power_off(wake_seconds)` (`src/power_off.cpp`). C++ saves
+the node store (`MeshCore::flushNodes()`), sleeps the SX1262, puts the
+GPS in UBX backup, turns off both backlights, sends SLPIN, unmounts SD
+and LittleFS, sets every rail-side pin high-Z, drives `BOARD_POWERON`
+low with `gpio_hold_en` (+ `TFT_BL` low) and deep-sleeps with ext0 on
+the trackball click (GPIO0, RTC pull-up). An `RTC_DATA_ATTR` magic
+marks the power off; `powerOffCheckWake()` runs first in `setup()` and
+sends the chip back to sleep unless the click is still held 700 ms
+after boot (pocket-press filter). `ez.system.was_powered_off()` reports
+a wake from power off; `wake_seconds > 0` adds a timer wake for tests.
+USB CDC disappears while off. Entry points: Settings > Power >
+"Power off...", the menu's Settings tab, and pref `pwr_auto_off`
+(default off: two 30 s polls at <= 3 % without charging).
+
 ### Touch input and the screensaver wake gate
 
 `lua/ezui/touch_input.lua` is the global touch-to-widget bridge. It

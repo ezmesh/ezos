@@ -141,6 +141,13 @@ void MeshCore::update() {
     }
 }
 
+bool MeshCore::flushNodes() {
+    if (!_nodesDirty) return true;
+    if (!_nodeStore.save(_nodes)) return false;
+    _nodesDirty = false;
+    return true;
+}
+
 // =============================================================================
 // Packet Handling
 // =============================================================================

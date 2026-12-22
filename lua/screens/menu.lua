@@ -197,6 +197,10 @@ local CATEGORIES = {
             { title = "Power", subtitle = "Battery-aware tier policy",
               icon = "power",
               mod = "screens.settings.power_settings" },
+            { title = "Power off", subtitle = "Turn off; hold trackball click to wake",
+              icon = "power", action = function()
+                  require("services.power_off").confirm()
+              end },
             { title = "Storage", subtitle = "Flash and SD usage, clear history",
               icon = "folder", mod = "screens.settings.storage" },
             { title = "Apps", subtitle = "Installed packages, install from SD",

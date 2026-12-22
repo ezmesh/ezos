@@ -1756,4 +1756,18 @@ end
 --- Global read-receipt opt-in, string 0/1, default 0. Independent of delivery ACK tracking.
 
 
+--- Write pending DM history now instead of after the save delay. Used
+--- before power off.
+--- @function flush_pending()
+function dm.flush_pending()
+    if save_timer then
+        ez.system.cancel_timer(save_timer)
+        save_timer = nil
+    end
+    if save_dirty then
+        save_dirty = false
+        do_save()
+    end
+end
+
 return dm

@@ -94,6 +94,10 @@ public:
     // Call in loop - processes radio RX/TX
     void update();
 
+    // Write the node list now if it has unsaved changes, skipping the
+    // 30 s debounce. Used before power off. Returns false on a failed save.
+    bool flushNodes();
+
     // Send node announcement. flood=false sends a zero-hop ADVERT
     // (DIRECT route, empty path) that only direct neighbours hear.
     bool sendAnnounce(bool flood = true);
