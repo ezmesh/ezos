@@ -2694,8 +2694,8 @@ CONFIG_MDNS_TASK_AFFINITY_CPU0=y
 CONFIG_MDNS_TASK_AFFINITY=0x0
 # CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM is not set
 CONFIG_MDNS_TASK_CREATE_FROM_INTERNAL=y
-# CONFIG_MDNS_MEMORY_ALLOC_SPIRAM is not set
-CONFIG_MDNS_MEMORY_ALLOC_INTERNAL=y
+
+# CONFIG_MDNS_MEMORY_ALLOC_INTERNAL is not set
 # CONFIG_MDNS_MEMORY_CUSTOM_IMPL is not set
 CONFIG_MDNS_SERVICE_ADD_TIMEOUT_MS=2000
 CONFIG_MDNS_TIMER_PERIOD_MS=100
@@ -3162,3 +3162,14 @@ CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
 # internal DMA buffers themselves.
 # CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC is not set
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# Internal RAM (storage/RAM audit): with WiFi up only ~20-30 KB of
+# internal heap stays free. Move buffers that the IDF allows in PSRAM
+# out of internal RAM: the NVS entry hash cache (grows with the number
+# of prefs/contacts chunks), LittleFS read/prog/lookahead caches (per
+# open file), and mDNS state. Lua already allocates from PSRAM
+# (LuaRuntime::luaAlloc) and malloc() above 128 B prefers PSRAM
+# (heap_caps_malloc_extmem_enable in main.cpp).
+CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y
+CONFIG_LITTLEFS_MALLOC_STRATEGY_SPIRAM_PREFER=y
+# CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT is not set
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
