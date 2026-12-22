@@ -530,10 +530,12 @@ end
 
 --- Keycap width.
 --- @function keycap_width(k)
+--- Letter keycaps are drawn in lowercase with 3 px of padding on each
+--- side; symbol keys (enter, lr, ud, ...) keep their fixed width.
 function dl.keycap_width(k)
     if SYMBOL_W[k] then return SYMBOL_W[k] + 6 end
     dl.font("mono")
-    return theme.text_width(k) + 5
+    return theme.text_width(k:lower()) + 6
 end
 
 --- Keycap.
@@ -546,8 +548,12 @@ function dl.keycap(d, x, y, k)
     if SYMBOL_W[k] then
         draw_symbol(d, k, x + 3, y + (h - 7) // 2, dl.c("TEXT"), bg)
     else
+        -- Lowercase label, centred horizontally in the box.
         dl.font("mono")
-        d.draw_text(x + 3, y + (h - theme.font_height()) // 2, k, dl.c("TEXT"))
+        local label = k:lower()
+        local tw = theme.text_width(label)
+        d.draw_text(x + (w - tw) // 2, y + (h - theme.font_height()) // 2,
+            label, dl.c("TEXT"))
     end
     return w
 end
