@@ -654,6 +654,7 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
         d.draw_text(lx, ty, "!RF", dl.c("RED"))
         lx = lx + theme.text_width("!RF") + 6
     end
+    local back_x0 = x
     if n.back then
         dl.back_chevron(d, lx, mid - 4, dl.c("ACCENT"))
         lx = lx + 11
@@ -666,12 +667,16 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
             title = require("ezui.text").truncate(title, rx - lx - 4)
         end
         d.draw_text(lx, y + (h - 1 - tfh) // 2, title, dl.c("TEXT"))
+        lx = lx + theme.text_width(title)
     elseif n.label then
         dl.font("mono")
         local s = dl.ascii(n.label)
         while #s > 0 and theme.text_width(s) > rx - lx - 4 do s = s:sub(1, -2) end
         d.draw_text(lx, ty, s, dl.c("MUTED"))
     end
+    -- Width of the back chevron + title, read by the touch bridge so a
+    -- tap there acts as Back (ezui.touch_input).
+    n._back_w = n.back and (lx - back_x0 + 8) or nil
 end
 
 node.register("dl_top_bar", {
