@@ -66,6 +66,17 @@ local function show_contact_menu(self, contact)
         end
 
         actions[#actions + 1] = ui.list_item({
+            title = "Relay filter...",
+            subtitle = "Block or allow when repeating",
+            on_press = function()
+                local Spam = require("screens.settings.spam_settings")
+                local MenuDialog = require("screens.dialog.menu")
+                screen_mod.push(screen_mod.create(MenuDialog, MenuDialog.initial_state(
+                    Spam.node_actions(contact.pub_key_hex, chat.ascii_title(contact.name)), "Relay filter")))
+            end,
+        })
+
+        actions[#actions + 1] = ui.list_item({
             title = "Remove contact",
             subtitle = "Delete from the contact list",
             icon = "trash",
@@ -125,6 +136,7 @@ function Contacts:build(state)
                     node_id = c.pub_key_hex:sub(1, 3),
                     title = c.name,
                     preview = c.pub_key_hex:sub(1, 12) .. "...",
+                    spam_key = c.pub_key_hex, spam_name = c.name,
                     on_press = function()
                         show_contact_menu(self, c)
                     end,
@@ -159,6 +171,7 @@ function Contacts:build(state)
                     node_id = node.pub_key_hex:sub(1, 3),
                     title = node.name or "Unknown",
                     preview = already and "Added" or "Enter to add as contact",
+                    spam_key = node.pub_key_hex, spam_name = node.name or "Unknown",
                     trailing = node.rssi and string.format("%d dBm", math.floor(node.rssi)) or nil,
                     on_press = function()
                         if already then
@@ -253,9 +266,19 @@ function Contacts:handle_key(key)
 end
 
 function Contacts.menu()
-    return {{ title = "Show my QR", on_press = function()
+    local items = {{ title = "Show my QR", on_press = function()
         require("screens.chat.contact_qr").open()
     end }}
+    -- Relay filter actions for the focused contact or heard node.
+    local f = require("ezui.focus").current()
+    if f and f.spam_key then
+        local name = chat.ascii_title(f.spam_name or "?")
+        for _, it in ipairs(require("screens.settings.spam_settings").node_actions(f.spam_key, name)) do
+            it.title = it.title .. ": " .. name
+            items[#items + 1] = it
+        end
+    end
+    return items
 end
 
 return Contacts

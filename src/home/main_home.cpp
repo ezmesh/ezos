@@ -23,6 +23,7 @@
 #include "lan_link.h"
 #include "feeds.h"
 #include "mailbox.h"
+#include "spam_admin.h"
 
 namespace {
 
@@ -232,6 +233,7 @@ void setup() {
             lanlink::begin(mesh);
             homeadmin::begin(mesh);
             mailbox::begin(mesh);
+            homespam::begin();
             feeds::begin();
         } else {
             delete mesh;
@@ -259,6 +261,7 @@ void loop() {
         lanlink::loop();
         homeadmin::loop();
         mailbox::loop();
+        homespam::loop();
         feeds::loop();
     }
 

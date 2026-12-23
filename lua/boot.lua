@@ -663,6 +663,9 @@ local function boot_sequence()
     -- home node, contact sync, away/back check-ins and mailbox
     -- collection. Idle until a node is paired.
     start_service("services.home_node", function(m) m.init() end)
+    -- Relay spam filter (ez.mesh.spam_*): restores /fs/spam.bin and keeps
+    -- contacts in the trusted set. Only matters while repeating.
+    start_service("services.spam_filter", function(m) m.init() end)
     start_service("services.update_check", function(m) m.init() end)
     start_service("services.wifi_power", function(m) m.init() end)
 

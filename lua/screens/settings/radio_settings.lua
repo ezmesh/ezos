@@ -406,6 +406,12 @@ function Radio:build(state)
         )
     end
 
+    content[#content + 1] = ui.list_item({
+        title = "Relay spam filter...",
+        subtitle = "Block/allow lists and rate limits while repeating",
+        on_press = function() require("screens.settings.spam_settings").open() end,
+    })
+
     -- Section: one-shot
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
         ui.text_widget("Manual", { color = "ACCENT", font = "ark12" })

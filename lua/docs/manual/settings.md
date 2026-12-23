@@ -154,6 +154,9 @@ isolates you from the rest of the network.
   radio (LongFast: SF11, BW 250 kHz, sync 0x2B) for developer tools.
   Frequency is preserved across the switch, so set it to the
   Meshtastic slot for your region first (869.525 MHz for EU_868).
+- Relay spam filter: what the charging repeater refuses to repeat
+  (block list, allow list, advert and per-sender rate limits). See
+  the Relay spam filter page.
 
 ### Radio presets
 

@@ -30,6 +30,8 @@
 //   admins               list paired admin keys
 //   unpair               forget all admin keys, contacts and stored mail
 //   mbox                 mailbox state
+//   spam / block / unblock / allow / disallow
+//                        relay spam filter (spam_admin.h, NVS "spam")
 //   update [...]         firmware update over WiFi (home_ota.h): update,
 //                        update check|now [main|test] [force],
 //                        update channel main|test, update auto on|off

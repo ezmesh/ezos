@@ -2322,6 +2322,39 @@ Radio) (NVS `txdelay`, `dtxdelay`, `floodmax`, `loopdet`, `af`);
 `status` prints the `relay` line with the remaining airtime budget. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
 
+Relay spam filter (`src/mesh/spam_filter.{h,cpp}`, pure, host test
+`sh tools/tests/spam_filter/run.sh` in pr-build): `MeshCore::spamAllows()`
+asks `spam::instance()` before every FLOOD repeat (after hop limits and
+loop detection) and every DIRECT forward, on both boards. It never sees
+our own packets and never stops local handling, so traffic to us is
+unaffected. Rules, first match drops: malformed (payload shorter than
+its type's header, default on), list, ADVERT rate (token bucket per
+pubkey, default 4 then 1 per 600 s), source rate (per `src_hash`, else
+first path hop; default off). Modes: off (default) / block / allow.
+Block: ADVERT pubkey (exact, or prefix for a 1-3 byte entry), `src_hash`
+of REQ/RESPONSE/TXT_MSG/PATH, or a FLOOD's first path hop. Allow: ADVERT
+pubkey, `src_hash` or `dest_hash`, ANON_REQ dest / pubkey; GRP_TXT and
+GRP_DATA follow `chan` (all default / none / first_hop: path[0] allowed);
+ACK, TRACE, CONTROL, MULTIPART always pass. The trusted set (256-bit
+bitmap of first pubkey bytes) is always allowed and never blocked by a
+1-byte hash; a full-pubkey block still drops that key's ADVERTs. Home
+node: owner, admins and the mailbox contact bitmap, rebuilt every 10 s
+(`src/home/spam_admin.cpp`). T-Deck: contacts minus blocked ones
+(`services/spam_filter`, on `contacts/changed`). 32 list entries,
+`hours` expiry in unix seconds (needs a set clock; with the clock lost
+entries stay in force). Persisted blob `["SF" 1][mode][chan][flags]
+[advBurst][advRefillS:2][srcBurst][srcPerMin][n]` + n x
+`[keyLen|0x80 allow][expires:4][key]`: home node NVS `ezhome`/`spam`,
+T-Deck `/fs/spam.bin`. Home UART + admin (changes owner-only): `spam
+[status|list|mode|chan|advert|src|malformed|reset]`, `block|allow <hex>
+[hours]`, `unblock|disallow <hex>`. Lua `ez.mesh.spam_*`
+(`spam_bindings.cpp`, binding harness `tests/spam.lua`). T-Deck UI:
+Settings > Radio > Relay spam filter (`screens/settings/spam_settings`),
+Contacts Enter -> Relay filter, Alt+M on a contact / heard node.
+Not done: GRP_TXT content rules (the reference site's filter is a
+server-side ML score over decrypted text; nothing a repeater can run)
+and repeat-text detection (new timestamps give new ciphertext).
+
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
 `wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).
 WiFi credentials live in NVS namespace `ezhome` and are never echoed.
