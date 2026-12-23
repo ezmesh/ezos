@@ -202,7 +202,7 @@ function Loader:build(state)
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows))
 
-    items[#items + 1] = ui.hint_bar({ { "enter", "start here" }, { "M", "actions" },
+    items[#items + 1] = ui.hint_bar({ { "enter", "start here" }, { "Alt+M", "actions" },
         { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
