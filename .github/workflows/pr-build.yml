@@ -134,6 +134,12 @@ jobs:
           PIO_ENV: ${{ matrix.env }}
         run: pio run -e "$PIO_ENV"
 
+      # Inflates every embedded module from the generated table with the
+      # shared dictionary (issue #390).
+      - name: Check embedded Lua streams
+        if: matrix.env == 't-deck-plus'
+        run: python3 tools/tests/embedded_lua_dict.py
+
       # Flash budget check (tools/size/size_report.py, see
       # .claude/skills/size-report). Fails when the app image fills more
       # than 90% of its OTA slot and warns on growth over 50 KB against

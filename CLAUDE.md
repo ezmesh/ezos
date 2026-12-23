@@ -18,7 +18,18 @@ C++ changes require a full rebuild and flash.
 
 `scripts/embed_lua_scripts.py` strips each script, compiles it to Lua 5.4
 bytecode (`tools/bin/luac32`) and stores it raw-deflated (level 9), one
-stream per module; markdown under `lua/docs/` is deflated the same way.
+stream per module, coded against a shared 32 KB dictionary (issue #390):
+`train_dictionary()` picks the byte segments most modules share
+(simplified zstd COVER, deterministic), the dictionary is embedded once
+(deflated, ~15 KB), and each module is compressed with `zdict=`. Saves
+~100 KB over plain streams. Each table entry has a `dict` flag;
+`EZ_LUA_DICT=0 pio run` embeds plain streams for bisecting. At runtime
+`ez_inflate::inflate_alloc_dict()` inflates the dictionary once into a
+persistent PSRAM workspace (dictionary + 64 KB), inflates each module
+right after it so back-references reach it, and copies the module out
+(mutex; busy or > 64 KB falls back to a private dictionary copy). Host check after a build:
+`python3 tools/tests/embedded_lua_dict.py`. Markdown under `lua/docs/`
+is deflated without a dictionary.
 `embedded_lua::load_script()` / `embedded_docs::load_doc()` inflate one
 entry into a new PSRAM buffer with the ROM tinfl (`src/util/ez_inflate`),
 and the caller `free()`s it (`embedded_lua::EmbeddedScript` does that
