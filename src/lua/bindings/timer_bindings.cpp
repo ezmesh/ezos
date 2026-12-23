@@ -235,7 +235,9 @@ void processLuaTimers() {
     for (int i = 0; i < MAX_TIMERS; i++) {
         if (!timers[i].active) continue;
 
-        if (now >= timers[i].nextTrigger) {
+        // Signed difference so a deadline past the 49.7-day millis()
+        // rollover is not treated as already due (or never due).
+        if (int32_t(now - timers[i].nextTrigger) >= 0) {
             loop_pacer::noteWork();
             // The callback may cancel this timer and start another one,
             // which can land in this same slot; only finish the timer
