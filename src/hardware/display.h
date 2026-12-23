@@ -29,7 +29,7 @@
 class LGFX : public lgfx::LGFX_Device {
     lgfx::Panel_ST7789 _panel_instance;
     lgfx::Bus_SPI _bus_instance;
-    BacklightLight _light_instance;  // LEDC on RC_FAST: keeps running in light sleep
+    BacklightLight _light_instance;  // AW9364 pulse-count dimming on GPIO42
 
 public:
     LGFX() {
@@ -76,7 +76,7 @@ public:
 
         // Backlight configuration
         {
-            _light_instance.configure(TFT_BL, 1000, LEDC_CHANNEL_7, LEDC_TIMER_3);
+            _light_instance.configure(TFT_BL);
             _panel_instance.setLight(&_light_instance);
         }
 

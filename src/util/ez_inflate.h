@@ -20,4 +20,19 @@ bool inflate_exact(const uint8_t* in, size_t in_len, uint8_t* out,
 // NUL-terminate. Returns nullptr on failure. Release with free().
 char* inflate_alloc(const uint8_t* in, size_t in_len, size_t out_len);
 
+// A shared deflate dictionary as embedded by scripts/embed_lua_scripts.py:
+// `size` bytes (at most 32 KB), stored raw-deflated in `data`/`csize`.
+struct Dictionary {
+    const uint8_t* data;
+    size_t csize;
+    size_t size;
+};
+
+// Like inflate_alloc(), for a stream compressed with `dict` as preset
+// dictionary (zlib zdict). The first call inflates the dictionary into a
+// persistent PSRAM workspace (dictionary + 64 KB, kept for the rest of the
+// run); modules are inflated after it and copied out.
+char* inflate_alloc_dict(const uint8_t* in, size_t in_len, size_t out_len,
+                         const Dictionary& dict);
+
 }  // namespace ez_inflate

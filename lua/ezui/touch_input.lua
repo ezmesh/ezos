@@ -331,6 +331,22 @@ end
 
 local locked_swallow = M.is_locked
 
+-- Minimum width of the top-bar back target, so a short title still
+-- leaves a thumb-sized area.
+local BACK_MIN_W = 64
+
+-- True when (x, y) is on the back chevron / title of the global top bar.
+local function back_hit(x, y)
+    local scr = require("ezui.screen")
+    if #(scr.stack or {}) <= 1 then return false end
+    local inst = scr.peek()
+    if not inst or (inst._def and inst._def.fullscreen) then return false end
+    local th = theme()
+    if y < 0 or y >= (th.STATUS_H or 20) then return false end
+    local w = math.max(BACK_MIN_W, scr.back_hit_w or 0)
+    return x >= 0 and x < w
+end
+
 local function on_down(_topic, data)
     if type(data) ~= "table" or not data.x or not data.y then return end
     -- Any touch catches a running fling, even one that is swallowed
@@ -380,6 +396,15 @@ local function on_down(_topic, data)
             ms0            = ez.system.millis(),
             moved          = false,
         }
+        return
+    end
+
+    -- Tap on the top bar's back chevron / title: acts as Backspace on
+    -- release (see on_up). Only on pushed, non-fullscreen screens, where
+    -- the global top bar draws the chevron.
+    if back_hit(data.x, data.y) then
+        _pending = { x0 = data.x, y0 = data.y, ms0 = ez.system.millis(),
+                     back = true }
         return
     end
 
@@ -468,6 +493,14 @@ local function on_move(_topic, data)
 
     if not _pending or type(data) ~= "table" then return end
 
+    if _pending.back then
+        if math.abs(data.x - _pending.x0) > TAP_SLOP
+                or math.abs(data.y - _pending.y0) > TAP_SLOP then
+            _pending.cancelled = true
+        end
+        return
+    end
+
     local dx = data.x - _pending.x0
     local dy = data.y - _pending.y0
 
@@ -554,6 +587,15 @@ local function on_up(_topic, data)
     if not _pending then return end
     local p = _pending
     _pending = nil
+
+    -- Back tap: inject Backspace so the screen's own back handling
+    -- (leave edit mode, confirm discard, pop) decides what happens.
+    if p.back then
+        if not p.cancelled and ez.system.millis() - p.ms0 <= TAP_HOLD_MS then
+            require("ezui.screen").inject_key({ special = "BACKSPACE" })
+        end
+        return
+    end
 
     -- Owned-touch widgets (map_view, sliders, scrubbers) get a final
     -- on_touch_up so they can decide tap-vs-drag with the total

@@ -112,14 +112,14 @@ local CATEGORIES = {
               icon = "bomb", mod = "screens.games.minesweeper" },
             { title = "Sudoku", subtitle = "Number puzzle",
               icon = "sudoku", mod = "screens.games.sudoku" },
-            { title = "Wasteland", subtitle = "Outdoor zombie 3D shooter",
-              icon = "skull", mod = "screens.games.wasteland" },
+            { title = "Wasteland", subtitle = "Install the Wasteland package",
+              icon = "skull", moved_pkg = "wasteland" },
             { title = "Breakout", subtitle = "Paddle bricks across 5 levels",
               icon = "ball", mod = "screens.games.breakout" },
             { title = "Tetris", subtitle = "Top-5 high scores (local)",
               icon = "blocks", mod = "screens.games.tetris" },
-            { title = "Starshot", subtitle = "Space shooter, guns + pickups",
-              icon = "rocket", mod = "screens.games.shooter" },
+            { title = "Starshot", subtitle = "Install the Starshot package",
+              icon = "rocket", moved_pkg = "shooter" },
             { title = "Snake", subtitle = "Classic snake on a 26x17 grid",
               icon = "snake", mod = "screens.games.snake" },
         },
@@ -295,6 +295,15 @@ local CATEGORIES = {
         },
     },
 }
+
+-- Entries with `moved_pkg` stand in for an app that moved out of the
+-- firmware into a package (issue #389). They are hidden once that
+-- package is installed (its own entry then takes over) and otherwise
+-- open the install instructions in Settings -> Apps.
+local function package_installed(id)
+    local ok, rec = pcall(function() return require("services.packages").get(id) end)
+    return ok and rec ~= nil
+end
 
 -- Installed packages (services.packages) are appended to the tab
 -- named by their manifest `category`; anything that doesn't match a
@@ -513,7 +522,11 @@ function Menu:_build_new(state, active_idx)
 
     local rows = {}
     local entries = {}
-    for _, e in ipairs(active_cat.entries) do entries[#entries + 1] = e end
+    for _, e in ipairs(active_cat.entries) do
+        if not (e.moved_pkg and package_installed(e.moved_pkg)) then
+            entries[#entries + 1] = e
+        end
+    end
     for _, e in ipairs(package_entries(active_cat.id)) do entries[#entries + 1] = e end
     for _, entry in ipairs(entries) do
         local item = self:_make_item(entry)
@@ -847,6 +860,10 @@ function Menu:_make_item(entry)
         -- and "Rollback firmware" rows fire arbitrary Lua without
         -- pretending to be a sub-screen route.
         on_press = entry.action
+    elseif entry.moved_pkg then
+        on_press = function()
+            require("screens.settings.apps").show_moved(entry.moved_pkg, entry.title)
+        end
     elseif entry.screen then
         on_press = function()
             local u = require("ezui")

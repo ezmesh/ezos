@@ -17,6 +17,7 @@ listed in each app's section.
 | Shift+Alt+K     | Lock session (PIN / passphrase, if set) |
 | Shift+Alt+A     | Open Settings > Accessibility           |
 | Shift+Alt+O     | Open the on-screen action palette (if enabled) |
+| Shift+Alt+Q     | Open quick settings (Q on the Desktop)  |
 
 Without a working trackball, turn on keyboard navigation (W A S D
 by default) in Settings > Accessibility. See "Accessibility and
@@ -26,6 +27,10 @@ The bar at the bottom of a screen lists its keys: each boxed key is
 what to press, followed by what it does. The return arrow is Enter,
 the backspace shape is Backspace (back), and the two triangles are
 the trackball.
+
+On the touchscreen, tap the back arrow and screen name at the top left
+to go back. It does the same as Backspace, so a screen that asks before
+discarding changes still asks.
 
 ## Dialogs
 
