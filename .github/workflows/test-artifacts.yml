@@ -197,6 +197,13 @@ jobs:
           # Devices download this zlib-compressed copy and inflate it
           # while writing (ez.ota.apply_full_url).
           python tools/ota/compress_image.py artifacts/firmware-full.bin artifacts/firmware-full.bin.zz
+          # Optional apps (packages/<id>/) ship as release assets so users
+          # can sideload them from SD (issue #389). Unsigned until the
+          # store key exists (#206 phase 2).
+          for d in packages/*/; do
+            id=$(basename "$d")
+            python tools/pkg/build_pkg.py build "$d" -o "artifacts/${id}.ezpkg" >/dev/null
+          done
 
       - name: Build unsigned manifest
         env:
@@ -339,6 +346,7 @@ jobs:
           - firmware-full.bin.zz -- the same image zlib-compressed, for on-device updates
           - home-firmware.bin -- Heltec V3 home node application image (OTA)
           - manifest.json + manifest.json.sig -- consumed by the on-device firmware-update screen
+          - <id>.ezpkg -- optional apps (Wasteland, Starshot); copy to /sd/pkg/inbox/ and install from Settings -> Apps
           EOF
 
           # Move the tag to the current commit (force-update both ref + tag).
@@ -366,7 +374,7 @@ jobs:
             [ -f artifacts/size-history.csv ] && gh release upload "$TAG" --clobber artifacts/size-history.csv
             [ -f artifacts/flash-usage.md ] && gh release upload "$TAG" --clobber artifacts/flash-usage.md
             gh release upload "$TAG" --clobber \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json artifacts/*.ezpkg
             gh release upload "$TAG" --clobber \
               artifacts/manifest.json artifacts/manifest.json.sig
             gh release edit "$TAG" \
@@ -375,7 +383,7 @@ jobs:
               --prerelease
           else
             gh release create "$TAG" \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json \
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json artifacts/*.ezpkg \
               artifacts/manifest.json artifacts/manifest.json.sig \
               --title "Rolling test (${SHORT_SHA})" \
               --notes-file "$NOTES_FILE" \
