@@ -78,9 +78,13 @@ To turn it back on, **hold the trackball click for about a second**.
 A short press (for example in a pocket) is ignored and the device
 stays off. Starting up is a normal boot of a few seconds.
 
-**Power off at 3% battery** (off by default): when the battery stays
-at 3 % or less for about a minute and no charger is connected, the
-device powers itself off the same way, instead of running flat and
+**Auto power off** (Off, 2 %, 3 % or 5 %; off by default): without a
+charger, a "Battery critical" toast appears at 2 % above the chosen
+level. When the battery stays at or below the level for about a
+minute, a 20 second countdown opens. Press any key to cancel it; it
+then waits 5 minutes before asking again. Plugging in a charger also
+cancels it. At zero the device saves the GPS track, messages and logs
+and powers off the same way as above, instead of running flat and
 browning out.
 
 ## Manual overrides
