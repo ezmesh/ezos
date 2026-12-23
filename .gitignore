@@ -83,3 +83,7 @@ build/packages/
 sdkconfig.t-deck-plus
 sdkconfig.t-deck-plus-sdcard
 managed_components/
+
+# Local flash usage report (tools/size/size_report.py); CI keeps the
+# baseline on the rolling-test release instead of in git.
+/docs/size/

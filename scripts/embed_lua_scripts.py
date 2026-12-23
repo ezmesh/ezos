@@ -18,13 +18,16 @@ import zlib
 
 from pathlib import Path
 
-# Size limits, applied to the deflated bytes that actually land in flash.
-# Soft guard against runaway growth; the hard bound is the app partition,
-# which the PlatformIO size check enforces (see "Flash:" in the build log).
-# The inflated bytecode is also loaded into PSRAM one module at a time, so
-# its size only matters per module, not in total.
-SIZE_WARNING_THRESHOLD = 512 * 1024
-SIZE_ERROR_THRESHOLD = 640 * 1024
+# Budget for everything this script embeds (Lua bytecode + markdown docs),
+# applied to the deflated bytes that actually land in flash. It is a soft
+# guard against runaway growth, not a hardware limit: the hard bound is the
+# 4 MB app slot, enforced by the PlatformIO size check and the size gate in
+# pr-build.yml (tools/size/size_report.py, which also reports per-folder
+# deltas). The inflated bytes are loaded into PSRAM one module at a time,
+# so the total does not matter for RAM. Keep LUA_LIMIT_* in
+# tools/size/size_report.py in step.
+SIZE_WARNING_THRESHOLD = 700 * 1024
+SIZE_ERROR_THRESHOLD = 768 * 1024
 
 # Lua source directory (relative to project root)
 LUA_SOURCE_DIR = "lua"
@@ -231,10 +234,89 @@ def escape_bytes_for_c(data: bytes) -> str:
     return ','.join(parts)
 
 
-def deflate_raw(data: bytes) -> bytes:
-    """Raw deflate (no zlib header), level 9, as inflated by src/util/ez_inflate."""
-    c = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
+def deflate_raw(data: bytes, zdict: bytes = None) -> bytes:
+    """Raw deflate (no zlib header), level 9, as inflated by src/util/ez_inflate.
+
+    With `zdict`, the stream is compressed as if `zdict` came right before
+    the data, so back-references can point into it. The decoder has to
+    place the same dictionary bytes in front of its output buffer
+    (ez_inflate::inflate_alloc_dict).
+    """
+    if zdict:
+        c = zlib.compressobj(9, zlib.DEFLATED, -15, 9, zdict=zdict)
+    else:
+        c = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
     return c.compress(data) + c.flush()
+
+
+# ---------------------------------------------------------------------------
+# Shared deflate dictionary (issue #390)
+# ---------------------------------------------------------------------------
+
+# Deflate back-references reach at most 32 KB back, so a larger
+# dictionary could not be used.
+DICT_SIZE = 32 * 1024
+# Segment length and d-mer length for train_dictionary(). 128/8 gave the
+# smallest total on the tree at the time (k=32..256 were all within 3 KB).
+DICT_SEGMENT = 128
+DICT_DMER = 8
+# Set EZ_LUA_DICT=0 in the environment to embed plain per-module streams
+# (no dictionary), e.g. to bisect a load failure. The runtime handles both.
+USE_DICT = os.environ.get("EZ_LUA_DICT", "1") != "0"
+
+
+def train_dictionary(samples: list, dict_size: int = DICT_SIZE,
+                     k: int = DICT_SEGMENT, d: int = DICT_DMER) -> bytes:
+    """Pick a shared deflate dictionary from `samples` (a simplified COVER).
+
+    Every d-byte substring (d-mer) is weighted by the number of modules it
+    appears in, minus one, so bytes unique to one module count for
+    nothing. The concatenated samples are cut into dict_size / k epochs;
+    from each epoch the k-byte segment whose distinct d-mers have the
+    highest total weight is taken, and the d-mers it covers drop to weight
+    0 so later segments do not repeat them. Segments are ordered by score,
+    best last: deflate codes short distances more cheaply, and the end of
+    the dictionary sits right in front of the module being inflated.
+
+    Deterministic for the same input, so rebuilds are reproducible.
+    """
+    weight = {}
+    for s in samples:
+        for m in {s[i:i + d] for i in range(len(s) - d + 1)}:
+            weight[m] = weight.get(m, 0) + 1
+    for m in weight:
+        weight[m] -= 1
+
+    data = b"".join(samples)
+    n = len(data)
+    epoch = max(k, n // max(1, dict_size // k))
+    segs = []
+    for start in range(0, max(0, n - k), epoch):
+        end = min(n, start + epoch)
+        best, best_pos = 0, -1
+        window = {}
+        score = 0
+        for i in range(start, end - d + 1):
+            m = data[i:i + d]
+            c = window.get(m, 0)
+            if c == 0:
+                score += weight.get(m, 0)
+            window[m] = c + 1
+            j = i - (k - d + 1)
+            if j >= start:
+                o = data[j:j + d]
+                window[o] -= 1
+                if window[o] == 0:
+                    score -= weight.get(o, 0)
+            if j >= start - 1 and score > best:
+                best, best_pos = score, i - (k - d)
+        if best_pos >= 0:
+            seg = data[best_pos:best_pos + k]
+            for t in range(k - d + 1):
+                weight[seg[t:t + d]] = 0
+            segs.append((best, seg))
+    segs.sort(key=lambda x: x[0])
+    return b"".join(seg for _, seg in segs)[-dict_size:]
 
 
 # C++ shared by both generated files: look an entry up by path and inflate it.
@@ -253,7 +335,7 @@ char* load_{kind}(const char* path, size_t* out_size) {{
     long i = find_{kind}(path);
     if (out_size) *out_size = 0;
     if (i < 0) return nullptr;
-    char* buf = ez_inflate::inflate_alloc({table}[i].data, {table}[i].csize, {table}[i].size);
+    char* buf = {inflate};
     if (buf && out_size) *out_size = {table}[i].size;
     return buf;
 }}
@@ -312,10 +394,13 @@ def find_doc_files(project_root: Path) -> list:
 def generate_embedded_scripts_cpp(script_data: list, output_path: Path) -> tuple:
     """Generate the C++ file with deflated scripts.
 
-    Returns (inflated_total, deflated_total) in bytes.
+    Returns (inflated_total, deflated_total, dict_csize) in bytes;
+    deflated_total includes the deflated dictionary.
     """
     total_size = 0
     total_csize = 0
+    zdict = train_dictionary([b for _, b in script_data]) if USE_DICT else b""
+    dict_packed = deflate_raw(zdict) if zdict else b""
 
     lines = [
         "// AUTO-GENERATED FILE - DO NOT EDIT",
@@ -332,16 +417,27 @@ def generate_embedded_scripts_cpp(script_data: list, output_path: Path) -> tuple
         "",
     ]
 
+    # Shared dictionary, stored deflated. ez_inflate keeps one inflated
+    # copy in PSRAM after the first dictionary-coded load.
+    lines.append(f"// Shared deflate dictionary: {len(zdict)} bytes, {len(dict_packed)} deflated")
+    if zdict:
+        lines.append(f"static const uint8_t lua_dict[] = {{{escape_bytes_for_c(dict_packed)}}};")
+    else:
+        lines.append("static const uint8_t lua_dict[] = {0};")
+    lines.append(f"static const ez_inflate::Dictionary dict = {{lua_dict, {len(dict_packed)}, {len(zdict)}}};")
+    lines.append("")
+    total_csize += len(dict_packed)
+
     entries = []
     for virtual_path, content in script_data:
         var_name = generate_var_name(virtual_path)
-        packed = deflate_raw(content)
+        packed = deflate_raw(content, zdict)
         total_size += len(content)
         total_csize += len(packed)
         lines.append(f"// {virtual_path} ({len(content)} bytes, {len(packed)} deflated)")
         lines.append(f'static const uint8_t {var_name}[] = {{{escape_bytes_for_c(packed)}}};')
         lines.append("")
-        entries.append((virtual_path, var_name, len(packed), len(content)))
+        entries.append((virtual_path, var_name, len(packed), len(content), 1 if zdict else 0))
 
     lines[3] = f"// Embedded scripts: {len(script_data)}, {total_size:,} bytes inflated"
     lines[4] = f"// Deflated (in flash): {total_csize:,} bytes ({total_csize/1024:.1f} KB)"
@@ -351,12 +447,17 @@ def generate_embedded_scripts_cpp(script_data: list, output_path: Path) -> tuple
     lines.append("    const uint8_t* data;")
     lines.append("    size_t csize;  // deflated bytes in flash")
     lines.append("    size_t size;   // inflated bytecode size")
+    lines.append("    uint8_t dict;  // format: 1 = coded against `dict`, 0 = plain stream")
     lines.append("} scripts[] = {")
-    for virtual_path, var_name, csize, size in entries:
-        lines.append(f'    {{"{virtual_path}", {var_name}, {csize}, {size}}},')
+    for virtual_path, var_name, csize, size, has_dict in entries:
+        lines.append(f'    {{"{virtual_path}", {var_name}, {csize}, {size}, {has_dict}}},')
     lines.append("};")
     lines.append(f"static const size_t script_count = {len(entries)};")
-    lines.append(LOOKUP_TEMPLATE.format(kind="script", table="scripts", count="script_count"))
+    lines.append(LOOKUP_TEMPLATE.format(
+        kind="script", table="scripts", count="script_count",
+        inflate="scripts[i].dict\n"
+                "        ? ez_inflate::inflate_alloc_dict(scripts[i].data, scripts[i].csize, scripts[i].size, dict)\n"
+                "        : ez_inflate::inflate_alloc(scripts[i].data, scripts[i].csize, scripts[i].size)"))
     lines.extend([
         "size_t get_script_count() { return script_count; }",
         f"size_t get_total_size() {{ return {total_size}; }}",
@@ -374,7 +475,7 @@ def generate_embedded_scripts_cpp(script_data: list, output_path: Path) -> tuple
     ])
 
     output_path.write_text('\n'.join(lines))
-    return total_size, total_csize
+    return total_size, total_csize, len(dict_packed)
 
 
 def generate_header(output_path: Path):
@@ -494,7 +595,9 @@ def generate_embedded_docs_cpp(doc_data: list, output_path: Path) -> tuple:
         lines.append(f'    {{"{virtual_path}", {var_name}, {csize}, {size}}},')
     lines.append("};")
     lines.append(f"static const size_t doc_count_v = {len(entries)};")
-    lines.append(LOOKUP_TEMPLATE.format(kind="doc", table="docs", count="doc_count_v"))
+    lines.append(LOOKUP_TEMPLATE.format(
+        kind="doc", table="docs", count="doc_count_v",
+        inflate="ez_inflate::inflate_alloc(docs[i].data, docs[i].csize, docs[i].size)"))
     lines.extend([
         "size_t get_doc_count() { return doc_count_v; }",
         "",
@@ -550,7 +653,7 @@ def embed_doc_files(project_root: Path) -> int:
     _, total_csize = generate_embedded_docs_cpp(doc_data, output_cpp)
     print(f"  Doc raw size: {raw_size:,} bytes ({raw_size/1024:.1f} KB)")
     print(f"  Doc embedded size (deflated): {total_csize:,} bytes ({total_csize/1024:.1f} KB)")
-    return 0
+    return total_csize
 
 
 def embed_lua_scripts(project_root: Path) -> int:
@@ -560,7 +663,7 @@ def embed_lua_scripts(project_root: Path) -> int:
     output_h = src_dir / "lua" / "embedded_lua_scripts.h"
 
     # Embed docs first so a doc-only edit still surfaces in the build output.
-    embed_doc_files(project_root)
+    docs_size = embed_doc_files(project_root)
 
     scripts = find_lua_scripts(project_root)
 
@@ -607,12 +710,16 @@ def embed_lua_scripts(project_root: Path) -> int:
         script_data.append((virtual_path, bytecode))
 
     generate_header(output_h)
-    bytecode_size, total_size = generate_embedded_scripts_cpp(script_data, output_cpp)
+    bytecode_size, total_size, dict_csize = generate_embedded_scripts_cpp(script_data, output_cpp)
+    plain_size = sum(len(deflate_raw(b)) for _, b in script_data)
 
     pct_saved = ((source_size - total_size) / source_size * 100) if source_size > 0 else 0
     print(f"  Source size: {source_size:,} bytes ({source_size/1024:.1f} KB)")
     print(f"  Bytecode size: {bytecode_size:,} bytes ({bytecode_size/1024:.1f} KB)")
     print(f"  Embedded size (deflated): {total_size:,} bytes ({total_size/1024:.1f} KB)")
+    if dict_csize:
+        print(f"    incl. shared dictionary {dict_csize/1024:.1f} KB; plain per-module "
+              f"streams would be {plain_size/1024:.1f} KB (saves {(plain_size - total_size)/1024:.1f} KB)")
     print(f"  Saved vs source: {source_size - total_size:,} bytes ({pct_saved:.0f}%)")
     print(f"  Output: {output_cpp}")
 
@@ -623,16 +730,18 @@ def embed_lua_scripts(project_root: Path) -> int:
     for virtual_path, bytecode in largest:
         print(f"    {len(bytecode)/1024:7.1f} KB  {virtual_path}")
 
-    # Size warnings
-    if total_size > SIZE_ERROR_THRESHOLD:
-        print(f"\n*** ERROR: Embedded scripts exceed {SIZE_ERROR_THRESHOLD/1024:.0f}KB limit! ***")
-        print(f"    Current size: {total_size/1024:.1f}KB")
+    # Budget: Lua and docs together.
+    embedded = total_size + docs_size
+    print(f"  Embedded total (Lua {total_size/1024:.1f} KB + docs {docs_size/1024:.1f} KB): "
+          f"{embedded/1024:.1f} KB of the {SIZE_ERROR_THRESHOLD/1024:.0f} KB budget")
+    if embedded > SIZE_ERROR_THRESHOLD:
+        print(f"\n*** ERROR: Embedded Lua + docs exceed the {SIZE_ERROR_THRESHOLD/1024:.0f}KB budget! ***")
+        print(f"    Current size: {embedded/1024:.1f}KB")
         return 1
-    elif total_size > SIZE_WARNING_THRESHOLD:
-        pct = (total_size / SIZE_ERROR_THRESHOLD) * 100
-        print(f"\n*** WARNING: Embedded scripts at {pct:.0f}% of {SIZE_ERROR_THRESHOLD/1024:.0f}KB limit ***")
-        print(f"    Current size: {total_size/1024:.1f}KB")
-        print(f"    Remaining: {(SIZE_ERROR_THRESHOLD - total_size)/1024:.1f}KB")
+    elif embedded > SIZE_WARNING_THRESHOLD:
+        pct = (embedded / SIZE_ERROR_THRESHOLD) * 100
+        print(f"\n*** WARNING: Embedded Lua + docs at {pct:.0f}% of the {SIZE_ERROR_THRESHOLD/1024:.0f}KB budget ***")
+        print(f"    Remaining: {(SIZE_ERROR_THRESHOLD - embedded)/1024:.1f}KB")
 
     return 0
 

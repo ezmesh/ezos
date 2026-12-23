@@ -27,6 +27,9 @@
 #include <esp_heap_caps.h>
 #include <esp_core_dump.h>
 #include <esp_system.h>
+#include <esp_timer.h>
+#include <driver/gpio.h>
+#include <soc/gpio_reg.h>
 
 extern "C" {
 #include <lualib.h>
@@ -148,7 +151,59 @@ LUA_FUNCTION(l_debug_last_panic) {
     return 1;
 }
 
+// @lua ez.debug.backlight_probe(ms) -> table
+// @brief Sample the backlight pin (GPIO42) for ms milliseconds and report the PWM it sees
+// @description Test-only. Busy-polls the pad level, so the loop task stalls for
+// the sample window. Returns LEDC duty/freq readback plus the measured period,
+// high time and edge count, for checking the backlight without seeing the screen.
+// The AW9364 EN pin must be static (rising = 0) except while brightness changes.
+// @param ms  Sample window, 1..200 ms (default 20)
+// @return { rising, level, high_us, total_us, min_low_us, max_low_us, min_high_us, max_high_us }
+// @end
+LUA_FUNCTION(l_debug_backlight_probe) {
+    int ms = luaL_optinteger(L, 1, 20);
+    if (ms < 1) ms = 1;
+    if (ms > 200) ms = 200;
+    gpio_input_enable(GPIO_NUM_42);
+    const uint32_t bit = 1u << (42 - 32);
+    int64_t start = esp_timer_get_time(), now = start, edge = start;
+    int64_t end = start + (int64_t)ms * 1000;
+    bool level = REG_READ(GPIO_IN1_REG) & bit;
+    int64_t high = 0;
+    int rising = 0;
+    int64_t minLow = INT64_MAX, maxLow = 0, minHigh = INT64_MAX, maxHigh = 0;
+    bool first = true;
+    while (now < end) {
+        bool l = REG_READ(GPIO_IN1_REG) & bit;
+        now = esp_timer_get_time();
+        if (l != level) {
+            int64_t span = now - edge;
+            if (level) high += span;
+            if (!first) {
+                if (level) { if (span < minHigh) minHigh = span; if (span > maxHigh) maxHigh = span; }
+                else { if (span < minLow) minLow = span; if (span > maxLow) maxLow = span; }
+            }
+            if (!level) ++rising;
+            first = false;
+            level = l;
+            edge = now;
+        }
+    }
+    if (level) high += now - edge;
+    lua_newtable(L);
+    lua_pushinteger(L, rising); lua_setfield(L, -2, "rising");
+    lua_pushinteger(L, (lua_Integer)high); lua_setfield(L, -2, "high_us");
+    lua_pushinteger(L, (lua_Integer)(now - start)); lua_setfield(L, -2, "total_us");
+    lua_pushinteger(L, minLow == INT64_MAX ? -1 : (lua_Integer)minLow); lua_setfield(L, -2, "min_low_us");
+    lua_pushinteger(L, (lua_Integer)maxLow); lua_setfield(L, -2, "max_low_us");
+    lua_pushinteger(L, minHigh == INT64_MAX ? -1 : (lua_Integer)minHigh); lua_setfield(L, -2, "min_high_us");
+    lua_pushinteger(L, (lua_Integer)maxHigh); lua_setfield(L, -2, "max_high_us");
+    lua_pushboolean(L, level); lua_setfield(L, -2, "level");
+    return 1;
+}
+
 static const luaL_Reg debug_funcs[] = {
+    {"backlight_probe", l_debug_backlight_probe},
     {"asyncio_stats", l_debug_asyncio_stats},
     {"sd_remount",    l_debug_sd_remount},
     {"heap",          l_debug_heap},

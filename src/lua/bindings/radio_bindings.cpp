@@ -516,7 +516,11 @@ LUA_FUNCTION(l_radio_wake) {
 // switching profiles is a hard re-tune that drops in-flight frames on
 // the previous protocol. While a non-MeshCore profile is active,
 // inbound frames are forwarded to the "radio/raw_rx" message bus
-// instead of being decoded by the MeshCore handler.
+// instead of being decoded by the MeshCore handler, and the profile is
+// receive-only: the mesh stack refuses to send (ez.mesh.queue_send and
+// send_raw return false, DMs and channel messages fail) and the TX
+// queue is emptied on every switch. Nothing in ezOS decodes Meshtastic
+// frames yet; see docs/audits/meshtastic-2026-12.md.
 // @param name "meshcore" or "meshtastic"
 // @return Result string (ok, error_init, error_param)
 // @example

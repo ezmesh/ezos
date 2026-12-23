@@ -167,6 +167,21 @@ jobs:
           cp .pio/build/t-deck-plus/bootloader.bin  artifacts/bootloader.bin
           cp .pio/build/t-deck-plus/partitions.bin  artifacts/partitions.bin
 
+      # Size baseline + history. flash-usage.md becomes the baseline that
+      # pr-build.yml compares PRs against, and size-row.csv is appended to
+      # size-history.csv; the publish job uploads both to the rolling-test
+      # release. Neither is committed: a committed report made every merge
+      # into test conflict with every open PR.
+      - name: Size report and history row
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download rolling-test -p flash-usage.md -O "$RUNNER_TEMP/size_base.md" 2>/dev/null || : > "$RUNNER_TEMP/size_base.md"
+          python tools/size/size_report.py --env t-deck-plus \
+            --baseline "$RUNNER_TEMP/size_base.md" --label "test ${GITHUB_SHA::7}" \
+            --out artifacts/flash-usage.md --history artifacts/size-row.csv
+          cat artifacts/flash-usage.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Stage release artifacts
         run: |
           mkdir -p artifacts
@@ -182,6 +197,13 @@ jobs:
           # Devices download this zlib-compressed copy and inflate it
           # while writing (ez.ota.apply_full_url).
           python tools/ota/compress_image.py artifacts/firmware-full.bin artifacts/firmware-full.bin.zz
+          # Optional apps (packages/<id>/) ship as release assets so users
+          # can sideload them from SD (issue #389). Unsigned until the
+          # store key exists (#206 phase 2).
+          for d in packages/*/; do
+            id=$(basename "$d")
+            python tools/pkg/build_pkg.py build "$d" -o "artifacts/${id}.ezpkg" >/dev/null
+          done
 
       - name: Build unsigned manifest
         env:
@@ -324,6 +346,7 @@ jobs:
           - firmware-full.bin.zz -- the same image zlib-compressed, for on-device updates
           - home-firmware.bin -- Heltec V3 home node application image (OTA)
           - manifest.json + manifest.json.sig -- consumed by the on-device firmware-update screen
+          - <id>.ezpkg -- optional apps (Wasteland, Starshot); copy to /sd/pkg/inbox/ and install from Settings -> Apps
           EOF
 
           # Move the tag to the current commit (force-update both ref + tag).
@@ -336,9 +359,22 @@ jobs:
           # device reading a half-updated release sees either the old
           # manifest or a new manifest whose SHA-256 rejects a stale
           # binary -- never an accepted mismatch.
+          # Append this build's row to the size history (header kept
+          # from the existing file; a missing asset starts a new one).
+          if [ -f artifacts/size-row.csv ]; then
+            if gh release download "$TAG" -p size-history.csv -D "$RUNNER_TEMP/hist" 2>/dev/null; then
+              cp "$RUNNER_TEMP/hist/size-history.csv" artifacts/size-history.csv
+              tail -n 1 artifacts/size-row.csv >> artifacts/size-history.csv
+            else
+              cp artifacts/size-row.csv artifacts/size-history.csv
+            fi
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
+            [ -f artifacts/size-history.csv ] && gh release upload "$TAG" --clobber artifacts/size-history.csv
+            [ -f artifacts/flash-usage.md ] && gh release upload "$TAG" --clobber artifacts/flash-usage.md
             gh release upload "$TAG" --clobber \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json artifacts/*.ezpkg
             gh release upload "$TAG" --clobber \
               artifacts/manifest.json artifacts/manifest.json.sig
             gh release edit "$TAG" \
@@ -347,7 +383,7 @@ jobs:
               --prerelease
           else
             gh release create "$TAG" \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json \
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json artifacts/*.ezpkg \
               artifacts/manifest.json artifacts/manifest.json.sig \
               --title "Rolling test (${SHORT_SHA})" \
               --notes-file "$NOTES_FILE" \

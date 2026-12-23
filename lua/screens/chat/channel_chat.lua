@@ -36,8 +36,62 @@ end
 
 local screen_mod = require("ezui.screen")
 
+-- Sender actions for a channel bubble (issue #394): Reply (prefill
+-- "@name " in the compose box), Message (open the DM conversation) and
+-- Add to contacts. A channel message names its sender only by display
+-- name, so Message / Add appear only when that name belongs to exactly
+-- one known key (util.sender_match).
+local function add_sender_actions(actions, chat_inst, sender_name)
+    if sender_name == "" or sender_name == "Unknown" then return end
+    local contacts_svc = require("services.contacts")
+    actions[#actions + 1] = ui.list_item({
+        title = "Reply",
+        subtitle = "Start a message with @" .. sender_name,
+        on_press = function()
+            chat_inst._state.input = "@" .. sender_name .. " "
+            screen_mod.pop()
+        end,
+    })
+    local match = require("util.sender_match").resolve(sender_name,
+        contacts_svc.get_all(), ez.mesh.get_nodes and ez.mesh.get_nodes() or {})
+    if match.kind == "contact" or match.kind == "node" then
+        actions[#actions + 1] = ui.list_item({
+            title = "Message " .. sender_name,
+            subtitle = "Open a private conversation",
+            on_press = function()
+                screen_mod.pop()
+                local DMConv = require("screens.chat.dm_conversation")
+                screen_mod.push(screen_mod.create(DMConv, { contact_key = match.key }))
+            end,
+        })
+    end
+    if match.kind == "node" then
+        actions[#actions + 1] = ui.list_item({
+            title = "Add " .. sender_name .. " to contacts",
+            subtitle = "Node " .. match.key:sub(1, 8),
+            on_press = function()
+                contacts_svc.add(match.key, sender_name, "")
+                screen_mod.pop()
+            end,
+        })
+    elseif match.kind == "ambiguous" then
+        actions[#actions + 1] = ui.list_item({
+            title = match.count .. " nodes use this name",
+            subtitle = "Pick the right one in Contacts",
+            disabled = true,
+        })
+    elseif match.kind == "none" then
+        actions[#actions + 1] = ui.list_item({
+            title = "Sender not heard yet",
+            subtitle = "Message / Add appear once their advert arrives",
+            disabled = true,
+        })
+    end
+end
+
 -- Context menu for a channel message bubble
 local function show_context_menu(self, channel, msg)
+    local self_chat = self
     local MenuDef = { title = "Message" }
 
     function MenuDef:build(state)
@@ -110,6 +164,7 @@ local function show_context_menu(self, channel, msg)
                     disabled = true,
                 })
             end
+            add_sender_actions(actions, self_chat, sender_name)
         end
 
         if msg.is_self then

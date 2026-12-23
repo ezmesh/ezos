@@ -342,11 +342,19 @@ void Display::flush() {
 }
 
 void Display::setBrightness(uint8_t level) {
+    // A lit backlight over a sleeping ST7789 shows a black screen (and
+    // flush() skips pushes while asleep). Any caller that turns the light
+    // on therefore wakes the panel first, so the invariant "backlight on
+    // => panel awake" holds no matter which code path set the level.
+    if (level > 0 && _panelAsleep) setPanelSleep(false);
     _lcd.setBrightness(level);
 }
 
 void Display::setPanelSleep(bool on) {
     if (on == _panelAsleep) return;
+    // Backlight off before the panel sleeps, so it is never lit over a
+    // sleeping panel (see setBrightness()).
+    if (on) _lcd.setBrightness(0);
     _lcd.startWrite();
     if (on) {
         _lcd.writeCommand(0x28);  // DISPOFF

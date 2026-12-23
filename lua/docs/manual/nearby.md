@@ -1,16 +1,16 @@
-# Nearby (ESP-NOW)
+# Swap contacts (ESP-NOW)
 
 Two ezOS devices within WiFi range (tens of metres, more in the open)
 can talk directly over ESP-NOW, without a router and without using
 LoRa airtime. It is about a thousand times faster than LoRa.
 
-The WiFi radio is only switched on while you use it: while the Nearby
+The WiFi radio is only switched on while you use it: while the Swap contacts
 screen is open, while a file receive is armed, and during a transfer.
 It turns off again afterwards.
 
 ## Swap contacts
 
-1. Open Tools -> Nearby on both devices.
+1. Open Communication -> Swap contacts (WiFi) on both devices.
 2. The other device appears in the list after a few seconds.
 3. Select it and press Enter to send your contact.
 4. The other device asks "Add <name>?" and shows a 6-digit code. Your

@@ -5,7 +5,7 @@
 
 local ui = require("ezui")
 
-local Map = { title = "Map" }
+local Map = { title = "Map settings" }
 
 -- Keep these in sync with lua/screens/tools/map.lua (PEER_PREF_*).
 -- Duplicating the literals beats adding a public surface on a screen
@@ -101,7 +101,7 @@ function Map:build(state)
     )
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Map", { back = true }),
+        ui.title_bar("Map settings", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
