@@ -1002,7 +1002,10 @@ with WiFi up. Where things live:
   `ESP_ERR_TO_NAME_LOOKUP` (OTA errors shown to the user use
   `esp_err_to_name`) and assertion level 2 (panic output keeps file/line).
 - Flash usage report: `python tools/size/size_report.py --env t-deck-plus`
-  (after `pio run`) writes `docs/size/flash-usage.md`: partitions, the app
+  (after `pio run`) writes `docs/size/flash-usage.md` (git-ignored; never
+  commit it -- the baseline lives as `flash-usage.md` on the `rolling-test`
+  release, uploaded by `test-artifacts.yml`, and PRs get the report in
+  the pr-build job summary): partitions, the app
   image split into parts (embedded Lua, WiFi, BT, fonts, ...) with % of
   image / slot and a delta against the previous report, free slot space
   and static RAM. Parts come from the linker map's input sections, plus

@@ -4,7 +4,7 @@
 Reads the partition table, the built image and the linker map of a
 PlatformIO build and writes a Markdown report with what each part of the
 firmware costs and how full each partition is. Optionally compares with
-an earlier report (the committed docs/size/flash-usage.md) and adds a
+an earlier report (CI uses flash-usage.md from the rolling-test release) and adds a
 delta column, so a PR shows what it changed.
 
 Usage:
