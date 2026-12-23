@@ -5,13 +5,18 @@ top bar counts the nodes heard) and a dock of four shortcuts:
 Messages, Contacts, Map, and Menu (the full app menu). A number on
 the Messages tile counts unread direct messages.
 Move between them with the trackball or left/right, press Enter to
-open one, or press M (or Alt+M) for the menu.
+open one, or press M (or Alt+M) for the menu. N opens the notification list and
+S opens Search.
 
 The right side of the desktop shows up to three notice cards when
 something needs you, most important first:
 
 - "N services failed" -- a part of the system did not start; opens
   the log viewer.
+- "N unread from name" -- private messages you have not read; opens
+  that conversation. With unread messages from several people it reads
+  "N unread messages" and opens the newest.
+- "N notifications" -- unread notifications; opens the list.
 - "Battery NN%" -- the battery is low and the device saves power
   (frugal or survival tier, not while charging); opens Power settings.
 - "Update ..." -- a newer firmware is published on your release
