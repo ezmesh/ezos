@@ -828,7 +828,7 @@ function FileMgr:build(state)
     end
 
     items[#items + 1] = ui.hint_bar({
-        { "enter", "open" }, { "M", "actions" },
+        { "enter", "open" }, { "Alt+M", "actions" },
         { "S", is_fs and "SD" or "flash" }, { "back", "up" },
     })
 

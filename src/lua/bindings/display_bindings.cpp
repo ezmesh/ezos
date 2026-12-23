@@ -343,7 +343,9 @@ LUA_FUNCTION(l_display_set_flush_mode) {
 // @description Sends DISPOFF + SLPIN (true) or SLPOUT + DISPON (false) to the
 // ST7789, which saves the panel's own drive current beyond backlight 0. The
 // controller keeps its frame memory. The idle ladder uses this at stage 3
-// (panel off); flush() is skipped while asleep.
+// (panel off); flush() is skipped while asleep. Sleeping also turns the
+// backlight off, and set_brightness() with a level above 0 wakes the panel
+// first, so the backlight is never lit over a sleeping panel.
 // @param on true to sleep, false to wake
 // @example
 // ez.display.set_brightness(0); ez.display.set_sleep(true)

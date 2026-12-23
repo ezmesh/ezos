@@ -299,13 +299,6 @@ export function renderWizard(s: AppState): HTMLElement {
         maxlength: 32,
         placeholder: "e.g. Alice's T-Deck",
     });
-    const callsign = el("input", {
-        type: "text",
-        id: "f-callsign",
-        value: w.callsign,
-        maxlength: 16,
-        placeholder: "(optional)",
-    });
     const curPreset = presetFor(w);
     const preset = el("select", { id: "f-preset" }, [
         el("option", { value: "custom", selected: curPreset === null }, ["Custom"]),
@@ -431,7 +424,6 @@ export function renderWizard(s: AppState): HTMLElement {
                 nodename,
                 "Shown to other mesh users. ASCII, 32 chars max.",
             ),
-            field("Callsign", callsign, "Optional. ASCII, 16 chars max."),
         ]),
         section("Mesh radio", [
             field(

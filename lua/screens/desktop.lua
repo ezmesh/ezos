@@ -566,11 +566,13 @@ node.register("desk_notice", {
 })
 
 -- Key hints. The device has no Tab key; the desktop opens the menu on
--- a bare "m" press (see Desktop:handle_key), so the hint names M.
+-- "m" with or without Alt (see Desktop:handle_key). The hint names
+-- Alt+M, the menu key that works on every screen.
 local HINTS = {
     { "enter", "open" },
     { "lr",    "move" },
-    { "M",     "menu" },
+    { "Alt+M", "menu" },
+    { "Q",     "quick" },
 }
 
 
@@ -846,6 +848,13 @@ local function char_key_debounced(ch)
 end
 
 function Desktop:handle_key(key)
+    -- q: quick settings sheet (also Shift+Alt+Q on every screen).
+    if key.character == "q" and not key.alt then
+        local scr = require("ezui.screen")
+        local def = require("screens.dialog.quick_settings")
+        scr.push(scr.create(def, def.initial_state()))
+        return "handled"
+    end
     if key.special == "TAB" or key.character == "m" then
         local ui = require("ezui")
         ui.push_screen("$screens/menu.lua")

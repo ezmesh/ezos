@@ -1426,7 +1426,7 @@ function W.empty_state(props)
     return props
 end
 
---- Key-hint bar: { { "enter", "open" }, { "back", "back" }, { "M", "menu" } }.
+--- Key-hint bar: { { "enter", "open" }, { "back", "back" }, { "Alt+M", "actions" } }.
 --- @function hint_bar(hints, props)
 function W.hint_bar(hints, props)
     props = props or {}

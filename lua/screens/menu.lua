@@ -46,6 +46,15 @@ local CATEGORIES = {
               icon = "mail",  screen = "$screens/chat/messages.lua" },
             { title = "Contacts", subtitle = "Known nodes",
               icon = "users", mod = "screens.chat.contacts" },
+            { title = "Notifications", subtitle = "Recent system events",
+              icon = "bell", mod = "screens.tools.notifications" },
+            { title = "Live location", subtitle = "Share GPS with selected recipients",
+              icon = "map", mod = "screens.tools.live_location" },
+            { title = "Push to talk", subtitle = "Voice with a contact in WiFi range",
+              icon = "wifi", mod = "screens.tools.ptt" },
+            { title = "Swap contacts (WiFi)", subtitle = "With ezOS devices in WiFi range",
+              icon = "wifi", mod = "screens.tools.nearby" },
+            { title = "SOS", subtitle = "Emergency contact alerts", icon = "bell", mod = "screens.tools.sos" },
             { title = "Network", subtitle = "Repeaters, room servers, unsaved nodes",
               icon = "radio_tower", mod = "screens.tools.network" },
         },
@@ -61,16 +70,16 @@ local CATEGORIES = {
         -- here -- they're persistent-state apps the user spends time
         -- inside, not one-shot diagnostics.
         entries = {
+            { title = "Map", subtitle = "Offline maps",
+              icon = "map", mod = "screens.tools.map_loader" },
+            { title = "Files", subtitle = "Flash & SD browser",
+              icon = "folder", mod = "screens.tools.file_manager" },
+            { title = "Editor", subtitle = "Edit text & Lua files on flash / SD",
+              icon = "square_pen", mod = "screens.apps.editor" },
             { title = "Calculator", subtitle = "Expressions, functions and session history",
               icon = "hash", mod = "screens.apps.calculator" },
             { title = "Paint", subtitle = "Draw with palette, brush, eraser, fill",
               icon = "paintbrush", mod = "screens.apps.paint" },
-            { title = "Editor", subtitle = "Edit text & Lua files on flash / SD",
-              icon = "square_pen", mod = "screens.apps.editor" },
-            { title = "Files", subtitle = "Flash & SD browser",
-              icon = "folder", mod = "screens.tools.file_manager" },
-            { title = "Map", subtitle = "Offline maps",
-              icon = "map", mod = "screens.tools.map_loader" },
         },
     },
     {
@@ -79,21 +88,12 @@ local CATEGORIES = {
         label = "Tools",
         title = "Tools",
         entries = {
-            { title = "Live location", subtitle = "Share GPS with selected recipients",
-              icon = "map", mod = "screens.tools.live_location" },
-            { title = "Nearby", subtitle = "Swap contacts with ezOS devices in WiFi range",
-              icon = "wifi", mod = "screens.tools.nearby" },
-            { title = "Push to talk", subtitle = "Voice with a contact in WiFi range",
-              icon = "wifi", mod = "screens.tools.ptt" },
-            { title = "SOS", subtitle = "Emergency contact alerts", icon = "bell", mod = "screens.tools.sos" },
+            { title = "Search", subtitle = "Find contacts, messages, settings",
+              icon = "search", mod = "screens.tools.search" },
             { title = "Clock", subtitle = "Timers, stopwatch and daily alarms",
               icon = "bell", mod = "screens.tools.clock" },
             { title = "Weather", subtitle = "Forecast from your home node",
               icon = "globe", mod = "screens.tools.weather" },
-            { title = "Search", subtitle = "Find contacts, messages, settings",
-              icon = "search", mod = "screens.tools.search" },
-            { title = "Notifications", subtitle = "Recent system events",
-              icon = "bell", mod = "screens.tools.notifications" },
             { title = "Help", subtitle = "On-device manual + API",
               icon = "help", mod = "screens.tools.help" },
             { title = "Terminal", subtitle = "Shell: cd, ls, run",
@@ -112,14 +112,14 @@ local CATEGORIES = {
               icon = "bomb", mod = "screens.games.minesweeper" },
             { title = "Sudoku", subtitle = "Number puzzle",
               icon = "sudoku", mod = "screens.games.sudoku" },
-            { title = "Wasteland", subtitle = "Outdoor zombie 3D shooter",
-              icon = "skull", mod = "screens.games.wasteland" },
+            { title = "Wasteland", subtitle = "Install the Wasteland package",
+              icon = "skull", moved_pkg = "wasteland" },
             { title = "Breakout", subtitle = "Paddle bricks across 5 levels",
               icon = "ball", mod = "screens.games.breakout" },
             { title = "Tetris", subtitle = "Top-5 high scores (local)",
               icon = "blocks", mod = "screens.games.tetris" },
-            { title = "Starshot", subtitle = "Space shooter, guns + pickups",
-              icon = "rocket", mod = "screens.games.shooter" },
+            { title = "Starshot", subtitle = "Install the Starshot package",
+              icon = "rocket", moved_pkg = "shooter" },
             { title = "Snake", subtitle = "Classic snake on a 26x17 grid",
               icon = "snake", mod = "screens.games.snake" },
         },
@@ -168,56 +168,56 @@ local CATEGORIES = {
         -- on the Dev tab below; this tab is just the end-user
         -- "settings" view plus Repeat-onboarding / About.
         entries = {
-            { title = "Display", subtitle = "Brightness, theme, wallpaper, accent",
-              icon = "sun", mod = "screens.settings.display_settings" },
             { title = "Wi-Fi", subtitle = "Scan, connect, save credentials",
               icon = "wifi", mod = "screens.settings.wifi_settings" },
+            { title = "Bluetooth", subtitle = "MeshCore phone app, pairing",
+              icon = "radio", mod = "screens.settings.bluetooth" },
+            { title = "Display", subtitle = "Brightness, theme, wallpaper, accent",
+              icon = "sun", mod = "screens.settings.display_settings" },
+            { title = "Sound", subtitle = "UI feedback, volume",
+              icon = "volume", mod = "screens.settings.sound_settings" },
+            { title = "Do Not Disturb", subtitle = "Quiet hours, mention trigger words",
+              icon = "bell",
+              mod = "screens.settings.notifications" },
+            { title = "Power", subtitle = "Battery-aware tier policy",
+              icon = "power",
+              mod = "screens.settings.power_settings" },
+            { title = "Firmware", subtitle = "Check rolling-main update + install OTA",
+              icon = "cloud_upload", mod = "screens.settings.firmware_update" },
+            { title = "Radio", subtitle = "Mesh advert, announce cadence",
+              icon = "radio_tower", mod = "screens.settings.radio_settings" },
+            { title = "GPS", subtitle = "Power, clock sync",
+              icon = "gps", mod = "screens.settings.gps_settings" },
+            { title = "Time", subtitle = "Timezone, 12 / 24h format, NTP",
+              icon = "clock", mod = "screens.settings.time_settings" },
+            { title = "Map settings", subtitle = "Peer pins, staleness",
+              icon = "map", mod = "screens.settings.map_settings" },
             { title = "Keyboard", subtitle = "Repeat, trackball",
               icon = "keyboard", mod = "screens.settings.keyboard_settings" },
             { title = "Accessibility", subtitle = "Broken touch / trackball, remap keys, contrast",
               icon = "acc", mod = "screens.settings.accessibility_settings" },
-            { title = "GPS", subtitle = "Power, clock sync",
-              icon = "gps", mod = "screens.settings.gps_settings" },
-            { title = "Map", subtitle = "Peer pins, staleness",
-              icon = "map", mod = "screens.settings.map_settings" },
-            { title = "Time", subtitle = "Timezone, 12 / 24h format, NTP",
-              icon = "clock", mod = "screens.settings.time_settings" },
-            { title = "Radio", subtitle = "Mesh advert, announce cadence",
-              icon = "radio_tower", mod = "screens.settings.radio_settings" },
-            { title = "Sound", subtitle = "UI feedback, volume",
-              icon = "volume", mod = "screens.settings.sound_settings" },
-            { title = "Home node", subtitle = "Pair, repeater, mailbox",
-              icon = "tower", mod = "screens.settings.home_node" },
-            { title = "Bluetooth", subtitle = "MeshCore phone app, pairing",
-              icon = "radio", mod = "screens.settings.bluetooth" },
-            { title = "Remote control", subtitle = "Remote tool over WiFi, paired hosts",
-              icon = "terminal", mod = "screens.settings.remote_wifi" },
-            { title = "Notifications", subtitle = "Do Not Disturb / quiet hours",
-              icon = "bell",
-              mod = "screens.settings.notifications" },
             { title = "Privacy", subtitle = "Read receipts and other outbound signals",
               icon = "lock", mod = "screens.settings.privacy_settings" },
-            { title = "Security", subtitle = "Encrypt identity key at rest",
-              icon = "lock",
-              mod = "screens.settings.security" },
             { title = "Lockscreen", subtitle = "PIN / passphrase for session lock",
               icon = "lock",
               mod = "screens.settings.lockscreen_settings" },
-            { title = "Power", subtitle = "Battery-aware tier policy",
-              icon = "power",
-              mod = "screens.settings.power_settings" },
-            { title = "Power off", subtitle = "Turn off; hold trackball click to wake",
-              icon = "power", action = function()
-                  require("services.power_off").confirm()
-              end },
+            { title = "Security", subtitle = "Encrypt identity key at rest",
+              icon = "lock",
+              mod = "screens.settings.security" },
+            { title = "Home node", subtitle = "Pair, repeater, mailbox",
+              icon = "tower", mod = "screens.settings.home_node" },
+            { title = "Remote control", subtitle = "Remote tool over WiFi, paired hosts",
+              icon = "terminal", mod = "screens.settings.remote_wifi" },
             { title = "Storage", subtitle = "Flash and SD usage, clear history",
               icon = "folder", mod = "screens.settings.storage" },
             { title = "Apps", subtitle = "Installed packages, install from SD",
               icon = "package", mod = "screens.settings.apps" },
-            { title = "Firmware", subtitle = "Check rolling-main update + install OTA",
-              icon = "cloud_upload", mod = "screens.settings.firmware_update" },
             { title = "What's New", subtitle = "Changelog for this firmware",
               icon = "info", mod = "screens.settings.whats_new" },
+            { title = "Power off", subtitle = "Turn off; hold trackball click to wake",
+              icon = "power", action = function()
+                  require("services.power_off").confirm()
+              end },
             { title = "Repeat onboarding", subtitle = "Walk through the first-run wizard again",
               icon = "rotate_cw", action = function()
                   require("screens.onboarding").start()
@@ -295,6 +295,15 @@ local CATEGORIES = {
         },
     },
 }
+
+-- Entries with `moved_pkg` stand in for an app that moved out of the
+-- firmware into a package (issue #389). They are hidden once that
+-- package is installed (its own entry then takes over) and otherwise
+-- open the install instructions in Settings -> Apps.
+local function package_installed(id)
+    local ok, rec = pcall(function() return require("services.packages").get(id) end)
+    return ok and rec ~= nil
+end
 
 -- Installed packages (services.packages) are appended to the tab
 -- named by their manifest `category`; anything that doesn't match a
@@ -501,7 +510,11 @@ function Menu:_build_new(state, active_idx)
 
     local rows = {}
     local entries = {}
-    for _, e in ipairs(active_cat.entries) do entries[#entries + 1] = e end
+    for _, e in ipairs(active_cat.entries) do
+        if not (e.moved_pkg and package_installed(e.moved_pkg)) then
+            entries[#entries + 1] = e
+        end
+    end
     for _, e in ipairs(package_entries(active_cat.id)) do entries[#entries + 1] = e end
     for _, entry in ipairs(entries) do
         local item = self:_make_item(entry)
@@ -835,6 +848,10 @@ function Menu:_make_item(entry)
         -- and "Rollback firmware" rows fire arbitrary Lua without
         -- pretending to be a sub-screen route.
         on_press = entry.action
+    elseif entry.moved_pkg then
+        on_press = function()
+            require("screens.settings.apps").show_moved(entry.moved_pkg, entry.title)
+        end
     elseif entry.screen then
         on_press = function()
             local u = require("ezui")

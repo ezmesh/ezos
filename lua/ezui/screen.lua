@@ -1042,6 +1042,19 @@ local function handle_key_event(key)
         return true
     end
 
+    -- Quick settings sheet (issue #392): Shift+Alt+Q from any screen.
+    -- Not over a locked session, and not twice on top of itself.
+    if key.alt and key.shift and key.character
+           and (key.character == "q" or key.character == "Q") then
+        local lk = mod("services.lockscreen")
+        local locked = lk and lk.is_locked()
+        local def = require("screens.dialog.quick_settings")
+        if not locked and inst._def ~= def then
+            screen.push(screen.create(def, def.initial_state()))
+        end
+        return true
+    end
+
     -- On-screen action palette: Shift+Alt+O, or a key mapped to PALETTE.
     if key.special == "PALETTE"
             or (key.alt and key.shift and key.character

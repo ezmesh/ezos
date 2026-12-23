@@ -17,6 +17,7 @@ listed in each app's section.
 | Shift+Alt+K     | Lock session (PIN / passphrase, if set) |
 | Shift+Alt+A     | Open Settings > Accessibility           |
 | Shift+Alt+O     | Open the on-screen action palette (if enabled) |
+| Shift+Alt+Q     | Open quick settings (Q on the Desktop)  |
 
 Without a working trackball, turn on keyboard navigation (W A S D
 by default) in Settings > Accessibility. See "Accessibility and
@@ -45,16 +46,18 @@ field is empty.
 - Up / Down: move focus
 - Left / Right: switch between fields where applicable
 - Enter: activate the focused row or button
-- M: open the actions menu for the focused item (file manager, maps)
+- Alt+M: open the actions menu. This works on every screen that has
+  one, and hint bars show it as Alt+M. Desktop, Messages, Files and the
+  map list also accept a bare M, because they have no text field.
 
 ## Files
 
 - Enter: open the folder or file (images open in the viewer)
-- M: actions for the focused file (rename, copy, transfer, delete)
+- M or Alt+M on a file: actions for it (rename, copy, transfer, delete)
 - S: switch between flash and the SD card
 - Backspace: up one folder; at the top of a storage, back out
-- Alt+M: switch between the list and the icon grid, new folder,
-  receive a file
+- Alt+M on a folder or empty space: switch between the list and the
+  icon grid, new folder, receive a file
 
 ## System Log
 
