@@ -10,7 +10,7 @@ local M  = require("screens.onboarding")
 
 local PATH = "screens.onboarding.wifi"
 
-local Wifi = { title = "Wi-Fi" }
+local Wifi = { title = "Wi-Fi", no_restore = true }
 
 local function status()
     local up = ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected()

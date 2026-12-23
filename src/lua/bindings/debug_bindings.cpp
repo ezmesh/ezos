@@ -202,7 +202,31 @@ LUA_FUNCTION(l_debug_backlight_probe) {
     return 1;
 }
 
+// @lua ez.debug.crash(kind) -> nil
+// @brief Reset the device the way a firmware fault would (test-only)
+// @description Lets the on-device tests check crash recovery, such as
+// the UI restore service and its crash-loop guard. "panic" calls
+// abort(), which ESP-IDF reports as reset reason "panic". "wdt" spins
+// with interrupts disabled until the interrupt watchdog resets the chip
+// (reset reason "int_wdt"; the task watchdog does not watch the loop
+// task, so a plain busy loop would hang forever). Never returns. Not
+// for app code.
+// @param kind  "panic" (default) or "wdt"
+// @end
+LUA_FUNCTION(l_debug_crash) {
+    const char* kind = luaL_optstring(L, 1, "panic");
+    Serial.flush();
+    delay(50);
+    if (strcmp(kind, "wdt") == 0) {
+        portDISABLE_INTERRUPTS();
+        for (;;) { }
+    }
+    abort();
+    return 0;
+}
+
 static const luaL_Reg debug_funcs[] = {
+    {"crash",         l_debug_crash},
     {"backlight_probe", l_debug_backlight_probe},
     {"asyncio_stats", l_debug_asyncio_stats},
     {"sd_remount",    l_debug_sd_remount},

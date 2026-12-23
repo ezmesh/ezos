@@ -19,6 +19,7 @@ static ChargingTrend chargingTrend;
 #include <esp_system.h>
 #include <esp_core_dump.h>
 #include <esp_ota_ops.h>
+#include <esp_app_desc.h>
 #include <esp_sleep.h>
 #include <esp_mac.h>
 #include <esp_image_format.h>
@@ -418,6 +419,23 @@ LUA_FUNCTION(l_system_get_reset_reason) {
         default: break;
     }
     lua_pushstring(L, name);
+    return 1;
+}
+
+// @lua ez.system.firmware_id() -> string
+// @brief Short identifier of the running firmware image
+// @description Leading hex characters of the app ELF SHA-256 that
+// ESP-IDF embeds in every image (CONFIG_APP_RETRIEVE_LEN_ELF_SHA of
+// them, 9 on the current core). Changes with every rebuild, including
+// local builds without EZOS_BUILD_SHA, so it tells "same firmware as the
+// last boot" from "new firmware". The UI restore service uses it to skip
+// restoring a saved screen stack on the first boot after a flash or OTA.
+// @return Short lowercase hex string
+// @end
+LUA_FUNCTION(l_system_firmware_id) {
+    char buf[17] = {0};
+    esp_app_get_elf_sha256(buf, sizeof(buf));
+    lua_pushstring(L, buf);
     return 1;
 }
 
@@ -1300,6 +1318,7 @@ static const luaL_Reg system_funcs[] = {
     {"get_firmware_info",  l_system_get_firmware_info},
     {"drain_logs",         l_system_drain_logs},
     {"get_reset_reason",   l_system_get_reset_reason},
+    {"firmware_id",        l_system_firmware_id},
     {"coredump_status",    l_system_coredump_status},
     {"clear_coredump",     l_system_clear_coredump},
     {"yield",              l_system_yield},

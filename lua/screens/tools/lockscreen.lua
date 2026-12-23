@@ -11,7 +11,7 @@
 local ui   = require("ezui")
 local lock = require("services.lockscreen")
 
-local Lockscreen = { title = "Locked" }
+local Lockscreen = { title = "Locked", no_restore = true }
 
 function Lockscreen.initial_state()
     return {

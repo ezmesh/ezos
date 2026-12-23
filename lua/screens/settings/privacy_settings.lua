@@ -54,6 +54,22 @@ function Privacy:build(state)
             .. "Per-contact overrides aren't here yet.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.toggle("Restore screens after a crash",
+            ez.storage.get_pref("ui_restore", "1") ~= "0", {
+            on_change = function(val)
+                ez.storage.set_pref("ui_restore", val and "1" or "0")
+                if not val then require("services.ui_restore").clear() end
+            end,
+        }))
+
+    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
+        ui.text_widget(
+            "After a crash, brownout or power cut, reopen the screens "
+            .. "you had open, with unsent drafts. Keeps a small file "
+            .. "in flash; off deletes it.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
         ui.text_widget("Delivery acks",
             { color = "ACCENT", font = "ark12" }))

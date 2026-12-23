@@ -32,7 +32,7 @@ local function default_index()
     return 1
 end
 
-local Region = { title = "Region" }
+local Region = { title = "Region", no_restore = true }
 
 function Region.initial_state()
     return { idx = default_index() }

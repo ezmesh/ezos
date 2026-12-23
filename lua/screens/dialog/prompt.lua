@@ -16,7 +16,7 @@ local dl       = require("ezui.dl")
 local sheet    = require("screens.dialog.sheet")
 
 -- Drawn as a sheet over the caller (screens.dialog.sheet).
-local Prompt = { title = "Prompt", text_entry = true, fullscreen = true }
+local Prompt = { title = "Prompt", text_entry = true, fullscreen = true, no_restore = true }
 
 local INPUT_FONT = "ark12"
 

@@ -10,7 +10,7 @@ local ui    = require("ezui")
 local sheet = require("screens.dialog.sheet")
 
 -- Drawn as a sheet over the caller (screens.dialog.sheet).
-local Menu = { title = "Menu", fullscreen = true }
+local Menu = { title = "Menu", fullscreen = true, no_restore = true }
 
 function Menu.initial_state(items, caller_title)
     return {

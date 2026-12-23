@@ -9,7 +9,7 @@
 local ui = require("ezui")
 local M  = require("screens.onboarding")
 
-local Done = { title = "All set!" }
+local Done = { title = "All set!", no_restore = true }
 
 function Done:_finish()
     ez.storage.set_pref(M.PREF_ONBOARDED, "1")

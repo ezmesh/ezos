@@ -21,7 +21,7 @@ local screen_mod = require("ezui.screen")
 local update_check = require("services.update_check")
 local update_mode = require("services.update_mode")
 
-local FirmwareUpdate = { title = "Firmware Update" }
+local FirmwareUpdate = { title = "Firmware Update", no_restore = true }
 
 
 local CHANNELS = update_check.CHANNELS

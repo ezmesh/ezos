@@ -9,7 +9,7 @@ local M  = require("screens.onboarding")
 
 local PATH = "screens.onboarding.phone_app"
 
-local Phone = { title = "Phone app" }
+local Phone = { title = "Phone app", no_restore = true }
 
 function Phone.initial_state()
     local ok, svc = pcall(require, "services.ble_companion")

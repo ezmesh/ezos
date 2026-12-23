@@ -559,6 +559,11 @@ function screen.create(screen_def, initial_state)
         _tree   = nil,
         _scroll = nil,  -- Reference to scroll node for focus tracking
     }
+    -- Encoded copy of the start state for services.ui_restore (issue
+    -- #384), taken now because screens mutate their state table later.
+    -- false = not plain data, so this screen can't be restored.
+    local ur = mod("services.ui_restore")
+    if ur then inst._args_enc = ur.capture_args(initial_state) end
 
     -- Bind methods from screen_def
     for k, v in pairs(screen_def) do
@@ -580,6 +585,11 @@ function screen.create(screen_def, initial_state)
         end
         self:_rebuild()
         screen.invalidate()
+        -- A save_state hook may now return something new.
+        if self._def.save_state then
+            local ur = mod("services.ui_restore")
+            if ur then ur.note_state() end
+        end
     end
 
     -- Get current state
@@ -626,6 +636,7 @@ end
 -- Play a transition sound without hard-requiring ui_sounds. pcall so the
 -- screen stack keeps working even if the service module failed to load.
 local function play_transition(event)
+    if screen._quiet then return end
     local ui_sounds = mod("services.ui_sounds")
     local ok = ui_sounds ~= nil
     if ok then ui_sounds.play(event) end
@@ -665,6 +676,8 @@ function screen.push(inst)
     inst:_rebuild()
     screen.dirty = true
     play_transition("transition_up")
+    local ur = mod("services.ui_restore")
+    if ur then ur.note_stack() end
 end
 
 --- Pop.
@@ -700,6 +713,8 @@ function screen.pop()
     end
 
     screen.dirty = true
+    local ur = mod("services.ui_restore")
+    if ur then ur.note_stack() end
 end
 
 --- Replace.
@@ -1127,6 +1142,9 @@ function screen.handle_input()
     local ti = mod("ezui.touch_input")
     if ti and ti.stop_fling then ti.stop_fling() end
     local handled = handle_key_event(key)
+    -- Keys move focus and edit text; let the UI snapshot catch up.
+    local ur = mod("services.ui_restore")
+    if ur then ur.note_state() end
     if after then
         local ok, err = pcall(after)
         if not ok then ez.log("[Screen] inject follow-up failed: " .. tostring(err)) end
@@ -1224,6 +1242,8 @@ function screen.render()
 
     d.flush()
     screen._pass_busy = true
+    local ur = mod("services.ui_restore")
+    if ur then ur.on_frame(now) end
 end
 
 -- ---------------------------------------------------------------------------
@@ -1247,6 +1267,13 @@ function screen.update()
 
     -- Drain all pending input
     while screen.handle_input() do end
+
+    -- Debounced UI snapshot write (services.ui_restore); a no-op unless
+    -- the stack or a screen's state changed.
+    do
+        local ur = mod("services.ui_restore")
+        if ur then ur.tick(ez.system.millis(), screen.stack, focus.index) end
+    end
 
     -- Accessibility status tag. Polled every frame (not in the 5 s
     -- status poll) because a sticky-modifier tap changes the latch
