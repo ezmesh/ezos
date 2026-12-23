@@ -539,6 +539,9 @@ function screen._draw_status_bar(d, title, transparent, extras)
     _status_node.mesh_nodes = extras and extras.mesh_nodes or nil
     _status_node.mesh_bars  = extras and extras.mesh_bars or nil
     node.draw(_status_node, d, 0, 0, theme.SCREEN_W, theme.STATUS_H)
+    -- Tap target for "Back" in the top bar (chevron + title), consumed
+    -- by ezui.touch_input; nil on the root screen.
+    screen.back_hit_w = _status_node._back_w
 end
 
 -- ---------------------------------------------------------------------------
@@ -1035,6 +1038,19 @@ local function handle_key_event(key)
         local def = require("screens.settings.accessibility_settings")
         if not locked and inst._def ~= def then
             screen.push(screen.create(def, def.initial_state and def.initial_state() or {}))
+        end
+        return true
+    end
+
+    -- Quick settings sheet (issue #392): Shift+Alt+Q from any screen.
+    -- Not over a locked session, and not twice on top of itself.
+    if key.alt and key.shift and key.character
+           and (key.character == "q" or key.character == "Q") then
+        local lk = mod("services.lockscreen")
+        local locked = lk and lk.is_locked()
+        local def = require("screens.dialog.quick_settings")
+        if not locked and inst._def ~= def then
+            screen.push(screen.create(def, def.initial_state()))
         end
         return true
     end

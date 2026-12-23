@@ -110,6 +110,11 @@ public:
     // home-node companion protocol.
     bool sendLocal(MeshPacket& packet);
 
+    // False while the radio is on a non-MeshCore profile. Every send path
+    // refuses then: the mesh stack only builds MeshCore frames, and those
+    // must not go out with another protocol's modulation and sync word.
+    bool canTransmit() const;
+
     // Send raw group packet (for Lua channel handling)
     // `scopeKey` nullptr = unscoped; pass defaultScopeKey() for the default.
     bool sendGroupPacket(uint8_t channelHash, const uint8_t* encryptedData, size_t dataLen,
