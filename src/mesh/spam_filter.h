@@ -135,6 +135,12 @@ private:
     Verdict decide(const MeshPacket& p, uint32_t nowMs, uint32_t nowUnix);
     const Entry* match(bool allow, const uint8_t* key, size_t keyLen, uint32_t nowUnix) const;
     bool hashListed(bool allow, uint8_t h, uint32_t nowUnix) const;
+    // True when any active block entry matching `key` applies. A full-key
+    // entry applies when `fullKeyHits` is true; a shorter entry applies
+    // when `shortHits` is true. Every entry is checked, so a short entry
+    // cannot hide a full-key one (or the reverse) that would have matched.
+    bool blockHit(const uint8_t* key, size_t keyLen, bool fullKeyHits, bool shortHits,
+                  uint32_t nowUnix) const;
     bool take(uint8_t tag, const uint8_t* key, size_t keyLen, uint32_t burst, uint32_t refillMs,
               uint32_t nowMs);
 

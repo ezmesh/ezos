@@ -74,6 +74,18 @@ bool Filter::hashListed(bool allow, uint8_t h, uint32_t nowUnix) const {
     return match(allow, &h, 1, nowUnix) != nullptr;
 }
 
+bool Filter::blockHit(const uint8_t* key, size_t keyLen, bool fullKeyHits, bool shortHits,
+                      uint32_t nowUnix) const {
+    for (size_t i = 0; i < _n; i++) {
+        const Entry& e = _e[i];
+        if (e.allow || !active(e, nowUnix)) continue;
+        if (!(e.keyLen == PUB_KEY_SIZE ? fullKeyHits : shortHits)) continue;
+        size_t n = e.keyLen < keyLen ? e.keyLen : keyLen;
+        if (n && memcmp(e.key, key, n) == 0) return true;
+    }
+    return false;
+}
+
 Verdict Filter::decide(const MeshPacket& p, uint32_t nowMs, uint32_t nowUnix) {
     const uint8_t t = p.getPayloadType();
     if (_cfg.dropMalformed && p.payloadLen < minPayload(t)) return Verdict::Malformed;
@@ -91,8 +103,8 @@ Verdict Filter::decide(const MeshPacket& p, uint32_t nowMs, uint32_t nowUnix) {
         if (advert) {
             // Full key: exact. A 1..3-byte entry blocks every key with that
             // prefix, unless the prefix is a trusted node's.
-            const Entry* e = match(false, p.payload, PUB_KEY_SIZE, nowUnix);
-            if (e && (e->keyLen == PUB_KEY_SIZE || !isTrusted(p.payload[0]))) return Verdict::Blocked;
+            if (blockHit(p.payload, PUB_KEY_SIZE, true, !isTrusted(p.payload[0]), nowUnix))
+                return Verdict::Blocked;
         }
         // src_hash is one byte: act only when no trusted or allowed node
         // shares it, so blocking one node cannot silence a contact.
@@ -104,8 +116,7 @@ Verdict Filter::decide(const MeshPacket& p, uint32_t nowMs, uint32_t nowUnix) {
             // A path-hash entry names a relay: drop what it relays first.
             // A pubkey entry matches the hash too, but only when no trusted
             // node shares the hash prefix.
-            const Entry* e = match(false, p.path, hs, nowUnix);
-            if (e && (e->keyLen != PUB_KEY_SIZE || !isTrusted(p.path[0]))) return Verdict::Blocked;
+            if (blockHit(p.path, hs, !isTrusted(p.path[0]), true, nowUnix)) return Verdict::Blocked;
         }
     } else if (_cfg.mode == Mode::Allow) {
         bool ok;

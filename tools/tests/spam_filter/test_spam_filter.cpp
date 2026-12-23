@@ -87,6 +87,28 @@ static void testBlock() {
     CHECK(!f.remove(&ph, 1));
 }
 
+// A short entry listed before a full key with the same trusted prefix must
+// not hide the full-key entry (seen on hardware: `block f7`, then
+// `block <F7A575... pubkey>`, and the ADVERT was relayed).
+static void testShortEntryDoesNotShadowFullKey() {
+    spam::Filter f;
+    f.config().advertBurst = 0;
+    f.config().mode = spam::Mode::Block;
+    uint8_t key[32];
+    memset(key, 0x11, 32);
+    key[0] = 0xA1;
+    uint8_t a1 = 0xA1;
+    f.trustHash(0xA1);
+    CHECK(f.add(&a1, 1, false, 0, 0));
+    CHECK(f.add(key, 32, false, 0, 0));
+    CHECK(f.check(advert(0xA1), 0, 0) == Verdict::Blocked);
+    // Path side, reverse order: the full-key entry for a trusted relay is
+    // skipped, but a 1-byte entry for the same relay still blocks.
+    CHECK(f.check(chan(0xA1, 3), 0, 0) == Verdict::Blocked);
+    CHECK(f.remove(&a1, 1));
+    CHECK(f.check(chan(0xA1, 3), 0, 0) == Verdict::Pass);
+}
+
 static void testExpiry() {
     spam::Filter f;
     f.config().advertBurst = 0;
@@ -221,6 +243,7 @@ static void testBlob() {
 int main() {
     testMalformed();
     testBlock();
+    testShortEntryDoesNotShadowFullKey();
     testExpiry();
     testAllow();
     testAdvertRate();
