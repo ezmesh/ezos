@@ -176,7 +176,6 @@ of the CI run, which holds `coverage.json` in the baseline's format.
 Bindings that need a display, radio, filesystem, WiFi or audio are not
 built here; `tools/remote/tests/` exercises them on a device. Within the
 built files, the lines that stay unreached are allocation failures,
-failures of the crypto primitives themselves, `MessageBus::clearAll`
-(nothing calls it today) and `datagram::parseEnvelope` /
+failures of the crypto primitives themselves, and `datagram::parseEnvelope` /
 `companion_proto::encodePathLen`, which have no Lua binding in these
 files.

@@ -18,7 +18,18 @@ C++ changes require a full rebuild and flash.
 
 `scripts/embed_lua_scripts.py` strips each script, compiles it to Lua 5.4
 bytecode (`tools/bin/luac32`) and stores it raw-deflated (level 9), one
-stream per module; markdown under `lua/docs/` is deflated the same way.
+stream per module, coded against a shared 32 KB dictionary (issue #390):
+`train_dictionary()` picks the byte segments most modules share
+(simplified zstd COVER, deterministic), the dictionary is embedded once
+(deflated, ~15 KB), and each module is compressed with `zdict=`. Saves
+~100 KB over plain streams. Each table entry has a `dict` flag;
+`EZ_LUA_DICT=0 pio run` embeds plain streams for bisecting. At runtime
+`ez_inflate::inflate_alloc_dict()` inflates the dictionary once into a
+persistent PSRAM workspace (dictionary + 64 KB), inflates each module
+right after it so back-references reach it, and copies the module out
+(mutex; busy or > 64 KB falls back to a private dictionary copy). Host check after a build:
+`python3 tools/tests/embedded_lua_dict.py`. Markdown under `lua/docs/`
+is deflated without a dictionary.
 `embedded_lua::load_script()` / `embedded_docs::load_doc()` inflate one
 entry into a new PSRAM buffer with the ROM tinfl (`src/util/ez_inflate`),
 and the caller `free()`s it (`embedded_lua::EmbeddedScript` does that
@@ -557,7 +568,9 @@ Key translation happens in `screen.handle_input` in two stages:
 NEXT/PREV become pseudo specials `FOCUS_NEXT`/`FOCUS_PREV`, handled in
 `handle_input`. Screens that read raw letters as text (editor,
 terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
-Settings -> Accessibility from anywhere. Remote-injected keys pass
+Settings -> Accessibility from anywhere; Shift+Alt+Q opens the quick
+settings sheet (`screens/dialog/quick_settings.lua`, also `q` on the
+Desktop), refused while the lockscreen is locked. Remote-injected keys pass
 the trackball/touch gates, which is the documented USB recovery path.
 
 ### Top-bar Wi-Fi indicator
@@ -634,8 +647,11 @@ not transmitting. Then the chip sleeps whenever both cores idle and no
 driver lock is held: the speaker I2S channel is enabled only while
 writing and disabled after 1 s idle (`i2sWrite()` / `i2sIdleOff()` in
 `audio_bindings.cpp`). The backlight is `BacklightLight`
-(`src/hardware/backlight_light.h`): LEDC on RC_FAST with
-`LEDC_SLEEP_MODE_KEEP_ALIVE`, so the screen stays lit without flicker.
+(`src/hardware/backlight_light.h`): the panel's AW9364 LED driver
+counts pulses on GPIO42 (16 steps, >2.5 ms low = off), so EN is held at
+a static level and brightness is set with a short pulse train. No PWM:
+a PWM on EN steps the chip every period (flicker, dark below ~50 %
+duty). A static pin needs no clock in light sleep.
 Wake: timer, SX1262 DIO1, GT911 INT, trackball (pins armed for GPIO
 wakeup per wait, their own interrupts parked meanwhile -- a level
 interrupt left enabled trips the interrupt watchdog -- and
@@ -836,6 +852,25 @@ a wake-tap in Paint would seed a stroke, a pocket touch with the device
 every subscriber, so the bridge can't suppress them on its own -- each
 direct subscriber has to opt in.
 
+Top-bar Back tap: on a pushed, non-fullscreen screen, a tap on the
+global top bar's back chevron + title (full `STATUS_H` height, width
+from `screen.back_hit_w`, set by `dl.draw_top_bar`, at least 64 px)
+injects a `BACKSPACE` key on release via `screen.inject_key`, so the
+screen's own back handling still decides. A drag off the target
+cancels it; it never starts a scroll or a fling.
+
+Momentum scrolling: when a drag-to-scroll in a bridge-handled scroll
+container ends, `touch_input` takes the release velocity from the drag
+samples of the last 90 ms (`util/kinetic.lua`, host test
+`tools/tests/kinetic.lua`) and keeps scrolling with time-based friction
+(`v * exp(-dt / 300 ms)`), hard-stopping at the content bounds.
+`screen.update()` calls `touch_input.tick_fling(now)` each pass and caps
+its wait at one frame while it returns true; nothing is polled after the
+fling ends. Any `touch/down`, key or trackball event
+(`touch_input.stop_fling()` in `screen.handle_input`) or a screen change
+stops it. Pref `scroll_fling` (`"0"` = off; Settings > Display > Touch).
+Screens with their own drag code (Logs, Paint, the map) are unaffected.
+
 `touch/tap` and `touch/long_press` subscribers (games, custom views)
 are **not** affected -- those are synthesised inside the bridge's
 `on_up`, which already returns early on wake events AND while locked.
@@ -977,7 +1012,10 @@ with WiFi up. Where things live:
   `ESP_ERR_TO_NAME_LOOKUP` (OTA errors shown to the user use
   `esp_err_to_name`) and assertion level 2 (panic output keeps file/line).
 - Flash usage report: `python tools/size/size_report.py --env t-deck-plus`
-  (after `pio run`) writes `docs/size/flash-usage.md`: partitions, the app
+  (after `pio run`) writes `docs/size/flash-usage.md` (git-ignored; never
+  commit it -- the baseline lives as `flash-usage.md` on the `rolling-test`
+  release, uploaded by `test-artifacts.yml`, and PRs get the report in
+  the pr-build job summary): partitions, the app
   image split into parts (embedded Lua, WiFi, BT, fonts, ...) with % of
   image / slot and a delta against the previous report, free slot space
   and static RAM. Parts come from the linker map's input sections, plus
@@ -1200,11 +1238,17 @@ when a built file has no entry. After adding tests run
 only raises numbers. Lowering one is a hand edit with the reason in the
 commit message.
 
-Behaviour the tests pin that looks wrong but is what Lua code sees today:
-`set_pref(key, true)` reads back as `1` (stored as uint8), a float pref
-reads back as `""` (stored as a blob), and `set_pref(key, "")` stores the
-value but returns false. Change the binding and `tests/prefs.lua`
-together.
+Pref type rules (`tests/prefs.lua`): `get_pref` returns the Lua type
+`set_pref` stored, decided by the NVS entry type. uint8 is a boolean
+(`putBool`; nothing else writes uint8 into `lua_storage`, the flasher
+seeds int8 0/1, which stays an integer), a 4-byte blob is a float
+(`putFloat`, single precision), other integer widths are integers.
+Entries from older firmware use the same types, so they read the same
+way; before this, booleans read back as `1`/`0` and floats as `""`.
+`set_pref(key, "")` returns true. Bus: `ez.bus.unsubscribe` erases the
+entry and releases the callback ref, and a subscriber removed during
+delivery does not get the message being delivered. Timers compare
+deadlines with signed differences, so they survive the millis() wrap.
 
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
@@ -1991,8 +2035,21 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
 - MeshCore profile preamble follows upstream: 32 symbols at SF <= 8, 16
-  above (`meshcorePreambleForSF()` in `hardware/radio.h`), re-derived on
-  every SF change. Meshtastic keeps 16.
+  above (`meshcorePreambleForSF()` in `hardware/radio_profile.h`),
+  re-derived on every SF change. Meshtastic keeps 16.
+- Meshtastic is a radio profile only (`RadioProfile::MESHTASTIC` in
+  `hardware/radio_profile.h`, pref `radio_profile`, Settings > Radio >
+  Protocol): LongFast modulation and sync word 0x2B on the frequency the
+  user already has. No Meshtastic decoder, channel, node list or UI
+  exists; received frames are posted raw on `radio/raw_rx`, which has no
+  subscriber in firmware. The profile is receive-only:
+  `MeshCore::canTransmit()` (from `radioProfileAllowsMeshTx()`) makes
+  `sendPacket`, `sendLocal`, repeats and `ez.mesh.queue_send` /
+  `send_raw` refuse, and `Radio::setProfile()` empties the TX queue.
+  `ez.radio.send` is not gated. Host reference for the wire format:
+  `tools/meshtastic/mt_wire.py`, with `sniff.py` to decode live traffic
+  through the remote tool; tests `sh tools/tests/meshtastic/run.sh`.
+  Audit and open issues: `docs/audits/meshtastic-2026-12.md`.
 - Listen before talk (`Radio::processQueue`): a queued TX waits while
   `isReceivingPacket()` sees PREAMBLE_DETECTED / HEADER_VALID, retrying
   every 200 ms and sending anyway after 4 s, as upstream
@@ -2121,10 +2178,18 @@ console install and peer sharing are later phases of #206.
   `require("pkg.<id>.a.b")` loads `<install dir>/a/b.lua` (source,
   mode `"t"`). Menu entries use `mod = "pkg:<id>"` and go through
   `packages.launch(id)`, which reports errors instead of crashing.
-- Wasteland: `packages/wasteland/manifest.json` pulls its `main.lua`
-  from `lua/screens/games/wasteland.lua` via the source-manifest
-  `src` field, so there is one copy. The built-in menu entry stays
-  until the store path is proven on hardware (phase 6 removes it).
+- Games moved out of firmware (issue #389): Wasteland
+  (`packages/wasteland/`) and Starshot (`packages/shooter/`) live only
+  as packages; their sources are `packages/<id>/main.lua` and the
+  embedder no longer sees them. Highscores are NVS prefs
+  (`hs_wasteland`, `hs_starshot`) via `engine.highscores`, so they
+  survive the move. The Games tab keeps a stub row per game
+  (`moved_pkg = "<id>"` in `screens/menu.lua`) that is hidden once the
+  package is installed and otherwise opens
+  `screens.settings.apps.show_moved(id, name)`: install instructions,
+  plus a one-press Install when `/sd/pkg/inbox/<id>*.ezpkg` exists.
+  The main/test artifact workflows build every `packages/*/` into
+  `<id>.ezpkg` and attach it to the rolling release.
 
 ### GPS power on demand (issue #327)
 

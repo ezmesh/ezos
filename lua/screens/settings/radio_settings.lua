@@ -286,9 +286,10 @@ function Radio:build(state)
 
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(
-            "MeshCore is the native ezOS protocol. Switching to " ..
-            "Meshtastic re-tunes the radio (SF11 / BW250 / sync 0x2B); " ..
-            "MeshCore traffic stops flowing until you switch back.",
+            "MeshCore is the native ezOS protocol. Meshtastic re-tunes " ..
+            "the radio (SF11 / BW250 / sync 0x2B) for developer use: " ..
+            "ezOS cannot read or send Meshtastic messages. Nothing is " ..
+            "sent or received until you switch back.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }
         )
     )

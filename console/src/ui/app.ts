@@ -224,7 +224,6 @@ export class App {
         };
 
         bindText("#f-nodename", "nodename");
-        bindText("#f-callsign", "callsign");
         bindSelect("#f-throttle", "tx_throttle_ms", true);
         bindSelect("#f-bw", "radio_bw");
         bindSelect("#f-sf", "radio_sf");

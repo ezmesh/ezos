@@ -1,5 +1,5 @@
 -- Contacts list screen, in the Messages board's style: segmented tabs
--- "Added" (saved contacts) and "Nearby" (discovered mesh nodes), rows
+-- "Added" (saved contacts) and "Heard" (discovered mesh nodes), rows
 -- with a 3-character node-ID tile, name, key or signal, and a hint bar.
 -- Press Enter on a contact for actions (DM, Remove).
 -- Press Enter on a nearby node to add as contact.
@@ -106,13 +106,13 @@ end
 local Contacts = { title = "Contacts" }
 
 function Contacts:build(state)
-    local tab = state.tab or 1  -- 1 = Added, 2 = Nearby
+    local tab = state.tab or 1  -- 1 = Added, 2 = Heard
     local items = {}
 
     local n_added = #contacts_svc.get_all()
     items[#items + 1] = ui.tabs({
         { label = "Added", count = n_added, quiet = true },
-        { label = "Nearby" },
+        { label = "Heard" },
     }, {
         value = tab,
         on_change = function(i) self:set_state({ tab = i, scroll = 0 }) end,
@@ -127,7 +127,7 @@ function Contacts:build(state)
         if #contact_list == 0 then
             content_items[#content_items + 1] = chat.empty({
                 icon = "ppl", title = "No contacts yet",
-                body = "Add nodes from the Nearby tab",
+                body = "Add nodes from the Heard tab",
             })
         else
             for _, c in ipairs(contact_list) do
@@ -160,7 +160,7 @@ function Contacts:build(state)
         if #eligible == 0 then
             content_items[#content_items + 1] = chat.empty({
                 icon = "radio", title = "No nodes heard",
-                body = "Nearby mesh nodes appear here",
+                body = "Mesh nodes you hear appear here",
             })
         else
             content_items[#content_items + 1] = ui.section_label("Heard", { count = #eligible })
@@ -189,7 +189,7 @@ function Contacts:build(state)
 
     local content = ui.vbox({ gap = 0 }, content_items)
     items[#items + 1] = ui.scroll({ grow = 1, scroll_offset = state.scroll or 0 }, content)
-    items[#items + 1] = ui.hint_bar({ { "enter", tab == 1 and "open" or "add" }, { "lr", "tabs" }, { "M", "actions" } })
+    items[#items + 1] = ui.hint_bar({ { "enter", tab == 1 and "open" or "add" }, { "lr", "tabs" }, { "Alt+M", "actions" } })
 
     return ui.vbox({ gap = 0, bg = "INK" }, items)
 end

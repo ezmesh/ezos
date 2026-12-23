@@ -38,7 +38,7 @@ until its last-fired date can be saved to avoid duplicate reboot alerts.
 ## Alerts and Do Not Disturb
 
 A finished timer or alarm plays a 1.5-second tone, wakes the panel and
-adds a sticky notification. Open Tools -> Notifications to dismiss it.
+adds a sticky notification. Open Communication -> Notifications to dismiss it.
 The tone uses the current speaker volume, independently of UI sounds;
 a muted speaker remains muted.
 

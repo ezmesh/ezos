@@ -632,6 +632,14 @@ void MeshCore::forwardTrace(const MeshPacket& packet, const RxMetadata& meta) {
 void MeshCore::processRebroadcasts() {
     uint32_t now = millis();
 
+    // Repeats scheduled before a switch to a receive-only profile are
+    // MeshCore frames; drop them instead of sending them retuned.
+    if (!canTransmit()) {
+        _lanTx = {};
+        _pendingRebroadcasts.clear();
+        return;
+    }
+
     uint8_t lanBuf[MeshPacket::MAX_SIZE];
     size_t lanLen = 0;
     while (_lanTx.popDue(now, lanBuf, lanLen)) {
@@ -848,7 +856,13 @@ const NodeInfo* MeshCore::findNodeByPubKey(const uint8_t* pubKey) const {
 // Packet Sending
 // =============================================================================
 
+bool MeshCore::canTransmit() const {
+    return radioProfileAllowsMeshTx(_radio.getProfile());
+}
+
 bool MeshCore::sendPacket(MeshPacket& packet) {
+    if (!canTransmit()) return false;
+
     // The originator leaves the path empty, as upstream does: the path
     // lists the repeaters a packet passed through. A receiver turns it
     // into its DIRECT route back to us, so our own hash in it would name
@@ -877,6 +891,7 @@ bool MeshCore::sendPacket(MeshPacket& packet) {
 }
 
 bool MeshCore::sendLocal(MeshPacket& packet) {
+    if (!canTransmit()) return false;
     prepareOrigin(packet, defaultScopeKey());
     uint8_t buffer[MeshPacket::MAX_SIZE];
     size_t len = packet.serialize(buffer, sizeof(buffer));

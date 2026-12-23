@@ -43,25 +43,31 @@ int MessageBus::subscribe(lua_State* L, const char* topic, int callbackRef) {
     return id;
 }
 
-bool MessageBus::unsubscribe(int subscriptionId) {
+bool MessageBus::unsubscribe(int subscriptionId, int* callbackRefOut) {
     std::lock_guard<std::mutex> lock(_mutex);
 
-    // Check Lua subscriptions
+    // Erase the entry outright: process() looks each id up again right
+    // before calling it, so a subscriber removed mid-delivery is skipped.
     auto luaIt = _luaSubscriptions.find(subscriptionId);
     if (luaIt != _luaSubscriptions.end()) {
-        luaIt->second.active = false;
+        if (callbackRefOut) *callbackRefOut = luaIt->second.callbackRef;
+        _luaSubscriptions.erase(luaIt);
         LOG("MessageBus", "Unsubscribed id=%d", subscriptionId);
         return true;
     }
 
-    // Check C++ subscriptions
     auto cppIt = _cppSubscriptions.find(subscriptionId);
     if (cppIt != _cppSubscriptions.end()) {
-        cppIt->second.active = false;
+        _cppSubscriptions.erase(cppIt);
         return true;
     }
 
     return false;
+}
+
+bool MessageBus::isSubscribed(int subscriptionId) const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _luaSubscriptions.count(subscriptionId) || _cppSubscriptions.count(subscriptionId);
 }
 
 void MessageBus::post(const char* topic, const char* data) {
@@ -172,6 +178,8 @@ void MessageBus::process(lua_State* L) {
 
         // Deliver to C++ subscribers first
         for (const auto& [id, callback] : cppCallbacks) {
+            // An earlier callback for this message may have unsubscribed it.
+            if (!isSubscribed(id)) continue;
             pushMessageData(L, msg);  // Push data onto stack
             callback(L, msg.topic);   // Callback reads from stack
             lua_pop(L, 1);            // Pop data
@@ -179,6 +187,11 @@ void MessageBus::process(lua_State* L) {
 
         // Deliver to Lua subscribers
         for (const auto& [id, callbackRef] : luaCallbacks) {
+            // Skip subscribers removed by an earlier callback for this
+            // message; their registry ref is already released and may
+            // have been reused for another value.
+            if (!isSubscribed(id)) continue;
+
             // Get callback function from registry
             lua_rawgeti(L, LUA_REGISTRYINDEX, callbackRef);
 
@@ -245,30 +258,6 @@ size_t MessageBus::getPendingCount() const {
     return _messageQueue.size();
 }
 
-void MessageBus::clearAll(lua_State* L) {
-    std::lock_guard<std::mutex> lock(_mutex);
-
-    // Release Lua callback references
-    for (auto& [id, sub] : _luaSubscriptions) {
-        if (sub.callbackRef != LUA_NOREF) {
-            luaL_unref(L, LUA_REGISTRYINDEX, sub.callbackRef);
-        }
-    }
-
-    // Release any pending Lua table references
-    for (auto& msg : _messageQueue) {
-        if (msg.dataType == QueuedMessage::DataType::Table && msg.tableRef != LUA_NOREF) {
-            luaL_unref(L, LUA_REGISTRYINDEX, msg.tableRef);
-        }
-    }
-
-    _luaSubscriptions.clear();
-    _cppSubscriptions.clear();
-    _messageQueue.clear();
-
-    LOG("MessageBus", "Cleared all subscriptions");
-}
-
 // =============================================================================
 // Lua Bindings
 // =============================================================================
@@ -322,8 +311,13 @@ LUA_FUNCTION(l_bus_unsubscribe) {
 
     int subId = luaL_checkinteger(L, 1);
 
-    // Get callback ref before unsubscribing so we can release it
-    bool found = MessageBus::instance().unsubscribe(subId);
+    // Release the callback's registry ref so the closure (and whatever
+    // it captures) can be collected.
+    int callbackRef = LUA_NOREF;
+    bool found = MessageBus::instance().unsubscribe(subId, &callbackRef);
+    if (found && callbackRef != LUA_NOREF) {
+        luaL_unref(L, LUA_REGISTRYINDEX, callbackRef);
+    }
 
     lua_pushboolean(L, found);
     return 1;

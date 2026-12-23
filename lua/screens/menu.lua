@@ -46,6 +46,15 @@ local CATEGORIES = {
               icon = "mail",  screen = "$screens/chat/messages.lua" },
             { title = "Contacts", subtitle = "Known nodes",
               icon = "users", mod = "screens.chat.contacts" },
+            { title = "Notifications", subtitle = "Recent system events",
+              icon = "bell", mod = "screens.tools.notifications" },
+            { title = "Live location", subtitle = "Share GPS with selected recipients",
+              icon = "map", mod = "screens.tools.live_location" },
+            { title = "Push to talk", subtitle = "Voice with a contact in WiFi range",
+              icon = "wifi", mod = "screens.tools.ptt" },
+            { title = "Swap contacts (WiFi)", subtitle = "With ezOS devices in WiFi range",
+              icon = "wifi", mod = "screens.tools.nearby" },
+            { title = "SOS", subtitle = "Emergency contact alerts", icon = "bell", mod = "screens.tools.sos" },
             { title = "Network", subtitle = "Repeaters, room servers, unsaved nodes",
               icon = "radio_tower", mod = "screens.tools.network" },
         },
@@ -61,16 +70,16 @@ local CATEGORIES = {
         -- here -- they're persistent-state apps the user spends time
         -- inside, not one-shot diagnostics.
         entries = {
+            { title = "Map", subtitle = "Offline maps",
+              icon = "map", mod = "screens.tools.map_loader" },
+            { title = "Files", subtitle = "Flash & SD browser",
+              icon = "folder", mod = "screens.tools.file_manager" },
+            { title = "Editor", subtitle = "Edit text & Lua files on flash / SD",
+              icon = "square_pen", mod = "screens.apps.editor" },
             { title = "Calculator", subtitle = "Expressions, functions and session history",
               icon = "hash", mod = "screens.apps.calculator" },
             { title = "Paint", subtitle = "Draw with palette, brush, eraser, fill",
               icon = "paintbrush", mod = "screens.apps.paint" },
-            { title = "Editor", subtitle = "Edit text & Lua files on flash / SD",
-              icon = "square_pen", mod = "screens.apps.editor" },
-            { title = "Files", subtitle = "Flash & SD browser",
-              icon = "folder", mod = "screens.tools.file_manager" },
-            { title = "Map", subtitle = "Offline maps",
-              icon = "map", mod = "screens.tools.map_loader" },
         },
     },
     {
@@ -79,21 +88,12 @@ local CATEGORIES = {
         label = "Tools",
         title = "Tools",
         entries = {
-            { title = "Live location", subtitle = "Share GPS with selected recipients",
-              icon = "map", mod = "screens.tools.live_location" },
-            { title = "Nearby", subtitle = "Swap contacts with ezOS devices in WiFi range",
-              icon = "wifi", mod = "screens.tools.nearby" },
-            { title = "Push to talk", subtitle = "Voice with a contact in WiFi range",
-              icon = "wifi", mod = "screens.tools.ptt" },
-            { title = "SOS", subtitle = "Emergency contact alerts", icon = "bell", mod = "screens.tools.sos" },
+            { title = "Search", subtitle = "Find contacts, messages, settings",
+              icon = "search", mod = "screens.tools.search" },
             { title = "Clock", subtitle = "Timers, stopwatch and daily alarms",
               icon = "bell", mod = "screens.tools.clock" },
             { title = "Weather", subtitle = "Forecast from your home node",
               icon = "globe", mod = "screens.tools.weather" },
-            { title = "Search", subtitle = "Find contacts, messages, settings",
-              icon = "search", mod = "screens.tools.search" },
-            { title = "Notifications", subtitle = "Recent system events",
-              icon = "bell", mod = "screens.tools.notifications" },
             { title = "Help", subtitle = "On-device manual + API",
               icon = "help", mod = "screens.tools.help" },
             { title = "Terminal", subtitle = "Shell: cd, ls, run",
@@ -112,14 +112,14 @@ local CATEGORIES = {
               icon = "bomb", mod = "screens.games.minesweeper" },
             { title = "Sudoku", subtitle = "Number puzzle",
               icon = "sudoku", mod = "screens.games.sudoku" },
-            { title = "Wasteland", subtitle = "Outdoor zombie 3D shooter",
-              icon = "skull", mod = "screens.games.wasteland" },
+            { title = "Wasteland", subtitle = "Install the Wasteland package",
+              icon = "skull", moved_pkg = "wasteland" },
             { title = "Breakout", subtitle = "Paddle bricks across 5 levels",
               icon = "ball", mod = "screens.games.breakout" },
             { title = "Tetris", subtitle = "Top-5 high scores (local)",
               icon = "blocks", mod = "screens.games.tetris" },
-            { title = "Starshot", subtitle = "Space shooter, guns + pickups",
-              icon = "rocket", mod = "screens.games.shooter" },
+            { title = "Starshot", subtitle = "Install the Starshot package",
+              icon = "rocket", moved_pkg = "shooter" },
             { title = "Snake", subtitle = "Classic snake on a 26x17 grid",
               icon = "snake", mod = "screens.games.snake" },
         },
@@ -168,56 +168,56 @@ local CATEGORIES = {
         -- on the Dev tab below; this tab is just the end-user
         -- "settings" view plus Repeat-onboarding / About.
         entries = {
-            { title = "Display", subtitle = "Brightness, theme, wallpaper, accent",
-              icon = "sun", mod = "screens.settings.display_settings" },
             { title = "Wi-Fi", subtitle = "Scan, connect, save credentials",
               icon = "wifi", mod = "screens.settings.wifi_settings" },
+            { title = "Bluetooth", subtitle = "MeshCore phone app, pairing",
+              icon = "radio", mod = "screens.settings.bluetooth" },
+            { title = "Display", subtitle = "Brightness, theme, wallpaper, accent",
+              icon = "sun", mod = "screens.settings.display_settings" },
+            { title = "Sound", subtitle = "UI feedback, volume",
+              icon = "volume", mod = "screens.settings.sound_settings" },
+            { title = "Do Not Disturb", subtitle = "Quiet hours, mention trigger words",
+              icon = "bell",
+              mod = "screens.settings.notifications" },
+            { title = "Power", subtitle = "Battery-aware tier policy",
+              icon = "power",
+              mod = "screens.settings.power_settings" },
+            { title = "Firmware", subtitle = "Check rolling-main update + install OTA",
+              icon = "cloud_upload", mod = "screens.settings.firmware_update" },
+            { title = "Radio", subtitle = "Mesh advert, announce cadence",
+              icon = "radio_tower", mod = "screens.settings.radio_settings" },
+            { title = "GPS", subtitle = "Power, clock sync",
+              icon = "gps", mod = "screens.settings.gps_settings" },
+            { title = "Time", subtitle = "Timezone, 12 / 24h format, NTP",
+              icon = "clock", mod = "screens.settings.time_settings" },
+            { title = "Map settings", subtitle = "Peer pins, staleness",
+              icon = "map", mod = "screens.settings.map_settings" },
             { title = "Keyboard", subtitle = "Repeat, trackball",
               icon = "keyboard", mod = "screens.settings.keyboard_settings" },
             { title = "Accessibility", subtitle = "Broken touch / trackball, remap keys, contrast",
               icon = "acc", mod = "screens.settings.accessibility_settings" },
-            { title = "GPS", subtitle = "Power, clock sync",
-              icon = "gps", mod = "screens.settings.gps_settings" },
-            { title = "Map", subtitle = "Peer pins, staleness",
-              icon = "map", mod = "screens.settings.map_settings" },
-            { title = "Time", subtitle = "Timezone, 12 / 24h format, NTP",
-              icon = "clock", mod = "screens.settings.time_settings" },
-            { title = "Radio", subtitle = "Mesh advert, announce cadence",
-              icon = "radio_tower", mod = "screens.settings.radio_settings" },
-            { title = "Sound", subtitle = "UI feedback, volume",
-              icon = "volume", mod = "screens.settings.sound_settings" },
-            { title = "Home node", subtitle = "Pair, repeater, mailbox",
-              icon = "tower", mod = "screens.settings.home_node" },
-            { title = "Bluetooth", subtitle = "MeshCore phone app, pairing",
-              icon = "radio", mod = "screens.settings.bluetooth" },
-            { title = "Remote control", subtitle = "Remote tool over WiFi, paired hosts",
-              icon = "terminal", mod = "screens.settings.remote_wifi" },
-            { title = "Notifications", subtitle = "Do Not Disturb / quiet hours",
-              icon = "bell",
-              mod = "screens.settings.notifications" },
             { title = "Privacy", subtitle = "Read receipts and other outbound signals",
               icon = "lock", mod = "screens.settings.privacy_settings" },
-            { title = "Security", subtitle = "Encrypt identity key at rest",
-              icon = "lock",
-              mod = "screens.settings.security" },
             { title = "Lockscreen", subtitle = "PIN / passphrase for session lock",
               icon = "lock",
               mod = "screens.settings.lockscreen_settings" },
-            { title = "Power", subtitle = "Battery-aware tier policy",
-              icon = "power",
-              mod = "screens.settings.power_settings" },
-            { title = "Power off", subtitle = "Turn off; hold trackball click to wake",
-              icon = "power", action = function()
-                  require("services.power_off").confirm()
-              end },
+            { title = "Security", subtitle = "Encrypt identity key at rest",
+              icon = "lock",
+              mod = "screens.settings.security" },
+            { title = "Home node", subtitle = "Pair, repeater, mailbox",
+              icon = "tower", mod = "screens.settings.home_node" },
+            { title = "Remote control", subtitle = "Remote tool over WiFi, paired hosts",
+              icon = "terminal", mod = "screens.settings.remote_wifi" },
             { title = "Storage", subtitle = "Flash and SD usage, clear history",
               icon = "folder", mod = "screens.settings.storage" },
             { title = "Apps", subtitle = "Installed packages, install from SD",
               icon = "package", mod = "screens.settings.apps" },
-            { title = "Firmware", subtitle = "Check rolling-main update + install OTA",
-              icon = "cloud_upload", mod = "screens.settings.firmware_update" },
             { title = "What's New", subtitle = "Changelog for this firmware",
               icon = "info", mod = "screens.settings.whats_new" },
+            { title = "Power off", subtitle = "Turn off; hold trackball click to wake",
+              icon = "power", action = function()
+                  require("services.power_off").confirm()
+              end },
             { title = "Repeat onboarding", subtitle = "Walk through the first-run wizard again",
               icon = "rotate_cw", action = function()
                   require("screens.onboarding").start()
@@ -296,6 +296,15 @@ local CATEGORIES = {
     },
 }
 
+-- Entries with `moved_pkg` stand in for an app that moved out of the
+-- firmware into a package (issue #389). They are hidden once that
+-- package is installed (its own entry then takes over) and otherwise
+-- open the install instructions in Settings -> Apps.
+local function package_installed(id)
+    local ok, rec = pcall(function() return require("services.packages").get(id) end)
+    return ok and rec ~= nil
+end
+
 -- Installed packages (services.packages) are appended to the tab
 -- named by their manifest `category`; anything that doesn't match a
 -- tab id lands under Apps. A broken registry must never take the menu
@@ -306,11 +315,23 @@ local function package_entries(cat_id)
     end)
     if not ok or type(list) ~= "table" then return {} end
     local known = {}
-    for _, c in ipairs(CATEGORIES) do known[c.id] = true end
+    -- Module basenames of the built-in entries (screens.games.wasteland
+    -- -> "wasteland"). A package with the same id is the sideloaded
+    -- copy of a built-in app; listing both shows the app twice, so the
+    -- built-in entry wins until the built-in is retired.
+    local builtin = {}
+    for _, c in ipairs(CATEGORIES) do
+        known[c.id] = true
+        for _, e in ipairs(c.entries or {}) do
+            if type(e.mod) == "string" then
+                builtin[e.mod:match("([^.]+)$")] = true
+            end
+        end
+    end
     local out = {}
     for _, e in ipairs(list) do
         local cat = known[e.category] and e.category or "apps"
-        if cat == cat_id then
+        if cat == cat_id and not builtin[e.id] then
             out[#out + 1] = {
                 title = e.title, subtitle = e.subtitle,
                 icon = (e.icon and dl.has_icon(e.icon)) and e.icon or "package",
@@ -387,12 +408,21 @@ if not node_mod.handler("dl_tab_strip") then
             local active = n.active or 1
             local start = 0
             for i = 1, active - 1 do start = start + widths[i] end
-            local scroll = n._scroll or 0
-            if start + widths[active] > scroll + w - 4 then
-                scroll = start + widths[active] - (w - 4)
+            -- Only pull the active tab into view on the first draw or
+            -- after a tab switch (_scroll_dirty); otherwise keep the
+            -- offset a finger drag or fling left, clamped to the content.
+            local scroll = n._scroll
+            if scroll == nil or n._scroll_dirty then
+                scroll = scroll or 0
+                if start + widths[active] > scroll + w - 4 then
+                    scroll = start + widths[active] - (w - 4)
+                end
+                if start < scroll then scroll = start end
+                n._scroll_dirty = false
             end
-            if start < scroll then scroll = start end
-            if total <= w - 4 then scroll = 0 end
+            n._max_scroll = math.max(0, total - (w - 4))
+            if scroll > n._max_scroll then scroll = n._max_scroll end
+            if scroll < 0 then scroll = 0 end
             n._scroll = scroll
             n._x0 = x + 2 - scroll
             dl.font("mono")
@@ -492,7 +522,11 @@ function Menu:_build_new(state, active_idx)
 
     local rows = {}
     local entries = {}
-    for _, e in ipairs(active_cat.entries) do entries[#entries + 1] = e end
+    for _, e in ipairs(active_cat.entries) do
+        if not (e.moved_pkg and package_installed(e.moved_pkg)) then
+            entries[#entries + 1] = e
+        end
+    end
     for _, e in ipairs(package_entries(active_cat.id)) do entries[#entries + 1] = e end
     for _, entry in ipairs(entries) do
         local item = self:_make_item(entry)
@@ -632,7 +666,8 @@ function Menu:on_enter()
     --                 activate it) but they're drag-only -- a tap
     --                 here doesn't switch tabs because the user
     --                 didn't really mean to land on the strip.
-    local TAB_TAP_SLOP  = 4
+    -- 8 px: capacitive jitter alone often exceeds 4 px on this panel.
+    local TAB_TAP_SLOP  = 8
     local STRIP_HIT_PAD = 12
     local touch_input   = require("ezui.touch_input")
     self._touch_subs = self._touch_subs or {}
@@ -640,21 +675,7 @@ function Menu:on_enter()
         local me = self
         local pending = nil
 
-        local function strip_widths(strip)
-            if strip._widths and strip.type == "dl_tab_strip" then
-                local total = 0
-                for _, w in ipairs(strip._widths) do total = total + w end
-                return strip._widths, total
-            end
-            theme.set_font(TAB_BAR_FONT)
-            local widths, total = {}, 0
-            for i, label in ipairs(strip.tabs) do
-                widths[i] = theme.text_width(label) + TAB_PAD_X * 2
-                total = total + widths[i]
-                            + ((i < #strip.tabs) and TAB_GAP or 0)
-            end
-            return widths, total
-        end
+        local kinetic = require("util.kinetic")
 
         local function in_strip_visual(strip, x, y)
             if not strip or not strip._x then return false end
@@ -703,6 +724,7 @@ function Menu:on_enter()
                 -- the strip.
                 touch_input.claim()
                 pending = {
+                    track   = kinetic.tracker(),
                     x0      = data.x,
                     y0      = data.y,
                     scroll0 = strip._scroll or 0,
@@ -724,10 +746,9 @@ function Menu:on_enter()
                 local dx = data.x - pending.x0
                 if math.abs(dx) > TAB_TAP_SLOP then
                     pending.dragged = true
-                    local _, total = strip_widths(strip)
-                    local viewport = strip._aw or 0
-                    local max_off  = math.max(0, total - viewport)
+                    local max_off  = strip._max_scroll or 0
                     local new_off  = pending.scroll0 - dx
+                    kinetic.add(pending.track, ez.system.millis(), new_off)
                     if new_off < 0 then new_off = 0 end
                     if new_off > max_off then new_off = max_off end
                     if strip._scroll ~= new_off then
@@ -745,22 +766,28 @@ function Menu:on_enter()
                 end
                 local p = pending
                 pending = nil
-                if not p or p.dragged or not p.tappable
-                        or type(data) ~= "table" then
+                local strip = me._tab_strip_node
+                if not p or not strip or type(data) ~= "table" then return end
+                if p.dragged then
+                    touch_input.start_fling(
+                        kinetic.release(p.track, ez.system.millis()),
+                        function() return strip._scroll or 0 end,
+                        function(off) strip._scroll = off end,
+                        function() return strip._max_scroll or 0 end)
                     return
                 end
-                local strip = me._tab_strip_node
-                if not strip then return end
-                local widths = strip_widths(strip)
-                local scroll = strip._scroll or 0
-                local rel_x  = (p.x0 - strip._x) + scroll
-                local cursor = 0
-                for i, w in ipairs(widths) do
-                    if rel_x < cursor + w then
-                        me:_set_tab(i)
+                if not p.tappable or not strip._widths or not strip._x0 then
+                    return
+                end
+                -- Labels are laid out from _x0 (strip x + 2 - scroll)
+                -- with no gap between them, exactly as draw() does.
+                local cursor = strip._x0
+                for i, w in ipairs(strip._widths) do
+                    if p.x0 < cursor + w then
+                        if p.x0 >= cursor then me:_set_tab(i) end
                         return
                     end
-                    cursor = cursor + w + TAB_GAP
+                    cursor = cursor + w
                 end
             end))
     end
@@ -833,6 +860,10 @@ function Menu:_make_item(entry)
         -- and "Rollback firmware" rows fire arbitrary Lua without
         -- pretending to be a sub-screen route.
         on_press = entry.action
+    elseif entry.moved_pkg then
+        on_press = function()
+            require("screens.settings.apps").show_moved(entry.moved_pkg, entry.title)
+        end
     elseif entry.screen then
         on_press = function()
             local u = require("ezui")

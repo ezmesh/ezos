@@ -9,6 +9,6 @@
   "icon": "skull",
   "permissions": [],
   "files": [
-    { "path": "main.lua", "src": "../../lua/screens/games/wasteland.lua" }
+    "main.lua"
   ]
 }

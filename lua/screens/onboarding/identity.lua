@@ -72,7 +72,7 @@ function Identity:build(state)
                 ui.vbox({ gap = 6 }, rows)
             )
         ),
-        ui.hint_bar({ { "enter", "next" }, { "M", "actions" }, { "back", "back" } }),
+        ui.hint_bar({ { "enter", "next" }, { "Alt+M", "actions" }, { "back", "back" } }),
     })
 end
 

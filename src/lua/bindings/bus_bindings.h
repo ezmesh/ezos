@@ -57,9 +57,14 @@ public:
     // Callback signature: function(topic, data) where data is string or table
     int subscribe(lua_State* L, const char* topic, int callbackRef);
 
-    // Unsubscribe by subscription ID
-    // Returns true if subscription was found and removed
-    bool unsubscribe(int subscriptionId);
+    // Unsubscribe by subscription ID and remove the entry.
+    // Returns true if subscription was found and removed. For a Lua
+    // subscription the callback's registry ref is written to
+    // callbackRefOut (if given); the caller must luaL_unref it.
+    bool unsubscribe(int subscriptionId, int* callbackRefOut = nullptr);
+
+    // True while the subscription id exists.
+    bool isSubscribed(int subscriptionId) const;
 
     // Post a string message to a topic (legacy, for simple events)
     void post(const char* topic, const char* data);
@@ -84,9 +89,6 @@ public:
 
     // Get number of pending messages in queue
     size_t getPendingCount() const;
-
-    // Clear all subscriptions (useful for cleanup/reset)
-    void clearAll(lua_State* L);
 
 private:
     MessageBus() = default;
