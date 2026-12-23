@@ -347,6 +347,17 @@ function ChannelChat:menu()
     }
 end
 
+-- UI restore hooks (services.ui_restore, issue #384): the unsent draft.
+function ChannelChat.save_state(inst)
+    local d = inst._state and inst._state.input
+    if type(d) == "string" and d ~= "" then return { input = d:sub(1, 400) } end
+    return nil
+end
+
+function ChannelChat.restore_state(inst, t)
+    if type(t.input) == "string" then inst:set_state({ input = t.input }) end
+end
+
 function ChannelChat:on_enter()
     local channel = self._state.channel or "#Public"
     channels_svc.mark_read(channel)

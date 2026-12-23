@@ -79,6 +79,23 @@ function Map.initial_state(archive_path)
     }
 end
 
+-- UI restore hooks (services.ui_restore, issue #384): centre, zoom
+-- and the label layer. Applied before the archive finishes loading, so
+-- used_saved_view keeps the loader from snapping to the archive bounds.
+function Map.save_state(inst)
+    local s = inst._state
+    if not s or type(s.center_lat) ~= "number" then return nil end
+    return { lat = s.center_lat, lon = s.center_lon, zoom = s.zoom,
+             labels = s.show_labels ~= false, follow = s.follow_gps == true }
+end
+
+function Map.restore_state(inst, t)
+    if type(t.lat) ~= "number" or type(t.lon) ~= "number" or type(t.zoom) ~= "number" then return end
+    inst:set_state({ center_lat = t.lat, center_lon = t.lon, zoom = t.zoom,
+                     show_labels = t.labels ~= false, follow_gps = t.follow == true,
+                     used_saved_view = true })
+end
+
 function Map:on_enter()
     local inst = self
     -- Power the receiver while the map is open (released in on_exit).

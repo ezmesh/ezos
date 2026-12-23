@@ -144,6 +144,20 @@ function Reader:handle_key(key)
     return 'handled'
 end
 
+-- UI restore hooks (services.ui_restore, issue #384): the section
+-- and the scroll offset inside it. on_enter already loaded the last
+-- position saved to reader_pos; this replaces it with the newer one.
+function Reader.save_state(inst)
+    if not inst.loaded then return nil end
+    return { offset = inst.offset, scroll = inst.body and inst.body.scroll_offset or 0 }
+end
+
+function Reader.restore_state(inst, t)
+    if not inst.loaded or type(t.offset) ~= "number" then return end
+    local off = math.max(inst.base, rt.clamp(t.offset, inst.size))
+    inst:load(off, tonumber(t.scroll) or 0)
+end
+
 function Reader:on_exit() self:save() end
 
 --- Open `path`. `opts` (optional): start/stop byte range, md (render as
