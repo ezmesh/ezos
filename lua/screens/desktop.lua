@@ -294,6 +294,8 @@ local function gather_notices()
         local st = upd.status()
         if st.available then sig.update = st.label end
     end
+    local okr, ur = pcall(require, "services.ui_restore")
+    if okr and ur.offer_label then sig.resume = ur.offer_label() end
     return notices_mod.build(sig)
 end
 
@@ -487,6 +489,12 @@ local NOTICE_TARGETS = {
 }
 
 local function open_notice(action, arg)
+    if action == "resume" then
+        local ur = require("services.ui_restore")
+        spawn(function() ur.resume() end)
+        info_at = -POLL_MS
+        return
+    end
     if action == "dm" then
         local screen_mod = require("ezui.screen")
         if arg then

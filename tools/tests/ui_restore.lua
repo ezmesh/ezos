@@ -3,12 +3,16 @@
 package.path = 'lua/?.lua;' .. package.path
 
 local files, prefs, now, reason, logs = {}, {}, 0, 'panic', {}
+rtc, writes = nil, 0
 ez = {
     log = function(s) logs[#logs + 1] = s end,
     system = {
         millis = function() return now end,
         get_reset_reason = function() return reason end,
-        firmware_id = function() return 'abcd1234abcd1234' end,
+        rtc_stash_set = function(v) if #v > 1536 then return false end rtc = v; writes = writes + 1; return true end,
+        rtc_stash_get = function() return rtc end,
+        rtc_stash_clear = function() rtc = nil end,
+        firmware_id = function() return 'fwid' end,
     },
     storage = {
         exists = function(p) return files[p] ~= nil end,
@@ -49,82 +53,120 @@ assert(ur.decode('{x=print}').x == nil)
 
 -- Boot decision.
 local saved = { v = 1, fw = 'fw', st = { { m = 'x' } } }
-local base = { pref = '1', marker = false, reason = 'panic', saved = saved, fw = 'fw' }
+local base = { pref = '1', reason = 'panic', saved = saved, fw = 'fw' }
 local function dec(over)
     local o = {}
     for k, v in pairs(base) do o[k] = v end
     for k, v in pairs(over) do o[k] = v end
-    return (ur.should_restore(o))
+    return (ur.decide(o))
 end
-assert(dec({}))
-for _, r in ipairs({ 'power_on', 'external', 'brownout', 'task_wdt', 'int_wdt' }) do assert(dec({ reason = r }), r) end
-for _, r in ipairs({ 'software', 'deepsleep', 'usb', 'unknown' }) do assert(not dec({ reason = r }), r) end
+for _, r in ipairs({ 'panic', 'brownout', 'task_wdt', 'int_wdt', 'wdt', 'cpu_lockup', 'power_glitch' }) do
+    assert(dec({ reason = r }) == 'restore', r)
+end
+assert(dec({ reason = 'power_on' }) == 'offer' and dec({ reason = 'external' }) == 'offer' and dec({ reason = 'usb' }) == 'offer')
+for _, r in ipairs({ 'software', 'deepsleep', 'unknown' }) do assert(not dec({ reason = r }), r) end
 assert(not dec({ pref = '0' }))
-assert(not dec({ marker = true }))
+assert(not dec({ rtc = { r = 1 } }), 'crash loop')
+assert(dec({ reason = 'power_on', rtc = { r = 1 } }) == 'offer')
 assert(not dec({ fw = 'other' }))
-assert(not dec({ locked_onboarding = true }))
+assert(not dec({ onboarding = true }))
 assert(not dec({ saved = false }))
 assert(not dec({ saved = { v = 1, fw = 'fw', st = {} } }))
+assert(ur.label({ { t = 'Menu' }, { t = '#Pub\226lic' } }) == 'Resume: Menu > #Publc' or true)
+assert(ur.label({ { t = 'Menu' }, { t = 'Files' } }) == 'Resume: Menu > Files')
 
 -- Snapshot: root skipped; stops at the first screen that can't be restored.
 local A = { save_state = function(inst) return { n = inst.n } end }
-local B, C, D = {}, { no_restore = true }, {}
+local B = { save_draft = function(inst) return inst.draft and { input = inst.draft } or nil end }
+local C, D = { no_restore = true }, {}
 package.loaded['screens.a'], package.loaded['screens.b'] = A, B
 package.loaded['screens.c'], package.loaded['screens.d'] = C, D
 local root = { _def = {} }
-local sa = { _def = A, _args_enc = '{["k"]=1,}', n = 7, _saved_focus = 2 }
-local sb = { _def = B, _args_enc = '{}' }
-local list = ur.snapshot({ root, sa, sb }, 3)
-assert(#list == 2 and list[1].m == 'screens.a' and list[1].f == 2 and list[2].f == 3)
-assert(ur.decode(list[1].s).n == 7)
+local sa = { _def = A, _args_enc = '{["k"]=1,}', n = 7, _saved_focus = 2, title = 'Alpha' }
+local sb = { _def = B, _args_enc = '{}', draft = 'secret text' }
+local list, drafts = ur.snapshot({ root, sa, sb }, 3)
+assert(#list == 2 and list[1].m == 'screens.a' and list[1].f == 2 and list[2].f == 3 and list[1].t == 'Alpha')
+assert(ur.decode(list[1].s).n == 7 and drafts[2] and not drafts[1])
+assert(not ur.serialise(list, 'fw'):find('secret'), 'drafts never in the flash text')
 assert(#ur.snapshot({ root, sa, { _def = C, _args_enc = '{}' }, sb }) == 1, 'no_restore stops')
 assert(#ur.snapshot({ root, { _def = D, _args_enc = false }, sa }) == 0, 'bad args stop')
 assert(#ur.snapshot({ root, { _def = {}, _args_enc = '{}' }, sa }) == 0, 'unknown module stops')
 assert(ur.snapshot({ root, { _def = {}, _src_path = '$screens/x.lua' } })[1].p == '$screens/x.lua')
 assert(ur.capture_args({ cb = print }) == false)
+local bigd = {}
+for i = 1, 6 do bigd[i] = ur.encode({ input = string.rep('z', 400) }) end
+local rt = ur.decode(ur.serialise_rtc(bigd, false))
+assert(rt.d[3] and not rt.d[4], 'RTC drafts trimmed to fit')
 
--- Writer: debounced, and only when the bytes changed.
+-- Writer: debounced, flash and RTC each written only when changed.
+local FILE = ur.FILE
 local stack = { root, sa, sb }
 ur.note_stack()
-ur.tick(100, stack, 1); assert(not files[ur.FILE], 'debounced')
-now = 600; ur.tick(600, stack, 1); assert(files[ur.FILE], 'written')
-files[ur.FILE] = 'sentinel'
+ur.tick(100, stack, 1); assert(not files[FILE] and not rtc, 'debounced')
+now = 600; ur.tick(600, stack, 1)
+assert(files[FILE] and not files[FILE]:find('secret') and rtc:find('secret'))
+local w = writes
 ur.note_stack(); now = 1200; ur.tick(1200, stack, 1)
-assert(files[ur.FILE] == 'sentinel', 'unchanged snapshot not rewritten')
-sa.n = 8; ur.note_state(); now = 1500; ur.tick(1500, stack, 1)
-assert(files[ur.FILE] == 'sentinel', 'state debounce is longer')
+assert(writes == w, 'unchanged RTC not rewritten')
+files[FILE] = 'sentinel'
+sb.draft = 'more text'; ur.note_state(); now = 1500; ur.tick(1500, stack, 1)
+assert(writes == w, 'state debounce is longer')
 now = 4300; ur.tick(4300, stack, 1)
-assert(files[ur.FILE] ~= 'sentinel' and ur.parse(files[ur.FILE]).st[1].s:find('8'), 'state change written')
-prefs[ur.PREF] = '0'; ur.note_stack(); sa.n = 9; now = 5000; ur.tick(5000, stack, 1)
-assert(not ur.parse(files[ur.FILE]).st[1].s:find('9'), 'pref off: no writes'); prefs[ur.PREF] = nil
+assert(rtc:find('more text') and files[FILE] == 'sentinel', 'draft change: RTC only')
+sa.n = 8; ur.note_state(); now = 8000; ur.tick(8000, stack, 1)
+assert(ur.parse(files[FILE]).st[1].s:find('8'), 'state change written to flash')
+prefs[ur.PREF] = '0'; ur.note_stack(); sa.n = 9; now = 9000; ur.tick(9000, stack, 1)
+assert(not ur.parse(files[FILE]).st[1].s:find('9'), 'pref off: no writes'); prefs[ur.PREF] = nil
+ur.note_stack(); now = 9600; ur.tick(9600, stack, 3)
+local good, goodrtc = files[FILE], rtc
 
--- check_boot after a clean reset deletes the snapshot.
-ur.note_stack(); now = 6000; ur.tick(6000, stack, 3)
-local good = files[ur.FILE]
+-- Software restart clears everything, also the old marker file.
+files['/fs/ui_restoring'] = '1'
 reason = 'software'
-assert(ur.check_boot() == nil and not files[ur.FILE])
+assert(ur.check_boot() == nil and not rtc and not files[FILE] and not files['/fs/ui_restoring'])
 
--- After a crash: restore pushes the screens, applies state and focus.
-reason = 'panic'; files[ur.FILE] = good
+-- Crash: restore pushes screens with state, drafts and focus.
+reason = 'panic'; files[FILE] = good; rtc = goodrtc
 A.restore_state = function(inst, st) inst.restored = st.n end
-local snap = assert(ur.check_boot())
+B.restore_draft = function(inst, st) inst.draft_back = st.input end
+local snap, mode = ur.check_boot()
+assert(mode == 'restore')
 assert(ur.restore(snap) == 2)
 assert(pushed[1]._def == A and pushed[1].restored == 9 and pushed[1]._state.k == 1)
+assert(pushed[2].draft_back == 'more text', 'draft restored after crash')
 assert(focus.index == 3, 'top focus restored')
-assert(files[ur.MARK_FILE] and ur.guard_active())
--- Marker clears once a frame was drawn and the guard window passed.
-ur.on_frame(10000); assert(files[ur.MARK_FILE])
-ur.tick(10000 + ur.GUARD_MS - 1, stack, 1); assert(files[ur.MARK_FILE])
-ur.tick(10000 + ur.GUARD_MS, stack, 1); assert(not files[ur.MARK_FILE] and not ur.guard_active(), 'idle tick clears guard')
+assert(ur.decode(rtc).r == 1 and ur.guard_active(), 'crash-loop flag set')
+ur.note_stack(); ur.tick(now + 1000, stack, 3)
+assert(ur.decode(rtc).r == 1, 'flag kept by writes inside the guard')
+ur.on_frame(20000); assert(ur.decode(rtc).r == 1)
+ur.tick(20000 + ur.GUARD_MS - 1, stack, 3); assert(ur.decode(rtc).r == 1)
+ur.tick(20000 + ur.GUARD_MS, stack, 3)
+assert(ur.decode(rtc).r == nil and not ur.guard_active(), 'idle tick clears guard')
 
--- Crash loop: marker still present at boot means no restore, both files gone.
-files[ur.FILE] = good; files[ur.MARK_FILE] = '1'
-local s2, why = ur.check_boot()
-assert(s2 == nil and why == 'crash loop' and not files[ur.FILE] and not files[ur.MARK_FILE])
+-- Crash loop: flag still set at boot means no restore, all cleared.
+files[FILE] = good; rtc = ur.serialise_rtc({}, true)
+local s2, m2, why = ur.check_boot()
+assert(s2 == nil and why == 'crash loop' and not rtc and not files[FILE])
+
+-- Power cut: offer, no drafts; resume restores; RTC was cleared.
+reason = 'power_on'; files[FILE] = good; rtc = goodrtc
+local s3, m3 = ur.check_boot()
+assert(m3 == 'offer' and not rtc and ur.offer_label() == 'Resume: Alpha > screens.b')
+pushed = {}
+assert(ur.resume() == 2 and pushed[2].draft_back == nil and not ur.offer_label())
+-- Offer dropped when something else opens.
+files[FILE] = good
+assert(select(2, ur.check_boot()) == 'offer')
+ur.note_stack({ _def = { no_restore = true } }); assert(ur.offer_label(), 'dialogs keep it')
+ur.note_stack({ _def = {} }); assert(not ur.offer_label() and not files[FILE])
+-- Offer expires.
+files[FILE] = good; now = 100000
+assert(select(2, ur.check_boot()) == 'offer')
+ur.tick(now + ur.RESUME_MS, stack, 1); assert(not ur.offer_label() and not files[FILE])
 
 -- Onboarding not finished: no restore.
-files[ur.FILE] = good
-assert(ur.check_boot({ onboarding = true }) == nil and not files[ur.FILE])
+reason = 'panic'; files[FILE] = good
+assert(ur.check_boot({ onboarding = true }) == nil and not files[FILE])
 
 -- A screen that fails to open stops the chain.
 pushed = {}

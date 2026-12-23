@@ -766,8 +766,10 @@ local function boot_sequence()
     -- pushed, whether the last session ended unexpectedly. Never while
     -- onboarding is open. The snapshot is deleted when the answer is no.
     local ui_restore = require("services.ui_restore")
-    local restore_snapshot, restore_why = ui_restore.check_boot({ onboarding = not onboarded })
-    ez.log("[Boot] UI restore: " .. tostring(restore_why))
+    local restore_snapshot, restore_mode, restore_why = ui_restore.check_boot({ onboarding = not onboarded })
+    ez.log("[Boot] UI restore: " .. tostring(restore_mode) .. " (" .. tostring(restore_why) .. ")")
+    -- After a power cut the Desktop offers a resume card instead.
+    if restore_mode ~= "restore" then restore_snapshot = nil end
 
     -- Start the framework main loop. Honour the saved theme so the
     -- choice made in the wizard (or Settings → Display) survives a

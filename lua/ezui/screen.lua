@@ -585,8 +585,8 @@ function screen.create(screen_def, initial_state)
         end
         self:_rebuild()
         screen.invalidate()
-        -- A save_state hook may now return something new.
-        if self._def.save_state then
+        -- A save_state / save_draft hook may now return something new.
+        if self._def.save_state or self._def.save_draft then
             local ur = mod("services.ui_restore")
             if ur then ur.note_state() end
         end
@@ -677,7 +677,7 @@ function screen.push(inst)
     screen.dirty = true
     play_transition("transition_up")
     local ur = mod("services.ui_restore")
-    if ur then ur.note_stack() end
+    if ur then ur.note_stack(inst) end
 end
 
 --- Pop.

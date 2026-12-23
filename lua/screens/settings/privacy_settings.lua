@@ -65,9 +65,9 @@ function Privacy:build(state)
 
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(
-            "After a crash, brownout or power cut, reopen the screens "
-            .. "you had open, with unsent drafts. Keeps a small file "
-            .. "in flash; off deletes it.",
+            "After a crash, reopen the screens you had open, with "
+            .. "unsent drafts. After a power cut the Desktop offers "
+            .. "a Resume card. Drafts stay in RAM only, never in flash.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },

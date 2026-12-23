@@ -488,26 +488,30 @@ boot before NTP/GPS sync doesn't accidentally swallow notifications.
 
 ### UI restore (issue #384)
 
-`services/ui_restore` snapshots the screen stack above the Desktop to
-`/fs/ui_state.txt` (Lua table literal, `.tmp` + rename) and `boot.lua`
-pushes it back after an unexpected reset. Per screen: module name (or
-the `ui.push_screen` path), the start state copied in `screen.create`
-(plain data, <= 768 bytes), the optional `save_state(inst)` result and
-the focus index. A def with `no_restore = true` (dialogs, onboarding,
-passphrase, lockscreen, firmware update), an unknown module or a start
-state with functions ends the list there. Writes: 0.5 s after a
-push/pop, 3 s after `set_state` on a def with `save_state` or a key,
-skipped when the bytes are unchanged; no timers.
+`services/ui_restore` saves the screen stack above the Desktop in two
+places. Flash, `/fs/ui_state.txt` via `util.atomic_file`: per screen
+the module name (or `ui.push_screen` path), the start state copied in
+`screen.create` (plain data, <= 768 bytes), the optional
+`save_state(inst)` result (non-sensitive only), focus index, title,
+plus `ez.system.firmware_id()`. RTC no-init memory
+(`ez.system.rtc_stash_set/get/clear`, 1536 bytes, magic + length +
+CRC32 + firmware ELF hash checked in C++): `save_draft(inst)` results
+(typed text, never in flash) and the crash-loop flag. A def with
+`no_restore = true` (dialogs, onboarding, passphrase, lockscreen,
+firmware update), an unknown module or a start state with functions
+ends the list. Writes: 0.5 s after a push/pop, 3 s after `set_state`
+on a hooked def or a key; each store only when its bytes changed.
 
-Restore happens only for reset reasons `power_on`, `external`, `panic`,
-`*wdt`, `brownout`, `power_glitch`, `cpu_lockup`, with pref
-`ui_restore` != "0", onboarding done, and the same
-`ez.system.firmware_id()` as when it was written. `software` (menu
-restart, OTA) and `deepsleep` (Power off, which also deletes the file)
-do not restore; any boot that does not restore deletes the file. With
-a locked identity it waits for the passphrase. Crash-loop guard:
-`/fs/ui_restoring` is created before restoring and removed 10 s after
-the first frame; present at boot means skip. Test hook:
+Boot: `panic`, `*wdt`, `cpu_lockup`, `brownout`, `power_glitch` restore
+at once with drafts. `power_on` / `external` / `usb` (switch, reset
+button, esptool/RTS reset, power loss) show a Desktop "Resume: A > B" notice card
+(`util.notices`, id `resume`); opening it restores without drafts;
+opening another screen or 10 min drops it and clears the file.
+`software` (menu restart, OTA), `deepsleep` (Power off), a firmware
+change, pref `ui_restore` = "0" or unfinished onboarding clear
+everything. With a locked identity a crash restore waits for the
+passphrase. Crash-loop guard: RTC `r = 1` from restore until 10 s
+after the first frame; set at a crash boot means skip. Test hook:
 `ez.debug.crash("panic"|"wdt")`.
 
 ### Input lock service

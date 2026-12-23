@@ -110,7 +110,7 @@ local ENTRIES = {
       description = "Animated contour wallpaper on the new-style Desktop" },
     { key = "ui_restore",     type = "string", default = "1",
       options = { "0", "1" },
-      description = "Reopen the screen stack after a crash or power cut" },
+      description = "Reopen the screen stack after a crash; offer it after a power cut" },
     { key = "boot_anim",      type = "string", default = "1",
       options = { "0", "1" },
       description = "Animated contour boot splash (read by C++ before Lua)" },
