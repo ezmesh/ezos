@@ -2148,10 +2148,18 @@ console install and peer sharing are later phases of #206.
   `require("pkg.<id>.a.b")` loads `<install dir>/a/b.lua` (source,
   mode `"t"`). Menu entries use `mod = "pkg:<id>"` and go through
   `packages.launch(id)`, which reports errors instead of crashing.
-- Wasteland: `packages/wasteland/manifest.json` pulls its `main.lua`
-  from `lua/screens/games/wasteland.lua` via the source-manifest
-  `src` field, so there is one copy. The built-in menu entry stays
-  until the store path is proven on hardware (phase 6 removes it).
+- Games moved out of firmware (issue #389): Wasteland
+  (`packages/wasteland/`) and Starshot (`packages/shooter/`) live only
+  as packages; their sources are `packages/<id>/main.lua` and the
+  embedder no longer sees them. Highscores are NVS prefs
+  (`hs_wasteland`, `hs_starshot`) via `engine.highscores`, so they
+  survive the move. The Games tab keeps a stub row per game
+  (`moved_pkg = "<id>"` in `screens/menu.lua`) that is hidden once the
+  package is installed and otherwise opens
+  `screens.settings.apps.show_moved(id, name)`: install instructions,
+  plus a one-press Install when `/sd/pkg/inbox/<id>*.ezpkg` exists.
+  The main/test artifact workflows build every `packages/*/` into
+  `<id>.ezpkg` and attach it to the rolling release.
 
 ### GPS power on demand (issue #327)
 
