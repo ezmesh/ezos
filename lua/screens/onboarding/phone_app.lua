@@ -62,7 +62,7 @@ end
 
 function Phone:handle_key(key)
     if key.special == "BACKSPACE" or key.special == "ESCAPE" then return "pop" end
-    return nil
+    return M.horizontal_focus(key)
 end
 
 return Phone
