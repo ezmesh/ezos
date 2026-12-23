@@ -137,12 +137,17 @@ jobs:
       # Flash budget check (tools/size/size_report.py, see
       # .claude/skills/size-report). Fails when the app image fills more
       # than 90% of its OTA slot and warns on growth over 50 KB against
-      # the report committed on test. The report lands in the job summary.
+      # the baseline report on the rolling-test release (uploaded by
+      # test-artifacts.yml). The report goes to the job summary only; PRs
+      # never commit it, so merges into test don't conflict open PRs.
       - name: Firmware size report
         if: matrix.env == 't-deck-plus'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch --depth=1 origin test || true
-          git show FETCH_HEAD:docs/size/flash-usage.md > "$RUNNER_TEMP/size_base.md" 2>/dev/null || : > "$RUNNER_TEMP/size_base.md"
+          gh release download rolling-test -p flash-usage.md -O "$RUNNER_TEMP/size_base.md" 2>/dev/null \
+            || { git fetch --depth=1 origin test && git show FETCH_HEAD:docs/size/flash-usage.md > "$RUNNER_TEMP/size_base.md"; } 2>/dev/null \
+            || : > "$RUNNER_TEMP/size_base.md"
           set +e
           python tools/size/size_report.py --env t-deck-plus \
             --baseline "$RUNNER_TEMP/size_base.md" --out "$RUNNER_TEMP/size.md" \
