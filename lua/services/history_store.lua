@@ -89,10 +89,7 @@ end
 -- Write via <path>.tmp so a failed write keeps the previous file.
 local function write_tier(path, blob)
     mkdirs(path:match("^(.*)/[^/]+$"))
-    local tmp = path .. ".tmp"
-    if not ez.storage.write_file(tmp, blob) then return false end
-    if ez.storage.exists(path) then ez.storage.remove(path) end
-    return ez.storage.rename(tmp, path)
+    return require("util.atomic_file").write(path, blob)
 end
 
 --- Load a store. Returns { lists, extra } (empty when nothing saved),
