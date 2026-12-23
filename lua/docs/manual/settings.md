@@ -1,5 +1,24 @@
 # Settings
 
+## Quick settings
+
+Press Shift+Alt+Q on any screen, or Q on the Desktop, for a panel
+with the switches you change most:
+
+- Wi-Fi: on reconnects to the saved network, off disconnects but
+  keeps the saved password. Greyed out until a network is saved in
+  Settings > Wi-Fi.
+- Bluetooth: the MeshCore phone app link.
+- Brightness: Left/Right in 5 % steps.
+- Do Not Disturb: the manual switch (quiet hours stay as set).
+- GPS: Off, On demand or Always on.
+- UI sounds.
+- Battery percentage and power tier.
+- Lock now: only shown when a lockscreen PIN or passphrase is set.
+
+Alt+M in the panel lists the full settings screen for each row.
+Back closes it.
+
 Open Settings from the app menu. Each section persists its values
 under `ez.storage.set_pref`, so changes survive reboots.
 
@@ -17,6 +36,10 @@ under `ez.storage.set_pref`, so changes survive reboots.
   Accessibility). Bigger pixel fonts and taller rows on every screen
   except games, the map and the terminal, so long lists scroll sooner.
 - Animated wallpaper: moving contour lines behind the Desktop.
+- Scroll momentum (under Touch): on by default. After a quick swipe a
+  list keeps gliding and slows to a stop; lift the finger after a pause
+  and it stops where it is. Touch the screen or press any key to stop
+  a glide.
 - Dark mode: Dark / Light. Affects every screen including the map tiles.
 - Backlight: Screen and Keyboard sliders, in percent. Left/Right
   adjusts in 5 % steps.
@@ -125,8 +148,12 @@ isolates you from the rest of the network.
 - Protocol: switches the air-protocol profile between MeshCore (the
   default) and Meshtastic. The radio is single-tuner, so this is a
   hard switch -- while Meshtastic is selected the device cannot see
-  any MeshCore traffic and auto-advert is paused. Frequency is
-  preserved across the switch.
+  any MeshCore traffic and sends nothing: messages, adverts and
+  repeats are refused. ezOS has no Meshtastic decoder, so no
+  Meshtastic messages show up either; the setting only retunes the
+  radio (LongFast: SF11, BW 250 kHz, sync 0x2B) for developer tools.
+  Frequency is preserved across the switch, so set it to the
+  Meshtastic slot for your region first (869.525 MHz for EU_868).
 
 ### Radio presets
 

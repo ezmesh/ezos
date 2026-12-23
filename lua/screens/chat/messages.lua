@@ -54,7 +54,7 @@ local function unread_totals()
     return dm_total, ch_total
 end
 
-local HINTS = { { "enter", "open" }, { "N", "new" }, { "M", "actions" } }
+local HINTS = { { "enter", "open" }, { "N", "new" }, { "Alt+M", "actions" } }
 
 function Messages:build(state)
     local items = {}

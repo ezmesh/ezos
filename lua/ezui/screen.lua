@@ -539,6 +539,9 @@ function screen._draw_status_bar(d, title, transparent, extras)
     _status_node.mesh_nodes = extras and extras.mesh_nodes or nil
     _status_node.mesh_bars  = extras and extras.mesh_bars or nil
     node.draw(_status_node, d, 0, 0, theme.SCREEN_W, theme.STATUS_H)
+    -- Tap target for "Back" in the top bar (chevron + title), consumed
+    -- by ezui.touch_input; nil on the root screen.
+    screen.back_hit_w = _status_node._back_w
 end
 
 -- ---------------------------------------------------------------------------
@@ -1039,6 +1042,19 @@ local function handle_key_event(key)
         return true
     end
 
+    -- Quick settings sheet (issue #392): Shift+Alt+Q from any screen.
+    -- Not over a locked session, and not twice on top of itself.
+    if key.alt and key.shift and key.character
+           and (key.character == "q" or key.character == "Q") then
+        local lk = mod("services.lockscreen")
+        local locked = lk and lk.is_locked()
+        local def = require("screens.dialog.quick_settings")
+        if not locked and inst._def ~= def then
+            screen.push(screen.create(def, def.initial_state()))
+        end
+        return true
+    end
+
     -- On-screen action palette: Shift+Alt+O, or a key mapped to PALETTE.
     if key.special == "PALETTE"
             or (key.alt and key.shift and key.character
@@ -1107,6 +1123,9 @@ function screen.handle_input()
     end
     if not key or not key.valid then return false end
     screen._pass_busy = true
+    -- A key or trackball event stops a touch fling at once.
+    local ti = mod("ezui.touch_input")
+    if ti and ti.stop_fling then ti.stop_fling() end
     local handled = handle_key_event(key)
     if after then
         local ok, err = pcall(after)
@@ -1363,6 +1382,14 @@ function screen.update()
     -- Refresh global status bar state (throttled internally)
     screen.update_status()
 
+    -- Advance a touch fling (momentum scroll). While it runs the wait
+    -- below is capped at one frame; once it stops nothing is polled.
+    local flinging = false
+    do
+        local ti = mod("ezui.touch_input")
+        if ti and ti.tick_fling then flinging = ti.tick_fling(ez.system.millis()) end
+    end
+
     -- Call screen's update method if it exists (for polling/animations)
     local inst = screen.peek()
     if inst and inst.update then
@@ -1400,6 +1427,9 @@ function screen.update()
     if inst and inst.update then
         local every = (inst._def and inst._def.update_ms) or screen.frame_interval
         wait = math.min(wait, every)
+    end
+    if flinging then
+        wait = math.min(wait, screen.frame_interval - (now - screen.last_render))
     end
     -- Not at stage 3: render() is skipped there, so the saver's next_due
     -- never advances and next_frame_in() would report 0 on every pass,

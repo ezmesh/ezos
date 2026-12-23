@@ -1,10 +1,52 @@
-// OpenSSL implementation of the ezcrypto functions history_seal and hkdf
-// use, so the pure code builds and runs on the host.
+// OpenSSL implementation of the ezcrypto free functions (util/ez_crypto.h),
+// so code that calls them builds and runs on the host with real results.
+// Used by the history tests and by the host binding tests
+// (tools/tests/bindings).
 #include "util/ez_crypto.h"
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
 namespace ezcrypto {
+
+bool init() { return true; }
+
+bool sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
+    unsigned int n = 0;
+    return EVP_Digest(data, len, out, &n, EVP_sha256(), nullptr) && n == 32;
+}
+
+bool sha512(const uint8_t* data, size_t len, uint8_t out[64]) {
+    unsigned int n = 0;
+    return EVP_Digest(data, len, out, &n, EVP_sha512(), nullptr) && n == 64;
+}
+
+static bool aes128Ecb(bool encrypt, const uint8_t key[16], const uint8_t* in, uint8_t* out,
+                      size_t len) {
+    if (len % 16) return false;
+    EVP_CIPHER_CTX* c = EVP_CIPHER_CTX_new();
+    int n = 0, tail = 0;
+    bool ok = c && EVP_CipherInit_ex(c, EVP_aes_128_ecb(), nullptr, key, nullptr, encrypt ? 1 : 0)
+        && EVP_CIPHER_CTX_set_padding(c, 0)
+        && (len == 0 || EVP_CipherUpdate(c, out, &n, in, (int)len))
+        && EVP_CipherFinal_ex(c, out + n, &tail);
+    EVP_CIPHER_CTX_free(c);
+    return ok;
+}
+
+bool aes128EcbEncrypt(const uint8_t key[16], const uint8_t* in, uint8_t* out, size_t len) {
+    return aes128Ecb(true, key, in, out, len);
+}
+
+bool aes128EcbDecrypt(const uint8_t key[16], const uint8_t* in, uint8_t* out, size_t len) {
+    return aes128Ecb(false, key, in, out, len);
+}
+
+bool pbkdf2Sha256(const uint8_t* pw, size_t pwLen, const uint8_t* salt, size_t saltLen,
+                  uint32_t iterations, uint8_t* out, size_t outLen) {
+    if (iterations == 0) return false;
+    return PKCS5_PBKDF2_HMAC((const char*)pw, (int)pwLen, salt, (int)saltLen, (int)iterations,
+                             EVP_sha256(), (int)outLen, out) == 1;
+}
 
 bool hmacSha256(const uint8_t* key, size_t keyLen, const uint8_t* data, size_t len,
                 uint8_t out[32]) {

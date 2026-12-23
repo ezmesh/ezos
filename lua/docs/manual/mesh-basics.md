@@ -52,7 +52,7 @@ Direct messages and adverts always use the default region.
 ## Adding a contact
 
 When another node sends an ADVERT in range, it shows up on the
-Nearby tab of Contacts, with the first three characters of its node ID
+Heard tab of Contacts, with the first three characters of its node ID
 and its signal in dBm. Press Enter on the row to add it; it then
 appears on the Added tab. The first DM you send to a brand-new contact
 triggers an auto-ADVERT so they can answer back.
@@ -68,7 +68,7 @@ Each conversation row shows the first three characters of the
 sender's node ID, their name, the last message, the time since it
 arrived (22m, 1h, 3h, 1d) and an unread count. Enter opens the
 conversation, N starts a new one (Private: pick a contact; Channels:
-join a channel) and M opens the actions menu. "Known contacts only"
+join a channel) and M or Alt+M opens the actions menu. "Known contacts only"
 hides DMs from nodes you have not added.
 
 In a conversation, received messages sit on the left and your own on

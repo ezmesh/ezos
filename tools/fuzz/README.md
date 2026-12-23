@@ -47,6 +47,11 @@ meaningfully: `display`, `keyboard`, `touch`, `radio`, `mesh`, `gps`, `wifi`,
 `image` (JPEG/PNG encoders and display), `ntp`, and the rest of `storage`
 (SD/LittleFS/NVS). Those are exercised by the on-device test below.
 
+The fuzzers only look for crashes. What the bindings return is checked by
+the host binding tests in `tools/tests/bindings/`, which build the same
+VM (`tools/host/lua_vm.mk`) and share `shims/` with this folder: a change
+to a shim here is a change there.
+
 ## Build and run
 
 Needs `clang` (with libFuzzer), `zlib1g-dev`, and for `lua_bindings` the Lua
