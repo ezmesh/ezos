@@ -647,8 +647,11 @@ not transmitting. Then the chip sleeps whenever both cores idle and no
 driver lock is held: the speaker I2S channel is enabled only while
 writing and disabled after 1 s idle (`i2sWrite()` / `i2sIdleOff()` in
 `audio_bindings.cpp`). The backlight is `BacklightLight`
-(`src/hardware/backlight_light.h`): LEDC on RC_FAST with
-`LEDC_SLEEP_MODE_KEEP_ALIVE`, so the screen stays lit without flicker.
+(`src/hardware/backlight_light.h`): the panel's AW9364 LED driver
+counts pulses on GPIO42 (16 steps, >2.5 ms low = off), so EN is held at
+a static level and brightness is set with a short pulse train. No PWM:
+a PWM on EN steps the chip every period (flicker, dark below ~50 %
+duty). A static pin needs no clock in light sleep.
 Wake: timer, SX1262 DIO1, GT911 INT, trackball (pins armed for GPIO
 wakeup per wait, their own interrupts parked meanwhile -- a level
 interrupt left enabled trips the interrupt watchdog -- and
