@@ -111,6 +111,7 @@ jobs:
           tools/bin/lua32 tools/tests/power_profiles.lua
           tools/bin/lua32 tools/tests/update_check.lua
           tools/bin/lua32 tools/tests/home_feeds.lua
+          tools/bin/lua32 tools/tests/atomic_file.lua
 
       - name: Test encrypted history format and tier merge
         run: |

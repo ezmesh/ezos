@@ -2139,6 +2139,18 @@ Power off (`services/power_off`) flushes everything first. On a cut:
 | `log_persist` | 1 s drain | 1 s |
 | `dm_pending` | RAM only by design | all |
 
+Whole-file rewrites go through `lua/util/atomic_file.lua`:
+`write(path, data)` writes `<path>.tmp` and renames it over `<path>`
+(on FAT, which refuses to overwrite, it removes `<path>` first), and
+`read(path)` falls back to a lone `<path>.tmp` left by a cut between
+remove and rename. A cut mid-write therefore keeps the previous file
+instead of truncating it. Users: `dm_replay`, `peer_caps`,
+`spam_filter`, `history_store`, the packages registry and the GPS
+navigation backup. Host test: `lua tools/tests/atomic_file.lua`.
+Append-only files (`gps_track`, `log_persist`, `battery_log`,
+`coverage_walk`) don't need it: a cut loses at most the record being
+appended. NVS prefs and contacts are atomic per entry / per bank.
+
 ### Packages (`.ezpkg` v1, issue #206)
 
 Optional apps ship as packages instead of being embedded. Phase 1

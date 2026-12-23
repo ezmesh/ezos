@@ -9,7 +9,7 @@ local M = {}
 M.SAVE_PATH = "/fs/spam.bin"
 
 local function save()
-    local ok = ez.storage.write_file(M.SAVE_PATH, ez.mesh.spam_export())
+    local ok = require("util.atomic_file").write(M.SAVE_PATH, ez.mesh.spam_export())
     if not ok then
         require("services.notifications").post({ title = "Spam filter not saved", source = "system" })
     end
@@ -36,7 +36,7 @@ end
 --- Load saved settings and subscribe to contact changes. Called from boot.
 --- @function init()
 function M.init()
-    local data = ez.storage.read_file(M.SAVE_PATH)
+    local data = require("util.atomic_file").read(M.SAVE_PATH)
     if data and #data > 0 and not ez.mesh.spam_import(data) then
         ez.log("[spam] saved settings unreadable, using defaults")
     end

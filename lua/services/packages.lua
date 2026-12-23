@@ -101,8 +101,8 @@ end
 local function load_registry()
     if registry then return registry end
     registry = {}
-    if ez.storage.exists(M.REGISTRY_PATH) then
-        local raw = ez.storage.read_file(M.REGISTRY_PATH)
+    local raw = require("util.atomic_file").read(M.REGISTRY_PATH)
+    if raw then
         local ok, doc = pcall(ez.storage.json_decode, raw or "")
         if ok and type(doc) == "table" and type(doc.packages) == "table" then
             for _, rec in pairs(doc.packages) do
@@ -125,10 +125,7 @@ local function save_registry()
     table.sort(list, function(a, b) return a.id < b.id end)
     local text = ez.storage.json_encode({ format = 1, packages = list })
     if not text or not mkdir_p(ROOTS.fs) then return false end
-    local tmp = M.REGISTRY_PATH .. ".tmp"
-    if not ez.storage.write_file(tmp, text) then return false end
-    if ez.storage.exists(M.REGISTRY_PATH) then ez.storage.remove(M.REGISTRY_PATH) end
-    return ez.storage.rename(tmp, M.REGISTRY_PATH)
+    return require("util.atomic_file").write(M.REGISTRY_PATH, text)
 end
 
 --- Drop cached state; the next call reloads index.json. Used by tests
