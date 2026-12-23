@@ -59,9 +59,15 @@ What happens next depends on **how the device was flashed**:
      See `Settings > Power`.
 
   After the required steps the device is "onboarded" and every later boot lands
-  straight on the desktop. An optional screen follows before the
-  desktop appears: a readout of your public identity (short ID + hex
-  public key) you can share with another node. It can be skipped.
+  straight on the desktop. Optional screens follow before the
+  desktop appears, each with a Skip button:
+
+  - **Wi-Fi** -- opens the network list. Once connected, the clock
+    sets itself and the device checks for a firmware update.
+  - **Phone app** -- switches Bluetooth on and shows the pairing code
+    for the MeshCore phone app.
+  - **Identity** -- your short ID and public key, to share with
+    another node.
 
 To re-run the wizard later in either case, open
 `Settings > System > Repeat onboarding`.
