@@ -117,4 +117,16 @@ function M.progress_label(path)
     return "Optional"
 end
 
+-- The optional steps lay their action buttons out side by side
+-- ("Choose network" | "Skip"). The focus chain only maps UP/DOWN, so
+-- without this LEFT/RIGHT (trackball sideways) would do nothing while
+-- the buttons visibly sit left and right of each other. Returns
+-- "handled" when the key moved focus, nil otherwise.
+function M.horizontal_focus(key)
+    local focus = require("ezui.focus")
+    if key.special == "LEFT" then focus.prev(); return "handled" end
+    if key.special == "RIGHT" then focus.next(); return "handled" end
+    return nil
+end
+
 return M
