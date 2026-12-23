@@ -73,7 +73,7 @@ local function save()
         lines[#lines + 1] = table.concat(parts, " ")
     end
     for i = M.MAX_PEERS + 1, #list do peers[list[i].p] = nil end
-    ez.storage.write_file(M.SAVE_PATH, table.concat(lines, "\n"))
+    require("util.atomic_file").write(M.SAVE_PATH, table.concat(lines, "\n"))
 end
 
 --- Restore the bounded replay cache from /fs/dm_replay.txt. Called at service startup.
@@ -81,8 +81,7 @@ end
 function M.load()
     loaded = true
     peers, seq = {}, 0
-    if not ez.storage.exists(M.SAVE_PATH) then return end
-    local data = ez.storage.read_file(M.SAVE_PATH)
+    local data = require("util.atomic_file").read(M.SAVE_PATH)
     if not data then return end
     local n = 0
     for line in data:gmatch("[^\n]+") do
