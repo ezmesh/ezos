@@ -9,44 +9,6 @@ volatile bool Radio::_rxFlag = false;
 volatile bool Radio::_txDone = false;
 void (*volatile Radio::_irqHook)() = nullptr;
 
-void applyRadioProfile(RadioConfig& cfg, RadioProfile profile) {
-    cfg.profile = profile;
-    switch (profile) {
-        case RadioProfile::MESHTASTIC:
-            // Meshtastic "LongFast" default channel preset. Matches the
-            // out-of-the-box config for stock Meshtastic firmware.
-            cfg.bandwidth        = 250.0f;
-            cfg.spreadingFactor  = 11;
-            cfg.codingRate       = 5;     // 4/5
-            cfg.syncWord         = 0x2B;  // LORA_PRIVATE_SYNCWORD per Meshtastic
-            cfg.preambleLength   = 16;
-            break;
-        case RadioProfile::MESHCORE:
-        default:
-            cfg.bandwidth        = LORA_BW_DEFAULT;
-            cfg.spreadingFactor  = LORA_SF_DEFAULT;
-            cfg.codingRate       = LORA_CR_DEFAULT;
-            cfg.syncWord         = LORA_SYNC_DEFAULT;
-            cfg.preambleLength   = meshcorePreambleForSF(cfg.spreadingFactor);
-            break;
-    }
-}
-
-const char* radioProfileName(RadioProfile profile) {
-    switch (profile) {
-        case RadioProfile::MESHTASTIC: return "meshtastic";
-        case RadioProfile::MESHCORE:
-        default:                       return "meshcore";
-    }
-}
-
-bool radioProfileFromName(const char* name, RadioProfile& out) {
-    if (!name) return false;
-    if (strcmp(name, "meshcore")   == 0) { out = RadioProfile::MESHCORE;   return true; }
-    if (strcmp(name, "meshtastic") == 0) { out = RadioProfile::MESHTASTIC; return true; }
-    return false;
-}
-
 // Interrupt service routine for radio events (RX complete or TX complete)
 // RadioLib 8 takes frequencies and bandwidths as integer Hz. Rounding in
 // double keeps e.g. 869.618 MHz at 869618000 Hz and 62.5 kHz at exactly
@@ -383,6 +345,10 @@ RadioResult Radio::setProfile(RadioProfile profile) {
 
     _config.profile = profile;
     _suppressAutoRestart = false;
+
+    // Frames still queued were built for the previous protocol; sent now
+    // they would go out with the wrong modulation and sync word.
+    _txQueue.clear();
 
     // Re-arm RX with the new params; callers expect the radio to keep
     // listening across a profile switch.

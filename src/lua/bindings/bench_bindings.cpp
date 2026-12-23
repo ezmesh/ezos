@@ -38,6 +38,7 @@
 #include "freertos/task.h"
 #include "../../boot_splash.h"
 #include "../../boot_profile.h"
+#include "../embedded_scripts.h"
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -188,7 +189,23 @@ struct Scenario {
     void (*run)();
 };
 
+// Embedded Lua inflate (issue #390): the per-require cost of
+// embedded_lua::load_script() without luaL_loadbuffer. "inflate_screen" is a
+// typical module, "all" inflates every embedded module once.
+void scenario_lua_inflate_one() {
+    free(embedded_lua::load_script("$ezui/screen.lua"));
+}
+
+void scenario_lua_inflate_all() {
+    for (size_t i = 0; i < embedded_lua::get_script_count(); i++)
+        free(embedded_lua::load_script(embedded_lua::get_script_path(i)));
+}
+
+void noSetup() {}
+
 const Scenario kScenarios[] = {
+    {"lua.inflate_screen",       "Inflate embedded $ezui/screen.lua",   noSetup,              scenario_lua_inflate_one},
+    {"lua.inflate_all",          "Inflate every embedded Lua module",   noSetup,              scenario_lua_inflate_all},
     {"crypto.ed25519_sign",      "Ed25519 sign of a 64-byte payload",   ensureEd25519Fixture, scenario_ed25519_sign},
     {"crypto.ed25519_verify",    "Ed25519 verify of a 64-byte payload", ensureEd25519Fixture, scenario_ed25519_verify},
     {"crypto.aes_decrypt_128_ecb", "AES-128-ECB decrypt of 256 bytes",  ensureAesFixture,     scenario_aes_decrypt},

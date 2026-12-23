@@ -5,7 +5,7 @@ top bar counts the nodes heard) and a dock of four shortcuts:
 Messages, Contacts, Map, and Menu (the full app menu). A number on
 the Messages tile counts unread direct messages.
 Move between them with the trackball or left/right, press Enter to
-open one, or press M for the menu. N opens the notification list and
+open one, or press M (or Alt+M) for the menu. N opens the notification list and
 S opens Search.
 
 The right side of the desktop shows up to three notice cards when
@@ -64,10 +64,9 @@ What happens next depends on **how the device was flashed**:
      See `Settings > Power`.
 
   After the required steps the device is "onboarded" and every later boot lands
-  straight on the desktop. Two optional screens follow before the
-  desktop appears: an optional callsign for chat headers, and a
-  readout of your public identity (short ID + hex public key) you can
-  share with another node. Both can be skipped.
+  straight on the desktop. An optional screen follows before the
+  desktop appears: a readout of your public identity (short ID + hex
+  public key) you can share with another node. It can be skipped.
 
 To re-run the wizard later in either case, open
 `Settings > System > Repeat onboarding`.

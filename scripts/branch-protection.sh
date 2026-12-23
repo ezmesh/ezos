@@ -10,8 +10,8 @@
 #     still surfaces failed status checks for read-and-decide.
 #   - Required status checks (REQUIRED_CHECKS below): the PR must pass
 #     the Conventional Commits and version-bump checks from
-#     .github/workflows/pr-checks.yml and the firmware builds + console
-#     tests from .github/workflows/pr-build.yml. The context strings
+#     .github/workflows/pr-checks.yml and the firmware builds, host
+#     binding tests + console tests from .github/workflows/pr-build.yml. The context strings
 #     are the job display names; keep them in sync with those files.
 #     Each check must have run on at least one PR before this script is
 #     applied, or GitHub can't match the name.
@@ -69,6 +69,7 @@ REQUIRED_CHECKS=(
     "Version bump required"
     "Firmware (t-deck-plus)"
     "Firmware (t-deck-plus-sdcard)"
+    "Binding tests"
     "Console tests"
 )
 
