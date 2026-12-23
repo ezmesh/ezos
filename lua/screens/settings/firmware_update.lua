@@ -124,6 +124,15 @@ end
 function FirmwareUpdate:on_enter()
     -- Bring WiFi back if the idle timeout turned it off (services.wifi_power).
     require("services.wifi_power").need("fw_screen")
+    -- With Bluetooth and WiFi both on only ~5 KB of internal RAM is free,
+    -- too little even for the TLS connect of the manifest fetch (measured
+    -- on hardware, issue #382). Pause Bluetooth while this screen is open;
+    -- on_exit resumes it. After a successful install the device reboots
+    -- and starts Bluetooth from the unchanged ble_on pref.
+    if not self._ble_paused then
+        local ok, ble = pcall(require, "services.ble_companion")
+        self._ble_paused = ok and ble.pause() or false
+    end
     if not self._sub then
         self._sub = ez.bus.subscribe("ota/progress", function(_topic, data)
             if type(data) ~= "table" then return end
@@ -149,6 +158,10 @@ end
 
 function FirmwareUpdate:on_exit()
     require("services.wifi_power").release("fw_screen")
+    if self._ble_paused then
+        self._ble_paused = false
+        pcall(function() require("services.ble_companion").resume() end)
+    end
     if self._sub then
         ez.bus.unsubscribe(self._sub)
         self._sub = nil

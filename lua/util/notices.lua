@@ -12,10 +12,15 @@ M.MAX = 3
 --- Build the notice list from a signal snapshot. Signals:
 --- `boot_errors` (number of services that failed to start),
 --- `power_mode` ("normal" | "frugal" | "survival"), `battery_pct`,
---- `charging`, `update` (short version label or nil).
+--- `charging`, `update` (short version label or nil), `dm_unread`
+--- (unread private messages in total), `dm_name` / `dm_key` (sender
+--- name and key of the newest conversation with unread messages),
+--- `dm_convs` (conversations with unread messages), `notif_unread`
+--- (unread notifications).
 --- Returns up to `max` (default M.MAX) entries
 --- `{ id, icon, text, tone, action }`, most important first; `tone` is a
---- theme token for the icon and `action` names what Enter opens.
+--- theme token for the icon, `action` names what Enter opens and `arg`
+--- is passed along to it (the DM card's conversation key).
 --- @function build(sig, max)
 function M.build(sig, max)
     sig = sig or {}
@@ -36,6 +41,22 @@ function M.build(sig, max)
         add(sig.power_mode == "survival" and 20 or 40,
             { id = "power", icon = "power", tone = "AMBER", action = "power",
               text = txt })
+    end
+    local dms = tonumber(sig.dm_unread) or 0
+    if dms > 0 then
+        local txt
+        if (tonumber(sig.dm_convs) or 1) <= 1 and sig.dm_name and sig.dm_name ~= "" then
+            txt = dms .. " unread from " .. sig.dm_name
+        else
+            txt = dms .. " unread messages"
+        end
+        add(15, { id = "dm", icon = "mail", tone = "ACCENT", action = "dm",
+            arg = sig.dm_key, text = txt })
+    end
+    local nn = tonumber(sig.notif_unread) or 0
+    if nn > 0 then
+        add(35, { id = "notif", icon = "bell", tone = "MUTED", action = "notifications",
+            text = nn == 1 and "1 notification" or (nn .. " notifications") })
     end
     if type(sig.update) == "string" and sig.update ~= "" then
         add(30, { id = "update", icon = "upload", tone = "ACCENT",

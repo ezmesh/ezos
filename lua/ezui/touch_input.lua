@@ -58,6 +58,85 @@ local MIN_TARGET_H = 32
 -- user; only one finger can have an in-flight tap at a time.
 local _pending = nil
 
+local kinetic = require("util.kinetic")
+
+-- Running fling after a drag-to-scroll, or nil. Fields: get / set /
+-- max (offset accessors for the scrolled thing), v (px/ms, positive =
+-- offset grows), ms (last advance), inst (screen instance it belongs
+-- to; a screen change stops it).
+local _fling = nil
+
+-- Pref `scroll_fling` ("0" turns momentum off), read once at load and
+-- refreshed by set_fling_enabled() so the per-frame path reads no NVS.
+local _fling_on = not (ez and ez.storage and ez.storage.get_pref
+    and tostring(ez.storage.get_pref("scroll_fling", "1")) == "0")
+
+--- Stop a running fling at its current offset. Called on every
+--- touch/down and every key or trackball event (screen.handle_input).
+--- @function stop_fling()
+function M.stop_fling()
+    _fling = nil
+end
+
+--- Start a fling with release velocity `v` (px/ms). `get()` returns the
+--- current offset, `set(off)` applies one, `max()` returns the largest
+--- allowed offset (the smallest is 0). Screens with their own drag code
+--- (the menu tab strip) use this; the bridge's scroll containers go
+--- through it too. Ignored when momentum is off or `v` is 0.
+--- @function start_fling(v, get, set, max)
+function M.start_fling(v, get, set, max)
+    if not _fling_on or not v or v == 0 then return end
+    local scr = require("ezui.screen")
+    _fling = { v = v, ms = ez.system.millis(), inst = scr.peek(),
+               get = get, set = set, max = max }
+    scr.invalidate()
+end
+
+--- True while a fling is running.
+--- @function fling_active()
+function M.fling_active()
+    return _fling ~= nil
+end
+
+--- Turn momentum scrolling on or off and persist it as `scroll_fling`.
+--- @function set_fling_enabled(on)
+function M.set_fling_enabled(on)
+    _fling_on = on and true or false
+    if not _fling_on then _fling = nil end
+    if ez and ez.storage and ez.storage.set_pref then
+        ez.storage.set_pref("scroll_fling", _fling_on and "1" or "0")
+    end
+end
+
+--- True when momentum scrolling is enabled.
+--- @function fling_enabled()
+function M.fling_enabled()
+    return _fling_on
+end
+
+--- Advance the running fling to `now` (ms). Called by screen.update()
+--- once per pass; invalidates the screen while the content moves.
+--- Returns true while the fling continues, so the caller keeps frames
+--- coming; false once it has stopped (and the loop may idle again).
+--- @function tick_fling(now)
+function M.tick_fling(now)
+    local f = _fling
+    if not f then return false end
+    local scr = require("ezui.screen")
+    if scr.peek() ~= f.inst then _fling = nil; return false end
+    local cur = f.get()
+    local off, v, running = kinetic.step(cur, f.v, now - f.ms,
+        0, math.max(0, f.max()))
+    f.v, f.ms = v, now
+    off = math.floor(off + 0.5)
+    if off ~= cur then
+        f.set(off)
+        scr.invalidate()
+    end
+    if not running then _fling = nil end
+    return running
+end
+
 -- Trackball-active touch deadzone at the screen bottom.
 --
 -- The trackball ball sits directly below the touchscreen. While the
@@ -252,8 +331,27 @@ end
 
 local locked_swallow = M.is_locked
 
+-- Minimum width of the top-bar back target, so a short title still
+-- leaves a thumb-sized area.
+local BACK_MIN_W = 64
+
+-- True when (x, y) is on the back chevron / title of the global top bar.
+local function back_hit(x, y)
+    local scr = require("ezui.screen")
+    if #(scr.stack or {}) <= 1 then return false end
+    local inst = scr.peek()
+    if not inst or (inst._def and inst._def.fullscreen) then return false end
+    local th = theme()
+    if y < 0 or y >= (th.STATUS_H or 20) then return false end
+    local w = math.max(BACK_MIN_W, scr.back_hit_w or 0)
+    return x >= 0 and x < w
+end
+
 local function on_down(_topic, data)
     if type(data) ~= "table" or not data.x or not data.y then return end
+    -- Any touch catches a running fling, even one that is swallowed
+    -- below (lock, wake): the content stops under the finger.
+    _fling = nil
 
     if locked_swallow() then
         _pending = nil
@@ -301,6 +399,15 @@ local function on_down(_topic, data)
         return
     end
 
+    -- Tap on the top bar's back chevron / title: acts as Backspace on
+    -- release (see on_up). Only on pushed, non-fullscreen screens, where
+    -- the global top bar draws the chevron.
+    if back_hit(data.x, data.y) then
+        _pending = { x0 = data.x, y0 = data.y, ms0 = ez.system.millis(),
+                     back = true }
+        return
+    end
+
     local hit, idx = walk_focus_chain_for_point(data.x, data.y)
     -- Resolve the scroll ancestor. If the finger came down on a
     -- focusable inside the list, that focusable's _scroll_parent is
@@ -332,6 +439,7 @@ local function on_down(_topic, data)
     }
     if _pending.scroll then
         _pending.scroll_start_off = _pending.scroll.scroll_offset or 0
+        _pending.track = kinetic.tracker()
     end
     if hit and idx then
         set_focus_to(idx)
@@ -385,6 +493,14 @@ local function on_move(_topic, data)
 
     if not _pending or type(data) ~= "table" then return end
 
+    if _pending.back then
+        if math.abs(data.x - _pending.x0) > TAP_SLOP
+                or math.abs(data.y - _pending.y0) > TAP_SLOP then
+            _pending.cancelled = true
+        end
+        return
+    end
+
     local dx = data.x - _pending.x0
     local dy = data.y - _pending.y0
 
@@ -417,6 +533,10 @@ local function on_move(_topic, data)
             s.scroll_offset = new_off
             require("ezui.screen").invalidate()
         end
+        -- Track the unclamped finger position so a drag pinned at an
+        -- edge still yields a release velocity (step() clamps again).
+        kinetic.add(_pending.track, ez.system.millis(),
+            _pending.scroll_start_off - dy * DRAG_SCALE)
         -- A drag-to-scroll cancels the tap; the user isn't selecting
         -- the row their finger started on.
         if not _pending.scrolling and (math.abs(dy) > TAP_SLOP) then
@@ -468,6 +588,15 @@ local function on_up(_topic, data)
     local p = _pending
     _pending = nil
 
+    -- Back tap: inject Backspace so the screen's own back handling
+    -- (leave edit mode, confirm discard, pop) decides what happens.
+    if p.back then
+        if not p.cancelled and ez.system.millis() - p.ms0 <= TAP_HOLD_MS then
+            require("ezui.screen").inject_key({ special = "BACKSPACE" })
+        end
+        return
+    end
+
     -- Owned-touch widgets (map_view, sliders, scrubbers) get a final
     -- on_touch_up so they can decide tap-vs-drag with the total
     -- displacement they accumulated. Runs even when p.cancelled is
@@ -484,7 +613,20 @@ local function on_up(_topic, data)
         end
     end
 
-    if p.cancelled or p.scrolling then return end
+    if p.scrolling then
+        -- Momentum: keep scrolling with the release velocity of the
+        -- last ~90 ms of drag samples; a pause before lifting gives 0.
+        if _fling_on and p.scroll and p.track then
+            local now = ez.system.millis()
+            local s = p.scroll
+            M.start_fling(kinetic.release(p.track, now),
+                function() return s.scroll_offset or 0 end,
+                function(off) s.scroll_offset = off end,
+                function() return (s._content_h or s._ah or 0) - (s._ah or 0) end)
+        end
+        return
+    end
+    if p.cancelled then return end
     local dur = ez.system.millis() - p.ms0
 
     -- Always synthesise the high-level event when the gesture didn't

@@ -515,7 +515,13 @@ node.register("text_input", {
                 local r = n.on_empty_backspace()
                 if r then return r end
             end
-            return "handled"
+            -- Default: BACKSPACE on an empty field leaves edit mode and
+            -- goes back. The physical back-arrow key sends BACKSPACE and
+            -- the T-Deck has no Esc, so without this a screen that
+            -- auto-enters edit mode (DM / channel compose) could never be
+            -- left from the keyboard.
+            focus_mod.exit_edit()
+            return "pop"
         elseif key.special == "DELETE" then
             if cursor < #val then
                 n.value = val:sub(1, cursor) .. val:sub(cursor + 2)
@@ -1426,7 +1432,7 @@ function W.empty_state(props)
     return props
 end
 
---- Key-hint bar: { { "enter", "open" }, { "back", "back" }, { "M", "menu" } }.
+--- Key-hint bar: { { "enter", "open" }, { "back", "back" }, { "Alt+M", "actions" } }.
 --- @function hint_bar(hints, props)
 function W.hint_bar(hints, props)
     props = props or {}

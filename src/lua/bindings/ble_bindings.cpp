@@ -17,12 +17,14 @@
 // `ble/rx`. Use services/ble_companion rather than this module directly.
 // @end
 
-// @lua ez.ble.enable(name) -> boolean, string?
+// @lua ez.ble.enable(name, min_free?) -> boolean, string?
 // @brief Start the BLE stack and advertise as "MeshCore-<name>"
 // @description Fails with "restart" when Bluetooth was off at boot: the
 // controller memory is returned to the heap then, and the device must
 // restart with pref ble_on = "1".
 // @param name Node name used in the advertised name
+// @param min_free Optional internal heap (bytes) that must be free before
+// starting; default 40960. The stack itself takes ~30 KB.
 // @return true, or false and a reason ("restart", "init", "gatt", "memory")
 // @example
 // local ok, err = ez.ble.enable(ez.mesh.get_node_name())
@@ -30,7 +32,9 @@
 LUA_FUNCTION(l_ble_enable) {
     const char* name = luaL_optstring(L, 1, "");
     const char* err = nullptr;
-    bool ok = ble_link::enable(name, &err);
+    lua_Integer minFree = luaL_optinteger(L, 2, 0);
+    if (minFree < 0) minFree = 0;
+    bool ok = ble_link::enable(name, &err, (size_t)minFree);
     lua_pushboolean(L, ok);
     if (ok) return 1;
     lua_pushstring(L, err ? err : "error");

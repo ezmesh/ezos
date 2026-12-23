@@ -18,13 +18,26 @@ C++ changes require a full rebuild and flash.
 
 `scripts/embed_lua_scripts.py` strips each script, compiles it to Lua 5.4
 bytecode (`tools/bin/luac32`) and stores it raw-deflated (level 9), one
-stream per module; markdown under `lua/docs/` is deflated the same way.
+stream per module, coded against a shared 32 KB dictionary (issue #390):
+`train_dictionary()` picks the byte segments most modules share
+(simplified zstd COVER, deterministic), the dictionary is embedded once
+(deflated, ~15 KB), and each module is compressed with `zdict=`. Saves
+~100 KB over plain streams. Each table entry has a `dict` flag;
+`EZ_LUA_DICT=0 pio run` embeds plain streams for bisecting. At runtime
+`ez_inflate::inflate_alloc_dict()` inflates the dictionary once into a
+persistent PSRAM workspace (dictionary + 64 KB), inflates each module
+right after it so back-references reach it, and copies the module out
+(mutex; busy or > 64 KB falls back to a private dictionary copy). Host check after a build:
+`python3 tools/tests/embedded_lua_dict.py`. Markdown under `lua/docs/`
+is deflated without a dictionary.
 `embedded_lua::load_script()` / `embedded_docs::load_doc()` inflate one
 entry into a new PSRAM buffer with the ROM tinfl (`src/util/ez_inflate`),
 and the caller `free()`s it (`embedded_lua::EmbeddedScript` does that
-for you); `has_script()` checks existence without inflating. The size
-guard in the embedder applies to the deflated total (warn at 512 KB,
-fail at 640 KB, about 1.1-1.4 MB of bytecode at the current ratio).
+for you); `has_script()` checks existence without inflating. The
+embedder's budget covers Lua and docs together, deflated: warn at 700 KB,
+fail at 768 KB. It is a growth guard, not a hardware limit; the 4 MB app
+slot is the real bound (see the flash usage report under "Memory and
+storage budget").
 
 The platform is pinned (`espressif32@9.0.0` = Arduino-ESP32 4.0 on
 ESP-IDF 6 / mbedtls 4). Don't float it. mbedtls 4 only exposes PSA
@@ -256,6 +269,8 @@ C++ `loop()` calls `_G.main_loop()` (set by `ui.start()`):
 
 Timers and bus messages are processed by C++ `LuaRuntime::update()`
 before the Lua main loop runs.
+Timer handles from `ez.system.set_timer` / `set_interval` are unique ids, not
+pool slots; `cancel_timer` with a handle that already fired is a no-op.
 
 Pacing and events (issue #308, `src/loop_pacer.{h,cpp}`): `main_loop()`
 returns how many ms it can wait before it next needs to run
@@ -553,7 +568,9 @@ Key translation happens in `screen.handle_input` in two stages:
 NEXT/PREV become pseudo specials `FOCUS_NEXT`/`FOCUS_PREV`, handled in
 `handle_input`. Screens that read raw letters as text (editor,
 terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
-Settings -> Accessibility from anywhere. Remote-injected keys pass
+Settings -> Accessibility from anywhere; Shift+Alt+Q opens the quick
+settings sheet (`screens/dialog/quick_settings.lua`, also `q` on the
+Desktop), refused while the lockscreen is locked. Remote-injected keys pass
 the trackball/touch gates, which is the documented USB recovery path.
 
 ### Top-bar Wi-Fi indicator
@@ -630,8 +647,11 @@ not transmitting. Then the chip sleeps whenever both cores idle and no
 driver lock is held: the speaker I2S channel is enabled only while
 writing and disabled after 1 s idle (`i2sWrite()` / `i2sIdleOff()` in
 `audio_bindings.cpp`). The backlight is `BacklightLight`
-(`src/hardware/backlight_light.h`): LEDC on RC_FAST with
-`LEDC_SLEEP_MODE_KEEP_ALIVE`, so the screen stays lit without flicker.
+(`src/hardware/backlight_light.h`): the panel's AW9364 LED driver
+counts pulses on GPIO42 (16 steps, >2.5 ms low = off), so EN is held at
+a static level and brightness is set with a short pulse train. No PWM:
+a PWM on EN steps the chip every period (flicker, dark below ~50 %
+duty). A static pin needs no clock in light sleep.
 Wake: timer, SX1262 DIO1, GT911 INT, trackball (pins armed for GPIO
 wakeup per wait, their own interrupts parked meanwhile -- a level
 interrupt left enabled trips the interrupt watchdog -- and
@@ -832,6 +852,25 @@ a wake-tap in Paint would seed a stroke, a pocket touch with the device
 every subscriber, so the bridge can't suppress them on its own -- each
 direct subscriber has to opt in.
 
+Top-bar Back tap: on a pushed, non-fullscreen screen, a tap on the
+global top bar's back chevron + title (full `STATUS_H` height, width
+from `screen.back_hit_w`, set by `dl.draw_top_bar`, at least 64 px)
+injects a `BACKSPACE` key on release via `screen.inject_key`, so the
+screen's own back handling still decides. A drag off the target
+cancels it; it never starts a scroll or a fling.
+
+Momentum scrolling: when a drag-to-scroll in a bridge-handled scroll
+container ends, `touch_input` takes the release velocity from the drag
+samples of the last 90 ms (`util/kinetic.lua`, host test
+`tools/tests/kinetic.lua`) and keeps scrolling with time-based friction
+(`v * exp(-dt / 300 ms)`), hard-stopping at the content bounds.
+`screen.update()` calls `touch_input.tick_fling(now)` each pass and caps
+its wait at one frame while it returns true; nothing is polled after the
+fling ends. Any `touch/down`, key or trackball event
+(`touch_input.stop_fling()` in `screen.handle_input`) or a screen change
+stops it. Pref `scroll_fling` (`"0"` = off; Settings > Display > Touch).
+Screens with their own drag code (Logs, Paint, the map) are unaffected.
+
 `touch/tap` and `touch/long_press` subscribers (games, custom views)
 are **not** affected -- those are synthesised inside the bridge's
 `on_up`, which already returns early on wake events AND while locked.
@@ -976,6 +1015,20 @@ with WiFi up. Where things live:
   `mbedtls_strerror` returns only the numeric code). Keep
   `ESP_ERR_TO_NAME_LOOKUP` (OTA errors shown to the user use
   `esp_err_to_name`) and assertion level 2 (panic output keeps file/line).
+- Flash usage report: `python tools/size/size_report.py --env t-deck-plus`
+  (after `pio run`) writes `docs/size/flash-usage.md` (git-ignored; never
+  commit it -- the baseline lives as `flash-usage.md` on the `rolling-test`
+  release, uploaded by `test-artifacts.yml`, and PRs get the report in
+  the pr-build job summary): partitions, the app
+  image split into parts (embedded Lua, WiFi, BT, fonts, ...) with % of
+  image / slot and a delta against the previous report, free slot space
+  and static RAM. Parts come from the linker map's input sections, plus
+  `SYMBOL_RULES` (nm) for things like fonts that sit inside a C++ object.
+  The `size-report` skill (`.claude/skills/size-report/`) regenerates and
+  commits it on PRs that touch firmware. CI: pr-build fails above 90% of
+  the 4 MB app slot and warns on > 50 KB growth (job summary has the
+  report); every test build appends a row to `size-history.csv` on the
+  `rolling-test` release.
 - Object-file sizes are misleading: `mic.cpp.o` is ~330 KB on disk
   but almost all DWARF debug info; use `xtensa-esp32s3-elf-nm -S
   --size-sort` on `firmware.elf` for real flash/RAM footprints.
@@ -1144,6 +1197,62 @@ touch those directories. `tools/remote/tests/test_lua_api_fuzz.py`
 (`EZ_TEST_LUA_FUZZ=1`) fuzzes the on-device Lua API from an allowlist. New
 `ez.*` functions are skipped there until added to `ALLOW`. See
 `tools/fuzz/README.md`.
+
+### Host binding tests (`tools/tests/bindings/`)
+
+Runs the real C++ Lua bindings inside the real Lua VM on a PC (gcc or
+clang, OpenSSL, zlib; no device, no PlatformIO build) and asserts on
+behaviour. Tests are Lua scripts under `tools/tests/bindings/tests/` that
+call `ez.*`; `lib/t.lua` has the asserts and the `host` table plays the
+hardware (`host.advance(ms)` moves `millis()` and runs the update pass,
+`host.logs()`, `host.nvs_seed()`, ...). Each case runs in its own forked
+process. `tools/tests/bindings/README.md` has the full reference.
+
+```bash
+make -C tools/tests/bindings                 # ASan + UBSan build, all tests
+make -C tools/tests/bindings FILTER=cancel   # cases whose name matches
+make -C tools/tests/bindings coverage        # gcov table + gate
+```
+
+`LIBDEPS` defaults to `.pio/libdeps/t-deck-plus` (any `pio run` fills
+it). The VM build rules live in `tools/host/lua_vm.mk` and the Arduino
+shim in `tools/fuzz/shims/`; both are shared with the fuzzers.
+
+**A fix to a binding comes with a host test that fails without it.**
+Write the test first, see it fail, then fix. If the binding sits in a
+file that needs hardware headers, move the pure part into its own
+`*_bindings.cpp` with a `register...Functions(L)` and add it to
+`FIRMWARE_SRCS` in the Makefile and to `createVm()` in `host/main.cpp`.
+Built today: `timer_bindings.cpp` (`ez.system.set_timer` / `set_interval`
+/ `cancel_timer`, `defer()`, `processLuaTimers`), `bus_bindings.cpp`,
+`prefs_bindings.cpp` (`ez.storage.*_pref*`), `mesh_codec_bindings.cpp`
+(`ez.mesh.req_*` / `resp_*` / `caps_*`), `companion_bindings.cpp`,
+`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`. The
+rest of `system`, `storage` and `mesh`, and every binding that needs a
+display, radio or filesystem, is only reachable from
+`tools/remote/tests/` on a device.
+
+Coverage gate: the "Binding tests" job in `pr-build.yml` (required check)
+runs the tests and `make coverage` on every PR and writes the per-file
+table to the job summary. `coverage-baseline.json` holds a `baseline` and
+a `floor` per file plus a `total`. The job fails when a file is more than
+1 point under its baseline or under its floor, when the total drops, or
+when a built file has no entry. After adding tests run
+`make -C tools/tests/bindings coverage-update` and commit the JSON; it
+only raises numbers. Lowering one is a hand edit with the reason in the
+commit message.
+
+Pref type rules (`tests/prefs.lua`): `get_pref` returns the Lua type
+`set_pref` stored, decided by the NVS entry type. uint8 is a boolean
+(`putBool`; nothing else writes uint8 into `lua_storage`, the flasher
+seeds int8 0/1, which stays an integer), a 4-byte blob is a float
+(`putFloat`, single precision), other integer widths are integers.
+Entries from older firmware use the same types, so they read the same
+way; before this, booleans read back as `1`/`0` and floats as `""`.
+`set_pref(key, "")` returns true. Bus: `ez.bus.unsubscribe` erases the
+entry and releases the callback ref, and a subscriber removed during
+delivery does not get the message being delivered. Timers compare
+deadlines with signed differences, so they survive the millis() wrap.
 
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
@@ -1320,8 +1429,10 @@ Download robustness (`pullFullTask` in `ota_bindings.cpp`):
 - `services/update_mode` (called by the firmware screen before
   `apply_full_url`): closes every screen between the root and the
   update screen, stops the audio engine, turns off display DMA flushing
-  (internal bounce buffers), holds the `ota` wakelock and runs a full
-  GC. `leave()` on error/cancel restores DMA and the wakelock; closed
+  (internal bounce buffers), pauses Bluetooth
+  (`ble_companion.pause()`, issue #382), holds the `ota` wakelock and
+  runs a full GC. `leave()` on error/cancel restores DMA, resumes
+  Bluetooth and drops the wakelock; closed
   screens stay closed. LoRa RX keeps running (its buffers are static).
 
 **Setup ceremony** (once per project):
@@ -1400,8 +1511,9 @@ Has bitten this codebase twice:
   coroutine's state, crashed once GC'd. Fixed by switching to
   `LUA_STATE` at call sites (`mesh_bindings.cpp:166`).
 - `timerLuaState` in `system_bindings.cpp` -- stored boot coroutine's
-  state, crashed on 30-second timer. Now uses `LUA_STATE`
-  (`system_bindings.cpp:103`).
+  state, crashed on 30-second timer. The timers (now in
+  `timer_bindings.cpp`) use `LUA_STATE`; `tools/tests/bindings/tests/timers.lua`
+  has a case for it.
 
 **Fix pattern**: use the `LUA_STATE` macro
 (`LuaRuntime::instance().getState()`), which always returns the main
@@ -1710,6 +1822,22 @@ The official MeshCore phone apps connect over BLE as to a stock companion.
   Bluetooth off no internal RAM is spent, and the first switch-on needs a
   restart (`ez.ble.available()` false -> enable() returns "restart"). While
   on, the controller holds a no-light-sleep lock.
+- Runtime off/on works once the memory was kept at boot:
+  `nimble_port_deinit()` also disables + deinits the controller and gives
+  its RAM back, and a later `enable()` starts it again without a reboot.
+  `disable()` first terminates the connection (waits <= 500 ms for the
+  DISCONNECT event, no re-advertising while stopping) so the phone sees a
+  clean disconnect. `services/ble_companion.pause()` / `resume()` use this
+  without touching `ble_on`; `services/update_mode` pauses Bluetooth for
+  the firmware download, and the Firmware update screen pauses it from
+  `on_enter` to `on_exit` because even the manifest TLS connect fails
+  with ~5 KB free (issue #382). The background `update_check` does not
+  pause (it would drop the phone every check); its fetch can fail while
+  BLE is on. Measured on Node-F7A575 with WiFi
+  up: ~5.5 KB internal free with BLE on, ~35.5 KB paused. If `resume()` can not start the
+  stack (resume passes `min_free` 32 KB to `ez.ble.enable`; a user
+  switch-on keeps the 40 KB guard), it posts a "restart"
+  notification.
 - RAM: with Bluetooth off the build costs ~4.8 KB of internal RAM (BT
   static data plus what stays in IRAM; `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY`
   moves ~20 KB of controller code to flash, at the price of possible
@@ -1757,10 +1885,16 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   `[3][t:4]`, PONG `[4][t:4]` (keepalive every 20 s while open, RTT in
   `ptt.stats().rtt_ms`). Half duplex: incoming audio holds the floor
   until END or 600 ms silence; audio received while talking is counted
-  as a collision and dropped. The 20 ms pump timer runs only while
-  talking.
+  as a collision and dropped. The 600 ms is one `set_timer` re-armed
+  (cancel + set) on every frame, so it relies on `cancel_timer` taking
+  the handle `set_timer` returned. Audio whose seq is not newer than the
+  last END (within 2 s of it) is dropped as stale, so frames reordered
+  behind the END don't re-take the floor. The 20 ms pump timer runs
+  only while talking.
 - Keys: hold the mic key (`is_held("0")`, matrix 0,6) or Space; Enter
-  latches. Test hooks: `ptt.talk_start({test_tone_hz=})`,
+  latches. A released key ends the transmission only after 400 ms
+  (`RELEASE_GRACE_MS` in the screen); pressing again within that window
+  continues it. Test hooks: `ptt.talk_start({test_tone_hz=})`,
   `ptt.capture(true/false)`.
 
 ### Untrusted packet data (`mesh/packet`)
@@ -1905,8 +2039,21 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
 - MeshCore profile preamble follows upstream: 32 symbols at SF <= 8, 16
-  above (`meshcorePreambleForSF()` in `hardware/radio.h`), re-derived on
-  every SF change. Meshtastic keeps 16.
+  above (`meshcorePreambleForSF()` in `hardware/radio_profile.h`),
+  re-derived on every SF change. Meshtastic keeps 16.
+- Meshtastic is a radio profile only (`RadioProfile::MESHTASTIC` in
+  `hardware/radio_profile.h`, pref `radio_profile`, Settings > Radio >
+  Protocol): LongFast modulation and sync word 0x2B on the frequency the
+  user already has. No Meshtastic decoder, channel, node list or UI
+  exists; received frames are posted raw on `radio/raw_rx`, which has no
+  subscriber in firmware. The profile is receive-only:
+  `MeshCore::canTransmit()` (from `radioProfileAllowsMeshTx()`) makes
+  `sendPacket`, `sendLocal`, repeats and `ez.mesh.queue_send` /
+  `send_raw` refuse, and `Radio::setProfile()` empties the TX queue.
+  `ez.radio.send` is not gated. Host reference for the wire format:
+  `tools/meshtastic/mt_wire.py`, with `sniff.py` to decode live traffic
+  through the remote tool; tests `sh tools/tests/meshtastic/run.sh`.
+  Audit and open issues: `docs/audits/meshtastic-2026-12.md`.
 - Listen before talk (`Radio::processQueue`): a queued TX waits while
   `isReceivingPacket()` sees PREAMBLE_DETECTED / HEADER_VALID, retrying
   every 200 ms and sending anyway after 4 s, as upstream
@@ -2035,10 +2182,18 @@ console install and peer sharing are later phases of #206.
   `require("pkg.<id>.a.b")` loads `<install dir>/a/b.lua` (source,
   mode `"t"`). Menu entries use `mod = "pkg:<id>"` and go through
   `packages.launch(id)`, which reports errors instead of crashing.
-- Wasteland: `packages/wasteland/manifest.json` pulls its `main.lua`
-  from `lua/screens/games/wasteland.lua` via the source-manifest
-  `src` field, so there is one copy. The built-in menu entry stays
-  until the store path is proven on hardware (phase 6 removes it).
+- Games moved out of firmware (issue #389): Wasteland
+  (`packages/wasteland/`) and Starshot (`packages/shooter/`) live only
+  as packages; their sources are `packages/<id>/main.lua` and the
+  embedder no longer sees them. Highscores are NVS prefs
+  (`hs_wasteland`, `hs_starshot`) via `engine.highscores`, so they
+  survive the move. The Games tab keeps a stub row per game
+  (`moved_pkg = "<id>"` in `screens/menu.lua`) that is hidden once the
+  package is installed and otherwise opens
+  `screens.settings.apps.show_moved(id, name)`: install instructions,
+  plus a one-press Install when `/sd/pkg/inbox/<id>*.ezpkg` exists.
+  The main/test artifact workflows build every `packages/*/` into
+  `<id>.ezpkg` and attach it to the rolling release.
 
 ### GPS power on demand (issue #327)
 
