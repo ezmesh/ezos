@@ -167,13 +167,20 @@ jobs:
           cp .pio/build/t-deck-plus/bootloader.bin  artifacts/bootloader.bin
           cp .pio/build/t-deck-plus/partitions.bin  artifacts/partitions.bin
 
-      # One row per test build for the size history (size-history.csv on
-      # the rolling-test release; the publish job appends it there).
-      - name: Size history row
+      # Size baseline + history. flash-usage.md becomes the baseline that
+      # pr-build.yml compares PRs against, and size-row.csv is appended to
+      # size-history.csv; the publish job uploads both to the rolling-test
+      # release. Neither is committed: a committed report made every merge
+      # into test conflict with every open PR.
+      - name: Size report and history row
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          gh release download rolling-test -p flash-usage.md -O "$RUNNER_TEMP/size_base.md" 2>/dev/null || : > "$RUNNER_TEMP/size_base.md"
           python tools/size/size_report.py --env t-deck-plus \
-            --out "$RUNNER_TEMP/size.md" --history artifacts/size-row.csv
-          cat "$RUNNER_TEMP/size.md" >> "$GITHUB_STEP_SUMMARY"
+            --baseline "$RUNNER_TEMP/size_base.md" --label "test ${GITHUB_SHA::7}" \
+            --out artifacts/flash-usage.md --history artifacts/size-row.csv
+          cat artifacts/flash-usage.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stage release artifacts
         run: |
@@ -365,6 +372,7 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             [ -f artifacts/size-history.csv ] && gh release upload "$TAG" --clobber artifacts/size-history.csv
+            [ -f artifacts/flash-usage.md ] && gh release upload "$TAG" --clobber artifacts/flash-usage.md
             gh release upload "$TAG" --clobber \
               artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json artifacts/*.ezpkg
             gh release upload "$TAG" --clobber \
