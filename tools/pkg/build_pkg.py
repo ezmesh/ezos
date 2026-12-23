@@ -12,7 +12,7 @@ format tools/ota/gen_signing_key.py prints) and stored as manifest.sig.
 The store index entry for the package is printed as JSON on stdout.
 
 Source manifest `files` entries are either a path string or an object
-{"path": "main.lua", "src": "../../lua/screens/games/wasteland.lua"};
+{"path": "main.lua", "src": "../../lua/screens/games/example.lua"};
 `src` (relative to the package directory) lets a package reuse a file
 that still lives in the firmware tree, and is dropped from the built
 manifest. When `files` is omitted, every file in the package directory
