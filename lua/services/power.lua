@@ -302,8 +302,11 @@ local function start_countdown(pct)
     end
     -- Light the panel so the warning is seen; the countdown is short.
     if screen.notify_input then pcall(screen.notify_input) end
-    screen.push(screen.create(def, { seconds = AUTO_OFF_COUNTDOWN_S,
-        pct = pct, on_cancel = cancel, on_fire = fire }))
+    -- screen.create() takes the state table as-is, so the options go
+    -- through initial_state() to become the screen's `left` counter.
+    screen.push(screen.create(def, def.initial_state({
+        seconds = AUTO_OFF_COUNTDOWN_S, pct = pct,
+        on_cancel = cancel, on_fire = fire })))
 end
 
 -- Auto power off state machine, fed one reading per poll. Separate from
