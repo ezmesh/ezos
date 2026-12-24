@@ -31,7 +31,13 @@ require("ezui.node").register("contact_qr", {
 })
 
 function QR:on_enter()
-    local url, err = QR.url(ez.mesh.get_node_name(), ez.mesh.get_public_key_hex())
+    if self._state.rows or self._state.error then return end
+    -- state.url is set when opened through open_url (e.g. a channel
+    -- share link); otherwise show this node's own contact link.
+    local url, err = self._state.url, nil
+    if not url then
+        url, err = QR.url(ez.mesh.get_node_name(), ez.mesh.get_public_key_hex())
+    end
     local rows
     if url then rows, err = ez.display.qr_encode(url) end
     self:set_state({ rows = rows, error = err })
@@ -47,5 +53,12 @@ function QR:handle_key(key)
 end
 function QR.open()
     screen.push(screen.create(QR, {}))
+end
+--- Show an arbitrary meshcore:// link as a full-screen QR code.
+function QR.open_url(url, title)
+    local def = {}
+    for k, v in pairs(QR) do def[k] = v end
+    def.title = title or QR.title
+    screen.push(screen.create(def, { url = url }))
 end
 return QR
