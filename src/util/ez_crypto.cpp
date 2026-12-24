@@ -158,6 +158,35 @@ bool aesGcmDecrypt(const uint8_t* key, size_t keyLen, const uint8_t* nonce, size
     return st == PSA_SUCCESS && outLen == ctLen - 16;
 }
 
+bool aesCcm8(bool encrypt, const uint8_t* key, size_t keyLen, const uint8_t* nonce,
+             size_t nonceLen, const uint8_t* in, size_t len, uint8_t* out, uint8_t tag[8]) {
+    constexpr psa_algorithm_t kAlg = PSA_ALG_AEAD_WITH_SHORTENED_TAG(PSA_ALG_CCM, 8);
+    if ((keyLen != 16 && keyLen != 24 && keyLen != 32) || len > 256) return false;
+    psa_key_id_t id = importKey(PSA_KEY_TYPE_AES, kAlg,
+                                encrypt ? PSA_KEY_USAGE_ENCRYPT : PSA_KEY_USAGE_DECRYPT, key, keyLen);
+    if (!id) return false;
+    // PSA keeps ciphertext and tag contiguous; the caller's layout may not.
+    uint8_t buf[256 + 8];
+    size_t outLen = 0;
+    psa_status_t st;
+    if (encrypt) {
+        st = psa_aead_encrypt(id, kAlg, nonce, nonceLen, nullptr, 0, in, len, buf, len + 8, &outLen);
+        if (st == PSA_SUCCESS && outLen == len + 8) {
+            memcpy(out, buf, len);
+            memcpy(tag, buf + len, 8);
+        }
+    } else {
+        memcpy(buf, in, len);
+        memcpy(buf + len, tag, 8);
+        st = psa_aead_decrypt(id, kAlg, nonce, nonceLen, nullptr, 0, buf, len + 8, out, len, &outLen);
+        if (st == PSA_SUCCESS && outLen != len) st = PSA_ERROR_GENERIC_ERROR;
+    }
+    psa_destroy_key(id);
+    // Volatile so the compiler cannot drop the wipe of plaintext bytes.
+    for (volatile uint8_t* p = buf; p < buf + sizeof(buf); p++) *p = 0;
+    return st == PSA_SUCCESS && (encrypt ? outLen == len + 8 : true);
+}
+
 Sha256::Sha256() : _op(PSA_HASH_OPERATION_INIT) {}
 
 Sha256::~Sha256() { abort(); }

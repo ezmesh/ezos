@@ -8,10 +8,18 @@
 -- nothing meanwhile.
 --
 -- ezOS is an end node here: it never repeats Meshtastic packets, never
--- uplinks to MQTT, and stays silent until the user sends a message. PKI
--- direct messages and AEAD channels are not supported; a direct message
--- is encrypted with the channel key, which is what stock nodes do for a
--- peer without a public key (we advertise none).
+-- uplinks to MQTT, and stays silent until the user sends a message.
+--
+-- Direct messages use PKI like stock firmware 2.5+: our node info carries
+-- a Curve25519 public key (held by ez.meshtastic, private half in C++),
+-- peers' keys are learned from their node info (first key wins, as
+-- upstream), and a DM to a node whose key we know is encrypted to it.
+-- A node without a known key gets a channel-key DM; stock 2.5+ refuses
+-- those, older firmware and older ezOS accept them. AEAD channels are
+-- not supported.
+--
+-- Nodes that told us a name or a key are saved to /fs/mt_nodes.txt so
+-- keys survive a reboot.
 --
 -- Prefs (strings, NVS keys <= 15 chars):
 --   mt_region    Meshtastic region, default "EU_868"
@@ -40,6 +48,13 @@ local NODEINFO_REPLY_GAP_MS = 5 * 60 * 1000
 
 local PORT_TEXT, PORT_NODEINFO, PORT_ROUTING = 1, 4, 5
 
+-- Routing.Error values (mesh.proto) the UI explains.
+M.ERR_NO_CHANNEL = 6          -- channel-key DM refused by stock 2.5+
+M.ERR_PKI_FAILED = 34         -- could not decrypt our PKI DM
+M.ERR_PKI_UNKNOWN_PUBKEY = 35 -- peer does not know our key
+
+M.NODES_FILE = "/fs/mt_nodes.txt"
+
 local state = {
     nodes = {},        -- hex id -> node table
     node_count = 0,
@@ -47,6 +62,7 @@ local state = {
     stats = { frames = 0, decoded = 0, duplicates = 0, undecoded = 0, sent = 0 },
     last_nodeinfo = nil,
     replied = {},      -- hex id -> millis of our last node info reply
+    info_sent = {},    -- hex id -> true once our node info went to that node
     sub = nil,
 }
 
@@ -205,6 +221,57 @@ local function node_for(id)
     return n
 end
 
+local function tohex(b)
+    return (b:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+end
+
+local function fromhex(h)
+    if type(h) ~= "string" or #h ~= 64 or h:find("[^0-9a-f]") then return nil end
+    return (h:gsub("..", function(x) return string.char(tonumber(x, 16)) end))
+end
+
+--- Save nodes that have a name or a key, one per line:
+--- `id|short|long|key hex`. Written to a temporary file and renamed.
+--- @function save_nodes()
+function M.save_nodes()
+    local lines = {}
+    for id, n in pairs(state.nodes) do
+        if n.key or n.named then
+            local clean = function(v) return (tostring(v or ""):gsub("[|\n]", "?")) end
+            lines[#lines + 1] = table.concat({ id, clean(n.short), clean(n.named and n.name or ""),
+                n.key and tohex(n.key) or "" }, "|")
+        end
+    end
+    table.sort(lines)
+    local tmp = M.NODES_FILE .. ".tmp"
+    if not ez.storage.write_file(tmp, table.concat(lines, "\n") .. "\n") then return false end
+    if ez.storage.exists(M.NODES_FILE) then ez.storage.remove(M.NODES_FILE) end
+    return ez.storage.rename(tmp, M.NODES_FILE) and true or false
+end
+
+--- Load saved nodes (names and keys). heard_ms 0 marks them as not heard
+--- since boot.
+--- @function load_nodes()
+function M.load_nodes()
+    local text = ez.storage.exists(M.NODES_FILE) and ez.storage.read_file(M.NODES_FILE)
+    if type(text) ~= "string" then return 0 end
+    local count = 0
+    for line in text:gmatch("[^\n]+") do
+        local id, short, long, key = line:match("^(%x%x%x%x%x%x%x%x)|([^|]*)|([^|]*)|(%x*)$")
+        if id and state.node_count < M.MAX_NODES and not state.nodes[id] then
+            local n = { id = id, name = "!" .. id, short = id:sub(-4), heard_ms = 0, saved = true }
+            if long ~= "" then n.name, n.named = ascii(long), true end
+            if short ~= "" then n.short = ascii(short) end
+            n.key = fromhex(key)
+            n.pki = n.key ~= nil
+            state.nodes[id] = n
+            state.node_count = state.node_count + 1
+            count = count + 1
+        end
+    end
+    return count
+end
+
 local function new_id()
     local b = ez.crypto.random_bytes(4)
     local hex = string.format("%02x%02x%02x%02x", b:byte(1, 4))
@@ -221,15 +288,16 @@ local function transmit(packet)
     return true, packet.id
 end
 
-local function send_nodeinfo(channel, to)
+local function send_nodeinfo(channel, to, want_response)
     local name = ascii(ez.mesh.get_node_name and ez.mesh.get_node_name() or "ezOS"):sub(1, 39)
     local ok = transmit({
         to = to, channel = { name = channel.name, psk = channel.psk },
-        port = PORT_NODEINFO,
+        port = PORT_NODEINFO, want_response = want_response or nil,
         payload = ez.meshtastic.user({
             id = "!" .. M.node_num(), long_name = name, short_name = short_name(name),
         }),
     })
+    if ok and to then state.info_sent[to] = true end
     return ok
 end
 
@@ -238,6 +306,10 @@ end
 --- hours after, is preceded by our node info so receivers can show a name.
 --- @function send_text(text, opts)
 --- @param text string, at most 200 bytes
+--- A direct message to a node whose public key we know is PKI encrypted;
+--- otherwise it is encrypted with the channel key. Before the first PKI
+--- message to a node, our node info goes to it directly (asking for its
+--- own), so it knows our key.
 --- @param opts { channel = index (default 1), to = node hex for a direct message }
 --- @return boolean, packet id or error string
 function M.send_text(text, opts)
@@ -253,14 +325,17 @@ function M.send_text(text, opts)
     if not state.last_nodeinfo or now - state.last_nodeinfo >= NODEINFO_INTERVAL_MS then
         if send_nodeinfo(list[1]) then state.last_nodeinfo = now end
     end
+    local peer = opts.to and state.nodes[opts.to]
+    local key = peer and peer.key
+    if key and not state.info_sent[opts.to] then send_nodeinfo(list[1], opts.to, true) end
     local ok, id = transmit({
-        to = opts.to, channel = { name = ch.name, psk = ch.psk },
+        to = opts.to, channel = { name = ch.name, psk = ch.psk }, pki_key = key,
         port = PORT_TEXT, payload = text, want_ack = opts.to ~= nil,
     })
     if not ok then return false, id end
     local msg = {
         from = M.node_num(), name = "Me", text = ascii(text), channel = ch.label,
-        dm = opts.to ~= nil, to = opts.to, mine = true, id = id, ms = now,
+        dm = opts.to ~= nil, pki = key ~= nil, to = opts.to, mine = true, id = id, ms = now,
     }
     state.messages[#state.messages + 1] = msg
     while #state.messages > M.MAX_MESSAGES do table.remove(state.messages, 1) end
@@ -311,7 +386,9 @@ function M.on_frame(m)
     local list = M.channels()
     local wire = {}
     for i, c in ipairs(list) do wire[i] = { name = c.name, psk = c.psk } end
-    local p = ez.meshtastic.decode(m.data, wire)
+    local keys = {}
+    for id, n in pairs(state.nodes) do if n.key then keys[id] = n.key end end
+    local p = ez.meshtastic.decode(m.data, wire, keys)
     if not p then return end
     local st = state.stats
     st.frames = st.frames + 1
@@ -335,7 +412,9 @@ function M.on_frame(m)
         return
     end
     st.decoded = st.decoded + 1
-    local ch = list[p.channel]
+    -- PKI packets (channel 0) are answered on the primary channel, as
+    -- upstream does.
+    local ch = p.channel == 0 and list[1] or list[p.channel]
     local to_me = p.to == me
 
     if p.user then
@@ -343,7 +422,19 @@ function M.on_frame(m)
         if long ~= "" then node.name = long end
         local short = ascii(p.user.short_name)
         if short ~= "" then node.short = short end
-        node.pki = p.user.pki
+        local dirty = long ~= "" and not node.named
+        if long ~= "" then node.named = true end
+        -- First key wins: upstream also ignores a node info whose key
+        -- differs from the stored one, so a spoofed node info cannot
+        -- redirect our DMs.
+        local k = p.user.public_key
+        if k and not node.key then
+            node.key, dirty = k, true
+        elseif k and k ~= node.key then
+            node.key_mismatch = true
+        end
+        node.pki = node.key ~= nil
+        if dirty then M.save_nodes() end
     end
     if p.position then
         node.lat, node.lon, node.alt = p.position.lat, p.position.lon, p.position.alt
@@ -352,7 +443,7 @@ function M.on_frame(m)
     if p.text and (p.broadcast or to_me) then
         local msg = {
             from = p.from, name = node.name, text = ascii(p.text), channel = ch.label,
-            dm = to_me, id = p.id, ms = now, rssi = m.rssi, snr = m.snr, hops = p.hops,
+            dm = to_me, pki = p.pki_ok or nil, id = p.id, ms = now, rssi = m.rssi, snr = m.snr, hops = p.hops,
         }
         state.messages[#state.messages + 1] = msg
         while #state.messages > M.MAX_MESSAGES do table.remove(state.messages, 1) end
@@ -372,6 +463,10 @@ function M.on_frame(m)
                     msg.status = "delivered"
                 elseif reason then
                     msg.status, msg.error = "rejected", reason
+                    -- The peer lacks our key: send it again next time.
+                    if reason == M.ERR_PKI_FAILED or reason == M.ERR_PKI_UNKNOWN_PUBKEY then
+                        state.info_sent[p.from] = nil
+                    end
                 end
                 break
             end
@@ -392,14 +487,15 @@ function M.on_frame(m)
         local last = state.replied[p.from]
         if not last or now - last >= NODEINFO_REPLY_GAP_MS then
             state.replied[p.from] = now
-            send_nodeinfo(ch, p.from)
+            send_nodeinfo(list[1], p.from)
         end
     end
     emit("meshtastic/changed")
 end
 
---- Heard nodes, most recently heard first. Each: { id, name, short,
---- heard_ms, rssi, snr, hops, packets, lat, lon, alt, pki }.
+--- Heard and saved nodes, most recently heard first. Each: { id, name,
+--- short, heard_ms (0 = only saved), rssi, snr, hops, packets, lat, lon,
+--- alt, pki (we know its public key), key (32 bytes), key_mismatch }.
 --- @function nodes()
 function M.nodes()
     local out = {}
@@ -422,12 +518,15 @@ function M.stats()
 end
 
 --- Forget nodes, messages and counters.
---- @function clear()
-function M.clear()
+--- With opts.saved, the saved node names and keys are deleted too.
+--- @function clear(opts)
+function M.clear(opts)
+    if opts and opts.saved and ez.storage.exists(M.NODES_FILE) then ez.storage.remove(M.NODES_FILE) end
     state.nodes, state.node_count, state.messages = {}, 0, {}
     state.stats = { frames = 0, decoded = 0, duplicates = 0, undecoded = 0, sent = 0 }
-    state.replied = {}
+    state.replied, state.info_sent = {}, {}
     if ez.meshtastic.reset then ez.meshtastic.reset() end
+    M.load_nodes()  -- keep the saved names and keys
     emit("meshtastic/changed")
 end
 
@@ -480,6 +579,7 @@ end
 --- @function init()
 function M.init()
     if state.sub then return end
+    M.load_nodes()
     state.sub = ez.bus.subscribe("radio/raw_rx", function(_, m) M.on_frame(m) end)
 end
 

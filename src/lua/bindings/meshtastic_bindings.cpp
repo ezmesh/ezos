@@ -8,6 +8,12 @@
 #include "../../mesh/meshtastic_wire.h"
 #include "../../util/ez_crypto.h"
 
+#include <Crypto.h>  // clean(): wipe that the compiler cannot elide
+#include <Curve25519.h>
+#include <Preferences.h>
+#include <RNG.h>
+#include <esp_random.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,9 +27,12 @@ extern Radio* radio;
 // Meshtastic profile is active, and builds frames to send. Covers the
 // 16-byte radio header, channel keys (including the 1-byte default-key
 // indexes) and hashes, AES-CTR, and the Data / User / Position messages.
+// PKI direct messages use a Curve25519 key pair of our own, generated
+// on first use and kept in NVS (namespace meshcore, key mt_x25519); the
+// private key never leaves C++.
 // Node numbers and packet ids are 8-digit lowercase hex strings, because
-// Lua integers are 32-bit signed here. Not covered: PKI direct messages,
-// AEAD channels and rebroadcasting. Use services.meshtastic instead of
+// Lua integers are 32-bit signed here. Not covered: AEAD channels and
+// rebroadcasting. Use services.meshtastic instead of
 // calling this module directly.
 // @end
 
@@ -84,6 +93,82 @@ bool readChannel(lua_State* L, int t, ChannelSet& set) {
     if (!keyOk) return false;
     set.ch[i] = {set.names[i], set.keys[i], keyLen};
     set.count++;
+    return true;
+}
+
+// ---- Our Curve25519 key pair ----
+
+constexpr const char* kKeyNs = "meshcore";      // wiped with the identity on factory reset
+constexpr const char* kKeyName = "mt_x25519";   // NVS keys are <= 15 chars
+
+uint8_t g_priv[32];
+uint8_t g_pub[32];
+bool g_haveKeys = false;
+
+// Load the key pair, generating and saving it the first time. The private
+// key mixes the hardware RNG with the RNG the identity keys come from.
+bool ensureKeys() {
+    if (g_haveKeys) return true;
+    Preferences prefs;
+    bool loaded = false;
+    if (prefs.begin(kKeyNs, true)) {
+        loaded = prefs.getBytesLength(kKeyName) == 32 && prefs.getBytes(kKeyName, g_priv, 32) == 32;
+        prefs.end();
+    }
+    if (!loaded) {
+        uint8_t mix[32];
+        esp_fill_random(g_priv, 32);
+        RNG.rand(mix, 32);
+        for (int i = 0; i < 32; i++) g_priv[i] ^= mix[i];
+        clean(mix, sizeof(mix));
+        // X25519 clamping, as Curve25519::dh1 applies it.
+        g_priv[0] &= 0xF8;
+        g_priv[31] = (g_priv[31] & 0x7F) | 0x40;
+        if (!prefs.begin(kKeyNs, false)) {
+            clean(g_priv, sizeof(g_priv));
+            return false;
+        }
+        bool saved = prefs.putBytes(kKeyName, g_priv, 32) == 32;
+        prefs.end();
+        if (!saved) {
+            clean(g_priv, sizeof(g_priv));
+            return false;
+        }
+    }
+    if (!Curve25519::eval(g_pub, g_priv, nullptr)) {
+        clean(g_priv, sizeof(g_priv));
+        return false;
+    }
+    g_haveKeys = true;
+    return true;
+}
+
+// SHA-256 of the X25519 secret shared with `peerPub`: the AES-256-CCM key
+// of a PKI direct message in either direction (CryptoEngine::setDHPublicKey
+// + hash()). False for a weak or invalid peer key.
+bool pkiKey(const uint8_t peerPub[32], uint8_t key[32]) {
+    if (!ensureKeys()) return false;
+    uint8_t k[32], f[32];
+    memcpy(k, peerPub, 32);
+    memcpy(f, g_priv, 32);
+    bool ok = Curve25519::dh2(k, f);  // rejects weak points
+    if (ok) ok = ezcrypto::sha256(k, 32, key);
+    clean(k, sizeof(k));
+    clean(f, sizeof(f));
+    return ok;
+}
+
+bool ccm(bool encrypt, const uint8_t key[32], const uint8_t nonce[13],
+         const uint8_t* in, size_t len, uint8_t* out, uint8_t tag[8]) {
+    return ezcrypto::aesCcm8(encrypt, key, 32, nonce, 13, in, len, out, tag);
+}
+
+// Reads a 32-byte public key string at the top of the stack.
+bool readKey(lua_State* L, uint8_t out[32]) {
+    size_t n = 0;
+    const char* s = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &n) : nullptr;
+    if (!s || n != 32) return false;
+    memcpy(out, s, 32);
     return true;
 }
 
@@ -175,7 +260,7 @@ LUA_FUNCTION(l_mt_channel_info) {
     return 1;
 }
 
-// @lua ez.meshtastic.decode(frame, channels) -> table
+// @lua ez.meshtastic.decode(frame, channels, peer_keys) -> table
 // @brief Decode one received Meshtastic frame
 // @description Parses the header, records the packet for duplicate
 // detection, and tries each channel whose hash matches the header. Text,
@@ -183,7 +268,8 @@ LUA_FUNCTION(l_mt_channel_info) {
 // result are the sender's bytes: sanitise before drawing.
 // @param frame Raw frame from `radio/raw_rx`
 // @param channels Array of up to 8 { name, psk } tables
-// @return nil for a frame shorter than the header, else { from, to, id, broadcast, hop_limit, hop_start, hops, want_ack, via_mqtt, channel_hash, next_hop, relay_node, duplicate, pki, and when decrypted: channel (index), port, payload, want_response, request_id, text, user = { id, long_name, short_name, hw_model, role, pki }, position = { lat, lon, alt } }
+// @param peer_keys Optional table: sender node hex -> 32-byte public key, used for a PKI direct message (channel byte 0, addressed to one node)
+// @return nil for a frame shorter than the header, else { from, to, id, broadcast, hop_limit, hop_start, hops, want_ack, via_mqtt, channel_hash, next_hop, relay_node, duplicate, pki (channel byte 0 to one node), and when decrypted: channel (index; 0 for PKI), pki_ok (opened with the peer key), port, payload, want_response, request_id, text, user = { id, long_name, short_name, hw_model, role, pki, public_key }, position = { lat, lon, alt } }
 // @end
 LUA_FUNCTION(l_mt_decode) {
     size_t len = 0;
@@ -212,7 +298,24 @@ LUA_FUNCTION(l_mt_decode) {
 
     uint8_t plain[mt::kMaxBody];
     mt::Data data;
-    int idx = mt::openFrame(frame, len, h, set.ch, set.count, ctr, plain, data);
+    // Upstream tries PKI first for channel byte 0 on a packet to one node,
+    // then the channels.
+    bool pkiCandidate = h.channel == 0 && h.to != mt::kBroadcast;
+    bool pkiOk = false;
+    if (pkiCandidate && lua_istable(L, 3)) {
+        uint8_t peer[32], key[32];
+        char fromHex[9];
+        snprintf(fromHex, sizeof(fromHex), "%08x", (unsigned)h.from);
+        lua_getfield(L, 3, fromHex);
+        bool have = readKey(L, peer);
+        lua_pop(L, 1);
+        if (have && pkiKey(peer, key)) {
+            pkiOk = mt::openPkiFrame(frame, len, h, key, ccm, plain, data);
+            clean(key, sizeof(key));
+        }
+    }
+    int idx = pkiOk ? -2 : mt::openFrame(frame, len, h, set.ch, set.count, ctr, plain, data);
+    bool opened = idx >= 0 || pkiOk;
 
     lua_createtable(L, 0, 20);
     pushHex32(L, h.from); lua_setfield(L, -2, "from");
@@ -228,18 +331,19 @@ LUA_FUNCTION(l_mt_decode) {
     lua_pushinteger(L, h.relayNode); lua_setfield(L, -2, "relay_node");
     lua_pushboolean(L, g_dedup.seen(h.from, h.id)); lua_setfield(L, -2, "duplicate");
     // Channel byte 0 on a packet for one node is how upstream marks a
-    // PKI direct message, which we cannot open.
-    lua_pushboolean(L, idx < 0 && h.channel == 0 && h.to != mt::kBroadcast);
+    // PKI direct message.
+    lua_pushboolean(L, pkiCandidate && (pkiOk || idx < 0));
     lua_setfield(L, -2, "pki");
 
-    int hops = mt::hopsAway(h, idx >= 0 && data.hasBitfield);
+    int hops = mt::hopsAway(h, opened && data.hasBitfield);
     if (hops >= 0) {
         lua_pushinteger(L, hops);
         lua_setfield(L, -2, "hops");
     }
-    if (idx < 0) return 1;
+    if (!opened) return 1;
 
-    lua_pushinteger(L, idx + 1);              lua_setfield(L, -2, "channel");
+    lua_pushinteger(L, pkiOk ? 0 : idx + 1);  lua_setfield(L, -2, "channel");
+    lua_pushboolean(L, pkiOk);                lua_setfield(L, -2, "pki_ok");
     lua_pushinteger(L, (lua_Integer)data.portnum); lua_setfield(L, -2, "port");
     lua_pushlstring(L, reinterpret_cast<const char*>(data.payload), data.payloadLen);
     lua_setfield(L, -2, "payload");
@@ -262,6 +366,10 @@ LUA_FUNCTION(l_mt_decode) {
             lua_pushinteger(L, (lua_Integer)u.hwModel); lua_setfield(L, -2, "hw_model");
             lua_pushinteger(L, (lua_Integer)u.role);    lua_setfield(L, -2, "role");
             lua_pushboolean(L, u.hasPublicKey);         lua_setfield(L, -2, "pki");
+            if (u.hasPublicKey) {
+                lua_pushlstring(L, reinterpret_cast<const char*>(u.publicKey), 32);
+                lua_setfield(L, -2, "public_key");
+            }
             lua_setfield(L, -2, "user");
         }
     } else if (data.portnum == mt::kPortPosition) {
@@ -284,7 +392,10 @@ LUA_FUNCTION(l_mt_decode) {
 // @brief Build an encrypted Meshtastic frame
 // @description hop_start is set to hop_limit and the Data bitfield is
 // present with ok_to_mqtt clear, so gateways do not publish the packet.
-// @param packet { from = hex, to = hex (default broadcast), id = hex, channel = { name, psk }, port = integer, payload = string, hop_limit = 0..7 (default 3), want_ack = bool, want_response = bool, request_id = hex }
+// With `pki_key` (the recipient's 32-byte public key) and a single
+// recipient the frame is a PKI direct message: channel byte 0, AES-256-CCM
+// under SHA-256 of the X25519 shared secret, as upstream encryptCurve25519().
+// @param packet { from = hex, to = hex (default broadcast), id = hex, channel = { name, psk }, port = integer, payload = string, hop_limit = 0..7 (default 3), want_ack = bool, want_response = bool, request_id = hex, pki_key = 32 bytes }
 // @return Frame bytes, or nil and an error string
 // @example
 // local frame = ez.meshtastic.encode({ from = "a1b2c3d4", id = "00000001",
@@ -322,11 +433,20 @@ LUA_FUNCTION(l_mt_encode) {
     h.wantAck = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
-    ChannelSet set;
-    lua_getfield(L, 1, "channel");
-    ok = readChannel(L, lua_gettop(L), set);
+    uint8_t peer[32];
+    lua_getfield(L, 1, "pki_key");
+    bool pki = !lua_isnil(L, -1);
+    bool keyOk = pki && readKey(L, peer);
     lua_pop(L, 1);
-    if (!ok) return fail("bad channel");
+    if (pki && (!keyOk || h.to == mt::kBroadcast)) return fail("bad pki_key");
+
+    ChannelSet set;
+    if (!pki) {
+        lua_getfield(L, 1, "channel");
+        ok = readChannel(L, lua_gettop(L), set);
+        lua_pop(L, 1);
+        if (!ok) return fail("bad channel");
+    }
 
     mt::Data d;
     lua_getfield(L, 1, "port");
@@ -354,7 +474,18 @@ LUA_FUNCTION(l_mt_encode) {
     d.payload = reinterpret_cast<const uint8_t*>(payload);
     d.payloadLen = payloadLen;
     uint8_t out[mt::kMaxFrame];
-    size_t n = mt::sealFrame(h, set.ch[0], d, ctr, out, sizeof(out));
+    size_t n = 0;
+    if (pki) {
+        uint8_t key[32];
+        if (!pkiKey(peer, key)) {
+            lua_pop(L, 1);
+            return fail("bad pki_key");
+        }
+        n = mt::sealPkiFrame(h, key, esp_random(), d, ccm, out, sizeof(out));
+        clean(key, sizeof(key));
+    } else {
+        n = mt::sealFrame(h, set.ch[0], d, ctr, out, sizeof(out));
+    }
     lua_pop(L, 1);
     if (n == 0) return fail("too long");
     lua_pushlstring(L, reinterpret_cast<const char*>(out), n);
@@ -364,7 +495,7 @@ LUA_FUNCTION(l_mt_encode) {
 // @lua ez.meshtastic.user(info) -> string
 // @brief Build a NODEINFO_APP payload (meshtastic.User)
 // @param info { id = "!hex", long_name = string (max 40 bytes), short_name = string (max 4 bytes) }
-// @return Encoded User message with hw_model PRIVATE_HW and no public key, so peers encrypt direct messages with the channel key
+// @return Encoded User message with hw_model PRIVATE_HW and our Curve25519 public key, so peers send PKI direct messages
 // @end
 LUA_FUNCTION(l_mt_user) {
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -379,9 +510,26 @@ LUA_FUNCTION(l_mt_user) {
     field("long_name", u.longName, sizeof(u.longName));
     field("short_name", u.shortName, 5);
     u.hwModel = 255;  // HardwareModel.PRIVATE_HW
-    uint8_t out[96];
+    if (ensureKeys()) {
+        u.hasPublicKey = true;
+        memcpy(u.publicKey, g_pub, 32);
+    }
+    uint8_t out[160];
     size_t n = mt::buildUser(u, out, sizeof(out));
     lua_pushlstring(L, reinterpret_cast<const char*>(out), n);
+    return 1;
+}
+
+// @lua ez.meshtastic.public_key() -> string
+// @brief Our Meshtastic Curve25519 public key, generated on first use
+// @return 32 bytes, or nil if the key could not be created or saved
+// @end
+LUA_FUNCTION(l_mt_public_key) {
+    if (!ensureKeys()) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushlstring(L, reinterpret_cast<const char*>(g_pub), 32);
     return 1;
 }
 
@@ -431,6 +579,7 @@ static const luaL_Reg meshtastic_funcs[] = {
     {"encode",       l_mt_encode},
     {"user",         l_mt_user},
     {"routing_ack",  l_mt_routing_ack},
+    {"public_key",   l_mt_public_key},
     {"send",         l_mt_send},
     {"reset",        l_mt_reset},
     {nullptr, nullptr}

@@ -11,7 +11,7 @@ local function eq(a, b, what)
 end
 
 local prefs, now, profile = {}, 1000, "meshtastic"
-local sent, events, next_decode = {}, {}, nil
+local sent, events, next_decode, files, keys_seen = {}, {}, nil, {}, nil
 local B64 = { ["AQ=="] = "\1", ["c2VjcmV0c2VjcmV0c2VjcmV0"] = "secretsecretsecret" }
 local B64R = {}
 for k, v in pairs(B64) do B64R[v] = k end
@@ -20,6 +20,11 @@ _G.ez = {
     storage = {
         get_pref = function(k, d) local v = prefs[k]; if v == nil then return d end; return v end,
         set_pref = function(k, v) prefs[k] = v end,
+        write_file = function(p, d) files[p] = d; return true end,
+        read_file = function(p) return files[p] end,
+        exists = function(p) return files[p] ~= nil end,
+        remove = function(p) files[p] = nil; return true end,
+        rename = function(a, b) files[b], files[a] = files[a], nil; return true end,
     },
     system = { millis = function() return now end },
     radio = { get_profile = function() return profile end },
@@ -43,7 +48,9 @@ _G.ez = {
                      region = region, preset = preset, channel = channel }
         end,
         channel_info = function(c) return { hash = 8, key_len = 16, public = c.psk == "\1" } end,
-        decode = function(frame, channels) local p = next_decode; p.channels_seen = channels; return p end,
+        decode = function(frame, channels, keys)
+            local p = next_decode; p.channels_seen = channels; keys_seen = keys; return p
+        end,
         encode = function(p) return "F" end,
         user = function(u) return "U:" .. u.id .. ":" .. u.long_name .. ":" .. u.short_name end,
         routing_ack = function() return "\24\0" end,
@@ -209,6 +216,58 @@ eq(mt.send_text("x", { channel = 9 }), false, 'unknown channel refused')
 profile = "meshcore"
 sent = {}
 eq(mt.send_text("nope"), false, 'refused on MeshCore'); eq(#sent, 0, 'nothing encoded')
+
+-- PKI: a node info with a key is learned and saved; a DM to that node
+-- goes out PKI encrypted, preceded once by our node info to it.
+profile = "meshtastic"
+local K1, K2 = ("k"):rep(32), ("x"):rep(32)
+frame(base({ from = "0b0b0b0b", id = "000000e0", port = 4,
+             user = { id = "!0b0b0b0b", long_name = "Bob", short_name = "BOB", pki = true, public_key = K1 } }))
+local bob
+for _, n in ipairs(mt.nodes()) do if n.id == "0b0b0b0b" then bob = n end end
+eq(bob.key, K1, 'key learned'); eq(bob.pki, true, 'pki flag')
+assert(files[mt.NODES_FILE]:find("0b0b0b0b|BOB|Bob|" .. ("6b"):rep(32), 1, true), 'saved to file')
+-- A different key later is not taken over.
+frame(base({ from = "0b0b0b0b", id = "000000e1", port = 4,
+             user = { id = "!0b0b0b0b", long_name = "Bob", short_name = "BOB", pki = true, public_key = K2 } }))
+eq(bob.key, K1, 'first key wins'); eq(bob.key_mismatch, true, 'mismatch noted')
+eq(keys_seen["0b0b0b0b"], K1, 'decoder gets the peer keys')
+sent = {}
+mt.send_text("secret", { to = "0b0b0b0b" })
+eq(#sent, 2, 'node info to the peer, then the DM')
+eq(sent[1].port, 4, 'node info'); eq(sent[1].to, "0b0b0b0b", 'addressed'); eq(sent[1].want_response, true, 'asks for theirs')
+eq(sent[2].pki_key, K1, 'dm uses PKI'); eq(sent[2].want_ack, true, 'pki dm wants ack')
+eq(mt.messages()[#mt.messages()].pki, true, 'stored as PKI')
+sent = {}
+mt.send_text("again", { to = "0b0b0b0b" })
+eq(#sent, 1, 'node info sent once')
+-- The peer says it lacks our key: node info goes again next time.
+local pdm = mt.messages()[#mt.messages()]
+frame(base({ from = "0b0b0b0b", id = "000000e2", to = "11223344", broadcast = false, port = 5,
+             payload = "\24\35", request_id = pdm.id }))
+eq(pdm.error, 35, 'unknown pubkey nak')
+sent = {}
+mt.send_text("retry", { to = "0b0b0b0b" })
+eq(#sent, 2, 'node info resent after the NAK')
+-- An incoming PKI DM (channel 0) is stored as such and acked on the primary channel.
+sent = {}
+frame(base({ from = "0b0b0b0b", id = "000000e3", to = "11223344", broadcast = false, want_ack = true,
+             channel = 0, pki = true, pki_ok = true, text = "pki hi" }))
+local last = mt.messages()[#mt.messages()]
+eq(last.text, "pki hi", 'pki dm stored'); eq(last.dm, true, 'dm'); eq(last.pki, true, 'pki')
+eq(sent[1].port, 5, 'acked'); eq(sent[1].pki_key, nil, 'ack not PKI'); eq(sent[1].channel.name, "LongFast", 'primary channel')
+-- No key: channel-key DM, labelled as such.
+sent = {}
+mt.send_text("plain", { to = "0a0b0c0d" })
+eq(sent[1].pki_key, nil, 'no key, channel DM'); eq(mt.messages()[#mt.messages()].pki, false, 'not pki')
+-- Saved keys come back after a restart.
+mt.clear()
+eq(#mt.nodes(), 2, 'named nodes reloaded (Alice, Bob)')
+bob = nil
+for _, n in ipairs(mt.nodes()) do if n.id == "0b0b0b0b" then bob = n end end
+eq(bob.key, K1, 'key reloaded'); eq(bob.name, "Bob", 'name reloaded'); eq(bob.heard_ms, 0, 'not heard since boot')
+mt.clear({ saved = true })
+eq(#mt.nodes(), 0, 'saved nodes forgotten'); eq(files[mt.NODES_FILE], nil, 'file removed')
 
 -- Message list is capped.
 profile = "meshtastic"

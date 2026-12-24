@@ -289,7 +289,11 @@ bool parseUser(const uint8_t* buf, size_t len, User& out) {
             case 3: if (f.wire != 2) return false; copyStr(out.shortName, sizeof(out.shortName), f); break;
             case 5: if (f.wire != 0) return false; out.hwModel = (uint32_t)f.value; break;
             case 7: if (f.wire != 0) return false; out.role = (uint32_t)f.value; break;
-            case 8: if (f.wire != 2) return false; out.hasPublicKey = f.bytesLen == 32; break;
+            case 8:
+                if (f.wire != 2) return false;
+                out.hasPublicKey = f.bytesLen == 32;
+                if (out.hasPublicKey) memcpy(out.publicKey, f.bytes, 32);
+                break;
             default: break;
         }
     }
@@ -303,6 +307,7 @@ size_t buildUser(const User& u, uint8_t* out, size_t cap) {
     w.tagBytes(3, reinterpret_cast<const uint8_t*>(u.shortName), strlen(u.shortName));
     if (u.hwModel) w.tagVarint(5, u.hwModel);
     if (u.role) w.tagVarint(7, u.role);
+    if (u.hasPublicKey) w.tagBytes(8, u.publicKey, 32);
     return w.ok ? w.n : 0;
 }
 
@@ -368,6 +373,47 @@ size_t sealFrame(Header h, const Channel& ch, const Data& data, CtrFn ctr,
         if (!ctr || !ctr(ch.key, ch.keyLen, iv, out + kHeaderLen, out + kHeaderLen, bodyLen)) return 0;
     }
     return kHeaderLen + bodyLen;
+}
+
+void pkiNonce(uint32_t packetId, uint32_t from, uint32_t extraNonce, uint8_t out[13]) {
+    for (int i = 0; i < 4; i++) {
+        out[i] = (uint8_t)(packetId >> (8 * i));
+        out[4 + i] = (uint8_t)(extraNonce >> (8 * i));
+        out[8 + i] = (uint8_t)(from >> (8 * i));
+    }
+    out[12] = 0;
+}
+
+size_t sealPkiFrame(Header h, const uint8_t key[32], uint32_t extraNonce, const Data& data,
+                    CcmFn ccm, uint8_t* out, size_t cap) {
+    if (!ccm || !key || cap < kHeaderLen + kPkiOverhead) return 0;
+    if (cap > kMaxFrame) cap = kMaxFrame;
+    uint8_t plain[kMaxBody];
+    size_t n = buildData(data, plain, cap - kHeaderLen - kPkiOverhead);
+    if (n == 0) return 0;
+    h.channel = 0;
+    writeHeader(h, out);
+    uint8_t nonce13[13];
+    pkiNonce(h.id, h.from, extraNonce, nonce13);
+    uint8_t* body = out + kHeaderLen;
+    if (!ccm(true, key, nonce13, plain, n, body, body + n)) return 0;
+    for (int i = 0; i < 4; i++) body[n + 8 + i] = (uint8_t)(extraNonce >> (8 * i));
+    return kHeaderLen + n + kPkiOverhead;
+}
+
+bool openPkiFrame(const uint8_t* frame, size_t len, const Header& h, const uint8_t key[32],
+                  CcmFn ccm, uint8_t* plain, Data& data) {
+    if (!frame || !ccm || !key || h.channel != 0) return false;
+    if (len > kMaxFrame || len <= kHeaderLen + kPkiOverhead) return false;
+    const uint8_t* body = frame + kHeaderLen;
+    size_t n = len - kHeaderLen - kPkiOverhead;
+    uint8_t tag[8];
+    memcpy(tag, body + n, 8);
+    uint32_t extra = rd32(body + n + 8);
+    uint8_t nonce13[13];
+    pkiNonce(h.id, h.from, extra, nonce13);
+    if (!ccm(false, key, nonce13, body, n, plain, tag)) return false;
+    return parseData(plain, n, data);
 }
 
 bool Dedup::seen(uint32_t from, uint32_t id) {

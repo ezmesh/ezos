@@ -40,6 +40,13 @@ local function note(text)
         ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 end
 
+-- Routing errors a refused direct message can come back with.
+local REFUSED = {
+    [mt.ERR_NO_CHANNEL] = "needs public key",
+    [mt.ERR_PKI_FAILED] = "key mismatch, try again",
+    [mt.ERR_PKI_UNKNOWN_PUBKEY] = "node lacked our key, try again",
+}
+
 local function signal(item)
     local parts = {}
     if item.hops then parts[#parts + 1] = item.hops == 0 and "direct" or (item.hops .. " hops") end
@@ -119,11 +126,13 @@ function Screen:build(state)
     end
     for i = #messages, math.max(1, #messages - SHOWN_MESSAGES + 1), -1 do
         local m = messages[i]
-        local sub = (m.dm and "Direct" or m.channel)
+        local sub = m.channel
+        if m.dm then sub = m.pki and "Direct (PKI)" or "Direct (channel key)" end
         if m.status == "delivered" then
             sub = sub .. " | delivered"
         elseif m.status == "rejected" then
-            sub = sub .. (m.error == 6 and " | refused (needs public key)" or " | refused")
+            local why = REFUSED[m.error]
+            sub = sub .. " | refused" .. (why and (" (" .. why .. ")") or "")
         end
         local sig = signal(m)
         if sig ~= "" then sub = sub .. " | " .. sig end
@@ -185,10 +194,10 @@ function Screen:build(state)
     local st = mt.stats()
     c[#c + 1] = note(string.format(
         "Frames %d, decoded %d, duplicates %d, not readable %d, sent %d. " ..
-        "Direct messages from nodes that use public-key encryption cannot be read.",
+        "A direct message is readable once the sender's node info (its key) was heard.",
         st.frames, st.decoded, st.duplicates, st.undecoded, st.sent))
-    c[#c + 1] = ui.list_item({ title = "Clear", subtitle = "Forget messages and nodes",
-        on_press = function() mt.clear(); self:set_state({ message = nil }) end })
+    c[#c + 1] = ui.list_item({ title = "Clear", subtitle = "Forget messages, nodes and saved keys",
+        on_press = function() mt.clear({ saved = true }); self:set_state({ message = nil }) end })
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Meshtastic", { back = true }),

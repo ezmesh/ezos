@@ -12,8 +12,9 @@
 // Written against meshtastic/firmware eaaaa1b and meshtastic/protobufs
 // 7369328; each function names the upstream code it mirrors.
 //
-// Not implemented: PKI direct messages (Curve25519 + AES-CCM, header
-// channel byte 0), AEAD channels (use_aead), and rebroadcasting. ezOS is
+// PKI direct messages (Curve25519 + AES-CCM, header channel byte 0) are
+// framed here; the X25519 step and the key store live in the binding.
+// Not implemented: AEAD channels (use_aead) and rebroadcasting. ezOS is
 // an end node on a Meshtastic mesh: it never repeats a packet.
 
 #include <cstddef>
@@ -158,6 +159,7 @@ struct User {
     uint32_t hwModel = 0;
     uint32_t role = 0;
     bool hasPublicKey = false; // sender can take PKI direct messages
+    uint8_t publicKey[32] = {0};  // User.public_key (field 8), X25519
 };
 bool parseUser(const uint8_t* buf, size_t len, User& out);
 size_t buildUser(const User& u, uint8_t* out, size_t cap);
@@ -193,6 +195,34 @@ int openFrame(const uint8_t* frame, size_t len, const Header& h,
 // Returns the frame length, 0 if it does not fit or the cipher failed.
 size_t sealFrame(Header h, const Channel& ch, const Data& data, CtrFn ctr,
                  uint8_t* out, size_t cap);
+
+// ---- PKI direct messages ----
+
+// MESHTASTIC_PKC_OVERHEAD: 8-byte CCM tag + 4-byte extra nonce after the
+// ciphertext.
+constexpr size_t kPkiOverhead = 12;
+
+// CryptoEngine::initNonce(from, id, extraNonce), first 13 bytes (the CCM
+// nonce): [packet id:4 LE][extra nonce:4 LE][from:4 LE][0].
+void pkiNonce(uint32_t packetId, uint32_t from, uint32_t extraNonce, uint8_t out[13]);
+
+// AES-256-CCM with a 13-byte nonce, 8-byte tag and no associated data
+// (aes_ccm_ae / aes_ccm_ad in upstream). encrypt: in -> out plus tag.
+// decrypt: in + tag -> out, false when the tag does not verify. in and
+// out do not alias.
+typedef bool (*CcmFn)(bool encrypt, const uint8_t key[32], const uint8_t nonce[13],
+                      const uint8_t* in, size_t len, uint8_t* out, uint8_t tag[8]);
+
+// encryptCurve25519(): header with channel byte 0, then
+// Data encrypted under `key` (SHA-256 of the X25519 shared secret), the
+// tag and `extraNonce` (LE). Returns the frame length, 0 on failure.
+size_t sealPkiFrame(Header h, const uint8_t key[32], uint32_t extraNonce, const Data& data,
+                    CcmFn ccm, uint8_t* out, size_t cap);
+
+// decryptCurve25519() + the Data parse in Router::perhapsDecode(). `plain`
+// needs kMaxBody bytes; data.payload points into it.
+bool openPkiFrame(const uint8_t* frame, size_t len, const Header& h, const uint8_t key[32],
+                  CcmFn ccm, uint8_t* plain, Data& data);
 
 // ---- Duplicates ----
 

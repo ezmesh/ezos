@@ -19,22 +19,46 @@ modulation are restored.
 The frequency is worked out the way Meshtastic does it, from the
 region, the preset and the name of the primary channel. Received
 messages appear under Messages, heard nodes under Nodes with their
-name, hop count and signal strength. Everything is kept in memory only
-and is gone after a restart.
+name, hop count and signal strength. Messages are kept in memory only
+and are gone after a restart. Node names and keys (see Direct messages)
+are saved.
 
 ## Send a message
 
 - "Send to <channel>" sends to everyone on the primary channel. On the
   default channel that is every Meshtastic user in range.
 - Select a node or a received message to send a direct message to that
-  node. Current Meshtastic firmware (2.5 and later) refuses these: see
-  Limits.
+  node. See Direct messages below.
 
 Messages are limited to 200 characters. Nothing is transmitted until
 you send a message: ezOS does not announce itself, does not repeat
 other nodes' packets and does not report its position. Before your
 first message, and every three hours after, it sends its name once so
 others see who is writing.
+
+## Direct messages
+
+Meshtastic encrypts direct messages with the two nodes' public keys,
+so a direct message needs each side to have heard the other's node
+info first. ezOS has its own Meshtastic key, made the first time it is
+needed, and includes it in the node info it sends.
+
+- A node's key is learned from its node info. A node that has not sent
+  one yet shows no key; ask the other person to send a message on the
+  channel, or wait for their next node info.
+- Before the first direct message to a node, ezOS sends its node info
+  to that node and asks for theirs.
+- A direct message shows "Direct (PKI)" when it was encrypted with the
+  keys, and "Direct (channel key)" when the node's key is unknown and
+  the channel key was used instead. Meshtastic 2.5 and later refuses
+  channel-key direct messages; other ezOS devices and older Meshtastic
+  firmware accept them.
+- A sent direct message shows "delivered" when the node acknowledges
+  it, or "refused" with the reason. "node lacked our key, try again"
+  means ezOS sends its node info again before your next message.
+- The first key heard for a node is kept. If a node later shows up
+  with a different key (for example after a factory reset), press
+  Clear in Tools -> Meshtastic to forget saved nodes and keys.
 
 ## Channels
 
@@ -46,17 +70,9 @@ Select a secondary channel to remove it.
 
 ## Limits
 
-- Direct messages only work with old Meshtastic firmware. Since 2.5,
-  Meshtastic sends direct messages with public-key encryption, which
-  ezOS does not support yet. A current node will not send a direct
-  message to ezOS at all (its app reports a missing public key), and it
-  refuses the direct messages ezOS sends, which are encrypted with the
-  channel key. The message then shows "refused (needs public key)".
-  Use the channel instead.
 - Text, node names and positions are decoded. Telemetry, waypoints,
   traceroute and other message types are ignored.
-- Direct messages you send show "delivered" when the node acknowledges
-  them. Channel messages have no delivery report.
+- Channel messages have no delivery report.
 - Characters outside plain ASCII, including emoji, show as "?".
 - Only one frequency is monitored. A mesh that uses a custom frequency
   or a different primary channel name is on another slot.

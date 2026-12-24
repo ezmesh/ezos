@@ -2027,16 +2027,30 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
     ids are 8-digit hex strings because `lua_Integer` is 32-bit;
     `send` only queues under the Meshtastic profile). AES-CTR is
     `ezcrypto::aesCtr` (ECB keystream, 16 or 32-byte keys).
-  - `services/meshtastic`: subscribes `radio/raw_rx`; RAM-only node list
-    (64) and message ring (100), all peer strings through
-    `util.chat_ascii`; `send_text(text, {channel, to})`. End-node policy:
-    never rebroadcasts, no MQTT (`ok_to_mqtt` clear), no position, no
-    periodic node info (one NODEINFO before the first text and every
-    3 h), ACKs only packets addressed to us with `want_ack`, answers
-    node info requests at most every 5 min per peer. We advertise no
-    public key, so peers send us DMs under the channel key.
-  - Not done: PKI DMs (header channel 0, counted as not readable), AEAD
-    channels, rebroadcast / router roles, delivery reports, telemetry.
+  - `services/meshtastic`: subscribes `radio/raw_rx`; node list (64,
+    named/keyed nodes saved to `/fs/mt_nodes.txt` as
+    `id|short|long|key hex`) and RAM message ring (100), all peer
+    strings through `util.chat_ascii`; `send_text(text, {channel, to})`.
+    End-node policy: never rebroadcasts, no MQTT (`ok_to_mqtt` clear), no
+    position, no periodic node info (one NODEINFO before the first text
+    and every 3 h), ACKs only packets addressed to us with `want_ack`
+    (on the primary channel for PKI packets, as upstream), answers node
+    info requests at most every 5 min per peer.
+  - PKI DMs (stock 2.5+ refuses channel-key text DMs, "Rejecting legacy
+    DM"): our Curve25519 pair is generated on first use in C++ and kept
+    in NVS `meshcore`/`mt_x25519` (wiped with the identity on factory
+    reset; not covered by the identity passphrase wrap); the private key
+    never reaches Lua. `ez.meshtastic.user()` advertises the public key,
+    `decode(frame, channels, peer_keys)` opens channel-0 DMs to one node,
+    `encode{pki_key=}` seals them: key = SHA-256(X25519), AES-256-CCM,
+    13-byte nonce `[id LE][extra nonce LE][from LE][0]`, body
+    `ct || tag:8 || extra nonce:4` (`mt::sealPkiFrame` /
+    `openPkiFrame`, `ezcrypto::aesCcm8`). Peer keys: first key wins, a
+    differing later key only sets `key_mismatch`. A DM uses PKI when the
+    peer key is known (our NODEINFO goes to the peer first, with
+    `want_response`), else the channel key (ezOS peers, old firmware).
+    Routing NAKs 34/35 re-arm that NODEINFO.
+  - Not done: AEAD channels, rebroadcast / router roles, telemetry.
   - Tests: `sh tools/tests/meshtastic/run.sh` (profile gate, C++
     known-answer vectors with libcrypto, Python reference
     `tools/meshtastic/mt_wire.py`), `tools/tests/meshtastic_service.lua`,

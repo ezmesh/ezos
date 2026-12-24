@@ -8,6 +8,7 @@
 #include "mesh/meshtastic_wire.h"
 
 #include <openssl/evp.h>
+#include <openssl/sha.h>
 
 #include <cmath>
 #include <cstdio>
@@ -305,7 +306,118 @@ static void testDedup() {
     CHECK(!dd.seen(9, 1063));
 }
 
+// AES-256-CCM, 13-byte nonce, 8-byte tag, as mt::CcmFn.
+static bool ccm(bool encrypt, const uint8_t key[32], const uint8_t nonce[13],
+                const uint8_t* in, size_t len, uint8_t* out, uint8_t tag[8]) {
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    int n = 0;
+    bool ok = (encrypt ? EVP_EncryptInit_ex(ctx, EVP_aes_256_ccm(), nullptr, nullptr, nullptr)
+                       : EVP_DecryptInit_ex(ctx, EVP_aes_256_ccm(), nullptr, nullptr, nullptr)) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_CCM_SET_IVLEN, 13, nullptr) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_CCM_SET_TAG, 8, encrypt ? nullptr : tag) == 1;
+    if (ok && encrypt) {
+        ok = EVP_EncryptInit_ex(ctx, nullptr, nullptr, key, nonce) == 1 &&
+             EVP_EncryptUpdate(ctx, nullptr, &n, nullptr, (int)len) == 1 &&
+             EVP_EncryptUpdate(ctx, out, &n, in, (int)len) == 1 &&
+             EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_CCM_GET_TAG, 8, tag) == 1;
+    } else if (ok) {
+        ok = EVP_DecryptInit_ex(ctx, nullptr, nullptr, key, nonce) == 1 &&
+             EVP_DecryptUpdate(ctx, nullptr, &n, nullptr, (int)len) == 1 &&
+             EVP_DecryptUpdate(ctx, out, &n, in, (int)len) == 1;
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
+// SHA-256(X25519(priv, pub)): the key CryptoEngine derives for a peer.
+static bool pkiKey(const std::vector<uint8_t>& priv, const std::vector<uint8_t>& pub, uint8_t out[32]) {
+    EVP_PKEY* a = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, priv.data(), 32);
+    EVP_PKEY* b = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, pub.data(), 32);
+    EVP_PKEY_CTX* c = EVP_PKEY_CTX_new(a, nullptr);
+    uint8_t shared[32];
+    size_t n = 32;
+    bool ok = a && b && c && EVP_PKEY_derive_init(c) == 1 && EVP_PKEY_derive_set_peer(c, b) == 1 &&
+              EVP_PKEY_derive(c, shared, &n) == 1 && n == 32;
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(a);
+    EVP_PKEY_free(b);
+    if (ok) SHA256(shared, 32, out);
+    return ok;
+}
+
+// test_PKC() in meshtastic/firmware test/test_crypto/test_main.cpp: a
+// captured PKI frame from node 0x0929, packet 0x13b2d662.
+static void testPki() {
+    std::vector<uint8_t> frame = hex("8c646d7a2909000062d6b2136b00000040df24abfcc30a17a3d9046726099e796a1c036a792b");
+    std::vector<uint8_t> pub = hex("db18fc50eea47f00251cb784819a3cf5fc361882597f589f0d7ff820e8064457");
+    std::vector<uint8_t> priv = hex("a00330633e63522f8a4d81ec6d9d1e6617f6c8ffd3a4c698229537d44e522277");
+    uint8_t key[32];
+    CHECK(pkiKey(priv, pub, key));
+    CHECK(memcmp(key, hex("777b1545c9d6f9a2").data(), 8) == 0);
+
+    uint8_t n13[13];
+    mt::pkiNonce(0x13b2d662, 0x0929, 0x2b796a03, n13);
+    CHECK(memcmp(n13, hex("62d6b213036a792b2909000000").data(), 13) == 0);
+
+    mt::Header h;
+    CHECK(mt::parseHeader(frame.data(), frame.size(), h));
+    CHECK(h.from == 0x0929 && h.id == 0x13b2d662 && h.channel == 0);
+    uint8_t plain[mt::kMaxBody];
+    mt::Data d;
+    CHECK(mt::openPkiFrame(frame.data(), frame.size(), h, key, ccm, plain, d));
+    CHECK(memcmp(plain, hex("08011204746573744800").data(), 10) == 0);
+    CHECK(d.portnum == mt::kPortText && d.payloadLen == 4 && memcmp(d.payload, "test", 4) == 0);
+
+    // Re-seal with the captured extra nonce: byte-exact. Upstream's Data
+    // also carried bitfield 0 (the trailing 48 00).
+    uint8_t out[mt::kMaxFrame];
+    mt::Data d2 = d;
+    d2.hasBitfield = true;
+    size_t len = mt::sealPkiFrame(h, key, 0x2b796a03, d2, ccm, out, sizeof(out));
+    CHECK(len == frame.size() && memcmp(out + 16, frame.data() + 16, frame.size() - 16) == 0);
+
+    // Tampering, a wrong key and a non-zero channel byte are refused.
+    frame[20] ^= 1;
+    CHECK(!mt::openPkiFrame(frame.data(), frame.size(), h, key, ccm, plain, d));
+    frame[20] ^= 1;
+    key[0] ^= 1;
+    CHECK(!mt::openPkiFrame(frame.data(), frame.size(), h, key, ccm, plain, d));
+    key[0] ^= 1;
+    mt::Header h2 = h;
+    h2.channel = 8;
+    CHECK(!mt::openPkiFrame(frame.data(), frame.size(), h2, key, ccm, plain, d));
+    CHECK(!mt::openPkiFrame(frame.data(), 16 + 12, h, key, ccm, plain, d));
+
+    // test_DH25519 vectors (shared secret before hashing).
+    const char* dh[][3] = {
+        {"504a36999f489cd2fdbc08baff3d88fa00569ba986cba22548ffde80f9806829",
+         "c8a9d5a91091ad851c668b0736c1c9a02936c0d3ad62670858088047ba057475",
+         "436a2c040cf45fea9b29a0cb81b1f41458f863d0d61b453d0a982720d6d61320"},
+        {"63aa40c6e38346c5caf23a6df0a5e6c80889a08647e551b3563449befcfc9733",
+         "d85d8c061a50804ac488ad774ac716c3f5ba714b2712e048491379a500211958",
+         "279df67a7c4611db4708a0e8282b195e5ac0ed6f4b2f292c6fbd0acac30d1332"},
+    };
+    for (auto& v : dh) {
+        uint8_t k[32], want[32];
+        CHECK(pkiKey(hex(v[1]), hex(v[0]), k));
+        SHA256(hex(v[2]).data(), 32, want);
+        CHECK(memcmp(k, want, 32) == 0);
+    }
+
+    // User.public_key round trip.
+    mt::User u;
+    strcpy(u.id, "!11223344");
+    u.hasPublicKey = true;
+    memcpy(u.publicKey, pub.data(), 32);
+    uint8_t ub[128];
+    size_t un = mt::buildUser(u, ub, sizeof(ub));
+    mt::User back;
+    CHECK(un > 0 && mt::parseUser(ub, un, back) && back.hasPublicKey &&
+          memcmp(back.publicKey, pub.data(), 32) == 0);
+}
+
 int main() {
+    testPki();
     testSlots();
     testHeader();
     testKeys();
