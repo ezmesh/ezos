@@ -12,7 +12,7 @@ local sheet      = require("screens.dialog.sheet")
 
 -- Drawn as a sheet over the caller (see screens.dialog.sheet), so the
 -- screen manager must not draw its own top bar over the backdrop.
-local M = { title = "Confirm", fullscreen = true }
+local M = { title = "Confirm", fullscreen = true, no_restore = true }
 
 local DESTRUCTIVE = {
     delete = true, remove = true, forget = true, discard = true,

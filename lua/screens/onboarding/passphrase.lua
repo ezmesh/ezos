@@ -13,7 +13,7 @@
 local ui   = require("ezui")
 local lock = require("services.identity_lock")
 
-local Passphrase = { title = "Passphrase" }
+local Passphrase = { title = "Passphrase", no_restore = true }
 
 local FAIL_BACKOFF_MS = { 1000, 2000, 4000, 8000, 16000, 32000, 60000 }
 

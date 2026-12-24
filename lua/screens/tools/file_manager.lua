@@ -843,6 +843,20 @@ local function clear_preview()
     preview_loading = false
 end
 
+-- UI restore hooks (services.ui_restore, issue #384): the open
+-- directory. The focused row comes back from the saved focus index.
+function FileMgr.save_state(inst)
+    local p = inst._state and inst._state.path
+    if type(p) == "string" then return { path = p } end
+    return nil
+end
+
+function FileMgr.restore_state(inst, t)
+    if type(t.path) == "string" and t.path:sub(-1) == "/" and ez.storage.exists(t.path) then
+        inst:set_state({ path = t.path })
+    end
+end
+
 function FileMgr:on_enter()
     -- Restore the user's last-used view layout. Pref is read once on
     -- entry so the rebuild that follows a Tab-switch or directory

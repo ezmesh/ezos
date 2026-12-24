@@ -627,6 +627,24 @@ function Menu:_remember()
 end
 
 function Menu:on_leave() self:_remember() end
+
+-- UI restore hooks (services.ui_restore, issue #384): the active tab
+-- and the per-tab row memory. The focused row itself is restored by
+-- the service from the saved focus index.
+function Menu.save_state(inst)
+    local tabs = {}
+    for i, p in pairs(tab_positions()) do
+        if type(i) == "number" then tabs[i] = { focus = p.focus, scroll = p.scroll } end
+    end
+    return { tab_idx = (inst._state and inst._state.tab_idx) or 1, tabs = tabs }
+end
+
+function Menu.restore_state(inst, t)
+    local idx = tonumber(t.tab_idx) or 1
+    if idx < 1 or idx > #CATEGORIES then idx = 1 end
+    transient.save(MENU_STATE_KEY, { tab_idx = idx, tabs = type(t.tabs) == "table" and t.tabs or {} })
+    inst:set_state({ tab_idx = idx, scroll = 0 })
+end
 -- on_exit is defined below; it cleans up touch subscriptions in
 -- addition to remembering the selected tab.
 

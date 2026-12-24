@@ -15,7 +15,7 @@ local PATH = "screens.onboarding.power"
 -- the saver, then performance.
 local ORDER = { "balanced", "saver", "performance" }
 
-local Power = { title = "Power" }
+local Power = { title = "Power", no_restore = true }
 
 function Power:build(state)
     local rows = {

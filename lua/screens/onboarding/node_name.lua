@@ -11,7 +11,7 @@ local M  = require("screens.onboarding")
 local PATH = "screens.onboarding.node_name"
 local MAX_LEN = 32
 
-local NodeName = { title = "Node name" }
+local NodeName = { title = "Node name", no_restore = true }
 
 function NodeName.initial_state()
     local current = (ez.mesh and ez.mesh.get_node_name and ez.mesh.get_node_name()) or ""

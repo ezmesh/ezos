@@ -28,6 +28,27 @@ LoRa is non-zero. Per-contact overrides aren't here yet -- they
 would naturally live on the contact's detail screen alongside the
 notification mute toggle.
 
+## Restore screens after a crash
+
+Default on. After a crash, a watchdog reset or a brownout, the device
+reopens the screens you had open at once: the menu tab, the focused
+row, the open folder, the map view, the reader position and unsent
+chat drafts. If the restored screens crash again within about 10
+seconds, the next start goes to the Desktop.
+
+After the power switch, the reset button or a flat battery, the
+device starts on the Desktop with a "Resume: ..." card. Open it to
+get the screens back (without drafts). The card goes away when you
+open something else, or after 10 minutes.
+
+A restart from the menu, an update, Power off and the first boot
+after new firmware start on the Desktop with no card.
+
+The list of screens is a small file in flash (`/fs/ui_state.txt`).
+Drafts and other typed text are kept only in RAM that survives a
+crash, never in flash, so they are gone once power is cut. Turning the
+toggle off clears both.
+
 ## Delivery acks
 
 DMs use MeshCore's protocol-level ACK to confirm delivery; that is

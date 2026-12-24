@@ -694,6 +694,18 @@ function DMConversation:menu()
     return items
 end
 
+-- UI restore hooks (services.ui_restore, issue #384): the unsent
+-- draft. Draft hooks keep it in RTC memory only, never in flash.
+function DMConversation.save_draft(inst)
+    local d = inst._state and inst._state.input
+    if type(d) == "string" and d ~= "" then return { input = d:sub(1, 400) } end
+    return nil
+end
+
+function DMConversation.restore_draft(inst, t)
+    if type(t.input) == "string" then inst:set_state({ input = t.input }) end
+end
+
 function DMConversation:on_enter()
     local key = self._state.contact_key or ""
     dm_svc.mark_read(key)

@@ -756,10 +756,20 @@ local function boot_sequence()
     -- push the wizard on top of the desktop. The wizard pops itself
     -- after the done step so the user lands directly on the desktop.
     local onboarding = require("screens.onboarding")
-    if not onboarding.is_onboarded() then
+    local onboarded = onboarding.is_onboarded()
+    if not onboarded then
         ez.log("[Boot] First run — entering onboarding wizard")
         onboarding.start()
     end
+
+    -- UI restore (issue #384): decide now, before anything else is
+    -- pushed, whether the last session ended unexpectedly. Never while
+    -- onboarding is open. The snapshot is deleted when the answer is no.
+    local ui_restore = require("services.ui_restore")
+    local restore_snapshot, restore_mode, restore_why = ui_restore.check_boot({ onboarding = not onboarded })
+    ez.log("[Boot] UI restore: " .. tostring(restore_mode) .. " (" .. tostring(restore_why) .. ")")
+    -- After a power cut the Desktop offers a resume card instead.
+    if restore_mode ~= "restore" then restore_snapshot = nil end
 
     -- Start the framework main loop. Honour the saved theme so the
     -- choice made in the wizard (or Settings → Display) survives a
@@ -767,6 +777,14 @@ local function boot_sequence()
     local theme_name = ez.storage.get_pref("theme", "dark")
     if theme_name ~= "dark" and theme_name ~= "light" then theme_name = "dark" end
     ui.start({ theme = theme_name })
+
+    -- With a locked identity the restore waits for the passphrase, so
+    -- restored screens never open (or run on_enter) before unlock.
+    local identity_locked = ez.identity and ez.identity.is_locked and ez.identity.is_locked()
+    if restore_snapshot and not identity_locked then
+        ui_restore.restore(restore_snapshot)
+        restore_snapshot = nil
+    end
 
     -- Identity lock (issue #118): if the device booted with a wrapped
     -- private key, push the unlock screen on top of whatever else is
@@ -791,6 +809,15 @@ local function boot_sequence()
                 -- screen so the desktop / onboarding wizard shows.
                 screen_mod.pop()
                 ez.log("[Boot] Identity unlocked")
+                -- Restore only onto a bare Desktop: if something
+                -- (the session lockscreen) sits above it, leave it be.
+                if restore_snapshot and screen_mod.depth() == 1 then
+                    local snap = restore_snapshot
+                    restore_snapshot = nil
+                    spawn(function() ui_restore.restore(snap) end)
+                else
+                    restore_snapshot = nil
+                end
                 -- Kick a fresh ADVERT so the mesh re-announces us.
                 if ez.mesh and ez.mesh.send_announce then
                     ez.mesh.send_announce()

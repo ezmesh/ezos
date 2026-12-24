@@ -92,6 +92,7 @@ jobs:
           (cd "$LUA_SRC" && cc -O2 -DLUA_32BITS=1 -o "$GITHUB_WORKSPACE/tools/bin/lua32" \
               lua.c $(ls l*.c | grep -vE '^(lua|luac)\.c$') -lm)
           tools/bin/lua32 tools/tests/calculator.lua
+          tools/bin/lua32 tools/tests/ui_restore.lua
           tools/bin/lua32 tools/tests/sos.lua
           tools/bin/lua32 tools/tests/clock.lua
           tools/bin/lua32 tools/tests/battery_log.lua
