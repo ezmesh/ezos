@@ -124,6 +124,7 @@ end
 --- Encode plain data (strings, finite numbers, booleans, nested tables
 --- with string/number keys) as a Lua literal. Returns nil for anything
 --- else, or when the result is longer than max_bytes.
+--- @function encode(v, max_bytes)
 function M.encode(v, max_bytes)
     local out = {}
     if not enc(v, out, 0) then return nil end
@@ -134,6 +135,7 @@ end
 
 --- Decode a literal produced by encode(). Runs in an empty environment,
 --- so the text can only build tables.
+--- @function decode(s)
 function M.decode(s)
     if type(s) ~= "string" or s == "" then return nil end
     local fn = load("return " .. s, "=ui_state", "t", {})
@@ -151,6 +153,7 @@ end
 local _names = setmetatable({}, { __mode = "k" })
 
 --- Find the require() name of a screen def by searching package.loaded.
+--- @function module_name(def)
 function M.module_name(def)
     if type(def) ~= "table" then return nil end
     local n = _names[def]
@@ -167,6 +170,7 @@ end
 
 --- Called by screen.create: copy of the start state as encoded text,
 --- or false when it can't be restored.
+--- @function capture_args(initial)
 function M.capture_args(initial)
     if initial == nil then return "{}" end
     return M.encode(initial, M.MAX_ARGS_BYTES) or false
@@ -174,6 +178,7 @@ end
 
 --- Build the snapshot for a stack (array of screen instances).
 --- Returns the entry list and a parallel table of encoded drafts.
+--- @function snapshot(stack, top_focus)
 function M.snapshot(stack, top_focus)
     local list, drafts = {}, {}
     for i = 2, math.min(#stack, M.MAX_DEPTH + 1) do
@@ -206,12 +211,14 @@ function M.snapshot(stack, top_focus)
 end
 
 --- Flash text for an entry list.
+--- @function serialise(list, fw)
 function M.serialise(list, fw)
     return M.encode({ v = M.VERSION, fw = fw or "", st = list })
 end
 
 --- RTC text: drafts plus the crash-loop flag. Drops drafts from the
 --- top until it fits the stash.
+--- @function serialise_rtc(drafts, restoring)
 function M.serialise_rtc(drafts, restoring)
     local d = {}
     for k, v in pairs(drafts or {}) do d[k] = v end
@@ -226,6 +233,7 @@ function M.serialise_rtc(drafts, restoring)
 end
 
 --- Parse a flash snapshot. Returns the table or nil.
+--- @function parse(text)
 function M.parse(text)
     local t = M.decode(text)
     if type(t) ~= "table" or t.v ~= M.VERSION or type(t.st) ~= "table" then
@@ -242,6 +250,7 @@ local function parse_rtc(text)
 end
 
 --- Pure boot decision. Returns ("restore" | "offer" | nil, why).
+--- @function decide(o)
 function M.decide(o)
     if o.pref == "0" then return nil, "disabled" end
     local crash, power = M.CRASH[o.reason or ""], M.POWER[o.reason or ""]
@@ -259,6 +268,7 @@ function M.decide(o)
 end
 
 --- Text for the Desktop resume card, e.g. "Resume: Menu > #Public".
+--- @function label(list)
 function M.label(list)
     local names = {}
     for _, e in ipairs(list or {}) do
@@ -315,6 +325,7 @@ local function flash_write(text)
 end
 
 --- Drop the resume offer and everything saved.
+--- @function clear()
 function M.clear()
     _due = nil
     _offer = nil
@@ -326,6 +337,7 @@ function M.clear()
 end
 
 --- The stack changed (push / pop / replace). `inst` is a pushed screen.
+--- @function note_stack(inst)
 function M.note_stack(inst)
     -- Opening anything else while the resume card is up drops the offer.
     if _offer and inst and not (inst._def and inst._def.no_restore) then
@@ -336,12 +348,14 @@ function M.note_stack(inst)
 end
 
 --- Some screen state may have changed (set_state, key input).
+--- @function note_state()
 function M.note_state()
     if _due then return end
     schedule(M.STATE_DEBOUNCE_MS)
 end
 
 --- Store the snapshot now; each store is written only when it changed.
+--- @function write_now(stack, top_focus)
 function M.write_now(stack, top_focus)
     _due = nil
     if not enabled() or _offer then return false end
@@ -352,6 +366,7 @@ function M.write_now(stack, top_focus)
 end
 
 --- Called every main-loop pass by ezui.screen. Cheap when idle.
+--- @function tick(now, stack, top_focus)
 function M.tick(now, stack, top_focus)
     _stack, _focus = stack, top_focus
     if _offer and now >= _offer.until_ms then
@@ -372,6 +387,7 @@ end
 -- ---------------------------------------------------------------------
 
 --- Called by ezui.screen after each flushed frame.
+--- @function on_frame(now)
 function M.on_frame(now)
     if not _guard then return end
     if not _guard.drawn then _guard.drawn = true; _guard.at = now end
@@ -382,10 +398,12 @@ function M.on_frame(now)
     end
 end
 
+--- @function guard_active()
 function M.guard_active() return _guard ~= nil end
 
 --- Read what was saved and decide. Returns (saved, mode, why) where
 --- mode is "restore" (do it now) or "offer" (resume card); nil clears.
+--- @function check_boot(opts)
 function M.check_boot(opts)
     opts = opts or {}
     if ez.storage.exists(M.OLD_MARK) then ez.storage.remove(M.OLD_MARK) end
@@ -418,11 +436,13 @@ function M.check_boot(opts)
 end
 
 --- Resume card text, or nil when there is no offer.
+--- @function offer_label()
 function M.offer_label()
     return _offer and M.label(_offer.saved.st) or nil
 end
 
 --- Open the offered screens (Desktop resume card). Returns the count.
+--- @function resume()
 function M.resume()
     if not _offer then return 0 end
     local saved = _offer.saved
@@ -437,6 +457,7 @@ end
 
 --- Push the screens from a snapshot. Must run in a coroutine when any
 --- entry was opened by path. Stops at the first screen that fails.
+--- @function restore(saved)
 function M.restore(saved)
     local screen = require("ezui.screen")
     local focus = require("ezui.focus")
