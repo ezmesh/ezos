@@ -55,7 +55,10 @@ function M.get()
     }
 end
 
+-- The profile the radio is actually on. The pref can disagree after a
+-- failed switch, and the modulation prefs must follow the radio.
 local function meshcore_profile()
+    if ez.radio and ez.radio.get_profile then return ez.radio.get_profile() == "meshcore" end
     return ez.storage.get_pref("radio_profile", "meshcore") == "meshcore"
 end
 
@@ -70,17 +73,57 @@ function M.apply_modulation()
     if ez.radio.set_coding_rate then ez.radio.set_coding_rate(v.cr) end
 end
 
+--- Put the radio on the profile named by the `radio_profile` pref.
+--- MeshCore: saved frequency and modulation. Meshtastic: the frequency
+--- slot and modulation of the saved Meshtastic region, preset and primary
+--- channel (services.meshtastic.radio_settings()). On any failure the
+--- radio is put back on MeshCore.
+--- @function apply_profile()
+--- @return boolean true when the radio ended up on the requested profile
+function M.apply_profile()
+    if not (ez.radio and ez.radio.set_profile) then return false end
+    local v = M.get()
+    local want = ez.storage.get_pref("radio_profile", "meshcore")
+    if want == "meshtastic" then
+        local ok, mt = pcall(require, "services.meshtastic")
+        local f = ok and mt.radio_settings() or nil
+        if f and ez.radio.set_frequency(f.mhz) == "ok"
+            and ez.radio.set_profile("meshtastic") == "ok"
+            and ez.radio.set_bandwidth(f.bw) == "ok"
+            and ez.radio.set_spreading_factor(f.sf) == "ok"
+            and ez.radio.set_coding_rate(f.cr) == "ok" then
+            return true
+        end
+    end
+    ez.radio.set_frequency(v.freq)
+    local back = ez.radio.set_profile("meshcore") == "ok"
+    M.apply_modulation()
+    return back and want ~= "meshtastic"
+end
+
+--- Switch the air protocol and remember it. The pref is only kept when
+--- the radio accepted the switch; otherwise the previous profile is
+--- restored.
+--- @function set_profile(id)
+--- @param id "meshcore" | "meshtastic"
+--- @return boolean
+function M.set_profile(id)
+    if id ~= "meshcore" and id ~= "meshtastic" then return false end
+    local previous = ez.storage.get_pref("radio_profile", "meshcore")
+    ez.storage.set_pref("radio_profile", id)
+    if M.apply_profile() then return true end
+    ez.storage.set_pref("radio_profile", previous)
+    M.apply_profile()
+    return false
+end
+
 --- Apply every saved radio pref: frequency, protocol profile, modulation,
 --- path hash size and default flood scope.
 --- @function apply()
 function M.apply()
     local v = M.get()
     if ez.radio and ez.radio.set_frequency then ez.radio.set_frequency(v.freq) end
-    local profile = ez.storage.get_pref("radio_profile", "meshcore")
-    if profile and profile ~= "meshcore" and ez.radio and ez.radio.set_profile then
-        ez.radio.set_profile(profile)
-    end
-    M.apply_modulation()
+    M.apply_profile()
     if ez.mesh and ez.mesh.set_path_hash_size then ez.mesh.set_path_hash_size(v.path_hash) end
     if ez.mesh and ez.mesh.set_default_scope then
         if not ez.mesh.set_default_scope(v.region) then ez.mesh.set_default_scope("") end
@@ -108,7 +151,8 @@ function M.set(field, value)
     if field == "freq" then
         if value < 137 or value > 1020 then return false end
         ez.storage.set_pref("radio_freq_mhz", tostring(value))
-        if ez.radio.set_frequency then ez.radio.set_frequency(value) end
+        -- The Meshtastic profile owns the frequency while it is active.
+        if ez.radio.set_frequency and meshcore_profile() then ez.radio.set_frequency(value) end
     elseif field == "bw" then
         local ok = false
         for _, b in ipairs(M.BANDWIDTHS) do if b == value then ok = true end end

@@ -71,7 +71,9 @@ void MeshCore::update() {
 
     // Check for incoming packets
     if (_radio.available()) {
-        uint8_t buffer[MeshPacket::MAX_SIZE];
+        // 255 bytes is the longest LoRa frame, and a Meshtastic frame can
+        // be that long. MeshCore packets stop at MeshPacket::MAX_SIZE.
+        uint8_t buffer[255];
         RxMetadata meta;
 
         int len = _radio.receive(buffer, sizeof(buffer), meta);
@@ -108,6 +110,7 @@ void MeshCore::update() {
             } else
 #endif
             {
+                if (len > (int)MeshPacket::MAX_SIZE) len = MeshPacket::MAX_SIZE;
                 if (!_rfMute) handlePacket(buffer, len, meta);
             }
         }

@@ -31,6 +31,12 @@ bool hmacSha256(const uint8_t* key, size_t keyLen,
 bool aes128EcbEncrypt(const uint8_t key[16], const uint8_t* in, uint8_t* out, size_t len);
 bool aes128EcbDecrypt(const uint8_t key[16], const uint8_t* in, uint8_t* out, size_t len);
 
+// AES-CTR with a 16 or 32-byte key. iv is the full 16-byte counter block;
+// its last 4 bytes are the big-endian block counter and the only part
+// that is incremented (the layout Meshtastic uses). in and out may alias.
+bool aesCtr(const uint8_t* key, size_t keyLen, const uint8_t iv[16],
+            const uint8_t* in, uint8_t* out, size_t len);
+
 // PBKDF2-HMAC-SHA256.
 bool pbkdf2Sha256(const uint8_t* pw, size_t pwLen, const uint8_t* salt, size_t saltLen,
                   uint32_t iterations, uint8_t* out, size_t outLen);
@@ -44,6 +50,13 @@ bool aesGcmEncrypt(const uint8_t* key, size_t keyLen, const uint8_t* nonce, size
 bool aesGcmDecrypt(const uint8_t* key, size_t keyLen, const uint8_t* nonce, size_t nonceLen,
                    const uint8_t* aad, size_t aadLen, const uint8_t* ctAndTag, size_t ctLen,
                    uint8_t* out);
+
+// AES-CCM with an 8-byte tag, no associated data (Meshtastic PKI direct
+// messages: 32-byte key, 13-byte nonce). encrypt writes len bytes of
+// ciphertext to out and the tag to tag; decrypt checks tag and writes
+// the plaintext, false when it does not verify. len <= 256.
+bool aesCcm8(bool encrypt, const uint8_t* key, size_t keyLen, const uint8_t* nonce,
+             size_t nonceLen, const uint8_t* in, size_t len, uint8_t* out, uint8_t tag[8]);
 
 // Streaming SHA-256 for inputs that arrive in chunks (OTA images).
 class Sha256 {

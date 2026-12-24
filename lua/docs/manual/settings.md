@@ -145,18 +145,14 @@ isolates you from the rest of the network.
     use. Leave it empty to send untagged floods. Each channel can use
     another region, see "Channel scope" in Mesh basics.
   All of these are saved and applied again at boot.
-- Protocol: switches the air-protocol profile between MeshCore (the
-  default) and Meshtastic. The radio is single-tuner, so this is a
-  hard switch -- while Meshtastic is selected the device cannot see
-  any MeshCore traffic and sends nothing: messages, adverts and
-  repeats are refused. ezOS has no Meshtastic decoder, so no
-  Meshtastic messages show up either; the setting only retunes the
-  radio (LongFast: SF11, BW 250 kHz, sync 0x2B) for developer tools.
-  Frequency is preserved across the switch, so set it to the
-  Meshtastic slot for your region first (869.525 MHz for EU_868).
-- Relay spam filter: what the charging repeater refuses to repeat
-  (block list, allow list, advert and per-sender rate limits). See
-  the Relay spam filter page.
+- Protocol: switches the radio between MeshCore (the default) and
+  Meshtastic. The radio can only be on one mesh at a time: while
+  Meshtastic is selected no MeshCore messages are received or sent,
+  and nothing is repeated. Switching retunes the frequency and
+  modulation for the chosen protocol and puts your MeshCore values
+  back when you return. Region, preset, channels and the messages
+  themselves are under Tools -> Meshtastic; see the Meshtastic page.
+  The top bar shows MT while Meshtastic is selected.
 
 ### Radio presets
 

@@ -94,6 +94,8 @@ local CATEGORIES = {
               icon = "bell", mod = "screens.tools.clock" },
             { title = "Weather", subtitle = "Forecast from your home node",
               icon = "globe", mod = "screens.tools.weather" },
+            { title = "Meshtastic", subtitle = "Listen to and text a Meshtastic mesh",
+              icon = "radio", mod = "screens.tools.meshtastic" },
             { title = "Help", subtitle = "On-device manual + API",
               icon = "help", mod = "screens.tools.help" },
             { title = "Terminal", subtitle = "Shell: cd, ls, run",

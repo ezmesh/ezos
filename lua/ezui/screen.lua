@@ -496,6 +496,10 @@ function screen.update_status()
         local count = repeating.relayed > 999 and "999+" or tostring(repeating.relayed)
         power_tag = (power_tag and power_tag .. " " or "") .. "R" .. count
     end
+    -- The radio is on a Meshtastic mesh: MeshCore hears and sends nothing.
+    if ez.radio and ez.radio.get_profile and ez.radio.get_profile() == "meshtastic" then
+        power_tag = (power_tag and power_tag .. " " or "") .. "MT"
+    end
     -- WiFi remote-control listener (issue #320) must always be visible.
     if ez.remote and ez.remote.wifi_active() then
         power_tag = (power_tag and power_tag .. " " or "") .. "RC"

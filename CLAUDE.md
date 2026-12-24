@@ -2084,19 +2084,57 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
 - MeshCore profile preamble follows upstream: 32 symbols at SF <= 8, 16
   above (`meshcorePreambleForSF()` in `hardware/radio_profile.h`),
   re-derived on every SF change. Meshtastic keeps 16.
-- Meshtastic is a radio profile only (`RadioProfile::MESHTASTIC` in
-  `hardware/radio_profile.h`, pref `radio_profile`, Settings > Radio >
-  Protocol): LongFast modulation and sync word 0x2B on the frequency the
-  user already has. No Meshtastic decoder, channel, node list or UI
-  exists; received frames are posted raw on `radio/raw_rx`, which has no
-  subscriber in firmware. The profile is receive-only:
-  `MeshCore::canTransmit()` (from `radioProfileAllowsMeshTx()`) makes
-  `sendPacket`, `sendLocal`, repeats and `ez.mesh.queue_send` /
-  `send_raw` refuse, and `Radio::setProfile()` empties the TX queue.
-  `ez.radio.send` is not gated. Host reference for the wire format:
-  `tools/meshtastic/mt_wire.py`, with `sniff.py` to decode live traffic
-  through the remote tool; tests `sh tools/tests/meshtastic/run.sh`.
-  Audit and open issues: `docs/audits/meshtastic-2026-12.md`.
+- Meshtastic (guest mode, Tools -> Meshtastic): the radio is on one mesh
+  at a time. `radio_params.set_profile("meshtastic")` (pref
+  `radio_profile`, kept only if the radio accepted the switch) tunes to
+  the frequency slot and modulation of prefs `mt_region` / `mt_preset` /
+  primary channel of `mt_channels` (sync 0x2B, preamble 16) and puts the
+  MeshCore frequency and modulation back on return. While active,
+  MeshCore is silent: `MeshCore::canTransmit()` (from
+  `radioProfileAllowsMeshTx()`) refuses `sendPacket`, `sendLocal`,
+  repeats and `ez.mesh.queue_send` / `send_raw`, and
+  `Radio::setProfile()` empties the TX queue. Received frames (up to 255
+  bytes) are posted raw on `radio/raw_rx`.
+  - Wire format: pure `src/mesh/meshtastic_wire.{h,cpp}` (presets,
+    regions, djb2 frequency slot, 16-byte header, PSK expansion, channel
+    hash, AES-CTR nonce, Data / User / Position / Routing protobuf,
+    `openFrame` / `sealFrame`, 64-entry `Dedup`), checked against
+    upstream firmware `eaaaa1b` / protobufs `7369328`. Bindings
+    `ez.meshtastic.*` (`meshtastic_bindings.cpp`; node numbers and packet
+    ids are 8-digit hex strings because `lua_Integer` is 32-bit;
+    `send` only queues under the Meshtastic profile). AES-CTR is
+    `ezcrypto::aesCtr` (ECB keystream, 16 or 32-byte keys).
+  - `services/meshtastic`: subscribes `radio/raw_rx`; node list (64,
+    named/keyed nodes saved to `/fs/mt_nodes.txt` as
+    `id|short|long|key hex`) and RAM message ring (100), all peer
+    strings through `util.chat_ascii`; `send_text(text, {channel, to})`.
+    End-node policy: never rebroadcasts, no MQTT (`ok_to_mqtt` clear), no
+    position, no periodic node info (one NODEINFO before the first text
+    and every 3 h), ACKs only packets addressed to us with `want_ack`
+    (on the primary channel for PKI packets, as upstream), answers node
+    info requests at most every 5 min per peer.
+  - PKI DMs (stock 2.5+ refuses channel-key text DMs, "Rejecting legacy
+    DM"): our Curve25519 pair is generated on first use in C++ and kept
+    in NVS `meshcore`/`mt_x25519` (wiped with the identity on factory
+    reset; not covered by the identity passphrase wrap); the private key
+    never reaches Lua. `ez.meshtastic.user()` advertises the public key,
+    `decode(frame, channels, peer_keys)` opens channel-0 DMs to one node,
+    `encode{pki_key=}` seals them: key = SHA-256(X25519), AES-256-CCM,
+    13-byte nonce `[id LE][extra nonce LE][from LE][0]`, body
+    `ct || tag:8 || extra nonce:4` (`mt::sealPkiFrame` /
+    `openPkiFrame`, `ezcrypto::aesCcm8`). Peer keys: first key wins, a
+    differing later key only sets `key_mismatch`. A DM uses PKI when the
+    peer key is known (our NODEINFO goes to the peer first, with
+    `want_response`), else the channel key (ezOS peers, old firmware).
+    Routing NAKs 34/35 re-arm that NODEINFO.
+  - Not done: AEAD channels, rebroadcast / router roles, telemetry.
+  - Tests: `sh tools/tests/meshtastic/run.sh` (profile gate, C++
+    known-answer vectors with libcrypto, Python reference
+    `tools/meshtastic/mt_wire.py`), `tools/tests/meshtastic_service.lua`,
+    fuzz target `meshtastic`. `tools/meshtastic/sniff.py` decodes live
+    traffic on the host through the remote tool. Audit:
+    `docs/audits/meshtastic-2026-12.md`. Never test-transmit on the
+    default channel (default key): it is shared with real users.
 - Listen before talk (`Radio::processQueue`): a queued TX waits while
   `isReceivingPacket()` sees PREAMBLE_DETECTED / HEADER_VALID, retrying
   every 200 ms and sending anyway after 4 s, as upstream
@@ -2610,7 +2648,7 @@ Firmware defaults (`src/config.h`) are the Dutch MeshCore set: 869.618
 MHz, BW 62.5, SF7, CR 4/5. On the T-Deck `services/radio_params.lua`
 owns the string prefs `radio_freq_mhz`, `radio_bw`, `radio_sf`,
 `radio_cr`, `path_hash` and `region` (`*` = unscoped), applies them at
-boot (BW/SF/CR only under the MeshCore profile) and offers the preset
+boot (frequency and BW/SF/CR only under the MeshCore profile) and offers the preset
 list used by Settings > Radio, the onboarding region step and the
 console flasher. See "Radio presets" below.
 
