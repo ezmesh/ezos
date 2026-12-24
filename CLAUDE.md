@@ -1754,6 +1754,22 @@ Source-of-truth split:
 - **Wrap format** (`id_wrap` blob, owned by Lua): `[magic:4 "EZL1"]
   [version:1][kdf:1][iters:4 LE][salt_len:1][salt][nonce_len:1]
   [nonce][ct_len:2 LE][ct]`. Ciphertext is ct || 16-byte GCM tag.
+  Version 2 (written now) encrypts `[ed25519 priv:64][meshtastic
+  x25519 priv:32]` (the second key may be absent: 64-byte payload).
+  Version 1 holds the Ed25519 key only and is still read; `unlock()`
+  re-wraps it as v2 under the same passphrase, taking the plaintext
+  `mt_x25519` (or a new RAM-only key if there is none), then deletes
+  the plaintext copy. A failed migration keeps the v1 blob and the
+  plaintext key, and the next unlock retries.
+- **Meshtastic key in the wrap:** while the identity is wrapped,
+  `ensureKeys()` in `meshtastic_bindings.cpp` never generates a key
+  (that would land in plaintext): locked -> PKI, `public_key()` and
+  the `user()` key refuse; unlocked -> only a key already in RAM or a
+  leftover plaintext `mt_x25519` is used. `unlock()` feeds the blob's
+  key in with `ez.meshtastic.load_key`. Wrap deletes plain `privkey`
+  first (the commit point) and `mt_x25519` second; remove writes
+  `mt_x25519` back first, then `privkey`, then deletes `id_wrap`, so
+  the boot rollback never drops the only copy.
 - **Two-phase wrap commit:** wrap writes `id_wrap` first, then
   deletes plain `privkey`. Power loss between the two leaves both
   present; `Identity::init()` detects the inconsistent state and
@@ -1764,6 +1780,9 @@ Source-of-truth split:
   plaintext private key when a wrapped blob already exists. This is
   what prevents a wrapped device's terminal from exposing the
   cleartext key once unlock has happened in RAM.
+  `ez.meshtastic.get_privkey_for_wrap` is the Meshtastic equivalent:
+  it refuses while locked and for a key loaded from `id_wrap` (or
+  whose plaintext copy was deleted by `delete_plain_key`).
 
 ### Contacts
 - Up to 64 contacts. Escaped v2 records are stored in 3000-byte NVS
@@ -2116,8 +2135,10 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   - PKI DMs (stock 2.5+ refuses channel-key text DMs, "Rejecting legacy
     DM"): our Curve25519 pair is generated on first use in C++ and kept
     in NVS `meshcore`/`mt_x25519` (wiped with the identity on factory
-    reset; not covered by the identity passphrase wrap); the private key
-    never reaches Lua. `ez.meshtastic.user()` advertises the public key,
+    reset; moved into the identity passphrase wrap `id_wrap` v2 when one
+    is set, see Identity). Outside the wrap helpers
+    (`get_privkey_for_wrap` / `load_key` / `write_plain_key`) the
+    private key never reaches Lua. `ez.meshtastic.user()` advertises the public key,
     `decode(frame, channels, peer_keys)` opens channel-0 DMs to one node,
     `encode{pki_key=}` seals them: key = SHA-256(X25519), AES-256-CCM,
     13-byte nonce `[id LE][extra nonce LE][from LE][0]`, body
