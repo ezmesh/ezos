@@ -19,6 +19,9 @@
 // mbedTLS includes
 #include "mbedtls/base64.h"
 #include "../../util/ez_crypto.h"
+#if defined(ESP_PLATFORM)
+#include "../../loop_pacer.h"
+#endif
 
 // Ed25519 from rweather/Crypto -- already linked for MeshCore identity.
 #include <Ed25519.h>
@@ -551,7 +554,9 @@ static int l_crypto_ed25519_verify(lua_State* L) {
 // as the underlying PRF. Used to wrap the identity private key behind a user
 // passphrase (issue #118). Iteration count is picked at the call site to
 // trade unlock latency against brute-force resistance -- on the ESP32-S3,
-// 100,000 iterations is ~1 s. Salt should be at least 16 random bytes.
+// 100,000 iterations take about 0.85 s. Runs to completion in one call on the
+// calling task (yielding a tick every 2048 iterations), so the Lua loop is
+// blocked for that time. Salt should be at least 16 random bytes.
 // @param password Passphrase (any length, treated as UTF-8 bytes)
 // @param salt Per-key random salt (>= 1 byte; recommended 16-32 bytes)
 // @param iterations PBKDF2 iteration count (>= 1)
@@ -587,6 +592,14 @@ LUA_FUNCTION(l_crypto_pbkdf2_sha256) {
     }
 
     uint8_t* out = static_cast<uint8_t*>(lua_newuserdata(L, length));
+
+#if defined(ESP_PLATFORM)
+    // Clock scaling may have dropped the max to 80 MHz (e.g. when called
+    // from a timer or the remote tool with no input). The pacer only
+    // lowers it again in its wait(), which can't run during this call,
+    // so one boost keeps the whole derivation at 240 MHz (3x faster).
+    loop_pacer::boost();
+#endif
 
     bool ok = ezcrypto::pbkdf2Sha256(reinterpret_cast<const uint8_t*>(password), pwLen, reinterpret_cast<const uint8_t*>(salt), saltLen,
                                      static_cast<uint32_t>(iterations), out, length);

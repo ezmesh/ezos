@@ -1751,6 +1751,11 @@ Source-of-truth split:
   blob (PBKDF2-SHA256 KEK + AES-256-GCM AEAD, pubkey in AAD) and
   calls `ez.identity.unlock(priv, pub, name)` to feed the keys in.
   After unlock, mesh signing works again with no service restart.
+- **KDF cost:** 100k PBKDF2 iterations (stored per blob) take ~0.85 s.
+  `ezcrypto::pbkdf2Sha256` runs `src/util/pbkdf2_sha256.cpp` (HMAC
+  midstates cached, two compressions per iteration on the SHA
+  peripheral), not `PSA_ALG_PBKDF2_HMAC`, which costs ~590 us per
+  iteration (~60 s). Host test: `sh tools/tests/pbkdf2/run.sh`.
 - **Wrap format** (`id_wrap` blob, owned by Lua): `[magic:4 "EZL1"]
   [version:1][kdf:1][iters:4 LE][salt_len:1][salt][nonce_len:1]
   [nonce][ct_len:2 LE][ct]`. Ciphertext is ct || 16-byte GCM tag.
