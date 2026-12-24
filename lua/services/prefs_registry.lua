@@ -19,6 +19,9 @@
 --   options     — optional array of string values (for enum-ish prefs).
 --                 When set the editor offers a picker instead of free text.
 --   min, max    — optional numeric bounds for integer prefs.
+--   secret      — optional; true for values that must not be shown in
+--                 plain text (passwords, keys, hashes). The dev prefs
+--                 editor masks them; see registry.is_secret().
 
 local registry = {}
 
@@ -42,6 +45,7 @@ local ENTRIES = {
     { key = "mt_preset", type = "string", default = "LongFast",
       description = "Meshtastic modem preset" },
     { key = "mt_channels", type = "string", default = "",
+      secret = true,
       description = "Meshtastic channels: name|base64 key;... (first = primary)" },
     { key = "path_hash", type = "string", default = "2", options = { "1", "2", "3" },
       description = "Path hash bytes per hop for packets we originate" },
@@ -206,7 +210,7 @@ local ENTRIES = {
     { key = "map_peer_stale",  type = "string", default = "0",
       options = { "0", "1" },
       description = "Map: include peers last heard 1-7 days ago (rendered dim)" },
-    { key = "joined_channels", type = "string", default = "",
+    { key = "joined_channels", type = "string", default = "", secret = true,
       description = "Semicolon-separated channel list (edit with care)" },
     { key = "contacts_v1",     type = "string", default = "",
       description = "Contact list blob (edit with care)" },
@@ -226,6 +230,13 @@ local ENTRIES = {
     { key = "scroll_fling",    type = "string", default = "1",
       options = { "0", "1" },
       description = "Momentum scrolling after a touch swipe (1 = on)" },
+
+    -- ---- Secrets (masked in the dev prefs editor) ----
+    { key = "wifi_password", type = "string", default = "", secret = true,
+      description = "Password of the last joined WiFi network" },
+    -- lock_secret (lock screen hash) is deliberately not registered:
+    -- registering would offer "Reset to default" in the prefs editor,
+    -- writing a blank hash. is_secret() masks it by name.
 }
 
 local by_key = {}
@@ -249,6 +260,26 @@ end
 --- @function is_system(key)
 function registry.is_system(key)
     return by_key[key] ~= nil
+end
+
+-- Substrings that mark an unregistered key as probably secret. Errs on
+-- the side of masking: a harmless pref like nav_keys being hidden costs
+-- one Alt+Enter, a leaked password cannot be taken back.
+local SECRET_HINTS = { "pass", "secret", "pin", "key", "token", "psk" }
+
+--- Return whether the value of key should be masked in UIs: either the
+--- registry marks it `secret = true`, or (for unregistered keys) its
+--- name contains one of SECRET_HINTS.
+--- @function is_secret(key)
+function registry.is_secret(key)
+    if type(key) ~= "string" then return false end
+    local e = by_key[key]
+    if e then return e.secret == true end
+    local k = key:lower()
+    for _, h in ipairs(SECRET_HINTS) do
+        if k:find(h, 1, true) then return true end
+    end
+    return false
 end
 
 --- Write the registered default back to NVS. Returns false if the key
