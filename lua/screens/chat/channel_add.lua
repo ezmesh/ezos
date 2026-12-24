@@ -2,7 +2,8 @@
 -- Form with channel name and password fields. The password field also
 -- takes a raw channel key: exactly 32 hex digits (the format stock
 -- MeshCore apps share) join with that key as-is instead of deriving
--- one from a password.
+-- one from a password. A stock meshcore://channel/add share link in
+-- either field fills in the name, key and region scope.
 
 local ui = require("ezui")
 local channels_svc = require("services.channels")
@@ -44,8 +45,9 @@ function ChannelAdd:build(state)
 
     form_items[#form_items + 1] = ui.padding({ 4, 8, 4, 8 },
         ui.text_widget("All members must use the same name and password. "
-            .. "32 hex digits are used as the channel key itself, "
-            .. "as shared by the MeshCore app.", {
+            .. "32 hex digits, or a meshcore://channel/add link, "
+            .. "are used as the channel key itself, as shared by "
+            .. "the MeshCore app.", {
             font = "ark10",
             color = "TEXT_MUTED",
             wrap = true,
@@ -65,6 +67,19 @@ function ChannelAdd:build(state)
                 local name = state.name or ""
                 local password = state.password or ""
 
+                -- A stock MeshCore share link (meshcore://channel/add?...)
+                -- pasted into either field carries name, key and scope.
+                local url_name, url_key, url_scope =
+                    channel_key.parse_url(password)
+                if not url_key then
+                    url_name, url_key, url_scope = channel_key.parse_url(name)
+                    if url_key then name = "" end
+                end
+                if url_key then
+                    if name == "" then name = url_name end
+                    password = ""
+                end
+
                 if name == "" then
                     self:set_state({ error = "Enter a channel name" })
                     return
@@ -80,9 +95,12 @@ function ChannelAdd:build(state)
                     return
                 end
 
-                local raw = channel_key.parse_hex(password)
+                local raw = url_key or channel_key.parse_hex(password)
                 if raw then
                     channels_svc.join_with_key(name, raw)
+                    if url_scope and channels_svc.set_scope then
+                        channels_svc.set_scope(name, url_scope)
+                    end
                     require("ezui.screen").pop()
                     require("screens.chat.ask_save_history").ask(name)
                     return

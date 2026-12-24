@@ -154,6 +154,18 @@ function ChannelSettings:build(state)
                 .. "Enter these 32 hex digits as the channel key in the "
                 .. "MeshCore app or on another ezOS device to join.",
                 { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+        -- Same QR the MeshCore app shows for a channel, so a phone can
+        -- scan it instead of typing the key.
+        local url = require("util.channel_key").to_url(channel, key_hex,
+            channels_svc.get_scope(channel))
+        if url then
+            content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+                ui.button("Show share QR", {
+                    on_press = function()
+                        require("screens.chat.contact_qr").open_url(url, "Channel QR")
+                    end,
+                }))
+        end
     end
 
     -- ---- Hide ----

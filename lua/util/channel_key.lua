@@ -47,4 +47,50 @@ function M.grouped(hex)
     return (hex:gsub("(%x%x%x%x%x%x%x%x)", "%1 "):gsub(" $", ""))
 end
 
+local function url_decode(s)
+    s = s:gsub("+", " ")
+    return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+local function url_encode(s)
+    return (s:gsub("[^A-Za-z0-9_.~-]", function(c)
+        return string.format("%%%02X", c:byte())
+    end))
+end
+
+--- Parse the stock MeshCore channel share URL (the text in the
+--- MeshCore app's channel QR code, see MeshCore docs/qr_codes.md):
+--- `meshcore://channel/add?name=<urlenc>&secret=<32 hex>[&region_scope=<urlenc>]`.
+--- Surrounding whitespace is ignored. Returns name, 16-byte key and
+--- region scope (nil when absent), or nil when s is not such a URL or
+--- its secret is not 32 hex digits.
+--- @function parse_url(s)
+function M.parse_url(s)
+    if type(s) ~= "string" then return nil end
+    s = s:match("^%s*(.-)%s*$")
+    local query = s:match("^[Mm][Ee][Ss][Hh][Cc][Oo][Rr][Ee]://channel/add%?(.*)$")
+    if not query then return nil end
+    local params = {}
+    for k, v in query:gmatch("([^&=]+)=([^&]*)") do params[k] = url_decode(v) end
+    local secret = params.secret
+    if not secret or #secret ~= M.HEX_LEN then return nil end
+    local key = M.parse_hex(secret)
+    if not key then return nil end
+    local scope = params.region_scope
+    if scope == "" then scope = nil end
+    return params.name or "", key, scope
+end
+
+--- Build the stock MeshCore channel share URL for a channel name and
+--- its 32-digit hex key, adding region_scope when scope is a region
+--- name (not "" or "*"). Returns nil for a malformed key.
+--- @function to_url(name, hex, scope)
+function M.to_url(name, hex, scope)
+    if type(hex) ~= "string" or not M.parse_hex(hex) or #hex ~= M.HEX_LEN then return nil end
+    return "meshcore://channel/add?name=" .. url_encode(name or "")
+        .. "&secret=" .. hex:lower()
+        .. ((type(scope) == "string" and scope ~= "" and scope ~= "*")
+            and ("&region_scope=" .. url_encode(scope)) or "")
+end
+
 return M
