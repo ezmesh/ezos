@@ -146,6 +146,7 @@ end
 local history_store = require("services.history_store")
 local FLASH_CAP = 50
 local SAVE_DELAY = 5000
+local remove_channel_prefs   -- defined next to leave(); used there only
 local save_timers = {}   -- [name] = timer id while a save is pending
 
 local function store_name(name) return "ch/" .. name end
@@ -346,6 +347,68 @@ function channels.is_private(name)
     return info.raw_key == true or (type(info.password) == "string" and #info.password > 0)
 end
 
+-- Per-channel pref prefixes, all built with pref_key(): history limit,
+-- history-saving opt-in, notify mode and region scope. A new per-channel
+-- pref must be added here so leave() and the orphan sweep remove it.
+local CHANNEL_PREF_PREFIXES = { "ch_h", "ch_p", "ch_n", "ch_s" }
+
+-- Set of pref keys owned by the currently joined channels. pref_key()
+-- truncates long names, so two channels can share a key; a key in this
+-- set must never be removed.
+local function keys_in_use()
+    local used = {}
+    for jname in pairs(joined) do
+        for _, prefix in ipairs(CHANNEL_PREF_PREFIXES) do
+            used[pref_key(prefix, jname)] = true
+        end
+    end
+    for _, prefix in ipairs(CHANNEL_PREF_PREFIXES) do
+        used[pref_key(prefix, "#Public")] = true
+    end
+    return used
+end
+
+-- Remove a left channel's per-channel prefs. Must run after the channel
+-- is dropped from `joined`. Keys still shared with another joined
+-- channel (name truncation collision) are kept.
+remove_channel_prefs = function(name)
+    local used = keys_in_use()
+    for _, prefix in ipairs(CHANNEL_PREF_PREFIXES) do
+        local k = pref_key(prefix, name)
+        if not used[k] then ez.storage.remove_pref(k) end
+    end
+end
+
+-- One-time sweep for per-channel prefs left behind by firmware whose
+-- leave() only removed ch_p. Only keys of the exact form
+-- "<prefix>_<rest>" for the prefixes above are considered, and any key
+-- a joined channel (or #Public) maps to is kept.
+local ORPHAN_SWEEP_PREF = "chpref_gc1"
+local function sweep_orphan_prefs()
+    if not (ez.storage.list_prefs and ez.storage.remove_pref) then return end
+    if ez.storage.get_pref(ORPHAN_SWEEP_PREF, "0") == "1" then return end
+    local used = keys_in_use()
+    local ok, list = pcall(ez.storage.list_prefs)
+    if not ok or type(list) ~= "table" then return end
+    local removed = 0
+    for _, e in ipairs(list) do
+        local k = type(e) == "table" and e.key or e
+        if type(k) == "string" and not used[k] then
+            for _, prefix in ipairs(CHANNEL_PREF_PREFIXES) do
+                if k:sub(1, #prefix + 1) == prefix .. "_" and #k > #prefix + 1 then
+                    ez.storage.remove_pref(k)
+                    removed = removed + 1
+                    break
+                end
+            end
+        end
+    end
+    ez.storage.set_pref(ORPHAN_SWEEP_PREF, "1")
+    if removed > 0 and ez.log then
+        ez.log("[channels] removed " .. removed .. " orphaned channel prefs")
+    end
+end
+
 --- Leave/delete a channel (cannot delete Public)
 --- @function leave(name)
 function channels.leave(name)
@@ -353,8 +416,12 @@ function channels.leave(name)
     joined[name] = nil
     history[name] = nil
     unread[name] = nil
+    if save_timers[name] then
+        ez.system.cancel_timer(save_timers[name])
+        save_timers[name] = nil
+    end
     history_store.remove(store_name(name))
-    ez.storage.remove_pref(pref_key("ch_p", name))
+    remove_channel_prefs(name)
     save_channels()
     ez.bus.post("channel/list_changed", name)
     return true
@@ -610,6 +677,7 @@ function channels.init()
 
     -- Load saved channels from storage
     load_channels()
+    sweep_orphan_prefs()
 
     -- Saved histories load now, or after a passphrase unlock.
     local function load_all()

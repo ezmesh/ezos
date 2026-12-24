@@ -107,6 +107,7 @@ jobs:
           tools/bin/lua32 tools/tests/pinch.lua
           tools/bin/lua32 tools/tests/chat_ascii.lua
           tools/bin/lua32 tools/tests/channel_key.lua
+          tools/bin/lua32 tools/tests/channel_leave.lua
           tools/bin/lua32 tools/tests/dm_wire.lua
           tools/bin/lua32 tools/tests/local_link.lua
           tools/bin/lua32 tools/tests/gps_demand.lua
