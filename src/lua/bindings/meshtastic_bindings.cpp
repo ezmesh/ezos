@@ -5,6 +5,8 @@
 
 #include "../lua_bindings.h"
 #include "../../hardware/radio.h"
+#include "../../mesh/identity.h"
+#include "../../mesh/meshcore.h"
 #include "../../mesh/meshtastic_wire.h"
 #include "../../util/ez_crypto.h"
 
@@ -19,6 +21,7 @@
 #include <cstring>
 
 extern Radio* radio;
+extern MeshCore* mesh;
 
 // @module ez.meshtastic
 // @brief Meshtastic wire format: decode and build LoRa frames
@@ -28,8 +31,11 @@ extern Radio* radio;
 // 16-byte radio header, channel keys (including the 1-byte default-key
 // indexes) and hashes, AES-CTR, and the Data / User / Position messages.
 // PKI direct messages use a Curve25519 key pair of our own, generated
-// on first use and kept in NVS (namespace meshcore, key mt_x25519); the
-// private key never leaves C++.
+// on first use and kept in NVS (namespace meshcore, key mt_x25519). When
+// the identity is passphrase-wrapped (services/identity_lock) the private
+// key lives inside the `id_wrap` blob instead: it is fed back in RAM on
+// unlock, and while the identity is locked PKI refuses without creating
+// a new key. Only the wrap helpers below hand the private key to Lua.
 // Node numbers and packet ids are 8-digit lowercase hex strings, because
 // Lua integers are 32-bit signed here. Not covered: AEAD channels and
 // rebroadcasting. Use services.meshtastic instead of
@@ -104,43 +110,94 @@ constexpr const char* kKeyName = "mt_x25519";   // NVS keys are <= 15 chars
 uint8_t g_priv[32];
 uint8_t g_pub[32];
 bool g_haveKeys = false;
+// True when the RAM key came from the wrapped identity blob (load_key).
+// get_privkey_for_wrap refuses to return such a key: the trapdoor that
+// keeps a wrapped device from handing its Meshtastic key to the terminal.
+bool g_keyFromWrap = false;
 
-// Load the key pair, generating and saving it the first time. The private
-// key mixes the hardware RNG with the RNG the identity keys come from.
-bool ensureKeys() {
-    if (g_haveKeys) return true;
+bool identityWrapped() { return Identity::hasWrappedBlob(); }
+
+// Locked = wrapped blob present and the identity not unlocked in RAM.
+// Without a mesh object we cannot tell, so a wrapped device counts as locked.
+bool identityLocked() {
+    if (mesh) return mesh->getIdentity().isLocked();
+    return identityWrapped();
+}
+
+bool loadPlain(uint8_t out[32]) {
     Preferences prefs;
     bool loaded = false;
     if (prefs.begin(kKeyNs, true)) {
-        loaded = prefs.getBytesLength(kKeyName) == 32 && prefs.getBytes(kKeyName, g_priv, 32) == 32;
+        loaded = prefs.getBytesLength(kKeyName) == 32 && prefs.getBytes(kKeyName, out, 32) == 32;
         prefs.end();
     }
-    if (!loaded) {
-        uint8_t mix[32];
-        esp_fill_random(g_priv, 32);
-        RNG.rand(mix, 32);
-        for (int i = 0; i < 32; i++) g_priv[i] ^= mix[i];
-        clean(mix, sizeof(mix));
-        // X25519 clamping, as Curve25519::dh1 applies it.
-        g_priv[0] &= 0xF8;
-        g_priv[31] = (g_priv[31] & 0x7F) | 0x40;
-        if (!prefs.begin(kKeyNs, false)) {
-            clean(g_priv, sizeof(g_priv));
-            return false;
-        }
-        bool saved = prefs.putBytes(kKeyName, g_priv, 32) == 32;
+    return loaded;
+}
+
+bool plainPresent() {
+    Preferences prefs;
+    bool present = false;
+    if (prefs.begin(kKeyNs, true)) {
+        present = prefs.isKey(kKeyName);
         prefs.end();
-        if (!saved) {
-            clean(g_priv, sizeof(g_priv));
-            return false;
-        }
     }
+    return present;
+}
+
+bool savePlain(const uint8_t key[32]) {
+    Preferences prefs;
+    if (!prefs.begin(kKeyNs, false)) return false;
+    bool saved = prefs.putBytes(kKeyName, key, 32) == 32;
+    prefs.end();
+    return saved;
+}
+
+// Set g_priv/g_pub from a private key. False (and nothing kept) if the
+// public key cannot be derived.
+bool adopt(const uint8_t priv[32], bool fromWrap) {
+    memcpy(g_priv, priv, 32);
     if (!Curve25519::eval(g_pub, g_priv, nullptr)) {
         clean(g_priv, sizeof(g_priv));
+        g_haveKeys = false;
         return false;
     }
     g_haveKeys = true;
+    g_keyFromWrap = fromWrap;
     return true;
+}
+
+// Fresh clamped private key. Mixes the hardware RNG with the RNG the
+// identity keys come from.
+void generate(uint8_t out[32]) {
+    uint8_t mix[32];
+    esp_fill_random(out, 32);
+    RNG.rand(mix, 32);
+    for (int i = 0; i < 32; i++) out[i] ^= mix[i];
+    clean(mix, sizeof(mix));
+    // X25519 clamping, as Curve25519::dh1 applies it.
+    out[0] &= 0xF8;
+    out[31] = (out[31] & 0x7F) | 0x40;
+}
+
+// Make the key pair available for PKI. Order: key already in RAM; locked
+// identity -> refuse; plaintext NVS key (unwrapped devices, and wrapped
+// devices from before the key moved into id_wrap); wrapped identity ->
+// refuse, since a key generated now would have to be stored in plaintext
+// (lua/services/identity_lock adds one to the blob on unlock instead);
+// otherwise generate and save one.
+bool ensureKeys() {
+    if (g_haveKeys) return true;
+    if (identityLocked()) return false;
+    uint8_t k[32];
+    bool ok = false;
+    if (loadPlain(k)) {
+        ok = adopt(k, false);
+    } else if (!identityWrapped()) {
+        generate(k);
+        ok = savePlain(k) && adopt(k, false);
+    }
+    clean(k, sizeof(k));
+    return ok;
 }
 
 // SHA-256 of the X25519 secret shared with `peerPub`: the AES-256-CCM key
@@ -522,7 +579,7 @@ LUA_FUNCTION(l_mt_user) {
 
 // @lua ez.meshtastic.public_key() -> string
 // @brief Our Meshtastic Curve25519 public key, generated on first use
-// @return 32 bytes, or nil if the key could not be created or saved
+// @return 32 bytes, or nil if the key could not be created or saved, or the identity is locked
 // @end
 LUA_FUNCTION(l_mt_public_key) {
     if (!ensureKeys()) {
@@ -570,7 +627,115 @@ LUA_FUNCTION(l_mt_reset) {
     return 0;
 }
 
+// @lua ez.meshtastic.get_privkey_for_wrap() -> string|nil
+// @brief Private key for services.identity_lock to put into the wrapped identity blob
+// @description Returns the key in use, the plaintext NVS key, or, on a
+// wrapped device that has none, a new key held in RAM only (it becomes
+// permanent once identity_lock stores it in id_wrap). Refused while the
+// identity is locked and for a key that was loaded from id_wrap, so an
+// unlocked wrapped device cannot hand its key to the terminal.
+// @return 32 raw bytes, or nil when refused
+// @end
+LUA_FUNCTION(l_mt_get_privkey_for_wrap) {
+    if (identityLocked()) {
+        lua_pushnil(L);
+        return 1;
+    }
+    if (!g_haveKeys) {
+        uint8_t k[32];
+        bool ok;
+        if (loadPlain(k)) {
+            ok = adopt(k, false);
+        } else if (identityWrapped()) {
+            generate(k);
+            ok = adopt(k, false);
+        } else {
+            clean(k, sizeof(k));
+            ok = ensureKeys();
+        }
+        clean(k, sizeof(k));
+        if (!ok) {
+            lua_pushnil(L);
+            return 1;
+        }
+    }
+    if (g_keyFromWrap) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushlstring(L, reinterpret_cast<const char*>(g_priv), 32);
+    return 1;
+}
+
+// @lua ez.meshtastic.load_key(privkey) -> boolean
+// @brief Use a private key decrypted from the wrapped identity blob
+// @description Called by services.identity_lock after unlock. The key is
+// kept in RAM only; get_privkey_for_wrap refuses to return it afterwards.
+// @param privkey 32 raw bytes
+// @return true if the key was taken; false while locked or for a bad key
+// @end
+LUA_FUNCTION(l_mt_load_key) {
+    size_t n = 0;
+    const char* k = luaL_checklstring(L, 1, &n);
+    bool ok = n == 32 && !identityLocked() &&
+              adopt(reinterpret_cast<const uint8_t*>(k), true);
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+// @lua ez.meshtastic.delete_plain_key() -> boolean
+// @brief Remove the plaintext private key from NVS after it was wrapped
+// @description Refused unless the identity is wrapped and unlocked and a
+// key is in RAM, so the only copy cannot be deleted by accident.
+// @return true if no plaintext key remains
+// @end
+LUA_FUNCTION(l_mt_delete_plain_key) {
+    bool ok = false;
+    if (identityWrapped() && !identityLocked() && g_haveKeys) {
+        if (!plainPresent()) {
+            ok = true;
+        } else {
+            Preferences prefs;
+            if (prefs.begin(kKeyNs, false)) {
+                ok = prefs.remove(kKeyName);
+                prefs.end();
+            }
+        }
+        if (ok) g_keyFromWrap = true;  // only copy now sits in id_wrap
+    }
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+// @lua ez.meshtastic.write_plain_key(privkey) -> boolean
+// @brief Store the private key in plaintext again when the passphrase is removed
+// @description Only while the identity is wrapped and unlocked.
+// @param privkey 32 raw bytes, as decrypted from the wrapped blob
+// @return true if saved and in use
+// @end
+LUA_FUNCTION(l_mt_write_plain_key) {
+    size_t n = 0;
+    const char* k = luaL_checklstring(L, 1, &n);
+    const uint8_t* key = reinterpret_cast<const uint8_t*>(k);
+    bool ok = n == 32 && identityWrapped() && !identityLocked() && savePlain(key) && adopt(key, false);
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+// @lua ez.meshtastic.has_plain_key() -> boolean
+// @brief True when a plaintext Meshtastic private key is stored in NVS
+// @end
+LUA_FUNCTION(l_mt_has_plain_key) {
+    lua_pushboolean(L, plainPresent());
+    return 1;
+}
+
 static const luaL_Reg meshtastic_funcs[] = {
+    {"get_privkey_for_wrap", l_mt_get_privkey_for_wrap},
+    {"load_key",         l_mt_load_key},
+    {"delete_plain_key", l_mt_delete_plain_key},
+    {"write_plain_key",  l_mt_write_plain_key},
+    {"has_plain_key",    l_mt_has_plain_key},
     {"presets",      l_mt_presets},
     {"regions",      l_mt_regions},
     {"frequency",    l_mt_frequency},

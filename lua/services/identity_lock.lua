@@ -3,7 +3,7 @@
 --
 -- Wrap format (binary, little-endian fields):
 --   [magic:4 "EZL1"]
---   [version:1 = 1]
+--   [version:1 = 2]   -- 1 accepted on read (see below)
 --   [kdf_id:1 = 1 (PBKDF2-SHA256)]
 --   [iterations:4 LE]
 --   [salt_len:1]
@@ -14,7 +14,12 @@
 --   [ct:ct_len]
 --
 -- The KEK is PBKDF2-SHA256(passphrase, salt, iterations, 32) and the
--- ciphertext is AES-256-GCM(KEK, nonce, privkey, aad=pubkey). The
+-- ciphertext is AES-256-GCM(KEK, nonce, payload, aad=pubkey).
+-- Version 2 payload: [ed25519 priv:64][meshtastic x25519 priv:32], the
+-- second key optional (a 64-byte payload means none). Version 1 holds
+-- the Ed25519 key only; its Meshtastic key, if any, is still plaintext
+-- in NVS (`mt_x25519`). unlock() migrates a v1 blob to v2 under the
+-- same passphrase and then deletes that plaintext copy. The
 -- public key is mixed into the AEAD AAD so a wrapped blob bound to
 -- one pubkey can't be replayed against another -- defence in depth.
 --
@@ -26,7 +31,8 @@
 local lock = {}
 
 local MAGIC          = "EZL1"
-local VERSION        = 1
+local VERSION        = 2
+local VERSION_V1     = 1
 local KDF_PBKDF2     = 1
 local SALT_LEN       = 16
 local NONCE_LEN      = 12
@@ -107,7 +113,8 @@ local function encode_blob(iters, salt, nonce, ciphertext)
         .. ciphertext
 end
 
--- Parse a wrap blob; returns iters, salt, nonce, ciphertext or nil + reason.
+-- Parse a wrap blob; returns iters, salt, nonce, ciphertext, version
+-- or nil + reason.
 local function decode_blob(blob)
     if type(blob) ~= "string" or #blob < 4 + 2 + 4 + 1 + 1 + 2 then
         return nil, "too short"
@@ -115,7 +122,9 @@ local function decode_blob(blob)
     if blob:sub(1, 4) ~= MAGIC then return nil, "bad magic" end
     local off = 5
     local version; version, off = read_u8(blob, off)
-    if version ~= VERSION then return nil, "version mismatch" end
+    if version ~= VERSION and version ~= VERSION_V1 then
+        return nil, "version mismatch"
+    end
     local kdf; kdf, off = read_u8(blob, off)
     if kdf ~= KDF_PBKDF2 then return nil, "unsupported kdf" end
     local iters; iters, off = read_u32_le(blob, off)
@@ -128,20 +137,54 @@ local function decode_blob(blob)
     local ctLen; ctLen, off = read_u16_le(blob, off)
     if off + ctLen - 1 > #blob then return nil, "truncated ct" end
     local ct = blob:sub(off, off + ctLen - 1)
-    return iters, salt, nonce, ct
+    return iters, salt, nonce, ct, version
+end
+
+-- Split a decrypted payload into (ed25519 priv, meshtastic priv or nil).
+local function split_payload(pt, version)
+    if not pt then return nil end
+    if #pt == 64 then return pt, nil end
+    if version == VERSION and #pt == 96 then
+        return pt:sub(1, 64), pt:sub(65, 96)
+    end
+    return nil
+end
+
+-- Meshtastic private key to include in a new blob: the one in use, the
+-- plaintext NVS one, or a fresh RAM-only one. nil when the firmware has
+-- no Meshtastic bindings or refuses (key already lives in the wrap).
+local function mt_key_for_wrap()
+    local m = ez.meshtastic
+    if not (m and m.get_privkey_for_wrap) then return nil end
+    local k = m.get_privkey_for_wrap()
+    if k and #k == 32 then return k end
+    return nil
+end
+
+-- Build a blob for `payload` under `passphrase`.
+local function seal(passphrase, payload, pub, iters)
+    local salt  = ez.crypto.random_bytes(SALT_LEN)
+    local nonce = ez.crypto.random_bytes(NONCE_LEN)
+    if not salt or not nonce then return nil, "rng failure" end
+    local kek = ez.crypto.pbkdf2_sha256(passphrase, salt, iters, KEK_LEN)
+    if not kek then return nil, "kdf failure" end
+    local ct = ez.crypto.aes_gcm_encrypt(kek, nonce, payload, pub)
+    if not ct then return nil, "encrypt failure" end
+    return encode_blob(iters, salt, nonce, ct)
 end
 
 -- Re-read the wrapped blob from NVS and run the full decode + decrypt
 -- path under `passphrase` + `pub`. Returns true iff the result matches
--- `priv` exactly. This is the round-trip used by `wrap` and `change`
+-- `priv` (the whole payload) exactly. This is the round-trip used by `wrap` and `change`
 -- before they touch the plaintext key -- it mirrors what `unwrap` does
 -- at boot, so a buggy encode/decode framing or a silent NVS write
 -- corruption is caught here, not on the next boot.
 local function selftest_via_nvs(passphrase, priv, pub)
     local blob = ez.identity.read_wrapped_blob()
     if not blob then return false, "readback failed" end
-    local iters, salt, nonce, ct = decode_blob(blob)
+    local iters, salt, nonce, ct, version = decode_blob(blob)
     if not iters then return false, "decode failed" end
+    if version ~= VERSION then return false, "decode failed" end
     local kek = ez.crypto.pbkdf2_sha256(passphrase, salt, iters, KEK_LEN)
     if not kek then return false, "kdf failure" end
     local verify_pt = ez.crypto.aes_gcm_decrypt(kek, nonce, ct, pub)
@@ -178,18 +221,11 @@ function lock.wrap(passphrase, opts)
         return false, "failed to read public key"
     end
 
+    local mt = mt_key_for_wrap()
+    local payload = priv .. (mt or "")
     local iters = tonumber(opts.iterations) or DEFAULT_ITERS
-    local salt  = ez.crypto.random_bytes(SALT_LEN)
-    local nonce = ez.crypto.random_bytes(NONCE_LEN)
-    if not salt or not nonce then return false, "rng failure" end
-
-    local kek = ez.crypto.pbkdf2_sha256(passphrase, salt, iters, KEK_LEN)
-    if not kek then return false, "kdf failure" end
-
-    local ct = ez.crypto.aes_gcm_encrypt(kek, nonce, priv, pub)
-    if not ct then return false, "encrypt failure" end
-
-    local blob = encode_blob(iters, salt, nonce, ct)
+    local blob, why = seal(passphrase, payload, pub, iters)
+    if not blob then return false, why end
     if not ez.identity.write_wrapped_blob(blob) then
         return false, "nvs write failed"
     end
@@ -198,7 +234,7 @@ function lock.wrap(passphrase, opts)
     -- KDF / cipher / blob-encoding can't lock the user out. Read the
     -- blob back from NVS and exercise decode_blob + the full decrypt
     -- path, matching what lock.unwrap does at boot.
-    local ok_test, reason = selftest_via_nvs(passphrase, priv, pub)
+    local ok_test, reason = selftest_via_nvs(passphrase, payload, pub)
     if not ok_test then
         -- Roll back: remove the wrapped blob, leave plaintext alone.
         ez.identity.delete_wrapped_blob()
@@ -211,11 +247,18 @@ function lock.wrap(passphrase, opts)
         -- identity. Surface the failure so they can retry.
         return false, "delete plaintext failed; reboot to roll back"
     end
+    -- The Ed25519 delete above commits the wrap (boot no longer rolls
+    -- back), so the Meshtastic plaintext goes second: a power cut in
+    -- between leaves a copy that unlock() deletes.
+    if mt and not ez.meshtastic.delete_plain_key() then
+        return false, "wrapped, but the plaintext Meshtastic key remains; unlock to retry"
+    end
     return true
 end
 
---- Decrypt the wrapped blob using `passphrase`. Returns priv, pub on
---- success (both binary) or nil, reason on failure. Does NOT call
+--- Decrypt the wrapped blob using `passphrase`. Returns priv, pub,
+--- mt_priv, version on success (binary; mt_priv is nil when the blob
+--- holds no Meshtastic key) or nil, reason on failure. Does NOT call
 --- ez.identity.unlock() -- caller decides when to wire the keys in.
 --- @function unwrap(passphrase)
 function lock.unwrap(passphrase)
@@ -227,7 +270,7 @@ function lock.unwrap(passphrase)
     local blob = ez.identity.read_wrapped_blob()
     if not blob then return nil, "no wrapped blob" end
 
-    local iters, salt, nonce, ct = decode_blob(blob)
+    local iters, salt, nonce, ct, version = decode_blob(blob)
     if not iters then return nil, "blob: " .. (salt or "decode error") end
 
     local pub = read_pubkey_from_nvs()
@@ -236,21 +279,59 @@ function lock.unwrap(passphrase)
     local kek = ez.crypto.pbkdf2_sha256(passphrase, salt, iters, KEK_LEN)
     if not kek then return nil, "kdf failure" end
 
-    local priv = ez.crypto.aes_gcm_decrypt(kek, nonce, ct, pub)
-    if not priv or #priv ~= 64 then return nil, "auth failed" end
+    local priv, mt = split_payload(ez.crypto.aes_gcm_decrypt(kek, nonce, ct, pub), version)
+    if not priv then return nil, "auth failed" end
 
-    return priv, pub
+    return priv, pub, mt, version
+end
+
+-- After unlock: put the Meshtastic key from the blob into RAM, or, for a
+-- blob without one (v1, or wrapped before any key existed), re-wrap with
+-- the plaintext or a new key under the same passphrase, then delete the
+-- plaintext copy. Failures leave the old blob and any plaintext key
+-- untouched, so nothing is lost; the next unlock retries.
+local function settle_mt_key(passphrase, priv, pub, mt)
+    local m = ez.meshtastic
+    if not (m and m.load_key) then return true end
+    if mt then
+        if not m.load_key(mt) then return false, "meshtastic key load failed" end
+        if m.has_plain_key() and not m.delete_plain_key() then
+            return false, "plaintext meshtastic key delete failed"
+        end
+        return true
+    end
+    local key = mt_key_for_wrap()
+    if not key then return false, "no meshtastic key" end
+    local old_blob = ez.identity.read_wrapped_blob()
+    if not old_blob then return false, "old blob missing" end
+    local payload = priv .. key
+    local blob, why = seal(passphrase, payload, pub, DEFAULT_ITERS)
+    if not blob then return false, why end
+    if not ez.identity.write_wrapped_blob(blob) then return false, "nvs write failed" end
+    local ok_test, reason = selftest_via_nvs(passphrase, payload, pub)
+    if not ok_test then
+        ez.identity.write_wrapped_blob(old_blob)
+        return false, "migration self-test failed: " .. reason
+    end
+    if not m.delete_plain_key() then
+        return false, "plaintext meshtastic key delete failed"
+    end
+    return true
 end
 
 --- Boot-time unlock: decrypts and feeds the keypair into the C++
 --- Identity. Returns true on success, false + reason otherwise.
 --- @function unlock(passphrase, node_name)
 function lock.unlock(passphrase, node_name)
-    local priv, pub = lock.unwrap(passphrase)
+    local priv, pub, mt = lock.unwrap(passphrase)
     if not priv then return false, pub end   -- pub holds reason on fail
     if not ez.identity.unlock(priv, pub, node_name) then
         return false, "identity unlock binding failed"
     end
+    -- The identity is usable either way; a Meshtastic key problem only
+    -- costs PKI direct messages, so it is logged, not returned.
+    local mt_ok, mt_err = settle_mt_key(passphrase, priv, pub, mt)
+    if not mt_ok and ez.log then ez.log("[identity_lock] " .. tostring(mt_err)) end
     -- Encrypted message history (services/history_store) loads on this.
     ez.bus.post("identity/unlocked", true)
     return true
@@ -263,8 +344,15 @@ end
 function lock.remove(passphrase)
     if not lock.is_wrapped() then return false, "not wrapped" end
     if lock.is_locked() then return false, "unlock first" end
-    local priv, _pub = lock.unwrap(passphrase)
+    local priv, _pub, mt = lock.unwrap(passphrase)
     if not priv then return false, _pub end
+    -- Meshtastic key first: once the Ed25519 plaintext exists, boot
+    -- treats plain + wrapped as a half-done wrap and deletes id_wrap,
+    -- which would lose a Meshtastic key stored only there.
+    if mt and ez.meshtastic and ez.meshtastic.write_plain_key
+            and not ez.meshtastic.write_plain_key(mt) then
+        return false, "write plain meshtastic key failed"
+    end
     if not ez.identity.write_plain_privkey(priv) then
         return false, "write plain key failed"
     end
@@ -285,23 +373,22 @@ function lock.change(old_pass, new_pass, opts)
     if type(new_pass) ~= "string" or new_pass == "" then
         return false, "new passphrase required"
     end
-    local priv, pub = lock.unwrap(old_pass)
+    local priv, pub, mt = lock.unwrap(old_pass)
     if not priv then return false, pub end
+    -- A blob without a Meshtastic key picks one up here, as on unlock.
+    local fresh_mt = not mt
+    mt = mt or mt_key_for_wrap()
+    local payload = priv .. (mt or "")
 
     local iters = tonumber(opts.iterations) or DEFAULT_ITERS
-    local salt  = ez.crypto.random_bytes(SALT_LEN)
-    local nonce = ez.crypto.random_bytes(NONCE_LEN)
-    local kek   = ez.crypto.pbkdf2_sha256(new_pass, salt, iters, KEK_LEN)
-    if not kek then return false, "kdf failure" end
-    local ct = ez.crypto.aes_gcm_encrypt(kek, nonce, priv, pub)
-    if not ct then return false, "encrypt failure" end
+    local blob, why = seal(new_pass, payload, pub, iters)
+    if not blob then return false, why end
 
     -- Stash the current wrapped blob so we can roll back if the
     -- post-write NVS self-test fails.
     local old_blob = ez.identity.read_wrapped_blob()
     if not old_blob then return false, "old blob missing" end
 
-    local blob = encode_blob(iters, salt, nonce, ct)
     if not ez.identity.write_wrapped_blob(blob) then
         return false, "nvs write failed"
     end
@@ -310,7 +397,7 @@ function lock.change(old_pass, new_pass, opts)
     -- buggy encoder or a corrupt NVS write would otherwise pass an
     -- in-memory check and only surface as a permanent lockout at the
     -- next boot.
-    local ok_test, reason = selftest_via_nvs(new_pass, priv, pub)
+    local ok_test, reason = selftest_via_nvs(new_pass, payload, pub)
     if not ok_test then
         -- Restore the previous blob so the user's existing passphrase
         -- still works. If restore itself fails the user is stuck on
@@ -321,6 +408,7 @@ function lock.change(old_pass, new_pass, opts)
         end
         return false, "self-test failed: " .. reason
     end
+    if fresh_mt and mt then ez.meshtastic.delete_plain_key() end
     return true
 end
 
