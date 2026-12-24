@@ -87,6 +87,7 @@ function LockSettings:build(state)
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_input({
                 value = state.secret or "",
+                password = true,
                 placeholder = state.mode == "pin" and "4-8 digits" or "",
                 on_change = function(v) state.secret = v end,
             }))
@@ -96,6 +97,7 @@ function LockSettings:build(state)
         content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
             ui.text_input({
                 value = state.confirm or "",
+                password = true,
                 placeholder = "",
                 on_change = function(v) state.confirm = v end,
             }))

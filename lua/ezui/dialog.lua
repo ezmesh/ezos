@@ -25,7 +25,8 @@
 local dialog = {}
 
 --- Push a prompt screen. opts shape:
---- { title, message, value, placeholder }
+--- { title, message, value, placeholder, password }
+--- password = true masks the value as '*' (Alt+Enter reveals).
 --- Callbacks are passed positionally.
 --- @function prompt(opts, on_submit, on_cancel)
 function dialog.prompt(opts, on_submit, on_cancel)
@@ -38,6 +39,7 @@ function dialog.prompt(opts, on_submit, on_cancel)
         message     = opts.message,
         value       = opts.value or "",
         placeholder = opts.placeholder,
+        password    = opts.password,
         on_submit   = on_submit,
         on_cancel   = on_cancel,
     }

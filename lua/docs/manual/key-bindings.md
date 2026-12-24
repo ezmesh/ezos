@@ -41,6 +41,10 @@ first, so Enter on its own never deletes anything. Backspace cancels.
 In a text prompt Backspace deletes a character, and cancels once the
 field is empty.
 
+Password, passphrase, PIN and channel-key fields show one `*` per
+character. While typing in one, Alt+Enter shows the text; press it
+again (or leave the screen) to hide it.
+
 ## Lists and forms
 
 - Up / Down: move focus

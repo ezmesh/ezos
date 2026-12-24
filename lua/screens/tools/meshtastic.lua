@@ -65,7 +65,7 @@ end
 
 function Screen:_add_channel()
     dialog.prompt({ title = "Add channel", message = "name=key (base64, as the Meshtastic app shows it)",
-                    placeholder = "friends=AQ==" }, function(text)
+                    password = true, placeholder = "friends=AQ==" }, function(text)
         local name, key = (text or ""):match("^%s*([^=]+)=(.*)$")
         if not name then
             self:set_state({ message = "Use name=key" })

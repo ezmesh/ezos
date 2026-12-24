@@ -36,6 +36,7 @@ function ChannelAdd:build(state)
     form_items[#form_items + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_input({
             value = state.password or "",
+            password = true,
             placeholder = "Leave empty to use name",
             on_change = function(val)
                 state.password = val

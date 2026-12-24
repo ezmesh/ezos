@@ -448,7 +448,14 @@ node.register("text_input", {
         if val == "" and n.placeholder and not editing then
             d.draw_text(tx, ty, n.placeholder, theme.color("TEXT_MUTED"))
         else
-            local display_val = n.password and string.rep("*", #val) or val
+            -- Secret fields (password = true or mask = true) draw one
+            -- ASCII '*' per byte so neither the panel, a screenshot nor
+            -- the remote tool's --text capture (which records the
+            -- strings passed to draw_text) ever sees the value. Alt+Enter
+            -- while editing sets n._reveal; it lives on the node, so any
+            -- rebuild (set_state, leaving the screen) hides it again.
+            local secret = (n.password or n.mask) and not n._reveal
+            local display_val = secret and string.rep("*", #val) or val
             -- Scroll text if wider than field
             local avail = w - 12
             local full_w = theme.text_width(display_val)
@@ -496,6 +503,13 @@ node.register("text_input", {
 
         if key.special == "ESCAPE" then
             focus_mod.exit_edit()
+            return "handled"
+        elseif key.special == "ENTER" and key.alt and (n.password or n.mask) then
+            -- Alt+Enter toggles reveal on secret fields. Not an Alt+letter
+            -- chord: Alt+letter types digits/punctuation, which a
+            -- passphrase may contain.
+            n._reveal = not n._reveal
+            invalidate()
             return "handled"
         elseif key.special == "ENTER" then
             focus_mod.exit_edit()

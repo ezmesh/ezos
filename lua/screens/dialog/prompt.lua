@@ -35,6 +35,11 @@ if not node_mod.handler("prompt_input") then
             local ty = y + (h - fh) // 2
             local avail = w - 14
             local value = n.value or ""
+            -- Secret prompts draw '*' per byte so screenshots and the
+            -- remote --text capture never contain the value.
+            if n.password and not n.reveal then
+                value = string.rep("*", #value)
+            end
             -- Show the tail of long values so the caret stays visible.
             local shown = value
             while #shown > 0 and theme.text_width(shown) > avail do
@@ -70,15 +75,23 @@ function Prompt:build(state)
         type        = "prompt_input",
         value       = state.value or "",
         placeholder = state.placeholder,
+        password    = state.password,
+        reveal      = state.reveal,
     })
-    return sheet.wrap(ui.vbox({ gap = 0 }, items),
-        { { "enter", "confirm" }, { "back", "delete / cancel" } })
+    local hints = { { "enter", "confirm" }, { "back", "delete / cancel" } }
+    if state.password then
+        hints[#hints + 1] = { "alt+enter", state.reveal and "hide" or "show" }
+    end
+    return sheet.wrap(ui.vbox({ gap = 0 }, items), hints)
 end
 
 function Prompt:handle_key(key)
     local state = self._state
 
-    if key.special == "ENTER" then
+    if key.special == "ENTER" and key.alt and state.password then
+        self:set_state({ reveal = not state.reveal })
+        return "handled"
+    elseif key.special == "ENTER" then
         local value = state.value or ""
         local cb = state.on_submit
         -- Pop first so the callback runs with the dialog already off
