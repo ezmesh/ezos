@@ -20,3 +20,15 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+  # Pinned test dependencies for the tools/maps CI job
+  # (tools/maps/requirements-ci.txt).
+  - package-ecosystem: pip
+    directory: /tools/maps
+    target-branch: test
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+# Not covered by Dependabot, which has no PlatformIO or ref-pinning support:
+#   - platformio.ini lib_deps (exact versions + arduino-libhelix commit);
+#     see the comment above lib_deps for how to bump them.
+#   - the review plugin marketplace commit in claude-code-review.yml.

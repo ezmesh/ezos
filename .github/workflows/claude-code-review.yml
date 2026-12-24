@@ -39,12 +39,27 @@ jobs:
         with:
           fetch-depth: 1
 
+      # The action only accepts marketplace git URLs without a ref, which
+      # would install whatever the plugin repo's default branch holds at
+      # run time. Check the marketplace out at a fixed commit instead and
+      # hand the action the local path. Dependabot does not bump `ref:`
+      # values, so update this SHA by hand when the plugin changes
+      # (git ls-remote https://github.com/anthropics/claude-code HEAD).
+      - name: Check out pinned review plugin marketplace
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: anthropics/claude-code
+          ref: ff48a07d3757af172f872b73df0d97143f0330d9
+          path: .review-marketplace
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Run Claude Code Review
         id: claude-review
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
+          plugin_marketplaces: '${{ github.workspace }}/.review-marketplace'
           plugins: 'code-review@claude-code-plugins'
           # The --comment flag is mandatory in CI — the plugin's spec
           # treats its absence as "dry run, don't post". Without it the
