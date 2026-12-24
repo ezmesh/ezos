@@ -104,6 +104,7 @@ jobs:
           tools/bin/lua32 tools/tests/geo.lua
           tools/bin/lua32 tools/tests/sender_match.lua
           tools/bin/lua32 tools/tests/kinetic.lua
+          tools/bin/lua32 tools/tests/pinch.lua
           tools/bin/lua32 tools/tests/chat_ascii.lua
           tools/bin/lua32 tools/tests/channel_key.lua
           tools/bin/lua32 tools/tests/dm_wire.lua

@@ -25,6 +25,10 @@ local PEER_PREF_STALE     = "map_peer_stale" -- include 24h-7d old peers
 -- it on. NVS key <= 15 chars.
 local COVERAGE_PREF = "map_coverage"
 
+-- Cached mesh peer list for the overlays (see gather_peers below).
+-- Kept up here so on_enter can drop it after the peer prefs changed.
+local _peers = { list = nil, ms = 0, dirty = false, sub = nil }
+
 -- Staleness thresholds (seconds since the peer's last ADVERT).
 local STALE_DIM_AGE = 24 * 60 * 60      -- 24h: dim
 local STALE_HIDE_AGE = 7 * 24 * 60 * 60 -- 7d:  hide entirely
@@ -100,6 +104,8 @@ function Map:on_enter()
     local inst = self
     -- Power the receiver while the map is open (released in on_exit).
     gps_svc.acquire("map")
+    -- Peer prefs may have changed in Settings while we were away.
+    _peers.list = nil
 
     -- Tap-to-recenter and drag-to-pan are handled inside the map_view
     -- widget itself (on_touch_down / on_touch_drag / on_touch_up). The
@@ -698,20 +704,29 @@ end
 -- `stale` is true when 24h < age < 7d AND the "show stale" pref is on.
 -- Sorted infrastructure-last so room/repeater pins occlude chat pins
 -- when they overlap (infrastructure is the more useful sighting).
-local function gather_peers()
+-- Mesh nodes with a usable location, filtered by the peer prefs.
+-- ez.mesh.get_nodes() builds a table per known node (up to 128) and the
+-- filter reads four prefs from NVS: measured at 85-330 ms on the
+-- device. The peers and coverage overlays both called it on every
+-- frame, which made panning crawl. Node positions only change on an
+-- ADVERT, so the filtered list is cached and rebuilt when a
+-- mesh/node_discovered event marked it dirty (at most every
+-- NODE_REFRESH_MS) or when it is NODE_MAX_AGE_MS old (ages and
+-- contact changes). Live-location peers are cheap and merged fresh.
+local NODE_REFRESH_MS = 5000
+local NODE_MAX_AGE_MS = 30000
+
+local function gather_mesh_peers()
     local show_infra   = pref_on(PEER_PREF_REPEATERS, true)
     local show_contact = pref_on(PEER_PREF_CONTACTS,  true)
     local show_all     = pref_on(PEER_PREF_ALL_CHAT,  false)
     local show_stale   = pref_on(PEER_PREF_STALE,     false)
-    local live = require("services.live_location").peers()
-    if not (show_infra or show_contact or show_all) then return live end
-    local live_keys = {}
-    for _, p in ipairs(live) do if p.pub_key_hex then live_keys[p.pub_key_hex] = true end end
+    if not (show_infra or show_contact or show_all) then return {} end
 
     local nodes = ez.mesh.get_nodes() or {}
     local out = {}
     for _, n in ipairs(nodes) do
-        if n.has_location and not live_keys[n.pub_key_hex] then
+        if n.has_location then
             local age = n.age_seconds or 0
             local stale = age > STALE_DIM_AGE
             local ancient = age > STALE_HIDE_AGE
@@ -738,7 +753,35 @@ local function gather_peers()
             end
         end
     end
-    for _, p in ipairs(live) do out[#out+1] = p end
+    -- Chat first, infrastructure last -- the more important pin paints on top.
+    table.sort(out, function(a, b) return (a.role or 0) < (b.role or 0) end)
+    return out
+end
+
+local function gather_peers()
+    if not _peers.sub and ez.bus and ez.bus.subscribe then
+        _peers.sub = ez.bus.subscribe("mesh/node_discovered", function()
+            _peers.dirty = true
+        end)
+    end
+    local now = ez.system.millis()
+    local age = now - _peers.ms
+    if not _peers.list or age >= NODE_MAX_AGE_MS
+            or (_peers.dirty and age >= NODE_REFRESH_MS) then
+        _peers.list = gather_mesh_peers()
+        _peers.ms = now
+        _peers.dirty = false
+    end
+    local node_list = _peers.list
+    local live = require("services.live_location").peers()
+    if #live == 0 then return node_list end
+    local live_keys = {}
+    for _, p in ipairs(live) do if p.pub_key_hex then live_keys[p.pub_key_hex] = true end end
+    local out = {}
+    for _, p in ipairs(node_list) do
+        if not (p.pub_key_hex and live_keys[p.pub_key_hex]) then out[#out + 1] = p end
+    end
+    for _, p in ipairs(live) do out[#out + 1] = p end
     -- Chat first, infrastructure last -- the more important pin paints on top.
     table.sort(out, function(a, b) return (a.role or 0) < (b.role or 0) end)
     return out
@@ -763,6 +806,8 @@ local function draw_peer_pin(d, px, py, peer, ink, halo)
     end
 end
 
+local MAX_PEER_NAMES = 16
+
 -- Peer overlay: pins for every peer with a recent ADVERT location.
 local function make_peers_overlay()
     return function(d, x, y, w, h, project)
@@ -774,6 +819,12 @@ local function make_peers_overlay()
         local accent    = theme.color("ACCENT")
         local bg        = theme.color("BG")
 
+        -- Name boxes already drawn this frame. At country zoom dozens of
+        -- pins sit on top of each other and drawing every name (five
+        -- glyph passes each for the halo) cost over 100 ms a frame, so
+        -- a name that would overlap an earlier one is left out and at
+        -- most MAX_PEER_NAMES are drawn. Pins are always drawn.
+        local name_boxes = {}
         for _, peer in ipairs(peers) do
             local px, py = project(peer.lat, peer.lon)
             if px >= x - 6 and px <= x + w + 5 and py >= y - 6 and py <= y + h + 5 then
@@ -793,7 +844,20 @@ local function make_peers_overlay()
                     local tw = theme.text_width(label)
                     local lx = math.floor(px - tw / 2)
                     local ly = math.floor(py + 6)
-                    if lx + tw > x and lx < x + w and ly < y + h then
+                    local lh = theme.font_height()
+                    local free = #name_boxes < MAX_PEER_NAMES
+                    if free then
+                        for i = 1, #name_boxes do
+                            local b = name_boxes[i]
+                            if not (lx + tw < b[1] or lx > b[1] + b[3]
+                                    or ly + lh < b[2] or ly > b[2] + lh) then
+                                free = false
+                                break
+                            end
+                        end
+                    end
+                    if free and lx + tw > x and lx < x + w and ly < y + h then
+                        name_boxes[#name_boxes + 1] = { lx, ly, tw }
                         -- 4-direction halo so the name stays legible on
                         -- any tile color, matching map_view's label style.
                         local label_ink  = peer.stale and muted_ink or text_ink
@@ -1115,11 +1179,15 @@ function Map:build(state)
             -- anyway and a set_state here would force tree rebuilds at
             -- trackball rate. The status strip catches up on the next
             -- rebuild triggered by a zoom/theme/label change.
+            local zoom_changed = state.zoom ~= z
             state.center_lat = lat
             state.center_lon = lon
             state.zoom = z
             -- Panning breaks follow-mode: the user is taking over.
             if state.follow_gps then state.follow_gps = false end
+            -- A pinch zoom changes the level from inside the widget;
+            -- rebuild so the status strip's Z readout follows.
+            if zoom_changed then self:set_state({}) end
         end,
     })
 
