@@ -76,6 +76,7 @@ function Lockscreen:build(state)
     items[#items + 1] = ui.padding({ 0, 12, 8, 12 },
         ui.text_input({
             value = state.input or "",
+            password = true,
             placeholder = mode == "pin" and "PIN" or "passphrase",
             -- Use set_state so each keystroke rebuilds the dot
             -- indicator above; mutating state.input directly leaves

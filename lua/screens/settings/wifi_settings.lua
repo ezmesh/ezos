@@ -291,6 +291,7 @@ local function tap_network(self, net)
         dialog.prompt({
             title       = net.ssid,
             message     = "Password",
+            password    = true,
             placeholder = "WiFi password",
         }, function(pwd) connect_to(self, net.ssid, pwd) end)
     else

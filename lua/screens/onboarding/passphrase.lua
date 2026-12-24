@@ -90,6 +90,7 @@ function Passphrase:build(state)
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_input({
                 value = state.old_pass or "",
+                password = true,
                 placeholder = "",
                 on_change = function(v) state.old_pass = v end,
             }))
@@ -103,6 +104,7 @@ function Passphrase:build(state)
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_input({
                 value = state.pass or "",
+                password = true,
                 placeholder = "",
                 on_change = function(v) state.pass = v end,
             }))
@@ -115,6 +117,7 @@ function Passphrase:build(state)
         content[#content + 1] = ui.padding({ 0, 8, 6, 8 },
             ui.text_input({
                 value = state.confirm or "",
+                password = true,
                 placeholder = "",
                 on_change = function(v) state.confirm = v end,
             }))
