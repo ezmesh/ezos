@@ -1,0 +1,6 @@
+# Ruff settings for the CI lint step (.github/workflows/lint.yml).
+# PlatformIO extra_scripts run inside SCons, which injects Import and env
+# as globals; without these, every pre-build script reads as an undefined-
+# name error.
+builtins = ["Import", "env", "DefaultEnvironment"]
+extend-exclude = ["tools/fonts"]
