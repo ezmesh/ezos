@@ -63,4 +63,14 @@ l = notices.build({ power_mode = "survival", charging = true })
 assert(#l == 0, "charging hides low battery")
 l = notices.build({ update = "x", power_mode = "frugal", boot_errors = 1 }, 2)
 assert(#l == 2 and l[1].text == "1 service failed")
+-- Unread DMs and notifications (issue #397).
+l = notices.build({ dm_unread = 2, dm_convs = 1, dm_name = "Alice", dm_key = "ab",
+    notif_unread = 1 })
+assert(#l == 2 and l[1].id == "dm" and l[1].text == "2 unread from Alice")
+assert(l[1].action == "dm" and l[1].arg == "ab")
+assert(l[2].id == "notif" and l[2].text == "1 notification")
+l = notices.build({ dm_unread = 5, dm_convs = 3, dm_name = "Bob", boot_errors = 1,
+    notif_unread = 4, update = "x" })
+assert(l[1].id == "boot" and l[2].id == "dm" and l[2].text == "5 unread messages")
+assert(l[3].id == "update", "notifications drop below the update at MAX 3")
 print("update_check: ok")

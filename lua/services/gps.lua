@@ -524,13 +524,10 @@ local function db_poll_dump()
     if data and #data > 0 then
         ez.storage.mkdir("/sd/gps")
         -- Keep the previous backup unless the new one is safely written.
-        if ez.storage.write_file(gps.DB_PATH .. ".tmp", data) then
-            ez.storage.remove(gps.DB_PATH)
-            if ez.storage.rename(gps.DB_PATH .. ".tmp", gps.DB_PATH) then
-                _db_last_save = ez.system.millis()
-                print(string.format("[gps] saved navigation database (%d bytes)", #data))
-                db_log("saved " .. #data)
-            end
+        if require("util.atomic_file").write(gps.DB_PATH, data) then
+            _db_last_save = ez.system.millis()
+            print(string.format("[gps] saved navigation database (%d bytes)", #data))
+            db_log("saved " .. #data)
         end
     end
 end
@@ -594,9 +591,9 @@ function gps.start_db_backup()
     local ana = ez.gps.set_signal_enabled(0x10230001, true, 800)
     db_log("ana " .. tostring(ana))
     gps.trim_nmea()
-    if ez.storage.exists(gps.DB_PATH) then
-        local data = ez.storage.read_file(gps.DB_PATH)
-        if data and ez.gps.restore_database(data) then
+    local data = require("util.atomic_file").read(gps.DB_PATH)
+    if data then
+        if ez.gps.restore_database(data) then
             print(string.format("[gps] restored navigation database (%d bytes)", #data))
             ez.system.set_timer(10000, function()
                 local r = ez.gps.restore_result()

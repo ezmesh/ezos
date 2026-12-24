@@ -20,14 +20,17 @@ static void ensurePrefs() {
     }
 }
 
-// @lua ez.storage.get_pref(key, default) -> string
+// @lua ez.storage.get_pref(key, default) -> string|integer|number|boolean
 // @brief Get preference value
 // @description Retrieves a stored preference value from non-volatile storage (NVS).
 // Preferences persist across reboots and are faster to access than files. Use for
-// settings, calibration values, and other small key-value data.
+// settings, calibration values, and other small key-value data. The value comes
+// back with the type set_pref stored: strings as strings, integers as integers,
+// floats as floats (single precision) and booleans as booleans. Integer settings
+// seeded by the web flasher (int8 0/1) read back as integers.
 // @param key Preference key (max 15 chars)
 // @param default Default value if key not found (optional)
-// @return Stored value as string, or default/nil if not found
+// @return Stored value, or default/nil if not found
 // @example
 // local brightness = ez.storage.get_pref("brightness", "200")
 // local volume = ez.storage.get_pref("volume", "80")
@@ -50,16 +53,24 @@ LUA_FUNCTION(l_storage_get_pref) {
     // Get the type of the stored preference and read accordingly.
     // Picking the right getter matters: each NVS type has its own call
     // (e.g. getInt only reads PT_I32), and calling the wrong one
-    // silently returns the default. Most notably, Preferences.putBool
-    // uses nvs_set_i8 under the hood, so a stored bool is PT_I8 — not
-    // PT_U8, and not a dedicated bool type.
+    // silently returns the default.
+    //
+    // Type rules (they also cover entries written by older firmware,
+    // since set_pref has always stored the same NVS types):
+    // - PT_U8 is a boolean. set_pref(key, true/false) stores it through
+    //   Preferences.putBool, which writes a uint8, and nothing else
+    //   writes uint8 into this namespace (the web flasher seeds int8 for
+    //   its 0/1 settings). Older firmware returned 1/0 here.
+    // - PT_BLOB of exactly 4 bytes is a float from set_pref(key, 1.5)
+    //   (Preferences.putFloat). Older firmware returned "" here.
+    // - Other integer types read as integers, including int8 0/1.
     PreferenceType type = prefs.getType(key);
     switch (type) {
         case PT_I8:
             lua_pushinteger(L, prefs.getChar(key, 0));
             break;
         case PT_U8:
-            lua_pushinteger(L, prefs.getUChar(key, 0));
+            lua_pushboolean(L, prefs.getUChar(key, 0) != 0);
             break;
         case PT_I16:
             lua_pushinteger(L, prefs.getShort(key, 0));
@@ -83,8 +94,12 @@ LUA_FUNCTION(l_storage_get_pref) {
             lua_pushstring(L, prefs.getString(key, "").c_str());
             break;
         case PT_BLOB:
-            // For blobs, try to read as string
-            lua_pushstring(L, prefs.getString(key, "").c_str());
+            if (prefs.getBytesLength(key) == sizeof(float)) {
+                lua_pushnumber(L, prefs.getFloat(key, 0.0f));
+            } else {
+                // Not written by set_pref; no Lua shape for it.
+                lua_pushstring(L, "");
+            }
             break;
         default:
             // Unknown type — fall back to bool read and push as bool.
@@ -101,7 +116,7 @@ LUA_FUNCTION(l_storage_get_pref) {
 // limited to 15 characters.
 // @param key Preference key (max 15 chars)
 // @param value Value to store (string, number, or boolean)
-// @return true if saved successfully
+// @return true if saved successfully (including an empty string)
 // @example
 // ez.storage.set_pref("brightness", 200)
 // ez.storage.set_pref("username", "Alice")
@@ -143,7 +158,13 @@ LUA_FUNCTION(l_storage_set_pref) {
             ok = prefs.putFloat(key, lua_tonumber(L, 2)) > 0;
         }
     } else if (t == LUA_TSTRING) {
-        ok = prefs.putString(key, lua_tostring(L, 2)) > 0;
+        const char* str = lua_tostring(L, 2);
+        ok = prefs.putString(key, str) > 0;
+        if (!ok && str[0] == '\0') {
+            // putString returns the string length, so "" reports 0 even
+            // when it was written. Confirm by reading the entry back.
+            ok = prefs.getType(key) == PT_STR && prefs.getString(key, "x").length() == 0;
+        }
     } else {
         // Nil / tables / userdata — coerce to a string representation.
         ok = prefs.putString(key, luaL_tolstring(L, 2, nullptr)) > 0;
@@ -215,7 +236,7 @@ LUA_FUNCTION(l_storage_list_prefs) {
 
         // Report the exact NVS storage type so the editor can pick a
         // matching setter and display accurate metadata. Booleans are
-        // stored as int8 by Preferences.putBool — the editor treats
+        // stored as uint8 by Preferences.putBool — the editor treats
         // int8/uint8 as bool-ish (0/non-zero) when it makes sense, but
         // the type label itself stays honest about what's on disk.
         const char* typeStr = "unknown";

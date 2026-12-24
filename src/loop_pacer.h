@@ -89,8 +89,9 @@ bool scaling();
 // window the chip light-sleeps whenever both cores idle and no driver
 // holds a lock (the I2S channel is only enabled while audio plays).
 //
-// The display stays on: the backlight PWM runs on RC_FAST with LEDC
-// keep-alive (hardware/backlight_light.h), so it does not flicker.
+// The display stays on: the backlight enable pin is a static GPIO level
+// (AW9364 pulse-count dimming, hardware/backlight_light.h), which light
+// sleep leaves untouched.
 // Wake sources: timer (the next task deadline, at most maxWaitMs away),
 // SX1262 DIO1, touch INT and the trackball pins; a GPIO wake ends the wait
 // at once. The keyboard has no usable interrupt line (KB_INT reads low all

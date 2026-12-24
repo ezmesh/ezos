@@ -114,14 +114,14 @@ local CATEGORIES = {
               icon = "bomb", mod = "screens.games.minesweeper" },
             { title = "Sudoku", subtitle = "Number puzzle",
               icon = "sudoku", mod = "screens.games.sudoku" },
-            { title = "Wasteland", subtitle = "Outdoor zombie 3D shooter",
-              icon = "skull", mod = "screens.games.wasteland" },
+            { title = "Wasteland", subtitle = "Install the Wasteland package",
+              icon = "skull", moved_pkg = "wasteland" },
             { title = "Breakout", subtitle = "Paddle bricks across 5 levels",
               icon = "ball", mod = "screens.games.breakout" },
             { title = "Tetris", subtitle = "Top-5 high scores (local)",
               icon = "blocks", mod = "screens.games.tetris" },
-            { title = "Starshot", subtitle = "Space shooter, guns + pickups",
-              icon = "rocket", mod = "screens.games.shooter" },
+            { title = "Starshot", subtitle = "Install the Starshot package",
+              icon = "rocket", moved_pkg = "shooter" },
             { title = "Snake", subtitle = "Classic snake on a 26x17 grid",
               icon = "snake", mod = "screens.games.snake" },
         },
@@ -298,6 +298,15 @@ local CATEGORIES = {
     },
 }
 
+-- Entries with `moved_pkg` stand in for an app that moved out of the
+-- firmware into a package (issue #389). They are hidden once that
+-- package is installed (its own entry then takes over) and otherwise
+-- open the install instructions in Settings -> Apps.
+local function package_installed(id)
+    local ok, rec = pcall(function() return require("services.packages").get(id) end)
+    return ok and rec ~= nil
+end
+
 -- Installed packages (services.packages) are appended to the tab
 -- named by their manifest `category`; anything that doesn't match a
 -- tab id lands under Apps. A broken registry must never take the menu
@@ -308,11 +317,23 @@ local function package_entries(cat_id)
     end)
     if not ok or type(list) ~= "table" then return {} end
     local known = {}
-    for _, c in ipairs(CATEGORIES) do known[c.id] = true end
+    -- Module basenames of the built-in entries (screens.games.wasteland
+    -- -> "wasteland"). A package with the same id is the sideloaded
+    -- copy of a built-in app; listing both shows the app twice, so the
+    -- built-in entry wins until the built-in is retired.
+    local builtin = {}
+    for _, c in ipairs(CATEGORIES) do
+        known[c.id] = true
+        for _, e in ipairs(c.entries or {}) do
+            if type(e.mod) == "string" then
+                builtin[e.mod:match("([^.]+)$")] = true
+            end
+        end
+    end
     local out = {}
     for _, e in ipairs(list) do
         local cat = known[e.category] and e.category or "apps"
-        if cat == cat_id then
+        if cat == cat_id and not builtin[e.id] then
             out[#out + 1] = {
                 title = e.title, subtitle = e.subtitle,
                 icon = (e.icon and dl.has_icon(e.icon)) and e.icon or "package",
@@ -503,7 +524,11 @@ function Menu:_build_new(state, active_idx)
 
     local rows = {}
     local entries = {}
-    for _, e in ipairs(active_cat.entries) do entries[#entries + 1] = e end
+    for _, e in ipairs(active_cat.entries) do
+        if not (e.moved_pkg and package_installed(e.moved_pkg)) then
+            entries[#entries + 1] = e
+        end
+    end
     for _, e in ipairs(package_entries(active_cat.id)) do entries[#entries + 1] = e end
     for _, entry in ipairs(entries) do
         local item = self:_make_item(entry)
@@ -604,6 +629,24 @@ function Menu:_remember()
 end
 
 function Menu:on_leave() self:_remember() end
+
+-- UI restore hooks (services.ui_restore, issue #384): the active tab
+-- and the per-tab row memory. The focused row itself is restored by
+-- the service from the saved focus index.
+function Menu.save_state(inst)
+    local tabs = {}
+    for i, p in pairs(tab_positions()) do
+        if type(i) == "number" then tabs[i] = { focus = p.focus, scroll = p.scroll } end
+    end
+    return { tab_idx = (inst._state and inst._state.tab_idx) or 1, tabs = tabs }
+end
+
+function Menu.restore_state(inst, t)
+    local idx = tonumber(t.tab_idx) or 1
+    if idx < 1 or idx > #CATEGORIES then idx = 1 end
+    transient.save(MENU_STATE_KEY, { tab_idx = idx, tabs = type(t.tabs) == "table" and t.tabs or {} })
+    inst:set_state({ tab_idx = idx, scroll = 0 })
+end
 -- on_exit is defined below; it cleans up touch subscriptions in
 -- addition to remembering the selected tab.
 
@@ -837,6 +880,10 @@ function Menu:_make_item(entry)
         -- and "Rollback firmware" rows fire arbitrary Lua without
         -- pretending to be a sub-screen route.
         on_press = entry.action
+    elseif entry.moved_pkg then
+        on_press = function()
+            require("screens.settings.apps").show_moved(entry.moved_pkg, entry.title)
+        end
     elseif entry.screen then
         on_press = function()
             local u = require("ezui")

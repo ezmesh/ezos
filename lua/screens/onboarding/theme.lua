@@ -59,7 +59,7 @@ if not node_mod.handler("color_swatch") then
     })
 end
 
-local Theme = { title = "Theme" }
+local Theme = { title = "Theme", no_restore = true }
 
 function Theme:_commit()
     M.advance(PATH)

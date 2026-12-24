@@ -32,6 +32,9 @@ stay, so reinstalling brings them back.
 
 You can also open an `.ezpkg` file from the Files app.
 
+Packages built from this repository (for example `wasteland.ezpkg` and
+`shooter.ezpkg`) are attached to every ezOS release on GitHub.
+
 Before checking anything, the installer verifies every file against
 the checksums in the package. If something fails, the previously
 installed version stays as it was.

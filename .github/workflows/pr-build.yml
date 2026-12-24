@@ -92,6 +92,7 @@ jobs:
           (cd "$LUA_SRC" && cc -O2 -DLUA_32BITS=1 -o "$GITHUB_WORKSPACE/tools/bin/lua32" \
               lua.c $(ls l*.c | grep -vE '^(lua|luac)\.c$') -lm)
           tools/bin/lua32 tools/tests/calculator.lua
+          tools/bin/lua32 tools/tests/ui_restore.lua
           tools/bin/lua32 tools/tests/sos.lua
           tools/bin/lua32 tools/tests/clock.lua
           tools/bin/lua32 tools/tests/battery_log.lua
@@ -101,9 +102,12 @@ jobs:
 
           tools/bin/lua32 tools/tests/navigation.lua
           tools/bin/lua32 tools/tests/geo.lua
+          tools/bin/lua32 tools/tests/sender_match.lua
           tools/bin/lua32 tools/tests/kinetic.lua
+          tools/bin/lua32 tools/tests/pinch.lua
           tools/bin/lua32 tools/tests/chat_ascii.lua
           tools/bin/lua32 tools/tests/channel_key.lua
+          tools/bin/lua32 tools/tests/channel_leave.lua
           tools/bin/lua32 tools/tests/dm_wire.lua
           tools/bin/lua32 tools/tests/local_link.lua
           tools/bin/lua32 tools/tests/gps_demand.lua
@@ -111,6 +115,7 @@ jobs:
           tools/bin/lua32 tools/tests/update_check.lua
           tools/bin/lua32 tools/tests/home_feeds.lua
           tools/bin/lua32 tools/tests/meshtastic_service.lua
+          tools/bin/lua32 tools/tests/atomic_file.lua
 
       - name: Test encrypted history format and tier merge
         run: |
@@ -124,6 +129,7 @@ jobs:
         run: |
           sh tools/tests/mesh_relay/run.sh
           sh tools/tests/home_link/run.sh
+          sh tools/tests/spam_filter/run.sh
 
       - name: Test Meshtastic radio profile and wire format
         run: |
@@ -136,15 +142,26 @@ jobs:
           PIO_ENV: ${{ matrix.env }}
         run: pio run -e "$PIO_ENV"
 
+      # Inflates every embedded module from the generated table with the
+      # shared dictionary (issue #390).
+      - name: Check embedded Lua streams
+        if: matrix.env == 't-deck-plus'
+        run: python3 tools/tests/embedded_lua_dict.py
+
       # Flash budget check (tools/size/size_report.py, see
       # .claude/skills/size-report). Fails when the app image fills more
       # than 90% of its OTA slot and warns on growth over 50 KB against
-      # the report committed on test. The report lands in the job summary.
+      # the baseline report on the rolling-test release (uploaded by
+      # test-artifacts.yml). The report goes to the job summary only; PRs
+      # never commit it, so merges into test don't conflict open PRs.
       - name: Firmware size report
         if: matrix.env == 't-deck-plus'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch --depth=1 origin test || true
-          git show FETCH_HEAD:docs/size/flash-usage.md > "$RUNNER_TEMP/size_base.md" 2>/dev/null || : > "$RUNNER_TEMP/size_base.md"
+          gh release download rolling-test -p flash-usage.md -O "$RUNNER_TEMP/size_base.md" 2>/dev/null \
+            || { git fetch --depth=1 origin test && git show FETCH_HEAD:docs/size/flash-usage.md > "$RUNNER_TEMP/size_base.md"; } 2>/dev/null \
+            || : > "$RUNNER_TEMP/size_base.md"
           set +e
           python tools/size/size_report.py --env t-deck-plus \
             --baseline "$RUNNER_TEMP/size_base.md" --out "$RUNNER_TEMP/size.md" \

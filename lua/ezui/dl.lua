@@ -530,10 +530,12 @@ end
 
 --- Keycap width.
 --- @function keycap_width(k)
+--- Letter keycaps are drawn in lowercase with 3 px of padding on each
+--- side; symbol keys (enter, lr, ud, ...) keep their fixed width.
 function dl.keycap_width(k)
     if SYMBOL_W[k] then return SYMBOL_W[k] + 6 end
     dl.font("mono")
-    return theme.text_width(k) + 5
+    return theme.text_width(k:lower()) + 6
 end
 
 --- Keycap.
@@ -546,8 +548,12 @@ function dl.keycap(d, x, y, k)
     if SYMBOL_W[k] then
         draw_symbol(d, k, x + 3, y + (h - 7) // 2, dl.c("TEXT"), bg)
     else
+        -- Lowercase label, centred horizontally in the box.
         dl.font("mono")
-        d.draw_text(x + 3, y + (h - theme.font_height()) // 2, k, dl.c("TEXT"))
+        local label = k:lower()
+        local tw = theme.text_width(label)
+        d.draw_text(x + (w - tw) // 2, y + (h - theme.font_height()) // 2,
+            label, dl.c("TEXT"))
     end
     return w
 end
@@ -648,6 +654,7 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
         d.draw_text(lx, ty, "!RF", dl.c("RED"))
         lx = lx + theme.text_width("!RF") + 6
     end
+    local back_x0 = x
     if n.back then
         dl.back_chevron(d, lx, mid - 4, dl.c("ACCENT"))
         lx = lx + 11
@@ -660,12 +667,16 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
             title = require("ezui.text").truncate(title, rx - lx - 4)
         end
         d.draw_text(lx, y + (h - 1 - tfh) // 2, title, dl.c("TEXT"))
+        lx = lx + theme.text_width(title)
     elseif n.label then
         dl.font("mono")
         local s = dl.ascii(n.label)
         while #s > 0 and theme.text_width(s) > rx - lx - 4 do s = s:sub(1, -2) end
         d.draw_text(lx, ty, s, dl.c("MUTED"))
     end
+    -- Width of the back chevron + title, read by the touch bridge so a
+    -- tap there acts as Back (ezui.touch_input).
+    n._back_w = n.back and (lx - back_x0 + 8) or nil
 end
 
 node.register("dl_top_bar", {

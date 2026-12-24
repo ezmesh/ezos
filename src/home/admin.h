@@ -44,6 +44,8 @@ bool onReqFrame(const uint8_t* frame, size_t len, ReqReplyFn send, void* ctx);
 
 bool paired();
 size_t adminCount();
+// Pubkey of admin i (owner included), nullptr past the end.
+const uint8_t* adminPubAt(size_t i);
 // Owner public key (32 bytes) or nullptr when unpaired.
 const uint8_t* ownerPub();
 // True when pub is the owner or an admin key.

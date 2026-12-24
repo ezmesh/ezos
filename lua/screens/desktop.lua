@@ -266,11 +266,36 @@ local function gather_notices()
             and ez.system.get_battery_percent() or nil
         sig.charging = ez.system.is_charging and ez.system.is_charging() or false
     end
+    -- Unread DMs: name the newest conversation that has any. Only
+    -- walk the conversation list when the cheap total says there is
+    -- something to find.
+    local okd, dm = pcall(require, "services.direct_messages")
+    if okd and dm.get_total_unread then
+        sig.dm_unread = dm.get_total_unread() or 0
+        if sig.dm_unread > 0 and dm.get_conversations then
+            local convs = 0
+            for _, c in ipairs(dm.get_conversations()) do
+                if (c.unread or 0) > 0 then
+                    convs = convs + 1
+                    if convs == 1 then
+                        local nm = ascii(c.name or "")
+                        if #nm > 12 then nm = nm:sub(1, 11) .. "." end
+                        sig.dm_name, sig.dm_key = nm, c.pub_key_hex
+                    end
+                end
+            end
+            sig.dm_convs = convs
+        end
+    end
+    local okn, notif = pcall(require, "services.notifications")
+    if okn and notif.unread_count then sig.notif_unread = notif.unread_count() end
     local oku, upd = pcall(require, "services.update_check")
     if oku and upd.status then
         local st = upd.status()
         if st.available then sig.update = st.label end
     end
+    local okr, ur = pcall(require, "services.ui_restore")
+    if okr and ur.offer_label then sig.resume = ur.offer_label() end
     return notices_mod.build(sig)
 end
 
@@ -457,11 +482,29 @@ node.register("desk_tile", {
 -- Open what a notice card points at.
 local NOTICE_TARGETS = {
     update = "screens.settings.firmware_update",
+    notifications = "screens.tools.notifications",
+    search = "screens.tools.search",
     logs   = "screens.tools.logs",
     power  = "screens.settings.power_settings",
 }
 
-local function open_notice(action)
+local function open_notice(action, arg)
+    if action == "resume" then
+        local ur = require("services.ui_restore")
+        spawn(function() ur.resume() end)
+        info_at = -POLL_MS
+        return
+    end
+    if action == "dm" then
+        local screen_mod = require("ezui.screen")
+        if arg then
+            local DMConv = require("screens.chat.dm_conversation")
+            screen_mod.push(screen_mod.create(DMConv, { contact_key = arg }))
+        else
+            require("ezui").push_screen("$screens/chat/messages.lua")
+        end
+        return
+    end
     local mod = NOTICE_TARGETS[action]
     if not mod then return end
     local screen_mod = require("ezui.screen")
@@ -536,7 +579,7 @@ node.register("desk_notice", {
     on_activate = function(n)
         local ok, ui_sounds = pcall(require, "services.ui_sounds")
         if ok then ui_sounds.play("button") end
-        open_notice(n.action)
+        open_notice(n.action, n.arg)
         return "handled"
     end,
     on_key = function(n, key)
@@ -570,9 +613,10 @@ node.register("desk_notice", {
 -- Alt+M, the menu key that works on every screen.
 local HINTS = {
     { "enter", "open" },
-    { "lr",    "move" },
     { "Alt+M", "menu" },
     { "Q",     "quick" },
+    { "N",     "alerts" },
+    { "S",     "search" },
 }
 
 
@@ -616,7 +660,7 @@ function Desktop:build(state)
     local used = top
     for _, nt in ipairs(r.notices or {}) do
         local card = { type = "desk_notice", icon = nt.icon,
-            tone = nt.tone, text = nt.text, action = nt.action }
+            tone = nt.tone, text = nt.text, action = nt.action, arg = nt.arg }
         local _, ch = node.measure(card, notice_w(), H)
         if used + ch > limit then break end
         used = used + ch + theme.SP.s
@@ -867,6 +911,18 @@ function Desktop:handle_key(key)
             open_notice("update")
             return "handled"
         end
+    end
+    -- n: notification list, s: search. Bare letters are free here: the
+    -- Desktop has no text entry.
+    if key.character == "n" and not key.alt then
+        if char_key_debounced("n") then return "handled" end
+        open_notice("notifications")
+        return "handled"
+    end
+    if key.character == "s" and not key.alt then
+        if char_key_debounced("s") then return "handled" end
+        open_notice("search")
+        return "handled"
     end
     if key.character == "w" then
         if char_key_debounced("w") then return "handled" end

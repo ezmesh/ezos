@@ -1,168 +1,146 @@
-name: Build and Release Firmware
+name: Tagged Release
+
+# Gives every main release a versioned GitHub Release (vX.Y.Z) holding the
+# exact signed binaries that "Main Branch Artifacts" published to
+# rolling-main. Nothing is rebuilt here: the assets are downloaded from
+# rolling-main, checked against the signing key compiled into the firmware
+# (tools/ota/verify_release.py) and copied. A versioned release therefore
+# always carries the same bytes, manifest and signature that devices
+# received over OTA.
+#
+# This used to rebuild the firmware on every `v*` tag push and publish an
+# unsigned second build of the same version. That path is gone.
+#
+# The manifest's URLs keep pointing at rolling-main (the on-device updater
+# only reads that tag), so manifest.json in a vX.Y.Z release is a record of
+# what was shipped, not something a device fetches from there.
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_run:
+    workflows: ['Main Branch Artifacts']
+    types: [completed]
+    branches: [main]
+  # Re-run the copy by hand, e.g. after a transient API failure. Only the
+  # release that rolling-main currently holds can be copied, because that
+  # is the only signed set of assets available.
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version tag (e.g., v1.0.0)'
-        required: true
-        default: 'v0.0.0-dev'
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: tagged-release
+  cancel-in-progress: false
 
 jobs:
   release:
-    # Tag pushes run as-is. A manual dispatch creates a release from the
-    # selected ref, so only allow it from the release branches.
-    if: github.event_name == 'push' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test'
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The release commit main-artifacts pushed sits on top of the
+          # commit that triggered it; fetch the tags to resolve it.
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
-      # Key on platformio.ini minus the `custom_version` line, which the
-      # release workflows rewrite on every build. Hashing the whole file
-      # made every release a cache miss without any dependency change.
-      # No restore-keys: a partial match would restore packages from a
-      # different dependency set.
-      - name: Compute PlatformIO cache key
-        id: pio_key
-        run: echo "hash=$( (grep -v '^custom_version' platformio.ini; cat sdkconfig.defaults dependencies.lock) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Install PyNaCl
+        run: python -m pip install 'pynacl==1.5.0'
 
-      - name: Cache PlatformIO
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.platformio
-            ~/.cache/pip
-            managed_components
-          key: ${{ runner.os }}-pio-idf-py3.11-${{ steps.pio_key.outputs.hash }}
-
-      - name: Install PlatformIO and esptool
-        run: |
-          python -m pip install --upgrade pip
-          pip install platformio==6.2.0 esptool==5.7.0
-
-      - name: Fetch PlatformIO dependencies
-        run: pio pkg install -e t-deck-plus
-
-      - name: Build 32-bit luac for bytecode embedding
-        run: |
-          mkdir -p tools/bin
-          LUA_SRC=".pio/libdeps/t-deck-plus/Esp32Lua/src/lua"
-          if [ ! -d "$LUA_SRC" ]; then
-            echo "Lua source not found at $LUA_SRC" >&2
-            ls .pio/libdeps/t-deck-plus || true
-            exit 1
-          fi
-          (cd "$LUA_SRC" && cc -O2 -DLUA_32BITS=1 -o "$GITHUB_WORKSPACE/tools/bin/luac32" \
-              luac.c $(ls l*.c | grep -vE '^(lua|luac)\.c$') -lm)
-          tools/bin/luac32 -v
-
-      - name: Build firmware
-        run: pio run -e t-deck-plus
-
-      - name: Get version
-        id: version
+      - name: Download rolling-main assets
         env:
-          # Passed through env, never interpolated into the script, so a
-          # crafted input can't inject shell.
-          INPUT_VERSION: ${{ github.event.inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            VERSION="$INPUT_VERSION"
-          else
-            VERSION="${GITHUB_REF#refs/tags/}"
+          mkdir -p artifacts
+          gh release download rolling-main --dir artifacts
+
+      - name: Verify signature and match the release to its tag
+        id: meta
+        env:
+          # Empty for workflow_dispatch: then the manifest's own sha is used.
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          # Same check the publish job runs before uploading: sizes,
+          # SHA-256 digests and the Ed25519 signature against
+          # kOtaSigningPubkey.
+          python tools/ota/verify_release.py artifacts rolling-main
+
+          VERSION=$(python -c "import json;print(json.load(open('artifacts/manifest.json'))['version'])")
+          BUILD_SHA=$(python -c "import json;print(json.load(open('artifacts/manifest.json'))['sha'])")
+          TAG="v${VERSION}"
+
+          # A later main release may already have replaced rolling-main
+          # (its run would then create its own vX.Y.Z), so only copy the
+          # assets that the triggering run built.
+          if [ -n "$RUN_SHA" ] && [ "$RUN_SHA" != "$BUILD_SHA" ]; then
+            echo "::notice::rolling-main holds ${BUILD_SHA}, not ${RUN_SHA}; skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          # The version names files, a tag and the release title.
-          # Allow only vMAJOR.MINOR.PATCH with an optional
-          # [-+][A-Za-z0-9.-] suffix.
-          if ! printf '%s' "$VERSION" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
-            echo "::error::Invalid version '$VERSION' (expected e.g. v1.2.3 or v1.2.3-beta.1)" >&2
+
+          # main-artifacts pushes the release commit and tag only when
+          # its atomic push succeeds; the tag's commit must be the release
+          # commit made on top of the build commit.
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::tag ${TAG} does not exist" >&2
             exit 1
           fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if [ "$(git rev-parse "${TAG}^{commit}^")" != "$BUILD_SHA" ]; then
+            echo "::error::${TAG} is not the release commit for build ${BUILD_SHA}" >&2
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare release artifacts
+      - name: Publish versioned release
+        if: steps.meta.outputs.skip == 'false'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          mkdir -p release
-          BUILD_DIR=".pio/build/t-deck-plus"
+          set -euo pipefail
+          (cd artifacts && sha256sum -- * > checksums.txt)
+          NOTES_FILE=$(mktemp)
+          cat >"$NOTES_FILE" <<EOF
+          Signed release ${TAG}. These are the same files the on-device
+          updater installed from rolling-main.
 
-          cp "$BUILD_DIR/firmware.bin"    "release/ezos-${VERSION}.bin"
-          cp "$BUILD_DIR/bootloader.bin"  "release/ezos-${VERSION}-bootloader.bin"
-          cp "$BUILD_DIR/partitions.bin"  "release/ezos-${VERSION}-partitions.bin"
+          - firmware-full.bin -- bootloader + partitions + app for fresh flashing (offset 0x0)
+          - firmware.bin -- application image
+          - firmware-full.bin.zz -- the full image zlib-compressed, for on-device updates
+          - home-firmware.bin -- Heltec V3 home node application image
+          - manifest.json + manifest.json.sig -- signed OTA manifest (URLs point at rolling-main)
+          - <id>.ezpkg -- optional apps; copy to /sd/pkg/inbox/ and install from Settings -> Apps
+          - checksums.txt -- SHA-256 of every file
 
-          esptool.py --chip esp32s3 merge_bin \
-            -o "release/ezos-${VERSION}-full.bin" \
-            --flash_mode dio \
-            --flash_freq 80m \
-            --flash_size 16MB \
-            0x0000  "$BUILD_DIR/bootloader.bin" \
-            0x8000  "$BUILD_DIR/partitions.bin" \
-            0x10000 "$BUILD_DIR/firmware.bin"
+          Flash: esptool.py --chip esp32s3 --port /dev/ttyACM0 write_flash 0x0 firmware-full.bin
+          or use the web console at https://ezme.sh/console/.
+          EOF
 
-      - name: Generate checksums
-        run: |
-          cd release
-          sha256sum *.bin > checksums.txt
-
-      - name: Create Release
-        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
-        with:
-          tag_name: ${{ steps.version.outputs.version }}
-          name: ezOS ${{ steps.version.outputs.version }}
-          draft: false
-          prerelease: ${{ contains(steps.version.outputs.version, 'dev') || contains(steps.version.outputs.version, 'beta') || contains(steps.version.outputs.version, 'alpha') }}
-          generate_release_notes: true
-          files: |
-            release/ezos-${{ steps.version.outputs.version }}-full.bin
-            release/ezos-${{ steps.version.outputs.version }}.bin
-            release/ezos-${{ steps.version.outputs.version }}-bootloader.bin
-            release/ezos-${{ steps.version.outputs.version }}-partitions.bin
-            release/checksums.txt
-          body: |
-            ## Downloads
-
-            | File | Description |
-            |------|-------------|
-            | `ezos-${{ steps.version.outputs.version }}-full.bin` | Complete firmware image (bootloader + partitions + app) for fresh flashing |
-            | `ezos-${{ steps.version.outputs.version }}.bin` | Application firmware only -- use this for OTA updates |
-            | `ezos-${{ steps.version.outputs.version }}-bootloader.bin` | Bootloader image |
-            | `ezos-${{ steps.version.outputs.version }}-partitions.bin` | Partition table |
-
-            ## Flashing
-
-            **Web Flasher (easiest):**
-            Use the [MeshCore Web Flasher](https://flasher.meshcore.co/) with the `-full.bin` file.
-
-            **esptool.py:**
-            ```bash
-            esptool.py --chip esp32s3 --port /dev/ttyACM0 write_flash 0x0 ezos-${{ steps.version.outputs.version }}-full.bin
-            ```
-
-            **OTA update:**
-            Push `ezos-${{ steps.version.outputs.version }}.bin` (the application-only image) through the on-device OTA flow.
-
-            ## Requirements
-
-            - LilyGo T-Deck Plus (ESP32-S3 + LoRa SX1262)
-            - MicroSD card (FAT32) for maps and data storage
-
-            ---
-
-            Warning: This is experimental software. Use at your own risk.
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # --latest=false: rolling-main stays the "Latest" release, which
+          # is what the console and README link to.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber artifacts/*
+          else
+            gh release create "$TAG" artifacts/* \
+              --verify-tag \
+              --title "ezOS ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              --latest=false
+          fi

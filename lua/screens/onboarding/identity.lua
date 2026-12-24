@@ -14,7 +14,7 @@ local M  = require("screens.onboarding")
 
 local PATH = "screens.onboarding.identity"
 
-local Identity = { title = "Identity" }
+local Identity = { title = "Identity", no_restore = true }
 
 local function get_node_id()
     if ez.mesh and ez.mesh.get_node_id then

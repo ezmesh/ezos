@@ -93,6 +93,11 @@ function ui.push_screen(path, ...)
             local init = def.initial_state and def.initial_state() or {}
             inst = screen.create(def, init)
         end
+        -- Remembered so services.ui_restore can reload it by path.
+        inst._src_path = path
+        -- Restore re-creates screens with screen.create(def, state), which
+        -- can't replay a def.new(...) constructor with extra arguments.
+        if def.new or #args > 0 then inst._args_enc = false end
         screen.push(inst)
     end)
 end

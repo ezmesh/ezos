@@ -25,6 +25,24 @@ for i = 0, 255 do
     assert(ck.parse_hex(ck.to_hex(k)) == k)
 end
 
+-- Stock share URL (MeshCore docs/qr_codes.md).
+local n, k, sc = ck.parse_url('meshcore://channel/add?name=Public&secret=' .. PUB)
+assert(n == 'Public' and k == bytes(PUB) and sc == nil)
+n, k, sc = ck.parse_url('  meshcore://channel/add?secret=' .. PUB:upper()
+    .. '&name=Hiking+Group%21&region_scope=nl-zh\n')
+assert(n == 'Hiking Group!' and k == bytes(PUB) and sc == 'nl-zh', n)
+assert(ck.parse_url('meshcore://channel/add?name=x&secret=' .. PUB:sub(1, 30)) == nil)
+assert(ck.parse_url('meshcore://contact/add?name=x&public_key=' .. PUB) == nil)
+assert(ck.parse_url('https://example.com/?secret=' .. PUB) == nil)
+assert(ck.parse_url(PUB) == nil and ck.parse_url(nil) == nil)
+assert(ck.to_url('Public', PUB) == 'meshcore://channel/add?name=Public&secret=' .. PUB)
+assert(ck.to_url('#a b', PUB:upper(), 'nl-zh')
+    == 'meshcore://channel/add?name=%23a%20b&secret=' .. PUB .. '&region_scope=nl-zh')
+assert(ck.to_url('x', PUB, '*') == 'meshcore://channel/add?name=x&secret=' .. PUB)
+assert(ck.to_url('x', 'nothex') == nil)
+n, k = ck.parse_url(ck.to_url('#caf\xc3\xa9;|', PUB))
+assert(n == '#caf\xc3\xa9;|' and k == bytes(PUB))
+
 -- Channels service: raw-key and password channels persist and reload.
 local prefs = {}
 local derived = {}

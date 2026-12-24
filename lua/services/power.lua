@@ -48,12 +48,24 @@ local SURVIVAL_BRIGHT_CAP  = 80           -- 80/255 ~ 30 %
 
 local POLL_MS = 30 * 1000
 
--- Auto power off (pref pwr_auto_off, off by default): two polls in a
--- row (~1 min) at or below this percentage while not charging, so one
--- noisy ADC reading can't switch the device off.
-local AUTO_OFF_PCT   = 3
-local AUTO_OFF_POLLS = 2
-local _low_polls = 0
+-- Auto power off (issue #375). Pref `pwr_off_pct` holds the level in
+-- percent; "0" (default) turns it off. Without a charger:
+--   * at level + AUTO_OFF_WARN_MARGIN or less, one "Battery critical"
+--     toast (re-armed once the battery climbs back or a charger is in);
+--   * AUTO_OFF_POLLS polls in a row (~1 min) at or below the level, so
+--     one noisy ADC reading can't switch the device off, push a
+--     countdown sheet (AUTO_OFF_COUNTDOWN_S); any key cancels it and
+--     snoozes auto power off for AUTO_OFF_SNOOZE_MS. At zero,
+--     services.power_off.run() saves state and powers off.
+local AUTO_OFF_LEVELS      = { 0, 2, 3, 5 }
+local AUTO_OFF_WARN_MARGIN = 2
+local AUTO_OFF_POLLS       = 2
+local AUTO_OFF_COUNTDOWN_S = 20
+local AUTO_OFF_SNOOZE_MS   = 5 * 60 * 1000
+local _low_polls    = 0
+local _warned       = false
+local _countdown    = false
+local _snooze_until = nil
 
 local _mode       = "normal"
 local _started    = false
@@ -262,24 +274,102 @@ function power.evaluate()
     local chg = is_charging()
     local next_mode = decide(pct, chg, _mode)
     transition_to(next_mode, chg)
-    if pct and not chg and pct <= AUTO_OFF_PCT and power.auto_off_on() then
-        _low_polls = _low_polls + 1
-        if _low_polls >= AUTO_OFF_POLLS then
-            ez.log("[Power] battery " .. pct .. "%, auto power off")
-            require("services.power_off").run()
-        end
-    else
-        _low_polls = 0
-    end
+    power._check_auto_off(pct, chg)
 end
 
---- Whether the device powers itself off at <= 3 % battery.
---- @function auto_off_on()
-function power.auto_off_on() return pref_bool("pwr_auto_off", false) end
+local function now_ms()
+    return ez.system.millis and ez.system.millis() or 0
+end
 
---- Persist the auto power off pref.
---- @function set_auto_off(on)
-function power.set_auto_off(on) set_pref_bool("pwr_auto_off", on and true or false) end
+local function start_countdown(pct)
+    _countdown = true
+    local function cancel()
+        _countdown = false
+        _low_polls = 0
+        _snooze_until = now_ms() + AUTO_OFF_SNOOZE_MS
+        ez.log("[Power] auto power off cancelled, snoozed 5 min")
+    end
+    local function fire()
+        ez.log("[Power] battery " .. tostring(pct) .. "%, auto power off")
+        require("services.power_off").run()
+        _countdown = false  -- only reached off-hardware
+    end
+    local ok_s, screen = pcall(require, "ezui.screen")
+    local ok_d, def = pcall(require, "screens.dialog.power_countdown")
+    if not (ok_s and ok_d and screen.push and screen.create) then
+        fire()
+        return
+    end
+    -- Light the panel so the warning is seen; the countdown is short.
+    if screen.notify_input then pcall(screen.notify_input) end
+    -- screen.create() takes the state table as-is, so the options go
+    -- through initial_state() to become the screen's `left` counter.
+    screen.push(screen.create(def, def.initial_state({
+        seconds = AUTO_OFF_COUNTDOWN_S, pct = pct,
+        on_cancel = cancel, on_fire = fire })))
+end
+
+-- Auto power off state machine, fed one reading per poll. Separate from
+-- evaluate() so tests can feed it readings directly.
+function power._check_auto_off(pct, chg)
+    local level = power.auto_off_level()
+    if level <= 0 or pct == nil or chg then
+        _low_polls, _warned, _snooze_until = 0, false, nil
+        return
+    end
+    if pct > level + AUTO_OFF_WARN_MARGIN + 1 then _warned = false end
+    if pct <= level + AUTO_OFF_WARN_MARGIN and not _warned then
+        _warned = true
+        local ok, notifications = pcall(require, "services.notifications")
+        if ok and notifications then
+            notifications.dismiss_source("power")
+            notifications.post({
+                title  = "Battery critical",
+                body   = "Charge now. Powers off at " .. level .. "%.",
+                source = "power",
+            })
+        end
+    end
+    if pct > level then _low_polls = 0; return end
+    _low_polls = _low_polls + 1
+    if _low_polls < AUTO_OFF_POLLS or _countdown then return end
+    if _snooze_until and now_ms() < _snooze_until then return end
+    _snooze_until = nil
+    start_countdown(pct)
+end
+
+--- Auto power off level in percent (pref `pwr_off_pct`); 0 = off.
+--- Reads the old on/off pref `pwr_auto_off` as 3 % while the new one is unset.
+--- @function auto_off_level()
+function power.auto_off_level()
+    local get = ez and ez.storage and ez.storage.get_pref
+    if not get then return 0 end
+    local v = get("pwr_off_pct", "")
+    if v == "" or v == nil then
+        return pref_bool("pwr_auto_off", false) and 3 or 0
+    end
+    local n = math.floor(tonumber(v) or 0)
+    if n < 0 then n = 0 elseif n > 20 then n = 20 end
+    return n
+end
+
+--- Levels offered in Settings > Power (0 = off).
+--- @function auto_off_levels()
+function power.auto_off_levels() return AUTO_OFF_LEVELS end
+
+--- Persist the auto power off level (0 = off).
+--- @function set_auto_off_level(pct)
+function power.set_auto_off_level(pct)
+    pct = math.max(0, math.min(20, math.floor(tonumber(pct) or 0)))
+    if ez and ez.storage and ez.storage.set_pref then
+        ez.storage.set_pref("pwr_off_pct", tostring(pct))
+    end
+    _low_polls, _warned, _snooze_until = 0, false, nil
+end
+
+--- Whether auto power off is on (level > 0).
+--- @function auto_off_on()
+function power.auto_off_on() return power.auto_off_level() > 0 end
 
 --- Return normal, frugal or survival.
 --- @function current_mode()
@@ -442,8 +532,11 @@ end
 --- @pref light_sleep
 --- String 0/1, default 1; light-sleep between deadlines while idle (screen on or off).
 
+--- @pref pwr_off_pct
+--- String percent, default 0 (off); power off (rail cut + deep sleep) after ~1 min at or below this level without a charger, after a toast at level + 2 and a 20 s countdown any key cancels.
+
 --- @pref pwr_auto_off
---- String 0/1, default 0; power off (rail cut + deep sleep) after ~1 min at <= 3 % battery while not charging.
+--- Legacy String 0/1; read as pwr_off_pct = 3 while pwr_off_pct is unset.
 
 --- @pref pwr_force_surv
 --- String 0/1, default 0; force survival. Mutually exclusive with always-normal.

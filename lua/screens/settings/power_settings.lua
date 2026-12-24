@@ -25,7 +25,7 @@ function PowerSettings.initial_state()
         force_surv    = power.force_survival_on(),
         cpu_low       = power.cpu_idle_low_on(),
         light_sleep   = power.light_sleep_on(),
-        auto_off      = power.auto_off_on(),
+        auto_off      = power.auto_off_level(),
     }
 end
 
@@ -207,19 +207,29 @@ function PowerSettings:build(state)
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
+    -- Auto power off level (issue #375): Off or a percentage.
+    local levels = power.auto_off_levels()
+    local labels, sel = {}, 1
+    for i, lv in ipairs(levels) do
+        labels[i] = lv == 0 and "Auto power off: Off"
+            or ("Auto power off at " .. lv .. "%")
+        if lv == state.auto_off then sel = i end
+    end
     content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
-        ui.toggle("Power off at 3% battery", state.auto_off, {
-            on_change = function(v)
-                power.set_auto_off(v)
-                self:set_state({ auto_off = v })
+        ui.dropdown(labels, {
+            value = sel,
+            on_change = function(idx)
+                power.set_auto_off_level(levels[idx])
+                self:set_state({ auto_off = levels[idx] })
             end,
         })
     )
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_widget(
-            "Off by default. When the battery stays at 3% or less for " ..
-            "a minute without a charger, the device saves everything " ..
-            "and powers off instead of browning out.",
+            "Off by default. Without a charger, a toast warns 2% above " ..
+            "the level. After a minute at the level a 20 s countdown " ..
+            "starts; any key cancels it for 5 minutes. Then the device " ..
+            "saves everything and powers off instead of browning out.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 

@@ -18,7 +18,18 @@ C++ changes require a full rebuild and flash.
 
 `scripts/embed_lua_scripts.py` strips each script, compiles it to Lua 5.4
 bytecode (`tools/bin/luac32`) and stores it raw-deflated (level 9), one
-stream per module; markdown under `lua/docs/` is deflated the same way.
+stream per module, coded against a shared 32 KB dictionary (issue #390):
+`train_dictionary()` picks the byte segments most modules share
+(simplified zstd COVER, deterministic), the dictionary is embedded once
+(deflated, ~15 KB), and each module is compressed with `zdict=`. Saves
+~100 KB over plain streams. Each table entry has a `dict` flag;
+`EZ_LUA_DICT=0 pio run` embeds plain streams for bisecting. At runtime
+`ez_inflate::inflate_alloc_dict()` inflates the dictionary once into a
+persistent PSRAM workspace (dictionary + 64 KB), inflates each module
+right after it so back-references reach it, and copies the module out
+(mutex; busy or > 64 KB falls back to a private dictionary copy). Host check after a build:
+`python3 tools/tests/embedded_lua_dict.py`. Markdown under `lua/docs/`
+is deflated without a dictionary.
 `embedded_lua::load_script()` / `embedded_docs::load_doc()` inflate one
 entry into a new PSRAM buffer with the ROM tinfl (`src/util/ez_inflate`),
 and the caller `free()`s it (`embedded_lua::EmbeddedScript` does that
@@ -475,6 +486,34 @@ subscriber). User-facing toggles live under Settings -> Notifications.
 DND is treated as off when the clock is unset (year < 2020) so a cold
 boot before NTP/GPS sync doesn't accidentally swallow notifications.
 
+### UI restore (issue #384)
+
+`services/ui_restore` saves the screen stack above the Desktop in two
+places. Flash, `/fs/ui_state.txt` via `util.atomic_file`: per screen
+the module name (or `ui.push_screen` path), the start state copied in
+`screen.create` (plain data, <= 768 bytes), the optional
+`save_state(inst)` result (non-sensitive only), focus index, title,
+plus `ez.system.firmware_id()`. RTC no-init memory
+(`ez.system.rtc_stash_set/get/clear`, 1536 bytes, magic + length +
+CRC32 + firmware ELF hash checked in C++): `save_draft(inst)` results
+(typed text, never in flash) and the crash-loop flag. A def with
+`no_restore = true` (dialogs, onboarding, passphrase, lockscreen,
+firmware update), an unknown module or a start state with functions
+ends the list. Writes: 0.5 s after a push/pop, 3 s after `set_state`
+on a hooked def or a key; each store only when its bytes changed.
+
+Boot: `panic`, `*wdt`, `cpu_lockup`, `brownout`, `power_glitch` restore
+at once with drafts. `power_on` / `external` / `usb` (switch, reset
+button, esptool/RTS reset, power loss) show a Desktop "Resume: A > B" notice card
+(`util.notices`, id `resume`); opening it restores without drafts;
+opening another screen or 10 min drops it and clears the file.
+`software` (menu restart, OTA), `deepsleep` (Power off), a firmware
+change, pref `ui_restore` = "0" or unfinished onboarding clear
+everything. With a locked identity a crash restore waits for the
+passphrase. Crash-loop guard: RTC `r = 1` from restore until 10 s
+after the first frame; set at a crash boot means skip. Test hook:
+`ez.debug.crash("panic"|"wdt")`.
+
 ### Input lock service
 
 `services/input_lock` is a tiny in-memory gate consulted by the keyboard
@@ -636,8 +675,11 @@ not transmitting. Then the chip sleeps whenever both cores idle and no
 driver lock is held: the speaker I2S channel is enabled only while
 writing and disabled after 1 s idle (`i2sWrite()` / `i2sIdleOff()` in
 `audio_bindings.cpp`). The backlight is `BacklightLight`
-(`src/hardware/backlight_light.h`): LEDC on RC_FAST with
-`LEDC_SLEEP_MODE_KEEP_ALIVE`, so the screen stays lit without flicker.
+(`src/hardware/backlight_light.h`): the panel's AW9364 LED driver
+counts pulses on GPIO42 (16 steps, >2.5 ms low = off), so EN is held at
+a static level and brightness is set with a short pulse train. No PWM:
+a PWM on EN steps the chip every period (flicker, dark below ~50 %
+duty). A static pin needs no clock in light sleep.
 Wake: timer, SX1262 DIO1, GT911 INT, trackball (pins armed for GPIO
 wakeup per wait, their own interrupts parked meanwhile -- a level
 interrupt left enabled trips the interrupt watchdog -- and
@@ -774,8 +816,14 @@ sends the chip back to sleep unless the click is still held 700 ms
 after boot (pocket-press filter). `ez.system.was_powered_off()` reports
 a wake from power off; `wake_seconds > 0` adds a timer wake for tests.
 USB CDC disappears while off. Entry points: Settings > Power >
-"Power off...", the menu's Settings tab, and pref `pwr_auto_off`
-(default off: two 30 s polls at <= 3 % without charging).
+"Power off...", the menu's Settings tab, and auto power off (issue
+#375): pref `pwr_off_pct` (0 = off, default; legacy `pwr_auto_off` = "1"
+reads as 3). Without a charger, `services/power` toasts "Battery
+critical" at level + 2, and after two 30 s polls at or below the level
+pushes `screens/dialog/power_countdown.lua` (20 s, panel woken via
+`notify_input`). Any key / Cancel or plugging in cancels and snoozes
+5 min; zero calls `services.power_off.run()`. Test hook:
+`power._check_auto_off(pct, charging)`.
 
 ### Touch input and the screensaver wake gate
 
@@ -838,6 +886,13 @@ a wake-tap in Paint would seed a stroke, a pocket touch with the device
 every subscriber, so the bridge can't suppress them on its own -- each
 direct subscriber has to opt in.
 
+Top-bar Back tap: on a pushed, non-fullscreen screen, a tap on the
+global top bar's back chevron + title (full `STATUS_H` height, width
+from `screen.back_hit_w`, set by `dl.draw_top_bar`, at least 64 px)
+injects a `BACKSPACE` key on release via `screen.inject_key`, so the
+screen's own back handling still decides. A drag off the target
+cancels it; it never starts a scroll or a fling.
+
 Momentum scrolling: when a drag-to-scroll in a bridge-handled scroll
 container ends, `touch_input` takes the release velocity from the drag
 samples of the last 90 ms (`util/kinetic.lua`, host test
@@ -849,6 +904,15 @@ fling ends. Any `touch/down`, key or trackball event
 (`touch_input.stop_fling()` in `screen.handle_input`) or a screen change
 stops it. Pref `scroll_fling` (`"0"` = off; Settings > Display > Touch).
 Screens with their own drag code (Logs, Paint, the map) are unaffected.
+
+Multi-touch: the bridge tracks contacts by GT911 track id. When a
+second finger lands during a gesture, the pending tap / long-press /
+scroll is cancelled and, if the widget that owns the touch defines
+`on_touch_multi(node, points)`, every later down/move/up of that
+gesture goes there instead (points = `{ id, x, y }` sorted by id;
+empty on the final lift; no `on_touch_up`). `map_view` uses it for
+two-finger pan and pinch zoom; the gesture math is the pure
+`lua/util/pinch.lua` (host test `tools/tests/pinch.lua`).
 
 `touch/tap` and `touch/long_press` subscribers (games, custom views)
 are **not** affected -- those are synthesised inside the bridge's
@@ -930,14 +994,18 @@ through both palettes.
 `src/hardware/contours.{h,cpp}` renders the design's animated contour
 field. The height + inverse-slope field (uint32 per pixel: low 16 =
 height 0..65535, high 16 = 65536/|grad|) is generated on first render
-into PSRAM by `src/hardware/contour_field.cpp` ("noise topo": seed 21,
+into PSRAM by `src/hardware/contour_field.cpp` ("noise topo": random seed,
 value-noise octaves 220/110/55 px with Catmull-Rom interpolation, domain
 warp 30 px, two box blurs ~ Gaussian sigma 4, 16 levels). Steps up to the
 slope run at half resolution on a grid padded 32 screen px per side (so
 the warp never clamps inside the screen), then height and slope are
 upsampled bilinearly in fixed point. About 95 ms at boot (the file builds
-with `-O2`; the rest of the firmware is `-Os`). It is deterministic
-(hashed lattice, no `esp_random`); `contour_stats()` reports
+with `-O2`; the rest of the firmware is `-Os`). The seed is picked once per boot
+(`pickSeed()` in `contours.cpp`): pref `wall_seed` (number, not shown in
+any menu; unset or 0 = random) or `esp_random()` with the SAR ADC entropy
+source on (`bootloader_random_enable`), since WiFi/BT are not up yet; for
+a given seed the field is deterministic (hashed lattice). The boards were
+drawn from seed 21 (`kDefaultSeed`). `contour_stats()` reports `seed`,
 `generate_us`, `generate_steps_us` and `field_ready` (false = PSRAM
 allocation failed, the wallpaper is then plain ink). Bench scenario
 `display.contour_field` reruns it. Host check:
@@ -991,7 +1059,10 @@ with WiFi up. Where things live:
   `ESP_ERR_TO_NAME_LOOKUP` (OTA errors shown to the user use
   `esp_err_to_name`) and assertion level 2 (panic output keeps file/line).
 - Flash usage report: `python tools/size/size_report.py --env t-deck-plus`
-  (after `pio run`) writes `docs/size/flash-usage.md`: partitions, the app
+  (after `pio run`) writes `docs/size/flash-usage.md` (git-ignored; never
+  commit it -- the baseline lives as `flash-usage.md` on the `rolling-test`
+  release, uploaded by `test-artifacts.yml`, and PRs get the report in
+  the pr-build job summary): partitions, the app
   image split into parts (embedded Lua, WiFi, BT, fonts, ...) with % of
   image / slot and a delta against the previous report, free slot space
   and static RAM. Parts come from the linker map's input sections, plus
@@ -1214,11 +1285,17 @@ when a built file has no entry. After adding tests run
 only raises numbers. Lowering one is a hand edit with the reason in the
 commit message.
 
-Behaviour the tests pin that looks wrong but is what Lua code sees today:
-`set_pref(key, true)` reads back as `1` (stored as uint8), a float pref
-reads back as `""` (stored as a blob), and `set_pref(key, "")` stores the
-value but returns false. Change the binding and `tests/prefs.lua`
-together.
+Pref type rules (`tests/prefs.lua`): `get_pref` returns the Lua type
+`set_pref` stored, decided by the NVS entry type. uint8 is a boolean
+(`putBool`; nothing else writes uint8 into `lua_storage`, the flasher
+seeds int8 0/1, which stays an integer), a 4-byte blob is a float
+(`putFloat`, single precision), other integer widths are integers.
+Entries from older firmware use the same types, so they read the same
+way; before this, booleans read back as `1`/`0` and floats as `""`.
+`set_pref(key, "")` returns true. Bus: `ez.bus.unsubscribe` erases the
+entry and releases the callback ref, and a subscriber removed during
+delivery does not get the message being delivered. Timers compare
+deadlines with signed differences, so they survive the millis() wrap.
 
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
@@ -2137,6 +2214,18 @@ Power off (`services/power_off`) flushes everything first. On a cut:
 | `log_persist` | 1 s drain | 1 s |
 | `dm_pending` | RAM only by design | all |
 
+Whole-file rewrites go through `lua/util/atomic_file.lua`:
+`write(path, data)` writes `<path>.tmp` and renames it over `<path>`
+(on FAT, which refuses to overwrite, it removes `<path>` first), and
+`read(path)` falls back to a lone `<path>.tmp` left by a cut between
+remove and rename. A cut mid-write therefore keeps the previous file
+instead of truncating it. Users: `dm_replay`, `peer_caps`,
+`spam_filter`, `history_store`, the packages registry and the GPS
+navigation backup. Host test: `lua tools/tests/atomic_file.lua`.
+Append-only files (`gps_track`, `log_persist`, `battery_log`,
+`coverage_walk`) don't need it: a cut loses at most the record being
+appended. NVS prefs and contacts are atomic per entry / per bank.
+
 ### Packages (`.ezpkg` v1, issue #206)
 
 Optional apps ship as packages instead of being embedded. Phase 1
@@ -2186,10 +2275,18 @@ console install and peer sharing are later phases of #206.
   `require("pkg.<id>.a.b")` loads `<install dir>/a/b.lua` (source,
   mode `"t"`). Menu entries use `mod = "pkg:<id>"` and go through
   `packages.launch(id)`, which reports errors instead of crashing.
-- Wasteland: `packages/wasteland/manifest.json` pulls its `main.lua`
-  from `lua/screens/games/wasteland.lua` via the source-manifest
-  `src` field, so there is one copy. The built-in menu entry stays
-  until the store path is proven on hardware (phase 6 removes it).
+- Games moved out of firmware (issue #389): Wasteland
+  (`packages/wasteland/`) and Starshot (`packages/shooter/`) live only
+  as packages; their sources are `packages/<id>/main.lua` and the
+  embedder no longer sees them. Highscores are NVS prefs
+  (`hs_wasteland`, `hs_starshot`) via `engine.highscores`, so they
+  survive the move. The Games tab keeps a stub row per game
+  (`moved_pkg = "<id>"` in `screens/menu.lua`) that is hidden once the
+  package is installed and otherwise opens
+  `screens.settings.apps.show_moved(id, name)`: install instructions,
+  plus a one-press Install when `/sd/pkg/inbox/<id>*.ezpkg` exists.
+  The main/test artifact workflows build every `packages/*/` into
+  `<id>.ezpkg` and attach it to the rolling release.
 
 ### GPS power on demand (issue #327)
 
@@ -2321,6 +2418,39 @@ forwards; a TRACE at its end is handled locally. Home-node UART:
 Radio) (NVS `txdelay`, `dtxdelay`, `floodmax`, `loopdet`, `af`);
 `status` prints the `relay` line with the remaining airtime budget. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
+
+Relay spam filter (`src/mesh/spam_filter.{h,cpp}`, pure, host test
+`sh tools/tests/spam_filter/run.sh` in pr-build): `MeshCore::spamAllows()`
+asks `spam::instance()` before every FLOOD repeat (after hop limits and
+loop detection) and every DIRECT forward, on both boards. It never sees
+our own packets and never stops local handling, so traffic to us is
+unaffected. Rules, first match drops: malformed (payload shorter than
+its type's header, default on), list, ADVERT rate (token bucket per
+pubkey, default 4 then 1 per 600 s), source rate (per `src_hash`, else
+first path hop; default off). Modes: off (default) / block / allow.
+Block: ADVERT pubkey (exact, or prefix for a 1-3 byte entry), `src_hash`
+of REQ/RESPONSE/TXT_MSG/PATH, or a FLOOD's first path hop. Allow: ADVERT
+pubkey, `src_hash` or `dest_hash`, ANON_REQ dest / pubkey; GRP_TXT and
+GRP_DATA follow `chan` (all default / none / first_hop: path[0] allowed);
+ACK, TRACE, CONTROL, MULTIPART always pass. The trusted set (256-bit
+bitmap of first pubkey bytes) is always allowed and never blocked by a
+1-byte hash; a full-pubkey block still drops that key's ADVERTs. Home
+node: owner, admins and the mailbox contact bitmap, rebuilt every 10 s
+(`src/home/spam_admin.cpp`). T-Deck: contacts minus blocked ones
+(`services/spam_filter`, on `contacts/changed`). 32 list entries,
+`hours` expiry in unix seconds (needs a set clock; with the clock lost
+entries stay in force). Persisted blob `["SF" 1][mode][chan][flags]
+[advBurst][advRefillS:2][srcBurst][srcPerMin][n]` + n x
+`[keyLen|0x80 allow][expires:4][key]`: home node NVS `ezhome`/`spam`,
+T-Deck `/fs/spam.bin`. Home UART + admin (changes owner-only): `spam
+[status|list|mode|chan|advert|src|malformed|reset]`, `block|allow <hex>
+[hours]`, `unblock|disallow <hex>`. Lua `ez.mesh.spam_*`
+(`spam_bindings.cpp`, binding harness `tests/spam.lua`). T-Deck UI:
+Settings > Radio > Relay spam filter (`screens/settings/spam_settings`),
+Contacts Enter -> Relay filter, Alt+M on a contact / heard node.
+Not done: GRP_TXT content rules (the reference site's filter is a
+server-side ML score over decrypted text; nothing a repeater can run)
+and repeat-text detection (new timestamps give new ciphertext).
 
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
 `wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).

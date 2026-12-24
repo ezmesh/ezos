@@ -34,6 +34,7 @@ extern "C" {
 #include "lua/bindings/bus_bindings.h"
 #include "lua/bindings/json_codec.h"
 #include "lua/bindings/mesh_codec_bindings.h"
+#include "lua/bindings/spam_bindings.h"
 #include "lua/bindings/prefs_bindings.h"
 #include "lua/bindings/timer_bindings.h"
 #include "util/log.h"
@@ -240,6 +241,7 @@ lua_State* createVm() {
     registerTimerFunctions(L);
     registerPrefsFunctions(L);
     registerMeshCodecFunctions(L);
+    registerSpamFunctions(L);
     registerBusModule(L);
     registerCompanionModule(L);
     registerCryptoModule(L);

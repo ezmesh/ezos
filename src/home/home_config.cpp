@@ -16,6 +16,7 @@
 #include "home_ota.h"
 #include "feeds.h"
 #include "mailbox.h"
+#include "spam_admin.h"
 
 namespace homecfg {
 namespace {
@@ -324,6 +325,11 @@ void printHelp() {
     Serial.println("  admins               list admin keys");
     Serial.println("  unpair               forget admins, contacts and mail");
     Serial.println("  mbox                 mailbox state");
+    Serial.println("  spam [status|list]   relay spam filter state and counters");
+    Serial.println("  spam mode off|block|allow, spam chan all|none|firsthop (allow mode)");
+    Serial.println("  spam advert <burst> <secs>, spam src <burst> <per_min>, spam malformed on|off, spam reset");
+    Serial.println("  block|allow <hex> [hours]   list a pubkey (64 hex) or path hash (2-6 hex)");
+    Serial.println("  unblock|disallow <hex>      remove it");
     Serial.println("  wx                   weather feed state");
     Serial.println("  wx loc <lat> <lon>   weather location, rounded to 0.1 deg (saved)");
     Serial.println("  wx off | wx now      forget the location / fetch now");
@@ -470,6 +476,7 @@ void cmdStatus() {
         printRegions();
     }
     homeadmin::printAdmins();
+    Serial.println(homespam::statusText());
     mailbox::printDetails();
     Serial.println(homeota::statusText());
     Serial.println(feeds::statusText());
@@ -501,6 +508,13 @@ void handleLine(char* line) {
     else if (cmd == "update") homeota::uartCommand(args);
     else if (cmd == "wx") feeds::uartCommand(args);
     else if (cmd == "help") printHelp();
+    else if (cmd == "spam" || cmd == "block" || cmd == "unblock" || cmd == "allow" || cmd == "disallow") {
+        // The UART is physical access: it acts as the owner.
+        String reply;
+        bool ok = true;
+        homespam::handleCommand(cmd, args, true, reply, ok);
+        Serial.printf("%s %s\n", ok ? "ok" : "err", reply.c_str());
+    }
     else if (cmd == "version") Serial.printf("version %s\n", firmwareVersion());
     else Serial.println("err unknown command (try help)");
 }

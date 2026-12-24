@@ -17,8 +17,7 @@ struct Octave {
 // Large cells keep the lines sparse and sweeping; the two smaller octaves
 // add some wobble to them.
 constexpr Octave kOctaves[] = {{220.0f, 1.0f}, {110.0f, 0.4f}, {55.0f, 0.12f}};
-constexpr uint32_t kWarpSeedX = kSeed + 50;
-constexpr uint32_t kWarpSeedY = kSeed + 60;
+uint32_t s_seed = kDefaultSeed;
 // Two box passes of width 5 approximate a Gaussian with sigma 2 working
 // pixels (variance 2 * (25 - 1) / 12 = 4), i.e. 4 screen pixels.
 constexpr int kBoxes[] = {5, 5};
@@ -139,6 +138,9 @@ void boxColumns(const float* src, float* dst, float* colsum, int width) {
 
 }  // namespace
 
+void setSeed(uint32_t seed) { s_seed = seed; }
+uint32_t seed() { return s_seed; }
+
 void generate(uint32_t* out, float* scratch, void (*mark)(int step)) {
     auto done = [mark](int step) { if (mark) mark(step); };
     float* acc = scratch;                        // PW * PH
@@ -156,7 +158,7 @@ void generate(uint32_t* out, float* scratch, void (*mark)(int step)) {
     // 1. Octave sum, all octaves in one pass over the grid.
     constexpr int kOct = sizeof(kOctaves) / sizeof(kOctaves[0]);
     Noise oct[kOct];
-    for (int i = 0; i < kOct; i++) oct[i].init(kSeed + i, kOctaves[i].cell, nextRows(kOctaves[i].cell));
+    for (int i = 0; i < kOct; i++) oct[i].init(s_seed + i, kOctaves[i].cell, nextRows(kOctaves[i].cell));
     for (int q = 0; q < PH; q++) {
         for (Noise& n : oct) n.row(q);
         float* dst = acc + (size_t)q * PW;
@@ -170,8 +172,8 @@ void generate(uint32_t* out, float* scratch, void (*mark)(int step)) {
 
     // 2. Domain warp into `warped`.
     Noise nx, ny;
-    nx.init(kWarpSeedX, kWarpCell, nextRows(kWarpCell));
-    ny.init(kWarpSeedY, kWarpCell, nextRows(kWarpCell));
+    nx.init(s_seed + 50, kWarpCell, nextRows(kWarpCell));
+    ny.init(s_seed + 60, kWarpCell, nextRows(kWarpCell));
     const float amp = kWarp / kScale, half = amp * 0.5f;
     for (int q = 0; q < PH; q++) {
         nx.row(q);

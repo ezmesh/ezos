@@ -58,6 +58,47 @@ local MIN_TARGET_H = 32
 -- user; only one finger can have an in-flight tap at a time.
 local _pending = nil
 
+-- Contacts currently down, keyed by GT911 track id ({ x, y }), and
+-- their count. Lets the bridge tell a second finger from a new
+-- gesture: before this, a second touch/down replaced _pending and its
+-- lift fired a tap. Reset whenever a touch/down starts a fresh
+-- gesture (_pending == nil), so a contact whose touch/up was never
+-- posted (touch disabled mid-gesture, swallowed by lock) cannot make
+-- later single touches look like multi-touch.
+local _points = {}
+local _point_count = 0
+
+local function track_id(data)
+    return data.id or 0
+end
+
+-- Snapshot of the current contacts as an array sorted by track id, so
+-- the "first two fingers" a widget sees are stable across events.
+local function points_list()
+    local ids = {}
+    for id in pairs(_points) do ids[#ids + 1] = id end
+    table.sort(ids)
+    local out = {}
+    for i, id in ipairs(ids) do
+        local p = _points[id]
+        out[i] = { id = id, x = p.x, y = p.y }
+    end
+    return out
+end
+
+-- Route a multi-touch update to the widget that owns the gesture.
+-- Widgets opt in by defining on_touch_multi(node, points); points is
+-- empty on the final lift. Widgets without it simply stop receiving
+-- events once a second finger lands (the gesture is cancelled).
+local function dispatch_multi(p)
+    if not (p and p.owns_touch and p.node) then return end
+    local h = node_mod.handler(p.node.type)
+    if h and h.on_touch_multi then
+        h.on_touch_multi(p.node, points_list())
+        require("ezui.screen").invalidate()
+    end
+end
+
 local kinetic = require("util.kinetic")
 
 -- Running fling after a drag-to-scroll, or nil. Fields: get / set /
@@ -331,6 +372,22 @@ end
 
 local locked_swallow = M.is_locked
 
+-- Minimum width of the top-bar back target, so a short title still
+-- leaves a thumb-sized area.
+local BACK_MIN_W = 64
+
+-- True when (x, y) is on the back chevron / title of the global top bar.
+local function back_hit(x, y)
+    local scr = require("ezui.screen")
+    if #(scr.stack or {}) <= 1 then return false end
+    local inst = scr.peek()
+    if not inst or (inst._def and inst._def.fullscreen) then return false end
+    local th = theme()
+    if y < 0 or y >= (th.STATUS_H or 20) then return false end
+    local w = math.max(BACK_MIN_W, scr.back_hit_w or 0)
+    return x >= 0 and x < w
+end
+
 local function on_down(_topic, data)
     if type(data) ~= "table" or not data.x or not data.y then return end
     -- Any touch catches a running fling, even one that is swallowed
@@ -342,6 +399,22 @@ local function on_down(_topic, data)
         _mouse_pending = nil
         return
     end
+
+    -- Second (third...) finger joining a gesture in progress: never a
+    -- new tap. Cancel the pending tap / long-press / scroll and hand
+    -- the contact set to the owning widget (map pinch).
+    if _pending and not M.mouse_mode then
+        _points[track_id(data)] = { x = data.x, y = data.y }
+        _point_count = _point_count + 1
+        _pending.cancelled = true
+        _pending.scrolling = false
+        _pending.scroll = nil
+        _pending.multi = true
+        dispatch_multi(_pending)
+        return
+    end
+    _points = { [track_id(data)] = { x = data.x, y = data.y } }
+    _point_count = 1
 
     if screensaver_swallow() then
         -- Drop any in-flight gesture so the matching touch/up
@@ -383,6 +456,15 @@ local function on_down(_topic, data)
         return
     end
 
+    -- Tap on the top bar's back chevron / title: acts as Backspace on
+    -- release (see on_up). Only on pushed, non-fullscreen screens, where
+    -- the global top bar draws the chevron.
+    if back_hit(data.x, data.y) then
+        _pending = { x0 = data.x, y0 = data.y, ms0 = ez.system.millis(),
+                     back = true }
+        return
+    end
+
     local hit, idx = walk_focus_chain_for_point(data.x, data.y)
     -- Resolve the scroll ancestor. If the finger came down on a
     -- focusable inside the list, that focusable's _scroll_parent is
@@ -400,6 +482,7 @@ local function on_down(_topic, data)
     local owns_touch = hit_handler and hit_handler.on_touch_down ~= nil
 
     _pending = {
+        id   = track_id(data),
         x0   = data.x,
         y0   = data.y,
         ms0  = ez.system.millis(),
@@ -467,6 +550,24 @@ local function on_move(_topic, data)
     end
 
     if not _pending or type(data) ~= "table" then return end
+
+    local pt = _points[track_id(data)]
+    if pt then pt.x, pt.y = data.x, data.y end
+    if _pending.multi then
+        dispatch_multi(_pending)
+        return
+    end
+    -- A move from a contact that is not the gesture's first finger
+    -- (stale id) must not drive the primary drag.
+    if _pending.id ~= nil and track_id(data) ~= _pending.id then return end
+
+    if _pending.back then
+        if math.abs(data.x - _pending.x0) > TAP_SLOP
+                or math.abs(data.y - _pending.y0) > TAP_SLOP then
+            _pending.cancelled = true
+        end
+        return
+    end
 
     local dx = data.x - _pending.x0
     local dy = data.y - _pending.y0
@@ -552,8 +653,32 @@ local function on_up(_topic, data)
     end
 
     if not _pending then return end
+    if type(data) == "table" and _points[track_id(data)] then
+        _points[track_id(data)] = nil
+        _point_count = _point_count - 1
+    end
+    if _pending.multi then
+        -- Multi-touch gestures end when the last finger lifts; until
+        -- then the widget sees the shrinking contact set (one finger
+        -- left = it may keep panning). Never a tap.
+        dispatch_multi(_pending)
+        if _point_count <= 0 then _pending = nil end
+        return
+    end
+    if _pending.id ~= nil and type(data) == "table" and track_id(data) ~= _pending.id then
+        return
+    end
     local p = _pending
     _pending = nil
+
+    -- Back tap: inject Backspace so the screen's own back handling
+    -- (leave edit mode, confirm discard, pop) decides what happens.
+    if p.back then
+        if not p.cancelled and ez.system.millis() - p.ms0 <= TAP_HOLD_MS then
+            require("ezui.screen").inject_key({ special = "BACKSPACE" })
+        end
+        return
+    end
 
     -- Owned-touch widgets (map_view, sliders, scrubbers) get a final
     -- on_touch_up so they can decide tap-vs-drag with the total
@@ -640,6 +765,8 @@ end
 function M.reset_gesture()
     _pending = nil
     _mouse_pending = nil
+    _points = {}
+    _point_count = 0
 end
 
 --- Init.

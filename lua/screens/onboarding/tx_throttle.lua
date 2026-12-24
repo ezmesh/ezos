@@ -38,7 +38,7 @@ local function default_index()
     return best_i
 end
 
-local TxThrottle = { title = "TX spacing" }
+local TxThrottle = { title = "TX spacing", no_restore = true }
 
 function TxThrottle.initial_state()
     return { idx = default_index() }

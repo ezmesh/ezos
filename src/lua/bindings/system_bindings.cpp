@@ -19,6 +19,9 @@ static ChargingTrend chargingTrend;
 #include <esp_system.h>
 #include <esp_core_dump.h>
 #include <esp_ota_ops.h>
+#include <esp_app_desc.h>
+#include <esp_rom_crc.h>
+#include <esp_attr.h>
 #include <esp_sleep.h>
 #include <esp_mac.h>
 #include <esp_image_format.h>
@@ -419,6 +422,98 @@ LUA_FUNCTION(l_system_get_reset_reason) {
     }
     lua_pushstring(L, name);
     return 1;
+}
+
+// @lua ez.system.firmware_id() -> string
+// @brief Short identifier of the running firmware image
+// @description Leading hex characters of the app ELF SHA-256 that
+// ESP-IDF embeds in every image (CONFIG_APP_RETRIEVE_LEN_ELF_SHA of
+// them, 9 on the current core). Changes with every rebuild, including
+// local builds without EZOS_BUILD_SHA, so it tells "same firmware as the
+// last boot" from "new firmware". The UI restore service uses it to skip
+// restoring a saved screen stack on the first boot after a flash or OTA.
+// @return Short lowercase hex string
+// @end
+LUA_FUNCTION(l_system_firmware_id) {
+    char buf[17] = {0};
+    esp_app_get_elf_sha256(buf, sizeof(buf));
+    lua_pushstring(L, buf);
+    return 1;
+}
+
+// RTC stash: a small buffer in RTC slow memory that the bootloader and
+// startup code leave untouched (RTC_NOINIT_ATTR). It survives software
+// resets, panics and watchdog resets, and usually brownouts, but not a
+// power cut, the power switch or an EN/reset-button reset. Each write
+// stores magic, length, CRC32 and the firmware ELF hash; get() returns
+// nil when any of them does not match, so garbage after power-up or a
+// stash from other firmware is never handed to Lua.
+static constexpr uint32_t kRtcStashMagic = 0x45535453;  // "STSE"
+static constexpr size_t kRtcStashCap = 1536;
+struct RtcStash {
+    uint32_t magic;
+    uint32_t len;
+    uint32_t crc;
+    char fw[12];
+    char data[kRtcStashCap];
+};
+RTC_NOINIT_ATTR static RtcStash s_rtcStash;
+
+static uint32_t rtcStashCrc() {
+    uint32_t c = esp_rom_crc32_le(0, (const uint8_t*)s_rtcStash.fw, sizeof(s_rtcStash.fw));
+    return esp_rom_crc32_le(c, (const uint8_t*)s_rtcStash.data, s_rtcStash.len);
+}
+
+// @lua ez.system.rtc_stash_set(data) -> bool
+// @brief Keep a string in RTC memory across a crash or watchdog reset
+// @description Stores up to 1536 bytes in RTC no-init memory. Nothing
+// is written to flash. The content survives panics, watchdog resets and
+// ez.system.restart(), usually a brownout, but not a power cut, the
+// power switch or the reset button. Used by services.ui_restore.
+// @param data  String, at most 1536 bytes
+// @return true when stored, false when too long
+// @end
+LUA_FUNCTION(l_system_rtc_stash_set) {
+    size_t len = 0;
+    const char* d = luaL_checklstring(L, 1, &len);
+    if (len > kRtcStashCap) { lua_pushboolean(L, false); return 1; }
+    s_rtcStash.magic = 0;
+    memset(s_rtcStash.fw, 0, sizeof(s_rtcStash.fw));
+    esp_app_get_elf_sha256(s_rtcStash.fw, sizeof(s_rtcStash.fw));
+    memcpy(s_rtcStash.data, d, len);
+    s_rtcStash.len = len;
+    s_rtcStash.crc = rtcStashCrc();
+    s_rtcStash.magic = kRtcStashMagic;
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+// @lua ez.system.rtc_stash_get() -> string|nil
+// @brief Read the string kept by rtc_stash_set
+// @description Returns nil after a power-up, when the CRC does not
+// match, or when the stash was written by a different firmware image.
+// @return The stored string, or nil
+// @end
+LUA_FUNCTION(l_system_rtc_stash_get) {
+    char fw[12] = {0};
+    esp_app_get_elf_sha256(fw, sizeof(fw));
+    if (s_rtcStash.magic != kRtcStashMagic || s_rtcStash.len > kRtcStashCap
+            || memcmp(fw, s_rtcStash.fw, sizeof(fw)) != 0
+            || rtcStashCrc() != s_rtcStash.crc) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushlstring(L, s_rtcStash.data, s_rtcStash.len);
+    return 1;
+}
+
+// @lua ez.system.rtc_stash_clear() -> nil
+// @brief Forget the string kept by rtc_stash_set
+// @end
+LUA_FUNCTION(l_system_rtc_stash_clear) {
+    s_rtcStash.magic = 0;
+    s_rtcStash.len = 0;
+    return 0;
 }
 
 // @lua ez.system.coredump_status() -> { present: bool, size: int, error: string|nil }
@@ -1300,6 +1395,10 @@ static const luaL_Reg system_funcs[] = {
     {"get_firmware_info",  l_system_get_firmware_info},
     {"drain_logs",         l_system_drain_logs},
     {"get_reset_reason",   l_system_get_reset_reason},
+    {"firmware_id",        l_system_firmware_id},
+    {"rtc_stash_set",      l_system_rtc_stash_set},
+    {"rtc_stash_get",      l_system_rtc_stash_get},
+    {"rtc_stash_clear",    l_system_rtc_stash_clear},
     {"coredump_status",    l_system_coredump_status},
     {"clear_coredump",     l_system_clear_coredump},
     {"yield",              l_system_yield},

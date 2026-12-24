@@ -9,7 +9,7 @@
 
 local ui = require("ezui")
 
-local DevOTA = { title = "Dev OTA" }
+local DevOTA = { title = "Dev OTA", no_restore = true }
 
 -- Cached on enter and refreshed by update() so build() stays cheap.
 local function read_status()

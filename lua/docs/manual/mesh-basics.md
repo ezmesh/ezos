@@ -23,10 +23,16 @@ one, add a channel and type the 32 digits in the "Password or key"
 field. Spaces between groups are allowed. Anything else in that field
 is a password.
 
+The MeshCore app's channel QR code holds a link such as
+`meshcore://channel/add?name=Hiking&secret=3f9a...`. Pasting that
+link into either field joins with its name, key and region scope;
+the name field can stay empty.
+
 To share an ezOS channel with someone using the MeshCore app, open the
 channel, press Alt+M and open the channel settings. "Channel key"
 shows the 32 hex digits for that channel; they enter them as the
-channel secret.
+channel secret. "Show share QR" shows the same QR code the MeshCore
+app uses for channels, so a phone can scan it.
 
 A channel added with no password uses its own name, so `#hiking` on
 ezOS and the hashtag channel `#hiking` in the MeshCore app use the
@@ -77,6 +83,17 @@ state: grey sent, blinking amber waiting for delivery, accent
 delivered, two accent squares read, red failed. Enter on a message
 opens its actions (react, retry, delete, and for shared contacts,
 channels, times, places and events the matching action).
+
+In a channel, the actions for someone else's message also offer:
+
+- Reply: puts "@name " in the message box.
+- Message name: opens a private conversation with the sender.
+- Add name to contacts: shown when the sender has been heard but is
+  not a contact yet.
+
+A channel message only carries the sender's name, so Message and Add
+appear only when exactly one node you have heard uses that name. If
+several do, the menu says so; pick the right one in Contacts.
 
 ## Range and coverage
 

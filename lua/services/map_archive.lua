@@ -248,17 +248,62 @@ function Archive:invalidate_missing()
     self.missing = {}
 end
 
---- Linear scan over parsed labels. Archives cap at ~30k labels so this is cheap
---- even at 30 FPS; no spatial index yet.
+-- Label grid cell size in degrees. A country archive holds ~15k labels;
+-- a full scan of them took ~40 ms on the device, and the garbage it
+-- left behind made the incremental GC slower for every other caller.
+local LABEL_CELL_DEG = 0.25
+
+local function label_cell(v)
+    return math.floor(v / LABEL_CELL_DEG)
+end
+
+-- Build the lat/lon grid index over self.labels on first use. Cells are
+-- keyed by row * 4096 + col (col from longitude, so keys never collide
+-- for |lon| <= 180).
+local function label_grid(self)
+    local g = self._label_grid
+    if g and g.n == #self.labels then return g end
+    g = { n = #self.labels, cells = {} }
+    local cells = g.cells
+    for i = 1, #self.labels do
+        local l = self.labels[i]
+        local key = label_cell(l.lat) * 4096 + label_cell(l.lon)
+        local cell = cells[key]
+        if not cell then cell = {}; cells[key] = cell end
+        cell[#cell + 1] = l
+    end
+    -- Ascending zmin lets a query stop at the first label that only
+    -- appears at a higher zoom: at low zoom the bounds cover the whole
+    -- archive, but only a few dozen labels per cell are eligible.
+    for _, cell in pairs(cells) do
+        table.sort(cell, function(a, b) return a.zmin < b.zmin end)
+    end
+    self._label_grid = g
+    return g
+end
+
+--- Labels visible at zoom z inside the bounds, via a lazily built grid
+--- index (only the grid cells overlapping the bounds are scanned).
 --- @function Archive:labels_in_bounds(z, min_lat, max_lat, min_lon, max_lon)
 function Archive:labels_in_bounds(z, min_lat, max_lat, min_lon, max_lon)
     local result = {}
-    for i = 1, #self.labels do
-        local l = self.labels[i]
-        if z >= l.zmin and z <= l.zmax
-           and l.lat >= min_lat and l.lat <= max_lat
-           and l.lon >= min_lon and l.lon <= max_lon then
-            result[#result + 1] = l
+    local cells = label_grid(self).cells
+    local r0, r1 = label_cell(math.max(min_lat, -90)), label_cell(math.min(max_lat, 90))
+    local c0, c1 = label_cell(math.max(min_lon, -180)), label_cell(math.min(max_lon, 180))
+    for r = r0, r1 do
+        for c = c0, c1 do
+            local cell = cells[r * 4096 + c]
+            if cell then
+                for i = 1, #cell do
+                    local l = cell[i]
+                    if l.zmin > z then break end
+                    if z <= l.zmax
+                       and l.lat >= min_lat and l.lat <= max_lat
+                       and l.lon >= min_lon and l.lon <= max_lon then
+                        result[#result + 1] = l
+                    end
+                end
+            end
         end
     end
     return result
@@ -272,6 +317,8 @@ function Archive:close()
     self.pending = {}
     self.missing = {}
     self.labels = {}
+    self._label_grid = nil
+    self._label_layout = nil
     self.idx_bytes = nil
 end
 

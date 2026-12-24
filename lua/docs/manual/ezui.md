@@ -116,3 +116,16 @@ Every direct touch/down, touch/move or touch/up subscriber must return
  sanitization can map different names to the same file. Persist only fields
  that should survive, and handle save failures. Neither helper automatically
  saves screen state.
+
+After a crash, services.ui_restore reopens the screen stack; after a
+ power cut the Desktop offers a Resume card (Settings -- Privacy can turn
+ both off). A screen comes back with the state table it was created with,
+ if that is plain data (no functions) and under 768 bytes, and if its def
+ can be found with require() or was opened with ui.push_screen(path). Set
+ `no_restore = true` on a def that must never reopen by itself (dialogs,
+ onboarding, firmware update); it and everything above it are left out.
+ `save_state(inst)` / `restore_state(inst, t)` add small, non-sensitive
+ state, stored in flash. Typed text goes through `save_draft(inst)` /
+ `restore_draft(inst, t)` instead: kept in RTC memory only, so it comes
+ back after a crash but not after a power cut. The focused control is
+ restored for you.

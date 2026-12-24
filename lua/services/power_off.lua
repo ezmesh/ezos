@@ -20,6 +20,9 @@ local function flush_lua_state()
         local svc = package.loaded[name]
         if svc and svc.flush_pending then pcall(svc.flush_pending) end
     end
+    -- Deliberate power off: next boot starts on the Desktop (issue #384).
+    local oku, ur = pcall(require, "services.ui_restore")
+    if oku and ur then pcall(ur.clear) end
     local okl, lp = pcall(require, "services.log_persist")
     if okl and lp and lp.flush then pcall(lp.flush) end
 end

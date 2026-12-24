@@ -66,6 +66,8 @@ local ENTRIES = {
       description = "Daily alarms: v1;minute,enabled,last_date records" },
     { key = "clock_dnd", type = "string", default = "0", options = { "0", "1" },
       description = "Silence clock alerts during Do Not Disturb" },
+    { key = "pwr_off_pct", type = "string", default = "0", options = { "0", "2", "3", "5" },
+      description = "Auto power off battery level in percent (0 = off)" },
     -- ---- Messages ---------------------------------------------------
     { key = "late_ack_days", type = "string", default = "7",
       options = { "1", "3", "7", "30" },
@@ -115,6 +117,9 @@ local ENTRIES = {
     { key = "wall_anim",      type = "string", default = "1",
       options = { "0", "1" },
       description = "Animated contour wallpaper on the new-style Desktop" },
+    { key = "ui_restore",     type = "string", default = "1",
+      options = { "0", "1" },
+      description = "Reopen the screen stack after a crash; offer it after a power cut" },
     { key = "boot_anim",      type = "string", default = "1",
       options = { "0", "1" },
       description = "Animated contour boot splash (read by C++ before Lua)" },

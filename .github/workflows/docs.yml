@@ -54,6 +54,8 @@ on:
     workflows: ['Main Branch Artifacts']
     types: [completed]
     branches: [main]
+  # Manual run: rebuilds and deploys, but only when dispatched on main.
+  # Dispatching another branch builds and checks links without deploying.
   workflow_dispatch:
 
 # Build only reads the repository; the Pages/OIDC grants live on the
@@ -65,7 +67,7 @@ permissions:
 # supersedes an earlier one instead of racing it. github.ref is the default
 # branch for workflow_run events.
 concurrency:
-  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: pages-${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && 'main' || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -111,17 +113,17 @@ jobs:
         run: python tools/check_docs_links.py
 
       - name: Setup Pages
-        if: (github.event_name == 'push' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/configure-pages@1f0c5cde4bc74cd7e1254d0cb4de8d49e9068c7d # v4.0.0
 
       - name: Upload artifact
-        if: (github.event_name == 'push' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: docs
 
   deploy:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

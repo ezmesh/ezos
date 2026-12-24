@@ -5,13 +5,18 @@ top bar counts the nodes heard) and a dock of four shortcuts:
 Messages, Contacts, Map, and Menu (the full app menu). A number on
 the Messages tile counts unread direct messages.
 Move between them with the trackball or left/right, press Enter to
-open one, or press M (or Alt+M) for the menu.
+open one, or press M (or Alt+M) for the menu. N opens the notification list and
+S opens Search.
 
 The right side of the desktop shows up to three notice cards when
 something needs you, most important first:
 
 - "N services failed" -- a part of the system did not start; opens
   the log viewer.
+- "N unread from name" -- private messages you have not read; opens
+  that conversation. With unread messages from several people it reads
+  "N unread messages" and opens the newest.
+- "N notifications" -- unread notifications; opens the list.
 - "Battery NN%" -- the battery is low and the device saves power
   (frugal or survival tier, not while charging); opens Power settings.
 - "Update ..." -- a newer firmware is published on your release
@@ -59,9 +64,15 @@ What happens next depends on **how the device was flashed**:
      See `Settings > Power`.
 
   After the required steps the device is "onboarded" and every later boot lands
-  straight on the desktop. An optional screen follows before the
-  desktop appears: a readout of your public identity (short ID + hex
-  public key) you can share with another node. It can be skipped.
+  straight on the desktop. Optional screens follow before the
+  desktop appears, each with a Skip button:
+
+  - **Wi-Fi** -- opens the network list. Once connected, the clock
+    sets itself and the device checks for a firmware update.
+  - **Phone app** -- switches Bluetooth on and shows the pairing code
+    for the MeshCore phone app.
+  - **Identity** -- your short ID and public key, to share with
+    another node.
 
 To re-run the wizard later in either case, open
 `Settings > System > Repeat onboarding`.

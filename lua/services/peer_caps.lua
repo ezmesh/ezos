@@ -42,11 +42,11 @@ local function save()
             e.v.negative and NEG or e.v.features, (e.v.checked or 0) & 0xFFFFFFFF,
             e.v.version or "")
     end
-    ez.storage.write_file(M.SAVE_PATH, table.concat(lines, "\n"))
+    require("util.atomic_file").write(M.SAVE_PATH, table.concat(lines, "\n"))
 end
 
 local function load()
-    local data = ez.storage.read_file(M.SAVE_PATH)
+    local data = require("util.atomic_file").read(M.SAVE_PATH)
     if not data then return end
     for line in data:gmatch("[^\n]+") do
         local k, f, c, v = line:match("^(%x+) (%x+) (%x+) ?(.*)$")

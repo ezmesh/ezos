@@ -4,6 +4,7 @@
 #include "../lua_bindings.h"
 #include "../../hardware/display.h"
 #include "../../hardware/contours.h"
+#include "../../hardware/contour_field.h"
 #include "../../boot_splash.h"
 #include "../../util/log.h"
 #include <esp_heap_caps.h>
@@ -218,14 +219,14 @@ LUA_FUNCTION(l_display_contour_accent) {
 // @lua ez.display.contour_stats() -> table
 // @brief Timing numbers for the contour wallpaper and animated boot splash
 // @description Returns { frames, render_us, render_avg_us, render_max_us,
-// field_ready, generate_us, generate_steps_us = { noise, warp, blur,
+// field_ready, seed, generate_us, generate_steps_us = { noise, warp, blur,
 // upsample, slope }, desk = { frames, fps, busy_pct, push_us, push_avg_us,
 // frame_us, frame_avg_us }, boot = { animated, active, start_ms, end_ms,
 // frames, fps, render_avg_us, push_avg_us, overhead_ms }, heap = {
 // internal_free, psram_free } }. render_* is the field loop alone;
 // generate_us is the one-off generation of the height field into PSRAM
 // (field_ready false means the allocation failed and the wallpaper is
-// drawn as plain ink);
+// drawn as plain ink; seed is the field seed of this boot);
 // desk.frame_* spans draw_contours() to the end of flush() (field + Lua
 // widgets + SPI push); busy_pct is that time as a share of wall time over
 // the last second. boot.overhead_ms is the total time the splash spent
@@ -242,6 +243,7 @@ LUA_FUNCTION(l_display_contour_stats) {
     lua_pushinteger(L, cs.avgRenderUs);   lua_setfield(L, -2, "render_avg_us");
     lua_pushinteger(L, cs.maxRenderUs);   lua_setfield(L, -2, "render_max_us");
     lua_pushboolean(L, contours::fieldReady()); lua_setfield(L, -2, "field_ready");
+    lua_pushinteger(L, (lua_Integer)contour_field::seed()); lua_setfield(L, -2, "seed");
     lua_pushinteger(L, cs.generateUs);    lua_setfield(L, -2, "generate_us");
     lua_createtable(L, 5, 0);
     for (int i = 0; i < 5; i++) {
@@ -343,7 +345,9 @@ LUA_FUNCTION(l_display_set_flush_mode) {
 // @description Sends DISPOFF + SLPIN (true) or SLPOUT + DISPON (false) to the
 // ST7789, which saves the panel's own drive current beyond backlight 0. The
 // controller keeps its frame memory. The idle ladder uses this at stage 3
-// (panel off); flush() is skipped while asleep.
+// (panel off); flush() is skipped while asleep. Sleeping also turns the
+// backlight off, and set_brightness() with a level above 0 wakes the panel
+// first, so the backlight is never lit over a sleeping panel.
 // @param on true to sleep, false to wake
 // @example
 // ez.display.set_brightness(0); ez.display.set_sleep(true)
