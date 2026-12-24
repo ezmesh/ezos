@@ -23,10 +23,10 @@
 -- public key is mixed into the AEAD AAD so a wrapped blob bound to
 -- one pubkey can't be replayed against another -- defence in depth.
 --
--- Tunables: iterations is currently 100_000 which is roughly 1 s on
--- the ESP32-S3 (slow enough to deter dictionary attacks on extracted
--- bytes, fast enough that a manual unlock isn't painful). Change at
--- the call site if profiling shows otherwise.
+-- Tunables: 100_000 iterations. ez.crypto.pbkdf2_sha256 runs them in
+-- C++ with cached HMAC midstates on the SHA peripheral, ~0.85 s on the
+-- ESP32-S3 (~60 s through PSA before). The count is stored in each blob, so a
+-- change here only affects newly sealed blobs.
 
 local lock = {}
 
@@ -333,7 +333,9 @@ function lock.unlock(passphrase, node_name)
     local mt_ok, mt_err = settle_mt_key(passphrase, priv, pub, mt)
     if not mt_ok and ez.log then ez.log("[identity_lock] " .. tostring(mt_err)) end
     -- Encrypted message history (services/history_store) loads on this.
-    ez.bus.post("identity/unlocked", true)
+    -- ez.bus.post only takes a string or table payload; a boolean
+    -- raised an error here, after the identity was already unlocked.
+    ez.bus.post("identity/unlocked", { unlocked = true })
     return true
 end
 
@@ -419,6 +421,6 @@ end
 --- @bus identity/unlocked
 --- The passphrase-wrapped identity was unlocked; encrypted message
 --- history loads on this.
---- @payload true
+--- @payload { unlocked = true }
 
 return lock

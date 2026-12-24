@@ -170,28 +170,41 @@ end
 
 function Passphrase:_try(state)
     local mode = state.mode
-    state.busy = true
-    self:set_state({ busy = true, message = "Working...", is_error = false })
+    if (mode == "set" and state.pass == "") then
+        self:set_state({ busy = false, message = "Passphrase required",
+                         is_error = true })
+        return
+    end
+    if (mode == "set" or mode == "change") and state.pass ~= state.confirm then
+        self:set_state({ busy = false, message = mode == "set"
+            and "Passphrases don't match" or "New passphrases don't match",
+            is_error = true })
+        return
+    end
 
+    -- The KDF blocks the Lua loop for about a second (100k PBKDF2
+    -- iterations), so show the busy message first and run the crypto
+    -- from a timer once that frame has been drawn.
+    state.busy = true
+    self:set_state({ busy = true, is_error = false,
+        message = mode == "unlock" and "Unlocking..." or "Working..." })
+    ez.system.set_timer(60, function()
+        -- A Lua error must not leave the screen stuck on "Working...".
+        local ok, err = pcall(self._run, self, state)
+        if not ok then
+            self:set_state({ busy = false, message = tostring(err),
+                             is_error = true, pass = "", confirm = "",
+                             old_pass = "" })
+        end
+    end)
+end
+
+function Passphrase:_run(state)
+    local mode = state.mode
     local ok, err
     if mode == "set" then
-        if state.pass == "" then
-            self:set_state({ busy = false, message = "Passphrase required",
-                             is_error = true })
-            return
-        end
-        if state.pass ~= state.confirm then
-            self:set_state({ busy = false, message = "Passphrases don't match",
-                             is_error = true })
-            return
-        end
         ok, err = lock.wrap(state.pass)
     elseif mode == "change" then
-        if state.pass ~= state.confirm then
-            self:set_state({ busy = false, message = "New passphrases don't match",
-                             is_error = true })
-            return
-        end
         ok, err = lock.change(state.old_pass, state.pass)
     elseif mode == "remove" then
         ok, err = lock.remove(state.old_pass)
