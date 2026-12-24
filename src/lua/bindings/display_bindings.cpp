@@ -108,6 +108,8 @@ struct DeskContourStats {
     uint32_t lastLogMs = 0;
 };
 DeskContourStats s_desk;
+// Wallpaper style used by draw_contours(); set by contour_style().
+contours::Style s_wallStyle = contours::Lines;
 
 inline uint32_t ema8(uint32_t avg, uint32_t v) { return avg ? (avg * 7 + v) / 8 : v; }
 }  // namespace
@@ -190,8 +192,30 @@ LUA_FUNCTION(l_display_draw_contours) {
     s_desk.pending = true;
     s_desk.frameStartUs = micros();
     uint16_t* px = (uint16_t*)display->getBuffer().getBuffer();
-    contours::render(px, contours::phaseForMillis(ms), floor, 0);
+    contours::render(px, contours::phaseForMillis(ms), floor, 0, s_wallStyle);
     return 0;
+}
+
+// @lua ez.display.contour_style(name?) -> string
+// @brief Get or set the contour wallpaper style used by draw_contours()
+// @description Styles: "lines" (contour lines, every 4th brighter; the
+// default), "terraces" (bands between lines filled with alternating
+// accent shades, thin edge lines), "ripple" (lines, with the bright line
+// stepping to the next band twice per drift cycle so a bright band
+// travels across the field), "dither" (lines as a 4x4 Bayer halftone).
+// All styles read the same field and accent palettes. Not persisted: the
+// Desktop applies the wall_style pref. The boot splash always uses lines.
+// Unknown names select "lines".
+// @param name  Optional style name to switch to
+// @return The active style name (after the change)
+// @example
+// ez.display.contour_style("terraces")
+// @end
+LUA_FUNCTION(l_display_contour_style) {
+    if (lua_type(L, 1) == LUA_TSTRING)
+        s_wallStyle = contours::styleFromName(lua_tostring(L, 1));
+    lua_pushstring(L, contours::styleName(s_wallStyle));
+    return 1;
 }
 
 // @lua ez.display.contour_accent(rgb565?) -> nil
@@ -219,7 +243,8 @@ LUA_FUNCTION(l_display_contour_accent) {
 // @lua ez.display.contour_stats() -> table
 // @brief Timing numbers for the contour wallpaper and animated boot splash
 // @description Returns { frames, render_us, render_avg_us, render_max_us,
-// field_ready, seed, generate_us, generate_steps_us = { noise, warp, blur,
+// field_ready, seed, style, styles = { lines|terraces|ripple|dither =
+// { frames, avg_us, max_us } }, generate_us, generate_steps_us = { noise, warp, blur,
 // upsample, slope }, desk = { frames, fps, busy_pct, push_us, push_avg_us,
 // frame_us, frame_avg_us }, boot = { animated, active, start_ms, end_ms,
 // frames, fps, render_avg_us, push_avg_us, overhead_ms }, heap = {
@@ -251,6 +276,16 @@ LUA_FUNCTION(l_display_contour_stats) {
         lua_rawseti(L, -2, i + 1);
     }
     lua_setfield(L, -2, "generate_steps_us");
+    lua_pushstring(L, contours::styleName(s_wallStyle)); lua_setfield(L, -2, "style");
+    lua_newtable(L);
+    for (int i = 0; i < contours::kStyleCount; i++) {
+        lua_createtable(L, 0, 3);
+        lua_pushinteger(L, cs.styleFrames[i]); lua_setfield(L, -2, "frames");
+        lua_pushinteger(L, cs.styleAvgUs[i]);  lua_setfield(L, -2, "avg_us");
+        lua_pushinteger(L, cs.styleMaxUs[i]);  lua_setfield(L, -2, "max_us");
+        lua_setfield(L, -2, contours::styleName((contours::Style)i));
+    }
+    lua_setfield(L, -2, "styles");
 
     lua_newtable(L);
     lua_pushinteger(L, s_desk.frames);      lua_setfield(L, -2, "frames");
@@ -3503,6 +3538,7 @@ static const luaL_Reg display_funcs[] = {
     {"flush",             l_display_flush},
     {"draw_contours",     l_display_draw_contours},
     {"contour_accent",    l_display_contour_accent},
+    {"contour_style",     l_display_contour_style},
     {"contour_stats",     l_display_contour_stats},
     {"flush_stats",       l_display_flush_stats},
     {"set_flush_mode",    l_display_set_flush_mode},

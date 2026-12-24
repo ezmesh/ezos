@@ -1076,6 +1076,17 @@ with WiFi up. Where things live:
   but almost all DWARF debug info; use `xtensa-esp32s3-elf-nm -S
   --size-sort` on `firmware.elf` for real flash/RAM footprints.
 
+Styles (pref `wall_style`: `lines` default, `terraces`, `ripple`,
+`dither`; Settings > Display > Wallpaper style) all read the same field.
+`contours::render()` takes a `Style` and picks one row function per frame
+through `kRowFns`, so the per-pixel loop has no style branch. Terraces
+use `s_terrace[floor][band & 3]` (17x4 shades) plus `s_major` edges;
+Ripple is the Lines loop with `majorK` = 3 * (t >> 11); Dither compares
+half-slope alpha with a 4x4 Bayer matrix. The Desktop pushes the pref
+with `ez.display.contour_style(name)` in `start_anim()`; Settings calls
+it live. The boot splash always passes `Lines`. `contour_stats().styles`
+reports frames / avg_us / max_us per style.
+
 ## Display flush
 
 `Display::flush()` (`src/hardware/display.cpp`) sends the 320x240 PSRAM

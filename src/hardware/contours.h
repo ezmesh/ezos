@@ -32,7 +32,16 @@ void loadAccentFromPrefs();
 // row, 16 = solid ink; nullptr = no floor. `fade` (0..16) is a global
 // floor used by the splash fade-in. Rows whose floor is 16 are filled
 // with the ink colour without touching the tables.
-void render(uint16_t* dst, uint16_t phase, const uint8_t* rowFloor, uint8_t fade);
+// `style` picks the per-pixel shading (see Style); the boot splash
+// always passes Lines.
+enum Style : uint8_t { Lines = 0, Terraces = 1, Ripple = 2, Dither = 3, kStyleCount = 4 };
+void render(uint16_t* dst, uint16_t phase, const uint8_t* rowFloor, uint8_t fade,
+            Style style = Lines);
+
+// Style names as used by the wall_style pref ("lines", "terraces",
+// "ripple", "dither"). styleFromName returns Lines for unknown names.
+const char* styleName(Style s);
+Style styleFromName(const char* name);
 
 // Draw the 4-bit logo coloured with the accent ramp at (x, y).
 void drawLogo(uint16_t* dst, int x, int y);
@@ -61,6 +70,10 @@ struct Stats {
     uint32_t maxRenderUs;
     uint32_t generateUs;      // one-off field generation (incl. allocation)
     uint32_t generateStepUs[5];  // per step: noise, warp, blur, upsample, slope
+    // Per-style render time (EMA 1/8 and max), indexed by Style.
+    uint32_t styleAvgUs[kStyleCount];
+    uint32_t styleMaxUs[kStyleCount];
+    uint32_t styleFrames[kStyleCount];
 };
 Stats& stats();
 
