@@ -268,6 +268,42 @@ function M.send_text(text, opts)
     return true, id
 end
 
+--- Routing.error_reason from a ROUTING_APP payload: 0 = ACK, nil when the
+--- payload carries no error_reason (a route request or reply).
+--- @function routing_error(payload)
+function M.routing_error(payload)
+    if type(payload) ~= "string" then return nil end
+    local pos, n = 1, #payload
+    local function varint()
+        local v, mul = 0, 1
+        while pos <= n do
+            local b = payload:byte(pos); pos = pos + 1
+            v = v + (b % 128) * mul
+            if b < 128 then return v end
+            mul = mul * 128
+            if mul > 2 ^ 28 then return nil end
+        end
+        return nil
+    end
+    while pos <= n do
+        local key = varint()
+        if not key then return nil end
+        local field, wire = key // 8, key % 8
+        if wire == 0 then
+            local v = varint()
+            if not v then return nil end
+            if field == 3 then return v end
+        elseif wire == 2 then
+            local len = varint()
+            if not len then return nil end
+            pos = pos + len
+        else
+            return nil
+        end
+    end
+    return nil
+end
+
 --- Handle one `radio/raw_rx` payload. Exposed for the host test.
 --- @function on_frame(m)
 function M.on_frame(m)
@@ -321,6 +357,25 @@ function M.on_frame(m)
         state.messages[#state.messages + 1] = msg
         while #state.messages > M.MAX_MESSAGES do table.remove(state.messages, 1) end
         emit("meshtastic/message", msg)
+    end
+
+    -- Delivery report for a direct message we sent: Routing.error_reason
+    -- 0 is an ACK, anything else a refusal. Stock firmware 2.5 and later
+    -- answers a channel-key text DM with NO_CHANNEL (6), because it only
+    -- accepts public-key direct messages.
+    if to_me and p.port == PORT_ROUTING and p.request_id then
+        local reason = M.routing_error(p.payload)
+        for i = #state.messages, 1, -1 do
+            local msg = state.messages[i]
+            if msg.mine and msg.id == p.request_id then
+                if reason == 0 then
+                    msg.status = "delivered"
+                elseif reason then
+                    msg.status, msg.error = "rejected", reason
+                end
+                break
+            end
+        end
     end
 
     -- A sender that asked for an ACK on a packet addressed to us retries

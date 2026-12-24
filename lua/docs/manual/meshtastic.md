@@ -27,7 +27,8 @@ and is gone after a restart.
 - "Send to <channel>" sends to everyone on the primary channel. On the
   default channel that is every Meshtastic user in range.
 - Select a node or a received message to send a direct message to that
-  node.
+  node. Current Meshtastic firmware (2.5 and later) refuses these: see
+  Limits.
 
 Messages are limited to 200 characters. Nothing is transmitted until
 you send a message: ezOS does not announce itself, does not repeat
@@ -45,14 +46,17 @@ Select a secondary channel to remove it.
 
 ## Limits
 
-- Direct messages from nodes that use public-key encryption (most
-  current Meshtastic firmware does this for known nodes) cannot be
-  read. They are counted as "not readable". Direct messages you send
-  are encrypted with the channel key, so anyone with that key can read
-  them.
+- Direct messages only work with old Meshtastic firmware. Since 2.5,
+  Meshtastic sends direct messages with public-key encryption, which
+  ezOS does not support yet. A current node will not send a direct
+  message to ezOS at all (its app reports a missing public key), and it
+  refuses the direct messages ezOS sends, which are encrypted with the
+  channel key. The message then shows "refused (needs public key)".
+  Use the channel instead.
 - Text, node names and positions are decoded. Telemetry, waypoints,
   traceroute and other message types are ignored.
-- No delivery report is shown for messages you send.
+- Direct messages you send show "delivered" when the node acknowledges
+  them. Channel messages have no delivery report.
 - Characters outside plain ASCII, including emoji, show as "?".
 - Only one frequency is monitored. A mesh that uses a custom frequency
   or a different primary channel name is on another slot.

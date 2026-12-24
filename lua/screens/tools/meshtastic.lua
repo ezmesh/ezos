@@ -120,6 +120,11 @@ function Screen:build(state)
     for i = #messages, math.max(1, #messages - SHOWN_MESSAGES + 1), -1 do
         local m = messages[i]
         local sub = (m.dm and "Direct" or m.channel)
+        if m.status == "delivered" then
+            sub = sub .. " | delivered"
+        elseif m.status == "rejected" then
+            sub = sub .. (m.error == 6 and " | refused (needs public key)" or " | refused")
+        end
         local sig = signal(m)
         if sig ~= "" then sub = sub .. " | " .. sig end
         local item = { title = m.name .. ": " .. m.text, subtitle = sub }

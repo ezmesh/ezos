@@ -185,6 +185,17 @@ eq(mt.messages()[#mt.messages()].mine, true, 'own message stored')
 sent = {}
 mt.send_text("again", { to = "0a0b0c0d", channel = 2 })
 eq(#sent, 1, 'node info not repeated'); eq(sent[1].want_ack, true, 'dm wants ack'); eq(sent[1].channel.name, "priv", 'dm channel')
+-- Delivery reports for that DM: ACK marks it delivered, NO_CHANNEL (what
+-- stock 2.5+ answers to a channel-key DM) marks it refused.
+local dm = mt.messages()[#mt.messages()]
+eq(mt.routing_error("\24\0"), 0, 'ack reason'); eq(mt.routing_error("\24\6"), 6, 'nak reason')
+eq(mt.routing_error("\10\2\1\2\24\5"), 5, 'reason after a route field')
+eq(mt.routing_error("\10\2\1\2"), nil, 'route reply only'); eq(mt.routing_error("\24"), nil, 'truncated')
+sent = {}
+frame(base({ id = "000000d0", to = "11223344", broadcast = false, port = 5, payload = "\24\6", request_id = dm.id }))
+eq(dm.status, "rejected", 'refused DM'); eq(dm.error, 6, 'reason kept'); eq(#sent, 0, 'routing reply not acked')
+frame(base({ id = "000000d1", to = "11223344", broadcast = false, port = 5, payload = "\24\0", request_id = dm.id }))
+eq(dm.status, "delivered", 'acked DM')
 now = now + 3 * 3600 * 1000
 sent = {}
 mt.send_text("later")
