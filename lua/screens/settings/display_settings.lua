@@ -1,6 +1,14 @@
 -- Display settings: accent, text size, wallpaper, backlights (as percent),
 -- screensaver and touch. Layout follows the Display design board.
 
+-- Animated wallpaper styles, cycled by Enter in the order below.
+local WALL_STYLE_LABEL = {
+    lines = "Lines", terraces = "Terraces", ripple = "Ripple", dither = "Dither",
+}
+local WALL_STYLE_NEXT = {
+    lines = "terraces", terraces = "ripple", ripple = "dither", dither = "lines",
+}
+
 local ui        = require("ezui")
 local theme     = require("ezui.theme")
 local node_mod  = require("ezui.node")
@@ -151,6 +159,17 @@ function Display:build(state)
         ez.storage.get_pref("wall_anim", "1") ~= "0", {
         on_change = function(on)
             ez.storage.set_pref("wall_anim", on and "1" or "0")
+        end,
+    }))
+    add(ui.list_item({
+        title = "Wallpaper style",
+        trailing = WALL_STYLE_LABEL[ez.storage.get_pref("wall_style", "lines")] or "Lines",
+        on_press = function()
+            local cur = ez.storage.get_pref("wall_style", "lines")
+            local nxt = WALL_STYLE_NEXT[cur] or "terraces"
+            ez.storage.set_pref("wall_style", nxt)
+            if ez.display.contour_style then ez.display.contour_style(nxt) end
+            self:set_state({})
         end,
     }))
     add(ui.toggle("Dark mode", theme.name == "dark", {

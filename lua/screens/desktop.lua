@@ -200,6 +200,14 @@ local function anim_wanted()
         and ez.storage.get_pref("wall_anim", "1") ~= "0"
 end
 
+-- Push the wall_style pref into the C++ renderer. Called on enter, so a
+-- style changed in Settings applies when the Desktop is shown again.
+local function apply_wall_style()
+    if ez.display.contour_style then
+        ez.display.contour_style(ez.storage.get_pref("wall_style", "lines"))
+    end
+end
+
 node.register("wallpaper", {
     measure = function(n, max_w, max_h)
         return max_w, max_h
@@ -783,6 +791,7 @@ end
 local function start_anim()
     stop_anim()
     anim_on = anim_wanted()
+    apply_wall_style()
     if not anim_on or not ez.system.set_interval then return end
     anim_timer = ez.system.set_interval(anim_ms(), function()
         local sm = require("ezui.screen")

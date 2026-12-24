@@ -36,6 +36,13 @@ under `ez.storage.set_pref`, so changes survive reboots.
   Accessibility). Bigger pixel fonts and taller rows on every screen
   except games, the map and the terminal, so long lists scroll sooner.
 - Animated wallpaper: moving contour lines behind the Desktop.
+- Wallpaper style: Enter cycles the look of the animated wallpaper.
+  Lines (the default) draws thin contour lines with every fourth one
+  brighter. Terraces fills the bands between lines with alternating
+  accent shades, like a relief map. Ripple is Lines with the bright
+  line moving from band to band, so a bright wave travels across the
+  field. Dither draws the lines as a coarse 4x4 halftone pattern. All
+  styles use the accent colour; the boot splash always uses Lines.
 - Scroll momentum (under Touch): on by default. After a quick swipe a
   list keeps gliding and slows to a stop; lift the finger after a pause
   and it stops where it is. Touch the screen or press any key to stop

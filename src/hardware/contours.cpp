@@ -21,6 +21,11 @@ constexpr int kInkR = 10, kInkG = 14, kInkB = 16;  // #0A0E10
 uint16_t s_minor[17];
 uint16_t s_major[17];
 uint16_t s_logo[16];
+// Terraces: four band shades per row-floor level (0..16), each shade
+// faded toward ink by the floor so the dock band dims like Lines does.
+uint16_t s_terrace[17][4];
+// Dither: lit colour for minor / major bands.
+uint16_t s_ditherMinor = 0, s_ditherMajor = 0;
 uint16_t s_ink565 = 0;
 uint16_t s_accent565 = 0;
 bool s_paletteReady = false;
@@ -103,6 +108,26 @@ void setAccent(uint32_t acc, uint32_t deep) {
             ch[i] = (int)floor(v + 0.5);
         }
         s_logo[k] = swap16(rgb565(ch[0], ch[1], ch[2]));
+    }
+    // Terrace shades: accent mixed into ink at 3..15%, ordered so
+    // neighbouring bands always differ (band index & 3 -> shade).
+    const double tmix[4] = {0.03, 0.08, 0.15, 0.08};
+    for (int f = 0; f <= 16; f++) {
+        for (int b = 0; b < 4; b++) {
+            int ch[3];
+            for (int k = 0; k < 3; k++)
+                ch[k] = ink[k] + (int)((a[k] - ink[k]) * tmix[b] * (16 - f) / 16.0);
+            s_terrace[f][b] = swap16(rgb565(ch[0], ch[1], ch[2]));
+        }
+    }
+    {
+        int c1[3], c2[3];
+        for (int k = 0; k < 3; k++) {
+            c1[k] = ink[k] + (int)((a[k] - ink[k]) * 0.16);
+            c2[k] = ink[k] + (int)((a[k] - ink[k]) * 0.30);
+        }
+        s_ditherMinor = swap16(rgb565(c1[0], c1[1], c1[2]));
+        s_ditherMajor = swap16(rgb565(c2[0], c2[1], c2[2]));
     }
     s_ink565 = rgb565(kInkR, kInkG, kInkB);
     s_accent565 = rgb565(a[0], a[1], a[2]);
@@ -193,36 +218,128 @@ const uint8_t* bootFloor() { if (!s_floorsReady) buildFloors(); return s_bootFlo
 uint16_t inkColor565() { if (!s_paletteReady) loadAccentFromPrefs(); return s_ink565; }
 uint16_t accentColor565() { if (!s_paletteReady) loadAccentFromPrefs(); return s_accent565; }
 
-void render(uint16_t* dst, uint16_t t, const uint8_t* rowFloor, uint8_t fade) {
-    if (!dst) return;
-    if (!s_paletteReady) loadAccentFromPrefs();
-    const uint32_t t0 = micros();
+namespace {
 
+// 4x4 ordered-dither (Bayer) thresholds, 0..15.
+constexpr uint8_t kBayer[4][4] = {
+    {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+
+struct RowCtx {
+    uint16_t* out;
+    const uint32_t* src;
+    uint32_t t;
+    uint32_t lo;      // row alpha floor 0..15
+    uint32_t majorK;  // band index offset that selects the bright line
+    int y;
+};
+
+// One loop per style, picked once per frame through a function pointer,
+// so the per-pixel loop carries no style branch.
+
+// Lines and Ripple: line where v crosses a multiple of 4096, alpha from
+// the distance scaled by the inverse slope, every 4th line brighter.
+// Ripple only differs in majorK, which moves with time.
+void rowLines(const RowCtx& c) {
     const uint16_t* minor = s_minor;
     const uint16_t* major = s_major;
     const uint16_t bg = s_minor[16];
+    for (int x = 0; x < W; x++) {
+        const uint32_t e = c.src[x];
+        uint32_t v = (e & 0xFFFF) + c.t;
+        uint32_t ph = v & 4095;
+        uint32_t n = v >> 12;
+        if (ph > 2048) { ph = 4096 - ph; n++; }
+        uint32_t a = (ph * (e >> 16)) >> 12;
+        if (a < c.lo) a = c.lo;
+        c.out[x] = a >= 16 ? bg : (((n + c.majorK) & 3) == 0 ? major : minor)[a];
+    }
+}
+
+// Terraces: each band between two lines is filled with one of four
+// accent shades (hypsometric tint), with a thin edge line at crossings.
+void rowTerraces(const RowCtx& c) {
+    const uint16_t* shade = s_terrace[c.lo];
+    const uint16_t* edge = s_major + 8;
+    // The shades already carry the row floor; edges only show where the
+    // floor would not hide them (alpha < 3), so no per-pixel clamp.
+    const uint32_t edgeMax = c.lo < 3 ? 3 : 0;
+    for (int x = 0; x < W; x++) {
+        const uint32_t e = c.src[x];
+        uint32_t v = (e & 0xFFFF) + c.t;
+        uint32_t ph = v & 4095;
+        uint32_t d = ph > 2048 ? 4096 - ph : ph;
+        uint32_t a = (d * (e >> 16)) >> 12;
+        c.out[x] = a < edgeMax ? edge[a] : shade[(v >> 12) & 3];
+    }
+}
+
+// Dither: the line alpha is thresholded against a 4x4 Bayer matrix, so
+// lines become a two-colour halftone that thins out with distance.
+void rowDither(const RowCtx& c) {
+    // Fold the row floor into the thresholds: max(a, lo) <= t is the
+    // same as a <= t when lo <= t, and never true otherwise.
+    const uint8_t* b = kBayer[c.y & 3];
+    int32_t thr[4];
+    for (int i = 0; i < 4; i++) thr[i] = c.lo <= b[i] ? b[i] : -1;
+    const uint16_t bg = s_minor[16];
+    // Indexed by the line number & 3 after rounding: entry 0 is major.
+    const uint16_t lit[4] = {s_ditherMajor, s_ditherMinor, s_ditherMinor, s_ditherMinor};
+    for (int x = 0; x < W; x++) {
+        const uint32_t e = c.src[x];
+        uint32_t v = (e & 0xFFFF) + c.t + 2048;  // +half band: round to nearest line
+        int32_t d = (int32_t)(v & 4095) - 2048;
+        uint32_t ph = d < 0 ? -d : d;
+        // Half the Lines slope factor: a wider halo for the halftone.
+        int32_t a = (int32_t)((ph * (e >> 16)) >> 13);
+        c.out[x] = a <= thr[x & 3] ? lit[(v >> 12) & 3] : bg;
+    }
+}
+
+using RowFn = void (*)(const RowCtx&);
+constexpr RowFn kRowFns[kStyleCount] = {rowLines, rowTerraces, rowLines, rowDither};
+constexpr const char* kStyleNames[kStyleCount] = {"lines", "terraces", "ripple", "dither"};
+
+}  // namespace
+
+const char* styleName(Style s) { return s < kStyleCount ? kStyleNames[s] : kStyleNames[0]; }
+
+Style styleFromName(const char* name) {
+    if (name)
+        for (int i = 0; i < kStyleCount; i++)
+            if (strcmp(name, kStyleNames[i]) == 0) return (Style)i;
+    return Lines;
+}
+
+void render(uint16_t* dst, uint16_t t, const uint8_t* rowFloor, uint8_t fade, Style style) {
+    if (!dst) return;
+    if (!s_paletteReady) loadAccentFromPrefs();
+    if (style >= kStyleCount) style = Lines;
+    const uint32_t t0 = micros();
+
+    const uint16_t bg = s_minor[16];
     ensureField();
     const uint32_t* field = s_field;
+    const RowFn fn = kRowFns[style];
+
+    RowCtx c;
+    c.t = t;
+    // Ripple: the bright line steps one band down every 2048 phase
+    // units, so it travels against the drift (t spans 4 bands per cycle).
+    c.majorK = style == Ripple ? 3u * ((uint32_t)t >> 11) : 0;
 
     for (int y = 0; y < H; y++) {
         uint32_t lo = rowFloor ? rowFloor[y] : 0;
         if (fade > lo) lo = fade;
         uint16_t* out = dst + y * W;
-        const uint32_t* src = field + y * W;
         if (lo >= 16 || !field) {
             for (int x = 0; x < W; x++) out[x] = bg;
             continue;
         }
-        for (int x = 0; x < W; x++) {
-            const uint32_t e = src[x];
-            uint32_t v = (e & 0xFFFF) + t;
-            uint32_t ph = v & 4095;
-            uint32_t n = v >> 12;
-            if (ph > 2048) { ph = 4096 - ph; n++; }
-            uint32_t a = (ph * (e >> 16)) >> 12;
-            if (a < lo) a = lo;
-            out[x] = a >= 16 ? bg : ((n & 3) == 0 ? major : minor)[a];
-        }
+        c.out = out;
+        c.src = field + y * W;
+        c.lo = lo;
+        c.y = y;
+        fn(c);
     }
 
     const uint32_t dt = micros() - t0;
@@ -230,6 +347,10 @@ void render(uint16_t* dst, uint16_t t, const uint8_t* rowFloor, uint8_t fade) {
     s_stats.lastRenderUs = dt;
     s_stats.avgRenderUs = s_stats.avgRenderUs ? (s_stats.avgRenderUs * 7 + dt) / 8 : dt;
     if (dt > s_stats.maxRenderUs) s_stats.maxRenderUs = dt;
+    uint32_t& sa = s_stats.styleAvgUs[style];
+    sa = sa ? (sa * 7 + dt) / 8 : dt;
+    if (dt > s_stats.styleMaxUs[style]) s_stats.styleMaxUs[style] = dt;
+    s_stats.styleFrames[style]++;
 }
 
 void drawLogo(uint16_t* dst, int x0, int y0) {
