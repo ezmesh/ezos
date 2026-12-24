@@ -58,6 +58,47 @@ local MIN_TARGET_H = 32
 -- user; only one finger can have an in-flight tap at a time.
 local _pending = nil
 
+-- Contacts currently down, keyed by GT911 track id ({ x, y }), and
+-- their count. Lets the bridge tell a second finger from a new
+-- gesture: before this, a second touch/down replaced _pending and its
+-- lift fired a tap. Reset whenever a touch/down starts a fresh
+-- gesture (_pending == nil), so a contact whose touch/up was never
+-- posted (touch disabled mid-gesture, swallowed by lock) cannot make
+-- later single touches look like multi-touch.
+local _points = {}
+local _point_count = 0
+
+local function track_id(data)
+    return data.id or 0
+end
+
+-- Snapshot of the current contacts as an array sorted by track id, so
+-- the "first two fingers" a widget sees are stable across events.
+local function points_list()
+    local ids = {}
+    for id in pairs(_points) do ids[#ids + 1] = id end
+    table.sort(ids)
+    local out = {}
+    for i, id in ipairs(ids) do
+        local p = _points[id]
+        out[i] = { id = id, x = p.x, y = p.y }
+    end
+    return out
+end
+
+-- Route a multi-touch update to the widget that owns the gesture.
+-- Widgets opt in by defining on_touch_multi(node, points); points is
+-- empty on the final lift. Widgets without it simply stop receiving
+-- events once a second finger lands (the gesture is cancelled).
+local function dispatch_multi(p)
+    if not (p and p.owns_touch and p.node) then return end
+    local h = node_mod.handler(p.node.type)
+    if h and h.on_touch_multi then
+        h.on_touch_multi(p.node, points_list())
+        require("ezui.screen").invalidate()
+    end
+end
+
 local kinetic = require("util.kinetic")
 
 -- Running fling after a drag-to-scroll, or nil. Fields: get / set /
@@ -359,6 +400,22 @@ local function on_down(_topic, data)
         return
     end
 
+    -- Second (third...) finger joining a gesture in progress: never a
+    -- new tap. Cancel the pending tap / long-press / scroll and hand
+    -- the contact set to the owning widget (map pinch).
+    if _pending and not M.mouse_mode then
+        _points[track_id(data)] = { x = data.x, y = data.y }
+        _point_count = _point_count + 1
+        _pending.cancelled = true
+        _pending.scrolling = false
+        _pending.scroll = nil
+        _pending.multi = true
+        dispatch_multi(_pending)
+        return
+    end
+    _points = { [track_id(data)] = { x = data.x, y = data.y } }
+    _point_count = 1
+
     if screensaver_swallow() then
         -- Drop any in-flight gesture so the matching touch/up
         -- doesn't fire an activation when the screen wakes.
@@ -425,6 +482,7 @@ local function on_down(_topic, data)
     local owns_touch = hit_handler and hit_handler.on_touch_down ~= nil
 
     _pending = {
+        id   = track_id(data),
         x0   = data.x,
         y0   = data.y,
         ms0  = ez.system.millis(),
@@ -492,6 +550,16 @@ local function on_move(_topic, data)
     end
 
     if not _pending or type(data) ~= "table" then return end
+
+    local pt = _points[track_id(data)]
+    if pt then pt.x, pt.y = data.x, data.y end
+    if _pending.multi then
+        dispatch_multi(_pending)
+        return
+    end
+    -- A move from a contact that is not the gesture's first finger
+    -- (stale id) must not drive the primary drag.
+    if _pending.id ~= nil and track_id(data) ~= _pending.id then return end
 
     if _pending.back then
         if math.abs(data.x - _pending.x0) > TAP_SLOP
@@ -585,6 +653,21 @@ local function on_up(_topic, data)
     end
 
     if not _pending then return end
+    if type(data) == "table" and _points[track_id(data)] then
+        _points[track_id(data)] = nil
+        _point_count = _point_count - 1
+    end
+    if _pending.multi then
+        -- Multi-touch gestures end when the last finger lifts; until
+        -- then the widget sees the shrinking contact set (one finger
+        -- left = it may keep panning). Never a tap.
+        dispatch_multi(_pending)
+        if _point_count <= 0 then _pending = nil end
+        return
+    end
+    if _pending.id ~= nil and type(data) == "table" and track_id(data) ~= _pending.id then
+        return
+    end
     local p = _pending
     _pending = nil
 
@@ -682,6 +765,8 @@ end
 function M.reset_gesture()
     _pending = nil
     _mouse_pending = nil
+    _points = {}
+    _point_count = 0
 end
 
 --- Init.

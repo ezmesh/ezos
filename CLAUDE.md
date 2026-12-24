@@ -877,6 +877,15 @@ fling ends. Any `touch/down`, key or trackball event
 stops it. Pref `scroll_fling` (`"0"` = off; Settings > Display > Touch).
 Screens with their own drag code (Logs, Paint, the map) are unaffected.
 
+Multi-touch: the bridge tracks contacts by GT911 track id. When a
+second finger lands during a gesture, the pending tap / long-press /
+scroll is cancelled and, if the widget that owns the touch defines
+`on_touch_multi(node, points)`, every later down/move/up of that
+gesture goes there instead (points = `{ id, x, y }` sorted by id;
+empty on the final lift; no `on_touch_up`). `map_view` uses it for
+two-finger pan and pinch zoom; the gesture math is the pure
+`lua/util/pinch.lua` (host test `tools/tests/pinch.lua`).
+
 `touch/tap` and `touch/long_press` subscribers (games, custom views)
 are **not** affected -- those are synthesised inside the bridge's
 `on_up`, which already returns early on wake events AND while locked.

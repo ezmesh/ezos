@@ -73,3 +73,5 @@ field is empty.
   Settings -> Display)
 - G: jump to GPS fix; press again to follow
 - H: jump once to GPS fix without follow
+- Touch: drag to pan, tap to center, two-finger pinch to zoom (see
+  Maps)

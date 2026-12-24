@@ -17,6 +17,24 @@ copy archives in via the Files app. A new card the device can't read
 (blank or exFAT) can be prepared from the Files app: open /sd/, press
 Alt+M and choose "Format SD card". This erases the card.
 
+## Moving around
+
+- Trackball or arrow keys: pan. + and - (or Alt+M -> Zoom in / Zoom
+  out): change zoom. L: show or hide place names.
+- Drag one finger: pan. Tap: center the map on that point.
+- Two fingers: drag both to pan. Spread them apart to zoom in one
+  level, pinch them together to zoom out. The point between your
+  fingers stays in place. Spread or pinch further to step more than
+  one level. Archives only hold whole zoom levels, so the map jumps a
+  level at a time instead of scaling smoothly.
+- A second finger never counts as a tap, so a pinch does not
+  re-center the map.
+
+Place names are picked once per view: the most important names win
+(cities, then towns, villages, suburbs), overlapping names are left
+out, and at most about 40 are drawn. Pan a little further or change
+zoom and the selection is worked out again.
+
 ## Generating archives
 
 `tools/maps/make_map.py` on a host machine converts a regional
