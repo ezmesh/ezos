@@ -52,7 +52,7 @@ FW_SRCS := \
     mesh/advert_data.cpp mesh/companion_proto.cpp mesh/datagram.cpp \
     mesh/identity.cpp mesh/identity_wrap.cpp mesh/meshcore.cpp \
     mesh/meshtastic_wire.cpp mesh/node_store_codec.cpp mesh/node_store.cpp \
-    mesh/packet.cpp mesh/routing.cpp mesh/spam_filter.cpp \
+    mesh/packet.cpp mesh/spam_filter.cpp \
     util/ez_inflate.cpp util/history_seal.cpp util/log.cpp \
     util/pbkdf2_sha256.cpp util/rle.cpp util/emoji_text.cpp fonts/emoji_glyphs.cpp \
     remote/remote_control.cpp remote/lua_result_json.cpp remote/wifi_proto.cpp \

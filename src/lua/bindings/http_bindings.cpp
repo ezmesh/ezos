@@ -345,12 +345,26 @@ static int l_fetch(lua_State* L) {
         if (lua_isstring(L, -1)) {
             size_t bodyLen;
             const char* body = lua_tolstring(L, -1, &bodyLen);
-            if (bodyLen > 0 && bodyLen <= MAX_BODY_LEN) {
+            if (bodyLen > MAX_BODY_LEN) {
+                // Refuse instead of silently sending the request without
+                // its body.
+                lua_pop(L, 1);
+                free(preq);
+                lua_pushnil(L);
+                lua_pushstring(L, "request body too large (max 32 KB)");
+                return 2;
+            }
+            if (bodyLen > 0) {
                 req.body = (char*)malloc(bodyLen);
-                if (req.body) {
-                    memcpy(req.body, body, bodyLen);
-                    req.bodyLen = bodyLen;
+                if (!req.body) {
+                    lua_pop(L, 1);
+                    free(preq);
+                    lua_pushnil(L);
+                    lua_pushstring(L, "out of memory");
+                    return 2;
                 }
+                memcpy(req.body, body, bodyLen);
+                req.bodyLen = bodyLen;
             }
         }
         lua_pop(L, 1);

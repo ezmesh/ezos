@@ -18,7 +18,7 @@ LUA_OBJS := $(LUA_OBJS_build/lua)
 all: $(BINS)
 build:
 	mkdir -p $@
-build/fuzz_packet: fuzz_packet.cpp $(ROOT)/src/mesh/packet.cpp $(ROOT)/src/mesh/routing.cpp | build
+build/fuzz_packet: fuzz_packet.cpp $(ROOT)/src/mesh/packet.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
 build/fuzz_advert: fuzz_advert.cpp $(ROOT)/src/mesh/advert_data.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@

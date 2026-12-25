@@ -756,9 +756,7 @@ end
 -- the truncation length stays predictable.
 local function ascii_safe(s)
     if type(s) ~= "string" then return "" end
-    return (require("util.charset").map_non_emoji(s, function(run)
-        return (run:gsub("[^\32-\126]", "?"))
-    end))
+    return require("util.charset").display(s)
 end
 
 -- Build the list of peers to draw, filtered by the user's visibility

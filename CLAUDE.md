@@ -170,12 +170,16 @@ just makes the text harder to read.
 
 **Commit descriptions are a partial exception.** They appear on-device in
 the What's New screen (`lua/screens/settings/whats_new.lua`), which runs
-them through `ascii_safe()`. That helper maps the common typographic
-characters (em-dash, en-dash, ellipsis, curly quotes, bullet, middle dot)
-to ASCII and keeps emoji that have a glyph (see "Emoji" below) -- but any
-other non-ASCII byte (e.g. `→`, accented letters) is silently
-**stripped**, not boxed. Prefer ASCII in commit subjects so on-device
+them through `util.charset.display()`. That helper maps the common
+typographic characters (em-dash, en-dash, ellipsis, curly quotes, bullet,
+middle dot, arrows) to ASCII and keeps emoji that have a glyph (see
+"Emoji" below) -- but any other non-ASCII character (e.g. accented
+letters) becomes `?`. Prefer ASCII in commit subjects so on-device
 changelog entries don't lose characters.
+
+`util.charset` is the one display sanitiser: `display(s)` (keeps drawable
+emoji) and `ascii(s)` (pure ASCII). `util.chat_ascii.text` and the screen
+helpers call it rather than keeping their own mapping tables.
 
 Every on-device font is a 1-bit bitmap (no antialiasing). Word fonts are
 Ark Pixel 10/12/16 proportional (`ark10`/`ark12`/`ark16`; the legacy
@@ -1445,8 +1449,11 @@ harness), pairing with `--pair`, host key `~/.config/ezremote/key.json`
 
 libFuzzer + ASan/UBSan harnesses build the pure parsing code on the host:
 `mesh/packet.cpp`, `mesh/advert_data.cpp`, `mesh/node_store_codec.cpp`,
-`remote/request_parser.h`, `util/rle.cpp`, `util/emoji_text.cpp`, and the `ez.crypto`,
-`ez.compression` and JSON bindings inside the real Lua VM. Code that a
+`mesh/datagram.cpp`, `mesh/meshtastic_wire.cpp`, `remote/request_parser.h`,
+`remote/wifi_proto.*`, `util/rle.cpp`, `util/emoji_text.cpp`, and the
+`ez.crypto`, `ez.compression` and JSON bindings inside the real Lua VM
+(one `tools/fuzz/fuzz_<target>.cpp` each; seeds come from
+`tools/fuzz/generate_seeds.py`). Code that a
 harness covers must stay free of hardware headers; when adding a parser,
 put it in its own file like those. `make -C tools/fuzz && tools/fuzz/run.sh 60`
 runs everything; CI (`.github/workflows/fuzz.yml`) does the same on PRs that
@@ -1484,7 +1491,9 @@ Built today: `timer_bindings.cpp` (`ez.system.set_timer` / `set_interval`
 / `cancel_timer`, `defer()`, `processLuaTimers`), `bus_bindings.cpp`,
 `prefs_bindings.cpp` (`ez.storage.*_pref*`), `mesh_codec_bindings.cpp`
 (`ez.mesh.req_*` / `resp_*` / `caps_*`), `companion_bindings.cpp`,
-`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`. The
+`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`,
+`spam_bindings.cpp`, plus `lua_protect.cpp`, `mesh/datagram.cpp`,
+`mesh/companion_proto.cpp` and `remote/lua_result_json.cpp`. The
 rest of `system`, `storage` and `mesh`, and every binding that needs a
 display, radio or filesystem, is only reachable from
 `tools/remote/tests/` on a device.

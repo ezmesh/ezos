@@ -1378,8 +1378,6 @@ local function handle_key_event(key)
         end
         screen.last_pop_time = now
         screen.pop()
-    elseif result == "exit" then
-        while #screen.stack > 0 do screen.pop() end
     elseif result == "handled" then
         screen.dirty = true
     end
