@@ -90,7 +90,7 @@ function Nav:build()
     if not t then
         return page({
             ui.empty_state({icon='nav', title='No destination',
-                body='Pick one from Map (Alt+M) or a contact.', grow=1}),
+                body='Pick one from Map (Alt+M) or a contact.', h=150}),
         }, 0)
     end
     rows[#rows+1] = txt(t.name, {color='ACCENT'})
