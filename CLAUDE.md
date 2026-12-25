@@ -459,7 +459,11 @@ past 2038-01-19. Every clock-set path (GPS sync, `ez.system.set_time`)
 rejects years outside 2024/2020..2037, and `setup()` clears an
 out-of-range RTC clock to unset at boot.
 
-After services start: `migrations.run()` runs version migrations, then
+`migrations.run()` runs right after `log_persist`, before every other
+service, so a migration may only use `ez.*` bindings. A failing
+migration stops the run and is not stamped (stamp = newest version below
+it), so it retries next boot; boot posts a `system` notification once
+`notifications` is up (issue #471). After services start,
 `ntp` starts its WiFi watcher (`ntp_on` defaults to on when unset; SNTP starts on every WiFi connect and is gated by `power.ntp_allowed()`; it subscribes to the `wifi/connected` bus event, which C++ posts from the loop task; `wifi/disconnected` is the counterpart). `packages.init()` (see "Packages" below) runs
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
@@ -1620,9 +1624,13 @@ Download robustness (`pullFullTask` in `ota_bindings.cpp`):
   update screen, stops the audio engine, turns off display DMA flushing
   (internal bounce buffers), pauses Bluetooth
   (`ble_companion.pause()`, issue #382), holds the `ota` wakelock and
-  runs a full GC. `leave()` on error/cancel restores DMA, resumes
-  Bluetooth and drops the wakelock; closed
-  screens stay closed. LoRa RX keeps running (its buffers are static).
+  runs a full GC. `leave()` restores DMA, resumes Bluetooth and drops
+  the wakelock; update_mode calls it itself on `ota/progress` `end` /
+  `error` (not `confirm`), so it never outlives the download. The
+  firmware screen refuses Back while the download runs (it cannot be
+  cancelled), cancels at `confirm`, and defers its own WiFi/BLE cleanup
+  via `update_mode.after_leave(fn)` if closed mid-download (issue #443).
+  Closed screens stay closed. LoRa RX keeps running (its buffers are static).
 
 **Setup ceremony** (once per project):
 
@@ -2439,7 +2447,12 @@ Whole-file rewrites go through `lua/util/atomic_file.lua`:
 (on FAT, which refuses to overwrite, it removes `<path>` first), and
 `read(path)` falls back to a lone `<path>.tmp` left by a cut between
 remove and rename. A cut mid-write therefore keeps the previous file
-instead of truncating it. Users: `dm_replay`, `peer_caps`,
+instead of truncating it. `write()` also refuses to rename a `.tmp`
+whose `file_size` differs from the data. The storage bindings
+(`write_file`, `append_file`, `write_at`, `copy_file`) flush, close,
+then reopen and check the size (`write_at` also reads the patched bytes
+back), so a full LittleFS or pulled card returns false instead of
+leaving a silent empty file (issue #446). Users: `dm_replay`, `peer_caps`,
 `spam_filter`, `history_store`, the packages registry and the GPS
 navigation backup. Host test: `lua tools/tests/atomic_file.lua`.
 Append-only files (`gps_track`, `log_persist`, `battery_log`,
