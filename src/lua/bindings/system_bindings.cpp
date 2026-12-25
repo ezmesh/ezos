@@ -28,6 +28,7 @@ static ChargingTrend chargingTrend;
 #include <nvs.h>
 #include <LittleFS.h>
 #include <SD.h>
+#include <Preferences.h>
 #include <sys/time.h>
 
 // @module ez.system
@@ -1420,12 +1421,29 @@ static const luaL_Reg system_funcs[] = {
 // Register the system module
 // Load a file from filesystem (checks SD card first, then LittleFS)
 // Returns true if successful, false otherwise (with error on stack)
+// SD scripts take part in require()/dofile only when the user turned on
+// pref `dev_sd_lua` (Settings -> Developer). An SD card can be written on
+// any computer, so by default only internal flash is trusted.
+static bool sdScriptsAllowed() {
+    Preferences prefs;
+    if (!prefs.begin("lua_storage", true)) return false;
+    bool on = false;
+    if (prefs.isKey("dev_sd_lua")) {
+        PreferenceType t = prefs.getType("dev_sd_lua");
+        if (t == PT_STR) on = prefs.getString("dev_sd_lua", "") == "1";
+        else if (t == PT_U8) on = prefs.getBool("dev_sd_lua", false);
+        else if (t == PT_I32) on = prefs.getInt("dev_sd_lua", 0) != 0;
+    }
+    prefs.end();
+    return on;
+}
+
 static bool loadScriptFile(lua_State* L, const char* path) {
     File file;
 
-    // Check SD card first (allows overriding built-in scripts)
-    // SD paths are the same as LittleFS paths
-    if (SD.exists(path)) {
+    // SD first when allowed (lets a developer override LittleFS scripts).
+    // SD paths are the same as LittleFS paths.
+    if (sdScriptsAllowed() && SD.exists(path)) {
         file = SD.open(path, "r");
         if (file) {
             LOG("Lua", "Loading from SD: %s", path);
@@ -1454,7 +1472,8 @@ static bool loadScriptFile(lua_State* L, const char* path) {
     buffer[size] = '\0';
     file.close();
 
-    int status = luaL_loadbuffer(L, buffer, size, path);
+    // Source only: precompiled chunks can corrupt the VM.
+    int status = luaL_loadbufferx(L, buffer, size, path, "t");
     free(buffer);
 
     if (status != LUA_OK) {

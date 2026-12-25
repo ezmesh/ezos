@@ -1403,8 +1403,12 @@ Pushes to `main` / `test` trigger `.github/workflows/main-artifacts.yml`
   and, on main, `RELEASE_PUSH_KEY`): fails if the signing secret is
   missing, signs the manifest, validates the full asset set with
   `tools/ota/verify_release.py` (sizes, hashes, URLs, signature against
-  `kOtaSigningPubkey`), then on main pushes the release commit + tag with
-  `git push --atomic` over the deploy key. Finally it moves the
+  `kOtaSigningPubkey`), then on main checks the release commit with
+  `tools/ota/check_release_commit.sh` (single parent = the triggering
+  commit; only `CHANGELOG.md`, `changelog/*.json` and the version field
+  of `package.json` / `package-lock.json` may change) and pushes it + the
+  tag with `git push --atomic` over the deploy key. Its Python deps come
+  from the hash-pinned `tools/ota/requirements-publish.txt`. Finally it moves the
   `rolling-*` tag and updates the existing GitHub Release in place with
   `gh release upload --clobber` (binaries first, manifest + signature
   last) instead of deleting and recreating it.
@@ -1433,8 +1437,15 @@ On-device update (`lua/screens/settings/firmware_update.lua`): user
 picks `main` / `test`, screen fetches `manifest.json` and
 `manifest.json.sig`, calls `ez.crypto.ed25519_verify` against the
 embedded `kOtaSigningPubkey` (`src/ota_pubkey.cpp`), and only on valid
-signature passes `full_z_url`, `full_z_size`, `full_z_sha256`,
-`full_size` and `full_sha256` into `ez.ota.apply_full_url{...}`.
+signature passes the raw manifest + signature into
+`ez.ota.apply_full_url`, which verifies them again in C++ and reads
+`full_z_url` / sizes / hashes from the signed bytes. It refuses a
+manifest whose `built_at` is older than `ez.ota.version_floor()` (newest
+build marked valid on this device, NVS `ota/floor`) unless
+`allow_downgrade` is passed after the user confirms. The manifest also
+carries `versions_sha256` (the What's new screen only renders a
+`versions.json` that matches) and `packages` (`id -> sha256` of each
+release `.ezpkg`).
 Devices download `firmware-full.bin.zz`, a zlib stream (level 9, 32 KB
 window) of `firmware-full.bin` made by `tools/ota/compress_image.py`;
 `full_z_*` describe the download, `full_size` / `full_sha256` the inflated
@@ -1448,8 +1459,15 @@ it with identical data. Without a snapshot (or if the server answers 200)
 it starts again from byte 0. `firmware-full.bin` and `firmware.bin` stay
 published for the web console and manual flashing. After verifying, it
 compares the
-image's bootloader (0x0) and partition table (0x8000) with flash. If
-both match it switches the boot slot via direct otadata write. If
+image's bootloader (0x0) and partition table (0x8000) with flash. After
+the stream hashes match it re-reads the app from flash and hashes the
+whole image again (a resumed download rewrites part of it without an
+erase). If both system regions match it switches the boot slot via direct
+otadata write, with the entry state `ESP_OTA_IMG_NEW` so the bootloader's
+rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`) applies: the new image
+boots as PENDING_VERIFY, `boot.lua` calls `ez.ota.mark_valid()` 5 s after
+boot, and an image that resets before that is marked ABORTED and the
+previous slot boots. If
 either differs it stops with an `ota/progress` `phase = "confirm"`
 event (`bootloader_differs`, `partitions_differ`) and keeps those
 regions in PSRAM; the screen then calls
@@ -2324,6 +2342,9 @@ console install and peer sharing are later phases of #206.
   `engine.*` surface packages may use is removed or changes
   incompatibly. Install refuses `api > PKG_API`; launch marks
   `api < PKG_API - SUPPORT_WINDOW` as "needs update".
+- Integrity at load: the registry record keeps each file's sha256
+  (`files`), and the `pkg.*` searcher re-hashes every file it loads
+  against it, so an SD install edited after install is refused.
 - Loading: `require("pkg.<id>")` loads the manifest entry,
   `require("pkg.<id>.a.b")` loads `<install dir>/a/b.lua` (source,
   mode `"t"`). Menu entries use `mod = "pkg:<id>"` and go through
