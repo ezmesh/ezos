@@ -390,9 +390,16 @@ LUA_FUNCTION(l_storage_read_file) {
         return 2;
     }
 
-    file.readBytes(buffer, size);
-    buffer[size] = '\0';
+    size_t got = file.readBytes(buffer, size);
     file.close();
+    if (got != size) {
+        // A short read would hand Lua uninitialised heap as file content.
+        free(buffer);
+        lua_pushnil(L);
+        lua_pushstring(L, "Short read");
+        return 2;
+    }
+    buffer[size] = '\0';
 
     lua_pushlstring(L, buffer, size);
     free(buffer);
