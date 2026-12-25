@@ -1,6 +1,7 @@
 #include "identity.h"
 #include <Crypto.h>  // clean(): wipe that the compiler cannot elide
 #include <Preferences.h>
+#include <esp_core_dump.h>
 #include <cstring>
 #include <Arduino.h>
 #include <Ed25519.h>
@@ -350,6 +351,9 @@ bool Identity::setNodeName(const char* name) {
 }
 
 bool Identity::reset() {
+    // A crash snapshot from before the reset can hold the old private key
+    // (it lives in RAM), so erase it with the identity.
+    esp_core_dump_image_erase();
     // Generate new keypair
     if (!generateKeypair()) {
         return false;
