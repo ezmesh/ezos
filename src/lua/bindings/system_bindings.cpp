@@ -1246,12 +1246,16 @@ LUA_FUNCTION(l_system_deep_sleep) {
     return 0;  // Never reached
 }
 
-// @lua ez.system.power_off(wake_seconds) -> nil
+// @lua ez.system.power_off(wake_seconds) -> false, string
 // @brief Power the device off: peripheral rail cut + deep sleep
-// @description Saves the node list, puts the LoRa radio, GPS (UBX backup),
-// panel and keyboard backlight to sleep, unmounts SD and LittleFS, drives
-// BOARD_POWERON (GPIO10) low to cut the peripheral rail and enters deep
-// sleep. Does not return. Holding the trackball click for about a second
+// @description Refuses while an OTA download or flash write runs and then
+// returns false plus the reason (see power_off_blocker()). Otherwise it
+// stops audio and finalises an open recording, lets an in-flight LoRa
+// frame finish, waits for queued async file I/O, saves the node list,
+// puts the LoRa radio, GPS (UBX backup),
+// panel and keyboard backlight to sleep, unmounts SD (under the SD lock)
+// and LittleFS, drives BOARD_POWERON (GPIO10) low to cut the peripheral
+// rail and enters deep sleep. Does not return on success. Holding the trackball click for about a second
 // powers the device on again (a cold boot); a shorter press goes straight
 // back to sleep. Lua callers should use services.power_off.run(), which
 // also stops a GPS track and flushes the log first. USB serial disappears
@@ -1264,8 +1268,27 @@ LUA_FUNCTION(l_system_power_off) {
     lua_Integer secs = luaL_optinteger(L, 1, 0);
     if (secs < 0) secs = 0;
     if (secs > 86400) secs = 86400;
-    powerOffNow((uint32_t)secs);
-    return 0;
+    const char* why = powerOffNow((uint32_t)secs);
+    lua_pushboolean(L, false);
+    lua_pushstring(L, why ? why : "power off failed");
+    return 2;
+}
+
+// @lua ez.system.power_off_blocker() -> string|nil
+// @brief Why power off must wait, or nil when it is safe
+// @description Returns a short reason ("update in progress") while an OTA
+// download or flash write is running; a rail cut then would leave the
+// firmware or bootloader half-written. services.power_off checks this
+// before saving state.
+// @return Reason string, or nil
+// @example
+// local why = ez.system.power_off_blocker()
+// if why then print("cannot power off: " .. why) end
+// @end
+LUA_FUNCTION(l_system_power_off_blocker) {
+    const char* why = powerOffBlocker();
+    if (why) lua_pushstring(L, why); else lua_pushnil(L);
+    return 1;
 }
 
 // @lua ez.system.was_powered_off() -> boolean
@@ -1411,6 +1434,7 @@ static const luaL_Reg system_funcs[] = {
     // Power management
     {"deep_sleep",         l_system_deep_sleep},
     {"power_off",          l_system_power_off},
+    {"power_off_blocker",  l_system_power_off_blocker},
     {"was_powered_off",    l_system_was_powered_off},
     {"light_sleep",        l_system_light_sleep},
     {"get_wake_reason",    l_system_get_wake_reason},

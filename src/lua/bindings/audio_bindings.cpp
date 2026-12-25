@@ -65,6 +65,11 @@ static const int16_t* asyncSampleData = nullptr;
 static volatile size_t asyncSampleLen = 0;
 static volatile size_t asyncSamplePos = 0;
 static volatile uint32_t asyncSampleRate = 22050;
+// Guards asyncSampleData/Len/Pos/Rate. The audio task holds it while it
+// copies one chunk out of the sample (never across the I2S write), and
+// unload() takes it before detaching and freeing a sample, so the task
+// can never read a buffer that has been freed.
+static SemaphoreHandle_t s_sampleMutex = nullptr;
 
 // The TX channel is only enabled while audio is being written (issue #309,
 // step 3): an enabled I2S channel holds an APB_FREQ_MAX power lock, which
@@ -108,6 +113,7 @@ static void audioKick() {
 static bool initI2S() {
     if (i2sInitialized) return true;
     if (!s_i2sMutex) s_i2sMutex = xSemaphoreCreateMutex();
+    if (!s_sampleMutex) s_sampleMutex = xSemaphoreCreateMutex();
 
     // auto_clear: feed silence when the DMA ring underruns so a stalled
     // writer produces quiet rather than a looping buzz.
@@ -188,38 +194,45 @@ static void audioTask(void* param) {
             size_t bytes_written;
             i2sWrite(samples, sizeof(samples), &bytes_written, portMAX_DELAY);
         } else if (mode == AudioMode::Sample) {
+            float volumeScale = audioVolume / 100.0f;
+            int16_t up[256];
+            size_t outBytes = 0;
+            bool done = false;
+
+            xSemaphoreTake(s_sampleMutex, portMAX_DELAY);
             if (!asyncSampleData || asyncSamplePos >= asyncSampleLen) {
-                audioMode = AudioMode::Off;
-                int16_t silence[256] = {0};
-                size_t written;
-                i2sWrite(silence, sizeof(silence), &written, 10);
+                done = true;
+            } else {
+                size_t remain = asyncSampleLen - asyncSamplePos;
+                if (asyncSampleRate == SAMPLE_RATE) {
+                    size_t chunk = remain < 256 ? remain : 256;
+                    for (size_t i = 0; i < chunk; i++) {
+                        up[i] = (int16_t)(asyncSampleData[asyncSamplePos + i] * volumeScale);
+                    }
+                    asyncSamplePos += chunk;
+                    outBytes = chunk * 2;
+                } else {
+                    // 22050Hz source -- duplicate each sample for 2x upsample to 44100Hz.
+                    size_t chunk = remain < 128 ? remain : 128;
+                    for (size_t i = 0; i < chunk; i++) {
+                        int16_t v = (int16_t)(asyncSampleData[asyncSamplePos + i] * volumeScale);
+                        up[i * 2] = v;
+                        up[i * 2 + 1] = v;
+                    }
+                    asyncSamplePos += chunk;
+                    outBytes = chunk * 4;
+                }
+            }
+            xSemaphoreGive(s_sampleMutex);
+
+            size_t written;
+            if (done) {
+                if (audioMode == AudioMode::Sample) audioMode = AudioMode::Off;
+                memset(up, 0, sizeof(up));
+                i2sWrite(up, sizeof(up), &written, 10);
                 continue;
             }
-
-            float volumeScale = audioVolume / 100.0f;
-            size_t remain = asyncSampleLen - asyncSamplePos;
-
-            if (asyncSampleRate == SAMPLE_RATE) {
-                size_t chunk = remain < 256 ? remain : 256;
-                for (size_t i = 0; i < chunk; i++) {
-                    samples[i] = (int16_t)(asyncSampleData[asyncSamplePos + i] * volumeScale);
-                }
-                asyncSamplePos += chunk;
-                size_t written;
-                i2sWrite(samples, chunk * 2, &written, portMAX_DELAY);
-            } else {
-                // 22050Hz source — duplicate each sample for 2x upsample to 44100Hz.
-                size_t chunk = remain < 128 ? remain : 128;
-                int16_t up[256];
-                for (size_t i = 0; i < chunk; i++) {
-                    int16_t s = (int16_t)(asyncSampleData[asyncSamplePos + i] * volumeScale);
-                    up[i * 2] = s;
-                    up[i * 2 + 1] = s;
-                }
-                asyncSamplePos += chunk;
-                size_t written;
-                i2sWrite(up, chunk * 4, &written, portMAX_DELAY);
-            }
+            i2sWrite(up, outBytes, &written, portMAX_DELAY);
         } else if (mode == AudioMode::Synth) {
             // Render directly into the I2S DMA chunk and push it.
             // synth::g manages voice state internally; this branch
@@ -832,6 +845,18 @@ static int findFreePreloadSlot() {
 // Free a preloaded sample
 static void freePreloadedSample(int index) {
     if (index >= 0 && index < MAX_PRELOADED && preloadedSamples[index].valid) {
+        // Detach the sample from the async player before freeing it. With
+        // the mutex held the audio task is not inside a chunk copy, and
+        // once asyncSampleData is cleared it will not start another one.
+        // The mutex only exists once initI2S() ran; before that the audio
+        // task has never started and cannot be reading the buffer.
+        if (s_sampleMutex) xSemaphoreTake(s_sampleMutex, portMAX_DELAY);
+        if (asyncSampleData == preloadedSamples[index].samples) {
+            asyncSampleData = nullptr;
+            asyncSampleLen = 0;
+            asyncSamplePos = 0;
+        }
+        if (s_sampleMutex) xSemaphoreGive(s_sampleMutex);
         if (preloadedSamples[index].samples) {
             free(preloadedSamples[index].samples);
             preloadedSamples[index].samples = nullptr;
@@ -1238,10 +1263,12 @@ LUA_FUNCTION(l_audio_play_preloaded_async) {
     ensureAudioTask();
 
     PreloadedSample& s = preloadedSamples[slot];
+    xSemaphoreTake(s_sampleMutex, portMAX_DELAY);
     asyncSampleData = s.samples;
     asyncSampleLen = s.sampleCount;
     asyncSamplePos = 0;
     asyncSampleRate = s.sampleRate;
+    xSemaphoreGive(s_sampleMutex);
     audioRunning = false;
     audioMode = AudioMode::Sample;
     audioKick();
@@ -1254,7 +1281,9 @@ LUA_FUNCTION(l_audio_play_preloaded_async) {
 // @brief Free a preloaded audio sample
 // @description Releases the memory used by a preloaded sample. Call this when
 // the sound is no longer needed to free PSRAM for other uses. After unloading,
-// the handle is invalid and cannot be played.
+// the handle is invalid and cannot be played. If the sample is currently
+// playing through play_preloaded_async(), playback stops first; unloading
+// a playing sample is safe.
 // @param handle Handle returned by preload()
 // @example
 // local click = ez.audio.preload("click.wav")
@@ -1668,4 +1697,17 @@ void registerAudioModule(lua_State* L) {
         });
 
     Serial.println("[LuaRuntime] Registered ez.audio");
+}
+
+// Power-off quiesce (power_off.cpp): stop async playback, synth and
+// push-to-talk output, close the mic stream and finalise an open
+// recording so its WAV header is written before SD is unmounted. Runs
+// on the loop task, the same task that owns g_record_session.
+extern "C" void ezAudioQuiesce() {
+    stopAudio();
+    if (g_record_session) {
+        ezos::mic::stop_recording(g_record_session, nullptr);
+        g_record_session = nullptr;
+    }
+    ezos::mic::stream_stop();
 }

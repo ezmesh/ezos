@@ -39,14 +39,31 @@ local function draw_goodbye()
     end)
 end
 
---- Save state and power off. Never returns on hardware.
+local function refused(why)
+    ez.log("[Power] power off deferred: " .. tostring(why))
+    local ok, notif = pcall(require, "services.notifications")
+    if ok and notif and notif.post then
+        pcall(notif.post, { title = "Power off postponed",
+            body = "Wait until the " .. tostring(why):gsub(" in progress", "") ..
+                " finishes.", source = "power" })
+    end
+    return false, why
+end
+
+--- Save state and power off. Never returns on hardware unless refused.
+--- Refused (returns false, reason) while an OTA update is downloading or
+--- writing flash; nothing is stopped or saved in that case.
 --- @function run(opts)
 --- @param opts table|nil `{ wake_seconds = n }` adds a timer wake (testing)
 function M.run(opts)
     opts = opts or {}
+    local blocker = ez.system.power_off_blocker and ez.system.power_off_blocker()
+    if blocker then return refused(blocker) end
     flush_lua_state()
     draw_goodbye()
-    ez.system.power_off(opts.wake_seconds or 0)
+    local _, why = ez.system.power_off(opts.wake_seconds or 0)
+    -- Only reached when C++ refused after the Lua check (race) or off-hardware.
+    if why then return refused(why) end
 end
 
 --- Ask, then power off.

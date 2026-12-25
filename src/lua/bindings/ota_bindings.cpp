@@ -2371,4 +2371,8 @@ void shutdown() {
     }
 }
 
+bool busy() {
+    return g_pullRunning || g_updateRunning;
+}
+
 } // namespace ota_bindings
