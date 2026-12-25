@@ -1,3 +1,4 @@
+#include "../util/fs_reserve.h"
 #include "remote_control.h"
 #include "lua_result_json.h"
 #include "../util/log.h"
@@ -690,7 +691,12 @@ void RemoteControl::handleFileWrite(const uint8_t* payload, uint16_t len) {
         }
     }
 
-    // Write file to LittleFS
+    // Write file to LittleFS. A full /fs would make LittleFS panic on
+    // the create/truncate, so refuse first.
+    if (!fs_reserve::littleFsHasRoom()) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Filesystem full", 15);
+        return;
+    }
     auto f = LittleFS.open(fsPath, "w");
     if (!f) {
         sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Cannot open file", 16);
@@ -781,6 +787,10 @@ void RemoteControl::handleWriteAt(const uint8_t* payload, uint16_t len) {
     const uint8_t* fileData = meta + 4;
     uint16_t dataLen = len - 2 - pathLen - 4;
 
+    if (!fs_reserve::littleFsHasRoom()) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Filesystem full", 15);
+        return;
+    }
     // Open for read+write without truncating
     auto f = LittleFS.open(fsPath, "r+");
     if (!f) {

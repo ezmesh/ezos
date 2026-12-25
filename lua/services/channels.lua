@@ -241,6 +241,17 @@ local function load_history(name)
     history[name] = list
 end
 
+-- Escaping for the joined-channel pref (same %XX scheme as contacts).
+local function pref_escape(value)
+    return (value:gsub("[%%|;%z]", function(c)
+        return string.format("%%%02X", c:byte())
+    end))
+end
+
+local function pref_unescape(value)
+    return (value:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
 -- Save joined channels to persistent storage (excludes #Public which is always present)
 local function save_channels()
     local data = {}
@@ -263,9 +274,15 @@ local function save_channels()
     -- Raw-key channels add a fourth field and leave the password empty:
     -- "name||hidden|<32 hex key>". Password channels keep the original
     -- three-field form, so existing prefs load unchanged.
-    local parts = {}
+    --
+    -- Version 2 starts with a "2" entry and %XX-escapes '%', '|', ';' and
+    -- NUL in names and passwords, so a password or invite name holding a
+    -- separator survives a reboot. The marker entry has no '|', so older
+    -- firmware skips it; prefs without the marker are read unescaped.
+    local parts = { "2" }
     for _, ch in ipairs(data) do
-        local entry = (ch.name or "") .. "|" .. (ch.password or "") .. "|" .. (ch.hidden and "1" or "0")
+        local entry = pref_escape(ch.name or "") .. "|" .. pref_escape(ch.password or "")
+            .. "|" .. (ch.hidden and "1" or "0")
         if ch.key_hex then entry = entry .. "|" .. ch.key_hex end
         parts[#parts + 1] = entry
     end
@@ -276,6 +293,7 @@ end
 local function load_channels()
     local raw = ez.storage.get_pref(PREF_KEY, "")
     if raw == "" then return end
+    local escaped = raw:sub(1, 2) == "2;" or raw == "2"
     for entry in raw:gmatch("[^;]+") do
         local name, password, hidden_str = entry:match("^([^|]*)|([^|]*)|([^|]*)$")
         local raw
@@ -283,6 +301,10 @@ local function load_channels()
             name, password, hidden_str, raw = entry:match("^([^|]*)|([^|]*)|([^|]*)|(%x+)$")
             raw = raw and channel_key.parse_hex(raw)
             if not raw then name = nil end
+        end
+        if name and escaped then
+            name = pref_unescape(name)
+            password = pref_unescape(password)
         end
         if name and name ~= "" and name ~= "#Public" then
             local key = raw or ez.crypto.derive_channel_key(password)
