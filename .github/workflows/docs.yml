@@ -24,6 +24,7 @@ on:
       - 'CHANGELOG.md'
       - 'docs/**'
       - 'console/**'
+      - 'tools/pkg/**'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
@@ -46,14 +47,17 @@ on:
       - 'CHANGELOG.md'
       - 'docs/**'
       - 'console/**'
+      - 'tools/pkg/**'
       - '.github/workflows/docs.yml'
   # Release commits from main-artifacts.yml are [skip ci], so the push
   # trigger never sees the bumped package.json / CHANGELOG.md. Rebuild once
   # the release workflow finishes so the header shows the new version.
+  # The Test Branch Artifacts run refreshes the test App Store channel
+  # (docs/packages/test/), which is only published from its release.
   workflow_run:
-    workflows: ['Main Branch Artifacts']
+    workflows: ['Main Branch Artifacts', 'Test Branch Artifacts']
     types: [completed]
-    branches: [main]
+    branches: [main, test]
   # Manual run: rebuilds and deploys, but only when dispatched on main.
   # Dispatching another branch builds and checks links without deploying.
   workflow_dispatch:
@@ -108,6 +112,40 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      # App Store channels (issue #206): the publish jobs of
+      # main-artifacts.yml / test-artifacts.yml sign the packages and
+      # index with STORE_SIGNING_PRIVKEY and attach them to rolling-main /
+      # rolling-test. This job holds no secret: it downloads those assets,
+      # verifies them against the public key in src/store_pubkey.cpp and
+      # stages only verified files under docs/packages/<channel>/. A
+      # channel that is missing or fails verification is left out (with
+      # an error annotation) so it can not block the docs deploy.
+      - name: Install PyNaCl
+        run: python -m pip install --require-hashes -r tools/ota/requirements-publish.txt
+
+      - name: Fetch and verify App Store channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          for ch in main test; do
+            tmp="$RUNNER_TEMP/store-$ch"
+            rm -rf "$tmp" && mkdir -p "$tmp"
+            if ! gh release download "rolling-$ch" -R "$GITHUB_REPOSITORY" -D "$tmp" \
+                -p 'store-index.json' -p 'store-index.json.sig' -p '*-*.ezpkg' \
+                || [ ! -f "$tmp/store-index.json" ]; then
+              echo "::warning::rolling-$ch has no App Store assets yet; skipping the $ch channel"
+              continue
+            fi
+            mv "$tmp/store-index.json" "$tmp/index.json"
+            mv "$tmp/store-index.json.sig" "$tmp/index.json.sig"
+            if ! python tools/pkg/verify_store.py "$tmp" --channel "$ch" \
+                --base-url "https://ezme.sh/packages/$ch" --stage "docs/packages/$ch"; then
+              rm -rf "docs/packages/$ch"
+              echo "::error::App Store channel $ch failed verification; not published"
+            fi
+          done
 
       - name: Check documentation links
         run: python tools/check_docs_links.py
