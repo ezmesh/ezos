@@ -1,6 +1,7 @@
 #include "identity.h"
 #include <Crypto.h>  // clean(): wipe that the compiler cannot elide
 #include <Preferences.h>
+#include <esp_core_dump.h>
 #include <cstring>
 #include <Arduino.h>
 #include <Ed25519.h>
@@ -389,6 +390,9 @@ bool Identity::reset() {
     // A passphrase-protected identity has to be unwrapped (or factory
     // reset through NVS erase) before a new keypair can replace it.
     if (_locked || hasWrappedBlob()) return false;
+    // A crash snapshot from before the reset can hold the old private key
+    // (it lives in RAM), so erase it with the identity.
+    esp_core_dump_image_erase();
     // Generate new keypair
     if (!generateKeypair()) {
         return false;

@@ -36,6 +36,24 @@ static fs::FS* getFS(const char* path, const char** adjustedPath) {
     return &LittleFS;
 }
 
+// Path rules shared with ez.storage (storage_bindings.cpp): no embedded
+// NUL, no ".." component (either separator), and short enough to fit the
+// request without truncation (a cut path names a different file).
+// Returns nullptr for a path that breaks a rule.
+constexpr size_t kAsyncMaxPath = 128;  // AsyncIO::MAX_PATH (private)
+static const char* checkAsyncPath(lua_State* L, int arg) {
+    size_t len = 0;
+    const char* path = luaL_checklstring(L, arg, &len);
+    if (len == 0 || len >= kAsyncMaxPath || memchr(path, '\0', len)) return nullptr;
+    for (const char* start = path; *start;) {
+        const char* end = start;
+        while (*end && *end != '/' && *end != '\\') ++end;
+        if (end - start == 2 && start[0] == '.' && start[1] == '.') return nullptr;
+        start = *end ? end + 1 : end;
+    }
+    return path;
+}
+
 AsyncIO& AsyncIO::instance() {
     static AsyncIO inst;
     return inst;
@@ -708,7 +726,8 @@ void AsyncIO::processResults() {
 // async_read(path) - yields coroutine, resumes with data or nil
 // Path prefixes: $ (system/embedded), /sd/, /fs/, /img/
 int AsyncIO::l_async_read(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
 
     // Handle $ prefix: embedded system scripts (synchronous, instant)
     if (path[0] == '$') {
@@ -872,7 +891,8 @@ int AsyncIO::l_async_read(lua_State* L) {
 
 // async_read_bytes(path, offset, len) - yields coroutine, resumes with data or nil
 int AsyncIO::l_async_read_bytes(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
     lua_Integer offset = luaL_checkinteger(L, 2);
     lua_Integer len = luaL_checkinteger(L, 3);
 
@@ -901,7 +921,8 @@ int AsyncIO::l_async_read_bytes(lua_State* L) {
 
 // async_write(path, data) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_write(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
     size_t dataLen;
     const char* data = luaL_checklstring(L, 2, &dataLen);
 
@@ -933,7 +954,8 @@ int AsyncIO::l_async_write(lua_State* L) {
 
 // async_write_bytes(path, offset, data) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_write_bytes(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
     lua_Integer offset = luaL_checkinteger(L, 2);
     size_t dataLen;
     const char* data = luaL_checklstring(L, 3, &dataLen);
@@ -972,7 +994,8 @@ int AsyncIO::l_async_write_bytes(lua_State* L) {
 
 // async_append(path, data) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_append(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
     size_t dataLen;
     const char* data = luaL_checklstring(L, 2, &dataLen);
 
@@ -1004,7 +1027,8 @@ int AsyncIO::l_async_append(lua_State* L) {
 
 // async_exists(path) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_exists(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
 
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
@@ -1024,7 +1048,8 @@ int AsyncIO::l_async_exists(lua_State* L) {
 
 // async_json_read(path) - yields coroutine, resumes with JSON string or nil
 int AsyncIO::l_async_json_read(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
 
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
@@ -1044,7 +1069,8 @@ int AsyncIO::l_async_json_read(lua_State* L) {
 
 // async_json_write(path, json_string) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_json_write(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
     size_t jsonLen;
     const char* jsonStr = luaL_checklstring(L, 2, &jsonLen);
 
@@ -1076,7 +1102,8 @@ int AsyncIO::l_async_json_write(lua_State* L) {
 
 // async_rle_read(path, offset, len) - yields coroutine, resumes with decompressed data or nil
 int AsyncIO::l_async_rle_read(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
     lua_Integer offset = luaL_checkinteger(L, 2);
     lua_Integer len = luaL_checkinteger(L, 3);
 
@@ -1107,7 +1134,8 @@ int AsyncIO::l_async_rle_read(lua_State* L) {
 // Combines RLE decompression and 3-bit to RGB565 conversion in one async operation
 // Returns 128KB of RGB565 data ready for draw_bitmap
 int AsyncIO::l_async_rle_read_rgb565(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
     lua_Integer offset = luaL_checkinteger(L, 2);
     lua_Integer len = luaL_checkinteger(L, 3);
     luaL_checktype(L, 4, LUA_TTABLE);

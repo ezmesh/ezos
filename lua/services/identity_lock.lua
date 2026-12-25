@@ -258,6 +258,9 @@ function lock.wrap(passphrase, opts)
     if mt and not ez.meshtastic.delete_plain_key() then
         return false, "wrapped, but the plaintext Meshtastic key remains; unlock to retry"
     end
+    -- A crash snapshot taken before the wrap can hold the plaintext key
+    -- from RAM; drop it so the key is not left in flash.
+    if ez.system and ez.system.clear_coredump then pcall(ez.system.clear_coredump) end
     return true
 end
 

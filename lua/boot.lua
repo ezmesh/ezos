@@ -82,6 +82,18 @@ end
 local function boot_sequence()
     ez.log("[Boot] Starting ezOS v2")
 
+    -- Session lockscreen (issue #119): mark the session locked before
+    -- anything else runs, so an error later in boot leaves it locked
+    -- (input gates and the remote-control protocol check this state)
+    -- rather than open. The screen itself is pushed at the end of boot.
+    do
+        local ok, lock = pcall(require, "services.lockscreen")
+        if ok and lock and lock.arm_at_boot then
+            local arm_ok, err = pcall(lock.arm_at_boot)
+            if not arm_ok then ez.log("[Boot] lockscreen arm failed: " .. tostring(err)) end
+        end
+    end
+
     -- Clean up stale hot-reload files from LittleFS
     local function clean_hot_reload(dir)
         if not ez.storage.exists(dir) then return end
@@ -783,7 +795,9 @@ local function boot_sequence()
     -- restored screens never open (or run on_enter) before unlock.
     local identity_locked = ez.identity and ez.identity.is_locked and ez.identity.is_locked()
     if restore_snapshot and not identity_locked then
-        ui_restore.restore(restore_snapshot)
+        -- A failed restore must not stop boot before the locks below.
+        local r_ok, r_err = pcall(ui_restore.restore, restore_snapshot)
+        if not r_ok then ez.log("[Boot] UI restore failed: " .. tostring(r_err)) end
         restore_snapshot = nil
     end
 
@@ -838,15 +852,18 @@ local function boot_sequence()
             local screen_mod = require("ezui.screen")
             ez.bus.subscribe("lockscreen/locked", function()
                 local def = require("screens.tools.lockscreen")
+                local top = screen_mod.peek()
+                if top and top._def == def then return end
                 local init = def.initial_state and def.initial_state() or {}
                 screen_mod.push(screen_mod.create(def, init))
             end)
-            if lock.is_armed() then
-                -- Boot resets the retry-wait timer because the
-                -- persisted deadline is a millis() snapshot from the
-                -- previous boot session; the fail count survives so
-                -- a power-cycle attack still pays the backoff.
-                lock.reset_cooldown()
+            -- arm_at_boot() already marked the session locked at the
+            -- start of boot; push the screen for it now that the UI runs.
+            if lock.is_locked() then
+                local def = require("screens.tools.lockscreen")
+                local init = def.initial_state and def.initial_state() or {}
+                screen_mod.push(screen_mod.create(def, init))
+            elseif lock.is_armed() then
                 lock.lock()  -- emits lockscreen/locked
             end
         end
