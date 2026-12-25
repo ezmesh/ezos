@@ -10,6 +10,7 @@ on:
       - 'src/remote/**'
       - 'src/util/**'
       - 'src/lua/**'
+      - 'src/fonts/emoji_glyphs.*'
       - 'tools/fuzz/**'
       - 'tools/host/**'
       - '.github/workflows/fuzz.yml'
@@ -36,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [packet, advert, node_store, remote, remote_wifi, rle, datagram, meshtastic, lua_bindings]
+        target: [packet, advert, node_store, remote, remote_wifi, rle, datagram, meshtastic, emoji_text, lua_bindings]
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '600' }}
     timeout-minutes: 45

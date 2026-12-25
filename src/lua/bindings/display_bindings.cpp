@@ -9,6 +9,8 @@
 #include "../../util/log.h"
 #include <esp_heap_caps.h>
 #include "../../util/qrcode/qrcodegen.h"
+#include "../../fonts/emoji_glyphs.h"
+#include "../../util/emoji_text.h"
 
 // @module ez.display
 // @brief 2D drawing primitives and text rendering for the 320x240 LCD
@@ -541,7 +543,9 @@ LUA_FUNCTION(l_display_set_font_style) {
 // @brief Draw text at pixel coordinates
 // @description Renders a text string at the specified pixel position using the current
 // font size. The position specifies the top-left corner of the first character.
-// Supports UTF-8 encoded strings including special characters.
+// UTF-8: characters the font lacks but that are emoji draw inline as 1-bit emoji
+// glyphs (skin tones, ZWJ sequences and variation selectors fall back to the
+// base emoji; unknown emoji draw a dotted placeholder). See set_emoji_scale.
 // @param x X position in pixels
 // @param y Y position in pixels
 // @param text Text string to draw
@@ -1273,6 +1277,110 @@ LUA_FUNCTION(l_display_text_width) {
         width = display->textWidth(text);
     }
     lua_pushinteger(L, width);
+    return 1;
+}
+
+// @lua ez.display.set_emoji_scale(scale) -> nil
+// @brief Draw and measure emoji at an integer scale
+// @description Emoji inside draw_text / text_width are square 1-bit glyphs:
+// 12 px next to the 10-13 px fonts, 16 px next to 16 px fonts, 24 px next to
+// 24 px fonts. This multiplies that size by 1, 2 or 3 for the next draws and
+// measurements (text glyphs are not scaled). Chat bubbles use it for
+// messages that are only emoji; set it back to 1 afterwards. At scales above
+// 1 the glyph is top-aligned on the line, so size the line with
+// get_emoji_size().
+// @param scale 1, 2 or 3 (clamped)
+// @example
+// ez.display.set_emoji_scale(3)
+// ez.display.draw_text(10, 10, msg, colors.WHITE)
+// ez.display.set_emoji_scale(1)
+// @end
+LUA_FUNCTION(l_display_set_emoji_scale) {
+    LUA_CHECK_ARGC(L, 1);
+    int scale = luaL_checkinteger(L, 1);
+    if (display) display->setEmojiScale(scale);
+    return 0;
+}
+
+// @lua ez.display.get_emoji_size() -> integer
+// @brief Side in pixels of an emoji glyph for the current font and scale
+// @description Also the horizontal advance of one emoji in text_width.
+// @return Glyph side in pixels
+// @example
+// local line_h = math.max(ez.display.get_font_height(), ez.display.get_emoji_size())
+// @end
+LUA_FUNCTION(l_display_get_emoji_size) {
+    lua_pushinteger(L, display ? display->emojiSize() : 12);
+    return 1;
+}
+
+// @lua ez.display.emoji_only(text) -> integer
+// @brief Count emoji in a string that holds nothing else
+// @description Returns the number of emoji clusters when the string consists
+// only of emoji and whitespace, otherwise 0. A cluster is a base emoji with
+// its skin tone, variation selector and ZWJ joins, or a two-letter flag.
+// @param text String to inspect
+// @return Number of emoji, or 0 when the string has other text
+// @example
+// if ez.display.emoji_only(msg) == 1 then ez.display.set_emoji_scale(3) end
+// @end
+LUA_FUNCTION(l_display_emoji_only) {
+    LUA_CHECK_ARGC(L, 1);
+    const char* text = luaL_checkstring(L, 1);
+    lua_pushinteger(L, display ? display->emojiOnlyCount(text) : 0);
+    return 1;
+}
+
+// @lua ez.display.has_emoji(cp) -> boolean
+// @brief Whether the emoji table has a glyph for a codepoint
+// @description True when draw_text draws `cp` as a real emoji glyph. Emoji
+// without a glyph still draw, as a neutral dotted placeholder. Text
+// sanitizers use this to keep drawable emoji and strip the rest.
+// @param cp Unicode codepoint (integer)
+// @return true when a glyph exists
+// @example
+// ez.display.has_emoji(0x1F44D)  -- true (thumbs up)
+// @end
+LUA_FUNCTION(l_display_has_emoji) {
+    LUA_CHECK_ARGC(L, 1);
+    lua_Integer cp = luaL_checkinteger(L, 1);
+    lua_pushboolean(L, cp > 0 && cp <= 0x10FFFF && emoji_glyphs::find((uint32_t)cp) >= 0);
+    return 1;
+}
+
+// @lua ez.display.emoji_groups() -> table
+// @brief Emoji picker groups in Unicode (CLDR) order
+// @description Returns every emoji with a glyph, grouped for a picker:
+// a list of `{ name = "Faces", emoji = { "\u{1F600}", ... } }` tables, each
+// emoji as a UTF-8 string. Group names are short printable ASCII labels.
+// The table is built on every call; cache it.
+// @return List of groups
+// @example
+// for _, g in ipairs(ez.display.emoji_groups()) do print(g.name, #g.emoji) end
+// @end
+LUA_FUNCTION(l_display_emoji_groups) {
+    lua_createtable(L, emoji_glyphs::kPickerGroupCount, 0);
+    for (int g = 0; g < emoji_glyphs::kPickerGroupCount; g++) {
+        const emoji_glyphs::PickerGroup& grp = emoji_glyphs::kPickerGroups[g];
+        lua_createtable(L, 0, 2);
+        lua_pushstring(L, grp.name);
+        lua_setfield(L, -2, "name");
+        lua_createtable(L, grp.count, 0);
+        for (int i = 0; i < grp.count; i++) {
+            uint32_t cp = emoji_glyphs::codepoint(emoji_glyphs::kPickerOrder[grp.start + i]);
+            char buf[4];
+            size_t n;
+            if (cp < 0x800)        { buf[0] = 0xC0 | (cp >> 6); buf[1] = 0x80 | (cp & 0x3F); n = 2; }
+            else if (cp < 0x10000) { buf[0] = 0xE0 | (cp >> 12); buf[1] = 0x80 | ((cp >> 6) & 0x3F);
+                                     buf[2] = 0x80 | (cp & 0x3F); n = 3; }
+            else                   { buf[0] = 0xF0 | (cp >> 18); buf[1] = 0x80 | ((cp >> 12) & 0x3F);
+                                     buf[2] = 0x80 | ((cp >> 6) & 0x3F); buf[3] = 0x80 | (cp & 0x3F); n = 4; }
+            lua_pushlstring(L, buf, n);
+            lua_rawseti(L, -2, i + 1);
+        }
+        lua_setfield(L, -2, "emoji");
+        lua_rawseti(L, -2, g + 1);
+    }
     return 1;
 }
 
@@ -3575,6 +3683,11 @@ static const luaL_Reg display_funcs[] = {
     {"draw_wifi",         l_display_draw_wifi},
     {"draw_gps",          l_display_draw_gps},
     {"text_width",        l_display_text_width},
+    {"set_emoji_scale",   l_display_set_emoji_scale},
+    {"get_emoji_size",    l_display_get_emoji_size},
+    {"emoji_only",        l_display_emoji_only},
+    {"has_emoji",         l_display_has_emoji},
+    {"emoji_groups",      l_display_emoji_groups},
     {"rgb",               l_display_rgb},
     {"get_width",         l_display_get_width},
     {"get_height",        l_display_get_height},
