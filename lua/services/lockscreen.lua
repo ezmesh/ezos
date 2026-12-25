@@ -132,22 +132,23 @@ local function hex_to_blob(h)
     return (h:gsub("%x%x", function(cc) return string.char(tonumber(cc, 16)) end))
 end
 
--- Mini PBKDF2-SHA256 in Lua over the existing C++ ez.crypto.hmac_sha256
--- binding. We don't depend on the (newer) ez.crypto.pbkdf2_sha256
--- binding because this service ships independently of the identity-
--- wrap PR. Each HMAC call is microseconds in C++; 50_000 iterations
--- finish in well under a second even with Lua loop overhead.
+-- PBKDF2-HMAC-SHA256, dkLen = 32 (one block), password as the HMAC
+-- key. ez.crypto.pbkdf2_sha256 runs it in C++ on the SHA peripheral
+-- (~8.5 us per iteration, so 50,000 iterations take ~0.45 s). Secrets
+-- stored by older firmware were derived by a Lua loop over
+-- ez.crypto.hmac_sha256 that computes this same standard value, so they
+-- still verify (tools/tests/pbkdf2 checks the two agree). The Lua loop
+-- stays only as a fallback for firmware without the binding: it takes
+-- minutes on the device and blocks the main loop the whole time.
 local function xor_bytes(a, b)
     local out = {}
     for i = 1, #a do out[i] = string.char(a:byte(i) ~ b:byte(i)) end
     return table.concat(out)
 end
 
-local function hash_input(input, salt, iters)
+local function hash_input_lua(input, salt, iters)
     if not (ez and ez.crypto and ez.crypto.hmac_sha256) then return nil end
-    -- PBKDF2-SHA256 with dkLen <= hLen, so we only need block index 1.
-    local block_idx = "\x00\x00\x00\x01"
-    local u = ez.crypto.hmac_sha256(input, salt .. block_idx)
+    local u = ez.crypto.hmac_sha256(input, salt .. "\x00\x00\x00\x01")
     if not u then return nil end
     local t = u
     for _ = 2, iters do
@@ -155,9 +156,16 @@ local function hash_input(input, salt, iters)
         if not u then return nil end
         t = xor_bytes(t, u)
     end
-    -- HASH_LEN matches hLen for SHA-256, so the first block IS the
-    -- output. Truncate defensively in case HASH_LEN ever shrinks.
     return t:sub(1, HASH_LEN)
+end
+
+local function hash_input(input, salt, iters)
+    if ez and ez.crypto and ez.crypto.pbkdf2_sha256 then
+        local ok, out = pcall(ez.crypto.pbkdf2_sha256, input, salt, iters, HASH_LEN)
+        if ok and type(out) == "string" and #out == HASH_LEN then return out end
+        return nil
+    end
+    return hash_input_lua(input, salt, iters)
 end
 
 -- Constant-time equality (Lua string `==` is short-circuiting; this

@@ -75,6 +75,8 @@ extern "C" {
 #include <lua.h>
 #include <lualib.h>
 #include <lauxlib.h>
+
+#include "../../util/ota_ptable.h"
 }
 
 // Hardware globals defined in main.cpp.
@@ -96,7 +98,7 @@ extern Keyboard* keyboard;
 
 // @bus ota/progress
 // @brief Push-update progress events
-// @payload { phase: "start"|"write"|"end"|"error", bytes: integer, error?: string }
+// @payload { phase: "start"|"write"|"end"|"error"|"confirm", bytes: integer, error?: string, bootloader_differs?: bool, partitions_differ?: bool, write_allowed?: bool, write_refusal?: string }
 // @end
 
 // The Arduino core marks a PENDING_VERIFY image valid during startup
@@ -1468,8 +1470,13 @@ struct FullOtaFinish {
     uint8_t* pt_buf = nullptr;
     size_t   pt_len = 0;
     size_t   total_bytes = 0;
+    size_t   app_len = 0;
     bool     bl_differs = false;
     bool     pt_differs = false;
+    // Why the new partition table may not be written from here (see
+    // util/ota_ptable.h), or nullptr when it keeps the app slots and
+    // otadata where the old table has them. Only set when pt_differs.
+    const char* pt_refusal = nullptr;
 };
 
 // Install awaiting ez.ota.confirm_system_write. RAM only: a reboot drops
@@ -1486,7 +1493,8 @@ void freeFinish(FullOtaFinish* f) {
 void postConfirmNeeded(const FullOtaFinish& f) {
     bool bl = f.bl_differs, pt = f.pt_differs;
     size_t bytes = f.total_bytes;
-    MessageBus::instance().postTable("ota/progress", [bl, pt, bytes](lua_State* L) {
+    const char* refusal = f.pt_refusal;  // static string
+    MessageBus::instance().postTable("ota/progress", [bl, pt, bytes, refusal](lua_State* L) {
         lua_newtable(L);
         lua_pushstring(L, "confirm");
         lua_setfield(L, -2, "phase");
@@ -1496,6 +1504,12 @@ void postConfirmNeeded(const FullOtaFinish& f) {
         lua_setfield(L, -2, "bootloader_differs");
         lua_pushboolean(L, pt);
         lua_setfield(L, -2, "partitions_differ");
+        lua_pushboolean(L, !refusal);
+        lua_setfield(L, -2, "write_allowed");
+        if (refusal) {
+            lua_pushstring(L, refusal);
+            lua_setfield(L, -2, "write_refusal");
+        }
     });
 }
 
@@ -1503,19 +1517,41 @@ void postConfirmNeeded(const FullOtaFinish& f) {
 // last to keep the brick window short), then point otadata at the new
 // app slot. Returns nullptr on success or a static error string.
 const char* finishFullOta(const FullOtaFinish& f, bool writeSystem, char* errbuf, size_t errlen) {
-    if (writeSystem && f.pt_differs) {
-        esp_err_t err = writeProtectedRegion(FULL_BL_END, f.pt_buf, f.pt_len, "partition table");
-        if (err != ESP_OK) {
-            snprintf(errbuf, errlen, "partition table write: %s", esp_err_to_name(err));
+    if (writeSystem && f.pt_differs && f.pt_refusal) {
+        snprintf(errbuf, errlen, "partition table not written: %s", f.pt_refusal);
+        return errbuf;
+    }
+    // writeProtectedRegion reads each region back after writing. On a
+    // failed write or readback the previous contents (read here first)
+    // are written back, so otadata is never switched over a damaged
+    // table or bootloader and the current firmware keeps booting.
+    auto writeWithRestore = [&](size_t addr, const uint8_t* data, size_t len,
+                                const char* label) -> const char* {
+        uint8_t* old = (uint8_t*)heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+        if (!old || esp_flash_read(nullptr, old, addr, len) != ESP_OK) {
+            free(old);
+            snprintf(errbuf, errlen, "%s: cannot back up current copy", label);
             return errbuf;
         }
+        esp_err_t err = writeProtectedRegion(addr, data, len, label);
+        if (err != ESP_OK) {
+            esp_err_t rerr = writeProtectedRegion(addr, old, len, label);
+            LOG("OTA", "%s write failed (%s); restore %s", label, esp_err_to_name(err),
+                rerr == ESP_OK ? "ok" : "FAILED");
+            snprintf(errbuf, errlen, "%s write: %s%s", label, esp_err_to_name(err),
+                     rerr == ESP_OK ? " (restored)" : " (restore failed, reflash over USB)");
+            free(old);
+            return errbuf;
+        }
+        free(old);
+        return nullptr;
+    };
+    if (writeSystem && f.pt_differs) {
+        if (const char* e = writeWithRestore(FULL_BL_END, f.pt_buf, f.pt_len, "partition table"))
+            return e;
     }
     if (writeSystem && f.bl_differs) {
-        esp_err_t err = writeProtectedRegion(0, f.bl_buf, f.bl_len, "bootloader");
-        if (err != ESP_OK) {
-            snprintf(errbuf, errlen, "bootloader write: %s", esp_err_to_name(err));
-            return errbuf;
-        }
+        if (const char* e = writeWithRestore(0, f.bl_buf, f.bl_len, "bootloader")) return e;
     }
 
     // Switch the boot slot. esp_ota_set_boot_partition validates the
@@ -1876,6 +1912,20 @@ void pullFullTask(void* arg) {
     fin->total_bytes = state.img_offset;
     fin->bl_differs = state.bl_len > 0 && regionDiffers(0, state.bl_buf, state.bl_len);
     fin->pt_differs = state.pt_len > 0 && regionDiffers(FULL_BL_END, state.pt_buf, state.pt_len);
+    fin->app_len = state.img_size - FULL_APP_OFF;
+    if (fin->pt_differs) {
+        uint8_t* cur = (uint8_t*)heap_caps_malloc(state.pt_len, MALLOC_CAP_SPIRAM);
+        if (!cur || esp_flash_read(nullptr, cur, FULL_BL_END, state.pt_len) != ESP_OK) {
+            fin->pt_refusal = "current partition table unreadable";
+        } else {
+            fin->pt_refusal = ota_ptable::writeRefusal(cur, state.pt_len, state.pt_buf,
+                                                       state.pt_len,
+                                                       state.ota_partition->address,
+                                                       fin->app_len);
+        }
+        free(cur);
+        if (fin->pt_refusal) LOG("OTA", "new partition table refused: %s", fin->pt_refusal);
+    }
     state.bl_buf = nullptr;  // ownership moved to `fin`
     state.pt_buf = nullptr;
 
@@ -2068,9 +2118,15 @@ LUA_FUNCTION(l_ota_apply_full_url) {
 //               allowed when the partition table differs (the app would
 //               expect a layout that isn't there).
 //   "write"  -- also overwrite the differing bootloader / partition
-//               table. A power loss during this step can leave the
-//               device unbootable until it is reflashed over USB; only
-//               offer it with an explicit warning.
+//               table. Refused (error = the confirm event's
+//               `write_refusal`) when the new table moves or resizes an
+//               app slot or otadata, or lays another partition over
+//               them: the device would not boot. Such updates need the
+//               USB web flasher. Each region is read back after writing
+//               and the old copy restored on a mismatch. A power loss
+//               during this step can still leave the device unbootable
+//               until it is reflashed over USB; only offer it with an
+//               explicit warning.
 //   "cancel" -- discard the pending install; the current firmware stays.
 // The pending install is held in RAM only and is dropped on reboot.
 // @param choice "keep" | "write" | "cancel"
@@ -2096,6 +2152,9 @@ LUA_FUNCTION(l_ota_confirm_system_write) {
 
     bool writeSystem;
     if (strcmp(choice, "write") == 0) {
+        if (g_pendingFinish->pt_differs && g_pendingFinish->pt_refusal) {
+            return result(false, g_pendingFinish->pt_refusal);
+        }
         writeSystem = true;
     } else if (strcmp(choice, "keep") == 0) {
         if (g_pendingFinish->pt_differs) {

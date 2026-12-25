@@ -385,7 +385,10 @@ not match the manifest's claim.
   - "Write anyway (at own risk)" also replaces the bootloader and/or
     partition table. If power is lost during this step the device
     won't boot until it is reflashed over USB with the web flasher,
-    so keep it charged and plugged in.
+    so keep it charged and plugged in. Not offered when the new
+    partition table moves the app or update-state partitions: the
+    device could not boot after that, so the screen points you to the
+    USB web flasher instead.
   - "Cancel update" keeps the current firmware.
 - "Reboot now" appears once the install finishes (or if a previous
   install is already staged). The device boots into the new image

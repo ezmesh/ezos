@@ -7,6 +7,7 @@
 #include "util/pbkdf2_sha256.h"
 
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +45,47 @@ static bool countCb(uint32_t done, uint32_t, void* ctx) {
     return done < 50;  // abort at the first report >= 50
 }
 
+// The lockscreen PIN derivation that shipped in Lua before issue #449
+// (lua/services/lockscreen.lua hash_input before the move to
+// ez.crypto.pbkdf2_sha256), transcribed step for step:
+//   u = hmac(pin, salt .. "\0\0\0\1"); t = u
+//   repeat iters-1 times: u = hmac(pin, u); t = t xor u
+// Stored lock_secret hashes were made by this loop, so the C++ path must
+// return the same 32 bytes for them to keep verifying.
+static std::string legacyLockscreenKdf(const std::string& pin, const std::string& salt,
+                                       uint32_t iters) {
+    auto hmac = [&](const std::string& msg) {
+        unsigned char md[32];
+        unsigned int len = 32;
+        HMAC(EVP_sha256(), pin.data(), (int)pin.size(), (const unsigned char*)msg.data(),
+             msg.size(), md, &len);
+        return std::string((const char*)md, 32);
+    };
+    std::string u = hmac(salt + std::string("\0\0\0\1", 4));
+    std::string t = u;
+    for (uint32_t i = 2; i <= iters; i++) {
+        u = hmac(u);
+        for (size_t k = 0; k < 32; k++) t[k] ^= u[k];
+    }
+    return t;
+}
+
+static void lockscreenCompat(const char* name, const std::string& pin, const std::string& salt,
+                             const char* want) {
+    std::string legacy = legacyLockscreenKdf(pin, salt, 50000);
+    uint8_t out[32];
+    bool ok = ezcrypto::pbkdf2Sha256Soft((const uint8_t*)pin.data(), pin.size(),
+                                         (const uint8_t*)salt.data(), salt.size(), 50000, out, 32);
+    std::string a = hex((const uint8_t*)legacy.data(), 32), b = hex(out, 32);
+    if (!ok || a != b || b != want) {
+        printf("FAIL %s\n  legacy %s\n  pbkdf2 %s\n  want   %s\n", name, a.c_str(),
+               b.c_str(), want);
+        failures++;
+    } else {
+        printf("ok   %s\n", name);
+    }
+}
+
 int main() {
     kat("rfc6070-style c=1", "password", "salt", 1,
         "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
@@ -68,6 +110,13 @@ int main() {
     kat("old firmware path empty pw 70B", "", "x", 7,
         "95a344176a702a915a9126951aefb63a98ea054a23975821f02669b7dcb3092298f41db1"
         "6ed0364b61bdab1f9038a146fa93dc4ba9ba465ba74b7ff25ee456245dcf8a656cab");
+
+    // Lockscreen secrets stored by the old Lua KDF (issue #449).
+    lockscreenCompat("lockscreen legacy pin", "482915", std::string(16, 's'), 
+                     "69fddcf53add4224fa31f4d7e4d7246c1892dcc774c83d57557c94817c567798");
+    lockscreenCompat("lockscreen legacy passphrase", "hunter2 hunter2",
+                     std::string("\x01\x00\xff\x10" "salt-16-byte", 16),
+                     "60eff81b7ba92f7aed0394ffd3c6df3a0e6c8c2ab6ed60b64c8f6b3a6b8ddbf8");
 
     // Random cross-check, covering passwords > 64 bytes (pre-hashed key)
     // and salts that straddle block boundaries.

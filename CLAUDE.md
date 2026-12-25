@@ -1185,7 +1185,10 @@ at boot whenever `lock_mode` is set, before Lua runs. Unlock with
 same path and retry backoff as typing on the device (session lock first,
 then the identity passphrase screen, which replies `pending` and unlocks
 a second later). UNLOCK is refused over WiFi. Devices without a lock
-configured behave as before.
+configured behave as before. The session PIN / passphrase check
+(`services/lockscreen`, 50,000 PBKDF2-HMAC-SHA256 iterations, secret in
+`lock_secret`) runs through `ez.crypto.pbkdf2_sha256` on the SHA
+peripheral, about half a second; the tool waits up to 15 s.
 | `--ip <addr>` | Use the paired WiFi remote instead of a serial port (see below) |
 
 ### Picking a capture mode
@@ -1531,7 +1534,14 @@ event (`bootloader_differs`, `partitions_differ`) and keeps those
 regions in PSRAM; the screen then calls
 `ez.ota.confirm_system_write("keep" | "write" | "cancel")` to finish
 without downloading again. "keep" is refused when the partition table
-differs. ESP-IDF 5 aborts the app on `esp_flash_*` writes to those
+differs. "write" is refused (`write_allowed = false`, reason in
+`write_refusal`) when the new table moves, resizes, adds or drops an
+app slot or otadata, or overlaps them or 0x0-0x9000 with another
+partition: the app and otadata were written at the old table's offsets,
+so the next boot would find nothing (issue #442; rules in the pure
+`src/util/ota_ptable.h`, host test `tools/tests/ota_ptable`). Each
+system region is backed up, written, read back and restored on a
+mismatch before otadata moves. ESP-IDF 5 aborts the app on `esp_flash_*` writes to those
 regions (`CONFIG_SPI_FLASH_DANGEROUS_WRITE_ABORTS`, baked into the
 prebuilt core), so "write" goes through a private copy of the default
 chip descriptor with the `region_protected` OS hook cleared

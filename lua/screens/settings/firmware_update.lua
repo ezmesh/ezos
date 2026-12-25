@@ -154,6 +154,10 @@ function FirmwareUpdate:on_enter()
                 progress_error = data.error,
                 bl_differs     = data.bootloader_differs,
                 pt_differs     = data.partitions_differ,
+                -- nil on firmware older than issue #442: treat as allowed
+                -- so the C++ side stays the one that refuses.
+                pt_write_ok    = data.write_allowed ~= false,
+                pt_refusal     = data.write_refusal,
                 installing     = data.phase ~= "error" and data.phase ~= "confirm"
                                  and self._state.installing or false,
             })
@@ -358,6 +362,22 @@ local function confirm_section(self, state)
             ui.text_widget("The new firmware needs the new layout. The safe " ..
                 "route is the USB web flasher.",
                 { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    end
+
+    -- The new partition table moves an app slot or otadata, so writing
+    -- it from here would leave nothing bootable (issue #442). Only the
+    -- USB flasher can install this update.
+    if state.pt_differs and not state.pt_write_ok then
+        nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
+            ui.text_widget("It cannot be installed over the air (" ..
+                tostring(state.pt_refusal or "layout moves") ..
+                "). Use the web flasher at ezme.sh/console over USB.",
+                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+        nodes[#nodes + 1] = ui.padding({ 4, 8, 8, 8 },
+            ui.button("Cancel update", {
+                on_press = function() confirm_system(me, "cancel") end,
+            }))
+        return nodes
     end
 
     nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
