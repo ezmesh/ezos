@@ -267,4 +267,8 @@ function M.sizes(name)
     return f, s
 end
 
+--- @bus history/degraded
+--- A history tier could not be read and is kept read-only.
+--- @payload {name, tier, error}
+
 return M
