@@ -170,12 +170,16 @@ just makes the text harder to read.
 
 **Commit descriptions are a partial exception.** They appear on-device in
 the What's New screen (`lua/screens/settings/whats_new.lua`), which runs
-them through `ascii_safe()`. That helper maps the common typographic
-characters (em-dash, en-dash, ellipsis, curly quotes, bullet, middle dot)
-to ASCII and keeps emoji that have a glyph (see "Emoji" below) -- but any
-other non-ASCII byte (e.g. `→`, accented letters) is silently
-**stripped**, not boxed. Prefer ASCII in commit subjects so on-device
+them through `util.charset.display()`. That helper maps the common
+typographic characters (em-dash, en-dash, ellipsis, curly quotes, bullet,
+middle dot, arrows) to ASCII and keeps emoji that have a glyph (see
+"Emoji" below) -- but any other non-ASCII character (e.g. accented
+letters) becomes `?`. Prefer ASCII in commit subjects so on-device
 changelog entries don't lose characters.
+
+`util.charset` is the one display sanitiser: `display(s)` (keeps drawable
+emoji) and `ascii(s)` (pure ASCII). `util.chat_ascii.text` and the screen
+helpers call it rather than keeping their own mapping tables.
 
 Every on-device font is a 1-bit bitmap (no antialiasing). Word fonts are
 Ark Pixel 10/12/16 proportional (`ark10`/`ark12`/`ark16`; the legacy

@@ -165,7 +165,7 @@ def _luac_is_32bit(luac: str) -> bool:
         with open(src, 'w') as f:
             f.write('return 1\n')
         try:
-            subprocess.run([luac, '-o', out, src], check=True,
+            subprocess.run([luac, '-s', '-o', out, src], check=True,
                            capture_output=True, timeout=5)
             with open(out, 'rb') as f:
                 header = f.read(15)

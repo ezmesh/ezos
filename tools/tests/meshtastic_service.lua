@@ -115,7 +115,7 @@ end
 -- A broadcast text: stored, sanitised, no transmission.
 sent, events = {}, {}
 frame(base({ text = "caf\xC3\xA9 \xE2\x80\x94 ok" }))
-eq(#mt.messages(), 1, 'one message'); eq(mt.messages()[1].text, "caf?? -- ok", 'ascii only')
+eq(#mt.messages(), 1, 'one message'); eq(mt.messages()[1].text, "caf? -- ok", 'ascii only')
 eq(mt.messages()[1].name, "!0a0b0c0d", 'unnamed sender'); eq(mt.messages()[1].hops, 2, 'hops')
 eq(mt.messages()[1].channel, "LongFast", 'channel label'); eq(#sent, 0, 'nothing sent')
 eq(events[1].topic, "meshtastic/message", 'message event')
@@ -129,7 +129,7 @@ eq(#mt.messages(), 1, 'duplicate not stored'); eq(mt.stats().duplicates, 1, 'dup
 -- Node info names the node; later messages use the name.
 frame(base({ id = "00000002", port = 4, user = { id = "!0a0b0c0d", long_name = "Alice \xF0\x9F\x90\xB1", short_name = "AL", pki = true } }))
 frame(base({ id = "00000003", text = "hi" }))
-eq(mt.messages()[2].name, "Alice ????", 'named and sanitised')
+eq(mt.messages()[2].name, "Alice ?", 'named and sanitised')
 eq(mt.nodes()[1].short, "AL", 'short name'); eq(mt.nodes()[1].packets, 3, 'packets counted')
 
 -- Position.

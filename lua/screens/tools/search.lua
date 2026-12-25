@@ -70,9 +70,7 @@ end
 -- paints as a `[]` box (see CLAUDE.md "On-device font character set").
 local function ascii_safe(s)
     if type(s) ~= "string" then return s end
-    return (require("util.charset").map_non_emoji(s, function(run)
-        return (run:gsub("[^\32-\126]", "?"))
-    end))
+    return require("util.charset").display(s)
 end
 
 local function snippet(text, query, max_len)

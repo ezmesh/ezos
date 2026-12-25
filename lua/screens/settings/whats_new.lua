@@ -13,23 +13,12 @@ local WhatsNew = { title = "What's New", granular_scroll = true }
 -- keep drawable emoji and strip the rest.
 local function ascii_safe(s)
     if not s or s == "" then return s end
-    -- Common typographic substitutions first (applied to the raw UTF-8
-    -- byte sequences so we don't have to decode codepoints).
-    s = s:gsub("\xE2\x80\x94", "--")  -- em-dash
-    s = s:gsub("\xE2\x80\x93", "-")   -- en-dash
-    s = s:gsub("\xE2\x80\xA6", "...") -- ellipsis
-    s = s:gsub("\xE2\x80\x98", "'")   -- left single quote
-    s = s:gsub("\xE2\x80\x99", "'")   -- right single quote
-    s = s:gsub("\xE2\x80\x9C", '"')   -- left double quote
-    s = s:gsub("\xE2\x80\x9D", '"')   -- right double quote
-    s = s:gsub("\xE2\x80\xA2", "*")   -- bullet
-    s = s:gsub("\xC2\xB7", "*")       -- middle dot
-    -- Strip any remaining bytes outside printable ASCII (covers leftover
-    -- multi-byte sequences from non-Latin scripts, control chars, etc.),
-    -- except emoji the display can draw.
-    return (require("util.charset").map_non_emoji(s, function(run)
-        return (run:gsub("[^\x20-\x7E\t\n]", ""))
-    end))
+    -- util.charset maps typographic characters (dashes, quotes, ellipsis,
+    -- bullet, middle dot) to ASCII, keeps drawable emoji and turns any
+    -- other non-ASCII character into "?". Applied per line so newlines
+    -- survive.
+    local charset = require("util.charset")
+    return (s:gsub("[^\n]+", function(line) return charset.display(line) end))
 end
 
 -- Parse the versions.json content. Returns a list of version entries

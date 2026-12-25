@@ -8,8 +8,9 @@ for i = 0, 255 do
     assert(clean:byte(i + 1) == ((i >= 32 and i <= 126) and i or 63))
 end
 assert(ascii.text(nil) == nil)
-assert(ascii.text('a \xE2\x80\x94 b \xE2\x80\x9Cq\xE2\x80\x9D it\xE2\x80\x99s\xE2\x80\xA6 \xC2\xB7') == 'a -- b "q" it\'s... *')
-assert(ascii.text('\xE2\x86\x92x') == '???x')
+assert(ascii.text('a \xE2\x80\x94 b \xE2\x80\x9Cq\xE2\x80\x9D it\xE2\x80\x99s\xE2\x80\xA6 \xC2\xB7') == 'a -- b "q" it\'s... |')
+assert(ascii.text('\xE2\x86\x92x') == '->x')
+assert(ascii.text('\xE2\x88\x9Ex') == '?x', 'one ? per character, not per byte')
 
 -- Exercise the real channel receive callback, with only hardware/crypto mocked.
 local callback, event, plaintext
