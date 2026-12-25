@@ -37,7 +37,9 @@ def known_answer():
     check(ch.seal(b"\x01\x00\x00").hex() == "1300db2d838a0a68d08d5ab24991571acd212f78bf", "rec 1")
     check(w.Channel(s2c, False).seal(b"PONG").hex()
           == "14007f51b4934b5f8a155e1ce66a982dd722b4af56c5", "s2c rec")
-    check(w.confirm_code(b"\x22" * 32, b"\x11" * 32) == 831578, "confirm code")
+    check(w.pair_commit(b"\x55" * 16).hex() == "453a5aeb5167d3d240e06dee3b04ef12", "pair commit")
+    check(w.confirm_code(b"\x22" * 32, b"\x11" * 32, b"\x44" * 16, b"\x55" * 16) == 528753,
+          "confirm code")
 
 
 class FakeDevice(threading.Thread):

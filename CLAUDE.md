@@ -1222,8 +1222,11 @@ harness), pairing with `--pair`, host key `~/.config/ezremote/key.json`
   Ed25519 pubkeys and 16-byte nonces; keys = SHA-256("ezremote-v1" ||
   MeshCore ECDH || pubs || nonces), split c2s / s2c; then AES-128-GCM
   records, nonce = direction || per-direction counter, AAD = length.
-  The decrypted stream is the USB byte stream. Pairing: sealed "PAIR",
-  6-digit `confirmCode()` accepted on the device, reply "OK" / "NO".
+  The decrypted stream is the USB byte stream. Pairing is
+  commit-then-reveal: in pair mode the HELLO client nonce is
+  `pairCommit(reveal)`, the first sealed record is "PAIR" || reveal, and
+  the 6-digit `confirmCode()` covers both pubs, the server nonce and the
+  reveal; accepted on the device, reply "OK" / "NO".
 - Device: `src/remote/wifi_remote.{h,cpp}`, all on the loop task,
   serviced from `RemoteControl::update()`. WiFi requests have their own
   parser and payload buffer; `sendResponse()` goes to the session while
@@ -1855,17 +1858,21 @@ Fast authenticated exchange between nearby ezOS devices; #260
   Frames are unauthenticated at this layer.
 - Wire + keys: `lua/util/local_link_wire.lua` (pure, host test
   `tools/tests/local_link.lua`). HELLO (beacon, display only), OPEN /
-  ACCEPT (nonces, ACCEPT carries a GCM key-confirm tag), DATA
-  `[EN\1][4][sid:4][seq:4][ct][tag]`. Keys = SHA-256 over the MeshCore
+  ACCEPT / REVEAL (commit-then-reveal: OPEN carries a commit to
+  nonce_a, ACCEPT nonce_b, REVEAL nonce_a plus a GCM key-confirm tag
+  under k_ab; B answers with a DATA ping), DATA
+  `[EN\2][4][sid:4][seq:4][ct][tag]`. Keys = SHA-256 over the MeshCore
   X25519 secret + both nonces + both pubkeys, per direction; 64-frame
   replay window; 6-digit code for first contact.
 - `services/local_link`: `hold(tag, {discoverable})` / `release(tag)`,
   `connect(pub, cb)` (hops channels 1..13 when not STA-connected),
   `send(pub, app, bytes)`, `register_app(id, fn)`, `nearby()`. Radio on
-  only while a hold, pending OPEN or session exists (sessions idle out
-  after 60 s; 5 s sweep timer only then). OPENs answered for contacts,
-  or anyone while a discoverable hold exists. A new session becomes the
-  peer's primary only after its first valid frame. `wifi_power` treats
+  only while a hold, pending OPEN, half-open handshake or session exists
+  (sessions idle out after 60 s; 5 s sweep timer only then). OPENs
+  answered for contacts, or anyone while a discoverable hold exists; an
+  OPEN costs no crypto, REVEALs from non-contacts are capped at 4/s and
+  X25519 results are cached for 8 peers. A new session becomes the
+  peer's primary only after it authenticated. `wifi_power` treats
   an active ESP-NOW as busy. Apps: 1 Nearby cards, 2 files, 3 PTT.
 - `services/local_files`: app 2, streams from storage in 1432-byte
   chunks, window 24, cumulative ACK every 8, go-back on 800 ms stall,
@@ -1887,8 +1894,11 @@ The official MeshCore phone apps connect over BLE as to a stock companion.
   frame in, one notification = one frame out (<= 172 B, sent >= 60 ms
   apart from `pump()` on the loop task, as upstream). Both
   characteristics need an encrypted MITM link: we are DisplayOnly with a
-  random 6-digit passkey per enable(); SC + bonding, bonds in NVS
-  namespace `nimble_bond`; repeat pairing deletes our old bond. Advertises
+  random 6-digit passkey per pairing attempt, and new pairings only while
+  `ez.ble.pair_window(s)` is open (Settings > Bluetooth "Pair a new
+  phone", 120 s; 3 failures close it); SC + bonding, bonds in NVS
+  namespace `nimble_bond`; repeat pairing deletes our old bond only
+  while the window is open. Advertises
   the service UUID, name `MeshCore-<node name>` in the scan response,
   400-500 ms interval. Host-task callbacks only fill PSRAM rings / flags;
   `ble_link::pump()` (main loop, after `wifiUdpPump()`) posts `ble/state`,
@@ -2498,9 +2508,12 @@ and repeat-text detection (new timestamps give new ciphertext).
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
 `wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).
 WiFi credentials live in NVS namespace `ezhome` and are never echoed.
-Once WiFi is up the node syncs NTP and serves the upstream MeshCore
-companion protocol on TCP 5000 (`src/home/companion.cpp`, `meshcli -t
-<ip>`); the file header lists the supported command subset. Frame codes
+Once WiFi is up the node syncs NTP and, when enabled (`companion on`,
+NVS `companion`, default off: the protocol is unauthenticated), serves
+the upstream MeshCore companion protocol on TCP 5000 to private LAN
+addresses (`src/home/companion.cpp`, `meshcli -t <ip>`); once the clock
+is valid a client's SET_DEVICE_TIME may move it by at most 5 minutes.
+The file header lists the supported command subset. Frame codes
 and encoders come from `src/mesh/companion_proto.h`, shared with the
 T-Deck BLE companion. Contacts are
 the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
@@ -2544,7 +2557,9 @@ is empty (last hop), and our own sends go to peers; LAN packets enter `MeshCore:
 share the seen-table, never go back to the LAN, and their FLOOD repeat
 waits 0.8-1.6 s in a `relay::DelayedTxQueue` that drops it if the packet
 is heard over RF first (`src/mesh/relay_logic.h`). Per-peer token-bucket
-rate caps both ways. Link frame types 3/4 (`MBOX_PUT` / `MBOX_DEL`)
+rate caps both ways. Only a HELLO moves a peer to a new address; each
+peer's highest accepted sequence number is saved to NVS `link_rp` every
+30 s and restored at boot as a replay floor. Link frame types 3/4 (`MBOX_PUT` / `MBOX_DEL`)
 share mailbox entries. Not yet: owner-signed peer keys (trust is still
 the shared secret).
 
@@ -2563,10 +2578,17 @@ nonces; replay protection is a per-admin counter persisted in the NVS
 blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). A stale counter
 gets `kStReplay` with the node's last counter so clients resync.
 Pairing: a `PAIR_REQ` (full pubkey) is considered when unpaired or while
-the pairing window is open (UART `pair` or PRG button GPIO0, 120 s); it
-becomes pending with a 6-digit code (`confirmCode()`) shown on the OLED
-and accepted only on the node (PRG / `pair ok`). First key = owner
-(unpair, `admin add|del`, mailbox), later keys = admins. Settings shared
+the pairing window is open (UART `pair` or PRG button GPIO0, 120 s). It
+is commit-then-reveal (`admin_proto.h`): "pair c <commit>" makes it
+pending and returns a fresh node nonce, "pair r <nonce>" opens the
+commit, and only then is the 6-digit code (`confirmCode()` over both
+pubs and both nonces) shown on the OLED and accepted on the node (PRG /
+`pair ok`). A bare "pair" from a listed key still answers its role.
+Unauthenticated requests share a token bucket before any X25519, and
+admin session keys are cached. First key = owner
+(unpair, `admin add|del`, mailbox, `name`, `link`, `rfmute`, `txpower`,
+`reboot`, `companion`), later keys = admins. A request runs only after
+its counter is saved. Settings shared
 with the UART live in `homecfg::set*()` (NVS `txpower`, `repeat`,
 `rfmute`). Host CLI: `tools/home/ezhome.py` (own key file
 `~/.config/ezhome/key.json`, pair / status / cmd / collect / discover).
@@ -2593,10 +2615,12 @@ first-seen packet (RF or LAN, before DIRECT relaying). While the owner
 is away it keeps TXT_MSG packets with `dest_hash == owner[0]` and
 `src_hash` in the 256-bit contact bitmap (NVS `mb_contacts`, set by
 `contacts <64 hex>`). LittleFS `/mbox.dat`: 512 fixed 272-byte slots,
-oldest overwritten, 7-day max age, id = first 4 bytes of SHA-256 over
+oldest overwritten, at most 64 per `src_hash` (byte 269 of a slot; a
+sender at its quota recycles its own oldest), one flush per operation, 7-day max age, id = first 4 bytes of SHA-256 over
 the payload (same on every node, used for dedup and peer deletes).
 Away = explicit `away`, not heard since boot, or 15 min without an
-owner admin command / ADVERT. `collect [n]` body: `[remaining:2 LE]
+owner admin command / signed, newer owner ADVERT (checked in the hook,
+which runs before the mesh's own signature check). `collect [n]` body: `[remaining:2 LE]
 [n:1]` then `[id:4 BE][age_s:4 LE][len:1][raw]`; `ack <id hex>...`
 deletes and tells LAN peers. The T-Deck posts collected packets on
 `mesh/packet` (`from_mailbox = true`), so `direct_messages` decrypts

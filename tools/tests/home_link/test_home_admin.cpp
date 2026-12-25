@@ -110,12 +110,29 @@ static void testPairAndResponse() {
     size_t pl;
     CHECK(ezadmin::openResponse(kC, key, frame, n, plain, pl) && pl == 3 && plain[1] == 'h');
 
+    // Pairing code: commit-then-reveal vectors shared with tools/home/ezhome.py
+    // and lua/services/home_node.lua.
     uint8_t node[32] = {1};
-    uint32_t c1 = ezadmin::confirmCode(kC, node, pub);
-    CHECK(c1 < 1000000);
-    CHECK(c1 == ezadmin::confirmCode(kC, node, pub));
-    pub[31] ^= 1;
-    CHECK(c1 != ezadmin::confirmCode(kC, node, pub));
+    uint8_t admin[32];
+    memset(admin, 7, 32);
+    uint8_t nn[ezadmin::kPairNonceLen], nc[ezadmin::kPairNonceLen];
+    memset(nn, 0xAA, sizeof(nn));
+    memset(nc, 0x55, sizeof(nc));
+    CHECK(ezadmin::confirmCode(kC, node, admin, nn, nc) == 500122);
+    uint8_t commit[32];
+    CHECK(ezadmin::pairCommit(kC, nc, commit));
+    static const uint8_t kCommitPrefix[8] = {0x19, 0x2d, 0x48, 0x34, 0x1f, 0xaf, 0x9b, 0x81};
+    CHECK(memcmp(commit, kCommitPrefix, 8) == 0);
+    // Every input changes the code.
+    uint32_t c1 = ezadmin::confirmCode(kC, node, admin, nn, nc);
+    nn[0] ^= 1;
+    CHECK(c1 != ezadmin::confirmCode(kC, node, admin, nn, nc));
+    nn[0] ^= 1;
+    nc[15] ^= 1;
+    CHECK(c1 != ezadmin::confirmCode(kC, node, admin, nn, nc));
+    nc[15] ^= 1;
+    admin[31] ^= 1;
+    CHECK(c1 != ezadmin::confirmCode(kC, node, admin, nn, nc));
 }
 
 static void testAdminList() {
@@ -202,6 +219,27 @@ static void testMailboxStore() {
     CHECK(u.load() && u.count() == 0);
 }
 
+// Per-sender quota: one group flooding the store recycles its own slots
+// and leaves the other groups' entries alone, also across a reload.
+static void testMailboxQuota() {
+    MemBackend mem;
+    ezmbox::Store s(mem, 8);
+    s.setGroupQuota(3);
+    CHECK(s.load());
+    uint8_t raw[4] = {9, 9, 9, 9};
+    CHECK(s.put(1, 10, raw, 4, 7));  // real mail from group 7
+    CHECK(s.put(2, 10, raw, 4, 8));  // real mail from group 8
+    for (uint32_t id = 100; id < 140; id++) CHECK(s.put(id, 10, raw, 4, 0x42));
+    CHECK(s.has(1) && s.has(2));
+    size_t junk = 0;
+    for (const auto& e : s.list()) junk += e.group == 0x42;
+    CHECK(junk == 3 && s.count() == 5);
+    ezmbox::Store t(mem, 8);
+    t.setGroupQuota(3);
+    CHECK(t.load() && t.count() == 5);
+    CHECK(t.put(200, 10, raw, 4, 0x42) && t.has(1) && t.has(2) && t.count() == 5);
+}
+
 static void testFilter() {
     uint8_t bits[32] = {};
     bits[0xAB >> 3] |= 1 << (0xAB & 7);
@@ -223,6 +261,7 @@ int main() {
     testPairAndResponse();
     testAdminList();
     testMailboxStore();
+    testMailboxQuota();
     testFilter();
     if (g_failures) {
         fprintf(stderr, "%d failure(s)\n", g_failures);

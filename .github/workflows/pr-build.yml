@@ -140,6 +140,12 @@ jobs:
           sh tools/tests/home_link/run.sh
           sh tools/tests/spam_filter/run.sh
 
+      - name: Test WiFi remote handshake and pairing vectors
+        run: |
+          sudo apt-get install -y libssl-dev >/dev/null
+          python3 -m pip install --quiet cryptography
+          sh tools/tests/remote_wifi/run.sh
+
       - name: Test Meshtastic radio profile and wire format
         run: |
           sudo apt-get install -y libssl-dev >/dev/null

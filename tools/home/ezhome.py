@@ -198,23 +198,39 @@ def print_text(status, body):
     return 0 if status == 0 else 1
 
 
+def confirm_code(node_pub, admin_pub, node_nonce, client_nonce):
+    h = hashlib.sha256(b"ezhome-pair-v2" + node_pub + admin_pub + node_nonce + client_nonce).digest()
+    return "%06d" % (int.from_bytes(h[:4], "big") % 1000000)
+
+
 def cmd_pair(key, host, wait):
+    """Commit-then-reveal pairing (see src/home/admin_proto.h)."""
     node = node_info(host)
     print(f"node {node['name']} {node['pub'].hex()}")
     end = time.time() + wait
-    shown = None
+    nc = os.urandom(16)
+    commit = hashlib.sha256(b"ezhome-pair-c1" + nc).digest()
+    status, body = request(key, host, "pair c " + commit.hex(), pair=True, node=node)
+    if status == 0:
+        print("paired:", body.decode())
+        return 0
+    if status != 3 or not body.startswith(b"n "):
+        return print_text(status, body)
+    nn = bytes.fromhex(body[2:].decode())
+    mine = confirm_code(node["pub"], key.pub, nn, nc)
+    print(f"confirm code {mine} -- check the node's screen shows the same code and press PRG"
+          " (or `pair ok` on its UART)")
     while time.time() < end:
-        status, body = request(key, host, "pair", pair=True, node=node)
+        status, body = request(key, host, "pair r " + nc.hex(), pair=True, node=node)
         if status == 0:
             print("paired:", body.decode())
             return 0
-        if status == 3:
-            if body != shown:
-                shown = body
-                print(f"confirm code {body.decode()} -- check the node's screen and press PRG"
-                      " (or `pair ok` on its UART)")
-        else:
+        if status != 3:
             return print_text(status, body)
+        if body.decode("ascii", "replace") != mine:
+            print(f"the node reports code {body.decode('ascii', 'replace')}, not {mine}:"
+                  " do NOT accept it on the node")
+            return 1
         time.sleep(2)
     print("timed out waiting for confirmation")
     return 1

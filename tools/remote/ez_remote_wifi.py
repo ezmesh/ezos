@@ -87,8 +87,12 @@ def derive_keys(shared, host_pub, dev_pub, cn, sn):
     return h[:16], h[16:]
 
 
-def confirm_code(dev_pub, host_pub):
-    h = hashlib.sha256(b"ezremote-pair-v1" + dev_pub + host_pub).digest()
+def pair_commit(reveal):
+    return hashlib.sha256(b"ezremote-pair-c1" + reveal).digest()[:16]
+
+
+def confirm_code(dev_pub, host_pub, server_nonce, reveal):
+    h = hashlib.sha256(b"ezremote-pair-v2" + dev_pub + host_pub + server_nonce + reveal).digest()
     return int.from_bytes(h[:4], "big") % 1000000
 
 
@@ -126,7 +130,10 @@ class WifiTransport:
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self._buf = bytearray()
         self.is_open = True
-        cn = os.urandom(16)
+        # Pair mode sends a commitment to a held-back reveal as the client
+        # nonce (see wifi_proto.h); session mode sends plain random bytes.
+        self._reveal = os.urandom(16) if mode == MODE_PAIR else None
+        cn = pair_commit(self._reveal) if self._reveal else os.urandom(16)
         self._send_record(MAGIC + bytes([T_HELLO_C, mode]) + self.key.pub + cn)
         try:
             body = self._recv_record()
@@ -138,6 +145,7 @@ class WifiTransport:
             self.close()
             raise WifiError("unexpected handshake reply")
         self.dev_pub, sn = body[4:36], body[36:52]
+        self._server_nonce = sn
         c2s, s2c = derive_keys(self.key.shared(self.dev_pub), self.key.pub,
                                self.dev_pub, cn, sn)
         self.tx = Channel(c2s, True)
@@ -204,8 +212,10 @@ class WifiTransport:
     # -- pairing --
     def pair(self, wait=120, on_code=None):
         """Ask the device to store this host key. Returns True when accepted."""
-        self.write(b"PAIR")
-        code = confirm_code(self.dev_pub, self.key.pub)
+        if self._reveal is None:
+            raise WifiError("connect in pair mode to pair")
+        self.write(b"PAIR" + self._reveal)
+        code = confirm_code(self.dev_pub, self.key.pub, self._server_nonce, self._reveal)
         if on_code:
             on_code(f"{code:06d}")
         self.timeout = wait
