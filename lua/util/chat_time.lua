@@ -29,6 +29,8 @@ local function clock_ok(now) return now and now >= M.CLOCK_MIN end
 
 -- Unix seconds for a message record, or nil when it has no usable time.
 -- `now` is the wall clock (os.time()), `now_ms` is millis() since boot.
+--- Unix seconds for a message record, or nil when it has no usable time.
+--- @function epoch(msg, now, now_ms)
 function M.epoch(msg, now, now_ms)
     if not clock_ok(now) or type(msg) ~= "table" then return nil end
     local ts = tonumber(msg.timestamp)
@@ -64,6 +66,8 @@ end
 
 -- Compact label: "14:05" today, "Wed 14:05" within the last week,
 -- "24 Dec 14:05" before that. nil when either time is unusable.
+--- Compact time label for a divider, or nil when either time is unusable.
+--- @function label(e, now, date_fn)
 function M.label(e, now, date_fn)
     if not e or not clock_ok(now) then return nil end
     local t, n = parts(e, date_fn), parts(now, date_fn)
@@ -80,6 +84,8 @@ end
 -- message that starts a new time group (the first dated message, a gap
 -- over GAP_S, or a new calendar day). Undated messages never start a
 -- group and don't reset the gap.
+--- Indexes of the messages that start a new time group.
+--- @function dividers(msgs, now, now_ms, date_fn)
 function M.dividers(msgs, now, now_ms, date_fn)
     local out = {}
     local prev, prev_parts
@@ -99,12 +105,16 @@ end
 
 -- Signal strength for display. 0 dBm and nil mean "not measured"
 -- (restored nodes, mailbox and LAN-bridged packets), shown as "--".
+--- Signal strength text; "--" when not measured.
+--- @function rssi_label(v)
 function M.rssi_label(v)
     v = tonumber(v)
     if not v or v == 0 then return "--" end
     return string.format("%d dBm", math.floor(v))
 end
 
+--- SNR text; "--" when not measured.
+--- @function snr_label(v)
 function M.snr_label(v)
     v = tonumber(v)
     if not v then return "--" end
@@ -122,6 +132,8 @@ local STATUS = {
     failed      = { "not delivered", "RED" },
 }
 
+--- Delivery state word and theme colour name for an own DM.
+--- @function status(s)
 function M.status(s)
     local r = STATUS[s or "sent"] or STATUS.sent
     return r[1], r[2]
