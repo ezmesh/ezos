@@ -589,17 +589,53 @@ end
 --- has no menu or it returned no items.
 --- @function open_menu(inst)
 function screen.open_menu(inst)
-    if not screen.has_menu(inst) then return false end
-    local ok_menu, items = pcall(inst._def.menu, inst)
-    if not ok_menu then
-        screen.fault(inst, "menu", items)
-        return true
+    local items = {}
+    if screen.has_menu(inst) then
+        local ok_menu, res = pcall(inst._def.menu, inst)
+        if not ok_menu then
+            screen.fault(inst, "menu", res)
+            return true
+        end
+        for _, it in ipairs(res or {}) do items[#items + 1] = it end
     end
-    if not items or #items == 0 then return false end
+    -- Hints the hint bar had no room for (#501) are listed too, unless a
+    -- menu item already carries that key.
+    for _, it in ipairs(screen.overflow_items(items)) do items[#items + 1] = it end
+    if #items == 0 then return false end
     local MenuDialog = require("screens.dialog.menu")
     screen.push(screen.create(MenuDialog,
         MenuDialog.initial_state(items, inst.title)))
     return true
+end
+
+--- Menu items for the hints dropped from the last drawn hint bar
+--- (dl._hint_overflow). Each injects the hint's key. Hints whose key is
+--- already a `key` of one of `existing` are skipped, as are direction
+--- pairs (lr, ud) that have no single key to send.
+--- @function overflow_items(existing)
+function screen.overflow_items(existing)
+    local dlm = package.loaded["ezui.dl"]
+    local over = dlm and dlm._hint_overflow or {}
+    local have = {}
+    for _, it in ipairs(existing or {}) do
+        if type(it.key) == "string" then have[it.key:lower()] = true end
+    end
+    local ti = require("ezui.touch_input")
+    local out = {}
+    for _, h in ipairs(over) do
+        local k = type(h[1]) == "string" and h[1] or ""
+        local key = ti._hint_key and ti._hint_key(k)
+        if key and not have[k:lower()] then
+            have[k:lower()] = true
+            local label = h[2] or k
+            out[#out + 1] = {
+                title = label:sub(1, 1):upper() .. label:sub(2),
+                key = k,
+                on_press = function() screen.inject_key(key) end,
+            }
+        end
+    end
+    return out
 end
 
 --- True when `inst` defines an actions menu (a `menu(self)` method on its
@@ -1406,7 +1442,7 @@ function screen.render()
     d.clear_clip_rect()
     -- Hint bar tap targets are re-recorded by this frame's draw.
     local dlm = mod("ezui.dl")
-    if dlm then dlm._hint_hits = {} end
+    if dlm then dlm._hint_hits = {}; dlm._hint_overflow = {} end
 
     -- Clear background
     d.fill_rect(0, 0, theme.SCREEN_W, theme.SCREEN_H, theme.color("BG"))
