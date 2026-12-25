@@ -11,6 +11,7 @@
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
 #include "admin_proto.h"
+#include "companion.h"
 #include "home_ota.h"
 #include "home_config.h"
 #include "feeds.h"
@@ -33,12 +34,37 @@ bool g_udpStarted = false;
 ezadmin::AdminList g_admins;
 
 uint32_t g_windowUntil = 0;  // millis; 0 = closed
+// One pairing in progress. `code` is valid once the client revealed the
+// nonce behind its commit (`revealed`); only then can PRG accept it.
 struct Pending {
     bool active = false;
+    bool revealed = false;
     uint8_t pub[32];
+    uint8_t commit[32];
+    uint8_t nodeNonce[ezadmin::kPairNonceLen];
     uint32_t code = 0;
     uint32_t expires = 0;
 } g_pending;
+
+// Unauthenticated requests (INFO_REQ, PAIR_REQ from unknown keys) are
+// served from a small token bucket so a flood costs neither X25519 work
+// nor reply traffic beyond a few per second.
+constexpr uint32_t kBucketMax = 8;
+constexpr uint32_t kBucketRefillMs = 250;
+uint32_t g_bucket = kBucketMax;
+uint32_t g_bucketAt = 0;
+
+bool takeToken() {
+    uint32_t now = millis();
+    uint32_t add = (now - g_bucketAt) / kBucketRefillMs;
+    if (add > 0) {
+        g_bucket = g_bucket + add > kBucketMax ? kBucketMax : g_bucket + add;
+        g_bucketAt += add * kBucketRefillMs;
+    }
+    if (g_bucket == 0) return false;
+    g_bucket--;
+    return true;
+}
 
 uint32_t g_rebootAt = 0;
 bool g_btnLast = false;
@@ -62,7 +88,10 @@ bool windowOpen() {
     return g_windowUntil != 0 && (int32_t)(g_windowUntil - millis()) > 0;
 }
 
+void pruneKeyCache();
+
 bool saveAdmins() {
+    pruneKeyCache();
     uint8_t blob[ezadmin::kAdminBlobLen];
     size_t n = g_admins.serialize(blob);
     Preferences prefs;
@@ -84,12 +113,48 @@ void loadAdmins() {
     prefs.end();
 }
 
+// Session keys of listed admins, so their requests (and forged ones that
+// carry a listed id) cost no X25519 after the first.
+struct KeyCacheEntry {
+    bool used = false;
+    uint8_t pub[32];
+    uint8_t key[16];
+};
+KeyCacheEntry g_keyCache[ezadmin::kMaxAdmins];
+
 bool keyFor(const uint8_t pub[32], uint8_t key[16]) {
+    for (auto& e : g_keyCache) {
+        if (e.used && memcmp(e.pub, pub, 32) == 0) {
+            memcpy(key, e.key, 16);
+            return true;
+        }
+    }
     uint8_t shared[32];
     if (!g_mesh->getIdentity().calcSharedSecret(pub, shared)) return false;
     bool ok = ezadmin::deriveKey(kCrypto, shared, key);
-    memset(shared, 0, sizeof(shared));
+    clean(shared, sizeof(shared));
+    if (ok && g_admins.findByPub(pub)) {
+        // At most kMaxAdmins keys are listed, so a free slot exists once
+        // pruneKeyCache() has run; slot 0 is only a fallback.
+        size_t slot = 0;
+        for (size_t i = 0; i < ezadmin::kMaxAdmins; i++) {
+            if (!g_keyCache[i].used) { slot = i; break; }
+        }
+        g_keyCache[slot].used = true;
+        memcpy(g_keyCache[slot].pub, pub, 32);
+        memcpy(g_keyCache[slot].key, key, 16);
+    }
     return ok;
+}
+
+// Drops cached keys of keys no longer listed (unpair, admin del).
+void pruneKeyCache() {
+    for (auto& e : g_keyCache) {
+        if (e.used && !g_admins.findByPub(e.pub)) {
+            clean(e.key, sizeof(e.key));
+            e.used = false;
+        }
+    }
 }
 
 void hexOf(const uint8_t* b, size_t n, char* out) {
@@ -231,30 +296,45 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
     if (cmd == "pair") { text("already paired"); return ezadmin::kStOk; }
     if (cmd == "admins") { text(adminsText()); return ezadmin::kStOk; }
     if (cmd == "name") {
+        if (!owner) { text("owner only"); return ezadmin::kStDenied; }
         if (!homecfg::setNodeName(a)) { text("name must be 1..16 ASCII chars"); return ezadmin::kStErr; }
         text("name=" + a);
         return ezadmin::kStOk;
     }
     if (cmd == "txpower") {
+        if (!owner) { text("owner only"); return ezadmin::kStDenied; }
         int dbm = a.toInt();
         if (a.length() == 0 || !homecfg::setTxPower(dbm)) { text("txpower must be -9..22"); return ezadmin::kStErr; }
         text("txpower=" + String(dbm));
         return ezadmin::kStOk;
     }
     if (cmd == "rfmute" || cmd == "repeat") {
+        if (cmd == "rfmute" && !owner) { text("owner only"); return ezadmin::kStDenied; }
         if (a != "on" && a != "off") { text("usage: " + cmd + " on|off"); return ezadmin::kStErr; }
         bool ok = cmd == "rfmute" ? homecfg::setRfMute(a == "on") : homecfg::setRepeat(a == "on");
         text(cmd + "=" + a);
         return ok ? ezadmin::kStOk : ezadmin::kStErr;
     }
     if (cmd == "link") {
+        if (!owner) { text("owner only"); return ezadmin::kStDenied; }
         if (a.length() == 0) { text("usage: link <secret>|off"); return ezadmin::kStErr; }
         bool ok = homecfg::setLinkSecret(a == "off" ? String() : a);
         a = String();
         text(ok ? "link updated" : "secret must be at least 8 chars");
         return ok ? ezadmin::kStOk : ezadmin::kStErr;
     }
+    if (cmd == "companion") {
+        if (!owner) { text("owner only"); return ezadmin::kStDenied; }
+        if (a != "on" && a != "off") {
+            text(String("companion=") + (companion::enabled() ? "on" : "off"));
+            return a.length() ? ezadmin::kStErr : ezadmin::kStOk;
+        }
+        bool ok = companion::setEnabled(a == "on");
+        text(ok ? "companion=" + a : String("could not save"));
+        return ok ? ezadmin::kStOk : ezadmin::kStErr;
+    }
     if (cmd == "reboot") {
+        if (!owner) { text("owner only"); return ezadmin::kStDenied; }
         g_rebootAt = millis() + 500;
         if (g_rebootAt == 0) g_rebootAt = 1;
         text("rebooting");
@@ -325,45 +405,96 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
     uint8_t key[16];
 
     if (req.type == ezadmin::kTypePairReq) {
+        ezadmin::AdminEntry* known = g_admins.findByPub(req.fromPub);
+        bool isPending = g_pending.active && memcmp(g_pending.pub, req.fromPub, 32) == 0;
+        // Requests that cannot lead anywhere are answered (or dropped) before
+        // any key agreement, under the shared rate limit.
+        if (!known && !isPending && !takeToken()) return;
         if (!keyFor(req.fromPub, key) ||
             !ezadmin::openRequest(kCrypto, key, buf, len, plain, plainLen)) {
             g_rejected++;
             return;
         }
+        plain[plainLen] = '\0';
         // Possession of the key is proven; now decide on pairing.
-        ezadmin::AdminEntry* known = g_admins.findByPub(req.fromPub);
         if (known) {
-            if (ezadmin::AdminList::acceptCounter(*known, req.counter)) saveAdmins();
-            if (known->role == ezadmin::kRoleOwner) mailbox::noteOwnerSeen();
+            if (!ezadmin::AdminList::acceptCounter(*known, req.counter)) {
+                uint8_t last[8];
+                for (int i = 0; i < 8; i++) last[i] = (uint8_t)(known->counter >> (8 * i));
+                sendResponse(r, key, req.from, req.counter, ezadmin::kStReplay, last, 8);
+                return;
+            }
+            bool owner = known->role == ezadmin::kRoleOwner;
+            if (!saveAdmins()) {
+                sendText(r, key, req.from, req.counter, ezadmin::kStErr, "storage error");
+                return;
+            }
+            if (owner) mailbox::noteOwnerSeen();
             sendText(r, key, req.from, req.counter, ezadmin::kStOk,
-                     known->role == ezadmin::kRoleOwner ? "paired owner" : "paired admin");
+                     owner ? "paired owner" : "paired admin");
             return;
         }
-        if (g_admins.paired() && !windowOpen() &&
-            !(g_pending.active && memcmp(g_pending.pub, req.fromPub, 32) == 0)) {
+        if (g_admins.paired() && !windowOpen() && !isPending) {
             sendText(r, key, req.from, req.counter, ezadmin::kStDenied,
                      "pairing closed: press PRG on the node or run `pair`");
             return;
         }
-        if (g_pending.active && memcmp(g_pending.pub, req.fromPub, 32) != 0 &&
-            (int32_t)(g_pending.expires - millis()) > 0) {
+        if (g_pending.active && !isPending && (int32_t)(g_pending.expires - millis()) > 0) {
             sendText(r, key, req.from, req.counter, ezadmin::kStDenied,
                      "another pairing is pending");
             return;
         }
-        if (!g_pending.active || memcmp(g_pending.pub, req.fromPub, 32) != 0) {
-            g_pending.active = true;
-            memcpy(g_pending.pub, req.fromPub, 32);
-            g_pending.code = ezadmin::confirmCode(kCrypto, selfPub(), req.fromPub);
-            g_pending.expires = millis() + kPendingMs;
-            char id[17];
-            hexOf(req.fromPub, 8, id);
-            Serial.printf("pair request from %s code %06lu: press PRG or `pair ok` to accept\n",
-                          id, (unsigned long)g_pending.code);
+        const char* line = (const char*)plain;
+        if (strncmp(line, "pair c ", 7) == 0) {
+            uint8_t commit[32];
+            if (!parseHex(line + 7, commit, 32)) {
+                sendText(r, key, req.from, req.counter, ezadmin::kStErr, "bad commit");
+                return;
+            }
+            // A new commit (first request, or the client restarted its
+            // attempt) draws a fresh node nonce; a repeat gets the same one.
+            if (!isPending || memcmp(g_pending.commit, commit, 32) != 0) {
+                g_pending.active = true;
+                g_pending.revealed = false;
+                memcpy(g_pending.pub, req.fromPub, 32);
+                memcpy(g_pending.commit, commit, 32);
+                esp_fill_random(g_pending.nodeNonce, sizeof(g_pending.nodeNonce));
+                g_pending.code = 0;
+                g_pending.expires = millis() + kPendingMs;
+            }
+            char nn[2 * ezadmin::kPairNonceLen + 1];
+            hexOf(g_pending.nodeNonce, ezadmin::kPairNonceLen, nn);
+            sendText(r, key, req.from, req.counter, ezadmin::kStPending, String("n ") + nn);
+            return;
         }
-        char code[8];
-        snprintf(code, sizeof(code), "%06lu", (unsigned long)g_pending.code);
-        sendText(r, key, req.from, req.counter, ezadmin::kStPending, code);
+        if (strncmp(line, "pair r ", 7) == 0 && isPending) {
+            uint8_t nc[ezadmin::kPairNonceLen];
+            uint8_t check[32];
+            if (!parseHex(line + 7, nc, sizeof(nc)) || !ezadmin::pairCommit(kCrypto, nc, check) ||
+                memcmp(check, g_pending.commit, 32) != 0) {
+                g_pending.active = false;  // a wrong reveal ends the attempt
+                sendText(r, key, req.from, req.counter, ezadmin::kStErr,
+                         "pairing nonce does not match its commit");
+                return;
+            }
+            if (!g_pending.revealed) {
+                g_pending.revealed = true;
+                g_pending.code = ezadmin::confirmCode(kCrypto, selfPub(), req.fromPub,
+                                                      g_pending.nodeNonce, nc);
+                char id[17];
+                hexOf(req.fromPub, 8, id);
+                Serial.printf("pair request from %s code %06lu: press PRG or `pair ok` to accept\n",
+                              id, (unsigned long)g_pending.code);
+            }
+            char code[8];
+            snprintf(code, sizeof(code), "%06lu", (unsigned long)g_pending.code);
+            sendText(r, key, req.from, req.counter, ezadmin::kStPending, code);
+            return;
+        }
+        sendText(r, key, req.from, req.counter, ezadmin::kStErr,
+                 strncmp(line, "pair r ", 7) == 0
+                     ? "pairing attempt expired; start again"
+                     : "pairing needs a newer client (commit-then-reveal)");
         return;
     }
 
@@ -380,7 +511,14 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
         return;
     }
     ezadmin::AdminEntry snapshot = *who;  // `who` may move if the list changes
-    saveAdmins();
+    // The counter must be on flash before the command runs, or a reboot
+    // would make this request replayable.
+    if (!saveAdmins()) {
+        static const char kErr[] = "storage error";
+        sendResponse(r, key, req.from, req.counter, ezadmin::kStErr, (const uint8_t*)kErr,
+                     sizeof(kErr) - 1);
+        return;
+    }
     if (snapshot.role == ezadmin::kRoleOwner) mailbox::noteOwnerSeen();
 
     plain[plainLen] = '\0';
@@ -397,7 +535,9 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
 
 void handleFrame(const uint8_t* buf, size_t len, const Reply& r) {
     uint8_t t = ezadmin::frameType(buf, len);
-    if (t == ezadmin::kTypeInfoReq) sendInfo(r);
+    if (t == ezadmin::kTypeInfoReq) {
+        if (takeToken()) sendInfo(r);
+    }
     else if (t == ezadmin::kTypeReq || t == ezadmin::kTypePairReq) handleRequest(buf, len, r);
 }
 
@@ -409,8 +549,10 @@ void pollButton() {
     g_btnChanged = now;
     g_btnLast = down;
     if (!down) return;  // act on press
-    if (g_pending.active) {
+    if (g_pending.active && g_pending.revealed) {
         confirmPending();
+    } else if (g_pending.active) {
+        Serial.println("pairing request has no code yet; waiting for the client");
     } else {
         openPairWindow();
         Serial.println("pairing window open for 120 s (PRG)");
@@ -477,7 +619,7 @@ const uint8_t* ownerPub() {
     return o ? o->pub : nullptr;
 }
 bool pairWindowOpen() { return windowOpen(); }
-long pendingCode() { return g_pending.active ? (long)g_pending.code : -1; }
+long pendingCode() { return g_pending.active && g_pending.revealed ? (long)g_pending.code : -1; }
 
 void openPairWindow() {
     g_windowUntil = millis() + kPairWindowMs;
@@ -485,7 +627,7 @@ void openPairWindow() {
 }
 
 bool confirmPending() {
-    if (!g_pending.active) return false;
+    if (!g_pending.active || !g_pending.revealed) return false;
     bool first = !g_admins.paired();
     uint8_t role = first ? ezadmin::kRoleOwner : ezadmin::kRoleAdmin;
     if (!g_admins.add(g_pending.pub, role) || !saveAdmins()) {
@@ -514,7 +656,7 @@ void unpairAll() {
 void printAdmins() {
     Serial.printf("admins %s rejected=%lu window=%s\n", adminsText().c_str(),
                   (unsigned long)g_rejected, windowOpen() ? "open" : "closed");
-    if (g_pending.active) {
+    if (g_pending.active && g_pending.revealed) {
         Serial.printf("pending pair code %06lu\n", (unsigned long)g_pending.code);
     }
 }

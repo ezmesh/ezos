@@ -23,7 +23,7 @@
 //
 // /lua is the one handler that touches the Lua state. It can't run
 // on the AsyncTCP task directly (Lua is single-threaded and the main
-// loop is already calling into it) so we queue a stack-allocated
+// loop is already calling into it) so we queue a heap-allocated
 // DeferredLua + block the AsyncTCP request handler on a flag while
 // the main loop processes the call, then send the response. Other
 // handlers are pure reads of ESP-IDF state (info / logs), use
@@ -51,6 +51,7 @@
 #include "../../util/ez_crypto.h"
 #include "miniz.h"  // ROM miniz: streaming tinfl for the compressed image
 #include <esp_ota_ops.h>
+#include <atomic>
 #include <ESPAsyncWebServer.h>
 #include <AsyncTCP.h>
 #include <freertos/FreeRTOS.h>
@@ -67,6 +68,8 @@
 #endif
 
 #include "../../ota_pubkey.h"
+#include "../../util/deferred_handoff.h"
+#include <Ed25519.h>
 
 extern "C" {
 #include <lua.h>
@@ -83,7 +86,7 @@ extern Keyboard* keyboard;
 // @description
 // Provides a developer-mode HTTP push endpoint and helpers around the
 // ESP-IDF OTA partition machinery. The push endpoint is gated behind
-// a per-session bearer token (regenerated each start) so a stray
+// a 130-bit bearer token (persisted in NVS) so a stray
 // device on the same WiFi can't reflash you. The new image only
 // becomes the running app on the *next* reboot, and is left in the
 // "pending verify" state -- call ez.ota.mark_valid() once the new
@@ -96,12 +99,21 @@ extern Keyboard* keyboard;
 // @payload { phase: "start"|"write"|"end"|"error", bytes: integer, error?: string }
 // @end
 
+// The Arduino core marks a PENDING_VERIFY image valid during startup
+// unless this returns true, which would make every update permanent
+// before it has run. Returning true leaves the decision to boot.lua,
+// which calls ez.ota.mark_valid() once the UI is up; an image that
+// resets before then is rolled back by the bootloader.
+extern "C" bool verifyRollbackLater() { return true; }
+
 namespace ota_bindings {
 
 namespace {
 
 constexpr int DEFAULT_PORT = 8080;
-constexpr size_t TOKEN_LEN = 7;  // 6 chars + NUL
+// 26 base32 characters = 130 bits, so the token cannot be guessed
+// over the network.
+constexpr size_t TOKEN_LEN = 27;  // 26 chars + NUL
 constexpr size_t MAX_ERROR_LEN = 128;
 
 // Throttle progress events to roughly every 64 KiB so the bus / Lua
@@ -117,20 +129,18 @@ char g_token[TOKEN_LEN] = {0};
 //
 // AsyncWebServer handlers fire on the AsyncTCP worker task. lua_pcall
 // on the main state from there races with the Lua main loop, so we
-// queue a stack-allocated DeferredLua + block the worker until
+// queue a heap-allocated DeferredLua + block the worker until
 // update() (Lua main thread) fills in the response slot and signals.
 //
-// Stack-allocation works because the worker BLOCKS on `done` -- the
-// descriptor stays alive until the main thread is done writing into
-// it. The /lua handler then sends the response synchronously using
-// the filled-in fields. Bounded blocking on AsyncTCP is acceptable
-// because /lua is dev-only and we cap the wait at 10 s.
+// The worker waits at most 10 s for the main loop to pick the request
+// up. If it gives up, ownership passes to the main loop, which frees
+// the descriptor when it dequeues it (DeferredHandoff). Bounded
+// blocking on AsyncTCP is acceptable because /lua is dev-only.
 // ---------------------------------------------------------------------------
 
-struct DeferredLua {
+struct DeferredLua : DeferredHandoff {
     String body;              // request body (Lua source)
-    volatile bool done;
-    int status;
+    int status = 0;
     String response_body;
 };
 QueueHandle_t g_mainQueue = nullptr;
@@ -140,6 +150,10 @@ QueueHandle_t g_mainQueue = nullptr;
 // the last (index + len == total). Only one upload at a time, so flat
 // globals are fine.
 volatile bool g_updateRunning = false;
+// The request that owns the current upload. Body chunks and the
+// completion of any other request never touch the upload state, so a
+// second client cannot reset or wedge an upload in progress.
+AsyncWebServerRequest* g_uploadOwner = nullptr;
 volatile size_t g_bytesReceived = 0;
 size_t g_lastProgressMark = 0;
 bool   g_uploadFailed = false;
@@ -173,16 +187,44 @@ void postProgress(const char* phase, size_t bytes, const char* error) {
         });
 }
 
+// Downgrade floor: the newest build time (ISO 8601, sorts as text) of
+// any firmware that has booted and been marked valid on this device.
+// Pull updates older than this are refused unless the caller passes
+// allow_downgrade. Stored in NVS so it survives an OTA to an older
+// build that would otherwise report a lower floor.
+String otaVersionFloor() {
+    String floor;
+    Preferences prefs;
+    if (prefs.begin("ota", true)) {
+        floor = prefs.getString("floor", "");
+        prefs.end();
+    }
+#ifdef EZOS_BUILD_AT
+    if (strcmp(EZOS_BUILD_AT, floor.c_str()) > 0) floor = EZOS_BUILD_AT;
+#endif
+    return floor;
+}
+
+void raiseOtaVersionFloor() {
+#ifdef EZOS_BUILD_AT
+    Preferences prefs;
+    if (!prefs.begin("ota", false)) return;
+    String floor = prefs.getString("floor", "");
+    if (strcmp(EZOS_BUILD_AT, floor.c_str()) > 0) prefs.putString("floor", EZOS_BUILD_AT);
+    prefs.end();
+#endif
+}
+
 // Generate a new random token into g_token, no persistence. Used when
 // either no token is stored yet or the user explicitly asks for a
 // fresh one via ez.ota.regenerate_token().
 void generateToken() {
-    // Crockford-ish alphabet -- drops vowels and look-alike chars
-    // (0/O, 1/I/L) so a token read off the screen is unambiguous.
-    static const char alphabet[] = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
-    constexpr size_t alphabetLen = sizeof(alphabet) - 1;
+    // Crockford base32 alphabet (no I, L, O, U): exactly 32 symbols, so
+    // masking 5 random bits gives an unbiased pick.
+    static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    static_assert(sizeof(alphabet) - 1 == 32, "alphabet must have 32 symbols");
     for (size_t i = 0; i < TOKEN_LEN - 1; i++) {
-        g_token[i] = alphabet[esp_random() % alphabetLen];
+        g_token[i] = alphabet[esp_random() & 31];
     }
     g_token[TOKEN_LEN - 1] = '\0';
 }
@@ -231,11 +273,45 @@ const char* partitionLabelOrNil(const esp_partition_t* part) {
 // AsyncWebServer auth + response helpers
 // ---------------------------------------------------------------------------
 
+// Failed-auth lockout: after AUTH_MAX_FAILS bad tokens every request
+// is refused for AUTH_LOCKOUT_MS, whatever its token. Global rather
+// than per client, since a client can change address at will.
+constexpr uint32_t AUTH_MAX_FAILS = 10;
+constexpr uint32_t AUTH_LOCKOUT_MS = 60000;
+std::atomic<uint32_t> g_authFails{0};
+std::atomic<uint32_t> g_authLockedAt{0};
+
+bool tokenEquals(const char* given, size_t given_len) {
+    size_t want_len = strlen(g_token);
+    if (want_len == 0 || given_len != want_len) return false;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < want_len; i++) diff |= (uint8_t)(given[i] ^ g_token[i]);
+    return diff == 0;
+}
+
 bool checkBearer(AsyncWebServerRequest* req) {
-    if (!req->hasHeader("Authorization")) return false;
-    const String& auth = req->header("Authorization");
-    if (!auth.startsWith("Bearer ")) return false;
-    return strcmp(auth.c_str() + 7, g_token) == 0;
+    uint32_t lockedAt = g_authLockedAt.load();
+    if (lockedAt != 0) {
+        if (millis() - lockedAt < AUTH_LOCKOUT_MS) return false;
+        g_authLockedAt.store(0);
+        g_authFails.store(0);
+    }
+    bool ok = false;
+    if (req->hasHeader("Authorization")) {
+        const String& auth = req->header("Authorization");
+        if (auth.startsWith("Bearer ")) {
+            ok = tokenEquals(auth.c_str() + 7, auth.length() - 7);
+        }
+    }
+    if (ok) {
+        g_authFails.store(0);
+    } else if (g_authFails.fetch_add(1) + 1 >= AUTH_MAX_FAILS) {
+        uint32_t now = millis();
+        g_authLockedAt.store(now ? now : 1);
+        LOG("OTA", "dev server: too many bad tokens, refusing requests for %u s",
+            (unsigned)(AUTH_LOCKOUT_MS / 1000));
+    }
+    return ok;
 }
 
 // Auth check + 401 response on failure. Returns false; caller bails.
@@ -404,29 +480,27 @@ void lua_handler_complete(AsyncWebServerRequest* req) {
             "{\"ok\":false,\"error\":\"empty body\"}");
         return;
     }
-    DeferredLua d;
-    d.body = String(lb->data, lb->len);
-    d.done = false;
-    d.status = 0;
-    DeferredLua* p = &d;
+    // Heap-allocated: if the main loop does not pick it up in time this
+    // handler returns and the main loop frees it later (see
+    // DeferredHandoff).
+    DeferredLua* p = new DeferredLua();
+    p->body = String(lb->data, lb->len);
     if (!g_mainQueue || xQueueSend(g_mainQueue, &p, 0) != pdTRUE) {
+        delete p;
         req->send(503, "application/json",
             "{\"ok\":false,\"error\":\"queue full\"}");
         return;
     }
-    // Block on the main thread filling in the response. 10 s ceiling
-    // so a wedged main loop can't hold the AsyncTCP task forever.
-    uint32_t deadline = millis() + 10000;
-    while (!d.done && millis() < deadline) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-    if (!d.done) {
+    // 10 s ceiling on waiting in the queue so a wedged main loop can't
+    // hold the AsyncTCP task forever.
+    if (!p->waitOrAbandon(10000)) {
         req->send(504, "application/json",
             "{\"ok\":false,\"error\":\"main loop timeout\"}");
         return;
     }
-    req->send(d.status ? d.status : 500,
-        "application/json", d.response_body);
+    req->send(p->status ? p->status : 500,
+        "application/json", p->response_body);
+    delete p;
 }
 
 void lua_handler_body(AsyncWebServerRequest* req, uint8_t* data,
@@ -534,11 +608,20 @@ void ota_handler_complete(AsyncWebServerRequest* req) {
     // token there would have set g_uploadFailed and we'd be here just
     // to send the error. If the request had no body at all (no body
     // callback fired), Update never started, so report that case.
-    if (!checkBearer(req)) {
-        req->send(401, "application/json",
-            "{\"ok\":false,\"error\":\"invalid token\"}");
+    if (req != g_uploadOwner) {
+        if (!checkBearer(req)) {
+            req->send(401, "application/json",
+                "{\"ok\":false,\"error\":\"invalid token\"}");
+        } else if (g_updateRunning) {
+            req->send(409, "application/json",
+                "{\"ok\":false,\"error\":\"another upload is in progress\"}");
+        } else {
+            req->send(400, "application/json",
+                "{\"ok\":false,\"error\":\"empty or rejected body\"}");
+        }
         return;
     }
+    g_uploadOwner = nullptr;
     if (!g_updateRunning && !g_uploadFailed && g_bytesReceived == 0) {
         req->send(400, "application/json",
             "{\"ok\":false,\"error\":\"empty body\"}");
@@ -580,18 +663,31 @@ void ota_handler_body(AsyncWebServerRequest* req, uint8_t* data,
     if (index == 0) {
         // First chunk: auth + Update.begin. Auth failures here are
         // surfaced via the completion handler -- we just refuse to
-        // start the Update so subsequent chunks fall through.
+        // start the Update so subsequent chunks fall through. Neither a
+        // bad token nor a second upload may touch the running upload's
+        // state.
+        if (!checkBearer(req)) return;
+        if (g_updateRunning || g_uploadOwner) return;
+        g_uploadOwner = req;
+        // If the client goes away mid-upload, abort so the next upload
+        // is not refused as busy forever.
+        req->onDisconnect([req]() {
+            if (g_uploadOwner != req) return;
+            g_uploadOwner = nullptr;
+            if (g_updateRunning) {
+                Update.abort();
+                g_updateRunning = false;
+                g_lastResult = -1;
+                snprintf(g_lastError, MAX_ERROR_LEN, "client disconnected");
+                postProgress("error", g_bytesReceived, g_lastError);
+            }
+        });
         g_uploadFailed = false;
         g_updateRunning = false;
         g_bytesReceived = 0;
         g_lastProgressMark = 0;
         g_lastError[0] = '\0';
 
-        if (!checkBearer(req)) {
-            g_uploadFailed = true;
-            snprintf(g_lastError, MAX_ERROR_LEN, "invalid token");
-            return;
-        }
         if (total == 0 || total > 0x00800000) {
             g_uploadFailed = true;
             snprintf(g_lastError, MAX_ERROR_LEN,
@@ -624,7 +720,7 @@ void ota_handler_body(AsyncWebServerRequest* req, uint8_t* data,
         }
         g_updateRunning = true;
     }
-    if (g_uploadFailed || !g_updateRunning) return;
+    if (req != g_uploadOwner || g_uploadFailed || !g_updateRunning) return;
 
     size_t written = Update.write(data, len);
     if (written != len) {
@@ -677,8 +773,9 @@ void ota_handler_body(AsyncWebServerRequest* req, uint8_t* data,
 // @brief Start the dev OTA push server
 // @description
 // Starts an HTTP server (default port 8080) exposing POST /ota for
-// firmware push uploads. Generates a fresh 6-character bearer token
-// each call — without it, requests are rejected with 401. Returns a
+// firmware push uploads. Requests need the 26-character bearer token
+// (loaded from NVS, created on first use); without it they are rejected
+// with 401, and ten bad tokens in a row lock the server for a minute. Returns a
 // table with the running configuration so the UI can show how to
 // reach the device.
 // @param port  Optional TCP port (default 8080)
@@ -724,7 +821,9 @@ LUA_FUNCTION(l_ota_dev_server_start) {
                  nullptr, ota_handler_body);
 
     g_server->begin();
-    LOG("OTA", "dev server started on port %d, token=%s", g_port, g_token);
+    // The token is a credential: never written to the log (which is
+    // persisted and readable over other channels).
+    LOG("OTA", "dev server started on port %d", g_port);
 
     lua_newtable(L);
     lua_pushboolean(L, true);
@@ -750,7 +849,7 @@ LUA_FUNCTION(l_ota_get_token) {
 // @lua ez.ota.regenerate_token() -> string
 // @brief Rotate the persisted dev OTA bearer token
 // @description
-// Generates a new 6-character token and stores it to NVS, replacing
+// Generates a new 26-character token and stores it to NVS, replacing
 // the old one. Any previously-issued token is invalidated immediately.
 // Useful after sharing the token (e.g. with a mesh bot) and wanting
 // to revoke access. The running server (if any) picks up the new
@@ -864,6 +963,7 @@ LUA_FUNCTION(l_ota_pending_partition) {
 // @end
 LUA_FUNCTION(l_ota_mark_valid) {
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    if (err == ESP_OK) raiseOtaVersionFloor();
     if (err == ESP_OK) {
         LOG("OTA", "running image marked valid");
         lua_pushboolean(L, true);
@@ -994,6 +1094,11 @@ struct FullOtaState {
     // Partition table buffer (PSRAM, max 4 KB)
     uint8_t* pt_buf = nullptr;
     size_t   pt_len = 0;
+
+    // Padding between the partition table and the app (PSRAM, 28 KB).
+    // Never written to flash; kept so the whole image can be re-hashed
+    // with the app read back from flash.
+    uint8_t* gap_buf = nullptr;
 
     // OTA handle for app region
     esp_ota_handle_t ota_handle = 0;
@@ -1212,8 +1317,9 @@ static bool fullOnImageBytes(FullOtaState* s, const uint8_t* chunk, size_t n) {
             pos += take;
             s->img_offset += take;
         } else if (abs_off < FULL_APP_OFF) {
-            // Gap between partition table and app — skip
+            // Gap between partition table and app: kept for the readback hash
             size_t take = std::min(remaining, FULL_APP_OFF - abs_off);
+            memcpy(s->gap_buf + (abs_off - FULL_PT_END), chunk + pos, take);
             pos += take;
             s->img_offset += take;
         } else {
@@ -1424,9 +1530,14 @@ const char* finishFullOta(const FullOtaFinish& f, bool writeSystem, char* errbuf
     // selector is an esp_ota_select_entry_t (32 bytes):
     //   [seq:4 LE][label:20][state:4][crc32:4]
     // The bootloader picks the slot with the higher seq whose CRC
-    // validates. We only need seq + crc; the rest stays 0xFF (= "no
-    // info" in IDF terms) and the bootloader treats that as a normal
-    // valid app. seq=0xFFFFFFFF in flash means "blank, ignore".
+    // validates. seq=0xFFFFFFFF in flash means "blank, ignore".
+    //
+    // state = ESP_OTA_IMG_NEW arms rollback (the build enables
+    // CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE): the bootloader moves it
+    // to PENDING_VERIFY on the first boot, and if the image resets
+    // again before boot.lua calls ez.ota.mark_valid() it is marked
+    // ABORTED and the previous slot boots. Leaving the field 0xFF
+    // (UNDEFINED) would make the new image permanent from the start.
     constexpr size_t OTADATA_SECTOR = 0x1000;
     const esp_partition_t* otadata_part = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
@@ -1463,6 +1574,8 @@ const char* finishFullOta(const FullOtaFinish& f, bool writeSystem, char* errbuf
     entry[1] = (new_seq >> 8) & 0xFF;
     entry[2] = (new_seq >> 16) & 0xFF;
     entry[3] = (new_seq >> 24) & 0xFF;
+    const uint32_t state = ESP_OTA_IMG_NEW;
+    memcpy(entry + 24, &state, sizeof(state));  // little-endian target
 
     // CRC over ota_seq only (4 bytes). bootloader_common_ota_select_crc
     // calls `crc32_le(UINT32_MAX, &ota_seq, 4)` -- ESP-IDF / zlib
@@ -1540,6 +1653,33 @@ static void fullFreeInflate(FullOtaState& s) {
     s.ckpt.sha_img.abort();
 }
 
+// Hash bootloader + partition table + padding (from RAM) and the app
+// (read back from the OTA partition) and compare with `expected`.
+static bool fullVerifyFromFlash(const FullOtaState& s, const uint8_t expected[32]) {
+    if (s.img_size <= FULL_APP_OFF) return false;
+    const size_t CHUNK = 4096;
+    uint8_t* buf = (uint8_t*)heap_caps_malloc(CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!buf) return false;
+    ezcrypto::Sha256 sha;
+    sha.begin();
+    sha.update(s.bl_buf, FULL_BL_END);
+    sha.update(s.pt_buf, FULL_PT_END - FULL_BL_END);
+    sha.update(s.gap_buf, FULL_APP_OFF - FULL_PT_END);
+    size_t app_len = s.img_size - FULL_APP_OFF;
+    bool ok = true;
+    for (size_t off = 0; off < app_len; off += CHUNK) {
+        size_t n = std::min(CHUNK, app_len - off);
+        if (esp_partition_read(s.ota_partition, off, buf, n) != ESP_OK) { ok = false; break; }
+        sha.update(buf, n);
+        if ((off & 0xFFFF) == 0) vTaskDelay(1);
+    }
+    uint8_t digest[32];
+    if (!ok) { sha.abort(); free(buf); return false; }
+    ok = sha.finish(digest) && memcmp(digest, expected, 32) == 0;
+    free(buf);
+    return ok;
+}
+
 void pullFullTask(void* arg) {
     PullParams* p = (PullParams*)arg;
     FullOtaState state;
@@ -1554,13 +1694,14 @@ void pullFullTask(void* arg) {
     // Allocate PSRAM buffers
     state.bl_buf = (uint8_t*)heap_caps_calloc(1, FULL_BL_END, MALLOC_CAP_SPIRAM);
     state.pt_buf = (uint8_t*)heap_caps_calloc(1, 0x1000, MALLOC_CAP_SPIRAM);
+    state.gap_buf = (uint8_t*)heap_caps_calloc(1, FULL_APP_OFF - FULL_PT_END, MALLOC_CAP_SPIRAM);
     // Inflater state + window, and the same again for the resume
     // checkpoint: about 2 x 43 KB of PSRAM, no internal RAM.
     state.inf = (tinfl_decompressor*)heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM);
     state.dict = (uint8_t*)heap_caps_malloc(FULL_DICT_SIZE, MALLOC_CAP_SPIRAM);
     state.ckpt.inf = (tinfl_decompressor*)heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM);
     state.ckpt.dict = (uint8_t*)heap_caps_malloc(FULL_DICT_SIZE, MALLOC_CAP_SPIRAM);
-    if (!state.bl_buf || !state.pt_buf || !state.inf || !state.dict ||
+    if (!state.bl_buf || !state.pt_buf || !state.gap_buf || !state.inf || !state.dict ||
         !state.ckpt.inf || !state.ckpt.dict) {
         LOG("OTA", "PSRAM alloc failed");
         g_lastResult = -1;
@@ -1570,6 +1711,7 @@ void pullFullTask(void* arg) {
         setTaskWdtTimeout(5);
         if (state.bl_buf) free(state.bl_buf);
         if (state.pt_buf) free(state.pt_buf);
+        free(state.gap_buf);
         fullFreeInflate(state);
         delete pmLock;
         delete p;
@@ -1586,7 +1728,7 @@ void pullFullTask(void* arg) {
         postProgress("error", 0, "no OTA partition");
         g_pullRunning = false;
         setTaskWdtTimeout(5);
-        free(state.bl_buf); free(state.pt_buf);
+        free(state.bl_buf); free(state.pt_buf); free(state.gap_buf);
         fullFreeInflate(state);
         delete pmLock;
         delete p;
@@ -1603,7 +1745,7 @@ void pullFullTask(void* arg) {
         postProgress("error", 0, msg);
         g_pullRunning = false;
         setTaskWdtTimeout(5);
-        free(state.bl_buf); free(state.pt_buf);
+        free(state.bl_buf); free(state.pt_buf); free(state.gap_buf);
         fullFreeInflate(state);
         delete pmLock;
         delete p;
@@ -1712,6 +1854,17 @@ void pullFullTask(void* arg) {
         return;
     }
 
+    // The hashes above cover the bytes as they arrived, not what ended
+    // up in flash. A resumed download rewrites part of the app without
+    // erasing it first, so read the app back and hash the whole image
+    // again before the boot slot is switched.
+    if (!fullVerifyFromFlash(state, p->imageSha)) {
+        fail("flash readback does not match image");
+        return;
+    }
+    free(state.gap_buf);
+    state.gap_buf = nullptr;
+
     // The app is on flash and SHA-verified. Compare the bootloader and
     // partition table with what's installed; if either differs, the
     // user must decide (keep current bootloader, or force-write with
@@ -1772,14 +1925,36 @@ void pullFullTask(void* arg) {
 // they differ from flash. Both the downloaded stream and the inflated image
 // must match the SHA-256 digests from the signed manifest. Interrupted
 // downloads resume with HTTP Range from the last 128 KB checkpoint.
-// @param opts  Table from the signed manifest: { url = full_z_url,
-//   z_size = full_z_size, z_sha256 = full_z_sha256, size = full_size,
-//   sha256 = full_sha256 }
+// The download parameters (full_z_url, full_z_size, full_z_sha256,
+// full_size, full_sha256) are read from the manifest bytes after their
+// Ed25519 signature verifies against the embedded OTA key, so the Lua
+// caller cannot substitute its own. A manifest whose built_at is older
+// than ez.ota.version_floor() is refused unless allow_downgrade is set.
+// @param opts  Table { manifest = raw manifest.json bytes, signature =
+//   64-byte manifest.json.sig, channel? = expected tag ("rolling-main"),
+//   allow_downgrade? = boolean }
 // @return Table { ok = boolean, error?: string }
 // @example
-// local r = ez.ota.apply_full_url({ url = m.full_z_url, z_size = m.full_z_size,
-//     z_sha256 = m.full_z_sha256, size = m.full_size, sha256 = m.full_sha256 })
+// local r = ez.ota.apply_full_url({ manifest = raw, signature = sig,
+//     channel = "rolling-main" })
 // @end
+
+// @lua ez.ota.version_floor() -> string|nil
+// @brief Newest build time this device has run, as the downgrade floor
+// @description
+// ISO 8601 build time of the newest firmware that booted and was marked
+// valid here (or of the running build if newer). apply_full_url refuses
+// manifests older than this unless allow_downgrade is passed. nil when
+// unknown (local build, nothing recorded yet).
+// @return ISO 8601 string or nil
+// @end
+LUA_FUNCTION(l_ota_version_floor) {
+    String floor = otaVersionFloor();
+    if (floor.length() == 0) lua_pushnil(L);
+    else lua_pushstring(L, floor.c_str());
+    return 1;
+}
+
 LUA_FUNCTION(l_ota_apply_full_url) {
     auto refuse = [L](const char* msg) {
         lua_newtable(L);
@@ -1789,39 +1964,68 @@ LUA_FUNCTION(l_ota_apply_full_url) {
     };
     if (!lua_istable(L, 1)) return refuse("opts table required");
 
-    PullParams params;
-    size_t hexLen = 0;
-    lua_getfield(L, 1, "url");
-    const char* url = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : nullptr;
-    if (url) params.url = url;
-    lua_pop(L, 1);
-    if (!url) return refuse("url required");
+    // The caller hands over the signed manifest itself, not values read
+    // from it, so the download parameters are only ever taken from bytes
+    // that verify against kOtaSigningPubkey.
+    if (!ota_signing_configured()) return refuse("signing not configured");
+    size_t mlen = 0, slen = 0;
+    lua_getfield(L, 1, "manifest");
+    const char* mtext = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &mlen) : nullptr;
+    lua_getfield(L, 1, "signature");
+    const char* sig = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &slen) : nullptr;
+    if (!mtext || !sig || slen != 64 || mlen == 0 || mlen > 16 * 1024) {
+        lua_pop(L, 2);
+        return refuse("signed manifest required");
+    }
+    if (!Ed25519::verify((const uint8_t*)sig, kOtaSigningPubkey,
+                         (const uint8_t*)mtext, mlen)) {
+        lua_pop(L, 2);
+        return refuse("manifest signature invalid");
+    }
+    JsonDocument doc;
+    DeserializationError jerr = deserializeJson(doc, mtext, mlen);
+    lua_pop(L, 2);
+    if (jerr) return refuse("manifest malformed");
 
-    lua_getfield(L, 1, "z_sha256");
-    const char* zhex = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &hexLen) : nullptr;
-    bool zok = zhex && parseHexSha(zhex, hexLen, params.zSha);
+    lua_getfield(L, 1, "channel");
+    const char* channel = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : nullptr;
+    const char* tag = doc["tag"] | "";
+    bool tagOk = channel ? strcmp(tag, channel) == 0
+                         : (strcmp(tag, "rolling-main") == 0 || strcmp(tag, "rolling-test") == 0);
     lua_pop(L, 1);
-    lua_getfield(L, 1, "sha256");
-    const char* ihex = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &hexLen) : nullptr;
-    bool iok = ihex && parseHexSha(ihex, hexLen, params.imageSha);
+    if (!tagOk) return refuse("manifest is for another channel");
+
+    lua_getfield(L, 1, "allow_downgrade");
+    bool allowDowngrade = lua_toboolean(L, -1);
     lua_pop(L, 1);
+    const char* builtAt = doc["built_at"] | "";
+    String floor = otaVersionFloor();
+    if (!allowDowngrade && floor.length() > 0 &&
+        (builtAt[0] == '\0' || strcmp(builtAt, floor.c_str()) < 0)) {
+        return refuse("manifest is older than installed firmware");
+    }
+
+    PullParams params;
+    const char* url = doc["full_z_url"] | "";
+    if (!*url) return refuse("manifest has no full_z_url");
+    params.url = url;
+    const char* zhex = doc["full_z_sha256"] | "";
+    const char* ihex = doc["full_sha256"] | "";
+    bool zok = parseHexSha(zhex, strlen(zhex), params.zSha);
+    bool iok = parseHexSha(ihex, strlen(ihex), params.imageSha);
     if (!zok || !iok) return refuse("sha required: expected 64 hex characters");
 
-    lua_getfield(L, 1, "z_size");
-    lua_Integer zsize = lua_isinteger(L, -1) ? lua_tointeger(L, -1) : 0;
-    lua_pop(L, 1);
-    lua_getfield(L, 1, "size");
-    lua_Integer isize = lua_isinteger(L, -1) ? lua_tointeger(L, -1) : 0;
-    lua_pop(L, 1);
+    int64_t zsize = doc["full_z_size"] | (int64_t)0;
+    int64_t isize = doc["full_size"] | (int64_t)0;
     // The inflated image holds the app partition plus 64 KB of
     // bootloader/partition-table prefix; anything bigger is bogus.
-    if (zsize <= 0 || isize <= (lua_Integer)FULL_APP_OFF || isize > 16 * 1024 * 1024) {
+    if (zsize <= 0 || zsize > 16 * 1024 * 1024 ||
+        isize <= (int64_t)FULL_APP_OFF || isize > 16 * 1024 * 1024) {
         return refuse("z_size and size required");
     }
     params.zSize = (size_t)zsize;
     params.imageSize = (size_t)isize;
 
-    if (!ota_signing_configured()) return refuse("signing not configured");
     if (g_pullRunning || g_updateRunning) return refuse("busy");
     if (!WiFi.isConnected()) return refuse("WiFi not connected");
 
@@ -1957,6 +2161,7 @@ void registerBindings(lua_State* L) {
         {"running_partition",  l_ota_running_partition},
         {"pending_partition",  l_ota_pending_partition},
         {"mark_valid",         l_ota_mark_valid},
+        {"version_floor",      l_ota_version_floor},
         {"rollback_and_reboot", l_ota_rollback_and_reboot},
         {"confirm_system_write", l_ota_confirm_system_write},
         {"apply_full_url",     l_ota_apply_full_url},
@@ -1970,30 +2175,30 @@ void registerBindings(lua_State* L) {
 void update() {
     // AsyncWebServer doesn't need a pump; it has its own internal
     // worker task. We use this hook to drain the deferred-Lua queue:
-    // the /lua handler queues a stack-allocated DeferredLua (and
-    // blocks waiting on `done`); we run the Lua code on this thread,
-    // fill in the response slot, and flip `done` to wake the AsyncTCP
-    // worker.
+    // the /lua handler queues a heap-allocated DeferredLua (and
+    // waits on it); we run the Lua code on this thread, fill in the
+    // response slot, and complete() it to wake the AsyncTCP worker.
     if (!g_mainQueue) return;
     DeferredLua* d = nullptr;
     while (xQueueReceive(g_mainQueue, &d, 0) == pdTRUE) {
         if (!d) continue;
+        if (!d->claim()) { delete d; continue; }  // handler timed out
 
         lua_State* L = LUA_STATE;
         if (!L) {
             d->status = 503;
             d->response_body = "{\"ok\":false,\"error\":\"lua not initialized\"}";
-            d->done = true;
+            d->complete();
             continue;
         }
         int top = lua_gettop(L);
         String wrapped = String("return ") + d->body;
-        int loadResult = luaL_loadbuffer(L, wrapped.c_str(),
-            wrapped.length(), "=devhttp");
+        int loadResult = luaL_loadbufferx(L, wrapped.c_str(),
+            wrapped.length(), "=devhttp", "t");
         if (loadResult != LUA_OK) {
             lua_pop(L, 1);
-            loadResult = luaL_loadbuffer(L, d->body.c_str(),
-                d->body.length(), "=devhttp");
+            loadResult = luaL_loadbufferx(L, d->body.c_str(),
+                d->body.length(), "=devhttp", "t");
         }
         if (loadResult != LUA_OK) {
             const char* err = lua_tostring(L, -1);
@@ -2003,7 +2208,7 @@ void update() {
             serializeJson(doc, d->response_body);
             d->status = 400;
             lua_settop(L, top);
-            d->done = true;
+            d->complete();
             continue;
         }
         int callResult = lua_pcall(L, 0, LUA_MULTRET, 0);
@@ -2015,7 +2220,7 @@ void update() {
             serializeJson(doc, d->response_body);
             d->status = 500;
             lua_settop(L, top);
-            d->done = true;
+            d->complete();
             continue;
         }
         int nresults = lua_gettop(L) - top;
@@ -2052,7 +2257,7 @@ void update() {
         lua_settop(L, top);
         d->response_body = String("{\"ok\":true,\"result\":") + resultJson + "}";
         d->status = 200;
-        d->done = true;
+        d->complete();
     }
 }
 

@@ -60,8 +60,9 @@ LUA_FUNCTION(l_identity_is_wrapped) {
 // @lua ez.identity.unlock(privkey, pubkey [, node_name]) -> boolean
 // @brief Feed the unwrapped keypair into a locked identity.
 // @description Caller is responsible for verifying the AES-GCM auth
-// tag at decrypt time -- this function trusts whatever bytes you give
-// it. Returns false if the device is not locked.
+// tag at decrypt time. Returns false if the device is not locked, if
+// pubkey differs from the persisted public key, or if privkey does not
+// derive pubkey.
 // @param privkey 64-byte Ed25519 private key (binary)
 // @param pubkey 32-byte Ed25519 public key (binary)
 // @param node_name Optional name to apply on top of the persisted one
@@ -145,6 +146,8 @@ LUA_FUNCTION(l_identity_read_wrapped_blob) {
 // @lua ez.identity.delete_wrapped_blob() -> boolean
 // @brief Remove the wrapped blob from NVS. Used by the "Remove
 // passphrase" flow after writing the plaintext key back.
+// @description Refuses (returns false) while the wrapped blob is the
+// only stored copy of the private key.
 LUA_FUNCTION(l_identity_delete_wrapped_blob) {
     lua_pushboolean(L, Identity::deleteWrappedBlob() ? 1 : 0);
     return 1;
@@ -153,6 +156,7 @@ LUA_FUNCTION(l_identity_delete_wrapped_blob) {
 // @lua ez.identity.delete_plain_privkey() -> boolean
 // @brief Remove the plaintext private-key NVS entry. Used as the
 // second step of the wrap ceremony.
+// @description Refuses (returns false) unless a wrapped blob exists.
 LUA_FUNCTION(l_identity_delete_plain_privkey) {
     lua_pushboolean(L, Identity::deletePlainPrivateKey() ? 1 : 0);
     return 1;
@@ -163,7 +167,8 @@ LUA_FUNCTION(l_identity_delete_plain_privkey) {
 // "Remove passphrase" flow after a successful unwrap.
 // @description This function is gated on the device currently being
 // in the unlocked state to limit what the terminal can do without
-// the user's passphrase.
+// the user's passphrase, and only accepts the private key of the
+// running identity.
 LUA_FUNCTION(l_identity_write_plain_privkey) {
     Identity* id = getIdentity();
     if (!id || id->isLocked()) {
@@ -172,7 +177,11 @@ LUA_FUNCTION(l_identity_write_plain_privkey) {
     }
     size_t len;
     const char* priv = luaL_checklstring(L, 1, &len);
-    if (len != ED25519_PRIVATE_KEY_SIZE) {
+    // Only the private key of the running identity may be written back,
+    // so this cannot plant an unrelated key for the next boot.
+    if (len != ED25519_PRIVATE_KEY_SIZE ||
+        !Identity::keypairMatches(reinterpret_cast<const uint8_t*>(priv),
+                                  id->getPublicKey())) {
         lua_pushboolean(L, 0);
         return 1;
     }

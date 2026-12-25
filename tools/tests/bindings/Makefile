@@ -30,7 +30,8 @@ FIRMWARE_SRCS := \
     lua/bindings/json_codec.cpp \
     lua/bindings/spam_bindings.cpp \
     mesh/datagram.cpp \
-    mesh/companion_proto.cpp
+    mesh/companion_proto.cpp \
+    remote/lua_result_json.cpp
 # spam_filter.cpp is firmware code the spam bindings link against; its
 # filtering logic has its own host test (tools/tests/spam_filter), so it
 # is built here without counting toward the binding coverage gate.

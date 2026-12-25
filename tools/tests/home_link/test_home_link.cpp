@@ -125,6 +125,19 @@ static void testReplayWindow() {
     CHECK(w.accept(5));             // fresh window after reset
 }
 
+// After a reboot the restored floor rejects everything captured before it.
+static void testReplayFloor() {
+    ezlink::ReplayWindow w;
+    w.setFloor(5000);
+    CHECK(!w.accept(10));
+    CHECK(!w.accept(5000));
+    CHECK(w.accept(6024) && !w.accept(6024));
+    CHECK(w.started() && w.highest() == 6024);
+    CHECK(!w.accept(4999));
+    w.reset();
+    CHECK(w.accept(1));
+}
+
 static void testTokenBucket() {
     ezlink::TokenBucket b(3, 5);
     uint32_t t = 1000;
@@ -228,6 +241,7 @@ int main() {
     testFrameRoundTrip();
     testFrameRejects();
     testReplayWindow();
+    testReplayFloor();
     testTokenBucket();
     testSeenTable();
     testDelayedQueueSuppression();

@@ -69,6 +69,7 @@ Decode decode(HmacFn hmac, const uint8_t key[32], const uint8_t* buf, size_t len
 }
 
 bool ReplayWindow::accept(uint32_t seq) {
+    if (_hasFloor && seq <= _floor) return false;
     if (!_init) {
         _init = true;
         _max = seq;

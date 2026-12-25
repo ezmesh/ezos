@@ -8,7 +8,7 @@ Usage:
 Defaults to .pio/build/t-deck-plus/firmware.bin if no path is given.
 
 Enable the server on the device first: Settings -> System -> Dev OTA -> toggle on.
-The 6-character token shown there is what you pass on the command line.
+The 26-character token shown there is what you pass on the command line.
 
 The script streams the file to POST /ota with Authorization: Bearer <token>.
 The device writes bytes straight into the inactive OTA slot as they arrive,
@@ -130,7 +130,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("host", help="device IP address (shown on the Dev OTA screen)")
-    ap.add_argument("token", help="6-character bearer token shown on the Dev OTA screen")
+    ap.add_argument("token", help="26-character bearer token shown on the Dev OTA screen")
     ap.add_argument("firmware", nargs="?",
                     default=".pio/build/t-deck-plus/firmware.bin",
                     help="path to firmware.bin (default: .pio/build/t-deck-plus/firmware.bin)")

@@ -8,7 +8,7 @@
     "Measured with gcc 13 on Ubuntu 24.04, the compiler the CI job uses."
   ],
   "tolerance_pp": 1.0,
-  "total": 95.4,
+  "total": 95.5,
   "files": {
     "src/lua/bindings/bus_bindings.cpp": {
       "baseline": 95.5,
@@ -53,6 +53,10 @@
     "src/mesh/datagram.cpp": {
       "baseline": 87.3,
       "floor": 75
+    },
+    "src/remote/lua_result_json.cpp": {
+      "baseline": 94.7,
+      "floor": 80
     }
   }
 }

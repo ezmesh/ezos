@@ -83,7 +83,8 @@ package.loaded['services.input_lock'] = { is_locked = function() return false en
 package.loaded['services.lockscreen'] = permissive({ is_locked = function() return false end,
     cooldown_remaining = function() return 0 end })
 package.loaded['services.log_persist'] = {
-    read_tail = function() return '' end, flush = function() end }
+    read_tail = function() return '' end, flush = function() end,
+    position = function() return 0, 0 end, read_current = function() return nil end }
 package.loaded['ezui.focus'] = permissive({ chain = {}, index = 0, editing = false,
     rebuild = function() end, enter_edit = function() end,
     _update_marks = function() end })

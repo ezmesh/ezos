@@ -41,6 +41,11 @@ constexpr uint32_t kRateOutBurst = 15;
 // Sequence numbers are reserved in NVS in blocks so a reboot never reuses
 // one: the next boot starts after the last reserved block.
 constexpr uint32_t kSeqBlock = 1024;
+// Highest sequence number accepted per peer id is saved this often (when it
+// changed) and restored at boot as a replay floor.
+constexpr uint32_t kReplaySaveMs = 30 * 1000;
+constexpr const char* kReplayKey = "link_rp";
+constexpr size_t kReplayRec = ezlink::kIdLen + 4;
 
 struct Peer {
     bool used = false;
@@ -73,6 +78,12 @@ uint32_t g_lastHello = 0;
 uint32_t g_badFrames = 0;
 uint32_t g_replayed = 0;
 Peer g_peers[kMaxPeers];
+
+// Replay floors restored from NVS, by sender id: [id:8][seq:4 LE] x n.
+uint8_t g_floors[kMaxPeers * kReplayRec];
+size_t g_floorCount = 0;
+bool g_replayDirty = false;
+uint32_t g_replaySavedAt = 0;
 
 // mDNS results handed from the discovery task to loop().
 portMUX_TYPE g_mdnsMux = portMUX_INITIALIZER_UNLOCKED;
@@ -124,6 +135,56 @@ void loadSeq() {
         prefs.end();
     }
     g_seqReservedUntil = g_seq;  // first nextSeq() reserves a fresh block
+}
+
+void loadReplayFloors() {
+    Preferences prefs;
+    if (!prefs.begin(kNs, true)) return;
+    size_t n = prefs.getBytesLength(kReplayKey);
+    if (n > 0 && n <= sizeof(g_floors) && n % kReplayRec == 0) {
+        prefs.getBytes(kReplayKey, g_floors, n);
+        g_floorCount = n / kReplayRec;
+    }
+    prefs.end();
+}
+
+// Applies a restored floor to a peer seen for the first time since boot.
+void applyFloor(Peer& p) {
+    for (size_t i = 0; i < g_floorCount; i++) {
+        const uint8_t* r = g_floors + i * kReplayRec;
+        if (memcmp(r, p.id, ezlink::kIdLen) != 0) continue;
+        uint32_t seq = (uint32_t)r[8] | ((uint32_t)r[9] << 8) | ((uint32_t)r[10] << 16) |
+                       ((uint32_t)r[11] << 24);
+        p.replay.setFloor(seq);
+        return;
+    }
+}
+
+void saveReplayFloors() {
+    // Merge: live peers' highest seq, plus restored floors of peers not
+    // heard since boot.
+    uint8_t out[kMaxPeers * kReplayRec];
+    size_t n = 0;
+    for (const auto& p : g_peers) {
+        if (!p.used || !p.idKnown || !p.replay.started() || n >= kMaxPeers) continue;
+        uint8_t* r = out + n * kReplayRec;
+        memcpy(r, p.id, ezlink::kIdLen);
+        uint32_t seq = p.replay.highest();
+        for (int i = 0; i < 4; i++) r[8 + i] = (uint8_t)(seq >> (8 * i));
+        n++;
+    }
+    for (size_t i = 0; i < g_floorCount && n < kMaxPeers; i++) {
+        const uint8_t* f = g_floors + i * kReplayRec;
+        bool dup = false;
+        for (size_t j = 0; j < n; j++) dup |= memcmp(out + j * kReplayRec, f, ezlink::kIdLen) == 0;
+        if (!dup) memcpy(out + (n++) * kReplayRec, f, kReplayRec);
+    }
+    Preferences prefs;
+    if (!prefs.begin(kNs, false)) return;
+    prefs.putBytes(kReplayKey, out, n * kReplayRec);
+    prefs.end();
+    memcpy(g_floors, out, n * kReplayRec);
+    g_floorCount = n;
 }
 
 Peer* findById(const uint8_t* id) {
@@ -256,15 +317,21 @@ void handleDatagram(const uint8_t* buf, size_t len, const IPAddress& from, uint1
     if (!p->idKnown) {
         memcpy(p->id, f.sender, ezlink::kIdLen);
         p->idKnown = true;
+        applyFloor(*p);
     }
     if (!p->replay.accept(f.seq)) {
         g_replayed++;
         return;
     }
+    g_replayDirty = true;
     uint32_t now = millis();
     bool wasLive = live(*p, now);
-    p->ip = from;
-    p->port = fromPort;
+    // Only a HELLO moves a known peer to a new address, so a frame
+    // re-sent from elsewhere cannot redirect our traffic.
+    if (f.type == ezlink::kTypeHello) {
+        p->ip = from;
+        p->port = fromPort;
+    }
     p->lastRx = now;
 
     if (f.type == ezlink::kTypeHello) {
@@ -385,6 +452,7 @@ void begin(MeshCore* mesh) {
     memcpy(g_selfId, mesh->getIdentity().getPublicKey(), ezlink::kIdLen);
     loadKey();
     loadSeq();
+    loadReplayFloors();
     mesh->setRfHeardHook(onRfHeard);
     mesh->setLocalTxHook(onLocalTx);
     Serial.printf("link %s\n", g_haveKey ? "secret set" : "off (use: link <secret>)");
@@ -410,6 +478,11 @@ void loop() {
     }
 
     uint32_t now = millis();
+    if (g_replayDirty && now - g_replaySavedAt >= kReplaySaveMs) {
+        g_replaySavedAt = now;
+        g_replayDirty = false;
+        saveReplayFloors();
+    }
     if (now - g_lastHello >= kHelloIntervalMs) {
         g_lastHello = now;
         for (auto& p : g_peers) {
@@ -441,6 +514,8 @@ bool setSecret(const String& secret) {
         p.lastRx = 0;
         p.helloSeen = false;
     }
+    g_floorCount = 0;
+    saveReplayFloors();
     g_lastHello = 0;
     return true;
 }

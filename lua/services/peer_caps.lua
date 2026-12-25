@@ -153,7 +153,14 @@ function M.init()
     mesh_req.register(mesh_req.TYPE.CAPS, function(from)
         local info = ez.system.get_firmware_info and ez.system.get_firmware_info() or {}
         local ver = tostring(info.version or "")
-        if info.build_sha then ver = ver .. "+" .. tostring(info.build_sha):sub(1, 7) end
+        -- The exact build is only shared with saved contacts.
+        local ok, contacts = pcall(require, "services.contacts")
+        local known = ok and contacts.is_contact and from
+            and (contacts.is_contact(from) or contacts.is_contact(from:lower())
+                 or contacts.is_contact(from:upper()))
+        if info.build_sha and known then
+            ver = ver .. "+" .. tostring(info.build_sha):sub(1, 7)
+        end
         return ez.mesh.caps_pack(own_features(), ver:gsub("[^\32-\126]", "?"))
     end)
 end

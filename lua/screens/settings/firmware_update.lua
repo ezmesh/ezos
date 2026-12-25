@@ -8,8 +8,9 @@
 -- Flow:
 --   on_enter: fetch manifest.json + manifest.json.sig, verify, compare
 --             current build_sha against manifest.sha.
---   Install:  call ez.ota.apply_full_url with the manifest's full_z_url,
---             full_z_size, full_z_sha256, full_size and full_sha256.
+--   Install:  call ez.ota.apply_full_url with the raw signed manifest;
+--             the firmware re-verifies it and reads the download
+--             parameters (full_z_url, sizes, hashes) from it.
 --             Progress arrives via the "ota/progress" bus topic.
 --   On end:   ez.ota.pending_partition() flips non-nil; surface a
 --             "Reboot to apply" button.
@@ -48,6 +49,11 @@ end
 local function is_downgrade(state)
     if not state.manifest then return false end
     local cur_at = current_build_at()
+    -- The firmware keeps the newest build time that has run here; a
+    -- manifest older than that is a downgrade even if the running build
+    -- is older still.
+    local floor = ez.ota.version_floor and ez.ota.version_floor()
+    if floor and (not cur_at or cur_at == "" or floor > cur_at) then cur_at = floor end
     local m_at   = state.manifest.built_at
     if not cur_at or cur_at == "" or not m_at or m_at == "" then
         return false
@@ -111,8 +117,13 @@ local function fetch_manifest(self, tag)
         })
 
         -- Best-effort fetch of remote changelog (non-blocking, no error on failure)
+        -- versions.json itself is unsigned; only show it when it matches
+        -- the hash in the signed manifest.
         local vres = ez.http.fetch(url_for(tag, "versions.json"), { timeout = 10000 })
-        if vres.ok and vres.status == 200 and vres.body then
+        local want = manifest.versions_sha256
+        if vres.ok and vres.status == 200 and vres.body and type(want) == "string"
+                and ez.crypto.bytes_to_hex(ez.crypto.sha256(vres.body)):lower()
+                    == want:lower() then
             local versions = whats_new.parse_versions(vres.body)
             if versions then
                 this:set_state({ remote_versions = versions })
@@ -168,7 +179,7 @@ function FirmwareUpdate:on_exit()
     end
 end
 
-local function install(self)
+local function install(self, allow_downgrade)
     local m = self._state.manifest
     if not m or not m.full_z_url or not m.full_z_sha256 or not m.full_sha256
         or not m.full_z_size or not m.full_size then
@@ -194,8 +205,8 @@ local function install(self)
         defer()
         update_mode.enter(me)
         local res = ez.ota.apply_full_url({
-            url = m.full_z_url, z_size = m.full_z_size, z_sha256 = m.full_z_sha256,
-            size = m.full_size, sha256 = m.full_sha256,
+            manifest = m._raw, signature = m._sig,
+            channel = m.tag, allow_downgrade = allow_downgrade == true,
         })
         if not res.ok then
             update_mode.leave()
@@ -527,7 +538,7 @@ function FirmwareUpdate:build(state)
                                     "anyway?",
                                 ok_label     = "Downgrade",
                                 cancel_label = "Cancel",
-                            }, function() install(me) end)
+                            }, function() install(me, true) end)
                         else
                             install(me)
                         end

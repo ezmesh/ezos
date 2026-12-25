@@ -215,6 +215,9 @@ function M.fetch_verified(tag)
         return nil, "Manifest channel mismatch (got '" .. tostring(m.tag) ..
             "', expected '" .. tag .. "') -- update refused."
     end
+    -- Raw bytes for ez.ota.apply_full_url, which re-verifies the
+    -- signature itself rather than trusting values decoded here.
+    m._raw, m._sig = mres.body, sres.body
     return m
 end
 

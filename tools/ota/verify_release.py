@@ -97,6 +97,11 @@ def main(argv):
     if manifest.get("tag") != tag:
         fail(f"manifest tag {manifest.get('tag')!r} != expected {tag!r}")
 
+    # Exact URL, not a suffix: a manifest pointing at another repo's
+    # release with the same tag name must not pass.
+    repo = os.environ.get("GITHUB_REPOSITORY", "ezmesh/ezos")
+    expected_base = f"https://github.com/{repo}/releases/download/{tag}"
+
     for bin_name, size_key, sha_key, url_key in (
         ("firmware.bin", "size", "sha256", "bin_url"),
         ("firmware-full.bin", "full_size", "full_sha256", "full_bin_url"),
@@ -108,8 +113,20 @@ def main(argv):
             fail(f"manifest {size_key} does not match {bin_name}")
         if manifest.get(sha_key) != sha256_of(path):
             fail(f"manifest {sha_key} does not match {bin_name}")
-        if not str(manifest.get(url_key, "")).endswith(f"/releases/download/{tag}/{bin_name}"):
+        if manifest.get(url_key) != f"{expected_base}/{bin_name}":
             fail(f"manifest {url_key} does not point at {tag}/{bin_name}")
+
+    if manifest.get("versions_size") != os.path.getsize(os.path.join(root, "versions.json")):
+        fail("manifest versions_size does not match versions.json")
+    if manifest.get("versions_sha256") != sha256_of(os.path.join(root, "versions.json")):
+        fail("manifest versions_sha256 does not match versions.json")
+    pkgs = manifest.get("packages", {})
+    on_disk = sorted(f[:-len(".ezpkg")] for f in os.listdir(root) if f.endswith(".ezpkg"))
+    if sorted(pkgs) != on_disk:
+        fail(f"manifest packages {sorted(pkgs)} != release packages {on_disk}")
+    for pid, digest in pkgs.items():
+        if digest != sha256_of(os.path.join(root, f"{pid}.ezpkg")):
+            fail(f"manifest packages[{pid!r}] does not match {pid}.ezpkg")
 
     # Devices write what the compressed stream inflates to, and check it
     # against full_sha256; make sure that is firmware-full.bin.

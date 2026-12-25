@@ -372,17 +372,23 @@ void WifiRemote::handleRecord() {
             return;
         }
         case State::PairWait: {
-            uint8_t plain[8];
+            // "PAIR" || reveal: the reveal must open the commitment the
+            // host sent as its HELLO nonce.
+            uint8_t plain[4 + ezremote::kNonceLen + 8];
             size_t plainLen = 0;
             bool ok = len <= sizeof(plain) + ezremote::kTagLen &&
                       _rxCh.open(body, len, plain, plainLen);
             _reader->next();
-            if (!ok || plainLen != 4 || memcmp(plain, "PAIR", 4) != 0) {
+            uint8_t commit[ezremote::kNonceLen];
+            ok = ok && plainLen == 4 + ezremote::kNonceLen && memcmp(plain, "PAIR", 4) == 0 &&
+                 ezremote::pairCommit(kCrypto, plain + 4, commit) &&
+                 memcmp(commit, _clientNonce, ezremote::kNonceLen) == 0;
+            if (!ok) {
                 closeClient(true);
                 return;
             }
             _pairCode = ezremote::confirmCode(kCrypto, mesh->getIdentity().getPublicKey(),
-                                              _hostPub);
+                                              _hostPub, _serverNonce, plain + 4);
             _pairDecided = false;
             _state = State::PairPending;
             _stateSince = millis();

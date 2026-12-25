@@ -92,7 +92,7 @@ list_stale_ruleset_ids() {
     # Captured BEFORE creating the new ones so that a later cleanup pass
     # only removes the pre-existing entries, not the ones we just made.
     gh api "repos/${REPO}/rulesets" \
-        --jq '.[] | select(.name | startswith("ezos-branch-")) | .id'
+        --jq '.[] | select((.name | startswith("ezos-branch-")) or .name == "ezos-tag-release") | .id'
 }
 
 delete_ruleset_ids() {
@@ -108,16 +108,21 @@ delete_ruleset_ids() {
 
 create_ruleset() {
     local branch=$1
-    local payload checks
+    local payload checks bypass
     checks=$(required_checks_json)
+    # Only main receives release pushes (test-artifacts.yml commits
+    # nothing back), so only main gets the DeployKey bypass.
+    if [ "$branch" = main ]; then
+        bypass='{ "actor_id": null, "actor_type": "DeployKey", "bypass_mode": "always" }'
+    else
+        bypass=''
+    fi
     payload=$(cat <<EOF
 {
   "name": "ezos-branch-${branch}",
   "target": "branch",
   "enforcement": "active",
-  "bypass_actors": [
-    { "actor_id": null, "actor_type": "DeployKey", "bypass_mode": "always" }
-  ],
+  "bypass_actors": [ ${bypass} ],
   "conditions": {
     "ref_name": {
       "include": ["refs/heads/${branch}"],
@@ -161,6 +166,34 @@ EOF
     echo "  ${branch}: ruleset $(echo "$resp" | jq -r .id) created"
 }
 
+create_tag_ruleset() {
+    # Release tags (vX.Y.Z) are created only by the main publish job
+    # over the deploy key. Nobody else may create, move or delete them.
+    # rolling-* tags are force-moved by the publish jobs with
+    # GITHUB_TOKEN, which cannot be a bypass actor on the free plan, so
+    # they are not covered here.
+    local payload resp
+    payload=$(cat <<EOF
+{
+  "name": "ezos-tag-release",
+  "target": "tag",
+  "enforcement": "active",
+  "bypass_actors": [
+    { "actor_id": null, "actor_type": "DeployKey", "bypass_mode": "always" }
+  ],
+  "conditions": { "ref_name": { "include": ["refs/tags/v*"], "exclude": [] } },
+  "rules": [ { "type": "creation" }, { "type": "update" }, { "type": "deletion" } ]
+}
+EOF
+)
+    echo "Creating release tag ruleset..."
+    resp=$(printf '%s\n' "$payload" \
+        | gh api --method POST -H "Accept: application/vnd.github+json" \
+            "repos/${REPO}/rulesets" --input - 2>&1) || {
+        echo "  tags: failed"; echo "$resp" | head -3; return 1; }
+    echo "  tags: ruleset $(echo "$resp" | jq -r .id) created"
+}
+
 # Order matters: snapshot any pre-existing rulesets, then CREATE the
 # new ones, then remove the old protection layers. With `set -euo
 # pipefail`, a delete-then-create order would leave both branches
@@ -177,6 +210,7 @@ fi
 echo "Creating new rulesets..."
 create_ruleset main
 create_ruleset test
+create_tag_ruleset
 
 echo "Removing classic branch protection..."
 remove_classic_protection main
