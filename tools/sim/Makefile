@@ -155,6 +155,10 @@ web/dist/index.html: $($(WEB)_ALL) web/shell.html
 
 # Firmware code generators, the same ones platformio.ini runs before a build.
 # luac32 compiles the embedded Lua to the device's 32-bit bytecode.
+# The generated sources exist only after gen has run (they are git-ignored),
+# so make needs a rule that produces them; gen itself always reruns.
+$(GEN): | gen ;
+
 gen: $(ROOT)/tools/bin/luac32
 	cd $(ROOT) && $(PYTHON) scripts/embed_lua_scripts.py >/dev/null
 	cd $(ROOT) && $(PYTHON) scripts/embed_assets.py >/dev/null
