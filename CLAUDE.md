@@ -2919,6 +2919,40 @@ right away, when a node answers `/status` again after failing, and every
 `pull_minutes`. UI tab Nodes (merged list, per-node detail per observer,
 Compare homes diff, plotted map); home nodes moved to the Homes tab.
 Test: `tools/tests/homehub_server.py`.
+Statistics: `log stats on` (NVS `log_stats`, default off; UART or owner
+admin command via `lanlog::handleCommand`) queues one `"type":"stats"`
+event per 5 minutes (`src/home/stats_proto.h`, `homestats::StatsAgg`:
+keeps one snapshot of the since-boot totals and emits deltas, so no
+counter is ever reset; `lanlog::statsTick()` runs from `lanlog::loop()`
+whether or not stats are pushed). Members: `dur`, `up`, `rx`, `tx`,
+`relay`, `lan_rx`, `lan_tx` (`lanlink::packetsSent()`), `dup`
+(`MeshCore::getDupCount`, repeater seen-table hits), `lan_supp`,
+`malformed` (`getMalformedCount`, deserialize / isValid failures), `crc`
+(`RadioMonitor::crc_errors`, readData CRC mismatch), `rx_air_ms` /
+`tx_air_ms` (`RadioMonitor::{rx,tx}_us_total`), `duty` (% tx), `types`
+(16 rx payload-type counts, `RadioMonitor::types` deltas), `heap`,
+`heap_min`, and `noise_n` / `noise_min` / `noise_avg` / `noise_max`
+(dBm, from `RadioMonitor::takeNoise()`, the once-a-second empty-channel
+RSSI in `Radio::update`; left out without samples). `ts` = unix end
+(0 while the clock is unset). The fields live in `lanapi::StatsObs`, in a
+union with `NodeObs` inside `Event`, so the 32-slot ring did not grow;
+stats events are queued like messages (not deferred) and come back
+through `GET /events?since=`. Host test `sh tools/tests/home_stats/run.sh`.
+Hub schema 3 (`server/homehub/homehub.py`): `home_stats` (raw intervals,
+unique node+boot+up, kept `stats_raw_days` = 30), rollups written in the
+ingest transaction and kept `stats_days` = 365: `home_hourly`,
+`mesh_hourly` (ADVERTs and RSSI/SNR sums per node, observer, hour),
+`msg_hourly`, `sender_hourly`, `node_day`. Upgrading an older database
+backs it up first (`<db>.v<old>-<time>.bak`, sqlite online backup, 0600)
+and backfills the rollups from `events` / `node_obs`. APIs
+`/api/stats?days=`, `/api/stats/home?node=&hours=` (raw <= 72 h, hourly
+beyond), `/api/stats/node?key=&days=`; `/api/mesh/node` history rows get
+`noise` and `margin` (RSSI minus the observer's noise floor then).
+`radio_mhz` (default 869.618 = EU g3 869.40-869.65 MHz, 10 % duty) picks
+the duty-cycle limit shown; `chatty_per_hour` (default 2) flags nodes.
+UI: Stats tab (Alt+5; search moved to Alt+6), SVG charts in `app.js`
+(no libraries), noise panel on a selected home node, signal panel on a
+mesh node.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames and sessions, admin frames, `AdminList`, mailbox store and
 filter, OTA manifest parsing, version ordering and the downgrade floor).
