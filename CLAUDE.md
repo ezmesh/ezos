@@ -1457,8 +1457,10 @@ Pushes to `main` / `test` trigger `.github/workflows/main-artifacts.yml`
   release --execute --commit --tag` locally and hands the release commit
   + `vX.Y.Z` tag to the next job as a git bundle. On `test` the changelog
   is regenerated in the workspace only; nothing is committed.
-- **publish** (`contents: write`, the only job with `OTA_SIGNING_PRIVKEY`
-  and, on main, `RELEASE_PUSH_KEY`): fails if the signing secret is
+- **publish** (`contents: write`, `environment: release`, the only job
+  with `OTA_SIGNING_PRIVKEY` and, on main, `RELEASE_PUSH_KEY`; both live
+  in the `release` environment, which only `main` and `test` may deploy
+  to): fails if the signing secret is
   missing, signs the manifest, validates the full asset set with
   `tools/ota/verify_release.py` (sizes, hashes, URLs, signature against
   `kOtaSigningPubkey`), then on main checks the release commit with
@@ -1571,7 +1573,8 @@ Download robustness (`pullFullTask` in `ota_bindings.cpp`):
 **Setup ceremony** (once per project):
 
 1. `pip install pynacl && python tools/ota/gen_signing_key.py`
-2. Paste private key into repo secret `OTA_SIGNING_PRIVKEY`.
+2. Paste private key into the `release` environment secret
+   `OTA_SIGNING_PRIVKEY`.
 3. Paste C-array form into `kOtaSigningPubkey` in
    `src/ota_pubkey.cpp` (replacing the all-zero placeholder).
 4. Build + flash. Devices flashed before this won't accept rolling-main
