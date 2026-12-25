@@ -93,11 +93,12 @@ jobs:
         id: changelog
         run: |
           npm ci
-          # Anchor the test-channel version to the last main release
-          # BEFORE running xtr-changelog -- `release --execute` rewrites
-          # versions.json[0] with an unreleased entry we don't want to
-          # ship as the build's version.
-          MAIN_VERSION=$(node -e "console.log(require('./changelog/versions.json').versions[0].version)")
+          # Anchor the test-channel version to the last main release this
+          # branch contains, from the same script local builds use
+          # (issue #589). versions.json on test lags main's release
+          # commits, so it is not a usable source. Read BEFORE running
+          # xtr-changelog, which rewrites package.json (the fallback).
+          MAIN_VERSION=$(python scripts/ezos_version.py)
           SHORT_SHA="${GITHUB_SHA::7}"
           VERSION="${MAIN_VERSION}+test.${SHORT_SHA}"
 

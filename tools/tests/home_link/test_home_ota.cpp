@@ -99,6 +99,48 @@ int main() {
         CHECK(decide("0.2.0", "fedcba9", "", m) == Decision::kUnknown);
         CHECK(decide("garbage", "fedcba9", "", m) == Decision::kUnknown);
     }
+    // Local vs CI builds (issue #589): both derive the base version from
+    // scripts/ezos_version.py, local builds carry their commit time.
+    {
+        Manifest m;
+        m.version = "0.1.2+test.8d8fc93";
+        m.sha = kSha;  // 0123456...
+        m.builtAt = "2026-12-22T10:00:00Z";
+        // Local build of an older commit: the release is newer.
+        CHECK(decide("0.1.2+dev.b895b3d", "b895b3d", "2026-12-20T09:00:00Z", m)
+              == Decision::kNewer);
+        // Local commit made after the release was built: not offered.
+        CHECK(decide("0.1.2+dev.b895b3d", "b895b3d", "2026-12-23T09:00:00Z", m)
+              == Decision::kOlder);
+        // Local build of the release commit.
+        CHECK(decide("0.1.2+dev.0123456", "0123456", "2026-12-22T09:00:00Z", m)
+              == Decision::kUpToDate);
+        // Dirty build of the release commit: only force replaces it.
+        CHECK(decide("0.1.2+dev.0123456", "0123456-dirty", "2026-12-22T09:00:00Z", m)
+              == Decision::kUnknown);
+        // Dirty build of another, older commit orders by time as usual.
+        CHECK(decide("0.1.2+dev.b895b3d", "b895b3d-dirty", "2026-12-20T09:00:00Z", m)
+              == Decision::kNewer);
+        // A main release with a higher base beats any local build.
+        Manifest rel = m;
+        rel.version = "0.1.3";
+        rel.builtAt = "2026-12-01T00:00:00Z";
+        CHECK(decide("0.1.2+dev.b895b3d", "b895b3d", "2026-12-20T09:00:00Z", rel)
+              == Decision::kNewer);
+        // Pre-#589 local build: no built_at, same base -> needs force.
+        CHECK(decide("0.1.2", "b895b3d", "", m) == Decision::kUnknown);
+        CHECK(gate(Decision::kUnknown, false, false, "", m) == Gate::kNotNewer);
+        CHECK(gate(Decision::kUnknown, true, false, "", m) == Gate::kInstall);
+        // The fixed local build is offered the release without force...
+        std::string floor = effectiveFloor("", "2026-12-20T09:00:00Z");
+        CHECK(gate(decide("0.1.2+dev.b895b3d", "b895b3d", "2026-12-20T09:00:00Z", m), false,
+                   false, floor, m) == Gate::kInstall);
+        // ...but the floor still blocks a release built before a build
+        // that has run here, even when forced.
+        floor = effectiveFloor("2026-12-23T00:00:00Z", "2026-12-20T09:00:00Z");
+        CHECK(gate(decide("0.1.2+dev.b895b3d", "b895b3d", "2026-12-20T09:00:00Z", m), true,
+                   false, floor, m) == Gate::kBelowFloor);
+    }
     // Downgrade floor.
     {
         CHECK(effectiveFloor("", "") == "");

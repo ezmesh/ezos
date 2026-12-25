@@ -58,8 +58,11 @@ end
 
 --- Decide whether a verified manifest is newer than the running build.
 --- `cur` is { sha, version, built_at } from ez.system.get_firmware_info().
---- A local build (no embedded SHA) never reports an update: it has no
---- reliable position in the release history.
+--- Local builds ("0.1.2+dev.<sha7>") share the base version with CI
+--- releases and carry their commit time as built_at
+--- (scripts/build_version.py), so they order like any other build. A
+--- build without an embedded SHA never reports an update, and neither
+--- does a dirty build against a release of its own commit.
 --- @function is_newer(manifest, cur)
 function M.is_newer(manifest, cur)
     if type(manifest) ~= "table" or type(manifest.sha) ~= "string" then
@@ -68,6 +71,7 @@ function M.is_newer(manifest, cur)
     cur = cur or {}
     local sha = cur.sha
     if type(sha) ~= "string" or sha == "" then return false end
+    -- Same commit: up to date, or (dirty) local edits the release lacks.
     if manifest.sha:sub(1, 7) == sha:sub(1, 7) then return false end
     local cmp = M.compare_versions(manifest.version, cur.version)
     if cmp == 1 then return true end

@@ -2749,14 +2749,27 @@ UART commands and the PRG button count as activity (PRG also opens the
 pairing window, as before); it stays on while a pairing code is pending
 or the radio / mesh failed. Light sleep in a no-WiFi mode is not done.
 
-Version: `scripts/build_version.py` (pre-script of every env) defines
-`EZOS_VERSION` and `EZOS_BUILD_SHA`. CI passes them in; local builds
-take the newest release whose code HEAD contains (release tags sit on a
-main-only release commit, so it checks the merged branch instead) and
-`git rev-parse`, plus `-dirty`. Firmware shows `<version>+<sha7>`: the
-home node on the OLED for 15 s after boot, in `status`, the UART and
-admin `version` command; the T-Deck Home node screen compares it with
-its own.
+Version (issue #589): one scheme for local and CI builds. The base
+`major.minor.patch` always comes from `scripts/ezos_version.py` (newest
+release tag whose code HEAD contains -- release tags sit on a main-only
+release commit, so it checks the merged branch instead -- else
+`package.json`). `scripts/build_version.py` (pre-script of every env)
+defines `EZOS_VERSION`, `EZOS_BUILD_SHA` and `EZOS_BUILD_AT`:
+rolling-main `0.1.3`, rolling-test `0.1.3+test.<sha7>` (the test
+workflow calls `ezos_version.py`; `changelog/versions.json` on test lags
+main and must not be used), local `0.1.3+dev.<sha7>` with the sha plus
+`-dirty` and HEAD's **commit time** as `EZOS_BUILD_AT`. Both OTA
+comparisons (`homeota::decide()`, `services/update_check.is_newer()`)
+order by version core, then built_at, so a signed release built after
+the local commit is offered without force; a dirty build of the release
+commit is `unknown` (force only). Commit time, not build time, so a
+local build of an old commit can't raise the downgrade floor past
+releases with newer code. Builds from before #589 (`0.1.2+<sha7>`, no
+built_at) still need one `update now force` (or a USB flash) to reach a
+fixed build. Firmware shows `EZOS_VERSION`, plus `+<sha7>` only when it
+has no `+` metadata, plus `-dirty`: the home node on the OLED for 15 s
+after boot, in `status`, the UART and admin `version` command; the
+T-Deck Home node screen compares it with its own.
 
 Signal-test responder (`companion.cpp`): the node answers
 `services/signal_test` pings (DM `sigt/v1` link and zero-hop REQ CUSTOM

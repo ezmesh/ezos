@@ -1,34 +1,38 @@
 # PlatformIO pre-build hook: stamp the firmware version and build id.
 #
-# EZOS_VERSION   release version. CI stamps the just-released version into
-#                platformio.ini's custom_version (and passes it in the
-#                EZOS_VERSION env var, which takes precedence); local builds use the
-#                newest v* tag reachable from HEAD, else package.json.
-# EZOS_BUILD_SHA commit the build came from. CI passes the full SHA in the
-#                EZOS_BUILD_SHA env var (the firmware-update screen compares
-#                it with manifest.sha); local builds use `git rev-parse` and
-#                append "-dirty" when the tree has uncommitted changes.
-# EZOS_BUILD_AT  optional ISO 8601 build time from the EZOS_BUILD_AT env var.
+# One scheme for CI and local builds (issue #589). The base version always
+# comes from scripts/ezos_version.py (newest release tag HEAD contains):
 #
-# Firmware shows "<version>+<first 7 of sha>", e.g. 0.1.1+6251f6b.
-import json
+#   rolling-main  0.1.3                 CI passes EZOS_VERSION / custom_version
+#   rolling-test  0.1.2+test.<sha7>     CI passes EZOS_VERSION / custom_version
+#   local         0.1.2+dev.<sha7>      computed here
+#
+# EZOS_BUILD_SHA commit the build came from. CI passes the full SHA; local
+#                builds use `git rev-parse` and append "-dirty" when the tree
+#                has uncommitted changes.
+# EZOS_BUILD_AT  ISO 8601 UTC time. CI passes the build time. Local builds
+#                use HEAD's commit time, so OTA (homeota::decide and
+#                services/update_check) can order a local build against
+#                signed releases of the same base version: a release built
+#                after the local commit is offered as newer. The commit time
+#                rather than the build time keeps a local build of an old
+#                commit from raising the downgrade floor past releases that
+#                contain newer code.
+#
+# The firmware shows EZOS_VERSION, plus "+<sha7>" when it carries no build
+# metadata of its own (main builds), plus "-dirty".
 import os
 import subprocess
+import sys
 
 Import("env")  # noqa: F821  (provided by PlatformIO)
 
 root = env.subst("$PROJECT_DIR")  # noqa: F821
-
-
-def git(*args):
-    try:
-        return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.DEVNULL,
-                                       text=True).strip()
-    except (OSError, subprocess.CalledProcessError):
-        return ""
-
+sys.path.insert(0, os.path.join(root, "scripts"))
+from ezos_version import _git, base_version  # noqa: E402
 
 build_sha = os.environ.get("EZOS_BUILD_SHA", "").strip()
+build_at = os.environ.get("EZOS_BUILD_AT", "").strip()
 if build_sha:
     # EZOS_VERSION wins over custom_version: only the t-deck-plus env has a
     # custom_version line, and CI passes the same version to the home node
@@ -36,40 +40,28 @@ if build_sha:
     version = (os.environ.get("EZOS_VERSION", "").strip()
                or env.GetProjectOption("custom_version", "") or "0.0.0")  # noqa: F821
 else:
-    # The newest release whose code HEAD contains. Release tags sit on a
-    # "[skip ci] chore(release)" commit that only lands on main, so instead of
-    # the tag itself, check that the commit it was cut from (its parent, or
-    # for a promotion merge, the branch it merged in) is an ancestor of HEAD.
-    def contains(commit):
-        return subprocess.call(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=root,
-                               stderr=subprocess.DEVNULL) == 0
-
-    tag = ""
-    for t in git("tag", "--list", "v[0-9]*", "--sort=-v:refname").split():
-        base = git("rev-parse", t + "^{commit}^")
-        if not base:
-            continue
-        parents = git("rev-list", "--parents", "-n", "1", base).split()[1:]
-        if contains(base) or (len(parents) > 1 and contains(parents[1])):
-            tag = t
-            break
-    if tag:
-        version = tag[1:]
+    build_sha = _git(root, "rev-parse", "--short=7", "HEAD")
+    version = base_version(root)
+    if build_sha:
+        version += "+dev." + build_sha
+        if _git(root, "status", "--porcelain", "--untracked-files=no"):
+            build_sha += "-dirty"
+        if not build_at:
+            try:
+                build_at = subprocess.check_output(
+                    ["git", "-c", "log.showSignature=false", "show", "-s",
+                     "--date=format-local:%Y-%m-%dT%H:%M:%SZ", "--format=%cd", "HEAD"],
+                    cwd=root, env=dict(os.environ, TZ="UTC"), stderr=subprocess.DEVNULL,
+                    text=True).strip()
+            except (OSError, subprocess.CalledProcessError):
+                build_at = ""
     else:
-        try:
-            with open(os.path.join(root, "package.json")) as f:
-                version = json.load(f).get("version") or "0.0.0"
-        except (OSError, ValueError):
-            version = "0.0.0"
-    build_sha = git("rev-parse", "--short=7", "HEAD")
-    if build_sha and git("status", "--porcelain", "--untracked-files=no"):
-        build_sha += "-dirty"
+        version += "+dev"
 
 defines = [("EZOS_VERSION", env.StringifyMacro(version))]  # noqa: F821
 if build_sha:
     defines.append(("EZOS_BUILD_SHA", env.StringifyMacro(build_sha)))  # noqa: F821
-build_at = os.environ.get("EZOS_BUILD_AT", "").strip()
-if build_at:
+if len(build_at) == 20:
     defines.append(("EZOS_BUILD_AT", env.StringifyMacro(build_at)))  # noqa: F821
 env.Append(CPPDEFINES=defines)  # noqa: F821
-print(f"[build_version] {version}+{build_sha or 'unknown'}")
+print(f"[build_version] {version} sha={build_sha or 'unknown'} at={build_at or '-'}")
