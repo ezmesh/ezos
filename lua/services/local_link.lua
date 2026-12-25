@@ -36,6 +36,12 @@ local SWEEP_MS        = 5000
 local HELLO_MS        = 2000
 local OPEN_STEP_MS    = 150
 local CONNECT_MS      = 6000
+local HALF_OPEN_MS    = 10000   -- B forgets an OPEN that was never revealed
+local MAX_HALF_OPEN   = 8
+local MAX_SECRETS     = 8
+-- X25519 is a few ms of loop time; REVEALs from non-contacts are capped
+-- at this many per second.
+local REVEALS_PER_S   = 4
 local NEARBY_TTL_MS   = 15000
 local CTL_PING, CTL_CLOSE = 0, 1
 local CHANNELS = { 1, 6, 11, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13 }
@@ -51,6 +57,9 @@ local discoverable = {}     -- tag -> true (subset of holds)
 local sessions = {}         -- pub hex -> session (the confirmed one)
 local by_sid = {}           -- receive sid -> session (incl. unconfirmed)
 local pending = {}          -- pub hex -> outbound OPEN state
+local half_open = {}        -- pub hex -> {commit, nonce_b, mac, created} (we are B)
+local secret_cache = {}     -- pub hex -> {secret, used}; X25519 results, max 8
+local reveal_times = {}     -- millis() of recent REVEALs from non-contacts
 local nearby = {}           -- pub hex -> {name, mac, rssi, seen, flags}
 local apps = {}
 local subscribed = false
@@ -72,7 +81,7 @@ end
 
 local function wants_radio()
     return next(holds) ~= nil or next(sessions) ~= nil or next(pending) ~= nil
-        or next(by_sid) ~= nil
+        or next(by_sid) ~= nil or next(half_open) ~= nil
 end
 
 local on_rx
@@ -121,6 +130,9 @@ local function sweep()
     end
     for k, n in pairs(nearby) do
         if t - n.seen > NEARBY_TTL_MS then nearby[k] = nil end
+    end
+    for k, h in pairs(half_open) do
+        if t - h.created > HALF_OPEN_MS then half_open[k] = nil end
     end
     if wants_radio() then
         sweep_timer = ez.system.set_timer(SWEEP_MS, sweep)
@@ -177,6 +189,41 @@ local function confirm(s)
     end
     sessions[s.peer] = s
     ez.bus.post("local_link/open", { pub_key_hex = s.peer, code = s.code, role = s.role })
+    -- Initiator: the first authenticated frame from B completes connect().
+    local p = pending[s.peer]
+    if s.role == "a" and p and p.session == s then
+        pending[s.peer] = nil
+        if p.timer then ez.system.cancel_timer(p.timer) end
+        for _, cb in ipairs(p.cbs) do cb(s) end
+    end
+end
+
+-- X25519 shared secret for `pub`, cached for the few peers seen lately.
+local function shared_secret(pub)
+    local k = hex(pub)
+    local c = secret_cache[k]
+    if c then c.used = now(); return c.secret end
+    local secret = ez.mesh.calc_shared_secret(pub)
+    if not secret then return nil end
+    local n, oldest_k, oldest = 0, nil, nil
+    for ck, cv in pairs(secret_cache) do
+        n = n + 1
+        if not oldest or cv.used < oldest then oldest_k, oldest = ck, cv.used end
+    end
+    if n >= MAX_SECRETS and oldest_k then secret_cache[oldest_k] = nil end
+    secret_cache[k] = { secret = secret, used = now() }
+    return secret
+end
+
+local function reveal_allowed()
+    local t, kept = now(), {}
+    for _, at in ipairs(reveal_times) do
+        if t - at < 1000 then kept[#kept + 1] = at end
+    end
+    reveal_times = kept
+    if #kept >= REVEALS_PER_S then return false end
+    kept[#kept + 1] = t
+    return true
 end
 
 -- Frames queued in the WiFi driver each hold an internal-RAM buffer
@@ -213,50 +260,77 @@ local function handle_hello(f, mac, rssi)
     if fresh then ez.bus.post("local_link/nearby", { pub_key_hex = k }) end
 end
 
+-- Responder B, step 1: remember the commit and answer with nonce_b. No
+-- key agreement happens until A reveals its nonce.
 local function handle_open(f, mac)
     local o = W.parse_open(f)
     if not o or o.to ~= self_pub():sub(1, 4) then return end
     local k = hex(o.pub)
     if not is_contact(k) and not next(discoverable) then return end
-    -- An OPEN repeated while the initiator hops channels reuses its nonce;
-    -- answer each nonce once per second at most.
-    local unconfirmed, oldest = 0, nil
-    for _, s in pairs(by_sid) do
-        if s.peer == k and s.nonce_a == o.nonce_a and now() - s.created < 1000 then
-            return
+    local h = half_open[k]
+    if h and h.commit == o.commit then
+        -- OPEN repeated while the initiator hops channels: same answer,
+        -- at most once per 150 ms.
+        if now() - h.sent < 150 then return end
+    else
+        local n, oldest_k, oldest = 0, nil, nil
+        for hk, hv in pairs(half_open) do
+            n = n + 1
+            if not oldest or hv.created < oldest then oldest_k, oldest = hk, hv.created end
         end
-        if not s.confirmed then
-            unconfirmed = unconfirmed + 1
-            if not oldest or s.last < oldest.last then oldest = s end
-        end
+        if n >= MAX_HALF_OPEN and oldest_k then half_open[oldest_k] = nil end
+        h = { commit = o.commit, nonce_b = ez.crypto.random_bytes(16), created = now() }
+        half_open[k] = h
+        arm_sweep()
     end
-    -- Bound the work and memory an OPEN flood can cost.
-    if unconfirmed >= 8 and oldest then drop_session(oldest, "evicted") end
-    local secret = ez.mesh.calc_shared_secret(o.pub)
-    if not secret then return end
-    local nonce_b = ez.crypto.random_bytes(16)
-    local keys = W.derive(C, secret, o.nonce_a, nonce_b, o.pub, self_pub())
-    local s = new_session(o.pub, mac, "b", keys)
-    s.nonce_a, s.created = o.nonce_a, now()
-    ez.espnow.send(mac, W.accept(C, self_pub(), o.pub, o.nonce_a, nonce_b, keys))
-    -- The old session (if any) stays primary until the new one carries
-    -- a valid frame, so a replayed OPEN cannot cut a live link.
+    h.mac, h.sent = mac, now()
+    ez.espnow.send(mac, W.accept(self_pub(), o.pub, o.commit, h.nonce_b))
 end
 
+-- Initiator A, step 2: B chose nonce_b; derive the keys and reveal nonce_a.
 local function handle_accept(f, mac)
     local a = W.parse_accept(f)
     if not a or a.to ~= self_pub():sub(1, 4) then return end
     local k = hex(a.pub)
     local p = pending[k]
-    if not p or p.nonce_a ~= a.nonce_a then return end
-    local keys = W.derive(C, p.secret, a.nonce_a, a.nonce_b, self_pub(), a.pub)
-    if not W.check_confirm(C, keys, a.confirm) then return end
-    pending[k] = nil
-    if p.timer then ez.system.cancel_timer(p.timer) end
-    local s = new_session(a.pub, mac, "a", keys)
+    if not p or p.commit ~= a.commit or p.session then return end
+    local keys = W.derive(C, p.secret, p.nonce_a, a.nonce_b, self_pub(), a.pub)
+    local frame = W.reveal(C, self_pub(), a.pub, a.nonce_b, p.nonce_a, keys)
+    if not frame then return end
+    p.session = new_session(a.pub, mac, "a", keys)
+    -- Stay on this channel and repeat the REVEAL until B's ping arrives.
+    p.frame, p.mac, p.hop = frame, mac, false
+    ez.espnow.send(mac, frame)
+end
+
+-- Responder B, step 3: check the reveal against the commit, then the
+-- confirm tag, and ping A so it knows we hold our key.
+local function handle_reveal(f, mac)
+    local r = W.parse_reveal(f)
+    if not r or r.to ~= self_pub():sub(1, 4) then return end
+    local k = hex(r.pub)
+    local h = half_open[k]
+    if not h or h.nonce_b ~= r.nonce_b or W.commit(C, r.nonce_a) ~= h.commit then return end
+    if h.session then
+        -- A repeated the REVEAL: our ping was lost, send another.
+        if now() - h.sent >= 150 and by_sid[h.session.recv_sid] == h.session then
+            h.sent = now()
+            raw_send(h.session, string.char(0, CTL_PING))
+        end
+        return
+    end
+    if not is_contact(k) and not secret_cache[k] and not reveal_allowed() then return end
+    local secret = shared_secret(r.pub)
+    if not secret then return end
+    local keys = W.derive(C, secret, r.nonce_a, r.nonce_b, r.pub, self_pub())
+    if not W.check_confirm(C, keys, r.confirm) then return end
+    local s = new_session(r.pub, mac, "b", keys)
+    -- Kept until it ages out so a repeated REVEAL (lost ping) gets a new
+    -- ping. The old session (if any) is replaced only after the reveal
+    -- verified, so a replayed OPEN cannot cut a live link.
+    h.session, h.sent = s, now()
     confirm(s)
     raw_send(s, string.char(0, CTL_PING))
-    for _, cb in ipairs(p.cbs) do cb(s) end
 end
 
 local function handle_data(f, mac, rssi)
@@ -289,6 +363,7 @@ on_rx = function()
         elseif t == W.T_HELLO then handle_hello(f, mac, rssi)
         elseif t == W.T_OPEN then handle_open(f, mac)
         elseif t == W.T_ACCEPT then handle_accept(f, mac)
+        elseif t == W.T_REVEAL then handle_reveal(f, mac)
         end
     end
 end
@@ -359,33 +434,35 @@ function M.connect(pub_key_hex, cb, opts)
         return
     end
     local pub = ez.crypto.hex_to_bytes(pub_key_hex)
-    local secret = pub and #pub == 32 and ez.mesh.calc_shared_secret(pub)
+    local secret = pub and #pub == 32 and shared_secret(pub)
     if not secret then cb(nil, "no key"); return end
     if not ensure_radio() then cb(nil, "radio"); return end
+    local nonce_a = ez.crypto.random_bytes(16)
     local p = {
-        nonce_a = ez.crypto.random_bytes(16), secret = secret, cbs = { cb },
+        nonce_a = nonce_a, commit = W.commit(C, nonce_a), secret = secret, cbs = { cb },
         deadline = now() + ((opts and opts.timeout_ms) or CONNECT_MS), step = 0,
     }
     pending[pub_key_hex] = p
     arm_sweep()
-    local frame = W.open(self_pub(), pub, p.nonce_a)
+    p.frame = W.open(self_pub(), pub, p.commit)
     local st = ez.espnow.status()
-    local hop = not st.sta
+    p.hop = not st.sta
     local function tick()
         p.timer = nil
         if pending[pub_key_hex] ~= p then return end
         if now() >= p.deadline then
             pending[pub_key_hex] = nil
+            if p.session then drop_session(p.session, "timeout") end
             for _, f in ipairs(p.cbs) do f(nil, "no answer") end
             maybe_stop()
             return
         end
         p.step = p.step + 1
-        if hop then
+        if p.hop then
             ez.espnow.start(CHANNELS[(p.step - 1) % #CHANNELS + 1])
         end
         local n = nearby[pub_key_hex]
-        ez.espnow.send(n and n.mac or nil, frame)
+        ez.espnow.send(p.mac or (n and n.mac) or nil, p.frame)
         p.timer = ez.system.set_timer(OPEN_STEP_MS, tick)
     end
     tick()
