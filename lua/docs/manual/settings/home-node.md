@@ -140,3 +140,54 @@ The node can fetch an hourly forecast over its WiFi and pass it to
 paired devices on request; see Tools -> Weather. The owner sets the
 place (rounded to about 11 km) from the Weather screen or with
 `wx loc <lat> <lon>` on the node's USB console.
+
+## LAN log and send API
+
+The node can push the messages it can read to a server on your home
+network (a small script, Home Assistant, n8n), and that server can send
+messages back through the node. Both are off until the owner turns them
+on, and both only talk to private LAN addresses (10.x, 172.16-31.x,
+192.168.x). Set them up on the node's USB console or as owner admin
+commands. Tokens are stored on the node and never shown again.
+
+Channels on the node:
+
+- `chan` lists them. `chan add <name> <32 hex key>` adds a private
+  channel with the key your T-Deck uses; `chan add #name` uses the
+  MeshCore hashtag key. `chan del <name>` removes one. Public stays.
+
+Extra identities (up to 4): contacts of their own, for example a
+"logbot", hosted on the node. The node keeps their keys and never shows
+them.
+
+- `ident add <name>`, `ident del <name>`, `ident list`.
+- `ident advert <name> now` announces it once, so others can add it as
+  a contact. `ident advert <name> <minutes>` repeats that (30 or more;
+  0 turns it off, the default).
+- DMs to an identity are confirmed like any contact's.
+
+Logging:
+
+- `log url http://192.168.1.10:8000/log` and `log token <secret>`.
+- `log channels #mychan,#other` picks the channels to log. `*` means
+  every channel except Public; Public is only logged when named.
+- `log dms on` also logs DMs to the node and to its identities.
+- `log on` starts it; `log` shows the state. Messages wait in a small
+  queue (32) while the server is down; the oldest go first when it is
+  full.
+
+Each POST is a JSON list of messages with type, channel or identity,
+sender, text, time, signal and an id that is the same on every home
+node, so a server fed by two nodes can drop duplicates.
+
+Send API (HTTP port 5003):
+
+- `api token <secret>` (16 or more characters), `api channels #mychan`,
+  then `api on`. Public needs `api public on` as well as being listed.
+- `POST /send` with `{"identity": "logbot", "to": "<key prefix>",
+  "text": "..."}` or `{"identity": "logbot", "channel": "#mychan",
+  "text": "..."}` and the header `Authorization: Bearer <secret>`.
+- `GET /status` shows the queue depth.
+- Only the extra identities can send, never the node itself. Three
+  messages go out at once, then one every 10 seconds; more get "rate
+  limited". Text is cut at 160 bytes.

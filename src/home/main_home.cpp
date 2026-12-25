@@ -22,6 +22,9 @@
 #include "home_ota.h"
 #include "lan_link.h"
 #include "feeds.h"
+#include "idents.h"
+#include "lan_api.h"
+#include "lan_log.h"
 #include "mailbox.h"
 #include "spam_admin.h"
 
@@ -235,6 +238,9 @@ void setup() {
             mailbox::begin(mesh);
             homespam::begin();
             feeds::begin();
+            idents::begin(mesh);
+            lanlog::begin(mesh);
+            lanapi_srv::begin(mesh);
         } else {
             delete mesh;
             mesh = nullptr;
@@ -263,6 +269,9 @@ void loop() {
         mailbox::loop();
         homespam::loop();
         feeds::loop();
+        idents::loop();
+        lanlog::loop();
+        lanapi_srv::loop();
     }
 
     uint32_t now = millis();

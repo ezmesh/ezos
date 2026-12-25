@@ -15,6 +15,9 @@
 #include "home_ota.h"
 #include "home_config.h"
 #include "feeds.h"
+#include "idents.h"
+#include "lan_api.h"
+#include "lan_log.h"
 #include "mailbox.h"
 #include "spam_admin.h"
 
@@ -381,7 +384,11 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
     {
         String reply;
         bool ok = true;
-        if (homespam::handleCommand(cmd, args, owner, reply, ok)) {
+        if (homespam::handleCommand(cmd, args, owner, reply, ok) ||
+                lanlog::handleCommand(cmd, args, owner, reply, ok) ||
+                idents::handleCommand(cmd, args, owner, reply, ok) ||
+                lanapi_srv::handleCommand(cmd, args, owner, reply, ok) ||
+                companion::handleChanCommand(cmd, args, owner, reply, ok)) {
             text(reply);
             return ok ? ezadmin::kStOk : (reply == "owner only" ? ezadmin::kStDenied : ezadmin::kStErr);
         }
