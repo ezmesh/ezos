@@ -11,8 +11,9 @@
 // UART-style UUIDs 6E400001/2/3-B5A3-F393-E0A9-E50E24DCCA9E). Frames are
 // whole companion frames: one write from the app is one frame, one
 // notification to the app is one frame. Both characteristics require an
-// encrypted, authenticated (passkey) link; the passkey is random per
-// enable() and shown on screen. The stack only runs between enable() and
+// encrypted, authenticated (passkey) link. New phones pair only while
+// ez.ble.pair_window() is open; the passkey is random per attempt and
+// shown on screen. The stack only runs between enable() and
 // disable(). Bus events: `ble/state`, `ble/passkey`, `ble/pair_failed`,
 // `ble/rx`. Use services/ble_companion rather than this module directly.
 // @end
@@ -66,8 +67,9 @@ LUA_FUNCTION(l_ble_available) {
 // @lua ez.ble.status() -> table
 // @brief Link state, passkey, peer and counters
 // @return { enabled, state ("off"/"idle"/"advertising"/"connected"/"secured"),
-// passkey (6-digit string or nil), peer (address or nil), rx, tx, tx_drop,
-// rx_drop, connects }
+// passkey (6-digit string while a phone is pairing, else nil),
+// pair_window_s (seconds left in the pairing window, 0 = closed),
+// peer (address or nil), rx, tx, tx_drop, rx_drop, connects }
 // @example
 // local s = ez.ble.status(); print(s.state, s.passkey)
 // @end
@@ -83,6 +85,8 @@ LUA_FUNCTION(l_ble_status) {
         lua_pushstring(L, pk);
         lua_setfield(L, -2, "passkey");
     }
+    lua_pushinteger(L, (lua_Integer)((ble_link::pairWindowLeftMs() + 999) / 1000));
+    lua_setfield(L, -2, "pair_window_s");
     const char* peer = ble_link::peerAddr();
     if (peer && peer[0]) {
         lua_pushstring(L, peer);
@@ -156,6 +160,23 @@ LUA_FUNCTION(l_ble_forget) {
     return 1;
 }
 
+// @lua ez.ble.pair_window(seconds) -> nil
+// @brief Allow a new phone to pair for `seconds` (0 closes the window)
+// @description Outside the window only already bonded phones can connect.
+// Each pairing attempt shows a new random passkey (`ble/passkey`); three
+// failed attempts close the window early.
+// @param seconds 0..600
+// @example
+// ez.ble.pair_window(120)
+// @end
+LUA_FUNCTION(l_ble_pair_window) {
+    lua_Integer secs = luaL_checkinteger(L, 1);
+    if (secs < 0) secs = 0;
+    if (secs > 600) secs = 600;
+    ble_link::openPairWindow((uint32_t)secs * 1000);
+    return 0;
+}
+
 // @lua ez.ble.disconnect()
 // @brief Drop the current connection
 // @example
@@ -176,7 +197,8 @@ LUA_FUNCTION(l_ble_disconnect) {
 
 // @bus ble/pair_failed
 // @brief Pairing or encryption with the connected phone failed
-// @payload ""
+// @payload "" after a failed attempt, "closed" when a phone tried to pair
+// while the pairing window was closed
 
 // @bus ble/rx
 // @brief Frames from the app are waiting; drain with ez.ble.recv()
@@ -192,6 +214,7 @@ static const luaL_Reg ble_funcs[] = {
     {"bonds",      l_ble_bonds},
     {"forget",     l_ble_forget},
     {"disconnect", l_ble_disconnect},
+    {"pair_window", l_ble_pair_window},
     {nullptr, nullptr}
 };
 

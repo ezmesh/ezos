@@ -6,7 +6,10 @@
 // characteristic (6E400003, one frame per notification). Both need an
 // encrypted, MITM-authenticated link: the app pairs with the 6-digit
 // passkey shown on the T-Deck (we are DisplayOnly), and the bond is kept
-// in NVS by NimBLE (namespace "nimble_bond").
+// in NVS by NimBLE (namespace "nimble_bond"). New phones can pair only
+// while the user has opened the pairing window (openPairWindow); every
+// attempt gets a fresh random passkey and three failures close the window.
+// Bonded phones reconnect without it.
 //
 // The stack (NimBLE host + controller) only exists while enabled:
 // enable() initialises it, disable() deinitialises it, so a disabled
@@ -44,8 +47,13 @@ bool available();
 
 State state();
 const char* stateName();
-// Passkey for the current session (random per enable(), 6 digits).
+// Passkey of the pairing attempt in progress (6 digits), 0 when none or
+// the pairing window is closed.
 uint32_t passkey();
+// Open the pairing window for `ms` (0 closes it). Resets the failure count.
+void openPairWindow(uint32_t ms);
+// Milliseconds left in the pairing window, 0 when closed.
+uint32_t pairWindowLeftMs();
 // Address of the connected peer ("" when none), "AA:BB:..".
 const char* peerAddr();
 
