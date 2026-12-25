@@ -132,7 +132,7 @@ node_mod.register("wifi_forget_sheet", {
             if (n.sel or 1) == i then
                 dl.focus_box(d, bx, by, bw, bh, 2)
             else
-                dl.ring(d, bx, by, bw, bh, 2, dl.c("LINE"), dl.c("S1"), 1)
+                dl.control(d, bx, by, bw, bh, 2)
             end
             dl.font("title")
             local col = i == 2 and dl.c("RED") or dl.c("TEXT")

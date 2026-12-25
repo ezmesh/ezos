@@ -961,6 +961,18 @@ empty on the final lift; no `on_touch_up`). `map_view` uses it for
 two-finger pan and pinch zoom; the gesture math is the pure
 `lua/util/pinch.lua` (host test `tools/tests/pinch.lua`).
 
+Fullscreen screens have no back chevron: holding the top-left 32 px
+corner for `FS_BACK_HOLD_MS` acts as Backspace. The first touch on a
+pushed fullscreen screen also shows a hint-only back tab there for
+`FS_HINT_MS` (2 s; `touch_input.render_back_hint`, drawn by
+`ezui.screen`); the touch still reaches the screen. Opt out with
+`back_hint = false` in the screen def (bottom-sheet dialogs do).
+
+Unfocused buttons, text fields and dropdown headers draw through
+`dl.control()`, whose `CONTROL` token reaches 3:1 on INK/S1/S2 in both
+themes (issue #511, `tools/tests/theme_contrast.lua`). `LINE` stays the
+quieter row divider.
+
 `touch/tap` and `touch/long_press` are synthesised inside the bridge's
 `on_up`, which already returns early on wake events and while locked,
 but they still reach covered screens, so their subscribers (games,

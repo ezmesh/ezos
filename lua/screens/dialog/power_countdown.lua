@@ -10,7 +10,7 @@ local ui         = require("ezui")
 local screen_mod = require("ezui.screen")
 local sheet      = require("screens.dialog.sheet")
 
-local M = { title = "Battery empty", fullscreen = true, no_restore = true }
+local M = { title = "Battery empty", fullscreen = true, back_hint = false, no_restore = true }
 
 function M.initial_state(opts)
     opts = opts or {}

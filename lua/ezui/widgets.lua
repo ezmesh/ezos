@@ -354,7 +354,7 @@ node.register("button", {
             if focused then
                 dl.focus_box(d, x, y, w, h, 2)
             else
-                dl.ring(d, x, y, w, h, 2, dl.c("LINE"), dl.c("S1"), 1)
+                dl.control(d, x, y, w, h, 2)
             end
             if n.disabled then fg = dl.c("MUTED")
             elseif variant == "destructive" then fg = dl.c("RED")
@@ -439,7 +439,7 @@ node.register("text_input", {
         if focused then
             dl.focus_box(d, x, y, w, h, 2)
         else
-            dl.ring(d, x, y, w, h, 2, dl.c("LINE"), dl.c("S1"), 1)
+            dl.control(d, x, y, w, h, 2)
         end
 
         theme.set_font("ark12")
@@ -653,7 +653,7 @@ node.register("dropdown", {
         if focused then
             dl.focus_box(d, x, y, w, row_h, 2)
         else
-            dl.ring(d, x, y, w, row_h, 2, dl.c("LINE"), dl.c("S1"), 1)
+            dl.control(d, x, y, w, row_h, 2)
         end
         local label = (options[selected] or "")
         if type(label) == "table" then label = label.label or "" end

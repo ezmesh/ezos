@@ -25,6 +25,7 @@ local function dark_palette()
     local TEXT, MUTED = c565(0xE6F0EC), c565(0x97AAA4)
     local AMBER, RED = c565(0xFFB454), c565(0xFF7A6B)
     return {
+        CONTROL = c565(0x5F7379),
         INK = INK, S1 = S1, S2 = S2, LINE = LINE, MUTED = MUTED,
         AMBER = AMBER, RED = RED,
         BG = INK, SURFACE = S1, SURFACE_ALT = S2, BORDER = LINE,
@@ -45,12 +46,17 @@ end
 -- has no EDGE and keeps the design's borderless look.
 -- Every text token reaches 4.5:1 on INK, S1 and S2; tools/tests/
 -- theme_contrast.lua enforces the ratios.
+-- Both palettes define CONTROL, the 1 px edge of an unfocused button,
+-- field or dropdown (dl.control). It reaches 3:1 on INK, S1 and S2 (WCAG
+-- 1.4.11 for control boundaries, issue #511), so a control reads on a
+-- page or inside a card. LINE stays the quieter row divider.
 local function light_palette()
     local INK, S1, S2, LINE = c565(0xF4F7F6), c565(0xFFFFFF), c565(0xDDE5E2), c565(0x7F8E89)
     local TEXT, MUTED = c565(0x1A2428), c565(0x4A5A56)
     local AMBER, RED = c565(0x8F5500), c565(0xB02E22)
     return {
         EDGE = LINE,
+        CONTROL = c565(0x75847F),
         INK = INK, S1 = S1, S2 = S2, LINE = LINE, MUTED = MUTED,
         AMBER = AMBER, RED = RED,
         BG = INK, SURFACE = S1, SURFACE_ALT = S2, BORDER = LINE,
@@ -346,6 +352,7 @@ local function apply_high_contrast()
     palette.TEXT_SEC   = palette.TEXT
     palette.TEXT_MUTED = theme.ensure_contrast(palette.TEXT_MUTED, bg, 4.5)
     palette.BORDER     = theme.ensure_contrast(palette.BORDER, bg, 3)
+    palette.CONTROL    = theme.ensure_contrast(palette.CONTROL, bg, 4.5)
     palette.ACCENT     = theme.ensure_contrast(palette.ACCENT, bg, 4.5)
     -- Focused buttons draw BG-coloured text on ACCENT, so the same
     -- ratio covers that pairing. Text-input focus borders use ACCENT_DIM.

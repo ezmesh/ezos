@@ -11,7 +11,7 @@
 local ui    = require("ezui")
 local sheet = require("screens.dialog.sheet")
 
-local QS = { title = "Quick settings", fullscreen = true, no_restore = true }
+local QS = { title = "Quick settings", fullscreen = true, back_hint = false, no_restore = true }
 
 local GPS_LABELS = { "Off", "On demand", "Always on" }
 local GPS_VALUES = { "off", "demand", "always" }
