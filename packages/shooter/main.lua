@@ -1694,7 +1694,10 @@ function Game:build(_state)
     return { type = "shooter_view" }
 end
 
-function Game:on_enter()
+function Game:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress instead of starting a new one.
+    if resumed then return end
     mode = "menu"; game_state = "menu"
     status_text = ""
 end

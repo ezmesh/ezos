@@ -15,6 +15,7 @@ uint32_t getU32(const uint8_t* p) {
 }
 
 constexpr uint8_t kPayloadTxtMsg = 0x02;
+constexpr size_t kGroupOff = 14 + kMaxRaw;  // 269
 
 }  // namespace
 
@@ -33,6 +34,8 @@ bool Store::load() {
         e.id = getU32(hdr + 6);
         e.storedAt = getU32(hdr + 10);
         e.slot = (uint16_t)s;
+        e.group = 0;
+        if (!_b.read(s * kSlotLen + kGroupOff, &e.group, 1)) e.group = 0;
         if (has(e.id)) {
             freeSlot(e.slot);
             continue;
@@ -57,12 +60,27 @@ bool Store::freeSlot(uint16_t slot) {
     return _b.write(slot * kSlotLen, &z, 1);
 }
 
-bool Store::put(uint32_t id, uint32_t storedAt, const uint8_t* raw, size_t len) {
+bool Store::put(uint32_t id, uint32_t storedAt, const uint8_t* raw, size_t len, uint8_t group) {
     if (len == 0 || len > kMaxRaw || _slots == 0 || has(id)) return false;
-    // Pick a free slot, else overwrite the oldest entry.
     uint16_t slot = 0;
     bool found = false;
-    if (_index.size() < _slots) {
+    // A group at its quota recycles its own oldest entry (_index is
+    // oldest first).
+    if (_groupQuota > 0) {
+        size_t inGroup = 0;
+        for (const auto& e : _index) inGroup += e.group == group;
+        if (inGroup >= _groupQuota) {
+            for (auto it = _index.begin(); it != _index.end(); ++it) {
+                if (it->group != group) continue;
+                slot = it->slot;
+                _index.erase(it);
+                found = true;
+                break;
+            }
+        }
+    }
+    // Otherwise pick a free slot, else overwrite the oldest entry.
+    if (!found && _index.size() < _slots) {
         std::vector<bool> used(_slots, false);
         for (const auto& e : _index) used[e.slot] = true;
         for (size_t s = 0; s < _slots; s++) {
@@ -85,20 +103,22 @@ bool Store::put(uint32_t id, uint32_t storedAt, const uint8_t* raw, size_t len) 
     putU32(buf + 6, id);
     putU32(buf + 10, storedAt);
     memcpy(buf + 14, raw, len);
+    buf[kGroupOff] = group;
     // Write the body first and the state byte last, so a power cut
     // mid-write leaves a free slot rather than a valid-looking torn one.
     buf[0] = 0;
     if (!_b.write(slot * kSlotLen, buf, kSlotLen)) return false;
     uint8_t v = kStateValid;
     if (!_b.write(slot * kSlotLen, &v, 1)) return false;
-    _index.push_back({id, seq, storedAt, slot});
+    if (!_b.sync()) return false;
+    _index.push_back({id, seq, storedAt, slot, group});
     return true;
 }
 
 bool Store::remove(uint32_t id) {
     for (auto it = _index.begin(); it != _index.end(); ++it) {
         if (it->id != id) continue;
-        bool ok = freeSlot(it->slot);
+        bool ok = freeSlot(it->slot) && _b.sync();
         _index.erase(it);
         return ok;
     }
@@ -132,12 +152,14 @@ size_t Store::expire(uint32_t nowUnix, uint32_t maxAgeSec) {
             i++;
         }
     }
+    if (dropped) _b.sync();
     return dropped;
 }
 
 void Store::clear() {
     for (const auto& e : _index) freeSlot(e.slot);
     _index.clear();
+    _b.sync();
 }
 
 std::vector<Entry> Store::list() const { return _index; }

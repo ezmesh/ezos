@@ -249,11 +249,22 @@ function MyScreen:build(state)
     })
 end
 
-function MyScreen:on_enter()      -- screen becomes active
+function MyScreen:on_enter(resumed) -- pushed (false) or uncovered (true)
 function MyScreen:on_leave()      -- screen paused (another pushed on top)
 function MyScreen:on_exit()       -- screen popped off the stack
 function MyScreen:handle_key(key) -- input not handled by focused nodes
 ```
+
+Lifecycle contract (issue #439): `screen.push` calls `on_enter(false)`
+once; `screen.pop` calls `on_enter(true)` on the screen underneath every
+time something on top of it closes (dialog, Alt+M sheet, lockscreen,
+power countdown, child screen). Refresh the view on resume, but start
+timers and bus subscriptions only when `resumed` is false (or guard them
+on the handle), and free them in `on_exit`. A timer stopped in
+`on_leave` (games, Logs polling) is restarted on resume. Games keep the
+round in progress on resume. `tools/tests/screen_lifecycle.lua` checks
+timer and subscription counts across overlay push/pop for the screens
+that own them; add new ones there.
 
 ### Main loop
 
@@ -599,7 +610,8 @@ terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
 Settings -> Accessibility from anywhere; Shift+Alt+Q opens the quick
 settings sheet (`screens/dialog/quick_settings.lua`, also `q` on the
 Desktop), refused while the lockscreen is locked. Remote-injected keys pass
-the trackball/touch gates, which is the documented USB recovery path.
+the trackball/touch gates, which is the documented USB recovery path
+(on a locked device, `ez_remote.py --unlock` first).
 
 ### Top-bar Wi-Fi indicator
 
@@ -870,19 +882,29 @@ in the screensaver wake-event flow:
 - **`touch_input.is_locked()`** -- true while the global input lock is
   engaged (Shift+Alt+L).
 
-**Call both at the top of every direct `touch/*` subscriber:**
+- **`touch_input.is_top(inst)`** -- true when `inst` is the top screen.
+  The bus also delivers touch events to screens covered by a dialog or
+  menu sheet (issue #456).
+
+- **`touch_input.blocked(inst)`** -- `is_locked() or is_wake_event() or
+  not is_top(inst)`.
+
+**Call `blocked(self)` at the top of every direct `touch/*` subscriber
+on a screen, including `touch/tap` and `touch/long_press`:**
 
 ```lua
+local me = self
 ez.bus.subscribe("touch/down", function(_, data)
     local ti = require("ezui.touch_input")
-    if ti.is_locked() or ti.is_wake_event() then return end
+    if ti.blocked(me) then return end
     -- ... real handler
 end)
 ```
 
 Without these guards: a wake-tap on the desktop would launch an icon,
 a wake-tap in Paint would seed a stroke, a pocket touch with the device
-"locked" would still drive the screen's handler. The bus broadcasts to
+"locked" would still drive the screen's handler, and a tap on an Alt+M
+sheet over Paint would also paint underneath. The bus broadcasts to
 every subscriber, so the bridge can't suppress them on its own -- each
 direct subscriber has to opt in.
 
@@ -914,9 +936,10 @@ empty on the final lift; no `on_touch_up`). `map_view` uses it for
 two-finger pan and pinch zoom; the gesture math is the pure
 `lua/util/pinch.lua` (host test `tools/tests/pinch.lua`).
 
-`touch/tap` and `touch/long_press` subscribers (games, custom views)
-are **not** affected -- those are synthesised inside the bridge's
-`on_up`, which already returns early on wake events AND while locked.
+`touch/tap` and `touch/long_press` are synthesised inside the bridge's
+`on_up`, which already returns early on wake events and while locked,
+but they still reach covered screens, so their subscribers (games,
+custom views) need the `is_top` part of `blocked()`.
 
 ## Theming
 
@@ -1145,6 +1168,18 @@ cd tools/remote && pip install pyserial pillow
 | `--monitor` | Real-time log stream |
 | `-e "<lua>"` | Execute Lua, returns JSON |
 | `-f script.lua` | Execute Lua file |
+| `--lock-status` | Print `unlocked` / `locked:session` / `locked:identity` |
+| `--unlock` | Unlock over USB; PIN/passphrase from `$EZ_UNLOCK` or a prompt |
+
+**Locked devices.** While the session lockscreen or the identity lock is
+up, the device answers only PING, SCREEN_INFO and UNLOCK (USB and WiFi);
+everything else returns `Locked: unlock first`. The gate starts closed
+at boot whenever `lock_mode` is set, before Lua runs. Unlock with
+`EZ_UNLOCK=... python ez_remote.py /dev/ttyACM0 --unlock`: it takes the
+same path and retry backoff as typing on the device (session lock first,
+then the identity passphrase screen, which replies `pending` and unlocks
+a second later). UNLOCK is refused over WiFi. Devices without a lock
+configured behave as before.
 | `--ip <addr>` | Use the paired WiFi remote instead of a serial port (see below) |
 
 ### Picking a capture mode
@@ -1210,6 +1245,7 @@ python ez_remote.py /dev/ttyACM0 -e \
 | `0x09` | WRITE_FILE | `[path_len:2][path][data]` |
 | `0x0A` | READ_FILE | `[path_len:2][path][offset:4][length:4]` |
 | `0x0B` | WRITE_AT | `[path_len:2][path][offset:4][data]` |
+| `0x0C` | UNLOCK | secret (empty = status only); USB only |
 
 ### Remote control over WiFi (issue #320)
 
@@ -1228,8 +1264,11 @@ harness), pairing with `--pair`, host key `~/.config/ezremote/key.json`
   Ed25519 pubkeys and 16-byte nonces; keys = SHA-256("ezremote-v1" ||
   MeshCore ECDH || pubs || nonces), split c2s / s2c; then AES-128-GCM
   records, nonce = direction || per-direction counter, AAD = length.
-  The decrypted stream is the USB byte stream. Pairing: sealed "PAIR",
-  6-digit `confirmCode()` accepted on the device, reply "OK" / "NO".
+  The decrypted stream is the USB byte stream. Pairing is
+  commit-then-reveal: in pair mode the HELLO client nonce is
+  `pairCommit(reveal)`, the first sealed record is "PAIR" || reveal, and
+  the 6-digit `confirmCode()` covers both pubs, the server nonce and the
+  reveal; accepted on the device, reply "OK" / "NO".
 - Device: `src/remote/wifi_remote.{h,cpp}`, all on the loop task,
   serviced from `RemoteControl::update()`. WiFi requests have their own
   parser and payload buffer; `sendResponse()` goes to the session while
@@ -1406,8 +1445,12 @@ Pushes to `main` / `test` trigger `.github/workflows/main-artifacts.yml`
   and, on main, `RELEASE_PUSH_KEY`): fails if the signing secret is
   missing, signs the manifest, validates the full asset set with
   `tools/ota/verify_release.py` (sizes, hashes, URLs, signature against
-  `kOtaSigningPubkey`), then on main pushes the release commit + tag with
-  `git push --atomic` over the deploy key. Finally it moves the
+  `kOtaSigningPubkey`), then on main checks the release commit with
+  `tools/ota/check_release_commit.sh` (single parent = the triggering
+  commit; only `CHANGELOG.md`, `changelog/*.json` and the version field
+  of `package.json` / `package-lock.json` may change) and pushes it + the
+  tag with `git push --atomic` over the deploy key. Its Python deps come
+  from the hash-pinned `tools/ota/requirements-publish.txt`. Finally it moves the
   `rolling-*` tag and updates the existing GitHub Release in place with
   `gh release upload --clobber` (binaries first, manifest + signature
   last) instead of deleting and recreating it.
@@ -1436,8 +1479,15 @@ On-device update (`lua/screens/settings/firmware_update.lua`): user
 picks `main` / `test`, screen fetches `manifest.json` and
 `manifest.json.sig`, calls `ez.crypto.ed25519_verify` against the
 embedded `kOtaSigningPubkey` (`src/ota_pubkey.cpp`), and only on valid
-signature passes `full_z_url`, `full_z_size`, `full_z_sha256`,
-`full_size` and `full_sha256` into `ez.ota.apply_full_url{...}`.
+signature passes the raw manifest + signature into
+`ez.ota.apply_full_url`, which verifies them again in C++ and reads
+`full_z_url` / sizes / hashes from the signed bytes. It refuses a
+manifest whose `built_at` is older than `ez.ota.version_floor()` (newest
+build marked valid on this device, NVS `ota/floor`) unless
+`allow_downgrade` is passed after the user confirms. The manifest also
+carries `versions_sha256` (the What's new screen only renders a
+`versions.json` that matches) and `packages` (`id -> sha256` of each
+release `.ezpkg`).
 Devices download `firmware-full.bin.zz`, a zlib stream (level 9, 32 KB
 window) of `firmware-full.bin` made by `tools/ota/compress_image.py`;
 `full_z_*` describe the download, `full_size` / `full_sha256` the inflated
@@ -1451,8 +1501,15 @@ it with identical data. Without a snapshot (or if the server answers 200)
 it starts again from byte 0. `firmware-full.bin` and `firmware.bin` stay
 published for the web console and manual flashing. After verifying, it
 compares the
-image's bootloader (0x0) and partition table (0x8000) with flash. If
-both match it switches the boot slot via direct otadata write. If
+image's bootloader (0x0) and partition table (0x8000) with flash. After
+the stream hashes match it re-reads the app from flash and hashes the
+whole image again (a resumed download rewrites part of it without an
+erase). If both system regions match it switches the boot slot via direct
+otadata write, with the entry state `ESP_OTA_IMG_NEW` so the bootloader's
+rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`) applies: the new image
+boots as PENDING_VERIFY, `boot.lua` calls `ez.ota.mark_valid()` 5 s after
+boot, and an image that resets before that is marked ABORTED and the
+previous slot boots. If
 either differs it stops with an `ota/progress` `phase = "confirm"`
 event (`bootloader_differs`, `partitions_differ`) and keeps those
 regions in PSRAM; the screen then calls
@@ -1861,17 +1918,21 @@ Fast authenticated exchange between nearby ezOS devices; #260
   Frames are unauthenticated at this layer.
 - Wire + keys: `lua/util/local_link_wire.lua` (pure, host test
   `tools/tests/local_link.lua`). HELLO (beacon, display only), OPEN /
-  ACCEPT (nonces, ACCEPT carries a GCM key-confirm tag), DATA
-  `[EN\1][4][sid:4][seq:4][ct][tag]`. Keys = SHA-256 over the MeshCore
+  ACCEPT / REVEAL (commit-then-reveal: OPEN carries a commit to
+  nonce_a, ACCEPT nonce_b, REVEAL nonce_a plus a GCM key-confirm tag
+  under k_ab; B answers with a DATA ping), DATA
+  `[EN\2][4][sid:4][seq:4][ct][tag]`. Keys = SHA-256 over the MeshCore
   X25519 secret + both nonces + both pubkeys, per direction; 64-frame
   replay window; 6-digit code for first contact.
 - `services/local_link`: `hold(tag, {discoverable})` / `release(tag)`,
   `connect(pub, cb)` (hops channels 1..13 when not STA-connected),
   `send(pub, app, bytes)`, `register_app(id, fn)`, `nearby()`. Radio on
-  only while a hold, pending OPEN or session exists (sessions idle out
-  after 60 s; 5 s sweep timer only then). OPENs answered for contacts,
-  or anyone while a discoverable hold exists. A new session becomes the
-  peer's primary only after its first valid frame. `wifi_power` treats
+  only while a hold, pending OPEN, half-open handshake or session exists
+  (sessions idle out after 60 s; 5 s sweep timer only then). OPENs
+  answered for contacts, or anyone while a discoverable hold exists; an
+  OPEN costs no crypto, REVEALs from non-contacts are capped at 4/s and
+  X25519 results are cached for 8 peers. A new session becomes the
+  peer's primary only after it authenticated. `wifi_power` treats
   an active ESP-NOW as busy. Apps: 1 Nearby cards, 2 files, 3 PTT.
 - `services/local_files`: app 2, streams from storage in 1432-byte
   chunks, window 24, cumulative ACK every 8, go-back on 800 ms stall,
@@ -1893,8 +1954,11 @@ The official MeshCore phone apps connect over BLE as to a stock companion.
   frame in, one notification = one frame out (<= 172 B, sent >= 60 ms
   apart from `pump()` on the loop task, as upstream). Both
   characteristics need an encrypted MITM link: we are DisplayOnly with a
-  random 6-digit passkey per enable(); SC + bonding, bonds in NVS
-  namespace `nimble_bond`; repeat pairing deletes our old bond. Advertises
+  random 6-digit passkey per pairing attempt, and new pairings only while
+  `ez.ble.pair_window(s)` is open (Settings > Bluetooth "Pair a new
+  phone", 120 s; 3 failures close it); SC + bonding, bonds in NVS
+  namespace `nimble_bond`; repeat pairing deletes our old bond only
+  while the window is open. Advertises
   the service UUID, name `MeshCore-<node name>` in the scan response,
   400-500 ms interval. Host-task callbacks only fill PSRAM rings / flags;
   `ble_link::pump()` (main loop, after `wifiUdpPump()`) posts `ble/state`,
@@ -1990,10 +2054,14 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
 - Never act on ADVERT fields from `mesh/packet`. Use
   `mesh/node_discovered` / `ez.mesh.get_nodes()` and require
   `sig_valid == true` before changing persistent state (contact renames,
-  DM retroactive decrypt). Unsigned ADVERTs still create nodes
-  (`sig_valid = false`) but cannot rewrite a node whose pubkey is known
-  and signed, or swap its pubkey. `sigValid` is not persisted by the
-  Node Store, so restored nodes read false until they re-advertise.
+  DM retroactive decrypt). The node table (`src/mesh/node_table.h`) is
+  keyed on the full pubkey, never the 1-byte path hash. Unsigned ADVERTs
+  still create nodes (`sig_valid = false`) but cannot change a signed
+  entry and, when the table is full, displace only unsigned entries. A
+  signed ADVERT for a known signed key is accepted only with a newer
+  timestamp, so recorded ADVERTs cannot roll a node back. Forged ADVERTs
+  are not repeated, and only the 32 signed app-data bytes are parsed.
+  `sigValid` is persisted by the Node Store (flags bit 2).
 - Subscriber inventory: `mesh/packet` -> `services.direct_messages`,
   `services.mesh_req`, `screens/tools/packet_sniffer`.
   `mesh/node_discovered` -> `services.contacts` (gated on `sig_valid`),
@@ -2206,7 +2274,9 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   [advertTimestamp:4 LE][lastSeenUnix:4 LE]
   [pubKey:32 if flags&0x01]
   [lat:f32 LE][lon:f32 LE if flags&0x02]
-  [name:nameLen]`. Flags: bit 0 = `hasPublicKey`, bit 1 = `hasLocation`.
+  [name:nameLen]`. Flags: bit 0 = `hasPublicKey`, bit 1 = `hasLocation`,
+  bit 2 = `sigValid` (ignored by older firmware, so no version bump).
+  Signed entries are kept ahead of unsigned ones when truncating.
 - Caps: 128 entries on SD, 64 on NVS. On overflow at save time,
   oldest-by-`lastSeen` (local millis() observation time) entries are
   evicted from the *written* set (the in-memory vector is left
@@ -2314,6 +2384,9 @@ console install and peer sharing are later phases of #206.
   `engine.*` surface packages may use is removed or changes
   incompatibly. Install refuses `api > PKG_API`; launch marks
   `api < PKG_API - SUPPORT_WINDOW` as "needs update".
+- Integrity at load: the registry record keeps each file's sha256
+  (`files`), and the `pkg.*` searcher re-hashes every file it loads
+  against it, so an SD install edited after install is refused.
 - Loading: `require("pkg.<id>")` loads the manifest entry,
   `require("pkg.<id>.a.b")` loads `<install dir>/a/b.lua` (source,
   mode `"t"`). Menu entries use `mod = "pkg:<id>"` and go through
@@ -2498,9 +2571,12 @@ and repeat-text detection (new timestamps give new ciphertext).
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
 `wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).
 WiFi credentials live in NVS namespace `ezhome` and are never echoed.
-Once WiFi is up the node syncs NTP and serves the upstream MeshCore
-companion protocol on TCP 5000 (`src/home/companion.cpp`, `meshcli -t
-<ip>`); the file header lists the supported command subset. Frame codes
+Once WiFi is up the node syncs NTP and, when enabled (`companion on`,
+NVS `companion`, default off: the protocol is unauthenticated), serves
+the upstream MeshCore companion protocol on TCP 5000 to private LAN
+addresses (`src/home/companion.cpp`, `meshcli -t <ip>`); once the clock
+is valid a client's SET_DEVICE_TIME may move it by at most 5 minutes.
+The file header lists the supported command subset. Frame codes
 and encoders come from `src/mesh/companion_proto.h`, shared with the
 T-Deck BLE companion. Contacts are
 the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
@@ -2544,7 +2620,9 @@ is empty (last hop), and our own sends go to peers; LAN packets enter `MeshCore:
 share the seen-table, never go back to the LAN, and their FLOOD repeat
 waits 0.8-1.6 s in a `relay::DelayedTxQueue` that drops it if the packet
 is heard over RF first (`src/mesh/relay_logic.h`). Per-peer token-bucket
-rate caps both ways. Link frame types 3/4 (`MBOX_PUT` / `MBOX_DEL`)
+rate caps both ways. Only a HELLO moves a peer to a new address; each
+peer's highest accepted sequence number is saved to NVS `link_rp` every
+30 s and restored at boot as a replay floor. Link frame types 3/4 (`MBOX_PUT` / `MBOX_DEL`)
 share mailbox entries. Not yet: owner-signed peer keys (trust is still
 the shared secret).
 
@@ -2563,10 +2641,17 @@ nonces; replay protection is a per-admin counter persisted in the NVS
 blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). A stale counter
 gets `kStReplay` with the node's last counter so clients resync.
 Pairing: a `PAIR_REQ` (full pubkey) is considered when unpaired or while
-the pairing window is open (UART `pair` or PRG button GPIO0, 120 s); it
-becomes pending with a 6-digit code (`confirmCode()`) shown on the OLED
-and accepted only on the node (PRG / `pair ok`). First key = owner
-(unpair, `admin add|del`, mailbox), later keys = admins. Settings shared
+the pairing window is open (UART `pair` or PRG button GPIO0, 120 s). It
+is commit-then-reveal (`admin_proto.h`): "pair c <commit>" makes it
+pending and returns a fresh node nonce, "pair r <nonce>" opens the
+commit, and only then is the 6-digit code (`confirmCode()` over both
+pubs and both nonces) shown on the OLED and accepted on the node (PRG /
+`pair ok`). A bare "pair" from a listed key still answers its role.
+Unauthenticated requests share a token bucket before any X25519, and
+admin session keys are cached. First key = owner
+(unpair, `admin add|del`, mailbox, `name`, `link`, `rfmute`, `txpower`,
+`reboot`, `companion`), later keys = admins. A request runs only after
+its counter is saved. Settings shared
 with the UART live in `homecfg::set*()` (NVS `txpower`, `repeat`,
 `rfmute`). Host CLI: `tools/home/ezhome.py` (own key file
 `~/.config/ezhome/key.json`, pair / status / cmd / collect / discover).
@@ -2593,10 +2678,12 @@ first-seen packet (RF or LAN, before DIRECT relaying). While the owner
 is away it keeps TXT_MSG packets with `dest_hash == owner[0]` and
 `src_hash` in the 256-bit contact bitmap (NVS `mb_contacts`, set by
 `contacts <64 hex>`). LittleFS `/mbox.dat`: 512 fixed 272-byte slots,
-oldest overwritten, 7-day max age, id = first 4 bytes of SHA-256 over
+oldest overwritten, at most 64 per `src_hash` (byte 269 of a slot; a
+sender at its quota recycles its own oldest), one flush per operation, 7-day max age, id = first 4 bytes of SHA-256 over
 the payload (same on every node, used for dedup and peer deletes).
 Away = explicit `away`, not heard since boot, or 15 min without an
-owner admin command / ADVERT. `collect [n]` body: `[remaining:2 LE]
+owner admin command / signed, newer owner ADVERT (checked in the hook,
+which runs before the mesh's own signature check). `collect [n]` body: `[remaining:2 LE]
 [n:1]` then `[id:4 BE][age_s:4 LE][len:1][raw]`; `ack <id hex>...`
 deletes and tells LAN peers. The T-Deck posts collected packets on
 `mesh/packet` (`from_mailbox = true`), so `direct_messages` decrypts

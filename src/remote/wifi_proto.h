@@ -34,9 +34,15 @@
 // the USB remote byte stream ([CMD:1][LEN:2][PAYLOAD] requests,
 // [STATUS:1][LEN:4][DATA] responses). Record boundaries carry no meaning.
 //
-// Pair mode: the host's first sealed record is "PAIR" (proves it holds
-// the private key). Both sides show confirmCode(); the user accepts on
-// the device, which answers "OK" (host stored) or "NO" and closes.
+// Pair mode: the client nonce in HELLO is a commitment,
+// pairCommit(reveal), to 16 random bytes the host keeps back. The host's
+// first sealed record is "PAIR" || reveal (proves it holds the private key
+// and opens the commitment). Both sides show
+// confirmCode(device pub, host pub, server nonce, reveal); the user
+// accepts on the device, which answers "OK" (host stored) or "NO" and
+// closes. The host commits before it sees the server nonce and the
+// device picks the server nonce before it sees the reveal, so neither
+// side, nor anyone relaying between them, can choose the code.
 #pragma once
 
 #include <cstddef>
@@ -97,9 +103,14 @@ bool deriveKeys(const Crypto& c, const uint8_t shared[32], const uint8_t hostPub
                 const uint8_t devPub[32], const uint8_t clientNonce[kNonceLen],
                 const uint8_t serverNonce[kNonceLen], SessionKeys& out);
 
+// Pair-mode commitment: SHA-256("ezremote-pair-c1" || reveal)[0..16].
+bool pairCommit(const Crypto& c, const uint8_t reveal[kNonceLen], uint8_t out[kNonceLen]);
+
 // 6-digit pairing code: big-endian first 4 bytes of
-// SHA-256("ezremote-pair-v1" || device pub || host pub) mod 1000000.
-uint32_t confirmCode(const Crypto& c, const uint8_t devPub[32], const uint8_t hostPub[32]);
+// SHA-256("ezremote-pair-v2" || device pub || host pub || server nonce ||
+// reveal) mod 1000000.
+uint32_t confirmCode(const Crypto& c, const uint8_t devPub[32], const uint8_t hostPub[32],
+                     const uint8_t serverNonce[kNonceLen], const uint8_t reveal[kNonceLen]);
 
 // Reassembles [len:2][body] records from a byte stream.
 class RecordReader {

@@ -90,7 +90,14 @@ volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 volatile bool s_subscribed = false;
 uint16_t s_txHandle = 0;
 uint8_t s_ownAddrType = 0;
-uint32_t s_passkey = 0;
+uint32_t s_passkey = 0;  // passkey of the pairing in progress, 0 = none
+// New phones may pair only while the user has the pairing window open
+// (millis deadline, 0 = closed). Bonded phones reconnect at any time.
+volatile uint32_t s_pairUntil = 0;
+volatile uint8_t s_pairFailures = 0;
+// Failed attempts in one window before it closes: every wrong guess at a
+// passkey is a fresh random passkey, and this caps how many guesses fit.
+constexpr uint8_t kMaxPairFailures = 3;
 char s_name[48] = {};
 char s_peer[18] = {};
 uint32_t s_lastTx = 0;
@@ -101,8 +108,14 @@ Stats s_stats = {};
 constexpr uint8_t EVT_STATE = 0x01;
 constexpr uint8_t EVT_PASSKEY = 0x02;
 constexpr uint8_t EVT_PAIR_FAIL = 0x04;
+constexpr uint8_t EVT_PAIR_CLOSED = 0x08;  // a phone tried to pair outside the window
 volatile uint8_t s_events = 0;
 bool s_rxPosted = false;
+
+bool pairWindowOpenNow() {
+    uint32_t until = s_pairUntil;
+    return until != 0 && (int32_t)(until - millis()) > 0;
+}
 
 void raise(uint8_t evt) {
     portENTER_CRITICAL(&s_mux);
@@ -217,9 +230,17 @@ int gapEvent(struct ble_gap_event* event, void*) {
                 ble_gap_conn_desc desc;
                 if (ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0) {
                     fmtAddr(desc.peer_id_addr, s_peer);
-                    if (desc.sec_state.authenticated) setState(State::Secured);
+                    if (desc.sec_state.authenticated) {
+                        // A completed pairing ends the window; a bonded
+                        // reconnect leaves it as it was.
+                        if (s_passkey) s_pairUntil = 0;
+                        s_passkey = 0;
+                        setState(State::Secured);
+                    }
                 }
             } else {
+                s_passkey = 0;
+                if (++s_pairFailures >= kMaxPairFailures) s_pairUntil = 0;
                 raise(EVT_PAIR_FAIL);
             }
             return 0;
@@ -229,7 +250,16 @@ int gapEvent(struct ble_gap_event* event, void*) {
             }
             return 0;
         case BLE_GAP_EVENT_PASSKEY_ACTION:
+            if (!pairWindowOpenNow()) {
+                // Pairing a new phone needs the window opened on the device.
+                ble_gap_terminate(event->passkey.conn_handle, BLE_ERR_AUTH_FAIL);
+                raise(EVT_PAIR_CLOSED);
+                return 0;
+            }
             if (event->passkey.params.action == BLE_SM_IOACT_DISP) {
+                // Fresh passkey for every attempt, so a failed attempt
+                // tells the other side nothing about the next one.
+                s_passkey = 100000 + esp_random() % 900000;
                 ble_sm_io io = {};
                 io.action = BLE_SM_IOACT_DISP;
                 io.passkey = s_passkey;
@@ -238,8 +268,10 @@ int gapEvent(struct ble_gap_event* event, void*) {
             }
             return 0;
         case BLE_GAP_EVENT_REPEAT_PAIRING: {
-            // The phone forgot its bond but we still have ours: drop ours
-            // and let it pair again (it still needs the passkey).
+            // The phone forgot its bond but we still have ours. Only while
+            // the pairing window is open is ours dropped so it can pair
+            // again; otherwise an unauthenticated request could erase it.
+            if (!pairWindowOpenNow()) return BLE_GAP_REPEAT_PAIRING_IGNORE;
             ble_gap_conn_desc desc;
             if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
                 ble_store_util_delete_peer(&desc.peer_id_addr);
@@ -354,9 +386,10 @@ bool enable(const char* name, const char** err, size_t minFree) {
     ble_att_set_preferred_mtu(kMaxFrame + 3);
     ble_store_config_init();
 
-    // Random passkey per session, as upstream companion firmware does on
-    // devices with a display.
-    s_passkey = 100000 + esp_random() % 900000;
+    // The passkey is drawn per pairing attempt (PASSKEY_ACTION); pairing
+    // stays closed until openPairWindow().
+    s_passkey = 0;
+    s_pairUntil = 0;
     ringClear(s_rx);
     ringClear(s_tx);
     s_rxPosted = false;
@@ -412,7 +445,23 @@ const char* stateName() {
     }
 }
 
-uint32_t passkey() { return s_enabled ? s_passkey : 0; }
+uint32_t passkey() { return s_enabled && pairWindowOpenNow() ? s_passkey : 0; }
+
+void openPairWindow(uint32_t ms) {
+    s_pairFailures = 0;
+    if (ms == 0) {
+        s_pairUntil = 0;
+        s_passkey = 0;
+        return;
+    }
+    uint32_t until = millis() + ms;
+    s_pairUntil = until ? until : 1;
+}
+
+uint32_t pairWindowLeftMs() {
+    if (!s_enabled || !pairWindowOpenNow()) return 0;
+    return s_pairUntil - millis();
+}
 const char* peerAddr() { return s_peer; }
 
 bool send(const uint8_t* data, size_t len) {
@@ -483,6 +532,7 @@ void pump() {
         MessageBus::instance().post("ble/passkey", pk);
     }
     if (evts & EVT_PAIR_FAIL) MessageBus::instance().post("ble/pair_failed", "");
+    if (evts & EVT_PAIR_CLOSED) MessageBus::instance().post("ble/pair_failed", "closed");
     if (!s_enabled) return;
 
     if (!s_rxPosted && s_rx.head != s_rx.tail) {

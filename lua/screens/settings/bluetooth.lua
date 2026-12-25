@@ -9,6 +9,10 @@ local svc    = require("services.ble_companion")
 
 local Bluetooth = { title = "Bluetooth" }
 
+-- How long "Pair a new phone" (and switching Bluetooth on here) lets a
+-- new phone pair. Outside it only bonded phones can connect.
+local PAIR_WINDOW_S = 120
+
 local STATE_LABEL = {
     off = "Off",
     idle = "Starting",
@@ -46,10 +50,18 @@ function Bluetooth:on_enter()
         self._subs = {
             ez.bus.subscribe("ble/state", cb),
             ez.bus.subscribe("ble/passkey", cb),
-            ez.bus.subscribe("ble/pair_failed", function()
-                self:_refresh({ message = "Pairing failed. Try again from the phone." })
+            ez.bus.subscribe("ble/pair_failed", function(_, why)
+                self:_refresh({ message = why == "closed"
+                    and "A phone tried to pair. Choose \"Pair a new phone\" first."
+                    or "Pairing failed. Try again from the phone." })
             end),
         }
+    end
+    -- Redraw once a second while the pairing window counts down.
+    if not self._tick then
+        self._tick = ez.system.set_interval(1000, function()
+            if self._alive and (ez.ble.status().pair_window_s or 0) > 0 then self:_refresh() end
+        end)
     end
     self:_refresh()
 end
@@ -60,6 +72,7 @@ end
 
 function Bluetooth:on_exit()
     self._alive = false
+    if self._tick then ez.system.cancel_timer(self._tick); self._tick = nil end
     for _, id in ipairs(self._subs or {}) do ez.bus.unsubscribe(id) end
     self._subs = nil
 end
@@ -81,6 +94,7 @@ function Bluetooth:build(state)
         ui.toggle("Bluetooth (MeshCore app)", state.on, {
             on_change = function(val)
                 local ok, err = svc.set_enabled(val)
+                if ok and val then ez.ble.pair_window(PAIR_WINDOW_S) end
                 local msg = nil
                 if not ok and err == "restart" then
                     msg = "Restart to turn Bluetooth on."
@@ -103,13 +117,26 @@ function Bluetooth:build(state)
     end
     if state.message then c[#c + 1] = note(state.message, "AMBER") end
 
-    if st.enabled and st.passkey and st.state ~= "secured" then
-        c[#c + 1] = heading("Pairing code")
-        c[#c + 1] = ui.padding({ 2, 8, 6, 8 },
-            ui.text_widget(st.passkey, { color = "TEXT", font = "ark16" }))
-        c[#c + 1] = note("In the MeshCore app, connect to \"MeshCore-"
-            .. (ez.mesh.get_node_name() or "") .. "\" and enter this code. "
-            .. "It changes every time Bluetooth is turned on.")
+    if st.enabled and (st.pair_window_s or 0) > 0 then
+        c[#c + 1] = heading("Pairing open (" .. st.pair_window_s .. " s)")
+        if st.passkey and st.state ~= "secured" then
+            c[#c + 1] = ui.padding({ 2, 8, 6, 8 },
+                ui.text_widget(st.passkey, { color = "TEXT", font = "ark16" }))
+            c[#c + 1] = note("Enter this code in the MeshCore app. Each attempt gets a new code.")
+        else
+            c[#c + 1] = note("In the MeshCore app, connect to \"MeshCore-"
+                .. (ez.mesh.get_node_name() or "") .. "\". The code appears here.")
+        end
+        c[#c + 1] = ui.list_item({ title = "Stop pairing", on_press = function()
+            ez.ble.pair_window(0)
+            self:_refresh()
+        end })
+    elseif st.enabled then
+        c[#c + 1] = ui.list_item({ title = "Pair a new phone",
+            subtitle = "Allow pairing for 2 minutes", on_press = function()
+                ez.ble.pair_window(PAIR_WINDOW_S)
+                self:_refresh({ message = false })
+            end })
     end
     if st.state == "secured" then
         c[#c + 1] = note("Messages waiting for the app: " .. state.queued)

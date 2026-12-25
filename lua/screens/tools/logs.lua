@@ -3,7 +3,8 @@
 -- Reads the persistent log files maintained by services.log_persist
 -- (/fs/logs/system.log + system.log.old) and renders the tail in a
 -- scrollable viewport. Polls every POLL_MS so live activity appears
--- without the user having to leave and re-enter the screen.
+-- without the user having to leave and re-enter the screen. A poll
+-- only rereads the files when log_persist.signature() changed.
 --
 -- Keys:
 --   trackball UP/DOWN     -- scroll one line
@@ -37,15 +38,18 @@ local function persist()
     return require("services.log_persist")
 end
 
+-- Full reload: the last MAX_LINES lines plus whether the final line is
+-- still unterminated (its rest arrives with the next append).
 local function load_lines()
-    local svc = persist()
-    if svc.flush then svc.flush() end
-    local body = svc.read_tail(MAX_LINES) or ""
+    local body, open_tail = persist().read_tail(MAX_LINES)
+    body = body or ""
     local lines = {}
-    for line in (body .. "\n"):gmatch("([^\n]*)\n") do
-        lines[#lines + 1] = line
+    if body ~= "" then
+        for line in (body .. "\n"):gmatch("([^\n]*)\n") do
+            lines[#lines + 1] = line
+        end
     end
-    return lines
+    return lines, open_tail
 end
 
 -- Same colour rules as the shell's logs command -- session markers
@@ -182,17 +186,22 @@ function Logs.initial_state()
     }
 end
 
-function Logs:on_enter()
+function Logs:on_enter(resumed)
     self._view = self._view or { type = "log_view", grow = 1 }
     -- The on_key handler on the node delegates back here; cache the
     -- screen reference on the node so it can call _scroll_by without
     -- chasing a global lookup.
     self._view._screen = self
-    self:_refresh()
+    self:_refresh(true)
     local me = self
-    self._timer = ez.system.set_interval(POLL_MS, function()
-        me:_refresh()
-    end)
+    -- The poll timer is stopped in on_leave and restarted here on every
+    -- show; the touch subscriptions are made once and live until on_exit.
+    if not self._timer then
+        self._timer = ez.system.set_interval(POLL_MS, function()
+            me:_refresh()
+        end)
+    end
+    if self._touch_subs then return end
 
     -- Touch drag: convert vertical finger motion within the log
     -- viewport into line-count scrolls. We bus-subscribe rather
@@ -206,7 +215,7 @@ function Logs:on_enter()
         function(_, d)
             if type(d) ~= "table" then return end
             local ti = require("ezui.touch_input")
-            if ti.is_locked() or ti.is_wake_event() then return end
+            if ti.blocked(me) then return end
             local v = me._view
             if not v._x then return end  -- not laid out yet
             -- Reject touches that started in the title bar so back-
@@ -224,7 +233,7 @@ function Logs:on_enter()
     table.insert(self._touch_subs, ez.bus.subscribe("touch/move",
         function(_, d)
             local ti = require("ezui.touch_input")
-            if ti.is_locked() or ti.is_wake_event() then return end
+            if ti.blocked(me) then return end
             if not drag or type(d) ~= "table" then return end
             local dy_px    = d.y - drag.start_y
             local dy_lines = -math.floor(dy_px / drag.row_h)
@@ -257,6 +266,14 @@ function Logs:on_enter()
         end))
 end
 
+-- Stop polling the log file while another screen is on top.
+function Logs:on_leave()
+    if self._timer then
+        ez.system.cancel_timer(self._timer)
+        self._timer = nil
+    end
+end
+
 function Logs:on_exit()
     if self._timer then
         ez.system.cancel_timer(self._timer)
@@ -281,8 +298,31 @@ local function max_scroll(line_count)
     return math.max(0, line_count - approx_visible)
 end
 
-function Logs:_refresh()
-    local lines = load_lines()
+-- Polls cost one small read: when only appends happened since the
+-- last refresh, just the new bytes are read and appended to the line
+-- list. A rotation, a shrink, a read error or `force` (manual reload,
+-- clear, follow toggle) does a full read_tail instead (issue #525).
+function Logs:_refresh(force)
+    local svc = persist()
+    -- The service flushes on its own 1 s timer; only a forced refresh
+    -- pays for an extra flush to show lines still in the ring buffer.
+    if force and svc.flush then svc.flush() end
+    local rot, size = svc.position()
+    local lines = self._view.lines
+    if not force and lines and rot == self._rot and size == self._size then
+        return
+    end
+    local delta
+    if not force and lines and rot == self._rot and size > self._size then
+        delta = svc.read_current(self._size)
+    end
+    if delta then
+        self._open_tail = svc.append_lines(lines, delta, self._open_tail,
+            MAX_LINES)
+    else
+        lines, self._open_tail = load_lines()
+    end
+    self._rot, self._size = rot, size
     self._view.lines = lines
     -- Pin to bottom when in follow mode -- reading scrollback while
     -- new lines stream in is much friendlier when the latest line
@@ -333,15 +373,13 @@ function Logs:_scroll_by(delta)
 end
 
 function Logs:_clear()
-    local cur, old = persist().get_paths()
-    ez.storage.remove(cur)
-    ez.storage.remove(old)
+    persist().clear()
     -- Prime a fresh session header so the file isn't empty when the
     -- next flush hits -- otherwise the screen would briefly look
     -- broken until a new log line arrives.
     ez.log("[log_persist] log cleared from viewer")
     if persist().flush then persist().flush() end
-    self:_refresh()
+    self:_refresh(true)
 end
 
 function Logs:handle_key(key)
@@ -356,23 +394,23 @@ function Logs:handle_key(key)
     if s == "HOME" then
         self._state.scroll = 0
         self._state.follow = false
-        self:_refresh()
+        self:_refresh(true)
         return "handled"
     end
     if s == "END" then
         self._state.follow = true
-        self:_refresh()
+        self:_refresh(true)
         return "handled"
     end
 
     local c = key.character
     if c == "f" or c == "F" then
         self._state.follow = not self._state.follow
-        self:_refresh()
+        self:_refresh(true)
         return "handled"
     end
     if c == "r" or c == "R" then
-        self:_refresh()
+        self:_refresh(true)
         return "handled"
     end
     if c == "c" or c == "C" then
@@ -399,7 +437,7 @@ function Logs:handle_key(key)
             if ez.system.clear_coredump then
                 ez.system.clear_coredump()
             end
-            me:_refresh()
+            me:_refresh(true)
         end)
         return "handled"
     end

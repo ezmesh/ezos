@@ -12,6 +12,11 @@ void putHdr(uint8_t* p, uint8_t type) {
     p[3] = type;
 }
 
+// Zero key material in a way the compiler cannot drop as a dead store.
+void secureWipe(void* p, size_t n) {
+    for (volatile uint8_t* q = static_cast<uint8_t*>(p); n--; ) *q++ = 0;
+}
+
 bool hdrOk(const uint8_t* p, uint8_t type) {
     return p[0] == kMagic0 && p[1] == kMagic1 && p[2] == kVersion && p[3] == type;
 }
@@ -72,18 +77,34 @@ bool deriveKeys(const Crypto& c, const uint8_t shared[32], const uint8_t hostPub
         memcpy(out.c2s, h, 16);
         memcpy(out.s2c, h + 16, 16);
     }
-    memset(buf, 0, sizeof(buf));
-    memset(h, 0, sizeof(h));
+    secureWipe(buf, sizeof(buf));
+    secureWipe(h, sizeof(h));
     return ok;
 }
 
-uint32_t confirmCode(const Crypto& c, const uint8_t devPub[32], const uint8_t hostPub[32]) {
-    static const char kLabel[] = "ezremote-pair-v1";
+bool pairCommit(const Crypto& c, const uint8_t reveal[kNonceLen], uint8_t out[kNonceLen]) {
+    static const char kLabel[] = "ezremote-pair-c1";
     constexpr size_t L = sizeof(kLabel) - 1;
-    uint8_t buf[L + 64];
+    uint8_t buf[L + kNonceLen];
     memcpy(buf, kLabel, L);
-    memcpy(buf + L, devPub, 32);
-    memcpy(buf + L + 32, hostPub, 32);
+    memcpy(buf + L, reveal, kNonceLen);
+    uint8_t h[32];
+    if (!c.sha256(buf, sizeof(buf), h)) return false;
+    memcpy(out, h, kNonceLen);
+    return true;
+}
+
+uint32_t confirmCode(const Crypto& c, const uint8_t devPub[32], const uint8_t hostPub[32],
+                     const uint8_t serverNonce[kNonceLen], const uint8_t reveal[kNonceLen]) {
+    static const char kLabel[] = "ezremote-pair-v2";
+    constexpr size_t L = sizeof(kLabel) - 1;
+    uint8_t buf[L + 64 + 2 * kNonceLen];
+    uint8_t* p = buf;
+    memcpy(p, kLabel, L); p += L;
+    memcpy(p, devPub, 32); p += 32;
+    memcpy(p, hostPub, 32); p += 32;
+    memcpy(p, serverNonce, kNonceLen); p += kNonceLen;
+    memcpy(p, reveal, kNonceLen);
     uint8_t h[32] = {};
     c.sha256(buf, sizeof(buf), h);
     uint32_t v = ((uint32_t)h[0] << 24) | ((uint32_t)h[1] << 16) | ((uint32_t)h[2] << 8) | h[3];

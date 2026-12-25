@@ -215,7 +215,7 @@ jobs:
           # Signed in the `publish` job, which also re-checks every field
           # against the binaries (tools/ota/verify_release.py).
           python - <<'EOF'
-          import hashlib, json, os
+          import glob, hashlib, json, os
           def digest(p):
               with open(p, 'rb') as f:
                   return hashlib.sha256(f.read()).hexdigest()
@@ -241,6 +241,16 @@ jobs:
               'home_size': os.path.getsize('artifacts/home-firmware.bin'),
               'home_sha256': digest('artifacts/home-firmware.bin'),
               'home_bin_url': f'{base}/home-firmware.bin',
+              # Changelog shown on-device as "What's new"; the device
+              # checks it against this hash before rendering it.
+              'versions_size': os.path.getsize('artifacts/versions.json'),
+              'versions_sha256': digest('artifacts/versions.json'),
+              # Optional app packages, so an install can be checked
+              # against a signed hash until packages are signed.
+              'packages': {
+                  os.path.basename(p)[:-len('.ezpkg')]: digest(p)
+                  for p in sorted(glob.glob('artifacts/*.ezpkg'))
+              },
           }
           with open('artifacts/manifest.json', 'w') as f:
               json.dump(m, f, sort_keys=True, separators=(',', ':'))
@@ -286,7 +296,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install PyNaCl
-        run: python -m pip install 'pynacl==1.5.0'
+        run: python -m pip install --require-hashes -r tools/ota/requirements-publish.txt
 
       - name: Download build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

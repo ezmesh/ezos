@@ -188,9 +188,15 @@ function Snake.initial_state()
     return { tick = 0 }
 end
 
-function Snake:on_enter()
-    new_game()
-    self:set_state({ tick = 0 })
+function Snake:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the current game and only restart the tick that
+    -- on_leave stopped.
+    if not resumed then
+        new_game()
+        self:set_state({ tick = 0 })
+    end
+    if self._timer then return end
     self._timer = ez.system.set_interval(TICK_MS, function()
         local hud_changed = step()
         if hud_changed then
@@ -204,6 +210,15 @@ function Snake:on_enter()
             screen_mod.invalidate()
         end
     end)
+end
+
+-- Stop the tick while covered so the snake does not keep moving (and
+-- crash) under a dialog the user cannot see through.
+function Snake:on_leave()
+    if self._timer then
+        ez.system.cancel_timer(self._timer)
+        self._timer = nil
+    end
 end
 
 function Snake:on_exit()

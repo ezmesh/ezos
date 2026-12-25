@@ -47,7 +47,7 @@ receive('room: ' .. string.char(42,0,0,0,0) .. 'inner: a\0b', 'inner', 'a?b', 42
 receive('room: ' .. string.char(42,0,0,0,0) .. '\1bad: text', 'room', '*?????bad: text')
 
 -- The DM history boundary is shared by live and retroactive reception.
-package.loaded['services.contacts'] = {}
+package.loaded['services.contacts'] = {is_contact = function(k) return k == 'FRIEND' end}
 package.loaded['services.dm_replay'] = {}
 package.loaded['services.dm_pending'] = {new = function() return {} end}
 ez.system = {set_timer = function() return 1 end}
@@ -67,3 +67,20 @@ print('chat ASCII receive tests passed')
 local outbound = {sender_name = 'me', text = 'a\nb', is_self = true, timestamp = 2}
 store('fixture', outbound)
 assert(outbound.text == 'a\nb')
+
+-- Conversations opened by non-contacts are capped; contacts never drop.
+store('FRIEND', {sender_name = 'f', text = 'hi', timestamp = 1})
+for i = 1, 60 do
+    store(string.format('S%03d', i), {sender_name = 's', text = 'x', timestamp = 100 + i})
+end
+local n, friend = 0, false
+for i = 1, 100 do
+    local name, value = debug.getupvalue(store, i)
+    if not name then break end
+    if name == 'conversations' then
+        for k in pairs(value) do n = n + 1; if k == 'FRIEND' then friend = true end end
+    end
+end
+assert(friend, 'contact conversation kept')
+assert(n <= 33, 'stranger conversations capped, got ' .. n)
+print('DM stranger cap tests passed')

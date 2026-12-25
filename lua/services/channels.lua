@@ -10,11 +10,14 @@ local PREF_KEY = "joined_channels"  -- Preferences key for persistence
 -- Per-channel preferences live under their own keys so the joined-list
 -- format above (a single packed string) doesn't have to grow. NVS
 -- caps key length at 15 characters, so the prefixes must be short
--- (`ch_h` / `ch_n`) and the sanitized channel name is truncated to
--- fit. The truncation isn't ambiguous in practice because users join
--- a handful of channels and they don't share long prefixes.
+-- (`ch_h` / `ch_n`). A name that fits and has only letters and digits
+-- after an optional leading '#' maps to "<prefix>_<name with # as _>".
+-- Any other name (too long, or with characters the key cannot hold)
+-- gets a truncated form plus a 4-hex hash of the full name, so two
+-- such channels do not share settings. Keys written by older firmware
+-- (plain truncation) are still read as a fallback.
 local NVS_KEY_MAX = 15
-local function pref_key(prefix, name)
+local function legacy_pref_key(prefix, name)
     local sanitized = (name or ""):gsub("[^%w]", "_")
     local budget = NVS_KEY_MAX - #prefix - 1   -- 1 for the separator
     if budget < 1 then return prefix end       -- shouldn't happen
@@ -22,6 +25,39 @@ local function pref_key(prefix, name)
         sanitized = sanitized:sub(1, budget)
     end
     return prefix .. "_" .. sanitized
+end
+
+-- FNV-1a over the name, 16 bits as 4 hex digits. Masked every step so
+-- 32-bit and 64-bit Lua builds agree.
+local function name_hash4(name)
+    local h = 0x811C9DC5
+    for i = 1, #name do
+        h = ((h ~ name:byte(i)) * 0x01000193) & 0xFFFFFFFF
+    end
+    return string.format("%04x", (h ~ (h >> 16)) & 0xFFFF)
+end
+
+local function pref_key(prefix, name)
+    name = name or ""
+    local body = name:gsub("^#", "", 1)
+    local budget = NVS_KEY_MAX - #prefix - 1
+    if not body:find("[^%w]") and #name <= budget then
+        return legacy_pref_key(prefix, name)
+    end
+    local sanitized = name:gsub("[^%w]", "_")
+    return prefix .. "_" .. sanitized:sub(1, budget - 4) .. name_hash4(name)
+end
+
+-- Read a per-channel pref, falling back to the key older firmware used.
+local function get_channel_pref(prefix, name, default)
+    if not (ez.storage and ez.storage.get_pref) then return default end
+    local v = ez.storage.get_pref(pref_key(prefix, name), nil)
+    if v == nil or v == "" then
+        local old = legacy_pref_key(prefix, name)
+        if old ~= pref_key(prefix, name) then v = ez.storage.get_pref(old, nil) end
+    end
+    if v == nil then return default end
+    return v
 end
 
 -- History limit options + lookup helpers. The actual setter that mutates
@@ -34,8 +70,7 @@ local function default_history_limit(name)
     return 200
 end
 local function get_history_limit(name)
-    local raw = ez.storage and ez.storage.get_pref
-                  and ez.storage.get_pref(pref_key("ch_h", name), nil)
+    local raw = get_channel_pref("ch_h", name, nil)
     if raw == nil or raw == "" then return default_history_limit(name) end
     local n = tonumber(raw)
     if not n or n < 0 then return default_history_limit(name) end
@@ -152,7 +187,7 @@ local save_timers = {}   -- [name] = timer id while a save is pending
 local function store_name(name) return "ch/" .. name end
 
 local function is_saved(name)
-    return ez.storage.get_pref(pref_key("ch_p", name), "0") == "1"
+    return get_channel_pref("ch_p", name, "0") == "1"
 end
 
 local function save_history_now(name)
@@ -352,19 +387,19 @@ end
 -- pref must be added here so leave() and the orphan sweep remove it.
 local CHANNEL_PREF_PREFIXES = { "ch_h", "ch_p", "ch_n", "ch_s" }
 
--- Set of pref keys owned by the currently joined channels. pref_key()
--- truncates long names, so two channels can share a key; a key in this
--- set must never be removed.
+-- Set of pref keys owned by the currently joined channels, including
+-- the legacy keys they still read (which older firmware could share
+-- between channels); a key in this set must never be removed.
 local function keys_in_use()
     local used = {}
-    for jname in pairs(joined) do
+    local function add(n)
         for _, prefix in ipairs(CHANNEL_PREF_PREFIXES) do
-            used[pref_key(prefix, jname)] = true
+            used[pref_key(prefix, n)] = true
+            used[legacy_pref_key(prefix, n)] = true
         end
     end
-    for _, prefix in ipairs(CHANNEL_PREF_PREFIXES) do
-        used[pref_key(prefix, "#Public")] = true
-    end
+    for jname in pairs(joined) do add(jname) end
+    add("#Public")
     return used
 end
 
@@ -374,8 +409,9 @@ end
 remove_channel_prefs = function(name)
     local used = keys_in_use()
     for _, prefix in ipairs(CHANNEL_PREF_PREFIXES) do
-        local k = pref_key(prefix, name)
-        if not used[k] then ez.storage.remove_pref(k) end
+        for _, k in ipairs({ pref_key(prefix, name), legacy_pref_key(prefix, name) }) do
+            if not used[k] then ez.storage.remove_pref(k) end
+        end
     end
 end
 
@@ -625,8 +661,7 @@ channels.NOTIFY_MODES = NOTIFY_MODES
 --- Return all, mentions or none for the named channel; default mentions for Public and all for private channels.
 --- @function get_notify_mode(name)
 function channels.get_notify_mode(name)
-    local v = ez.storage and ez.storage.get_pref
-                and ez.storage.get_pref(pref_key("ch_n", name), nil)
+    local v = get_channel_pref("ch_n", name, nil)
     if v == "all" or v == "mentions" or v == "none" then return v end
     return default_notify_mode(name)
 end
@@ -643,8 +678,7 @@ end
 --- Return the channel's scope setting: "" for the default region, "*" for unscoped, or a region name.
 --- @function get_scope(name)
 function channels.get_scope(name)
-    local v = ez.storage and ez.storage.get_pref
-                and ez.storage.get_pref(pref_key("ch_s", name), nil)
+    local v = get_channel_pref("ch_s", name, nil)
     if type(v) ~= "string" then return "" end
     return v
 end
@@ -861,5 +895,8 @@ function channels.flush_pending()
         save_history_now(name)
     end
 end
+
+-- Test hook: the pref key a channel setting is stored under.
+channels._pref_key = pref_key
 
 return channels

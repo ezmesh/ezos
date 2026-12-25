@@ -2760,7 +2760,10 @@ end
 ---------------------------------------------------------------------------
 function Game:build(state) return { type = "wasteland_view" } end
 
-function Game:on_enter()
+function Game:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress instead of starting a new one.
+    if resumed then return end
     reset_game()
     saved_repeat_enabled = ez.keyboard.get_repeat_enabled()
     saved_repeat_delay   = ez.keyboard.get_repeat_delay()

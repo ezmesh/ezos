@@ -49,7 +49,15 @@ assert(ur.encode({ 0 / 0 }) == nil)
 assert(ur.encode({ x = string.rep('y', 100) }, 50) == nil)
 assert(ur.encode({ b = 1, a = 2 }) == ur.encode({ a = 2, b = 1 }), 'stable key order')
 assert(ur.decode('os.exit()') == nil, 'decode runs without globals')
-assert(ur.decode('{x=print}').x == nil)
+assert(ur.decode('{x=print}') == nil, 'only encoder syntax is accepted')
+assert(ur.decode('{["a"]=1,}', nil) and ur.decode('{["a"]=1,}').a == 1)
+assert(ur.decode(string.rep('{', 5000)) == nil, 'deep nesting refused')
+assert(ur.decode('(function() while true do end end)()') == nil, 'no code runs')
+local bin = {}
+for i = 0, 255 do bin[#bin + 1] = string.char(i) end
+bin = table.concat(bin) .. '\r\n1'
+local rt = ur.decode(ur.encode({ s = bin, n = -12, f = 0.1, i = math.maxinteger, b = false, t = { [1] = true, [2.5] = 'x' } }))
+assert(rt.s == bin and rt.n == -12 and rt.f == 0.1 and rt.i == math.maxinteger and rt.b == false and rt.t[1] == true and rt.t[2.5] == 'x', 'round trip')
 
 -- Boot decision.
 local saved = { v = 1, fw = 'fw', st = { { m = 'x' } } }

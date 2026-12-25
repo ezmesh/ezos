@@ -320,6 +320,7 @@ void printHelp() {
     Serial.println("  region allowf|denyf <name|*>  allow / deny flood forwarding (saved)");
     Serial.println("  region default <name|<null>>  scope for floods we originate (saved)");
     Serial.println("  oled [secs]          OLED off after secs idle, 0 = always on (saved)");
+    Serial.println("  companion [on|off]   MeshCore companion server on TCP 5000 (saved, default off)");
     Serial.println("  pair                 open pairing window (or press PRG)");
     Serial.println("  pair ok | pair no    accept / reject the pending pairing");
     Serial.println("  admins               list admin keys");
@@ -436,6 +437,20 @@ void cmdOled(const char* args) {
     Serial.println(setOledTimeout(uint32_t(secs)) ? "ok oled timeout saved" : "err could not save to NVS");
 }
 
+void cmdCompanion(const char* args) {
+    String v = args; v.trim();
+    if (v == "on" || v == "off") {
+        bool ok = companion::setEnabled(v == "on");
+        Serial.println(ok ? (v == "on" ? "ok companion on (tcp 5000, private LAN clients only)"
+                                       : "ok companion off")
+                          : "err could not save to NVS");
+    } else if (v.length() == 0) {
+        Serial.printf("companion %s\n", companion::enabled() ? "on" : "off");
+    } else {
+        Serial.println("err usage: companion [on|off]");
+    }
+}
+
 void cmdPair(const char* args) {
     String v = args; v.trim();
     if (v.length() == 0) {
@@ -455,7 +470,8 @@ void cmdStatus() {
     printStatusLine();
     Serial.printf("wifi %s ssid=%s\n", wifiSummary().c_str(),
                   g_ssid.length() ? g_ssid.c_str() : "-");
-    Serial.printf("companion tcp=%u client=%s queued=%u\n", (unsigned)companion::kTcpPort,
+    Serial.printf("companion %s tcp=%u client=%s queued=%u\n",
+                  companion::enabled() ? "on" : "off", (unsigned)companion::kTcpPort,
                   companion::clientConnected() ? "yes" : "no",
                   (unsigned)companion::queuedMessages());
     lanlink::printDetails();
@@ -502,6 +518,7 @@ void handleLine(char* line) {
     else if (cmd == "af") cmdAirtimeFactor(args);
     else if (cmd == "pair") cmdPair(args);
     else if (cmd == "oled") cmdOled(args);
+    else if (cmd == "companion") cmdCompanion(args);
     else if (cmd == "admins") homeadmin::printAdmins();
     else if (cmd == "unpair") { homeadmin::unpairAll(); Serial.println("ok unpaired"); }
     else if (cmd == "mbox") mailbox::printDetails();
@@ -549,7 +566,7 @@ void pollWifi() {
         Serial.printf("wifi connected ip=%s\n", WiFi.localIP().toString().c_str());
         // No RTC on the Heltec: take wall-clock time from NTP so message
         // and contact timestamps are real. SET_DEVICE_TIME from the app
-        // overrides it.
+        // may nudge it by a few minutes once it is valid.
         configTime(0, 0, "pool.ntp.org", "time.nist.gov");
         companion::startServer();
     } else if (!connected && g_wasConnected) {

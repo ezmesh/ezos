@@ -44,8 +44,14 @@ function Lockscreen:on_enter()
     -- Force a periodic rebuild so the cooldown countdown ticks down
     -- visibly. The screen.lua main loop redraws at 30 FPS but state
     -- changes are what trigger rebuilds, so we schedule a timer.
+    -- The chain stops once another screen is on top and is restarted
+    -- here on resume. The generation counter retires a chain whose next
+    -- timer was still pending when the overlay closed, so a quick
+    -- overlay cannot leave two chains running.
+    self._tick_gen = (self._tick_gen or 0) + 1
+    local gen = self._tick_gen
     local function tick()
-        if require("ezui.screen").peek() == self then
+        if gen == self._tick_gen and require("ezui.screen").peek() == self then
             self:_update_cooldown_label()
             ez.system.set_timer(500, tick)
         end

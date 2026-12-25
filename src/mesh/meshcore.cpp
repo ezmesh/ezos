@@ -1,5 +1,6 @@
 #include "meshcore.h"
 #include "spam_filter.h"
+#include "node_table.h"
 #include <time.h>
 #include "advert_data.h"
 #ifndef EZ_NO_LUA
@@ -365,6 +366,28 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     }
 }
 
+// App-data bytes of an ADVERT that its signature covers.
+static size_t advertAppDataLen(const MeshPacket& packet) {
+    constexpr size_t kHeader = PUB_KEY_SIZE + 4 + ED25519_SIGNATURE_SIZE;
+    constexpr size_t kMaxAppData = 32;   // MAX_ADVERT_DATA_SIZE
+    if (packet.payloadLen <= kHeader) return 0;
+    size_t n = packet.payloadLen - kHeader;
+    return n > kMaxAppData ? kMaxAppData : n;
+}
+
+// Verify an ADVERT signature over [pub_key][timestamp][app_data], the
+// MeshCore reference format. False for a payload too short to hold one.
+static bool advertSignatureValid(const MeshPacket& packet) {
+    constexpr size_t kHeader = PUB_KEY_SIZE + 4 + ED25519_SIGNATURE_SIZE;
+    if (packet.payloadLen < kHeader) return false;
+    uint8_t msg[PUB_KEY_SIZE + 4 + 32];
+    size_t appLen = advertAppDataLen(packet);
+    memcpy(msg, packet.payload, PUB_KEY_SIZE + 4);
+    memcpy(msg + PUB_KEY_SIZE + 4, packet.payload + kHeader, appLen);
+    return Identity::verify(msg, PUB_KEY_SIZE + 4 + appLen,
+                            packet.payload + PUB_KEY_SIZE + 4, packet.payload);
+}
+
 void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& meta) {
     // MeshCore ADVERT payload format:
     // [pub_key:32][timestamp:4][signature:64][app_data:variable]
@@ -407,9 +430,12 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
                  signature[0], signature[1], signature[2], signature[3],
                  signature[4], signature[5], signature[6], signature[7]);
 
-    // Extract app_data (offset 100, variable) - contains node name
+    // Extract app_data (offset 100, variable) - contains node name.
+    // The signature covers at most MAX_ADVERT_DATA_SIZE bytes of app
+    // data (upstream clamps the same way), so anything past that is
+    // unauthenticated and is not parsed either.
     const uint8_t* appData = packet.payload + offset;
-    size_t appDataLen = packet.payloadLen - offset;
+    size_t appDataLen = advertAppDataLen(packet);
 
     MESH_LOG("ADVERT: appDataLen=%d, offset=%d\n", (int)appDataLen, (int)offset);
     #ifdef MESH_DEBUG
@@ -422,23 +448,7 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
     }
     #endif
 
-    // Verify signature over (pub_key + timestamp + app_data)
-    // This is the MeshCore reference format
-    // Buffer must fit: pubkey(32) + timestamp(4) + appdata(up to 32) = 68 bytes max
-    constexpr size_t MAX_ADVERT_DATA = 32;
-    uint8_t signedMessage[PUB_KEY_SIZE + 4 + MAX_ADVERT_DATA];
-    size_t msgLen = 0;
-    memcpy(signedMessage + msgLen, pubKey, PUB_KEY_SIZE);
-    msgLen += PUB_KEY_SIZE;
-    memcpy(signedMessage + msgLen, &timestamp, 4);
-    msgLen += 4;
-    if (appDataLen > 0) {
-        size_t copyLen = (appDataLen > MAX_ADVERT_DATA) ? MAX_ADVERT_DATA : appDataLen;
-        memcpy(signedMessage + msgLen, appData, copyLen);
-        msgLen += copyLen;
-    }
-
-    bool sigValid = Identity::verify(signedMessage, msgLen, signature, pubKey);
+    bool sigValid = advertSignatureValid(packet);
 
     const auto advert = parseAdvertData(appData, appDataLen);
     const auto& name = advert.name;
@@ -511,6 +521,13 @@ void MeshCore::scheduleRebroadcast(const MeshPacket& packet, const uint8_t* lanK
     // checked on the path as received, before we append ourselves.
     if (!relay::floodForwardPolicyAllows(packet, _identity.getPublicKey(), _policy)) {
         MESH_LOG("Flood not repeated: hop limit or loop\n");
+        return;
+    }
+    // Forged ADVERTs are not repeated (upstream drops them too). This
+    // also keeps the spam filter's per-key ADVERT budget from being
+    // spent by packets that only claim a key.
+    if (packet.getPayloadType() == PayloadType::ADVERT && !advertSignatureValid(packet)) {
+        MESH_LOG("Flood not repeated: ADVERT signature invalid\n");
         return;
     }
     if (!spamAllows(packet)) return;
@@ -706,116 +723,27 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
         if (urgent && sigValid) _nodesUrgent = true;
     };
 
-    // Look for existing node
-    for (auto& node : _nodes) {
-        if (node.pathHash == pathHash) {
-            // An ADVERT with a bad signature must not rewrite an entry
-            // that a signed ADVERT already vouched for, nor swap in a
-            // different public key under the same path hash. Either case
-            // would let a forger rename / relocate / re-key a known peer.
-            if (!sigValid && node.hasPublicKey &&
-                (node.sigValid || !publicKey ||
-                 memcmp(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE) != 0)) {
-                MESH_LOG("ADVERT for %02X ignored: unsigned update to known identity\n", pathHash);
-                return;
-            }
-            if (sigValid && !node.sigValid) {
-                node.sigValid = true;
-            }
-            if (name && strlen(name) > 0) {
-                if (strncmp(node.name, name, MAX_NODE_NAME) != 0) {
-                    strncpy(node.name, name, MAX_NODE_NAME);
-                    node.name[MAX_NODE_NAME] = '\0';
-                    markDirty(true);
-                }
-            }
-            if (publicKey) {
-                if (!node.hasPublicKey ||
-                    memcmp(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE) != 0) {
-                    memcpy(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE);
-                    node.hasPublicKey = true;
-                    markDirty(true);
-                }
-            }
-            node.lastSeen = meta.timestamp;
-            node.lastRssi = meta.rssi;
-            node.lastSnr = meta.snr;
-            node.hopCount = hops;
-            // Update role if we got a valid one
-            if (role != ROLE_UNKNOWN && role != node.role) {
-                node.role = role;
-                markDirty();
-            }
-            // Store Unix timestamp from ADVERT if provided
-            if (advertTimestamp > 0 && advertTimestamp != node.advertTimestamp) {
-                node.advertTimestamp = advertTimestamp;
-                markDirty();
-            }
-            // Update location if provided
-            if (hasLocation) {
-                if (!node.hasLocation ||
-                    node.latitude != latitude ||
-                    node.longitude != longitude) {
-                    node.hasLocation = true;
-                    node.latitude = latitude;
-                    node.longitude = longitude;
-                    markDirty();
-                }
-            }
-
-            if (_onNode) {
-                _onNode(node);
-            }
-            return;
-        }
+    nodetable::Advert a;
+    a.publicKey = publicKey;
+    a.name = name;
+    a.role = role;
+    a.timestamp = advertTimestamp;
+    a.hasLocation = hasLocation;
+    a.latitude = latitude;
+    a.longitude = longitude;
+    a.sigValid = sigValid;
+    a.nowMs = meta.timestamp;
+    a.rssi = meta.rssi;
+    a.snr = meta.snr;
+    a.hops = hops;
+    nodetable::Outcome out = nodetable::apply(_nodes, a, kInMemoryCap);
+    if (out.result == nodetable::Result::Ignored) {
+        MESH_LOG("ADVERT for %02X ignored (unsigned or not newer than stored)\n", pathHash);
+        return;
     }
-
-    // Add new node
-    NodeInfo node;
-    node.pathHash = pathHash;
-    if (name && strlen(name) > 0) {
-        strncpy(node.name, name, MAX_NODE_NAME);
-    } else {
-        snprintf(node.name, MAX_NODE_NAME, "%02X", pathHash);
-    }
-    node.name[MAX_NODE_NAME] = '\0';
-
-    if (publicKey) {
-        memcpy(node.publicKey, publicKey, ED25519_PUBLIC_KEY_SIZE);
-        node.hasPublicKey = true;
-    } else {
-        memset(node.publicKey, 0, ED25519_PUBLIC_KEY_SIZE);
-        node.hasPublicKey = false;
-    }
-
-    node.lastSeen = meta.timestamp;
-    node.advertTimestamp = advertTimestamp;
-    node.lastRssi = meta.rssi;
-    node.lastSnr = meta.snr;
-    node.hopCount = hops;
-    node.role = role;
-    node.hasLocation = hasLocation;
-    node.latitude = latitude;
-    node.longitude = longitude;
-    node.sigValid = sigValid;
-
-    if (_nodes.size() >= kInMemoryCap) {
-        // lastSeen is millis(), which wraps after ~49 days: compare ages
-        // (now - lastSeen, unsigned) rather than raw timestamps.
-        const uint32_t now = millis();
-        auto oldest = std::max_element(_nodes.begin(), _nodes.end(),
-            [now](const NodeInfo& a, const NodeInfo& b) {
-                return (uint32_t)(now - a.lastSeen) < (uint32_t)(now - b.lastSeen);
-            });
-        // Replace the entire record, including key validity and location.
-        *oldest = node;
-    } else {
-        _nodes.push_back(node);
-    }
-    markDirty(node.hasPublicKey);
-
-    if (_onNode) {
-        _onNode(node);
+    if (out.changed) markDirty(out.identityChanged);
+    if (_onNode && out.node) {
+        _onNode(*out.node);
     }
 }
 
@@ -960,6 +888,7 @@ void MeshCore::loadWireClock() {
         mark = p.getUInt(kWireTsKey, 0);
         p.end();
     }
+    _wireClock.buildTs = wireclock::buildEpochFromDate(__DATE__);
     _wireClock.restore(mark);
     _wireClockLoaded = true;
 }

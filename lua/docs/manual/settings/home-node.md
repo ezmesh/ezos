@@ -13,6 +13,12 @@ fetches stored DMs from every node you own.
 
 Open it from Menu -> System -> Home node.
 
+MeshCore apps and `meshcli -t <ip>` reach the node over TCP port 5000.
+That protocol has no password, so the server is off until you turn it
+on: type `companion on` on the node's serial console (or send the owner
+command `companion on`). It then accepts connections from private LAN
+addresses only. `companion off` turns it off again.
+
 ## Pairing
 
 1. Put the home node on your WiFi (serial: `wifi <ssid> <pass>`), or
@@ -21,7 +27,9 @@ Open it from Menu -> System -> Home node.
    mesh. If the LAN search finds nothing, choose **Enter LAN address**
    and type the node's IP (shown on its screen).
 3. Select the node. Both the T-Deck and the node's screen show a
-   6-digit code.
+   6-digit code. The code is new for every pairing attempt: the T-Deck
+   and the node each add a random number, and neither can pick the
+   code. If the two codes differ, do not accept.
 4. If the codes match, press the **PRG** button on the node (or type
    `pair ok` on its serial console). The T-Deck shows "Paired".
 
@@ -43,17 +51,19 @@ results.
   node also shows its build on the OLED for 15 seconds after boot and in
   the `status` and `version` UART commands.
 - **Repeat**: turn mesh repeating on or off.
-- **Mute RF receive**: bench aid; the node ignores everything it hears
-  over the radio.
-- **TX power**: -9 to 22 dBm. Saved on the node.
+- **Mute RF receive** (owner only): bench aid; the node ignores
+  everything it hears over the radio.
+- **TX power** (owner only): -9 to 22 dBm. Saved on the node.
 - **Collect now** / **Sync contacts**: see Mailbox below.
-- **Reboot node**, **Unpair** (owner only: the node forgets every admin
+- **Reboot node** (owner only), **Unpair** (owner only: the node forgets every admin
   key, including other devices, and every stored message), **Forget
   locally** (this T-Deck stops using the node; the node keeps its admin
   list).
 
 The node also answers coverage-walk pings from you, your admins and
 your synced contacts (see Maps -> Coverage walk).
+
+Renaming the node and changing its LAN link secret are owner-only too.
 
 Commands are encrypted and authenticated with your device's identity
 key and cannot be replayed. Over WiFi they use the LAN; otherwise they

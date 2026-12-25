@@ -3,21 +3,29 @@
 -- Pure: every crypto primitive comes in through `C` (sha256, gcm_enc,
 -- gcm_dec), so tools/tests/local_link.lua can run this on the host.
 --
--- Every frame starts with [magic:2 "EN"][version:1 = 1][type:1].
+-- Every frame starts with [magic:2 "EN"][version:1 = 2][type:1].
 --
 --   HELLO  1  [hdr][pub:32][flags:1][name_len:1][name]
 --             Broadcast presence beacon. Unauthenticated: only shown in
 --             the Nearby list, never acted on.
---   OPEN   2  [hdr][pub:32][to:4][nonce_a:16]
+--   OPEN   2  [hdr][pub:32][to:4][commit:16]
 --             Initiator A asks B (first 4 bytes of B's pubkey) for a
---             session.
---   ACCEPT 3  [hdr][pub:32][to:4][nonce_a:16][nonce_b:16][confirm:16]
---             B's answer. `confirm` is the GCM tag of an empty message
---             under B's send key with seq 0, so A knows B derived the
---             same keys, i.e. holds the private key for `pub`.
+--             session. commit = SHA-256("ezos-espnow-c1" || nonce_a)[1..16];
+--             A keeps nonce_a back until B has chosen nonce_b.
+--   ACCEPT 3  [hdr][pub:32][to:4][commit:16][nonce_b:16]
+--             B's answer, echoing A's commit.
+--   REVEAL 5  [hdr][pub:32][to:4][nonce_b:16][nonce_a:16][confirm:16]
+--             A opens the commit. `confirm` is the GCM tag of an empty
+--             message under A's send key (k_ab) with seq 0, so B knows A
+--             derived the same keys. B answers with a DATA ping, which
+--             shows A that B holds the key for its `pub`.
 --   DATA   4  [hdr][sid:4][seq:4 LE][ciphertext][tag:16]
 --             AAD = the first 12 bytes. sid names the sender's
 --             direction of one session; seq starts at 1.
+--
+-- Commit-then-reveal keeps the short code honest: A fixes nonce_a before
+-- it sees nonce_b and B fixes nonce_b before it sees nonce_a, so a device
+-- relaying between two others cannot steer either side's code to match.
 --
 -- Keys: secret = X25519 shared secret of the two MeshCore identities
 -- (the DM ECDH). ikm = SHA-256("ezos-espnow-v1" || secret || nonce_a ||
@@ -32,8 +40,8 @@
 
 local M = {}
 
-M.MAGIC = "EN\1"
-M.T_HELLO, M.T_OPEN, M.T_ACCEPT, M.T_DATA = 1, 2, 3, 4
+M.MAGIC = "EN\2"
+M.T_HELLO, M.T_OPEN, M.T_ACCEPT, M.T_DATA, M.T_REVEAL = 1, 2, 3, 4, 5
 M.HDR = 4
 M.DATA_OVERHEAD = 12 + 16
 M.MAX_FRAME = 1470
@@ -75,17 +83,23 @@ function M.parse_hello(f)
     return { pub = f:sub(5, 36), flags = f:byte(37), name = f:sub(39, 38 + n) }
 end
 
---- Build an OPEN from `pub` to the peer `to_pub` with nonce_a (16 bytes).
---- @function open(pub, to_pub, nonce_a)
-function M.open(pub, to_pub, nonce_a)
-    return hdr(M.T_OPEN) .. pub .. to_pub:sub(1, 4) .. nonce_a
+--- Commitment to nonce_a carried by OPEN and ACCEPT.
+--- @function commit(C, nonce_a)
+function M.commit(C, nonce_a)
+    return C.sha256("ezos-espnow-c1" .. nonce_a):sub(1, 16)
 end
 
---- Parse an OPEN: returns {pub, to, nonce_a} or nil.
+--- Build an OPEN from `pub` to the peer `to_pub` with commit (16 bytes).
+--- @function open(pub, to_pub, commit)
+function M.open(pub, to_pub, commit)
+    return hdr(M.T_OPEN) .. pub .. to_pub:sub(1, 4) .. commit
+end
+
+--- Parse an OPEN: returns {pub, to, commit} or nil.
 --- @function parse_open(f)
 function M.parse_open(f)
     if M.frame_type(f) ~= M.T_OPEN or #f ~= 4 + 32 + 4 + 16 then return nil end
-    return { pub = f:sub(5, 36), to = f:sub(37, 40), nonce_a = f:sub(41, 56) }
+    return { pub = f:sub(5, 36), to = f:sub(37, 40), commit = f:sub(41, 56) }
 end
 
 --- Derive the session material. Returns a table with ikm, k_ab, k_ba,
@@ -109,29 +123,44 @@ end
 local function nonce(seq) return u32le(seq) .. string.rep("\0", 8) end
 
 local function confirm_tag(C, keys)
-    local ct = C.gcm_enc(keys.k_ba, nonce(0), "", M.MAGIC .. "confirm")
+    local ct = C.gcm_enc(keys.k_ab, nonce(0), "", M.MAGIC .. "confirm")
     return ct and ct:sub(-16)
 end
 
 --- Build an ACCEPT (responder B).
---- @function accept(C, pub_b, to_pub, nonce_a, nonce_b, keys)
-function M.accept(C, pub_b, to_pub, nonce_a, nonce_b, keys)
-    return hdr(M.T_ACCEPT) .. pub_b .. to_pub:sub(1, 4) .. nonce_a .. nonce_b
-        .. confirm_tag(C, keys)
+--- @function accept(pub_b, to_pub, commit, nonce_b)
+function M.accept(pub_b, to_pub, commit, nonce_b)
+    return hdr(M.T_ACCEPT) .. pub_b .. to_pub:sub(1, 4) .. commit .. nonce_b
 end
 
---- Parse an ACCEPT: returns {pub, to, nonce_a, nonce_b, confirm} or nil.
+--- Parse an ACCEPT: returns {pub, to, commit, nonce_b} or nil.
 --- @function parse_accept(f)
 function M.parse_accept(f)
-    if M.frame_type(f) ~= M.T_ACCEPT or #f ~= 4 + 32 + 4 + 16 + 16 + 16 then return nil end
-    return { pub = f:sub(5, 36), to = f:sub(37, 40), nonce_a = f:sub(41, 56),
-             nonce_b = f:sub(57, 72), confirm = f:sub(73, 88) }
+    if M.frame_type(f) ~= M.T_ACCEPT or #f ~= 4 + 32 + 4 + 16 + 16 then return nil end
+    return { pub = f:sub(5, 36), to = f:sub(37, 40), commit = f:sub(41, 56),
+             nonce_b = f:sub(57, 72) }
 end
 
---- True when an ACCEPT's confirm tag matches the derived keys.
+--- Build a REVEAL (initiator A) once `keys` are derived.
+--- @function reveal(C, pub_a, to_pub, nonce_b, nonce_a, keys)
+function M.reveal(C, pub_a, to_pub, nonce_b, nonce_a, keys)
+    local tag = confirm_tag(C, keys)
+    if not tag then return nil end
+    return hdr(M.T_REVEAL) .. pub_a .. to_pub:sub(1, 4) .. nonce_b .. nonce_a .. tag
+end
+
+--- Parse a REVEAL: returns {pub, to, nonce_b, nonce_a, confirm} or nil.
+--- @function parse_reveal(f)
+function M.parse_reveal(f)
+    if M.frame_type(f) ~= M.T_REVEAL or #f ~= 4 + 32 + 4 + 16 + 16 + 16 then return nil end
+    return { pub = f:sub(5, 36), to = f:sub(37, 40), nonce_b = f:sub(41, 56),
+             nonce_a = f:sub(57, 72), confirm = f:sub(73, 88) }
+end
+
+--- True when a REVEAL's confirm tag matches the derived keys.
 --- @function check_confirm(C, keys, tag)
 function M.check_confirm(C, keys, tag)
-    return C.gcm_dec(keys.k_ba, nonce(0), tag, M.MAGIC .. "confirm") ~= nil
+    return C.gcm_dec(keys.k_ab, nonce(0), tag, M.MAGIC .. "confirm") ~= nil
 end
 
 --- Seal `plain` into a DATA frame with key/sid/seq.

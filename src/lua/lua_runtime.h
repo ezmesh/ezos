@@ -35,7 +35,10 @@ public:
     bool executeString(const char* script, const char* name = "chunk");
 
     // Load and execute a script from buffer with explicit size
-    bool executeBuffer(const char* buffer, size_t size, const char* name = "chunk");
+    // mode is passed to luaL_loadbufferx: "t" (source only) for anything
+    // read from a filesystem, "b" for firmware-embedded bytecode.
+    bool executeBuffer(const char* buffer, size_t size, const char* name = "chunk",
+                       const char* mode = "t");
 
     // Load and execute an embedded script by path (e.g., "/scripts/boot.lua")
     bool executeFile(const char* path);

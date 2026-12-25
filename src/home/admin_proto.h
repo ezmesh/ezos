@@ -96,10 +96,28 @@ struct Crypto {
 // key = SHA-256("ezhome-admin-v1" || shared)[0..16]
 bool deriveKey(const Crypto& c, const uint8_t shared[32], uint8_t key[16]);
 
-// 6-digit pairing confirm code shown on the node's OLED and the client:
-// big-endian first 4 bytes of SHA-256("ezhome-pair-v1" || node pub ||
-// admin pub), mod 1000000.
-uint32_t confirmCode(const Crypto& c, const uint8_t nodePub[32], const uint8_t adminPub[32]);
+// Pairing (commit-then-reveal, so neither side can steer the code):
+//   1. client -> PAIR_REQ "pair c <commit hex>", commit = pairCommit(Nc),
+//      Nc = 16 random bytes kept by the client.
+//   2. node   -> kStPending "n <Nn hex>", Nn = 16 random bytes drawn after
+//      the commit arrived (sealed to the client's key).
+//   3. client -> PAIR_REQ "pair r <Nc hex>"; the node checks the commit.
+//   4. node   -> kStPending "<6 digits>" and shows the same code.
+// Both sides display confirmCode(nodePub, adminPub, Nn, Nc). A client
+// commits before it sees Nn and the node picks Nn before it sees Nc, so
+// an intermediary would have to match the code blind (1 in 10^6).
+// A bare "pair" from a key that is already listed still answers
+// "paired owner" / "paired admin".
+constexpr size_t kPairNonceLen = 16;
+
+// SHA-256("ezhome-pair-c1" || clientNonce)
+bool pairCommit(const Crypto& c, const uint8_t clientNonce[kPairNonceLen], uint8_t out[32]);
+
+// Big-endian first 4 bytes of SHA-256("ezhome-pair-v2" || node pub ||
+// admin pub || node nonce || client nonce), mod 1000000.
+uint32_t confirmCode(const Crypto& c, const uint8_t nodePub[32], const uint8_t adminPub[32],
+                     const uint8_t nodeNonce[kPairNonceLen],
+                     const uint8_t clientNonce[kPairNonceLen]);
 
 // Returns the frame type, or 0 if the header is not an admin frame.
 uint8_t frameType(const uint8_t* buf, size_t len);

@@ -105,65 +105,69 @@ end
 --    without generating, unlock restores the same key, trapdoor holds.
 reset_device({ mt = string.format('%-32s', 'orig') })
 local pub0 = ez.meshtastic.public_key()
-assert(lock.wrap('pw'))
+assert(lock.wrap('pw-test1'))
 assert(nvs.mt == nil and nvs.privkey == nil and wrapped())
 assert(nvs.id_wrap:byte(5) == 2)
 reboot()
 assert(ez.meshtastic.public_key() == nil and nvs.mt == nil and fresh == 0)
 assert(not lock.unlock('bad'))
-assert(lock.unlock('pw'))
+assert(lock.unlock('pw-test1'))
 assert(ez.meshtastic.public_key() == pub0 and nvs.mt == nil)
 assert(ez.meshtastic.get_privkey_for_wrap() == nil)
 
 -- 2. Change passphrase keeps the key; remove restores the plaintext.
-assert(lock.change('pw', 'pw2'))
-reboot(); assert(lock.unlock('pw2')); assert(ez.meshtastic.public_key() == pub0)
-assert(lock.remove('pw2'))
+assert(lock.change('pw-test1', 'pw-test2'))
+reboot(); assert(lock.unlock('pw-test2')); assert(ez.meshtastic.public_key() == pub0)
+assert(lock.remove('pw-test2'))
 assert(not wrapped() and nvs.privkey and nvs.mt)
 reboot(); assert(not ram.locked and ez.meshtastic.public_key() == pub0)
 
 -- 3. Device without a Meshtastic key: wrap creates one inside the blob.
 reset_device()
-assert(lock.wrap('pw') and nvs.mt == nil and fresh == 1)
-reboot(); assert(lock.unlock('pw')); assert(ez.meshtastic.public_key())
+assert(lock.wrap('pw-test1') and nvs.mt == nil and fresh == 1)
+reboot(); assert(lock.unlock('pw-test1')); assert(ez.meshtastic.public_key())
 
 -- 4. Legacy v1 blob with plaintext key: unlock migrates to v2, same key.
 reset_device({ mt = string.format('%-32s', 'legacy') })
 local pub1 = ez.meshtastic.public_key()
 local f = fresh
 nvs.privkey = nil
-nvs.id_wrap = v1_blob('pw')
+nvs.id_wrap = v1_blob('pw-test1')
 reboot()
 assert(ez.meshtastic.public_key() == nil)
-assert(lock.unlock('pw'))
+assert(lock.unlock('pw-test1'))
 assert(nvs.id_wrap:byte(5) == 2 and nvs.mt == nil and fresh == f)
-reboot(); assert(lock.unlock('pw')); assert(ez.meshtastic.public_key() == pub1)
+reboot(); assert(lock.unlock('pw-test1')); assert(ez.meshtastic.public_key() == pub1)
 
 -- 5. Legacy v1 blob without any key: unlock adds a fresh one.
 reset_device()
 nvs.privkey = nil
-nvs.id_wrap = v1_blob('pw')
-reboot(); assert(lock.unlock('pw'))
+nvs.id_wrap = v1_blob('pw-test1')
+reboot(); assert(lock.unlock('pw-test1'))
 local pub2 = assert(ez.meshtastic.public_key())
 assert(nvs.mt == nil and nvs.id_wrap:byte(5) == 2)
-reboot(); assert(lock.unlock('pw')); assert(ez.meshtastic.public_key() == pub2)
+reboot(); assert(lock.unlock('pw-test1')); assert(ez.meshtastic.public_key() == pub2)
 
 -- 6. Power cut between the Ed25519 and Meshtastic deletes during wrap:
 --    the leftover plaintext is removed on unlock.
 reset_device({ mt = string.format('%-32s', 'cut') })
 local real = ez.meshtastic.delete_plain_key
 ez.meshtastic.delete_plain_key = function() return false end
-assert(not lock.wrap('pw'))
+assert(not lock.wrap('pw-test1'))
 ez.meshtastic.delete_plain_key = real
 assert(nvs.mt and nvs.privkey == nil)
-reboot(); assert(lock.unlock('pw')); assert(nvs.mt == nil)
+reboot(); assert(lock.unlock('pw-test1')); assert(nvs.mt == nil)
 
 -- 7. Failure before the Ed25519 delete: boot rolls the wrap back.
 reset_device({ mt = string.format('%-32s', 'rb') })
 local dp = ez.identity.delete_plain_privkey
 ez.identity.delete_plain_privkey = function() return false end
-assert(not lock.wrap('pw'))
+assert(not lock.wrap('pw-test1'))
 ez.identity.delete_plain_privkey = dp
 reboot(); assert(not wrapped() and nvs.mt and not ram.locked)
+
+-- New and changed passphrases have a minimum length.
+local short_ok, short_err = lock.wrap('abc')
+assert(not short_ok and short_err == 'passphrase too short')
 
 print('identity_lock: ok')

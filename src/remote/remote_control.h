@@ -17,6 +17,7 @@ namespace RemoteCmd {
     constexpr uint8_t WRITE_FILE = 0x09;            // Write file: [path_len:2][path][data]
     constexpr uint8_t READ_FILE = 0x0A;             // Read file:  [path_len:2][path][offset:4][length:4]
     constexpr uint8_t WRITE_AT = 0x0B;              // Patch file: [path_len:2][path][offset:4][data]
+    constexpr uint8_t UNLOCK = 0x0C;                // Unlock the session: [secret]; empty = status only
 }
 
 // Response status codes
@@ -55,6 +56,14 @@ public:
     // Called from main loop to process incoming serial commands
     void update();
 
+    // Session-lock gate. While the lockscreen or the identity lock is up,
+    // only PING, SCREEN_INFO and UNLOCK are served. Starts locked when a
+    // lockscreen mode is saved in NVS, so a boot that fails before Lua
+    // arms the lockscreen still refuses commands; services/lockscreen
+    // updates it through ez.remote.set_session_locked().
+    void setSessionLocked(bool locked) { _sessionLocked = locked; }
+    bool commandsLocked();
+
     // True while a command that arrived over WiFi is being handled. The
     // ez.remote bindings use it to refuse security changes from a WiFi
     // session (enable, pairing, host list).
@@ -82,10 +91,13 @@ private:
     void handleFileWrite(const uint8_t* payload, uint16_t len);
     void handleFileRead(const uint8_t* payload, uint16_t len);
     void handleWriteAt(const uint8_t* payload, uint16_t len);
+    void handleUnlock(const uint8_t* payload, uint16_t len);
 
     // Frame capture state
     enum class CaptureMode { NONE, TEXT, PRIMITIVES };
     CaptureMode _captureMode = CaptureMode::NONE;
+    bool _sessionLocked = false;
+    bool _sessionLockLoaded = false;
     bool _waitingForFrame = false;
     uint32_t _frameWaitStart = 0;
     static constexpr uint32_t FRAME_WAIT_TIMEOUT_MS = 2000;

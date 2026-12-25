@@ -676,7 +676,10 @@ function screen.push(inst)
     focus.index = 0
     focus.editing = false
 
-    if inst.on_enter then inst:on_enter() end
+    -- on_enter(false): first show. Screens start timers and bus
+    -- subscriptions here exactly once per push; see screen.pop() for
+    -- the resume call.
+    if inst.on_enter then inst:on_enter(false) end
     inst:_rebuild()
     screen.dirty = true
     play_transition("transition_up")
@@ -707,7 +710,12 @@ function screen.pop()
         focus.index = 0
         focus.editing = false
         theme.sync_text_size(current._def and current._def.fixed_text)
-        if current.on_enter then current:on_enter() end
+        -- on_enter(true): the screen is shown again after something on
+        -- top of it (dialog, menu sheet, lockscreen, child screen) was
+        -- popped. Screens refresh their view here but must not start a
+        -- second timer or subscription, or restart a game in progress
+        -- (issue #439). Anything paused in on_leave is resumed here.
+        if current.on_enter then current:on_enter(true) end
         current:_rebuild()
         if restore_focus and current._saved_focus and #focus.chain > 0 then
             focus.index = math.max(1, math.min(current._saved_focus, #focus.chain))
@@ -1275,6 +1283,20 @@ function screen.update()
     -- frame, when ez.bus is guaranteed to be live.
     ensure_toast_subscribed()
     ensure_wakelock_subscribed()
+
+    -- Fail closed: while the session is locked the lockscreen must be the
+    -- top screen. Covers a boot that errored before pushing it and any
+    -- screen pushed over it, so input never reaches what sits below.
+    do
+        local lk = mod("services.lockscreen")
+        if lk and lk.is_locked() and #screen.stack > 0 then
+            local def = mod("screens.tools.lockscreen")
+            local top = screen.peek()
+            if def and top and top._def ~= def then
+                screen.push(screen.create(def, def.initial_state and def.initial_state() or {}))
+            end
+        end
+    end
 
     -- Drain all pending input
     while screen.handle_input() do end
