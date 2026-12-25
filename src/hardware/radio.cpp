@@ -437,6 +437,23 @@ bool Radio::checkTxComplete() {
         return true;
     }
 
+    // TX watchdog. _transmitting only clears on the TX_DONE interrupt;
+    // if that edge is lost the radio would stay "transmitting" forever,
+    // with the queue stalled and RX off. Give up after twice the
+    // expected airtime plus a margin (upstream Dispatcher does the
+    // same), put the chip back in standby and let the caller restart RX.
+    uint32_t limitMs = (_txAirtime / 1000) * 2 + 1000;
+    if (millis() - _txStartMs > limitMs) {
+        Serial.printf("[Radio] TX timeout after %u ms, resetting\n",
+                      (unsigned)(millis() - _txStartMs));
+        _radio->finishTransmit();
+        _transmitting = false;
+        _lastTxTime = millis();
+        budgetStart();
+        _budget.charge(_lastTxTime, _txAirtime / 1000);
+        return true;
+    }
+
     return false;  // Still transmitting
 }
 
