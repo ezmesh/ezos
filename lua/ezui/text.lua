@@ -3,6 +3,11 @@
 
 local text = {}
 
+-- Characters are stepped with util.charset.next_boundary so a UTF-8
+-- sequence or an emoji cluster (with its skin tone / ZWJ joins) is never
+-- split across lines or by truncation.
+local next_boundary = require("util.charset").next_boundary
+
 --- Wrap text to fit within max_width pixels.
 --- Returns a list of lines (strings).
 --- Uses word-break with character-break fallback for long words.
@@ -75,8 +80,11 @@ end
 
 function text._char_break(word, max_width, tw, lines)
     local buf = ""
-    for i = 1, #word do
-        local ch = word:sub(i, i)
+    local i = 1
+    while i <= #word do
+        local j = next_boundary(word, i)
+        local ch = word:sub(i, j - 1)
+        i = j
         local test = buf .. ch
         if tw(test) > max_width and buf ~= "" then
             lines[#lines + 1] = buf
@@ -103,8 +111,11 @@ function text.truncate(str, max_width)
     if target <= 0 then return ellipsis end
 
     local buf = ""
-    for i = 1, #str do
-        local test = buf .. str:sub(i, i)
+    local i = 1
+    while i <= #str do
+        local j = next_boundary(str, i)
+        local test = buf .. str:sub(i, j - 1)
+        i = j
         if tw(test) > target then
             return buf .. ellipsis
         end

@@ -730,13 +730,15 @@ local function draw_arrow(d, ax, ay, dx, dy, size, fill_color, outline_color)
                     math.floor(b2x), math.floor(b2y), outline_color)
 end
 
--- ASCII-sanitize a peer-originated string. Built-in bitmap fonts only
--- cover 0x20..0x7E (see CLAUDE.md). Mirror notifications.lua's policy
+-- ASCII-sanitize a peer-originated string, keeping drawable emoji.
+-- Built-in bitmap fonts only cover 0x20..0x7E (see CLAUDE.md). Mirror notifications.lua's policy
 -- of replacing the offending byte with '?' rather than dropping it, so
 -- the truncation length stays predictable.
 local function ascii_safe(s)
     if type(s) ~= "string" then return "" end
-    return (s:gsub("[^\32-\126]", "?"))
+    return (require("util.charset").map_non_emoji(s, function(run)
+        return (run:gsub("[^\32-\126]", "?"))
+    end))
 end
 
 -- Build the list of peers to draw, filtered by the user's visibility

@@ -67,7 +67,7 @@ end
 
 -- Keep only printable ASCII; peer-supplied names would otherwise render
 -- as missing glyphs. See util.charset for the mapping policy.
-dl.ascii = require("util.charset").ascii
+dl.ascii = require("util.charset").display
 
 --- Cozette (or Spleen 8x16 in Large text) drawn twice, 1 px apart, for
 --- the 2 px "bold" strokes the counters use.

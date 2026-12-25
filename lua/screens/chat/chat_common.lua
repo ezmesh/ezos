@@ -107,6 +107,16 @@ local function draw_share(n, d, x, y, w, h)
     d.draw_text(cx + PAD_X, ty, dl.ascii(share.action_hint or "Tap for details"), hint_color)
 end
 
+-- Emoji scale for a message body: 3 for a lone emoji, 2 for two or
+-- three, else 1. Older firmware without the binding always gets 1.
+local function emoji_scale(text)
+    local f = ez.display.emoji_only
+    local count = f and f(text) or 0
+    if count == 1 then return 3 end
+    if count == 2 or count == 3 then return 2 end
+    return 1
+end
+
 if not node_mod.handler("chat_bubble") then
     node_mod.register("chat_bubble", {
         focusable = true,
@@ -138,10 +148,15 @@ if not node_mod.handler("chat_bubble") then
             -- display string and n._starts each wrapped line's offset in
             -- it, so draw() can colour the mention segments. Space runs
             -- are collapsed first because text.wrap rejoins words with a
-            -- single space, which keeps the offsets exact.
+            -- single space, which keeps the offsets exact. A message of
+            -- one to three emoji and nothing else is drawn big: 3x for
+            -- one, 2x for two or three (ez.display.set_emoji_scale).
             dl.font("body")
             local shown, spans = mentions.display(
                 (dl.ascii(msg.text or ""):gsub(" +", " ")))
+            local scale = emoji_scale(shown)
+            n._emoji_scale = scale
+            ez.display.set_emoji_scale(scale)
             local lines = text_mod.wrap(shown, inner_w)
             n._lines = lines
             n._spans = spans
@@ -159,6 +174,7 @@ if not node_mod.handler("chat_bubble") then
                 n._starts = nil
             end
             local line_h = theme.font_height()
+            if scale > 1 then line_h = math.max(line_h, ez.display.get_emoji_size()) end
             local text_h = line_h * #lines
 
             -- Compute actual bubble width from longest line
@@ -167,6 +183,7 @@ if not node_mod.handler("chat_bubble") then
                 local lw = theme.text_width(line)
                 if lw > max_line_w then max_line_w = lw end
             end
+            ez.display.set_emoji_scale(1)
 
             -- Include sender name width in bubble width calculation
             if show_sender then
@@ -279,6 +296,7 @@ if not node_mod.handler("chat_bubble") then
             -- mention of the user's own node name gets an accent fill
             -- with ACCENT_INK text so it stands out more.
             dl.font("body")
+            ez.display.set_emoji_scale(n._emoji_scale or 1)
             local starts = n._starts
             for li, line in ipairs(lines) do
                 local at = starts and starts[li]
@@ -303,6 +321,7 @@ if not node_mod.handler("chat_bubble") then
                 end
                 cy = cy + line_h
             end
+            ez.display.set_emoji_scale(1)
 
 
             -- Reactions footer: a row of `emoji count` pills, painted in
@@ -407,6 +426,42 @@ if not node_mod.handler("chat_hints") then
             dl.draw_hint_bar(d, x, y, w, h, hints)
         end,
     })
+end
+
+-- Alt+M menu entry that opens the emoji picker and appends the chosen
+-- emoji to the screen's compose draft (state.input). Shared by the DM and
+-- channel screens.
+function chat.emoji_menu_item(inst)
+    return {
+        title = "Insert emoji...",
+        subtitle = "Pick an emoji for your message",
+        on_press = function()
+            local screen_mod = require("ezui.screen")
+            local Picker = require("screens.chat.emoji_picker")
+            screen_mod.push(screen_mod.create(Picker, Picker.initial_state({
+                on_pick = function(e)
+                    -- Insert at the compose box's cursor and move the
+                    -- cursor past the emoji. The rebuild copies _cursor
+                    -- from the old text_input node, so set it there.
+                    local function find(n)
+                        if type(n) ~= "table" then return nil end
+                        if n.type == "text_input" then return n end
+                        for _, c in ipairs(n.children or {}) do
+                            local f = find(c)
+                            if f then return f end
+                        end
+                        return find(n.child)
+                    end
+                    local field = find(inst._tree)
+                    local val = inst._state.input or ""
+                    local cur = field and field._cursor or #val
+                    if cur > #val then cur = #val end
+                    if field then field._cursor = cur + #e end
+                    inst:set_state({ input = val:sub(1, cur) .. e .. val:sub(cur + 1) })
+                end,
+            })))
+        end,
+    }
 end
 
 function chat.hints()

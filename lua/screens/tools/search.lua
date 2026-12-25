@@ -64,13 +64,15 @@ local function ascii_lower(s)
     return s:lower()
 end
 
--- Strip non-printable-ASCII bytes from peer-originated strings before
--- they reach `draw_text`. Same policy services/notifications uses --
+-- Strip non-printable-ASCII bytes (drawable emoji excepted) from
+-- peer-originated strings before they reach `draw_text`. Same policy services/notifications uses --
 -- the on-device bitmap fonts only cover 0x20..0x7E and anything else
 -- paints as a `[]` box (see CLAUDE.md "On-device font character set").
 local function ascii_safe(s)
     if type(s) ~= "string" then return s end
-    return (s:gsub("[^\32-\126]", "?"))
+    return (require("util.charset").map_non_emoji(s, function(run)
+        return (run:gsub("[^\32-\126]", "?"))
+    end))
 end
 
 local function snippet(text, query, max_len)
