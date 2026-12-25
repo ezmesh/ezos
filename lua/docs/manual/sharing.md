@@ -14,7 +14,12 @@ Open Alt+M in a chat (DM or channel) to see the Attach options:
   an "Add to contacts" card. Plaintext, since pubkeys are public.
 - **Invite to a channel** -- pick one of your private channels
   (joined by password or by key). The receiver gets a "Join channel" card. The invite is
-  encrypted to the recipient's identity, so only they can open it.
+  encrypted and authenticated for that one recipient, so only they can
+  open it, and a changed or forged invite is refused. It expires after
+  7 days and works once: after you join, the same invite is refused,
+  even if you leave the channel later. Both devices need their clock
+  set (GPS, NTP or Settings). An invite from older ezOS shows "Invite
+  from older ezOS, ask for a new one".
 - **Share time** -- one tap. Receiver gets a "Sync clock" card with
   the round-trip delay applied for accuracy.
 - **Attach event** -- fill in title, date (UTC), time (UTC), duration
@@ -42,7 +47,7 @@ Receivers parse any of these out of bubble text:
 
 ```text
 https://ezme.sh/#add/v1?k=<64-hex pubkey>&n=<name>
-https://ezme.sh/#join/v1?t=<base64url token>
+https://ezme.sh/#join/v2?t=<base64url token>
 https://ezme.sh/#time/v1?t=<unix>
 https://ezme.sh/#cal/v1?ts=<unix>&dur=<secs>&n=<title>[&lat=<e6>&lon=<e6>]
 ```

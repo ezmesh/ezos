@@ -1,5 +1,17 @@
--- SOS uses ordinary authenticated DMs; activation is deliberately RAM-only.
+-- SOS uses ordinary authenticated DMs. An active session is persisted
+-- in the NVS pref `sos_state` so a reboot (crash, brownout, flat
+-- battery swap) resumes it; it expires 24 h after it started.
 local M = {}
+
+-- Persisted session record: "<start_unix>,<elapsed_s>". start_unix is 0
+-- when the wall clock was unset at start. elapsed_s counts seconds the
+-- device spent with SOS active and is refreshed on every send, so the
+-- 24 h limit still holds across reboots when the clock is never set.
+local STATE_KEY = 'sos_state'
+M.MAX_AGE_S = 24 * 3600
+-- Delay before the first send after a resumed session, so the radio
+-- and mesh service are up before the DM is queued.
+local RESUME_DELAY_MS = 30000
 
 -- Hold or release the GPS receiver (services/gps power on demand, #327).
 -- pcall: host tests run this module without the GPS service.
@@ -10,6 +22,30 @@ local function gps_hold(on, tag, opts)
     end)
 end
 local active, started, previous, remaining = false, false, nil, 0
+local start_unix, elapsed_ms = 0, 0
+
+local function now_unix()
+    local t = ez.system.get_time_unix and ez.system.get_time_unix() or 0
+    if not t or t < 1577836800 then return 0 end  -- unset clock (before 2020)
+    return t
+end
+
+local function persist()
+    ez.storage.set_pref(STATE_KEY, string.format('%d,%d', start_unix, elapsed_ms // 1000))
+end
+
+local function clear_persisted()
+    if ez.storage.remove_pref then ez.storage.remove_pref(STATE_KEY)
+    else ez.storage.set_pref(STATE_KEY, '') end
+end
+
+-- True once the session reached MAX_AGE_S by wall clock (when both the
+-- start and the current time are known) or by accumulated active time.
+local function expired()
+    if elapsed_ms // 1000 >= M.MAX_AGE_S then return true end
+    local now = now_unix()
+    return start_unix > 0 and now > 0 and now - start_unix >= M.MAX_AGE_S
+end
 --- Return whether SOS transmission is enabled in RAM.
 --- @function active()
 function M.active() return active end
@@ -62,21 +98,37 @@ function M.start()
     if active then return true end
     if #M.contacts() == 0 then return false, 'Choose SOS contacts first' end
     active, previous, remaining = true, ez.system.millis(), M.interval() * 60000
+    start_unix, elapsed_ms = now_unix(), 0
+    persist()
     gps_hold(true, 'sos', { kind = 'sos' })
     M.send()
     return true
 end
---- Disable further SOS sends in RAM; already queued DMs cannot be recalled.
+--- Disable further SOS sends and clear the persisted session; already
+--- queued DMs cannot be recalled.
 --- @function stop()
-function M.stop() active = false; M.status = 'Stopped'; gps_hold(false, 'sos') end
+function M.stop()
+    active = false; M.status = 'Stopped'; gps_hold(false, 'sos')
+    clear_persisted()
+    pcall(function() require('services.notifications').dismiss_source('sos_self') end)
+end
 --- Send again when the active session reaches its elapsed-time interval.
 --- @function tick()
 function M.tick()
     if not active then return end
     local now = ez.system.millis()
-    remaining = remaining - ((now - previous) % 4294967296)
+    local dt = (now - previous) % 4294967296
+    remaining = remaining - dt
+    elapsed_ms = elapsed_ms + dt
     previous = now
-    if remaining <= 0 then remaining = M.interval() * 60000; M.send() end
+    if expired() then
+        M.stop()
+        M.status = 'Expired after 24 h'
+        pcall(function() require('services.notifications').post({ title = 'SOS ended',
+            body = 'SOS stopped automatically after 24 hours', source = 'sos_self' }) end)
+        return
+    end
+    if remaining <= 0 then remaining = M.interval() * 60000; M.send(); persist() end
 end
 --- Recognize an incoming saved-contact SOS/v1 message and post a sticky DND-exempt alert. Returns nil; ignores unrelated messages.
 --- @function receive(msg)
@@ -102,9 +154,38 @@ end
 function M.init()
     if started then return end
     started = true
+    M.restore()
     ez.system.set_interval(1000, M.tick)
     ez.bus.subscribe('dm/message', function(_, msg) M.receive(msg) end)
 end
+--- Resume a session persisted before the last reboot. Expired or
+--- malformed records are cleared. A resumed session posts a sticky
+--- notification and sends again after RESUME_DELAY_MS. Returns true
+--- when a session was resumed. init() calls this once.
+--- @function restore()
+function M.restore()
+    if active then return true end
+    local raw = ez.storage.get_pref(STATE_KEY, '')
+    local s0, e0 = tostring(raw or ''):match('^(%d+),(%d+)$')
+    if not s0 then
+        if raw and raw ~= '' then clear_persisted() end
+        return false
+    end
+    start_unix, elapsed_ms = tonumber(s0), tonumber(e0) * 1000
+    if expired() or #M.contacts() == 0 then
+        clear_persisted(); start_unix, elapsed_ms = 0, 0
+        return false
+    end
+    active, previous, remaining = true, ez.system.millis(), RESUME_DELAY_MS
+    M.status = 'Resumed after restart'
+    gps_hold(true, 'sos', { kind = 'sos' })
+    pcall(function() require('services.notifications').post({ title = 'SOS still active',
+        body = 'Resumed after restart. Open SOS to stop it.', source = 'sos_self',
+        sticky = true, bypass_dnd = true,
+        action = { label = 'Open SOS', on_press = function() M.open() end } }) end)
+    return true
+end
+
 --- Push the SOS screen. Opening the screen does not start transmission.
 --- @function open()
 function M.open()
@@ -117,6 +198,9 @@ end
 
 --- @pref sos_interval
 --- String minutes, default 5, clamped to 1-60.
+
+--- @pref sos_state
+--- Active session "<start_unix>,<elapsed_s>"; removed on stop or 24 h expiry.
 
 --- @pref sos_message
 --- String default Please help; ASCII-sanitized to 40 bytes.

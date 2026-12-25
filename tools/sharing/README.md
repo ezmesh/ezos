@@ -4,10 +4,12 @@ Host-side helpers for the ezme.sh share-URL format.
 
 ## decode_invite.py
 
-Decode a `https://ezme.sh/#join/v1?t=...` channel invite using a
+Decode a `https://ezme.sh/#join/v2?t=...` channel invite using a
 meshcore-cli node as the recipient identity. Outputs the channel name,
 the passphrase, and the 16-byte AES channel key (hex), plus the exact
-`meshcore-cli add_channel` command to install it.
+`meshcore-cli add_channel` command to install it. Pass `--to <your
+pubkey hex>` to check the invite's tag; the expiry is always checked.
+`join/v1` invites from older firmware are refused.
 
 ### Setup
 
@@ -25,11 +27,11 @@ Ed25519 pubkey can come from a contact name (looked up against
 
 ```
 # Look up sender by contact name
-decode_invite.py "https://ezme.sh/#join/v1?t=ABC..." \
+decode_invite.py "https://ezme.sh/#join/v2?t=ABC..." \
     --from-contact "Node-A2EF60"
 
 # Or pass the sender's pubkey hex
-decode_invite.py "https://ezme.sh/#join/v1?t=ABC..." \
+decode_invite.py "https://ezme.sh/#join/v2?t=ABC..." \
     --from a2ef60b39e56...
 
 # Decode AND immediately install via add_channel
