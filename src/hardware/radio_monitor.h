@@ -62,15 +62,50 @@ public:
         noise_acc.sum += dbm;
         ++noise_acc.n;
     }
+    // Tally a CRC-valid MeshCore frame by payload type and hop count.
+    // Frames whose layout would fail MeshPacket::deserialize (truncated
+    // transport codes or path, reserved hash size, oversized path or
+    // payload), that carry a payload version other than 0, or whose
+    // payload is shorter than the smallest valid packet of its type go
+    // to `invalid` instead, so noise and foreign frames that pass the
+    // radio's CRC don't show up as REQ (type 0, header byte 0x00-0x03).
     void classify(const uint8_t* data, size_t len) {
-        if (len < 2 || (data[0] >> 6)) return;
-        size_t pos = ((data[0] & 3) == 0 || (data[0] & 3) == 3) ? 5 : 1;
-        if (pos >= len) return;
-        unsigned width = (data[pos] >> 6) + 1, count = data[pos] & 63;
-        if (width > 3 || width * count > 64 || pos + 1 + width * count >= len) return;
+        if (!valid(data, len)) { ++invalid; return; }
         ++types[(data[0] >> 2) & 15];
-        ++hops[count];
+        ++hops[data[pathPos(data)] & 63];
     }
+    uint32_t invalid = 0;
+
+    // Smallest payload a well-formed packet of type t can carry
+    // (MeshCore wire format): encrypted types hold their 1-byte hashes,
+    // the 2-byte MAC and at least one 16-byte AES block; ADVERT holds
+    // pubkey + timestamp + signature; ACK a 4-byte CRC. 0 = no minimum.
+    static size_t minPayload(unsigned t) {
+        switch (t) {
+            case 0: case 1: case 2: case 8: return 20;  // REQ RESPONSE TXT_MSG PATH
+            case 3: return 4;                           // ACK
+            case 4: return 100;                         // ADVERT
+            case 5: case 6: return 19;                  // GRP_TXT GRP_DATA: channel hash
+            case 7: return 51;                          // ANON_REQ: dest + pubkey
+            default: return 0;
+        }
+    }
+
+
 private:
+    static size_t pathPos(const uint8_t* data) {
+        return ((data[0] & 3) == 0 || (data[0] & 3) == 3) ? 5 : 1;
+    }
+    static bool valid(const uint8_t* data, size_t len) {
+        if (len < 2 || (data[0] >> 6)) return false;
+        size_t pos = pathPos(data);
+        if (pos >= len) return false;
+        unsigned width = (data[pos] >> 6) + 1, count = data[pos] & 63;
+        if (width > 3 || width * count > 64) return false;
+        size_t payload_at = pos + 1 + width * count;
+        if (payload_at > len) return false;
+        size_t payload = len - payload_at;
+        return payload <= 184 && payload >= minPayload((data[0] >> 2) & 15);
+    }
     uint32_t last = 0;
 };

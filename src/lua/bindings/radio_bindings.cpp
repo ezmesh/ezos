@@ -572,6 +572,9 @@ LUA_FUNCTION(l_radio_get_profile) {
 // elapsed_ms in the current minute, types (indices 1..16 = wire types 0..15)
 // and hops (indices 1..64 = hops 0..63). Counts are received MeshCore frames
 // with structurally valid headers, before authentication/deduplication.
+// invalid counts CRC-valid frames left out of types/hops because their
+// layout would not deserialize, their payload version is not 0, or their
+// payload is shorter than the smallest valid packet of their type.
 // Each minute has tx_us/rx_us (estimated packet airtime), samples, and
 // noise_dbm (mean instantaneous listening RSSI, absent without samples).
 // Not a channel occupancy measurement: undecoded traffic is not counted.
@@ -601,6 +604,7 @@ LUA_FUNCTION(l_radio_monitor) {
     lua_newtable(L);
     for (unsigned i = 0; i < 64; ++i) { lua_pushinteger(L, mon.hops[i]); lua_rawseti(L, -2, i + 1); }
     lua_setfield(L, -2, "hops");
+    lua_pushinteger(L, mon.invalid); lua_setfield(L, -2, "invalid");
     return 1;
 }
 

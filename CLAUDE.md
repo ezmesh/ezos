@@ -2778,6 +2778,13 @@ forwards; a TRACE at its end is handled locally. Home-node UART:
 Radio) (NVS `txdelay`, `dtxdelay`, `floodmax`, `loopdet`, `af`);
 `status` prints the `relay` line with the remaining airtime budget. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
+The CP2102's DTR/RTS drive EN/IO0, so a plain `serial.Serial(port)`
+reboots the node. Talk to it with `tools/home/home_uart.py <port> <cmd>`
+(or its `open_no_reset()`): it opens with DTR asserted and RTS released,
+then releases DTR, which never passes through the RTS-only state that
+pulls EN low. Setting `dtr=False, rts=False` before `open()` does not
+help: Linux asserts both on open and pyserial clears DTR first, which is
+exactly that state. The tool redacts SSID/token/secret values.
 
 Relay spam filter (`src/mesh/spam_filter.{h,cpp}`, pure, host test
 `sh tools/tests/spam_filter/run.sh` in pr-build): `MeshCore::spamAllows()`
