@@ -14,19 +14,49 @@ is accepted. Multiplication must be explicit (`2*pi`, not `2pi`).
 
 Constants: `pi`, `e`. Functions require parentheses:
 `sqrt abs round floor ceil sin cos tan log ln`.
-Trigonometry uses radians. `log` is base 10; `ln` is natural logarithm.
-`round` rounds ties away from zero.
+Trigonometry uses radians by default; the mode (RAD or DEG) shows in
+the top left of the display. `log` is base 10; `ln` is natural
+logarithm. `round` rounds ties away from zero.
+
+## Screen
+
+The display shows your entry, or the last result, in large digits on
+the right. Above it in small text is the expression that produced the
+result, or the error message.
+
+Below the display is a 4x5 keypad:
+
+```
+C  (  )  /
+7  8  9  *
+4  5  6  -
+1  2  3  +
+0  .  <- =
+```
+
+Touch a key, or move with the trackball and press Enter. `C` clears
+the entry and the result, `<-` deletes one character and `=`
+evaluates. Typing on the keyboard selects `=` again, so Enter after
+typing evaluates the expression. An operator typed straight after a
+result continues from it: `84` then `+2` evaluates `ans+2`.
+
+## Keyboard
 
 Number keys type numbers without Alt: the calculator swaps the keyboard
 layers, so W is 1, Z is 7, O is + and so on. Hold Alt to type a letter
 (for sqrt, sin, pi, ans).
 
-The keypad provides the awkward symbols, `ans`, delete and equals.
-Touch a key, or move with the trackball (Left/Right along a row, Up/Down
-between rows) and press Enter to activate the selected key. Typing
-selects equals again, so Enter after typing evaluates the expression.
-Alt+Up/Down recalls earlier expressions, as does Up from the top row or
-Down from the bottom row; Down past the newest restores your draft.
+Alt+Up/Down recalls earlier expressions; Down past the newest restores
+your draft.
+
+## Actions menu (Alt+M)
+
+- Insert ^ and Insert % for power and modulo.
+- Insert ans for the last result.
+- Use degrees / Use radians switches the trigonometry mode. In degrees,
+  whole quarter turns are exact: `sin(180)` is 0.
+- History lists the expressions from this session; pick one to edit
+  it again.
 
 Backspace deletes one character; on an empty input it exits. Errors keep
 the expression for correction and leave `ans` unchanged. The last 50

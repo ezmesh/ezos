@@ -1,14 +1,24 @@
 local ui = require('ezui')
 local node = require('ezui.node')
 local focus = require('ezui.focus')
+local theme = require('ezui.theme')
+local dl = require('ezui.dl')
 local calc = require('util.calculator')
 local Calculator = { title = 'Calculator', text_entry = true }
 
--- Keep standard button drawing/touch handling. The keypad is a grid of
--- COLS keys per row: Left/Right step through keys, Up/Down move between
--- rows. Up past the top row and Down past the bottom row (or Alt+Up/Down
--- anywhere) walk the input history instead.
-local COLS = 6
+-- Traditional 4x5 keypad. The focus chain follows this order, so key i
+-- sits at row (i-1)//COLS, column (i-1)%COLS.
+local COLS = 4
+local KEYS = {
+    'C', '(', ')', '/',
+    '7', '8', '9', '*',
+    '4', '5', '6', '-',
+    '1', '2', '3', '+',
+    '0', '.', '<-', '=',
+}
+local EQUALS_INDEX = #KEYS
+local OPERATORS = { ['/'] = true, ['*'] = true, ['-'] = true, ['+'] = true,
+    ['^'] = true, ['%'] = true }
 
 -- The calculator swaps the keyboard's layers: a bare key types its
 -- symbol-layer character (w -> 1, z -> 7, o -> +) and Alt types the
@@ -29,36 +39,115 @@ local function swap_layers(key)
     if key.alt then return TO_LETTER[c] or c end
     return TO_SYM[c] or c
 end
+
+-- Fit text into width w by dropping characters from the left, so the
+-- end of a long expression (where the user is typing) stays visible.
+local function fit_left(text, w)
+    if theme.text_width(text) <= w then return text end
+    for i = 2, #text do
+        local cut = '...' .. text:sub(i)
+        if theme.text_width(cut) <= w then return cut end
+    end
+    return ''
+end
+
+-- Display panel: the expression (or error) small on top, the current
+-- entry or result large below it, both right-aligned.
+node.register('calculator_display', {
+    measure = function(n, max_w)
+        theme.set_font('ark10')
+        local small = theme.font_height()
+        theme.set_font('ark16', 'bold')
+        return max_w, small + theme.font_height() + 14
+    end,
+    draw = function(n, d, x, y, w, h)
+        dl.ring(d, x, y, w, h, 2, dl.c('LINE'), dl.c('S1'), 1)
+        local pad = 6
+        theme.set_font('ark10')
+        local small_h = theme.font_height()
+        local top = fit_left(n.top or '', w - 2 * pad)
+        d.draw_text(x + w - pad - theme.text_width(top), y + 5, top,
+            dl.c(n.error and 'RED' or 'MUTED'))
+        theme.set_font('ark16', 'bold')
+        local main = fit_left(n.main or '', w - 2 * pad)
+        d.draw_text(x + w - pad - theme.text_width(main),
+            y + 5 + small_h + 3, main, dl.c('TEXT'))
+        if n.mode then
+            theme.set_font('ark10')
+            d.draw_text(x + pad, y + 5, n.mode, dl.c('MUTED'))
+        end
+    end,
+})
+
 local button = node.handler('button')
 node.register('calculator_key', {
-    focusable = true, measure = button.measure, draw = button.draw,
+    focusable = true,
+    -- Keys are sized by the grid (grow), so the natural size is minimal.
+    measure = function(n, max_w) return 8, 8 end,
+    draw = function(n, d, x, y, w, h)
+        if n.label == '=' then return button.draw(n, d, x, y, w, h) end
+        if n._focused then
+            dl.focus_box(d, x, y, w, h, 2)
+        else
+            dl.ring(d, x, y, w, h, 2, dl.c('LINE'), dl.c('S1'), 1)
+        end
+        local fg = dl.c('TEXT')
+        if n.label == 'C' then fg = dl.c('RED')
+        elseif OPERATORS[n.label] or n.label == '(' or n.label == ')'
+            or n.label == '<-' then fg = dl.c('ACCENT') end
+        theme.set_font('ark12', 'bold')
+        local tw = theme.text_width(n.label)
+        d.draw_text(x + (w - tw) // 2, y + (h - theme.font_height()) // 2, n.label, fg)
+    end,
     on_activate = button.on_activate,
+    -- Trackball: Left/Right step through keys (wrapping across rows),
+    -- Up/Down move one row and stop at the edges.
     on_key = function(n, key)
-        if key.special == 'UP' or key.special == 'DOWN' then
-            local step = key.special == 'UP' and -COLS or COLS
-            local target = focus.index + step
-            if key.alt or target < 1 or target > #focus.chain then
-                n.recall(key.special == 'UP' and -1 or 1)
-            else
-                focus.index = target
-                focus._update_marks()
-            end
-        elseif key.special == 'LEFT' then focus.prev()
-        elseif key.special == 'RIGHT' then focus.next()
-        else return end
+        local sp = key.special
+        if sp ~= 'UP' and sp ~= 'DOWN' and sp ~= 'LEFT' and sp ~= 'RIGHT' then return end
+        if key.alt and (sp == 'UP' or sp == 'DOWN') then
+            n.recall(sp == 'UP' and -1 or 1)
+            return 'handled'
+        end
+        local step = ({ UP = -COLS, DOWN = COLS, LEFT = -1, RIGHT = 1 })[sp]
+        local target = focus.index + step
+        if target >= 1 and target <= #focus.chain then
+            focus.index = target
+            focus._update_marks()
+        end
         require('ezui.screen').invalidate()
         return 'handled'
     end,
 })
 
 function Calculator.initial_state()
-    return { input = '', output = 'ans = 0 | radians', ans = 0,
+    return { input = '', result = '0', top = '', error = false, ans = 0,
+        degrees = false, just_evaluated = false,
         history = {}, history_idx = 1, draft = '' }
 end
-function Calculator:insert(text)
+
+-- Append text to the entry. An operator typed right after a result
+-- continues from it (84 then + gives ans+), like a pocket calculator.
+-- Keyboard typing passes typed = true to select '=' so Enter evaluates;
+-- keypad presses leave the trackball focus where it is.
+function Calculator:insert(text, typed)
     local s = self._state
+    if s.just_evaluated and s.input == '' and OPERATORS[text:sub(1, 1)] then
+        text = 'ans' .. text
+    end
+    s.just_evaluated = false
     if #s.input + #text <= calc.MAX_INPUT then s.input = s.input .. text end
-    focus.index = 1 -- typing then Enter always evaluates
+    if typed then focus.index = EQUALS_INDEX end
+    self:set_state({})
+end
+function Calculator:delete()
+    local s = self._state
+    s.input = s.input:sub(1, -2)
+    self:set_state({})
+end
+function Calculator:clear()
+    local s = self._state
+    s.input, s.top, s.error, s.result, s.just_evaluated = '', '', false, '0', false
     self:set_state({})
 end
 function Calculator:recall(delta)
@@ -66,63 +155,115 @@ function Calculator:recall(delta)
     if s.history_idx == #s.history + 1 then s.draft = s.input end
     s.history_idx = math.max(1, math.min(#s.history + 1, s.history_idx + delta))
     s.input = s.history[s.history_idx] or s.draft
-    focus.index = 1
+    s.just_evaluated = false
     self:set_state({})
 end
 function Calculator:evaluate()
     local s = self._state
-    local value, err = calc.evaluate(s.input, s.ans)
+    if s.input == '' then return end
+    local value, err = calc.evaluate(s.input, s.ans, { degrees = s.degrees })
     if value == nil then
-        s.output = err
+        s.top, s.error = err, true
     else
         s.ans = value
-        s.output = '= ' .. calc.format(value)
+        s.result = calc.format(value)
+        s.top, s.error = s.input .. ' =', false
         if s.history[#s.history] ~= s.input then
             s.history[#s.history + 1] = s.input
             if #s.history > 50 then table.remove(s.history, 1) end
         end
         s.input, s.draft = '', ''
         s.history_idx = #s.history + 1
+        s.just_evaluated = true
     end
-    focus.index = 1
     self:set_state({})
 end
+function Calculator:press(label)
+    if label == '=' then self:evaluate()
+    elseif label == '<-' then self:delete()
+    elseif label == 'C' then self:clear()
+    else self:insert(label) end
+end
+
 function Calculator:build(s)
-    local keys = { '=', '+', '-', '*', '/', '(', ')', '.', '^', '%', 'ans', 'Del' }
     local rows = {}
-    for row = 1, 2 do
+    for row = 1, #KEYS // COLS do
         local children = {}
         for col = 1, COLS do
-            local label = keys[(row - 1) * COLS + col]
-            children[#children + 1] = { type = 'calculator_key', label = label, grow = 1,
+            local label = KEYS[(row - 1) * COLS + col]
+            children[col] = { type = 'calculator_key', label = label, grow = 1,
+                primary = label == '=',
                 recall = function(delta) self:recall(delta) end,
-                on_press = function()
-                    if label == '=' then self:evaluate()
-                    elseif label == 'Del' then
-                        s.input = s.input:sub(1, -2); self:set_state({})
-                    else self:insert(label) end
-                end }
+                on_press = function() self:press(label) end }
         end
-        rows[#rows + 1] = ui.hbox({ gap = 2 }, children)
+        rows[row] = ui.hbox({ gap = 3, grow = 1 }, children)
     end
-    return ui.vbox({ gap = 4, padding = 4 }, {
-        ui.text_widget('> ' .. (#s.input > 36 and ('...' .. s.input:sub(-33)) or s.input)),
-        ui.text_widget(s.output, { color = 'ACCENT' }),
-        ui.text_widget('Arrows: keys | Alt+Up/Down: history', { font = 'tiny' }),
-        ui.vbox({ gap = 4 }, rows),
-        ui.text_widget('Enter: selected key | Back: delete/exit', { font = 'tiny' }),
+    return ui.vbox({ gap = 0 }, {
+        ui.vbox({ gap = 3, padding = 4, grow = 1 }, {
+            { type = 'calculator_display', top = s.top, error = s.error,
+              main = s.input ~= '' and s.input or s.result,
+              mode = s.degrees and 'DEG' or 'RAD' },
+            ui.vbox({ gap = 3, grow = 1 }, rows),
+        }),
+        ui.hint_bar({ { 'enter', 'press' }, { 'Alt+M', 'more' }, { 'back', 'del/back' } }),
     })
 end
+
+function Calculator.menu(inst)
+    local s = inst._state
+    local items = {
+        { title = 'Insert ^', subtitle = 'Power, 2^3 = 8', on_press = function() inst:insert('^') end },
+        { title = 'Insert %', subtitle = 'Modulo, 10%3 = 1', on_press = function() inst:insert('%') end },
+        { title = 'Insert ans', subtitle = 'Last result: ' .. calc.format(s.ans),
+          on_press = function() inst:insert('ans') end },
+        { title = s.degrees and 'Use radians' or 'Use degrees',
+          subtitle = 'Trigonometry is in ' .. (s.degrees and 'degrees' or 'radians'),
+          on_press = function() s.degrees = not s.degrees; inst:set_state({}) end },
+    }
+    if #s.history > 0 then
+        items[#items + 1] = { title = 'History', subtitle = #s.history .. ' expressions',
+            on_press = function() inst:show_history() end }
+    end
+    return items
+end
+
+function Calculator:show_history()
+    local s = self._state
+    local items = {}
+    for i = #s.history, 1, -1 do
+        local expr = s.history[i]
+        items[#items + 1] = { title = expr, on_press = function()
+            s.input, s.just_evaluated = expr, false
+            s.history_idx = #s.history + 1
+            focus.index = EQUALS_INDEX
+            self:set_state({})
+        end }
+    end
+    local screen_mod = require('ezui.screen')
+    local MenuDef = require('screens.dialog.menu')
+    screen_mod.push(screen_mod.create(MenuDef, MenuDef.initial_state(items, 'History')))
+end
+
 function Calculator:handle_key(key)
     local s = self._state
     if key.special == 'BACKSPACE' then
         if s.input == '' then return 'pop' end
-        s.input = s.input:sub(1, -2); focus.index = 1; self:set_state({})
+        self:delete()
         return 'handled'
+    elseif key.alt and (key.character == 'm' or key.character == 'M') then
+        return nil -- Alt+M opens the actions menu in ezui.screen
     elseif key.character then
         local text = swap_layers(key)
-        if text:match('^[ -~]+$') then self:insert(text) end
+        if text:match('^[ -~]+$') then self:insert(text, true) end
         return 'handled'
+    end
+end
+
+function Calculator:on_enter()
+    -- Start on '=' so Enter after typing evaluates.
+    if focus.index ~= EQUALS_INDEX and #focus.chain == #KEYS then
+        focus.index = EQUALS_INDEX
+        focus._update_marks()
     end
 end
 return Calculator

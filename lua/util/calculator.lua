@@ -18,9 +18,11 @@ end
 --- Evaluate a bounded arithmetic expression without executing Lua.
 --- @param source Expression string, at most 256 bytes; supports arithmetic, parentheses and named math functions/constants.
 --- @param ans Optional previous finite result for ans.
+--- @param opts Optional table; opts.degrees = true makes sin/cos/tan take degrees.
 --- @return Finite number or nil, error; recursion limited to 32 levels.
---- @function evaluate(source, ans)
-function M.evaluate(source, ans)
+--- @function evaluate(source, ans, opts)
+function M.evaluate(source, ans, opts)
+    local degrees = type(opts) == 'table' and opts.degrees
     if type(source) ~= 'string' or #source > M.MAX_INPUT then return nil, 'Expression too long' end
     local function parse()
         local pos, depth = 1, 0
@@ -70,6 +72,19 @@ function M.evaluate(source, ans)
                 if not take('(') then error('Expected (', 0) end
                 local value = nested(expression)
                 if not take(')') then error('Missing )', 0) end
+                if degrees and (name == 'sin' or name == 'cos' or name == 'tan') then
+                    -- Whole quarter turns give exact results; math.rad(180)
+                    -- is not exactly pi, so sin(180) would print -8.7e-08.
+                    if value % 90 == 0 then
+                        local q = math.floor(value / 90) % 4
+                        local sin_q, cos_q = ({0, 1, 0, -1})[q + 1], ({1, 0, -1, 0})[q + 1]
+                        if name == 'sin' then return sin_q end
+                        if name == 'cos' then return cos_q end
+                        if cos_q == 0 then error('Math domain or overflow', 0) end
+                        return sin_q / cos_q
+                    end
+                    value = math.rad(value)
+                end
                 return finite(fn(value))
             end
             error('Expected number', 0)
