@@ -19,6 +19,7 @@
 // mbedTLS includes
 #include "mbedtls/base64.h"
 #include "../../util/ez_crypto.h"
+#include "../../store_pubkey.h"
 #if defined(ESP_PLATFORM)
 #include "../../loop_pacer.h"
 #endif
@@ -548,6 +549,33 @@ static int l_crypto_ed25519_verify(lua_State* L) {
     return 1;
 }
 
+// @lua ez.crypto.store_pubkey() -> string|nil, boolean
+// @brief Return the embedded Ed25519 package store signing pubkey
+// @description
+// Returns the 32-byte public key the firmware trusts for the package
+// store: the signed index (index.json.sig) and each store package's
+// manifest.sig are verified against it. This is a different key from
+// the OTA key (`ez.ota.signing_pubkey`). Returns nil when the build has
+// no key configured, in which case every package counts as unsigned.
+// The second value is true only in development builds made with
+// -DEZ_STORE_DEV=1; services.packages then lets the prefs pkg_dev_key
+// and pkg_dev_url replace the key and index URL for local testing.
+// Release builds always return false and ignore those prefs.
+// @return 32-byte raw pubkey string or nil, and the dev-build flag
+// @example
+// local pub = ez.crypto.store_pubkey()
+// if pub and ez.crypto.ed25519_verify(pub, index_text, sig) then ... end
+// @end
+static int l_crypto_store_pubkey(lua_State* L) {
+    if (store_signing_configured()) {
+        lua_pushlstring(L, (const char*)kStoreSigningPubkey, STORE_SIGNING_PUBKEY_SIZE);
+    } else {
+        lua_pushnil(L);
+    }
+    lua_pushboolean(L, store_dev_build() ? 1 : 0);
+    return 2;
+}
+
 // @lua ez.crypto.pbkdf2_sha256(password, salt, iterations, length) -> string
 // @brief PBKDF2 key derivation with HMAC-SHA256
 // @description Derives a key from a passphrase using PBKDF2 with HMAC-SHA256
@@ -769,6 +797,7 @@ static const luaL_Reg crypto_funcs[] = {
     {"base64_encode",       l_crypto_base64_encode},
     {"base64_decode",       l_crypto_base64_decode},
     {"ed25519_verify",      l_crypto_ed25519_verify},
+    {"store_pubkey",        l_crypto_store_pubkey},
     {nullptr, nullptr}
 };
 

@@ -125,7 +125,7 @@ ALLOW: dict[str, set[str]] = {
     "touch": {"is_initialized", "product_id", "firmware_version"},
     "ntp": {"is_running", "is_synced", "get_servers", "last_sync_ms"},
     "ota": {"running_partition", "pending_partition", "image_state", "signing_pubkey", "dev_server_status"},
-    "identity": {"is_locked", "is_wrapped"},
+    "identity": {"is_locked", "is_wrapped", "wrap_info"},
     "bus": {"has_subscribers", "pending_count"},
     "debug": {"asyncio_stats", "heap", "last_panic"},
 }
@@ -149,8 +149,8 @@ DENY_PATTERNS = [
     "write_*", "append_*", "remove*", "rename", "mkdir", "rmdir", "copy_file",
     "format*", "clear_*", "set_pref", "sd_remount", "save_screenshot",
     # identity / keys
-    "unlock", "get_privkey_for_wrap", "*_wrapped_blob", "delete_*",
-    "write_plain_privkey", "ed25519_sign", "calc_shared_secret", "set_node_name",
+    "unlock*", "wrap", "unwrap", "change_passphrase", "delete_*",
+    "ed25519_sign", "calc_shared_secret", "set_node_name",
     # mesh / radio transmit and configuration
     "send*", "queue_send", "build_packet", "schedule_rebroadcast", "on_*",
     "enable_packet_queue", "pop_packet", "start_receive", "receive",

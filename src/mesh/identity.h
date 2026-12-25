@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <cstddef>
 
+struct IdWrapKeyHooks;  // identity_wrap.h
+
 // Maximum node name length
 constexpr size_t MAX_NODE_NAME = 16;
 
@@ -61,14 +63,37 @@ public:
     // True when an encrypted-at-rest wrapped key blob is present in NVS
     // (`id_wrap`) but the plaintext keypair has not been loaded yet.
     // In this state `_hasKeypair` is false and mesh init must be
-    // deferred until Lua provides the unwrapped keys via `unlock()`.
+    // deferred until `unlockWithPassphrase()` succeeds.
     bool isLocked() const { return _locked; }
 
-    // Feed an unwrapped keypair into a locked identity. Called by Lua
-    // after the user enters the correct passphrase. Returns false if
-    // the device is not in the locked state (defensive: this path must
-    // not be reachable from a normal-boot context). Sets `_hasKeypair`
-    // and clears the locked flag on success.
+    // Passphrase wrap ceremony (issue #118). The private keys never
+    // leave C++: Lua passes only the passphrase. Implemented in
+    // identity_wrap.cpp, which also documents the `id_wrap` blob format.
+    // `mt` gives access to the Meshtastic X25519 key that v2 blobs also
+    // carry; nullptr means no Meshtastic key. Every call returns false
+    // and sets *err (a static string) on failure.
+    //
+    // wrapWithPassphrase: seal the running keypair (and the Meshtastic
+    //   key) under a new passphrase, then delete the plaintext copies.
+    // unlockWithPassphrase: decrypt id_wrap on a locked device and load
+    //   the keys into RAM; `nodeName` (optional) overrides the stored name.
+    // unwrapWithPassphrase: "remove passphrase" -- write the plaintext
+    //   keys back to NVS, then delete id_wrap. Only while unlocked.
+    // changePassphrase: re-seal id_wrap under a new passphrase.
+    bool wrapWithPassphrase(const uint8_t* pw, size_t pwLen, const IdWrapKeyHooks* mt,
+                            const char** err, uint32_t iterations = 0);
+    bool unlockWithPassphrase(const uint8_t* pw, size_t pwLen, const char* nodeName,
+                              const IdWrapKeyHooks* mt, const char** err);
+    bool unwrapWithPassphrase(const uint8_t* pw, size_t pwLen, const IdWrapKeyHooks* mt,
+                              const char** err);
+    bool changePassphrase(const uint8_t* oldPw, size_t oldLen, const uint8_t* newPw,
+                          size_t newLen, const IdWrapKeyHooks* mt, const char** err,
+                          uint32_t iterations = 0);
+
+    // Feed an unwrapped keypair into a locked identity. Used by
+    // unlockWithPassphrase. Returns false unless the device is locked and
+    // the pair is the one it was locked with. Sets `_hasKeypair` and
+    // clears the locked flag on success.
     bool unlock(const uint8_t* privateKey, const uint8_t* publicKey,
                 const char* nodeName);
 
@@ -78,13 +103,6 @@ public:
     // `privkey` and `id_wrap` present and roll back to unencrypted state.
     bool saveNodeNameOnly();
 
-    // Helpers exposed to ez.identity bindings for the wrap/unwrap
-    // ceremony. `getPrivateKeyForWrap` returns false unless the device
-    // is currently unwrapped (`!_locked && _hasKeypair`) AND no
-    // `id_wrap` blob already exists; this is the one-way trapdoor that
-    // prevents a wrapped device from exposing the plaintext key to
-    // Lua-side callers.
-    bool getPrivateKeyForWrap(uint8_t* out) const;
     // True when privateKey (rweather 32-byte seed in a 64-byte slot)
     // derives publicKey.
     static bool keypairMatches(const uint8_t* privateKey, const uint8_t* publicKey);
@@ -99,6 +117,10 @@ public:
     static bool writeWrappedBlob(const uint8_t* blob, size_t len);
     static bool deleteWrappedBlob();
     static bool deletePlainPrivateKey();
+    // Restore the plaintext private key during unwrapWithPassphrase. Only
+    // while unlocked, with a wrapped blob present, and only this
+    // identity's own private key.
+    bool writePlainPrivateKey(const uint8_t* privateKey);
 
     // Calculate shared secret with another node using ECDH (X25519)
     // Converts Ed25519 keys to X25519 internally

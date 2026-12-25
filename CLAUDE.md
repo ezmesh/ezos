@@ -1882,21 +1882,36 @@ Source-of-truth split:
   call refuses cleanly. Lua boot detects the state via
   `ez.identity.is_locked()` and pushes
   `screens/onboarding/passphrase.lua` over the desktop; on a correct
-  passphrase, `services/identity_lock.unlock()` decrypts the wrapped
-  blob (PBKDF2-SHA256 KEK + AES-256-GCM AEAD, pubkey in AAD) and
-  calls `ez.identity.unlock(priv, pub, name)` to feed the keys in.
-  After unlock, mesh signing works again with no service restart.
+  passphrase, `services/identity_lock.unlock()` calls
+  `ez.identity.unlock_with_passphrase(pass[, name])`, which decrypts
+  the wrapped blob in C++ (PBKDF2-SHA256 KEK + AES-256-GCM AEAD, pubkey
+  in AAD) and loads the keys. After unlock, mesh signing works again
+  with no service restart.
+- **Ceremony in C++:** `src/mesh/identity_wrap.{h,cpp}` (blob codec +
+  `Identity::wrapWithPassphrase` / `unlockWithPassphrase` /
+  `unwrapWithPassphrase` / `changePassphrase`), bound as
+  `ez.identity.wrap` / `unlock_with_passphrase` / `unwrap` /
+  `change_passphrase` / `wrap_info`. They take passphrases only; no
+  binding returns or accepts the MeshCore or Meshtastic private key.
+  The Meshtastic key reaches the ceremony through `IdWrapKeyHooks`
+  (`meshtasticWrapHooks()` in `meshtastic_bindings.cpp`).
+  `services/identity_lock` checks arguments, posts `identity/unlocked`
+  and nothing else; the attempt counter is in
+  `screens/onboarding/passphrase.lua`. Host test:
+  `sh tools/tests/identity/run.sh` (`test_identity_wrap.cpp`, with
+  fixture blobs sealed by the earlier Lua implementation via
+  `gen_fixtures.lua`).
 - **KDF cost:** 100k PBKDF2 iterations (stored per blob) take ~0.85 s.
   `ezcrypto::pbkdf2Sha256` runs `src/util/pbkdf2_sha256.cpp` (HMAC
   midstates cached, two compressions per iteration on the SHA
   peripheral), not `PSA_ALG_PBKDF2_HMAC`, which costs ~590 us per
   iteration (~60 s). Host test: `sh tools/tests/pbkdf2/run.sh`.
-- **Wrap format** (`id_wrap` blob, owned by Lua): `[magic:4 "EZL1"]
+- **Wrap format** (`id_wrap` blob, `src/mesh/identity_wrap.h`): `[magic:4 "EZL1"]
   [version:1][kdf:1][iters:4 LE][salt_len:1][salt][nonce_len:1]
   [nonce][ct_len:2 LE][ct]`. Ciphertext is ct || 16-byte GCM tag.
   Version 2 (written now) encrypts `[ed25519 priv:64][meshtastic
   x25519 priv:32]` (the second key may be absent: 64-byte payload).
-  Version 1 holds the Ed25519 key only and is still read; `unlock()`
+  Version 1 holds the Ed25519 key only and is still read; unlock
   re-wraps it as v2 under the same passphrase, taking the plaintext
   `mt_x25519` (or a new RAM-only key if there is none), then deletes
   the plaintext copy. A failed migration keeps the v1 blob and the
@@ -1905,24 +1920,23 @@ Source-of-truth split:
   `ensureKeys()` in `meshtastic_bindings.cpp` never generates a key
   (that would land in plaintext): locked -> PKI, `public_key()` and
   the `user()` key refuse; unlocked -> only a key already in RAM or a
-  leftover plaintext `mt_x25519` is used. `unlock()` feeds the blob's
-  key in with `ez.meshtastic.load_key`. Wrap deletes plain `privkey`
+  leftover plaintext `mt_x25519` is used. Unlock feeds the blob's
+  key in through the `loadFromWrap` hook. Wrap deletes plain `privkey`
   first (the commit point) and `mt_x25519` second; remove writes
   `mt_x25519` back first, then `privkey`, then deletes `id_wrap`, so
   the boot rollback never drops the only copy.
-- **Two-phase wrap commit:** wrap writes `id_wrap` first, then
-  deletes plain `privkey`. Power loss between the two leaves both
+- **Two-phase wrap commit:** wrap writes `id_wrap` first, reads it
+  back and decrypts it, then deletes plain `privkey`. Power loss between the two leaves both
   present; `Identity::init()` detects the inconsistent state and
   rolls back by deleting `id_wrap`, so the next boot is unwrapped
   on the original key.
-- **Trapdoor:** `Identity::getPrivateKeyForWrap()` (used by
-  `ez.identity.get_privkey_for_wrap`) refuses to return the
-  plaintext private key when a wrapped blob already exists. This is
-  what prevents a wrapped device's terminal from exposing the
-  cleartext key once unlock has happened in RAM.
-  `ez.meshtastic.get_privkey_for_wrap` is the Meshtastic equivalent:
-  it refuses while locked and for a key loaded from `id_wrap` (or
-  whose plaintext copy was deleted by `delete_plain_key`).
+- **No key export:** the private keys stay in C++. `Identity` has no
+  getter for `_privateKey`; the wrap ceremony is an `Identity` member.
+  Plaintext is written back only by `unwrapWithPassphrase` (via
+  `Identity::writePlainPrivateKey`, which accepts only this identity's
+  key while unlocked and wrapped). The Meshtastic `keyForWrap` hook
+  refuses while locked and for a key loaded from `id_wrap` (or whose
+  plaintext copy was deleted), so a blob cannot be re-sealed to leak it.
 
 ### Contacts
 - Up to 64 contacts. Escaped v2 records are stored in 3000-byte NVS
@@ -2287,9 +2301,8 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
     DM"): our Curve25519 pair is generated on first use in C++ and kept
     in NVS `meshcore`/`mt_x25519` (wiped with the identity on factory
     reset; moved into the identity passphrase wrap `id_wrap` v2 when one
-    is set, see Identity). Outside the wrap helpers
-    (`get_privkey_for_wrap` / `load_key` / `write_plain_key`) the
-    private key never reaches Lua. `ez.meshtastic.user()` advertises the public key,
+    is set, see Identity). The private key never reaches Lua; the
+    wrap ceremony moves it through `IdWrapKeyHooks` in C++. `ez.meshtastic.user()` advertises the public key,
     `decode(frame, channels, peer_keys)` opens channel-0 DMs to one node,
     `encode{pki_key=}` seals them: key = SHA-256(X25519), AES-256-CCM,
     13-byte nonce `[id LE][extra nonce LE][from LE][0]`, body
@@ -2402,9 +2415,10 @@ appended. NVS prefs and contacts are atomic per entry / per bank.
 
 ### Packages (`.ezpkg` v1, issue #206)
 
-Optional apps ship as packages instead of being embedded. Phase 1
-(runtime + SD sideload) is in; the store index, on-device App Store,
-console install and peer sharing are later phases of #206.
+Optional apps ship as packages instead of being embedded. Phases 1
+(runtime + SD sideload), 2 (store key, signed index on Pages) and 3
+(on-device App Store) are in; console install (4) and peer sharing (5)
+are later phases of #206.
 
 - Files: `lua/util/ezpkg.lua` (archive reader + manifest validator,
   pure), `lua/services/packages.lua` (registry, installer, `pkg.*`
@@ -2435,12 +2449,69 @@ console install and peer sharing are later phases of #206.
   `manifest.sig` are kept byte for byte for later re-export.
 - Registry: `/fs/pkg/index.json` (file, not NVS), written via
   `.tmp` + rename. Bus `packages/changed` on install/uninstall.
-- Trust: `M.STORE_PUBKEY_HEX` in `services/packages.lua` is `nil`
-  until the store key ceremony (phase 2), so today every package is
-  unsigned. Unsigned installs need pref `pkg_sideload = "1"` AND
-  `opts.allow_unsigned`; a present-but-invalid signature is always
-  refused; replacing a signed install with an unsigned one, or a
-  downgrade, needs `opts.allow_replace`.
+- Trust: store key `kStoreSigningPubkey` (`src/store_pubkey.cpp`,
+  Lua `ez.crypto.store_pubkey()`, fallback copy
+  `M.STORE_PUBKEY_HEX` in `services/packages.lua`; a separate keypair
+  from the OTA key). `manifest.sig` valid under it = signed; signed
+  packages install without the sideload gate. Unsigned installs need pref
+  `pkg_sideload = "1"` AND `opts.allow_unsigned`; a present-but-invalid
+  signature is always refused; replacing a signed install with an
+  unsigned one, or a downgrade, needs `opts.allow_replace`. A version
+  revoked in any cached signed index (`packages.revoked()`, which
+  re-verifies `/fs/pkg/store/<channel>.json` + `.sig`) is refused by
+  `inspect_file` / `install_file`. Registry records keep
+  `manifest_sha256`.
+- Store index (`lua/util/store_index.lua`, pure; host tests
+  `tools/tests/store_index.lua`, `tools/tests/pkg_store.py`):
+  `https://ezme.sh/packages/<channel>/index.json` + `index.json.sig`
+  (raw 64-byte Ed25519 over the exact bytes), channel `main` / `test`
+  from pref `ota_channel`. `{format:1, channel, generated (ISO UTC),
+  packages:[{id,name,summary,version,api,min_firmware?,category,url,
+  size,sha256 (archive), manifest_sha256}], revoked:[{id, version |
+  manifest_sha256, reason?}]}`. The device rejects a wrong `channel`
+  and an index whose `generated` is older than the cached one.
+  Archives are served as `<id>-<sha256[:12]>.ezpkg` so a CDN never pairs
+  a new index with an old file. Withdraw a version by adding it to
+  `packages/revoked.json`.
+- Store client `services/package_store` (`fetch_index`, `rows`,
+  `download` in 48 KB `Range` chunks to `/fs/pkg/incoming/<id>.ezpkg`
+  (a 200 full body is accepted), sha256 check, `install` with
+  `install_file(path, {source="store", manifest_sha256,
+  require_signed=true})` under wakelock `pkg_store`). Screen
+  `screens/apps/store.lua` (Menu -> Apps -> Get more apps, Settings ->
+  Apps, the moved-game pages); claims WiFi (`wifi_power` tag
+  `pkg_store`) and pauses BLE while open.
+- Dev testing: builds with `-DEZ_STORE_DEV=1` (e.g.
+  `PLATFORMIO_BUILD_FLAGS=-DEZ_STORE_DEV=1 pio run`) return true as the
+  second value of `ez.crypto.store_pubkey()`; only then prefs
+  `pkg_dev_key` (64 hex) and `pkg_dev_url` (base URL, e.g.
+  `http://<host>:8765/packages`) replace the key and index base. Sign a
+  local index with a throwaway key via `tools/pkg/store.py publish`.
+  Release builds ignore both prefs.
+- CI: the `build` jobs of `main-artifacts.yml` / `test-artifacts.yml`
+  (no secrets) build unsigned `<id>.ezpkg`. The `publish` jobs run
+  `tools/pkg/store.py publish` with `STORE_SIGNING_PRIVKEY` (signs each
+  manifest, writes the index + sig, replaces the `<id>.ezpkg` sideload
+  assets with the signed copies and rewrites the OTA manifest's
+  `packages` digests before it is signed), then
+  `tools/pkg/verify_store.py`, and attach `store-index.json(.sig)` and
+  `<id>-<hash>.ezpkg` to `rolling-<channel>`. `docs.yml` (no secrets;
+  also runs after either artifacts workflow, deploys from main) downloads
+  both channels' store assets, verifies them against the key in
+  `src/store_pubkey.cpp` and stages them in `docs/packages/<channel>/`
+  (git-ignored). A channel that is missing or fails verification is
+  skipped with an error annotation, so the test channel can not block a
+  docs deploy; Pages is the only host, the releases are the hand-off.
+- Store key rotation (same shape as the OTA key): (a) new keypair with
+  `tools/ota/gen_signing_key.py`, (b) `kStoreSigningPubkey` in
+  `src/store_pubkey.cpp`, (c) `M.STORE_PUBKEY_HEX` in
+  `services/packages.lua`, (d) `STORE_PUBKEY_HEX` in
+  `console/src/flash/manifest.ts`, (e) ship that firmware, (f) rotate the
+  `STORE_SIGNING_PRIVKEY` secret (`tools/tests/pkg_store.py` checks that
+  b-d agree). Devices on the old key see the new index as "signature
+  does not match" until updated, and installed packages signed with the
+  old key then read as invalid on reinstall, so rotate only for a
+  compromise.
 - API: `packages.PKG_API = 1`. Bump it when an `ez.*` / `ezui.*` /
   `engine.*` surface packages may use is removed or changes
   incompatibly. Install refuses `api > PKG_API`; launch marks
@@ -2802,9 +2873,43 @@ T-Deck: `lua/services/home_feeds.lua` (cache `/fs/feed_wx.bin`, asks
 only when Tools -> Weather opens with a copy older than 1 h or on
 Refresh; at most every 5 min over LAN / 30 min over mesh unless forced;
 bus `home_feeds/changed`) and `lua/screens/tools/weather.lua`.
+LAN log and send API (issue #576; pure logic in
+`src/home/lan_api_proto.{h,cpp}`: UTF-8 sanitising, JSON event encoder,
+`EventRing`, URL / HTTP request / send-body parsing, bearer check,
+`TokenBucket`, channel allow-list, identity hash routing, `ReplayRing`;
+host test `sh tools/tests/home_api/run.sh`). Extra identities
+(`src/home/idents.{h,cpp}`): up to 4 keypairs generated on the node
+(`esp_fill_random` seed), NVS blob `idents` (`[n]` + n x
+`[name:17][seed:32][pub:32][advert_min:2 LE]`), never printed; each
+advertises as a chat node (`ident advert <name> now|<min>`, auto off by
+default), decrypts TXT_MSG / PATH addressed to it (tried after the main
+identity in `companion.cpp`'s packet hook), ACKs (PATH return for a
+flood, else DIRECT ACK), keeps its own 16-entry replay ring and learns
+DIRECT paths in RAM. Datagram crypto moved to `src/home/dm_crypto.h`.
+Channels: `chan [list] | add <name> [hex32] | del <name>` (no key = the
+`#name` hashtag key SHA-256(name)[0..16]; keys never printed). Logging
+(`src/home/lan_log.{h,cpp}`, NVS `log_url`, `log_token`, `log_on`,
+`log_chans`, `log_dms`, all default off/empty): allow-listed channel
+messages (`*` = all but Public, which must be named) and, with `log dms
+on`, DMs to the main and extra identities go into a 32-event RAM ring
+(drop oldest); a core-0 worker task POSTs up to 8 per batch as JSON with
+`Authorization: Bearer`, 5 s..5 min backoff, skipped during an OTA
+download. The target must be or resolve to a private IPv4 (checked in the
+worker); https uses `setInsecure`. Event `id` = mailbox id, so two nodes'
+copies dedup. Send API (`src/home/lan_api.{h,cpp}`, HTTP on TCP 5003,
+private LAN clients, one request per connection, 2 KiB cap, served from
+`loop()` with a 3 s client timeout; NVS `api_on`, `api_token` (16..128),
+`api_chans`, `api_public`): `POST /send` (`identity` + `to` pubkey
+prefix or `channel`, `text`) -> `{id, queued}`, `GET /status`. Only
+extra identities send; channels need `api channels`, Public also `api
+public on`; 3 then 1 per 10 s per token, wrong tokens their own bucket;
+text sanitised and capped at 160 bytes. `log`, `ident`, `api`, `chan`
+work on the UART and as admin commands (owner only, status included);
+tokens are never echoed.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames and sessions, admin frames, `AdminList`, mailbox store and
 filter, OTA manifest parsing, version ordering and the downgrade floor).
+`sh tools/tests/home_api/run.sh` covers the LAN log / send API logic.
 
 ## MeshCore protocol reference
 

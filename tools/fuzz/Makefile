@@ -42,7 +42,8 @@ run: all
 	./run.sh $(SECONDS_PER_TARGET)
 
 LUA_BINDINGS := $(ROOT)/src/lua/bindings/crypto_bindings.cpp $(ROOT)/src/lua/bindings/compression_bindings.cpp \
-    $(ROOT)/src/lua/bindings/json_codec.cpp $(ROOT)/src/remote/lua_result_json.cpp lua_host/ez_crypto_host.cpp
+    $(ROOT)/src/lua/bindings/json_codec.cpp $(ROOT)/src/remote/lua_result_json.cpp lua_host/ez_crypto_host.cpp \
+    $(ROOT)/src/store_pubkey.cpp
 build/fuzz_lua_bindings: fuzz_lua_bindings.cpp $(LUA_BINDINGS) $(LUA_OBJS) | build
 	$(CXX) $(CPPFLAGS) -I$(ROOT)/src/lua -I$(LUA_DIR) -I$(JSON_DIR) $(CXXFLAGS) -Wno-unused-parameter -Wno-sign-compare \
 	    fuzz_lua_bindings.cpp $(LUA_BINDINGS) $(LUA_OBJS) -lz -o $@

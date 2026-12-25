@@ -105,9 +105,19 @@ end
 local Archive = {}
 Archive.__index = Archive
 
+-- Cache key for a tile. The device runs Lua with 32-bit integers, where
+-- z * 0x100000000 wraps to 0 and tiles at different zooms collided (a
+-- tile marked missing at one zoom blanked the same x/y at another,
+-- issue #444). Up to zoom 14 the key packs into 32 bits: z in 4 bits,
+-- x and y in 14 bits each (the value may be negative; it is only used
+-- as a table key). Deeper zooms fall back to a string key.
 local function tile_key(z, x, y)
-    return z * 0x100000000 + x * 0x10000 + y
+    if z <= 14 then
+        return (z << 28) | (x << 14) | y
+    end
+    return z .. "/" .. x .. "/" .. y
 end
+
 
 --- Binary search the packed tile index. idx_bytes holds tile_count × 11-byte
 --- entries already sorted by (z, x, y) when the archive was written. We
@@ -585,5 +595,7 @@ map_archive.VERSION           = TDMAP_VERSION  -- v6
 
 --- @field VERSION
 --- Supported TDMAP version (6).
+
+map_archive._tile_key = tile_key
 
 return map_archive

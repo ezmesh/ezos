@@ -266,17 +266,16 @@ function Moved:build(state)
             on_press = function() M.confirm_install(f.path) end,
         }))
     else
-        items[#items + 1] = heading("How to install")
+        items[#items + 1] = ui.padding({ 4, 14, 4, 14 }, ui.button("Get from App Store", {
+            on_press = function() M.open_store() end,
+        }))
+        items[#items + 1] = heading("Or install from SD")
         items[#items + 1] = body("1. Download " .. state.id .. ".ezpkg from the "
             .. "ezOS release page (github.com/ezmesh/ezos/releases).")
         items[#items + 1] = body("2. Copy it to " .. packages.INBOX_DIR
             .. "/ on the SD card.")
         items[#items + 1] = body("3. Come back here, or open Settings -> Apps "
             .. "-> Install from SD.")
-    end
-    if not packages.sideload_enabled() then
-        items[#items + 1] = muted("Packages are unsigned for now: turn on "
-            .. "'Allow sideloading' in Settings -> Apps first.")
     end
     items[#items + 1] = ui.padding({ 4, 14, 4, 14 }, ui.button("Open Apps", {
         on_press = function() push(M, M.initial_state()) end,
@@ -289,6 +288,12 @@ function Moved:build(state)
 end
 Moved.handle_key = function(_, key) return back_key(key) end
 function Moved:on_enter() self:set_state({}) end
+
+-- Open the on-device App Store (screens/apps/store.lua).
+function M.open_store()
+    local Store = require("screens.apps.store")
+    push(Store, Store.initial_state())
+end
 
 -- Open the "moved to a package" page for package `id` (display `name`).
 function M.show_moved(id, name)
@@ -329,6 +334,11 @@ function M:build(state)
 
     items[#items + 1] = heading("Install")
     items[#items + 1] = ui.list_item({
+        title = "Get more apps",
+        subtitle = "App Store: signed apps over WiFi",
+        on_press = function() M.open_store() end,
+    })
+    items[#items + 1] = ui.list_item({
         title = "Install from SD",
         subtitle = ".ezpkg files in " .. packages.INBOX_DIR,
         on_press = function() push(Inbox, {}) end,
@@ -341,7 +351,8 @@ function M:build(state)
             end,
         }))
     items[#items + 1] = muted(
-        "Lets you install packages that are not signed by the ezOS store. " ..
+        "Store packages are signed and install without this. It lets you " ..
+        "install packages that are not signed by the ezOS store. " ..
         "An unsigned package can run any code on this device; only " ..
         "install packages from people you trust.")
 

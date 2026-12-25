@@ -6,6 +6,7 @@
 #include "../lua_bindings.h"
 #include "../../hardware/radio.h"
 #include "../../mesh/identity.h"
+#include "../../mesh/identity_wrap.h"
 #include "../../mesh/meshcore.h"
 #include "../../mesh/meshtastic_wire.h"
 #include "../../util/ez_crypto.h"
@@ -35,7 +36,8 @@ extern MeshCore* mesh;
 // the identity is passphrase-wrapped (services/identity_lock) the private
 // key lives inside the `id_wrap` blob instead: it is fed back in RAM on
 // unlock, and while the identity is locked PKI refuses without creating
-// a new key. Only the wrap helpers below hand the private key to Lua.
+// a new key. The private key is never returned to Lua: the wrap
+// ceremony in C++ (ez.identity.wrap and friends) moves it.
 // Node numbers and packet ids are 8-digit lowercase hex strings, because
 // Lua integers are 32-bit signed here. Not covered: AEAD channels and
 // rebroadcasting. Use services.meshtastic instead of
@@ -110,9 +112,9 @@ constexpr const char* kKeyName = "mt_x25519";   // NVS keys are <= 15 chars
 uint8_t g_priv[32];
 uint8_t g_pub[32];
 bool g_haveKeys = false;
-// True when the RAM key came from the wrapped identity blob (load_key).
-// get_privkey_for_wrap refuses to return such a key: the trapdoor that
-// keeps a wrapped device from handing its Meshtastic key to the terminal.
+// True when the RAM key came from the wrapped identity blob. The wrap
+// hooks refuse to hand such a key out for re-sealing into a blob of the
+// caller's choosing.
 bool g_keyFromWrap = false;
 
 bool identityWrapped() { return Identity::hasWrappedBlob(); }
@@ -183,7 +185,7 @@ void generate(uint8_t out[32]) {
 // identity -> refuse; plaintext NVS key (unwrapped devices, and wrapped
 // devices from before the key moved into id_wrap); wrapped identity ->
 // refuse, since a key generated now would have to be stored in plaintext
-// (lua/services/identity_lock adds one to the blob on unlock instead);
+// (Identity::unlockWithPassphrase adds one to the blob instead);
 // otherwise generate and save one.
 bool ensureKeys() {
     if (g_haveKeys) return true;
@@ -627,20 +629,17 @@ LUA_FUNCTION(l_mt_reset) {
     return 0;
 }
 
-// @lua ez.meshtastic.get_privkey_for_wrap() -> string|nil
-// @brief Private key for services.identity_lock to put into the wrapped identity blob
-// @description Returns the key in use, the plaintext NVS key, or, on a
-// wrapped device that has none, a new key held in RAM only (it becomes
-// permanent once identity_lock stores it in id_wrap). Refused while the
-// identity is locked and for a key that was loaded from id_wrap, so an
-// unlocked wrapped device cannot hand its key to the terminal.
-// @return 32 raw bytes, or nil when refused
-// @end
-LUA_FUNCTION(l_mt_get_privkey_for_wrap) {
-    if (identityLocked()) {
-        lua_pushnil(L);
-        return 1;
-    }
+// ---- Hooks for the identity wrap ceremony (src/mesh/identity_wrap.cpp) ----
+// The private key only moves between this file and Identity, never to Lua.
+
+namespace {
+
+// Key in use, the plaintext NVS key, or, on a wrapped device that has
+// none, a new key held in RAM only (it becomes permanent once the wrap
+// stores it in id_wrap). Refused while the identity is locked and for a
+// key that was loaded from id_wrap.
+bool hookKeyForWrap(uint8_t out[32]) {
+    if (identityLocked()) return false;
     if (!g_haveKeys) {
         uint8_t k[32];
         bool ok;
@@ -650,77 +649,47 @@ LUA_FUNCTION(l_mt_get_privkey_for_wrap) {
             generate(k);
             ok = adopt(k, false);
         } else {
-            clean(k, sizeof(k));
             ok = ensureKeys();
         }
         clean(k, sizeof(k));
-        if (!ok) {
-            lua_pushnil(L);
-            return 1;
-        }
+        if (!ok) return false;
     }
-    if (g_keyFromWrap) {
-        lua_pushnil(L);
-        return 1;
-    }
-    lua_pushlstring(L, reinterpret_cast<const char*>(g_priv), 32);
-    return 1;
+    if (g_keyFromWrap) return false;
+    memcpy(out, g_priv, 32);
+    return true;
 }
 
-// @lua ez.meshtastic.load_key(privkey) -> boolean
-// @brief Use a private key decrypted from the wrapped identity blob
-// @description Called by services.identity_lock after unlock. The key is
-// kept in RAM only; get_privkey_for_wrap refuses to return it afterwards.
-// @param privkey 32 raw bytes
-// @return true if the key was taken; false while locked or for a bad key
-// @end
-LUA_FUNCTION(l_mt_load_key) {
-    size_t n = 0;
-    const char* k = luaL_checklstring(L, 1, &n);
-    bool ok = n == 32 && !identityLocked() &&
-              adopt(reinterpret_cast<const uint8_t*>(k), true);
-    lua_pushboolean(L, ok);
-    return 1;
+bool hookLoadFromWrap(const uint8_t key[32]) {
+    return !identityLocked() && adopt(key, true);
 }
 
-// @lua ez.meshtastic.delete_plain_key() -> boolean
-// @brief Remove the plaintext private key from NVS after it was wrapped
-// @description Refused unless the identity is wrapped and unlocked and a
-// key is in RAM, so the only copy cannot be deleted by accident.
-// @return true if no plaintext key remains
-// @end
-LUA_FUNCTION(l_mt_delete_plain_key) {
-    bool ok = false;
-    if (identityWrapped() && !identityLocked() && g_haveKeys) {
-        if (!plainPresent()) {
-            ok = true;
-        } else {
-            Preferences prefs;
-            if (prefs.begin(kKeyNs, false)) {
-                ok = prefs.remove(kKeyName);
-                prefs.end();
-            }
-        }
-        if (ok) g_keyFromWrap = true;  // only copy now sits in id_wrap
+// Refused unless the identity is wrapped and unlocked and a key is in
+// RAM, so the only copy cannot be deleted by accident.
+bool hookDeletePlain() {
+    if (!identityWrapped() || identityLocked() || !g_haveKeys) return false;
+    bool ok = true;
+    if (plainPresent()) {
+        Preferences prefs;
+        ok = prefs.begin(kKeyNs, false) && prefs.remove(kKeyName);
+        prefs.end();
     }
-    lua_pushboolean(L, ok);
-    return 1;
+    if (ok) g_keyFromWrap = true;  // only copy now sits in id_wrap
+    return ok;
 }
 
-// @lua ez.meshtastic.write_plain_key(privkey) -> boolean
-// @brief Store the private key in plaintext again when the passphrase is removed
-// @description Only while the identity is wrapped and unlocked.
-// @param privkey 32 raw bytes, as decrypted from the wrapped blob
-// @return true if saved and in use
-// @end
-LUA_FUNCTION(l_mt_write_plain_key) {
-    size_t n = 0;
-    const char* k = luaL_checklstring(L, 1, &n);
-    const uint8_t* key = reinterpret_cast<const uint8_t*>(k);
-    bool ok = n == 32 && identityWrapped() && !identityLocked() && savePlain(key) && adopt(key, false);
-    lua_pushboolean(L, ok);
-    return 1;
+bool hookWritePlain(const uint8_t key[32]) {
+    return identityWrapped() && !identityLocked() && savePlain(key) && adopt(key, false);
 }
+
+bool hookHasPlain() { return plainPresent(); }
+
+const IdWrapKeyHooks kWrapHooks = {
+    hookKeyForWrap, hookLoadFromWrap, hookDeletePlain, hookWritePlain, hookHasPlain,
+};
+
+}  // namespace
+
+const IdWrapKeyHooks* meshtasticWrapHooks() { return &kWrapHooks; }
 
 // @lua ez.meshtastic.has_plain_key() -> boolean
 // @brief True when a plaintext Meshtastic private key is stored in NVS
@@ -731,10 +700,6 @@ LUA_FUNCTION(l_mt_has_plain_key) {
 }
 
 static const luaL_Reg meshtastic_funcs[] = {
-    {"get_privkey_for_wrap", l_mt_get_privkey_for_wrap},
-    {"load_key",         l_mt_load_key},
-    {"delete_plain_key", l_mt_delete_plain_key},
-    {"write_plain_key",  l_mt_write_plain_key},
     {"has_plain_key",    l_mt_has_plain_key},
     {"presets",      l_mt_presets},
     {"regions",      l_mt_regions},

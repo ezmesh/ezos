@@ -214,3 +214,10 @@ t.test("random_int stays inside the inclusive range and reaches both ends", func
     t.eq({ c.random_int(-1, 4) }, { nil, "min must be >= 0 and <= max" })
     t.raises(function() c.random_int(1) end, "Expected 2 arguments")
 end)
+
+t.test("store_pubkey returns the embedded store key and the dev-build flag", function()
+    local pub, dev = c.store_pubkey()
+    t.eq(c.bytes_to_hex(pub):lower(),
+        "36b05e452ce80ce8bea5f61c4e3ed0e495fe04ea2e91d6cf4f685a2b6a0ef61b")
+    t.eq(dev, false)
+end)

@@ -31,11 +31,19 @@ local M = {}
 M.PKG_API        = 1
 M.SUPPORT_WINDOW = 1
 
--- Ed25519 public key (hex) of the package store. Packages whose
+-- Ed25519 public key (hex) of the package store (issue #206 phase 2).
+-- The firmware copy (ez.crypto.store_pubkey, src/store_pubkey.cpp) is
+-- used when present; this constant is the fallback for firmware that
+-- predates the binding and must stay identical to it. Packages whose
 -- manifest.sig verifies against it install without the sideload gate.
--- nil until the store key ceremony (issue #206 phase 2) has run; while
--- nil, every package is treated as unsigned.
-M.STORE_PUBKEY_HEX = nil
+M.STORE_PUBKEY_HEX = "36b05e452ce80ce8bea5f61c4e3ed0e495fe04ea2e91d6cf4f685a2b6a0ef61b"
+
+-- Development builds (-DEZ_STORE_DEV=1, see ez.crypto.store_pubkey)
+-- read a replacement store key from this pref. Release builds ignore it.
+M.DEV_KEY_PREF   = "pkg_dev_key"
+-- Signed store indexes cached by services.package_store, one per
+-- channel; consulted here for revocations.
+M.STORE_CACHE_DIR = "/fs/pkg/store"
 
 M.REGISTRY_PATH  = "/fs/pkg/index.json"
 M.INBOX_DIR      = "/sd/pkg/inbox"
@@ -175,9 +183,59 @@ function M.firmware_version()
     return nil
 end
 
-local function store_pubkey()
+--- True on development builds that accept a replacement store key and
+--- index URL from prefs (ez.crypto.store_pubkey's second value).
+--- @function dev_build()
+function M.dev_build()
+    if not (ez.crypto and ez.crypto.store_pubkey) then return false end
+    local _, dev = ez.crypto.store_pubkey()
+    return dev == true
+end
+
+--- 32-byte store public key this device trusts, or nil.
+--- @function store_pubkey()
+function M.store_pubkey()
+    if M.dev_build() then
+        local hex = ez.storage.get_pref(M.DEV_KEY_PREF, "")
+        if type(hex) == "string" and #hex == 64 and not hex:find("[^0-9a-fA-F]") then
+            return ez.crypto.hex_to_bytes(hex)
+        end
+    end
+    if ez.crypto and ez.crypto.store_pubkey then
+        local pub = ez.crypto.store_pubkey()
+        if pub then return pub end
+    end
     if not M.STORE_PUBKEY_HEX then return nil end
     return ez.crypto.hex_to_bytes(M.STORE_PUBKEY_HEX)
+end
+local store_pubkey = M.store_pubkey
+
+--- Revocation entry for (id, version, manifest_sha256) from any cached
+--- signed store index, or nil. Each cached index is re-verified against
+--- the store key before it is trusted, so editing the cache can not
+--- un-revoke anything (and an unverifiable cache is ignored).
+--- @function revoked(id, version, manifest_sha256)
+function M.revoked(id, version, manifest_sha256)
+    local pub = store_pubkey()
+    if not pub or not ez.storage.exists(M.STORE_CACHE_DIR) then return nil end
+    local si = require("util.store_index")
+    for _, e in ipairs(ez.storage.list_dir(M.STORE_CACHE_DIR) or {}) do
+        local name = (e.name or ""):match("[^/]+$") or ""
+        local ch = name:match("^([a-z]+)%.json$")
+        if ch then
+            local base = M.STORE_CACHE_DIR .. "/" .. name
+            local raw, sig = ez.storage.read_file(base), ez.storage.read_file(base .. ".sig")
+            local doc = raw and sig and si.verify(raw, sig, pub, ch, {
+                verify = ez.crypto.ed25519_verify, decode = ez.storage.json_decode })
+            local r = doc and si.revoked(doc, id, version, manifest_sha256)
+            if r then return r end
+        end
+    end
+    return nil
+end
+
+local function sha256_hex(data)
+    return ez.crypto.bytes_to_hex(ez.crypto.sha256(data)):lower()
 end
 
 -- Reasons a manifest cannot run on this firmware, or nil.
@@ -218,6 +276,12 @@ function M.inspect_file(path)
         manifest_bytes = mbytes, sig = sig, trust = trust,
         existing = existing, problem = compat_problem(manifest),
     }
+    info.manifest_sha256 = sha256_hex(mbytes)
+    local rv = M.revoked(manifest.id, manifest.version, info.manifest_sha256)
+    if rv then
+        info.problem = "version " .. manifest.version .. " was withdrawn from the store"
+            .. (type(rv.reason) == "string" and (": " .. rv.reason) or "")
+    end
     if existing then
         info.downgrade = ezpkg.compare_versions(manifest.version, existing.version) == -1
         info.replaces_signed = existing.signed and trust ~= "signed" or false
@@ -240,6 +304,8 @@ end
 ---   allow_replace  true once the user confirmed a downgrade or replacing
 ---                  a signed package with an unsigned one
 ---   location       "fs" | "sd" (default: fs unless install_size is large)
+---   manifest_sha256 expected manifest digest (store index); mismatch refuses
+---   require_signed true to refuse anything without a valid store signature
 --- Returns the registry record, or nil, reason. On any failure the
 --- previously installed version (if any) is left in place.
 --- @function install_file(path, opts)
@@ -250,6 +316,12 @@ function M.install_file(path, opts)
     local m = info.manifest
 
     if info.problem then return nil, info.problem end
+    if opts.manifest_sha256 and opts.manifest_sha256:lower() ~= info.manifest_sha256 then
+        return nil, "package does not match the store index"
+    end
+    if opts.require_signed and info.trust ~= "signed" then
+        return nil, "store package is not signed"
+    end
     if info.trust ~= "signed" then
         if not M.sideload_enabled() then
             return nil, "unsigned package: enable sideloading in Settings -> Apps"
@@ -324,6 +396,7 @@ function M.install_file(path, opts)
         api = m.api, min_firmware = m.min_firmware, category = m.category,
         icon = m.icon, entry = m.entry, permissions = m.permissions,
         location = loc, signed = info.trust == "signed",
+        manifest_sha256 = info.manifest_sha256,
         files = file_hashes(m),
         source = opts.source or (info.trust == "signed" and "store" or "sideload"),
         installed_at = ez.system.get_time_unix and ez.system.get_time_unix() or 0,
@@ -513,6 +586,9 @@ end
 
 --- @pref pkg_sideload
 --- String 0/1, default 0; permit unsigned sideloads.
+
+--- @pref pkg_dev_key
+--- 64 hex digits; replacement store key, read only by -DEZ_STORE_DEV=1 builds.
 
 --- @bus packages/changed
 --- Package installed or uninstalled.
