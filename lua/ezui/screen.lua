@@ -835,6 +835,11 @@ function screen.create(screen_def, initial_state)
         local old_tree = self._tree
         if self._def.build then
             self._tree = self._def.build(self, self._state)
+        elseif not self._tree then
+            -- A module without build() pushed as a screen (a helper, or a
+            -- def missing its builder) would otherwise draw an empty frame.
+            self._tree = { type = "empty_state", icon = "info",
+                title = "Nothing to show", body = "Press Back to return." }
         end
         if self._tree then
             -- Carry over widget-internal state (scroll offset, dropdown

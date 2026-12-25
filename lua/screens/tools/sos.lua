@@ -7,15 +7,19 @@ end
 function S:build(state)
     local rows = {}
     local function item(title, fn) rows[#rows+1] = ui.list_item({title=title, on_press=fn}) end
-    rows[#rows+1] = ui.text_widget(sos.active() and 'SOS ACTIVE' or 'SOS stopped', {color='RED'})
-    rows[#rows+1] = ui.text_widget((state.error ~= '' and state.error) or sos.status or 'Alt+Shift+S opens SOS', {wrap=true})
+    -- RED only while SOS is sending; an idle SOS is not an error.
+    rows[#rows+1] = ui.paragraph(sos.active() and 'SOS ACTIVE' or 'SOS is off',
+        {color=sos.active() and 'RED' or 'MUTED', wrap=false})
+    local err = state.error ~= '' and state.error
+    rows[#rows+1] = ui.paragraph(err or sos.status or 'Alt+Shift+S opens SOS',
+        {color=err and 'AMBER' or 'TEXT'})
     item(sos.active() and 'Stop SOS' or 'Start SOS...', function()
         if sos.active() then sos.stop(); self:set_state({}); return end
         dialog.confirm({title='Send SOS?', message='Send your location repeatedly to selected contacts?', ok_label='Start SOS'}, function()
             local ok, err = sos.start(); self:set_state({error=ok and '' or err})
         end)
     end)
-    rows[#rows+1] = ui.text_widget('Back leaves screen; Stop SOS ends sending.', {wrap=true})
+    rows[#rows+1] = ui.paragraph('Back leaves screen; Stop SOS ends sending.', {color='MUTED'})
     if not sos.active() then
         item('Interval: ' .. sos.interval() .. ' min', function()
             dialog.prompt({title='Interval (1-60 min)',value=tostring(sos.interval())}, function(v)
@@ -32,10 +36,12 @@ function S:build(state)
         end)
         local selected={}
         for _,k in ipairs(sos.contacts()) do selected[k]=true end
-        for _,c in ipairs(require('services.contacts').get_all()) do
-            item((selected[c.pub_key_hex] and '[x] ' or '[ ] ') .. c.name:gsub('[^ -~]','?'), function()
+        local all = require('services.contacts').get_all()
+        if #all > 0 then rows[#rows+1] = ui.section_label('Send to (up to 4)') end
+        for _,c in ipairs(all) do
+            rows[#rows+1] = ui.toggle((c.name:gsub('[^ -~]','?')), selected[c.pub_key_hex] == true, {on_change=function()
                 self:set_state({error=sos.toggle_contact(c.pub_key_hex) and '' or 'Maximum 4 contacts; save may fail'})
-            end)
+            end})
         end
     end
     return ui.vbox({gap=0,bg='BG'}, {ui.title_bar('SOS',{back=true}),ui.scroll({grow=1},ui.vbox({gap=2},rows)),ui.hint_bar({{'enter','select'},{'back','back'}})})
