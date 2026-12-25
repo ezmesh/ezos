@@ -258,6 +258,15 @@ function dl.surface(d, x, y, w, h, r, fill)
     end
 end
 
+--- Unfocused input control (button, text field, dropdown header): `fill`
+--- (default S1) inside a 1 px CONTROL edge, which reaches 3:1 against
+--- INK, S1 and S2 in every theme so the control is visible before it
+--- takes focus (issue #511).
+--- @function control(d, x, y, w, h, r, fill)
+function dl.control(d, x, y, w, h, r, fill)
+    dl.ring(d, x, y, w, h, r or 2, dl.c("CONTROL"), fill or dl.c("S1"), 1)
+end
+
 --- The one focus style: raised fill (S2) plus a 2 px accent ring.
 --- @function focus_box(d, x, y, w, h, r)
 function dl.focus_box(d, x, y, w, h, r)

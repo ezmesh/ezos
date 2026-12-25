@@ -431,6 +431,65 @@ local function fullscreen_back_hit(x, y)
     return x >= 0 and x < FS_BACK_SIZE and y >= 0 and y < FS_BACK_SIZE
 end
 M._fullscreen_back_hit = fullscreen_back_hit
+
+-- The corner hold is invisible, so the first touch on a fullscreen
+-- screen shows a small back tab over the corner for FS_HINT_MS. The tab
+-- is only a hint: a tap on it still goes to the screen (the hold is the
+-- one way out). Making the tab tappable would turn a quick second tap on
+-- a game's corner cell (Minesweeper, Sudoku) into an accidental exit,
+-- and the first touch must reach the game unchanged anyway. Shown once
+-- per screen instance; screens opt out with `back_hint = false`
+-- (bottom-sheet dialogs, whose dimmed corner is not their content).
+local FS_HINT_MS = 2000
+M.FS_HINT_MS = FS_HINT_MS
+local _hint_inst, _hint_until = nil, 0
+
+local function note_fullscreen_touch()
+    local scr = require("ezui.screen")
+    if #(scr.stack or {}) <= 1 then return end
+    local inst = scr.peek()
+    local def = inst and inst._def
+    if not (def and def.fullscreen) or def.back_hint == false then return end
+    if inst._fs_back_hinted then return end
+    inst._fs_back_hinted = true
+    _hint_inst = inst
+    _hint_until = ez.system.millis() + FS_HINT_MS
+    scr.invalidate()
+end
+M._note_fullscreen_touch = note_fullscreen_touch
+
+--- True while the fullscreen back tab is on screen.
+--- @function back_hint_visible()
+function M.back_hint_visible()
+    if not _hint_inst then return false end
+    local scr = require("ezui.screen")
+    return scr.peek() == _hint_inst and ez.system.millis() < _hint_until
+end
+
+--- Draw the fullscreen back tab (called by ezui.screen after the screen
+--- content). Keeps requesting frames while visible and one more when it
+--- expires so the corner is repainted without it.
+--- @function render_back_hint(d)
+function M.render_back_hint(d)
+    if not _hint_inst then return end
+    local scr = require("ezui.screen")
+    if not M.back_hint_visible() then
+        _hint_inst = nil
+        scr.invalidate()
+        return
+    end
+    local dl = require("ezui.dl")
+    local th = theme()
+    -- Tab inside the FS_BACK_SIZE hit square: chevron over "Hold".
+    local s = FS_BACK_SIZE
+    dl.ring(d, 0, 0, s, s, 2, dl.c("ACCENT"), dl.c("S2"), 1)
+    dl.back_chevron(d, (s - 6) // 2, 4, dl.c("ACCENT"))
+    th.set_font("ark10")
+    local label = "Hold"
+    local tw = th.text_width(label)
+    d.draw_text((s - tw) // 2, 15, label, dl.c("TEXT"))
+    scr.invalidate()
+end
 M._back_hit = back_hit
 M.FS_BACK_HOLD_MS = FS_BACK_HOLD_MS
 
@@ -486,6 +545,8 @@ local function on_down(_topic, data)
             end
         end
     end
+
+    note_fullscreen_touch()
 
     if M.mouse_mode then
         -- Capture the start of the drag and the cursor position

@@ -54,3 +54,35 @@ for _, path in ipairs(screens) do
 end
 assert(failed == 0, failed .. ' screen(s) ignore BACKSPACE')
 print('fullscreen back tests passed')
+
+-- Back tab hint: the first touch on a pushed fullscreen screen shows it
+-- once (and does not swallow the touch: note_fullscreen_touch returns
+-- nothing and on_down carries on); opted-out and non-fullscreen screens
+-- never show it.
+do
+    package.loaded['ezui.touch_input'] = nil
+    package.loaded['ezui.screen'] = nil
+    local now = 0
+    local top
+    local scr = { stack = { {}, {} }, invalidate = function() end,
+                  peek = function() return top end }
+    package.loaded['ezui.screen'] = scr
+    ez = setmetatable({ system = { millis = function() return now end } },
+        { __index = function() return any end })
+    local ti = real_require('ezui.touch_input')
+    top = { _def = { fullscreen = true } }
+    assert(not ti.back_hint_visible())
+    ti._note_fullscreen_touch()
+    assert(ti.back_hint_visible(), 'hint not shown on first touch')
+    now = ti.FS_HINT_MS + 1
+    assert(not ti.back_hint_visible(), 'hint did not expire')
+    ti._note_fullscreen_touch()
+    assert(not ti.back_hint_visible(), 'hint shown twice for one screen')
+    top = { _def = { fullscreen = true, back_hint = false } }
+    ti._note_fullscreen_touch()
+    assert(not ti.back_hint_visible(), 'opt-out ignored')
+    top = { _def = {} }
+    ti._note_fullscreen_touch()
+    assert(not ti.back_hint_visible(), 'hint on non-fullscreen screen')
+    print('fullscreen back hint tests passed')
+end

@@ -1,6 +1,6 @@
 -- WCAG contrast thresholds for both built-in palettes and every accent
 -- preset (issues #517-#520). Text pairs must reach 4.5:1, UI edges
--- (focus rings, light-theme surface outlines) 3:1.
+-- (focus rings, light-theme surface outlines, control edges) 3:1.
 -- Run: tools/bin/lua32 tools/tests/theme_contrast.lua
 package.path = 'lua/?.lua;' .. package.path
 local prefs = {}
@@ -37,6 +37,13 @@ local function check_palette(tag)
     for _, bg in ipairs(SURFACES) do
         check(tag .. ' focus ring ACCENT/' .. bg, c.ACCENT, c[bg], 3)
     end
+    -- Unfocused buttons, fields and dropdowns (dl.control) sit on the
+    -- page (INK) or inside a card (S1/S2); their edge must reach 3:1 on
+    -- each (issue #511).
+    assert(c.CONTROL, tag .. ' lacks CONTROL')
+    for _, bg in ipairs(SURFACES) do
+        check(tag .. ' control edge CONTROL/' .. bg, c.CONTROL, c[bg], 3)
+    end
     if c.EDGE then
         check(tag .. ' EDGE/INK', c.EDGE, c.INK, 3)
         check(tag .. ' EDGE/S1', c.EDGE, c.S1, 3)
@@ -56,6 +63,16 @@ for _, name in ipairs({ 'dark', 'light' }) do
         theme.init(name)
         check_palette(string.format('%s/custom %06X', name, hex))
     end
+    -- High contrast must keep (or raise) the control edge.
+    prefs.hi_contrast = 1
+    for _, p in ipairs(theme.ACCENT_PRESETS) do
+        prefs.accent_color = p.color
+        theme.init(name)
+        check_palette(name .. '/hc/' .. p.name)
+        check(name .. '/hc/' .. p.name .. ' CONTROL/BG 4.5', theme.colors().CONTROL,
+            theme.colors().BG, 4.5)
+    end
+    prefs.hi_contrast = nil
     prefs.accent_color = nil
 
     theme.init(name)

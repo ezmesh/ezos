@@ -34,7 +34,10 @@ discarding changes still asks.
 
 Games and other full-screen views have no top bar. Backspace leaves
 them, and on the touchscreen you can hold a finger in the top-left
-corner for a second to do the same.
+corner for a second to do the same. The first time you touch such a
+view, a small "Hold" tab with a back arrow appears in that corner for
+two seconds to show where to hold. Tapping the tab does nothing extra;
+only the hold goes back.
 
 ## Dialogs
 

@@ -1396,6 +1396,10 @@ function screen.render()
     -- Enlarged focused-control readout (accessibility focus_detail).
     screen._draw_focus_detail(d)
 
+    -- Fullscreen back tab (touch_input), shown after the first touch.
+    local ti_hint = mod("ezui.touch_input")
+    if ti_hint and ti_hint.render_back_hint then ti_hint.render_back_hint(d) end
+
     -- Toast on top of everything else so it's visible from any screen.
     screen._draw_toast(d)
 

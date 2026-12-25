@@ -11,7 +11,7 @@ local theme  = require("ezui.theme")
 local node   = require("ezui.node")
 local sheet  = require("screens.dialog.sheet")
 
-local Chars = { title = "Characters", fullscreen = true, text_entry = true,
+local Chars = { title = "Characters", fullscreen = true, back_hint = false, text_entry = true,
                    restore_caller_focus = true }
 
 local PAGES = {

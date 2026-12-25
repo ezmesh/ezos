@@ -16,7 +16,7 @@ local ui     = require("ezui")
 local sheet  = require("screens.dialog.sheet")
 local focus  = require("ezui.focus")
 
-local Palette = { title = "Actions", fullscreen = true, text_entry = true,
+local Palette = { title = "Actions", fullscreen = true, back_hint = false, text_entry = true,
                    restore_caller_focus = true }
 
 function Palette.initial_state()
