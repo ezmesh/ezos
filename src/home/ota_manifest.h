@@ -4,7 +4,8 @@
 // The rolling-main / rolling-test releases publish one signed
 // manifest.json for both the T-Deck and the home node. The home node
 // reads these top-level fields (the T-Deck ones are ignored):
-//   version       "0.2.0" on main, "0.2.0+test.<sha7>" on test
+//   version       "0.2.0" on main, "0.2.0+test.<sha7>" on test (same base
+//                 as local "0.2.0+dev.<sha7>" builds: scripts/ezos_version.py)
 //   sha           full commit SHA the release was built from
 //   built_at      ISO 8601 UTC build time ("2026-12-22T10:00:00Z")
 //   home_bin_url  https URL of home-firmware.bin
@@ -50,12 +51,16 @@ enum class Decision {
     kUpToDate,   // the manifest names the build we run
     kNewer,      // the manifest build is newer: update
     kOlder,      // the manifest build is older: refuse unless forced
-    kUnknown,    // cannot order the two (local build): refuse unless forced
+    kUnknown,    // cannot order the two (pre-#589 local or dirty build): refuse unless forced
 };
 
 // curSha may be a 7-char prefix or a full SHA, with an optional "-dirty"
-// suffix (dirty builds never match). curBuiltAt may be empty (local
-// builds). Ordering: version core first, then built_at.
+// suffix (a dirty build never matches; against a release of its own commit
+// it is kUnknown). Ordering: version core first, then built_at. Local
+// builds ("0.1.2+dev.<sha7>") share the base version with CI releases and
+// carry their commit time as built_at (scripts/build_version.py), so a
+// release built after that commit orders as newer. curBuiltAt is empty
+// only for builds made before issue #589; those get kUnknown.
 Decision decide(const std::string& curVersion, const std::string& curSha,
                 const std::string& curBuiltAt, const Manifest& m);
 

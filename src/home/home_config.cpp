@@ -722,7 +722,15 @@ const char* firmwareVersion() {
     static char buf[40];
     if (!buf[0]) {
         bool dirty = strstr(EZOS_BUILD_SHA, "-dirty") != nullptr;
-        snprintf(buf, sizeof(buf), "%s+%.7s%s", EZOS_VERSION, EZOS_BUILD_SHA, dirty ? "-dirty" : "");
+        // Test and local versions already end in "+test.<sha7>" /
+        // "+dev.<sha7>" (scripts/build_version.py); only main releases
+        // need the commit appended.
+        if (strchr(EZOS_VERSION, '+')) {
+            snprintf(buf, sizeof(buf), "%s%s", EZOS_VERSION, dirty ? "-dirty" : "");
+        } else {
+            snprintf(buf, sizeof(buf), "%s+%.7s%s", EZOS_VERSION, EZOS_BUILD_SHA,
+                     dirty ? "-dirty" : "");
+        }
     }
     return buf;
 #elif defined(EZOS_VERSION)

@@ -21,6 +21,15 @@ assert(not u.is_newer({ sha = "bbbbbbb", version = "0.1.2+test.bbbbbbb",
 assert(not u.is_newer({ sha = "bbbbbbb", version = "0.1.3" }, { version = "0.1.2" }),
     "local build never offered")
 assert(not u.is_newer(nil, cur))
+-- Local builds (issue #589): same base as CI, ordered by commit time.
+local dev = { sha = "b895b3d", version = "0.1.2+dev.b895b3d", built_at = "2026-12-20T09:00:00Z" }
+local rel = { sha = "8d8fc93aaaa", version = "0.1.2+test.8d8fc93", built_at = "2026-12-22T10:00:00Z" }
+assert(u.is_newer(rel, dev), "release built after the local commit")
+assert(not u.is_newer(rel, { sha = "b895b3d", version = "0.1.2+dev.b895b3d",
+    built_at = "2026-12-23T00:00:00Z" }), "local commit newer than release")
+assert(not u.is_newer(rel, { sha = "8d8fc93-dirty", version = "0.1.2+dev.8d8fc93",
+    built_at = "2026-12-21T00:00:00Z" }), "dirty build of the release commit")
+assert(not u.is_newer(rel, { sha = "b895b3d", version = "0.1.2" }), "pre-#589 local build")
 assert(not u.is_newer({ sha = "bbbbbbb", version = "0.1.2", built_at = "2026-12-02" },
     { sha = "ccccccc", version = "0.1.2" }), "same version, no local timestamp")
 

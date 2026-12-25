@@ -193,8 +193,11 @@ int compareVersions(const std::string& a, const std::string& b) {
 Decision decide(const std::string& curVersion, const std::string& curSha,
                 const std::string& curBuiltAt, const Manifest& m) {
     bool dirty = curSha.find("-dirty") != std::string::npos;
-    if (!dirty && curSha.size() >= 7 && m.sha.compare(0, curSha.size(), curSha) == 0) {
-        return Decision::kUpToDate;
+    std::string sha = dirty ? curSha.substr(0, curSha.find("-dirty")) : curSha;
+    if (sha.size() >= 7 && m.sha.compare(0, sha.size(), sha) == 0) {
+        // A dirty build of the release commit holds edits the release
+        // lacks: neither newer nor older, so only force replaces it.
+        return dirty ? Decision::kUnknown : Decision::kUpToDate;
     }
     int cmp = compareVersions(m.version, curVersion);
     if (cmp == 1) return Decision::kNewer;
