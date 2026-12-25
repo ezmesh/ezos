@@ -98,7 +98,7 @@ local _status_node = { type = "status_bar" }
 local _PERSISTENT_FIELDS = {
     scroll     = { "scroll_offset" },
     dropdown   = { "_open", "_cursor", "_scroll" },
-    text_input = { "_cursor" },
+    text_input = { "_cursor", "_last_bs_ms" },
 }
 
 local function _persist_state(old, new)
