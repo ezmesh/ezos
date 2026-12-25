@@ -126,6 +126,11 @@ jobs:
       - name: Test on-air timestamp source
         run: sh tools/tests/wire_clock/run.sh
 
+      - name: Test identity key storage and node table rules
+        run: |
+          sudo apt-get install -y libssl-dev >/dev/null
+          sh tools/tests/identity/run.sh
+
       - name: Test mesh relay policy and home-node protocols
         run: |
           sh tools/tests/mesh_relay/run.sh
