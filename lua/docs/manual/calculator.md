@@ -22,7 +22,9 @@ logarithm. `round` rounds ties away from zero.
 
 The display shows your entry, or the last result, in large digits on
 the right. Above it in small text is the expression that produced the
-result, or the error message.
+result, or the error message. With Settings > Display > Text size set
+to Large or Extra large, the digits and key labels switch to a bigger
+font.
 
 Below the display is a 4x5 keypad:
 
