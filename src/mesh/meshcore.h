@@ -64,6 +64,11 @@ using LocalTxHook = std::function<void(const uint8_t* raw, size_t len)>;
 // duplicates reach the hook; the mailbox dedups by content id.
 using FirstSeenHook = std::function<void(const uint8_t* raw, size_t len, const MeshPacket& packet,
                                          bool fromLan)>;
+// Home-node heard-node log: every ADVERT the node table accepted (first
+// sighting or newer timestamp), with the entry as updated, the packet it
+// came in (path, payload) and whether it arrived over the LAN link.
+using AdvertHook = std::function<void(const NodeInfo& node, const MeshPacket& packet,
+                                      const RxMetadata& meta, bool fromLan)>;
 
 // Main MeshCore protocol handler
 class MeshCore {
@@ -218,6 +223,7 @@ public:
     void setRfHeardHook(RfHeardHook cb) { _onRfHeard = cb; }
     void setLocalTxHook(LocalTxHook cb) { _onLocalTx = cb; }
     void setFirstSeenHook(FirstSeenHook cb) { _onFirstSeen = cb; }
+    void setAdvertHook(AdvertHook cb) { _onAdvert = cb; }
     void injectLanPacket(const uint8_t* data, size_t len, const RxMetadata& meta,
                          uint32_t txDelayMs);
     uint32_t getLanRxCount() const { return _lanRxCount; }
@@ -241,6 +247,9 @@ private:
     relay::DelayedTxQueue<8, 256> _lanTx;
     RfHeardHook _onRfHeard;
     FirstSeenHook _onFirstSeen;
+    AdvertHook _onAdvert;
+    // Set by handlePacket for the packet being handled (AdvertHook).
+    bool _rxFromLan = false;
     LocalTxHook _onLocalTx;
     uint32_t _lanRxCount = 0;
 
@@ -325,8 +334,9 @@ private:
     // Process pending rebroadcasts
     void processRebroadcasts();
 
-    // Update or add node info
-    void updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
+    // Update or add node info. Returns the entry, or nullptr when the
+    // ADVERT was ignored (unsigned over a signed entry, or not newer).
+    const NodeInfo* updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
                    const RxMetadata& meta, uint8_t hops, uint8_t role = ROLE_UNKNOWN,
                    uint32_t advertTimestamp = 0, bool hasLocation = false,
                    float latitude = 0.0f, float longitude = 0.0f,

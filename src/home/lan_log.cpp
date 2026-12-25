@@ -20,10 +20,19 @@ constexpr const char* kNs = "ezhome";
 constexpr size_t kRing = 32;
 constexpr size_t kBatchEvents = 8;
 constexpr size_t kBatchBytes = 4096;
+// Node events wait while this many slots are still pending (see lan_log.h).
+constexpr size_t kNodeDeferAt = kRing * 3 / 4;
+constexpr uint32_t kNodeIntervalMs = 5 * 60 * 1000;
+constexpr size_t kSinceEvents = 8;
+constexpr size_t kSinceBytes = 4096;
 
 MeshCore* g_mesh = nullptr;
 bool g_on = false;
 bool g_dms = false;
+bool g_nodes = false;
+uint32_t g_boot = 0;
+uint32_t g_nodeEvents = 0, g_nodeDeferred = 0;
+lanapi::NodeRate<64> g_nodeRate;
 String g_url;
 String g_token;
 String g_chans;
@@ -59,6 +68,18 @@ void load() {
     g_chans = getStr(p, "log_chans");
     g_on = getStr(p, "log_on") == "1";
     g_dms = getStr(p, "log_dms") == "1";
+    g_nodes = getStr(p, "log_nodes") == "1";
+    p.end();
+}
+
+// Counts starts in NVS. Read-modify-write once per boot; if NVS fails
+// the boot id stays 0 and events go out without seq / boot.
+void bumpBoot() {
+    Preferences p;
+    if (!p.begin(kNs, false)) return;
+    uint32_t b = p.getUInt("log_boot", 0) + 1;
+    if (b == 0) b = 1;
+    if (p.putUInt("log_boot", b) == sizeof(uint32_t)) g_boot = b;
     p.end();
 }
 
@@ -143,7 +164,7 @@ void startPost() {
     uint32_t last = 0;
     char node[24];
     snprintf(node, sizeof(node), "%s", g_mesh ? g_mesh->getIdentity().getNodeName() : "");
-    if (lanapi::encodeBatch(g_ring, node, kBatchEvents, kBatchBytes, job->body, last) == 0) {
+    if (lanapi::encodeBatch(g_ring, node, kBatchEvents, kBatchBytes, job->body, last, g_boot) == 0) {
         delete job;
         return;
     }
@@ -180,13 +201,64 @@ uint32_t packetId(const uint8_t* payload, size_t len) { return ezmbox::entryId(s
 void begin(MeshCore* mesh) {
     g_mesh = mesh;
     load();
+    bumpBoot();
+    if (mesh) {
+        mesh->setAdvertHook([](const NodeInfo& n, const MeshPacket& p, const RxMetadata& m, bool lan) {
+            logNode(n, p, m, lan);
+        });
+    }
+}
+
+uint32_t bootId() { return g_boot; }
+
+void eventsSince(uint32_t since, std::string& out) {
+    char node[24];
+    snprintf(node, sizeof(node), "%s", g_mesh ? g_mesh->getIdentity().getNodeName() : "");
+    lanapi::encodeSince(g_ring, node, g_boot, since, kSinceEvents, kSinceBytes, out);
+}
+
+void logNode(const NodeInfo& n, const MeshPacket& packet, const RxMetadata& meta, bool fromLan) {
+    if (!active() || !g_nodes || !n.hasPublicKey) return;
+    char name[sizeof(n.name) + 1];
+    size_t nl = strnlen(n.name, sizeof(n.name));
+    memcpy(name, n.name, nl);
+    name[nl] = 0;
+    uint32_t sig = lanapi::nodeSig(name, n.role, n.hasLocation, n.latitude, n.longitude);
+    if (!g_nodeRate.allow(n.publicKey, sig, millis(), kNodeIntervalMs)) return;
+    if (g_ring.pending() >= kNodeDeferAt) {
+        g_ring.skip();
+        g_nodeDeferred++;
+        return;
+    }
+    lanapi::Event e;
+    e.type = lanapi::EventType::kNode;
+    lanapi::sanitizeUtf8((const uint8_t*)name, nl, e.from, sizeof(e.from));
+    lanapi::NodeObs& o = e.obs;
+    memcpy(o.pub, n.publicKey, sizeof(o.pub));
+    o.role = n.role;
+    o.sigValid = n.sigValid;
+    o.viaLan = fromLan;
+    o.hasLoc = n.hasLocation;
+    o.lat = n.latitude;
+    o.lon = n.longitude;
+    o.pathHashSize = packet.pathHashSize;
+    o.pathLen = packet.pathLen > sizeof(o.path) ? sizeof(o.path) : packet.pathLen;
+    memcpy(o.path, packet.path, o.pathLen);
+    e.ts = n.advertTimestamp;
+    // A LAN copy carries the peer's RF metrics, not ours: send none.
+    e.rssi = fromLan ? 0 : (int16_t)meta.rssi;
+    e.snr = fromLan ? 0 : meta.snr;
+    e.hops = packet.hopCount();
+    e.id = packetId(packet.payload, packet.payloadLen);
+    g_ring.push(e);
+    g_nodeEvents++;
 }
 
 void loop() {
     if (g_done) {
         g_done = false;
         if (g_okNew) {
-            g_ring.popThrough(g_inflightSeq);
+            g_ring.markSent(g_inflightSeq);
             g_failures = 0;
             g_sent++;
             g_err = "";
@@ -196,7 +268,7 @@ void loop() {
             g_nextTry = millis() + lanapi::backoffMs(g_failures++);
         }
     }
-    if (g_busy || !active() || g_ring.size() == 0) return;
+    if (g_busy || !active() || g_ring.pending() == 0) return;
     if (WiFi.status() != WL_CONNECTED) return;
     // An OTA download needs the heap and the network more than a log push.
     if (homeota::state() == homeota::State::kDownloading) return;
@@ -239,14 +311,16 @@ void logDm(const char* to, const NodeInfo& from, const uint8_t* text, size_t len
     push(e, in);
 }
 
-size_t queued() { return g_ring.size(); }
+size_t queued() { return g_ring.pending(); }
 
 String statusText() {
     String s = String("log ") + (g_on ? "on" : "off") + " url=" + urlSummary() +
                " token=" + (g_token.length() ? "set" : "unset") +
                " chans=" + (g_chans.length() ? g_chans : String("none")) +
-               " dms=" + (g_dms ? "on" : "off") + " q=" + g_ring.size() + " sent=" + g_sent +
-               " drop=" + g_ring.dropped() + " fail=" + g_failures;
+               " dms=" + (g_dms ? "on" : "off") + " nodes=" + (g_nodes ? "on" : "off") +
+               " q=" + g_ring.pending() + " kept=" + g_ring.size() + " seq=" + g_ring.lastSeq() +
+               " boot=" + g_boot + " sent=" + g_sent + " drop=" + g_ring.dropped() +
+               " nodeev=" + g_nodeEvents + " deferred=" + g_nodeDeferred + " fail=" + g_failures;
     if (g_err.length()) s += " err=" + g_err;
     return s;
 }
@@ -313,7 +387,14 @@ bool handleCommand(const String& cmd, const char* args, bool owner, String& repl
         reply = ok ? String("log dms ") + val : String("nvs write failed");
         return true;
     }
-    reply = "usage: log [on|off|url|token|channels|dms]";
+    if (sub == "nodes") {
+        if (val != "on" && val != "off") { reply = "usage: log nodes on|off"; ok = false; return true; }
+        ok = putStr("log_nodes", val == "on" ? "1" : "");
+        if (ok) { g_nodes = val == "on"; g_nodeRate.clear(); }
+        reply = ok ? String("log nodes ") + val : String("nvs write failed");
+        return true;
+    }
+    reply = "usage: log [on|off|url|token|channels|dms|nodes]";
     ok = false;
     return true;
 }

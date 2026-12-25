@@ -172,13 +172,20 @@ Logging:
 - `log channels #mychan,#other` picks the channels to log. `*` means
   every channel except Public; Public is only logged when named.
 - `log dms on` also logs DMs to the node and to its identities.
+- `log nodes on` also logs the nodes the home node hears: one entry the
+  first time a node is heard, then at most one every 5 minutes per node,
+  or sooner when its name, role or location changes. Each has the key,
+  name, role, signal, hops, path and location.
 - `log on` starts it; `log` shows the state. Messages wait in a small
   queue (32) while the server is down; the oldest go first when it is
-  full.
+  full. While the queue is mostly full, node entries are skipped so
+  they do not push out messages.
 
 Each POST is a JSON list of messages with type, channel or identity,
 sender, text, time, signal and an id that is the same on every home
-node, so a server fed by two nodes can drop duplicates.
+node, so a server fed by two nodes can drop duplicates. Every entry has
+a number (`seq`) that goes up by one, so the server can tell when it
+missed some and ask the node for them (`GET /events` below).
 
 Send API (HTTP port 5003):
 
@@ -188,6 +195,9 @@ Send API (HTTP port 5003):
   "text": "..."}` or `{"identity": "logbot", "channel": "#mychan",
   "text": "..."}` and the header `Authorization: Bearer <secret>`.
 - `GET /status` shows the queue depth.
+- `GET /events?since=<number>` returns the recent log entries after that
+  number, including ones already sent. `GET /nodes` returns the list of
+  nodes the home node knows, 16 at a time (`?offset=16` for the next).
 - Only the extra identities can send, never the node itself. Three
   messages go out at once, then one every 10 seconds; more get "rate
   limited". Text is cut at 160 bytes.

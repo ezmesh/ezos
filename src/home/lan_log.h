@@ -6,6 +6,17 @@
 // the radio loop never waits on the network; failures retry with backoff
 // (5 s doubling to 5 min).
 //
+// Delivered events stay in the ring until pushed out by newer ones, so a
+// receiver that noticed a gap in the seq numbers (lan_api_proto.h) can
+// fetch them again with GET /events (lan_api.h). With `log nodes on`,
+// every ADVERT the node table accepts is also queued as a heard-node
+// event: on the first sighting of a node and then at most once per
+// 5 minutes per node, unless its name, role or location changed. When 24
+// or more of the 32 slots are still waiting (receiver down), node events
+// are not queued, so they cannot push out messages; their seq numbers are
+// still used up, so the receiver sees the gap and fetches the node table
+// with GET /nodes instead.
+//
 // Only private LAN targets: the URL host must be (or resolve to) an RFC
 // 1918 / link-local IPv4 address. https:// is accepted (no certificate
 // check; it only hides the token from passive listeners on the LAN).
@@ -21,13 +32,21 @@
 //                              is logged only when named explicitly
 //   log dms on|off             NVS log_dms, default off: DMs to this
 //                              node's identities
+//   log nodes on|off           NVS log_nodes, default off: heard-node
+//                              events (ADVERTs)
+//
+// NVS log_boot counts starts; it is the "boot" member of every event.
 #pragma once
 
 #include <Arduino.h>
 
+#include <string>
+
 class MeshCore;
+struct MeshPacket;
 struct NodeInfo;
 struct ParsedPacket;
+struct RxMetadata;
 
 namespace lanlog {
 
@@ -43,6 +62,14 @@ void logChannel(const char* name, bool isPublic, const uint8_t* plain, size_t le
 // Decrypted DM to identity `to` from a known node.
 void logDm(const char* to, const NodeInfo& from, const uint8_t* text, size_t len, uint32_t ts,
            const ParsedPacket& in);
+
+// ADVERT accepted by the node table (MeshCore::setAdvertHook).
+void logNode(const NodeInfo& node, const MeshPacket& packet, const RxMetadata& meta, bool fromLan);
+
+// GET /events body (lanapi::encodeSince) for events after `since`.
+void eventsSince(uint32_t since, std::string& out);
+// Boot counter sent with every event.
+uint32_t bootId();
 
 bool handleCommand(const String& cmd, const char* args, bool owner, String& reply, bool& ok);
 String statusText();

@@ -12,7 +12,13 @@
 //                "text":"..."}
 //               200 {"id":"<mailbox id>","queued":true}
 //   GET /status 200 {"queue":<radio tx queue>,"log_queue":<n>,
-//                "idents":<n>,"sent":<n>}
+//                "idents":<n>,"sent":<n>,"boot":<n>,"nodes":<n>,"heap":<n>}
+//   GET /nodes?offset=<n>&limit=<n>  one page (at most 16) of the node
+//               table: {"node":..,"boot":..,"uptime_s":..,"total":..,
+//               "offset":..,"nodes":[lanapi::encodeNodeSnap, ...]}
+//   GET /events?since=<seq>  log events still in the ring after seq
+//               (lanapi::encodeSince), for a receiver catching up after
+//               a gap. Works with `log on`, whatever `log nodes` says.
 // Errors: 400 bad request, 401 bad token, 403 not allowed (channel not in
 // the allow-list, unknown identity), 404, 413, 429 rate limited, 503 radio
 // queue full. The body is {"error":"..."}.
