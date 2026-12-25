@@ -169,7 +169,7 @@ function Chars:build(state)
                 font = "mono", color = "ACCENT" })),
             { type = "osk_keys", label = "Character picker" },
         }),
-        { { "enter", "type" }, { "ud", "move" }, { "back", "close" } })
+        { { "enter", "edit" }, { "ud", "move" }, { "back", "close" } })
 end
 
 function Chars:handle_key(key)

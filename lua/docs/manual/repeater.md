@@ -1,6 +1,6 @@
 # Charging repeater
 
-Settings -> Power -> Repeater cycles Off (default), Charging, Always.
+Settings > Power > Repeater cycles Off (default), Charging, Always.
 Charging repeats mesh traffic only while the shared charging estimate is true.
 Always also repeats on battery and increases battery drain. Off disables flood
 and direct forwarding. Your own messages still work in every mode.
@@ -23,5 +23,5 @@ repeating cancels pending relays but cannot recall a packet already on air.
 
 The status count is capped at R999+ to leave room for other indicators.
 
-Settings -> Radio -> Relay spam filter limits what the repeater passes on
+Settings > Radio > Relay spam filter limits what the repeater passes on
 (block or allow lists, advert rate limit). See the Relay spam filter page.

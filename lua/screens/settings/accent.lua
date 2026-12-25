@@ -17,7 +17,7 @@ local screen_mod = require("ezui.screen")
 local Accent = { title = "Accent" }
 
 local SW = 26          -- swatch size in pixels
-local HINTS = { { "lr", "choose" }, { "enter", "apply" }, { "back", "back" } }
+local HINTS = { { "lr", "choose" }, { "enter", "ok" }, { "back", "back" } }
 
 local function saved_color()
     return tonumber(ez.storage.get_pref("accent_color", 0)) or 0

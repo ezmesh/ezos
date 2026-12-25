@@ -158,7 +158,7 @@ function HomeNode:_build_ota(c, node)
         c[#c + 1] = ui.list_item({ title = "Update now", subtitle = o.new,
             on_press = function()
                 dialog.confirm({ title = "Update node?", message =
-                    "The node downloads the new build over WiFi, keeps repeating " ..
+                    "The node downloads the new build over Wi-Fi, keeps repeating " ..
                     "meanwhile, then reboots.", ok_label = "Update" }, function()
                     self:_ota(target, "now")
                 end)

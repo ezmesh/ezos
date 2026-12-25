@@ -331,7 +331,7 @@ function M:build(state)
     items[#items + 1] = heading("Install")
     items[#items + 1] = ui.list_item({
         title = "Get more apps",
-        subtitle = "App Store: signed apps over WiFi",
+        subtitle = "App Store: signed apps over Wi-Fi",
         on_press = function() M.open_store() end,
     })
     items[#items + 1] = ui.list_item({

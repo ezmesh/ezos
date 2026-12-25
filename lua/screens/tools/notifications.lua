@@ -60,7 +60,7 @@ local function show_action_menu(n)
         items[#items + 1] = ui.scroll({ grow = 1 },
             ui.vbox({ gap = 0 }, actions))
 
-        items[#items + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
+        items[#items + 1] = ui.hint_bar({ { "enter", "select" }, { "back", "back" } })
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end
 

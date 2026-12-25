@@ -8,8 +8,11 @@ work even with no SD card and no network.
 ## Finding a page
 
 Every page of this manual is a row in the Help app's main list, under
-"Manual (firmware)": Getting started, Everyday apps, Key bindings, Mesh
-basics, Maps, Sharing, Settings, Accessibility and more. Press Back
+"Manual (firmware)", in reading order: Getting started, Key bindings,
+Messages, Contacts, Mesh basics, Maps, Sharing, Settings, Accessibility,
+then the apps and tools (Calculator, Clock, Weather, Reader, Navigate
+to a point, Live location, SOS, Contact QR, Meshtastic, Relay filter,
+Repeater, Radio monitor and more). Press Back
 (the back-arrow key) to return to that list, then pick a row with Enter.
 
 ## More documentation

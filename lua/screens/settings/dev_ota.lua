@@ -80,12 +80,12 @@ end
 
 local function status_line(state)
     if not state.wifi_connected then
-        return "Not connected to WiFi -- enable WiFi first."
+        return "Connect to Wi-Fi first."
     end
     if state.running then
         return "Listening on " .. (state.ip or "?") .. ":" .. (state.port or 0)
     end
-    return "Server stopped."
+    return nil  -- the toggle already says the server is off
 end
 
 local function last_result_line(state)
@@ -101,9 +101,9 @@ function DevOTA:build(state)
     local content = {}
     local can_run = state.wifi_connected
 
-    content[#content + 1] = ui.section("Push firmware over WiFi")
+    content[#content + 1] = ui.section("Push firmware over Wi-Fi")
 
-    content[#content + 1] = ui.setting_row(ui.toggle("Enable WiFi OTA", state.running and true or false, {
+    content[#content + 1] = ui.setting_row(ui.toggle("Enable Wi-Fi OTA", state.running and true or false, {
         disabled = not can_run,
         on_change = function(v)
             if v then
@@ -125,13 +125,14 @@ function DevOTA:build(state)
         end,
     }))
 
-    content[#content + 1] = ui.setting_help(status_line(state))
+    local status = status_line(state)
+    if status then
+        content[#content + 1] = ui.setting_help(status)
+    end
 
     if state.running then
         content[#content + 1] = ui.section("Token")
-        content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_widget(state.token or "?", { font = "default" })
-        )
+        content[#content + 1] = ui.setting_status(state.token or "?", "TEXT", { font = "default" })
 
         -- The token is persisted across reboots so the user only has
         -- to copy it once. Regenerate invalidates the old one and
@@ -151,10 +152,8 @@ function DevOTA:build(state)
         content[#content + 1] = ui.setting_help(cmd)
 
         if state.in_progress then
-            content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
-                ui.text_widget("Receiving: " .. format_bytes(state.progress_bytes),
-                    { color = "ACCENT", font = "ark12" })
-            )
+            content[#content + 1] = ui.setting_status(
+                "Receiving: " .. format_bytes(state.progress_bytes), "ACCENT")
         end
     end
 

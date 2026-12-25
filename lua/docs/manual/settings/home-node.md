@@ -1,8 +1,8 @@
 # Settings -- Home node
 
-A home node is a small LoRa board (Heltec WiFi LoRa 32 V3) running the
+A home node is a small LoRa board (Heltec Wi-Fi LoRa 32 V3) running the
 ezOS home-node firmware. It repeats mesh traffic, serves MeshCore apps
-over WiFi, and keeps your DMs while you are away. This screen pairs
+over Wi-Fi, and keeps your DMs while you are away. This screen pairs
 your T-Deck with one or more home nodes and manages them.
 
 The screen opens on the list of paired nodes. Each line shows the
@@ -11,7 +11,7 @@ LAN link peers. Select a node to manage it; Back returns to the list.
 **Refresh all** asks every node for its status, **Collect from all**
 fetches stored DMs from every node you own.
 
-Open it from Menu -> Settings -> Home node.
+Open it from Menu > Settings > Home node.
 
 MeshCore apps and `meshcli -t <ip>` reach the node over TCP port 5000.
 That protocol has no password, so the server is off until you turn it
@@ -21,7 +21,7 @@ addresses only. `companion off` turns it off again.
 
 ## Pairing
 
-1. Put the home node on your WiFi (serial: `wifi <ssid> <pass>`), or
+1. Put the home node on your Wi-Fi (serial: `wifi <ssid> <pass>`), or
    keep the T-Deck within radio range of it.
 2. Choose **Add a home node**, then **Find home nodes**. The T-Deck asks over the LAN and the
    mesh. If the LAN search finds nothing, choose **Enter LAN address**
@@ -44,7 +44,7 @@ results.
 ## What you can do once paired
 
 - **Status**: packets heard and sent, known nodes, last signal, LAN
-  link peers and WiFi address.
+  link peers and Wi-Fi address.
 - **Firmware**: the node's build, for example `0.1.2+c060838`, next to
   this T-Deck's when they differ. "older build without a version" means
   the node runs firmware from before version reporting: update it. The
@@ -66,12 +66,12 @@ your synced contacts (see Maps -> Coverage walk).
 Renaming the node and changing its LAN link secret are owner-only too.
 
 Commands are encrypted and authenticated with your device's identity
-key and cannot be replayed. Over WiFi they use the LAN; otherwise they
+key and cannot be replayed. Over Wi-Fi they use the LAN; otherwise they
 travel over the mesh, which is slower.
 
 ## Firmware update
 
-The node can update itself over WiFi from the same release channels as
+The node can update itself over Wi-Fi from the same release channels as
 the T-Deck (main or test, default test). The detail screen shows the
 node's update state under **Firmware update**:
 
@@ -82,7 +82,7 @@ node's update state under **Firmware update**:
   against the signed manifest and reboots into it. A dropped download
   resumes where it stopped.
 - If the new build does not start, or the node does not have its radio
-  and WiFi back within 10 minutes, the node returns to the previous
+  and Wi-Fi back within 10 minutes, the node returns to the previous
   build on its own. The detail screen then says "last update rolled
   back".
 
@@ -112,15 +112,15 @@ nodes where you are an admin they are skipped. It only ever sees the encrypted m
 
 - The T-Deck sends the node a list of your contacts' 1-byte hashes when
   you pair and whenever your contacts change. Nothing secret is sent.
-- While the T-Deck is on the home WiFi it checks in every 5 minutes.
-  When WiFi drops it tells the node "away" over the mesh. If the node
+- While the T-Deck is on the home Wi-Fi it checks in every 5 minutes.
+  When Wi-Fi drops it tells the node "away" over the mesh. If the node
   hears nothing from the T-Deck for 15 minutes it treats you as away.
-- If Wi-Fi "Turn off when idle" switches WiFi off, the T-Deck does not
+- If Wi-Fi "Turn off when idle" switches Wi-Fi off, the T-Deck does not
   send "away" (you have not left), but the check-ins stop, so after 15
   minutes the node starts keeping your DMs anyway. You still get them
   over LoRa while you are in range; the node's copies are collected
-  and dropped as duplicates the next time WiFi is on.
-- When you come back on WiFi and the node holds messages, the T-Deck
+  and dropped as duplicates the next time Wi-Fi is on.
+- When you come back on Wi-Fi and the node holds messages, the T-Deck
   collects them, shows them as normal DMs and sends the delivery
   confirmation to each sender. Then the node deletes them.
 - **Collect now** fetches them by hand, also over the mesh (one message
@@ -136,8 +136,8 @@ their app stopped waiting before you collected it.
 
 ## Weather
 
-The node can fetch an hourly forecast over its WiFi and pass it to
-paired devices on request; see Tools -> Weather. The owner sets the
+The node can fetch an hourly forecast over its Wi-Fi and pass it to
+paired devices on request; see Tools > Weather. The owner sets the
 place (rounded to about 11 km) from the Weather screen or with
 `wx loc <lat> <lon>` on the node's USB console.
 

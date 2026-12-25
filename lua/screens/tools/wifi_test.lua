@@ -138,7 +138,7 @@ node.register("rtt_chart", {
 local MODE_HOST = "host"
 local MODE_JOIN = "join"
 
-local Screen = { title = "WiFi Test" }
+local Screen = { title = "Wi-Fi test" }
 
 function Screen.initial_state()
     return {
@@ -331,7 +331,7 @@ function Screen:build(state)
     end
 
     local rows = {
-        ui.title_bar("WiFi Test", { back = true }),
+        ui.title_bar("Wi-Fi test", { back = true }),
 
         ui.list_item({
             compact  = true,

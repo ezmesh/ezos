@@ -37,5 +37,12 @@ struct NodeInfo {
     // stores written by older firmware restore as false until the peer
     // re-advertises.
     bool sigValid = false;
+    // Wall-clock time (unix seconds) the node was last heard, as read from
+    // the Node Store at boot. Non-zero only until the node is heard again
+    // (NodeTable clears it). serialize() writes this value back unchanged,
+    // so a node that is never re-heard keeps its original age and still
+    // expires after NodeStore::kMaxAgeSeconds instead of being re-stamped
+    // with each boot time.
+    uint32_t restoredSeenUnix = 0;
 };
 

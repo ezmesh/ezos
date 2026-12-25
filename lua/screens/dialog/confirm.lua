@@ -79,7 +79,7 @@ function M:build(state)
             ui.text_widget(state.message, { font = "ark10",
                 color = "TEXT_MUTED", wrap = true })),
         buttons,
-    }), { { "left/right", "switch" }, { "enter", "choose" }, { "back", "cancel" } })
+    }), { { "left/right", "switch" }, { "enter", "select" }, { "back", "cancel" } })
 end
 
 function M:handle_key(key)

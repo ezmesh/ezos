@@ -1,14 +1,14 @@
 # Push to talk
 
-Talk to a contact whose ezOS device is within WiFi range (tens of
+Talk to a contact whose ezOS device is within Wi-Fi range (tens of
 metres, more in the open). Voice goes directly between the two devices
 over ESP-NOW, without a router and without LoRa. It is encrypted with
 the same keys as the Nearby link, so only that contact can listen.
 
 ## Talk
 
-1. Both people open Chat -> Push to talk and pick each other from the
-   contact list. The other device must be a contact; use Chat -> Swap contacts (WiFi)
+1. Both people open Chat > Push to talk and pick each other from the
+   contact list. The other device must be a contact; use Chat > Swap contacts (Wi-Fi)
    to swap contacts first.
 2. "Ready" means the link is up.
 3. Hold the mic key (bottom left, marked 0) or Space while you speak.
@@ -24,7 +24,7 @@ go.
 ## Battery
 
 The microphone is only powered while you talk. While the Push to talk
-screen is open the WiFi radio stays on and the screen does not dim,
+screen is open the Wi-Fi radio stays on and the screen does not dim,
 which uses noticeably more battery than normal. Close the screen when
 you are done.
 

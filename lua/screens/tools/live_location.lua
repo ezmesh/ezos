@@ -28,7 +28,7 @@ function Screen:build(state)
             end
             local target = state.channel or table.concat(names, ", ")
             if target == "" then self:set_state({ error = "Choose contacts or a private channel" }); return end
-            dialog.confirm({ title = "Share live GPS?", message = target:gsub("[^ -~]", "?") .. " for " .. state.duration/60 .. " min", ok_label = "Share" }, function()
+            dialog.confirm({ title = "Share live GPS?", message = target:gsub("[^ -~]", "?") .. " for " .. state.duration // 60 .. " min", ok_label = "Share" }, function()
                 local ok, err = live.start({ contacts = keys, channel = state.channel,
                     interval = state.interval, duration = state.duration, distance = state.distance })
                 self:set_state({ error = ok and "" or err })

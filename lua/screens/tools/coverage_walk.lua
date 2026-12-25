@@ -122,7 +122,7 @@ function Screen:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Coverage walk", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows)),
-        ui.hint_bar({ { "enter", "choose" }, { "back", "back" } }),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 
