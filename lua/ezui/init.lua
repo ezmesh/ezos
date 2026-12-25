@@ -49,6 +49,10 @@ ui.tabs        = widgets.tabs
 ui.counter     = widgets.counter
 ui.badge       = widgets.badge
 ui.empty_state = widgets.empty_state
+ui.section     = widgets.section
+ui.setting_row = widgets.setting_row
+ui.setting_help = widgets.setting_help
+ui.setting_status = widgets.setting_status
 ui.hint_bar    = widgets.hint_bar
 
 -- Markdown renderer (exposes ui.markdown). Loaded lazily so screens that
