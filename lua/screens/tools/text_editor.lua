@@ -344,14 +344,31 @@ function Editor.initial_state(path)
     }
 end
 
+-- How long the initial file read may take before the editor gives up
+-- and opens an empty buffer with an error line.
+local LOAD_TIMEOUT_MS = 10000
+
 function Editor:on_enter()
     local state = self:get_state()
-    if state.loaded or not state.path then return end
+    if state.loaded then return end
+    -- No path: a fresh scratch buffer, nothing to load.
+    if not state.path then
+        self:set_state({ loaded = true, status = "New file" })
+        return
+    end
 
     local this = self
+    local settle = require("ezui.load_state").watchdog(LOAD_TIMEOUT_MS, function()
+        this:set_state({ text = "", cursor = 1, loaded = true,
+                         status = "Could not read " .. basename(state.path) .. " (timed out)" })
+    end)
     async.task(function()
-        local content = async_read(state.path)
-        if content then
+        local ok, content = pcall(async_read, state.path)
+        if not settle() then return end
+        if not ok then
+            this:set_state({ text = "", cursor = 1, loaded = true,
+                             status = "Could not read " .. basename(state.path) })
+        elseif content then
             this:set_state({
                 text   = content,
                 cursor = 1,
@@ -383,12 +400,8 @@ function Editor:build(state)
             grow      = 1,
         }
     else
-        body = ui.padding({ 16, 10, 10, 10 },
-            ui.text_widget("Loading...", {
-                font = "ark12", color = "TEXT_MUTED",
-            })
-        )
-        body.grow = 1
+        body = require("ezui.load_state").view({ kind = "loading",
+            title = "Opening " .. title .. "..." })
     end
 
     local items = {
