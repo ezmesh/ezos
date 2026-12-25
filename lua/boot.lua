@@ -762,6 +762,7 @@ local function boot_sequence()
 
     -- Load and push the desktop home screen
     local Desktop = require("screens.desktop")
+    require("services.ota_confirm").set_desktop(Desktop)
     local desktop = ui.create_screen(Desktop, {})
     ui.push(desktop)
 
@@ -870,14 +871,10 @@ local function boot_sequence()
     end
 
     -- After a fresh OTA the new image boots in the "pending verify"
-    -- state — the bootloader auto-rolls back if we crash too many
-    -- times before marking it good. Defer the mark_valid() by a few
-    -- seconds so we've actually rendered some frames before declaring
-    -- the new firmware healthy. A boot loop in main_loop will hit the
-    -- watchdog before this fires.
-    if ez.ota and ez.ota.mark_valid then
-        ez.system.set_timer(5000, function() ez.ota.mark_valid() end)
-    end
+    -- state and the bootloader rolls back if it resets before
+    -- mark_valid(). services.ota_confirm marks it once services are up
+    -- (here) and the Desktop has flushed a frame (screen.lua).
+    require("services.ota_confirm").services_ready()
 
     ez.log("[Boot] Boot complete")
     if ez.bench and ez.bench.mark then ez.bench.mark("boot_complete") end

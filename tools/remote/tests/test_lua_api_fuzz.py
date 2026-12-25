@@ -124,7 +124,7 @@ ALLOW: dict[str, set[str]] = {
     "synth": {"is_active"},
     "touch": {"is_initialized", "product_id", "firmware_version"},
     "ntp": {"is_running", "is_synced", "get_servers", "last_sync_ms"},
-    "ota": {"running_partition", "pending_partition", "signing_pubkey", "dev_server_status"},
+    "ota": {"running_partition", "pending_partition", "image_state", "signing_pubkey", "dev_server_status"},
     "identity": {"is_locked", "is_wrapped"},
     "bus": {"has_subscribers", "pending_count"},
     "debug": {"asyncio_stats", "heap", "last_panic"},

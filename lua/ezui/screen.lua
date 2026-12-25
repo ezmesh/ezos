@@ -1411,6 +1411,8 @@ function screen.render()
     screen._pass_busy = true
     local ur = mod("services.ui_restore")
     if ur then ur.on_frame(now) end
+    local oc = mod("services.ota_confirm")
+    if oc then oc.on_frame(screen.stack) end
 end
 
 -- ---------------------------------------------------------------------------

@@ -217,6 +217,13 @@ static bool initModule() {
  * Performs an async HTTP request. Must be called from a coroutine (use spawn()).
  * Yields until the request completes. Supports GET, POST, PUT, DELETE, PATCH, HEAD.
  *
+ * https:// URLs verify the server certificate: the chain must lead to a
+ * root in the built-in public CA bundle and the certificate must match
+ * the host name. Self-signed and private-CA servers are refused with
+ * error "connect failed (network or certificate)"; use http:// for LAN
+ * endpoints. Validity dates are not checked, since the clock may be
+ * unset right after boot.
+ *
  * @param url string URL to request (http:// or https://)
  * @param options table|nil Optional settings:
  *   - method: string HTTP method (default "GET")
