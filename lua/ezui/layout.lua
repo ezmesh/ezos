@@ -294,6 +294,7 @@ node.register("scroll", {
                 row_y = row_y + ch + gap
             end
         end
+        n._clip_top = clip_top   -- read by touch_input's viewport check
         d.set_clip_rect(x, y + clip_top, w, h - clip_top)
         if child then
             local ok, err = pcall(node.draw, child, d, x, y - offset, w, content_h)
