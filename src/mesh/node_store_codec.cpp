@@ -125,8 +125,8 @@ std::vector<uint8_t> NodeStore::serialize(const std::vector<NodeInfo>& nodes,
         // the next boot with a synced clock the 7-day aging check
         // could evict a freshly-heard node whose peer happened to
         // stamp an old ADVERT.
-        uint32_t lastSeenUnix = 0;
-        if (nowUnix > 0) {
+        uint32_t lastSeenUnix = n.restoredSeenUnix;
+        if (lastSeenUnix == 0 && nowUnix > 0) {
             uint32_t ageMs = millis() - n.lastSeen;
             uint32_t ageSec = ageMs / 1000;
             lastSeenUnix = (nowUnix > ageSec) ? (nowUnix - ageSec) : 0;
@@ -174,7 +174,14 @@ bool NodeStore::deserialize(const uint8_t* data, size_t len,
     uint32_t nowMs = millis();
 
     outNodes.clear();
-    outNodes.reserve(count);
+    // The header count comes from storage and may be corrupt. Each record
+    // is at least 12 bytes, so never reserve more than the blob can hold,
+    // nor more than the largest store we ever write.
+    size_t maxByLen = static_cast<size_t>(end - p) / 12;
+    size_t want = count;
+    if (want > maxByLen) want = maxByLen;
+    if (want > kSdMaxNodes) want = kSdMaxNodes;
+    outNodes.reserve(want);
 
     for (uint16_t i = 0; i < count; ++i) {
         if (end - p < 12) return false;
@@ -271,6 +278,7 @@ bool NodeStore::deserialize(const uint8_t* data, size_t len,
             node.lastSeen = 0;
         }
 
+        node.restoredSeenUnix = lastSeenUnix;
         outNodes.push_back(node);
     }
 
