@@ -372,6 +372,24 @@ end
 
 local locked_swallow = M.is_locked
 
+--- True when `inst` is the top screen. The bus delivers touch/* to
+--- every subscriber, including screens covered by a dialog, menu sheet
+--- or lockscreen, so a direct subscriber must check this before acting
+--- on the event (issue #456).
+--- @function is_top(inst)
+function M.is_top(inst)
+    return require("ezui.screen").peek() == inst
+end
+
+--- One guard for direct touch/* (and touch/tap, touch/long_press)
+--- subscribers on a screen: true when the event must be ignored
+--- because input is locked, the touch just woke the display, or
+--- `inst` is not the top screen.
+--- @function blocked(inst)
+function M.blocked(inst)
+    return M.is_locked() or M.is_wake_event() or not M.is_top(inst)
+end
+
 -- Minimum width of the top-bar back target, so a short title still
 -- leaves a thumb-sized area.
 local BACK_MIN_W = 64

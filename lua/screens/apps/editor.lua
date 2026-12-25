@@ -564,7 +564,7 @@ function Editor:on_enter()
             ez.bus.subscribe("touch/down", function(_, data)
                 if type(data) ~= "table" then return end
                 local ti = require("ezui.touch_input")
-                if ti.is_locked() or ti.is_wake_event() then return end
+                if ti.blocked(me) then return end
                 local n = me._editor_node
                 if not n then return end
                 local row, col = touch_to_cursor(n, data.x, data.y)

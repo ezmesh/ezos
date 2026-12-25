@@ -245,7 +245,10 @@ function Sudoku:build(state)
     return { type = "sudoku_view" }
 end
 
-function Sudoku:on_enter()
+function Sudoku:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress instead of starting a new one.
+    if resumed then return end
     generate()
 end
 

@@ -93,6 +93,7 @@ jobs:
               lua.c $(ls l*.c | grep -vE '^(lua|luac)\.c$') -lm)
           tools/bin/lua32 tools/tests/calculator.lua
           tools/bin/lua32 tools/tests/ui_restore.lua
+          tools/bin/lua32 tools/tests/screen_lifecycle.lua
           tools/bin/lua32 tools/tests/sos.lua
           tools/bin/lua32 tools/tests/clock.lua
           tools/bin/lua32 tools/tests/identity_lock.lua

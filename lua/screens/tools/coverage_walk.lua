@@ -126,7 +126,10 @@ function Screen:build(state)
     })
 end
 
-function Screen:on_enter()
+function Screen:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     self._sub = ez.bus.subscribe("coverage_walk/changed", function() self:set_state({}) end)
     -- Refresh the GPS line while the screen is open.
     self._timer = ez.system.set_interval(2000, function() self:set_state({}) end)

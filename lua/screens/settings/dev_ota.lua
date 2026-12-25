@@ -25,7 +25,10 @@ function DevOTA.initial_state()
     return s
 end
 
-function DevOTA:on_enter()
+function DevOTA:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     -- Bring WiFi back if the idle timeout turned it off (services.wifi_power).
     require("services.wifi_power").need("devota_screen")
     -- Subscribe to progress events. The push handler runs on the main

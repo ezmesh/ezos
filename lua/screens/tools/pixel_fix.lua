@@ -147,7 +147,10 @@ function PixelFix:build(state)
     return { type = "pixel_fix_view" }
 end
 
-function PixelFix:on_enter()
+function PixelFix:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress instead of starting a new one.
+    if resumed then return end
     math.randomseed(ez.system.millis())
     init_colors()
     frame = 0

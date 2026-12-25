@@ -44,7 +44,10 @@ function Sniffer.initial_state()
     return {}
 end
 
-function Sniffer:on_enter()
+function Sniffer:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     seen = {}
     sub_id = ez.bus.subscribe("mesh/group_packet", function(_topic, pkt)
         if not pkt or type(pkt) ~= "table" then return end

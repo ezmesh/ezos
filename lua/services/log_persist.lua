@@ -136,23 +136,26 @@ function M.read_tail(n)
     local all = old .. current
     if not n or n <= 0 then return all end
 
-    -- Split-from-the-back so we don't pay for tokenising the entire
-    -- file when the user only wants the last 50 lines.
-    local lines = {}
-    local pos = #all
-    while pos > 0 and #lines < n do
-        local nl = all:sub(1, pos):find("\n[^\n]*$")
-        if not nl then
-            lines[#lines + 1] = all:sub(1, pos)
-            break
-        end
-        lines[#lines + 1] = all:sub(nl + 1, pos)
-        pos = nl - 1
+    -- Walk the newline positions forward with a plain find (linear in
+    -- the file size), remember where each line starts, then cut once at
+    -- the start of the n-th line from the end. The previous back-to-front
+    -- version ran a "$"-anchored pattern over a fresh copy of the prefix
+    -- for every line, which is quadratic: ~50 s for 600 lines of a
+    -- 128 KB log, freezing the Logs screen that polls this every second.
+    local starts = { 1 }
+    local pos = 1
+    while true do
+        local nl = all:find("\n", pos, true)
+        if not nl then break end
+        pos = nl + 1
+        starts[#starts + 1] = pos
     end
-    -- Reverse to chronological order.
-    local out = {}
-    for i = #lines, 1, -1 do out[#out + 1] = lines[i] end
-    return table.concat(out, "\n")
+    -- A trailing newline leaves an empty last "line"; do not count it,
+    -- so the result holds n real lines.
+    local count = #starts
+    if starts[count] > #all then count = count - 1 end
+    if count <= n then return all end
+    return all:sub(starts[count - n + 1])
 end
 
 --- Return current and rotated persistent log paths.
