@@ -394,7 +394,7 @@ LUA_FUNCTION(l_mesh_get_node_name) {
 // @lua ez.mesh.set_node_name(name) -> boolean
 // @brief Set this node's display name
 // @description Sets the human-readable name for this node. The name is stored in NVS
-// and broadcast to other nodes in ADVERT packets. Limited to 32 characters.
+// and broadcast to other nodes in ADVERT packets. Limited to 16 characters (MAX_NODE_NAME).
 // @param name New node name
 // @return true if successful
 // @example

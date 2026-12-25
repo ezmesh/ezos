@@ -143,14 +143,13 @@ bool Keyboard::available() {
     return false;
 }
 
-void Keyboard::injectEvent(const KeyEvent& event) {
+bool Keyboard::injectEvent(const KeyEvent& event) {
     // Add event to circular queue (thread-safe with single producer)
     size_t nextHead = (_injectHead + 1) % INJECT_QUEUE_SIZE;
-    if (nextHead != _injectTail) {
-        _injectQueue[_injectHead] = event;
-        _injectHead = nextHead;
-    }
-    // If queue is full, event is dropped
+    if (nextHead == _injectTail) return false;  // queue full: event dropped
+    _injectQueue[_injectHead] = event;
+    _injectHead = nextHead;
+    return true;
 }
 
 bool Keyboard::hasKeyActivity() const {

@@ -115,8 +115,9 @@ LUA_FUNCTION(l_storage_get_pref) {
 // reboots. Supports strings, integers, floats, and booleans. The key length is
 // limited to 15 characters.
 // @param key Preference key (max 15 chars)
-// @param value Value to store (string, number, or boolean)
-// @return true if saved successfully (including an empty string)
+// Passing nil deletes the key, same as remove_pref().
+// @param value Value to store (string, number, or boolean); nil deletes the key
+// @return true if saved successfully (including an empty string), or if nil removed the key
 // @example
 // ez.storage.set_pref("brightness", 200)
 // ez.storage.set_pref("username", "Alice")
@@ -165,8 +166,13 @@ LUA_FUNCTION(l_storage_set_pref) {
             // when it was written. Confirm by reading the entry back.
             ok = prefs.getType(key) == PT_STR && prefs.getString(key, "x").length() == 0;
         }
+    } else if (t == LUA_TNIL) {
+        // nil means "unset": delete the key so get_pref returns its default.
+        // remove() reports false for an absent key, so check the result.
+        prefs.remove(key);
+        ok = !prefs.isKey(key);
     } else {
-        // Nil / tables / userdata — coerce to a string representation.
+        // Tables / userdata -- coerce to a string representation.
         ok = prefs.putString(key, luaL_tolstring(L, 2, nullptr)) > 0;
         lua_pop(L, 1);
     }
