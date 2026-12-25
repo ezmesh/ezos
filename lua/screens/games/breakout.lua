@@ -439,7 +439,10 @@ function Breakout:build(state)
     return { type = "breakout_view" }
 end
 
-function Breakout:on_enter()
+function Breakout:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress instead of starting a new one.
+    if resumed then return end
     math.randomseed(ez.system.millis())
     init_colors()
     local top = highscores.get(HS_KEY)[1]
@@ -468,7 +471,7 @@ function Breakout:update()
 end
 
 function Breakout:handle_key(key)
-    if key.character == "q" or key.special == "ESCAPE" then
+    if key.character == "q" or (key.special == "ESCAPE" or key.special == "BACKSPACE") then
         return "pop"
     end
 

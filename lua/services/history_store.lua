@@ -25,6 +25,35 @@ M.EXT       = ".ezh"
 local gens = {}       -- [name] = last gen written or loaded
 local loaded = {}     -- [name] = true once load() succeeded (or found nothing)
 local sd_synced = {}  -- [name] = true once the SD copy was read or written this mount
+-- [name] = { flash = err?, sd = err? }: a tier that exists but could not
+-- be read or opened. Saves never write a broken tier, so a transient
+-- read error or a file over the read cap cannot be replaced by the
+-- shorter in-RAM view. Cleared by clear()/remove() or a clean reload.
+local broken = {}
+local notified = {}   -- [name|tier] = true once the user was told (reset by load)
+
+-- Record an unreadable tier, log it and tell the user once per tier.
+local function mark_broken(name, tier, err)
+    broken[name] = broken[name] or {}
+    broken[name][tier] = err
+    local key = name .. "|" .. tier
+    if notified[key] then return end
+    notified[key] = true
+    ez.log("[History] " .. name .. " " .. tier .. " unreadable (" .. tostring(err)
+        .. "); kept read-only")
+    if ez.bus and ez.bus.post then
+        ez.bus.post("history/degraded", { name = name, tier = tier, error = err })
+    end
+    local ok, notif = pcall(require, "services.notifications")
+    if ok and notif and notif.post then
+        pcall(notif.post, {
+            title = "History read error",
+            body = (tier == "sd" and "SD" or "Flash") .. " copy of " .. name
+                .. " could not be read; it will not be overwritten",
+            source = "system",
+        })
+    end
+end
 
 --- True when the history key can be derived (identity unlocked).
 --- @function available()
@@ -67,16 +96,27 @@ local function mkdirs(path)
 end
 
 -- Read and open one tier. Falls back to the .tmp copy left by a power
--- cut between remove and rename. Returns decoded table, nil + err, or
--- nil when the file does not exist.
+-- cut between remove and rename. Returns decoded table, nil + err when
+-- the file exists but cannot be read, opened or decoded, or nil when it
+-- does not exist. Missing and unreadable must stay distinct: callers
+-- overwrite a missing tier but never an unreadable one.
 local function read_tier(name, path)
     local p = path
     if not ez.storage.exists(p) then
         p = path .. ".tmp"
         if not ez.storage.exists(p) then return nil end
     end
-    local blob = ez.storage.read_file(p)
-    if not blob or #blob == 0 then return nil end
+    local blob, rerr = ez.storage.read_file(p)
+    if not blob then return nil, "read: " .. tostring(rerr or "failed") end
+    if #blob == 0 then
+        -- A zero-byte file is what an interrupted create leaves; only
+        -- treat it as empty when the size agrees.
+        local sz = ez.storage.file_size and ez.storage.file_size(p)
+        if sz and sz > 0 then return nil, "short read" end
+        return nil
+    end
+    local sz = ez.storage.file_size and ez.storage.file_size(p)
+    if sz and sz ~= #blob then return nil, "short read" end
     local json, err = ez.identity.history_open(name, blob)
     if not json then return nil, err end
     local data = ez.storage.json_decode(json)
@@ -98,13 +138,18 @@ end
 function M.load(name)
     if not M.available() then return nil, "locked" end
     local fpath, spath = M.paths(name)
+    broken[name] = nil
+    notified[name .. "|flash"], notified[name .. "|sd"] = nil, nil
     local flash, ferr = read_tier(name, fpath)
-    if ferr then ez.log("[History] " .. name .. " flash: " .. ferr) end
+    if ferr then mark_broken(name, "flash", ferr) end
     local sd, serr
     if sd_ok() then
         sd, serr = read_tier(name, spath)
-        if serr then ez.log("[History] " .. name .. " SD: " .. serr) end
-        sd_synced[name] = true
+        if serr then
+            mark_broken(name, "sd", serr)
+        else
+            sd_synced[name] = true
+        end
     end
     local data = hm.combine(flash, sd)
     loaded[name] = true
@@ -116,6 +161,15 @@ end
 --- True once load() ran for the store; saves are refused before.
 --- @function is_loaded(name)
 function M.is_loaded(name) return loaded[name] == true end
+
+--- Unreadable tiers of a store, or nil when both are fine. A broken
+--- tier is read-only: save() skips it until clear() or a reload.
+--- @function degraded(name)
+function M.degraded(name)
+    local b = broken[name]
+    if b and (b.flash or b.sd) then return { flash = b.flash, sd = b.sd } end
+    return nil
+end
 
 local function seal(name, gen, lists, extra)
     local json = ez.storage.json_encode({ v = 1, gen = gen, lists = lists, extra = extra })
@@ -136,7 +190,11 @@ function M.save(name, lists, extra, flash_cap)
     if not have_sd then
         sd_synced[name] = nil
     elseif not sd_synced[name] then
-        local sd = read_tier(name, spath)
+        -- Re-read until it succeeds: a new card, or a read error that
+        -- has gone away, clears the read-only mark.
+        if broken[name] then broken[name].sd = nil end
+        local sd, serr = read_tier(name, spath)
+        if serr then mark_broken(name, "sd", serr) end
         if sd and sd.lists then
             for key, recent in pairs(lists) do
                 local merged = hm.merge_list(sd.lists[key], recent)
@@ -145,12 +203,20 @@ function M.save(name, lists, extra, flash_cap)
             if (sd.gen or 0) > (gens[name] or 0) then gens[name] = sd.gen end
         end
     end
+    local b = broken[name] or {}
     local gen = (gens[name] or 0) + 1
     gens[name] = gen
-    local fblob = seal(name, gen, hm.trim(lists, flash_cap), extra)
-    local ok = fblob and write_tier(fpath, fblob) or false
-    if not ok then ez.log("[History] " .. name .. ": flash write failed") end
-    if have_sd then
+    local ok = false
+    if b.flash then
+        ez.log("[History] " .. name .. ": flash copy unreadable, not saved")
+    else
+        local fblob = seal(name, gen, hm.trim(lists, flash_cap), extra)
+        ok = fblob and write_tier(fpath, fblob) or false
+        if not ok then ez.log("[History] " .. name .. ": flash write failed") end
+    end
+    if have_sd and b.sd then
+        ez.log("[History] " .. name .. ": SD archive unreadable, not saved")
+    elseif have_sd then
         local sblob = seal(name, gen, lists, extra)
         if sblob and write_tier(spath, sblob) then
             sd_synced[name] = true
@@ -171,6 +237,7 @@ function M.remove(name)
             ez.storage.remove(p)
         end
     end
+    broken[name] = nil
     -- gens[name] is kept: a later save must outrank an SD copy that
     -- could not be deleted because the card was out.
 end
@@ -181,6 +248,8 @@ end
 --- @function clear(name)
 function M.clear(name)
     if not loaded[name] then return false end
+    -- An explicit clear is the user's way out of a degraded store.
+    broken[name] = nil
     local ok = M.save(name, {}, nil, 0)
     local _, spath = M.paths(name)
     if sd_ok() and ez.storage.exists(spath) then ez.storage.remove(spath) end
@@ -197,5 +266,9 @@ function M.sizes(name)
     if sd_ok() and ez.storage.exists(spath) then s = ez.storage.file_size(spath) or 0 end
     return f, s
 end
+
+--- @bus history/degraded
+--- A history tier could not be read and is kept read-only.
+--- @payload {name, tier, error}
 
 return M

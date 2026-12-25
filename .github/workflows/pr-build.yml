@@ -93,6 +93,7 @@ jobs:
               lua.c $(ls l*.c | grep -vE '^(lua|luac)\.c$') -lm)
           tools/bin/lua32 tools/tests/calculator.lua
           tools/bin/lua32 tools/tests/ui_restore.lua
+          tools/bin/lua32 tools/tests/screen_lifecycle.lua
           tools/bin/lua32 tools/tests/sos.lua
           tools/bin/lua32 tools/tests/clock.lua
           tools/bin/lua32 tools/tests/identity_lock.lua
@@ -118,6 +119,10 @@ jobs:
           tools/bin/lua32 tools/tests/home_feeds.lua
           tools/bin/lua32 tools/tests/meshtastic_service.lua
           tools/bin/lua32 tools/tests/atomic_file.lua
+          tools/bin/lua32 tools/tests/dm_retroactive.lua
+          tools/bin/lua32 tools/tests/history_fail_closed.lua
+          tools/bin/lua32 tools/tests/text_input_back.lua
+          tools/bin/lua32 tools/tests/fullscreen_back.lua
 
       - name: Test encrypted history format and tier merge
         run: |

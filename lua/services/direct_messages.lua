@@ -411,6 +411,7 @@ end
 -- declaration so it's visible before the packet handler closes over it.
 local store_message  -- defined below
 local classify_inbound_protocol  -- defined below
+local send_ack  -- defined below; a nil call here aborted the retry loop (#438)
 local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
     local enc = get_enc_key(candidate_pub_key_hex)
     if not enc then return false end
@@ -583,7 +584,7 @@ end
 -- return path when we have one, fall back to FLOOD otherwise. A flaky
 -- FLOOD ACK in the reverse direction would otherwise cause the sender
 -- to evict its (good) forward-path cache when retries time out.
-local function send_ack(ack_hash, sender_pub_hex)
+function send_ack(ack_hash, sender_pub_hex)
     if not ez.mesh.is_initialized() then return end
     if not ack_hash or #ack_hash ~= ACK_HASH_SIZE then return end
     local rp = sender_pub_hex and return_paths[sender_pub_hex]

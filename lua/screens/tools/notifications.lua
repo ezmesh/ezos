@@ -93,9 +93,13 @@ function Center:on_enter()
     -- Mark non-sticky as read once the user actually sees the list.
     notifications.mark_all_read()
 
-    self._sub = ez.bus.subscribe("notifications/changed", function()
-        self:set_state({})
-    end)
+    -- on_enter also runs on resume (after an overlay is popped):
+    -- subscribe only once, on_exit unsubscribes.
+    if not self._sub then
+        self._sub = ez.bus.subscribe("notifications/changed", function()
+            self:set_state({})
+        end)
+    end
 end
 
 function Center:on_exit()

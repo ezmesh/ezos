@@ -2760,7 +2760,10 @@ end
 ---------------------------------------------------------------------------
 function Game:build(state) return { type = "wasteland_view" } end
 
-function Game:on_enter()
+function Game:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress instead of starting a new one.
+    if resumed then return end
     reset_game()
     saved_repeat_enabled = ez.keyboard.get_repeat_enabled()
     saved_repeat_delay   = ez.keyboard.get_repeat_delay()
@@ -2982,7 +2985,7 @@ function Game:handle_key(key)
     -- select them). SPACE equips. I / Q close.
     if ui.inv_open then
         if key.character == "q" or key.character == "i"
-           or key.special == "ESCAPE" then
+           or (key.special == "ESCAPE" or key.special == "BACKSPACE") then
             ui.inv_open = false
             return "handled"
         end
@@ -3021,7 +3024,7 @@ function Game:handle_key(key)
     -- selection; SPACE confirms. Quit selection returns "pop" so the
     -- screen manager unwinds this screen like the old raw-Q behaviour.
     if ui.pause_open then
-        if key.character == "q" or key.special == "ESCAPE" then
+        if key.character == "q" or (key.special == "ESCAPE" or key.special == "BACKSPACE") then
             ui.pause_open = false
             return "handled"
         end
@@ -3054,7 +3057,7 @@ function Game:handle_key(key)
     -- Craft menu absorbs inputs while open, same ergonomics as the
     -- shop menu. C / Q / ESC close; up/down select; space crafts.
     if ui.craft_open then
-        if key.character == "q" or key.special == "ESCAPE"
+        if key.character == "q" or key.special == "ESCAPE" or key.special == "BACKSPACE"
            or key.character == "c" then
             ui.craft_open = false
             return "handled"
@@ -3078,7 +3081,7 @@ function Game:handle_key(key)
     -- can only browse and buy. ESC/Q/E all close the menu; up/down
     -- select; space confirms a purchase.
     if ui.shop_open then
-        if key.character == "q" or key.special == "ESCAPE"
+        if key.character == "q" or key.special == "ESCAPE" or key.special == "BACKSPACE"
            or key.character == "e" then
             ui.shop_open = false
             return "handled"
@@ -3109,7 +3112,7 @@ function Game:handle_key(key)
     -- Q now opens the pause menu during gameplay (the T-Deck has no
     -- dedicated ESC key, so Q serves double duty). On the game-over
     -- screen we still pop so the player isn't stuck in a dead run.
-    if key.character == "q" or key.special == "ESCAPE" then
+    if key.character == "q" or (key.special == "ESCAPE" or key.special == "BACKSPACE") then
         if not game_alive then return "pop" end
         ui.pause_open = true
         ui.pause_sel = 1

@@ -378,7 +378,10 @@ function Screen:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, rows)
 end
 
-function Screen:on_enter()
+function Screen:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     -- Keep the UI paint ticking so the RSSI line + client counter stay
     -- fresh even when no sample just arrived.
     self._redraw_timer = ez.system.set_interval(500, function()

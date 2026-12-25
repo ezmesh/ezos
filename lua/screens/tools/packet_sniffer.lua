@@ -132,7 +132,10 @@ function Sniffer.initial_state()
     return {}
 end
 
-function Sniffer:on_enter()
+function Sniffer:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     self._view = self._view or { type = "packet_sniffer_view", grow = 1 }
     self._view.entries = {}
     self._view.total   = 0

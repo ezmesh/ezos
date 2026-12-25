@@ -23,9 +23,14 @@ ui.push(ui.create_screen(Screen, {}))
 ```
 
 `set_state(partial)` merges fields and immediately rebuilds and invalidates
- rendering. `get_state()` returns the live table. `on_enter()` runs when
- activated, including return from a child; `on_leave()` runs when covered;
- `on_exit()` runs when popped. Release subscriptions and timers you own.
+ rendering. `get_state()` returns the live table. `on_enter(resumed)` runs
+ when the screen is pushed (`resumed` is false) and again each time a
+ dialog, menu, lockscreen or child screen on top of it is popped
+ (`resumed` is true). `on_leave()` runs when covered; `on_exit()` runs
+ when popped. Start timers and subscriptions only when `resumed` is
+ false, or guard them with `if not self._timer`, and free them in
+ `on_exit`; a timer stopped in `on_leave` is restarted on resume. A game
+ must not start a new round on resume.
  `handle_key(key)` handles keys not consumed by focus. Use Alt shortcuts;
  the physical keyboard has no Ctrl or Escape. Backspace must always exit.
  `ui.replace(instance)` replaces the top screen; `ui.pop()` returns to its
@@ -99,9 +104,11 @@ Use `require("ezui.theme").color(name)` with INK, S1, S2, LINE, TEXT,
 
 ## Touch, background work and state
 
-Every direct touch/down, touch/move or touch/up subscriber must return
- early when `ezui.touch_input.is_locked()` or `is_wake_event()` is true.
- Synthesized touch/tap and touch/long_press already apply these guards.
+The bus delivers touch events to every subscriber, including screens
+ covered by a dialog. Every direct touch/down, touch/move, touch/up,
+ touch/tap or touch/long_press subscriber on a screen must return early
+ when `ezui.touch_input.blocked(self)` is true: input is locked, the touch
+ woke the display, or the screen is not on top (`is_top(self)`).
  Pair `screen.acquire_wakelock(tag)` with `release_wakelock(tag)` so a
  long operation keeps the display awake without changing preferences.
 

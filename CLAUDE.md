@@ -249,11 +249,22 @@ function MyScreen:build(state)
     })
 end
 
-function MyScreen:on_enter()      -- screen becomes active
+function MyScreen:on_enter(resumed) -- pushed (false) or uncovered (true)
 function MyScreen:on_leave()      -- screen paused (another pushed on top)
 function MyScreen:on_exit()       -- screen popped off the stack
 function MyScreen:handle_key(key) -- input not handled by focused nodes
 ```
+
+Lifecycle contract (issue #439): `screen.push` calls `on_enter(false)`
+once; `screen.pop` calls `on_enter(true)` on the screen underneath every
+time something on top of it closes (dialog, Alt+M sheet, lockscreen,
+power countdown, child screen). Refresh the view on resume, but start
+timers and bus subscriptions only when `resumed` is false (or guard them
+on the handle), and free them in `on_exit`. A timer stopped in
+`on_leave` (games, Logs polling) is restarted on resume. Games keep the
+round in progress on resume. `tools/tests/screen_lifecycle.lua` checks
+timer and subscription counts across overlay push/pop for the screens
+that own them; add new ones there.
 
 ### Main loop
 
@@ -870,19 +881,29 @@ in the screensaver wake-event flow:
 - **`touch_input.is_locked()`** -- true while the global input lock is
   engaged (Shift+Alt+L).
 
-**Call both at the top of every direct `touch/*` subscriber:**
+- **`touch_input.is_top(inst)`** -- true when `inst` is the top screen.
+  The bus also delivers touch events to screens covered by a dialog or
+  menu sheet (issue #456).
+
+- **`touch_input.blocked(inst)`** -- `is_locked() or is_wake_event() or
+  not is_top(inst)`.
+
+**Call `blocked(self)` at the top of every direct `touch/*` subscriber
+on a screen, including `touch/tap` and `touch/long_press`:**
 
 ```lua
+local me = self
 ez.bus.subscribe("touch/down", function(_, data)
     local ti = require("ezui.touch_input")
-    if ti.is_locked() or ti.is_wake_event() then return end
+    if ti.blocked(me) then return end
     -- ... real handler
 end)
 ```
 
 Without these guards: a wake-tap on the desktop would launch an icon,
 a wake-tap in Paint would seed a stroke, a pocket touch with the device
-"locked" would still drive the screen's handler. The bus broadcasts to
+"locked" would still drive the screen's handler, and a tap on an Alt+M
+sheet over Paint would also paint underneath. The bus broadcasts to
 every subscriber, so the bridge can't suppress them on its own -- each
 direct subscriber has to opt in.
 
@@ -914,9 +935,10 @@ empty on the final lift; no `on_touch_up`). `map_view` uses it for
 two-finger pan and pinch zoom; the gesture math is the pure
 `lua/util/pinch.lua` (host test `tools/tests/pinch.lua`).
 
-`touch/tap` and `touch/long_press` subscribers (games, custom views)
-are **not** affected -- those are synthesised inside the bridge's
-`on_up`, which already returns early on wake events AND while locked.
+`touch/tap` and `touch/long_press` are synthesised inside the bridge's
+`on_up`, which already returns early on wake events and while locked,
+but they still reach covered screens, so their subscribers (games,
+custom views) need the `is_top` part of `blocked()`.
 
 ## Theming
 

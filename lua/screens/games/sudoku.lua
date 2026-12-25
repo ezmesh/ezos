@@ -245,13 +245,16 @@ function Sudoku:build(state)
     return { type = "sudoku_view" }
 end
 
-function Sudoku:on_enter()
+function Sudoku:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress instead of starting a new one.
+    if resumed then return end
     generate()
 end
 
 
 function Sudoku:handle_key(key)
-    if key.character == "q" or key.special == "ESCAPE" then return "pop" end
+    if key.character == "q" or (key.special == "ESCAPE" or key.special == "BACKSPACE") then return "pop" end
     if key.character == "r" then
         generate()
         return "handled"
@@ -268,7 +271,7 @@ function Sudoku:handle_key(key)
             update_conflicts()
             check_solved()
         end
-    elseif key.character == "0" or key.special == "DELETE" or key.special == "BACKSPACE" then
+    elseif key.character == "0" or key.special == "DELETE" then
         if not given[cursor_r][cursor_c] then
             board[cursor_r][cursor_c] = 0
             update_conflicts()
