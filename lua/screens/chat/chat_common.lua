@@ -238,7 +238,7 @@ if not node_mod.handler("chat_bubble") then
             if focused then
                 dl.focus_box(d, bx, by, bubble_w, bubble_h, RADIUS)
             else
-                dl.box(d, bx, by, bubble_w, bubble_h, RADIUS,
+                dl.surface(d, bx, by, bubble_w, bubble_h, RADIUS,
                     msg.is_self and dl.c("S2") or dl.c("S1"))
             end
 

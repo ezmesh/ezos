@@ -33,7 +33,13 @@ local function draw_backdrop(d, w, h)
     d.fill_rect(0, 0, w, h, dl.c("INK"))
     if under and under._tree then
         local ax, ay, aw, ah = screen.content_area(under)
-        node.draw(under._tree, d, ax, ay, aw, ah)
+        -- Dark-wallpaper screens (Desktop) keep the dark palette, as
+        -- they do in screen.render, so the backdrop matches what was shown.
+        if under._def and under._def.dark_surface then
+            theme.with_palette("dark", node.draw, under._tree, d, ax, ay, aw, ah)
+        else
+            node.draw(under._tree, d, ax, ay, aw, ah)
+        end
         if not (under._def and under._def.fullscreen) then
             screen._draw_status_bar(d, under.title, false, nil)
         end

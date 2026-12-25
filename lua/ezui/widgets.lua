@@ -1169,7 +1169,10 @@ node.register("tabs", {
         local cur = n.value or 1
         local strip = n.strip or cnt > 3
         if not strip then
-            dl.box(d, x + 4, y, w - 8, h, 2, dl.c("S1"))
+            -- Track: S1, or S2 in themes with an EDGE (light), where the
+            -- active segment is the white one.
+            dl.box(d, x + 4, y, w - 8, h, 2,
+                theme.colors().EDGE and dl.c("S2") or dl.c("S1"))
         end
         local seg_w = (w - 8) // cnt
         -- Remembered for on_touch_up, which maps a tap to a segment.
@@ -1188,6 +1191,12 @@ node.register("tabs", {
             if active and not strip then
                 if n._focused then
                     dl.focus_box(d, sx + 2, y + 2, seg_w - 4, h - 4, 2)
+                elseif theme.colors().EDGE then
+                    -- Light: S2 is darker than the S1 track, which reads
+                    -- as a recessed (unselected) segment. Mark the active
+                    -- one with a white fill and an accent ring instead.
+                    dl.ring(d, sx + 2, y + 2, seg_w - 4, h - 4, 2,
+                        dl.c("ACCENT"), dl.c("S1"), 1)
                 else
                     dl.box(d, sx + 2, y + 2, seg_w - 4, h - 4, 2, dl.c("S2"))
                 end
