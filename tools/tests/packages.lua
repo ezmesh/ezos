@@ -272,7 +272,7 @@ local function bad(field, value)
  copy[field] = value
  assert(not ezpkg.validate_manifest(copy), field)
 end
-bad('id', 'thirteenchars') bad('id', 'Caps') bad('name', 'caf\195\169')
+bad('id', 'thirteenchars') bad('id', 'Caps') bad('id', 'inbox') bad('id', 'store') bad('name', 'caf\195\169')
 bad('version', '1.0') bad('api', 1.5) bad('entry', 'other.lua')
 bad('files', {{path = '../evil.lua', size = 1, sha256 = ('a'):rep(64)}})
 bad('files', {{path = 'manifest.json', size = 1, sha256 = ('a'):rep(64)}})
@@ -438,6 +438,20 @@ files['/sd/wasteland.ezpkg'] = slurp(wl)
 local _, wm = assert(ezpkg.inspect('/sd/wasteland.ezpkg'))
 assert(wm.id == 'wasteland' and wm.entry == 'main.lua')
 assert(packages.install_file('/sd/wasteland.ezpkg', {allow_unsigned = true}))
+
+-- Malformed registry records are dropped on load, not trusted.
+files['/fs/pkg/index.json'] = json_encode({packages = {
+ {id = 'okpkg', api = 1, entry = 'main.lua', name = 'Ok'},
+ {id = 'noapi', entry = 'main.lua'},
+ {id = 'badloc', api = 1, entry = 'main.lua', location = 'nowhere'},
+ {id = 'inbox', api = 1, entry = 'main.lua'},
+ {id = 'badname', api = 1, entry = 'main.lua', name = {}},
+ 'not a table',
+}})
+packages.reset_cache()
+assert(packages.get('okpkg') and not packages.get('noapi') and not packages.get('badloc')
+ and not packages.get('inbox') and not packages.get('badname'))
+assert(#packages.list_launchable() == 1)
 
 os.execute('rm -rf ' .. tmp)
 print('packages tests passed')

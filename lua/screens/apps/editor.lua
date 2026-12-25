@@ -228,12 +228,6 @@ if not node.handler("text_editor") then
                 end
             end
 
-            -- Help line at the bottom.
-            local hint = "Alt+S save  Alt+O open  Alt+N new  Alt+Z undo  Alt+Q quit"
-            theme.set_font("ark10")
-            d.draw_text(x + 4, y + h - theme.font_height() - 1,
-                hint, num_color)
-            theme.set_font("small")
         end,
 
         on_key = function(n, key)
@@ -464,9 +458,7 @@ local function touch_to_cursor(n, screen_x, screen_y)
     local fh = n._draw_fh
     local code_x = n._draw_x + LINE_NUMBER_W + PAD_X
     local code_top = n._draw_y + PAD_Y
-    -- Don't accept touches in the bottom-of-pane hint strip.
-    local hint_h = fh + 2
-    local code_bottom = n._draw_y + n._draw_h - hint_h
+    local code_bottom = n._draw_y + n._draw_h
     if screen_y < code_top or screen_y >= code_bottom then return nil end
 
     local rel_y = screen_y - code_top
@@ -510,6 +502,7 @@ function Editor:on_enter()
     if not self._editor_node then
         self._editor_node = {
             type = "text_editor",
+            grow = 1,
         }
         ensure_state(self._editor_node)
         -- Hook the editor's Alt+S / Alt+O / Alt+N dispatch back to
@@ -591,6 +584,9 @@ function Editor:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar(self:_status(), { back = true }),
         self._editor_node,
+        -- Hints that do not fit move into the Alt+M menu.
+        ui.hint_bar({ { "Alt+S", "save" }, { "Alt+O", "open" }, { "Alt+N", "new" },
+            { "Alt+Z", "undo" }, { "Alt+Q", "quit" } }),
     })
 end
 

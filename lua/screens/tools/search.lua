@@ -27,7 +27,7 @@ local DEBOUNCE_MS   = 150
 local SETTINGS_PANELS = {
     { title = "Display",   subtitle = "Brightness, theme, wallpaper, accent",
       mod = "screens.settings.display_settings" },
-    { title = "WiFi",      subtitle = "Scan, connect, save credentials",
+    { title = "Wi-Fi",      subtitle = "Scan, connect, save credentials",
       mod = "screens.settings.wifi_settings" },
     { title = "Keyboard",  subtitle = "Repeat, trackball",
       mod = "screens.settings.keyboard_settings" },
@@ -47,7 +47,7 @@ local SETTINGS_PANELS = {
       mod = "screens.settings.home_node" },
     { title = "Bluetooth", subtitle = "MeshCore phone app, pairing",
       mod = "screens.settings.bluetooth" },
-    { title = "Remote control", subtitle = "Remote tool over WiFi, pairing",
+    { title = "Remote control", subtitle = "Remote tool over Wi-Fi, pairing",
       mod = "screens.settings.remote_wifi" },
     { title = "Firmware",  subtitle = "OTA update, install rolling-main",
       mod = "screens.settings.firmware_update" },
@@ -64,13 +64,13 @@ local function ascii_lower(s)
     return s:lower()
 end
 
--- Strip non-printable-ASCII bytes from peer-originated strings before
--- they reach `draw_text`. Same policy services/notifications uses --
+-- Strip non-printable-ASCII bytes (drawable emoji excepted) from
+-- peer-originated strings before they reach `draw_text`. Same policy services/notifications uses --
 -- the on-device bitmap fonts only cover 0x20..0x7E and anything else
 -- paints as a `[]` box (see CLAUDE.md "On-device font character set").
 local function ascii_safe(s)
     if type(s) ~= "string" then return s end
-    return (s:gsub("[^\32-\126]", "?"))
+    return require("util.charset").display(s)
 end
 
 local function snippet(text, query, max_len)
@@ -371,6 +371,7 @@ function Search:build(state)
     end
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, body))
+    items[#items + 1] = ui.hint_bar({ { "enter", "open" }, { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end

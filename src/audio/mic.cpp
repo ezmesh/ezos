@@ -363,6 +363,7 @@ static void capture_task(void* arg) {
     size_t warmup_bytes_remaining = sess->sample_rate / 10 * 4;  // ~100 ms
 
     bool auto_stopped = false;
+    bool write_failed = false;
     while (!sess->stop_requested) {
         size_t bytes_read = 0;
         esp_err_t err = i2s_channel_read(rxChan, buf, kBufBytes, &bytes_read, pdMS_TO_TICKS(100));
@@ -392,6 +393,10 @@ static void capture_task(void* arg) {
             if (w != mono_bytes) {
                 LOG("Mic", "short write: wrote %u of %u",
                               (unsigned)w, (unsigned)mono_bytes);
+                // Card full or removed: end the session like the
+                // 5-minute cap, or it stays open (and the recording
+                // wakelock keeps the display on) until reboot.
+                write_failed = true;
                 break;
             }
         }
@@ -410,14 +415,16 @@ static void capture_task(void* arg) {
     sess->task_alive = false;
     xSemaphoreGive(sess->done_sem);
 
-    // If the task self-terminated (5-minute cap), nothing in the Lua
+    // If the task self-terminated (5-minute cap or a failed SD write),
+    // nothing in the Lua
     // layer knows it should clean up. Post a bus event so a subscriber
     // can call ez.audio.stop_record() and finalise the WAV header,
     // close the file, uninstall I2S, and clear the binding's mirror
     // of g_session. The actual teardown all happens through the
     // existing stop_recording() path -- this just kicks it.
-    if (auto_stopped) {
-        MessageBus::instance().post("audio/recording_overflow", "");
+    if (auto_stopped || write_failed) {
+        MessageBus::instance().post("audio/recording_overflow",
+                                    write_failed ? "write_error" : "");
     }
 
     vTaskDelete(nullptr);

@@ -4,6 +4,7 @@
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
+local game_hints = require("ezui.game_hints")
 
 local Solitaire = { title = "Solitaire", fixed_text = true, fullscreen = true }
 
@@ -594,23 +595,23 @@ if not node_mod.handler("solitaire_view") then
                 d.draw_rect(cx - 2, cy - 2, cw + 4, ch + 4, CLR_CURSOR)
             end
 
-            -- === HUD text ===
-            theme.set_font("ark10")
+            -- === Hint bar ===
+            -- The tableau can reach the bottom edge, so the bar shows
+            -- for a few seconds after a deal (game_hints.arm) and
+            -- stays up once the game is won.
             if game_won then
+                local by = game_hints.draw(d, x, y, w, h,
+                    { { "r", "new game" }, { "back", "quit" } }, true)
                 theme.set_font("small")
                 local win_msg = "YOU WIN!"
                 local ww = theme.text_width(win_msg)
-                d.draw_text(x + floor((320 - ww) / 2), y + 228, win_msg, CLR_WIN)
+                d.draw_text(x + floor((320 - ww) / 2), by - theme.font_height() - 4, win_msg, CLR_WIN)
+            elseif selection then
+                game_hints.draw(d, x, y, w, h,
+                    { { "enter", "place" }, { "back", "cancel" } })
             else
-                local hint
-                if selection then
-                    hint = "Enter:place  Back:cancel"
-                else
-                    hint = "Enter:sel  A:auto  R:new"
-                end
-                -- Bottom-aligned on the font height so Large text stays on screen (#510).
-                d.draw_text(x + floor((320 - theme.text_width(hint)) / 2),
-                    y + h - theme.font_height() - 1, hint, CLR_TEXT_DIM)
+                game_hints.draw(d, x, y, w, h,
+                    { { "enter", "select" }, { "a", "auto" }, { "r", "new" }, { "back", "quit" } })
             end
         end,
     })
@@ -672,6 +673,7 @@ function Solitaire:on_enter(resumed)
     -- The subscription below lives until on_exit.
     if resumed then return end
     new_game()
+    game_hints.arm()
     -- One subscription on tap is enough: solitaire doesn't need a
     -- long-press distinction, taps on the same / different locations
     -- already encode select-then-place / draw-from-stock / cancel.
@@ -708,6 +710,7 @@ function Solitaire:handle_key(key)
     -- Restart with 'r'
     if key.character == "r" then
         new_game()
+        game_hints.arm()
         return "handled"
     end
 

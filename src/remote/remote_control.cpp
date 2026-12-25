@@ -465,7 +465,10 @@ void RemoteControl::handleKeyChar(uint8_t ch, uint8_t modifiers) {
     bool fn = (modifiers & RemoteModifier::FN) != 0;
 
     KeyEvent event = KeyEvent::fromChar((char)ch, shift, ctrl, alt, fn);
-    keyboard->injectEvent(event);
+    if (!keyboard->injectEvent(event)) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Key queue full", 14);
+        return;
+    }
 
     sendResponse(RemoteStatus::OK, nullptr, 0);
 }
@@ -501,7 +504,10 @@ void RemoteControl::handleKeySpecial(uint8_t special, uint8_t modifiers) {
     bool fn = (modifiers & RemoteModifier::FN) != 0;
 
     KeyEvent event = KeyEvent::fromSpecial(key, shift, ctrl, alt, fn);
-    keyboard->injectEvent(event);
+    if (!keyboard->injectEvent(event)) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Key queue full", 14);
+        return;
+    }
 
     sendResponse(RemoteStatus::OK, nullptr, 0);
 }

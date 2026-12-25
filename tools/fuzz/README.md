@@ -9,12 +9,13 @@ small shims (`shims/`) standing in for Arduino and ESP-IDF headers.
 
 | Target | Source under test | Input |
 |--------|-------------------|-------|
-| `packet` | `src/mesh/packet.cpp`, `routing.cpp` | Raw MeshCore packet. Checks that serialize/deserialize round-trips and that rebroadcast and path handling accept anything `deserialize` accepts. |
+| `packet` | `src/mesh/packet.cpp` | Raw MeshCore packet. Checks that serialize/deserialize round-trips and that path handling accepts anything `deserialize` accepts. |
 | `advert` | `src/mesh/advert_data.cpp` | ADVERT `app_data` (flags, location, name). |
-| `node_store` | `src/mesh/node_store_codec.cpp` | The persisted `EZNS` node blob. Checks name sanitising and re-serialise/re-parse. |
+| `node_store` | `src/mesh/node_store_codec.cpp` | The persisted `EZNS` node blob. Checks name sanitising (printable ASCII plus well-formed UTF-8 emoji) and re-serialise/re-parse. |
 | `remote` | `src/remote/request_parser.h` | The USB remote-control byte stream, including timeouts and allocation failure. |
 | `remote_wifi` | `src/remote/wifi_proto.cpp` | WiFi remote control: record reassembly, HELLO parsing, sealed-record open (stand-in cipher) and the paired-host blob. |
 | `rle` | `src/util/rle.cpp` | Map tile RLE data (`decodeRle`). |
+| `emoji_text` | `src/util/emoji_text.cpp`, `src/fonts/emoji_glyphs.cpp` | Any byte string drawn as text. Checks that emoji segments tile the input, that `measure()` matches what the draw loop advances, and the emoji-only count. |
 | `lua_bindings` | `ez.crypto`, `ez.compression`, `ez.storage.json_*` in the real Lua VM | Op stream, see below. |
 
 The parsing code used to live inside `meshcore.cpp`, `node_store.cpp`,

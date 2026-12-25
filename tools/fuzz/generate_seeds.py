@@ -51,3 +51,26 @@ seed('datagram', 'envelope', bytes([0x12, 0x34, 0xAA, 0xBB]) + bytes(32))
 seed('datagram', 'ez_req', struct.pack('<I', 1700000000) + bytes([0xE0, 7]) + b'\x01PING\x00\x01' + bytes(9))
 seed('datagram', 'ez_resp', struct.pack('<I', 1700000000) + bytes([4]) + b'\x01\x02\x03\x04' + bytes(7))
 seed('datagram', 'caps', bytes([1]) + struct.pack('<I', 3) + bytes([5]) + b'1.2.3')
+for name, text in {
+    'ascii': 'hello world',
+    'mixed': 'ok \U0001F44D thanks \u2764\uFE0F!',
+    'zwj': '\U0001F468\u200D\U0001F469\u200D\U0001F467 family',
+    'skin': '\U0001F44B\U0001F3FD hi',
+    'flag': '\U0001F1F3\U0001F1F1 \U0001F1FA',
+    'keycap': '1\uFE0F\u20E3 #\uFE0F\u20E3',
+    'only': '\U0001F602\U0001F602 \U0001F525',
+    'unknown': '\U0001FAF8 \U0001F0CF',
+    'arrows': 'a \u2192 b \u2190',
+}.items():
+    seed('emoji_text', name, text.encode())
+seed('emoji_text', 'invalid', b'\xf0\x9f\x98 \xed\xa0\x80 \xc0\xaf \xf4\x90\x80\x80 \xff')
+seed('node_store', 'emoji_name', b'EZNS' + struct.pack('<HH', 1, 1) + bytes([1, 1, 0, 8]) + struct.pack('<II', 1, 2) + 'N\U0001F44Dde'.encode() + b'\xf0\x9f')
+# Meshtastic: 16-byte radio header, then protobuf Data
+# (field 1 portnum, field 2 payload). Port 1 = text, 3 = position, 4 = user.
+mt_hdr = struct.pack('<III', 0xFFFFFFFF, 0x12345678, 0x0BADF00D) + bytes([0x63, 0x08, 0, 0x78])
+def mt_data(port, payload):
+    return bytes([0x08, port, 0x12, len(payload)]) + payload
+seed('meshtastic', 'text', mt_hdr + mt_data(1, b'hello'))
+seed('meshtastic', 'position', mt_hdr + mt_data(3, b'\x0d' + struct.pack('<i', 525000000) + b'\x15' + struct.pack('<i', 49000000)))
+seed('meshtastic', 'user', mt_hdr + mt_data(4, b'\x0a\x09!12345678\x12\x04Node\x1a\x02ND'))
+seed('meshtastic', 'data_only', mt_data(1, b'hi'))

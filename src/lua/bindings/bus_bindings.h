@@ -113,7 +113,4 @@ private:
 
     // Thread safety for FreeRTOS
     mutable std::mutex _mutex;
-
-    // Cached lua state for C++ callbacks that need to post
-    lua_State* _cachedState = nullptr;
 };

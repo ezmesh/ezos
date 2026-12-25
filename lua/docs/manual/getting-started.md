@@ -45,7 +45,7 @@ What happens next depends on **how the device was flashed**:
   (<https://ezme.sh/console/>): the console pre-seeds
   the values below into NVS before the firmware ever boots, so the
   device skips the wizard entirely and lands on the desktop. To
-  re-run the wizard anyway, open `Settings > System > Repeat
+  re-run the wizard anyway, open `Menu > Settings > Repeat
   onboarding`.
 
 - **Flashed from a bare image** (esptool, MeshCore Web Flasher, an
@@ -53,16 +53,22 @@ What happens next depends on **how the device was flashed**:
   walks through the must-set fields:
 
   1. **Welcome** -- a one-screen recap of what the device does.
-  2. **Node name** -- how this device shows up on the mesh. Letters,
+  2. **Keyboard** -- numbers and most symbols are Alt + letter, the
+     back-arrow key goes back, Alt+M opens a screen's actions. A
+     field lets you try Alt+W, Alt+E, Alt+R.
+  3. **Node name** -- how this device shows up on the mesh. Letters,
      digits, and basic punctuation; ASCII only (32 characters max).
-  3. **Region** -- the LoRa band that's legal in your country
-     (EU 869 / US 915 / AS 433 / AU 915). All nodes in your mesh must
-     be on the same band.
-  4. **TX spacing** -- minimum gap between queued transmissions.
+  4. **Region** -- your country or region; the frequency it uses is
+     shown after the name. All nodes in your mesh must use the same
+     one.
   5. **Timezone** -- the wall-clock region the status-bar clock uses.
   6. **Theme** -- dark or light, plus an accent colour.
   7. **Power** -- Balanced (default), Battery saver or Performance.
      See `Settings > Power`.
+
+  The step counter in the top bar counts all ten screens; the last
+  three are marked Optional. TX queue spacing is not asked; change
+  it in `Settings > Radio` if your mesh needs it.
 
   After the required steps the device is "onboarded" and every later boot lands
   straight on the desktop. Optional screens follow before the
@@ -76,7 +82,7 @@ What happens next depends on **how the device was flashed**:
     another node.
 
 To re-run the wizard later in either case, open
-`Settings > System > Repeat onboarding`.
+`Menu > Settings > Repeat onboarding`.
 
 If `!RF` shows in the status bar, the LoRa radio failed to initialize.
 Check the wiring and reboot. Until that clears, mesh features are

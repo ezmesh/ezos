@@ -12,7 +12,7 @@ local ui    = require("ezui")
 local theme = require("ezui.theme")
 local channels_svc = require("services.channels")
 
-local Sniffer = { title = "Channel Sniffer" }
+local Sniffer = { title = "Channel sniffer" }
 
 -- Aggregated table: { [hash] = { count, last_rssi, last_snr,
 --                                last_seen_ms, joined } }
@@ -139,7 +139,7 @@ function Sniffer:build(state)
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Channel Sniffer", { back = true }),
+        ui.title_bar("Channel sniffer", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar({ { "back", "back" } }),
     })

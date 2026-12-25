@@ -22,7 +22,7 @@ local ui    = require("ezui")
 local node  = require("ezui.node")
 local theme = require("ezui.theme")
 
-local Sniffer = { title = "Packet Sniffer" }
+local Sniffer = { title = "Packet sniffer" }
 
 local MAX_ENTRIES = 60
 
@@ -118,11 +118,11 @@ if not node.handler("packet_sniffer_view") then
             end
 
             if #entries == 0 then
-                local msg = "Waiting for packets..."
-                local mw = theme.text_width(msg)
-                d.draw_text(x + (w - mw) // 2,
-                    y + h // 2 - tfh // 2, msg,
-                    theme.color("MUTED"))
+                local hdr_h = fh + 6
+                require("ezui.node").handler("empty_state").draw(
+                    { icon = "radio", title = "Waiting for packets",
+                      body = "Every packet the radio hears shows up here." },
+                    d, x, y + hdr_h, w, h - hdr_h)
             end
         end,
     })
@@ -168,7 +168,7 @@ end
 
 function Sniffer:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Packet Sniffer", { back = true }),
+        ui.title_bar("Packet sniffer", { back = true }),
         self._view,
         ui.hint_bar({ { "C", "clear" }, { "back", "back" } }),
     })

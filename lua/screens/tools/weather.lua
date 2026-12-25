@@ -27,15 +27,17 @@ end
 
 local function temp_text(t) return t and (t .. "C") or "?C" end
 
+-- msg_tone colours the status line: MUTED for progress and success,
+-- AMBER when something needs the user's attention (a failed request).
 function Weather:refresh(force)
-    self:set_state({ msg = "Asking home node..." })
+    self:set_state({ msg = "Asking home node...", msg_tone = "MUTED" })
     feeds.refresh_wx(function(ok, msg)
         local text
         if not ok then text = msg
         elseif msg == "updated" then text = "Updated"
         elseif msg == "unchanged" then text = "Up to date"
         else text = "" end
-        self:set_state({ msg = text })
+        self:set_state({ msg = text, msg_tone = ok and "MUTED" or "AMBER" })
     end, { force = force })
 end
 
@@ -51,23 +53,23 @@ function Weather:build(state)
     local wx = feeds.get_wx()
     local function actions()
         if state.msg ~= "" then
-            rows[#rows + 1] = ui.text_widget(state.msg, { wrap = true, color = "AMBER" })
+            rows[#rows + 1] = ui.paragraph(state.msg, { color = state.msg_tone or "MUTED" })
         end
         rows[#rows + 1] = ui.list_item({ title = "Refresh", subtitle = "Ask the home node now",
             on_press = function() self:refresh(true) end })
         rows[#rows + 1] = ui.list_item({ title = "Set location from GPS",
             subtitle = "Owner only, rounded to about 11 km",
             on_press = function()
-                self:set_state({ msg = "Setting location..." })
+                self:set_state({ msg = "Setting location...", msg_tone = "MUTED" })
                 feeds.set_location_from_gps(function(ok, msg)
-                    self:set_state({ msg = ok and "Location set; refresh in a minute" or msg })
+                    self:set_state({ msg = ok and "Location set; refresh in a minute" or msg,
+                        msg_tone = ok and "MUTED" or "AMBER" })
                 end)
             end })
     end
     if not wx then
-        rows[#rows + 1] = ui.text_widget(
-            "No forecast yet. The home node needs WiFi and a location (owner: Set location from GPS).",
-            { wrap = true, color = "MUTED" })
+        rows[#rows + 1] = ui.empty_state({ icon = "sun", title = "No forecast yet",
+            body = "The home node needs Wi-Fi and a location.", h = 110 })
         actions()
     else
         -- First hour that has not ended yet.
@@ -81,21 +83,26 @@ function Weather:build(state)
         end
         local cur = wx.hours[first]
         if cur then
-            rows[#rows + 1] = ui.text_widget(temp_text(cur.temp) .. "  " .. feeds.wmo_label(cur.code),
-                { color = "TEXT" })
-            rows[#rows + 1] = ui.text_widget(string.format("Wind %s km/h  Rain %s mm",
-                cur.wind or "?", cur.precip and string.format("%.1f", cur.precip) or "?"))
+            local head = feeds.wmo_label(cur.code)
+            if cur.temp then head = temp_text(cur.temp) .. "  " .. head end
+            rows[#rows + 1] = ui.paragraph(head, { font = "ark16", wrap = false })
+            -- Leave out values the feed did not provide rather than print "?".
+            local parts = {}
+            if cur.wind then parts[#parts + 1] = "Wind " .. cur.wind .. " km/h" end
+            if cur.precip then parts[#parts + 1] = string.format("Rain %.1f mm", cur.precip) end
+            if #parts > 0 then rows[#rows + 1] = ui.paragraph(table.concat(parts, "  "), { wrap = false }) end
         else
-            rows[#rows + 1] = ui.text_widget("Forecast has expired", { color = "AMBER" })
+            rows[#rows + 1] = ui.paragraph("Forecast has expired", { color = "AMBER", wrap = false })
         end
-        rows[#rows + 1] = ui.text_widget(string.format("Area %.1f, %.1f | %s",
-            wx.lat, wx.lon, age_text(wx.fetched)), { color = "MUTED" })
+        rows[#rows + 1] = ui.paragraph(string.format("Area %.1f, %.1f | %s",
+            wx.lat, wx.lon, age_text(wx.fetched)), { color = "MUTED", wrap = false })
         actions()
         for i = first + 1, #wx.hours do
             local h = wx.hours[i]
             local rain = (h.precip and h.precip > 0) and string.format("  %.1fmm", h.precip) or ""
-            rows[#rows + 1] = ui.text_widget(string.format("%s  %4s  %s%s",
-                hour_label(h.time), temp_text(h.temp), feeds.wmo_label(h.code), rain))
+            rows[#rows + 1] = ui.paragraph(string.format("%s  %4s  %s%s",
+                hour_label(h.time), h.temp and temp_text(h.temp) or "", feeds.wmo_label(h.code), rain),
+                { wrap = false })
         end
     end
     return ui.vbox({ gap = 0, bg = "BG" }, {

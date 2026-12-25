@@ -21,6 +21,7 @@ local node_mod   = require("ezui.node")
 local theme      = require("ezui.theme")
 local screen_mod = require("ezui.screen")
 local highscores = require("engine.highscores")
+local game_hints = require("ezui.game_hints")
 
 -- Forward-declare the difficulty so the hs_key() closure below can
 -- capture it as an upvalue. Without this declaration, `difficulty`
@@ -524,7 +525,7 @@ local function draw_over(d)
     d.draw_text(floor((SW - tw) / 2), panel_y + 8, title, rgb(240, 120, 120))
 
     theme.set_font("ark12")
-    local sub = string.format("%d pts  ·  %d lines", score, lines)
+    local sub = string.format("%d pts  |  %d lines", score, lines)
     local sw = theme.text_width(sub)
     d.draw_text(floor((SW - sw) / 2), panel_y + 28, sub, TEXT_MAIN)
 
@@ -538,11 +539,6 @@ local function draw_over(d)
     for i, line in ipairs(rows) do
         d.draw_text(panel_x + 12, panel_y + 62 + (i - 1) * 12, line, TEXT_MAIN)
     end
-
-    theme.set_font("ark10")
-    local hint = "R: retry | Q: menu"
-    local hw = theme.text_width(hint)
-    d.draw_text(floor((SW - hw) / 2), panel_y + panel_h - 14, hint, TEXT_DIM)
 end
 
 local function render(d)
@@ -551,7 +547,15 @@ local function render(d)
     draw_ghost(d)
     draw_current_piece(d)
     draw_hud(d)
-    if game_state == "over" then draw_over(d) end
+    if game_state == "over" then
+        draw_over(d)
+        game_hints.draw(d, 0, 0, SW, SH,
+            { { "r", "retry" }, { "back", "menu" } }, true)
+    else
+        -- Controls for a few seconds after a game starts (reset_world).
+        game_hints.draw(d, 0, 0, SW, SH, { { "lr", "move" }, { "up", "rotate" },
+            { "down", "drop" }, { "enter", "hard drop", "slam" }, { "back", "menu" } })
+    end
 end
 
 if not node_mod.handler("tetris_view") then
@@ -582,6 +586,7 @@ local function reset_world()
     drop_timer = drop_interval_for_level(level)
     soft_drop_until = 0
     status_text = (difficulty == "easy") and "Easy" or "Hard"
+    game_hints.arm()
     game_state = "playing"
 end
 
@@ -638,12 +643,7 @@ function Game:build(_state)
                     ui.push_screen("$screens/games/tetris_leaderboard.lua")
                 end })
             ),
-            ui.padding({ 6, 20, 0, 20 },
-                ui.text_widget(
-                    "LEFT/RIGHT move | UP rotate | DOWN soft drop | SPACE hard drop | Q back",
-                    { font = "ark10", color = "TEXT_MUTED",
-                      text_align = "center", wrap = true })
-            ),
+            ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
         })
     end
     return { type = "tetris_view" }

@@ -18,6 +18,11 @@ listed in each app's section.
 | Shift+Alt+Q     | Open quick settings (Q on the Desktop)  |
 | Shift+Alt+S     | Open SOS (works even while input is locked) |
 
+A notification shows as a banner at the top. Alt+Enter (or a tap on
+the banner) runs its action, such as opening the message. Other keys
+close it, except while you are typing: then it stays up until it
+times out, so a message arriving mid-word can still be read.
+
 Without a working trackball, turn on keyboard navigation (W A S D
 by default) in Settings > Accessibility. See "Accessibility and
 broken inputs".
@@ -39,6 +44,13 @@ on a slider "adjust", on a list of choices "choose". The screen's own
 keys follow, and Back is always shown. When the bar is too narrow (for
 example with Large text), labels are shortened first; keys that still
 do not fit move into the Alt+M menu, and the bar shows "Alt+M more".
+
+In games whose board fills the screen (Snake, Solitaire, Tetris, Pixel
+Fix), the hint bar shows for three seconds when a game starts and stays
+while the game is over, so it does not cover play.
+
+Screens that cannot be left with Back (the welcome screen, the lock
+screen, the unlock-at-boot passphrase) show no back arrow at the top.
 
 Games and other full-screen views have no top bar. Backspace leaves
 them, and on the touchscreen you can hold a finger in the top-left

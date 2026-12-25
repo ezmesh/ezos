@@ -15,6 +15,12 @@ local lock = require("services.identity_lock")
 
 local Passphrase = { title = "Passphrase", no_restore = true }
 
+-- Back cancels only when the caller passed on_cancel; the boot-time
+-- unlock screen has nowhere to go back to, so it shows no chevron.
+function Passphrase.no_back(inst)
+    return not (inst._state and inst._state.on_cancel)
+end
+
 local FAIL_BACKOFF_MS = { 1000, 2000, 4000, 8000, 16000, 32000, 60000 }
 
 local function backoff_for(fail_count)
@@ -48,7 +54,7 @@ local function header_text(mode)
     if mode == "set"    then return "Set passphrase"   end
     if mode == "change" then return "Change passphrase" end
     if mode == "remove" then return "Remove passphrase" end
-    return "Unlock identity"
+    return "Identity passphrase"
 end
 
 local function intro_text(mode)
@@ -99,8 +105,8 @@ function Passphrase:build(state)
     if state.mode ~= "remove" then
         local label = state.mode == "unlock" and "Passphrase" or "New passphrase"
         content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget(label,
-                { font = "ark12", color = "TEXT_SEC" }))
+            ui.text_widget(label:upper(),
+                { font = "ark12", color = "ACCENT" }))
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_input({
                 value = state.pass or "",
@@ -112,8 +118,8 @@ function Passphrase:build(state)
 
     if state.mode == "set" or state.mode == "change" then
         content[#content + 1] = ui.padding({ 4, 8, 2, 8 },
-            ui.text_widget("Confirm",
-                { font = "ark12", color = "TEXT_SEC" }))
+            ui.text_widget("CONFIRM",
+                { font = "ark12", color = "ACCENT" }))
         content[#content + 1] = ui.padding({ 0, 8, 6, 8 },
             ui.text_input({
                 value = state.confirm or "",

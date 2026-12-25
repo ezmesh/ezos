@@ -167,7 +167,7 @@ function QS:build(state)
     end
 
     return sheet.wrap(ui.scroll({ grow = 1 }, ui.vbox({ gap = 2 }, rows)),
-        { { "Alt+M", "all settings" }, { "back", "close" } })
+        { { "Alt+M", "all settings" }, { "back", "close" } }, { tall = true })
 end
 
 -- Alt+M: jump to the full settings screen behind a row. The sheet is
@@ -176,11 +176,11 @@ local FULL = {
     { "Wi-Fi",          "screens.settings.wifi_settings" },
     { "Bluetooth",      "screens.settings.bluetooth" },
     { "Display",        "screens.settings.display_settings" },
-    { "Do Not Disturb", "screens.settings.notifications" },
+    { "Notification settings", "screens.settings.notifications" },
     { "GPS",            "screens.settings.gps_settings" },
     { "Sound",          "screens.settings.sound_settings" },
     { "Power",          "screens.settings.power_settings" },
-    { "Lockscreen",     "screens.settings.lockscreen_settings" },
+    { "Screen lock",    "screens.settings.lockscreen_settings" },
 }
 
 function QS.menu(inst)

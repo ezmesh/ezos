@@ -257,7 +257,7 @@ end
 
 -- Keep only printable ASCII: node names come from NVS / peers and the
 -- bitmap fonts render anything else as a missing-glyph box.
-local ascii = require("util.charset").ascii
+local ascii = require("util.charset").display
 
 -- Notice stack (right side): signals that are already cached in RAM by
 -- their services. Nothing here touches the network or SD; the update

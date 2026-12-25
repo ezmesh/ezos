@@ -67,7 +67,7 @@ end
 
 -- Keep only printable ASCII; peer-supplied names would otherwise render
 -- as missing glyphs. See util.charset for the mapping policy.
-dl.ascii = require("util.charset").ascii
+dl.ascii = require("util.charset").display
 
 --- Cozette (or Spleen 8x16 in Large text) drawn twice, 1 px apart, for
 --- the 2 px "bold" strokes the counters use.
@@ -85,6 +85,18 @@ local LARGE_MONO_SUBS = {
     ["\u{2014}"] = "-", ["\u{2019}"] = "'", ["\u{00D7}"] = "x",
     ["\u{2039}"] = "<", ["\u{203A}"] = ">",
 }
+--- Join inline metadata parts with " | ", skipping nil and empty parts:
+--- dl.meta("Repeater", "5 min ago", nil) -> "Repeater | 5 min ago".
+--- @function meta(...)
+function dl.meta(...)
+    local out = {}
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        if v ~= nil and v ~= "" then out[#out + 1] = tostring(v) end
+    end
+    return table.concat(out, " | ")
+end
+
 --- Mono text.
 --- @function mono_text(s)
 function dl.mono_text(s)
@@ -787,6 +799,17 @@ function dl.draw_hint_bar(d, x, y, w, h, hints, glass, context)
         end
         hx = hx + lw + hints_mod.GAP
     end
+end
+
+--- Hint bar on the bottom edge of the area (x, y, w, h), for custom-drawn
+--- and fullscreen screens that do not use a node tree. Returns the bar's
+--- top y, so callers can keep their content above it.
+--- @function draw_bottom_hints(d, x, y, w, h, hints, glass)
+function dl.draw_bottom_hints(d, x, y, w, h, hints, glass)
+    local bh = theme.M.HINT_H
+    local by = y + h - bh
+    dl.draw_hint_bar(d, x, by, w, bh, hints, glass)
+    return by
 end
 
 --- Tap targets of the hint bars drawn this frame. The screen manager

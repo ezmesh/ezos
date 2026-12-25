@@ -48,9 +48,7 @@ local function profile_index_for(id)
     return 1
 end
 
--- Keep this list in sync with PRESETS in
--- lua/screens/onboarding/tx_throttle.lua so the two pickers tell the
--- same story. 200 ms is the firmware default. Values below 200 ms used
+-- TX queue spacing presets. 200 ms is the firmware default. Values below 200 ms used
 -- to be offered but were removed: a single packet at SF8/BW62.5 is ~1 s
 -- on air, so anything tighter starves neighbours and causes the
 -- receiver's FLOOD rebroadcast to clobber our follow-up TX. boot.lua
@@ -200,15 +198,16 @@ function Radio:build(state)
     local function picker(label, values, fmt, field, current)
         local labels, idx = {}, 1
         for i, v in ipairs(values) do
-            labels[i] = label .. ": " .. fmt(v)
+            labels[i] = fmt(v)
             if v == current then idx = i end
         end
+        content[#content + 1] = ui.section_label(label)
         content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
             ui.dropdown(labels, {
                 value = idx,
                 on_change = function(i)
                     if radio_params.set(field, values[i]) then
-                        state.last_action = labels[i]
+                        state.last_action = label .. ": " .. labels[i]
                     end
                     self:set_state({})
                 end,
@@ -399,7 +398,7 @@ function Radio:build(state)
         content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
             ui.text_widget(
                 "Timestamp on adverts and messages. Clock uses the real " ..
-                "time once it is set (GPS, WiFi). Counter only ignores " ..
+                "time once it is set (GPS, Wi-Fi). Counter only ignores " ..
                 "the clock; pick it if this device's time is often wrong.",
                 { wrap = true, color = "TEXT_MUTED", font = "ark10" }
             )

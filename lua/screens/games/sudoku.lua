@@ -5,12 +5,15 @@
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
+local dl = require("ezui.dl")
 
 local Sudoku = { title = "Sudoku", fixed_text = true, fullscreen = true }
 
 local CELL = 22
 local GRID_X = 61  -- (320 - 9*22) / 2
-local GRID_Y = 28
+-- Grid top: below the title, and low enough that the grid (9 * CELL)
+-- ends above the 16 px hint bar on the bottom edge.
+local GRID_Y = 22
 
 -- Touch digit strip (issue #548): two columns of five keys in the side
 -- margins beside the grid, 1-5 on the left and 6-9 plus Clear on the
@@ -183,9 +186,6 @@ if not node_mod.handler("sudoku_view") then
             local title = solved and "SOLVED!" or "Sudoku"
             local tc = solved and rgb(50, 220, 50) or rgb(220, 220, 220)
             d.draw_text(x + floor((320 - theme.text_width(title)) / 2), y + 4, title, tc)
-            theme.set_font("ark10")
-            d.draw_text(x + 4, y + 6, "R:new", rgb(120, 120, 120))
-            d.draw_text(x + 280, y + 6, "Q:quit", rgb(120, 120, 120))
 
             local gx = x + GRID_X
             local gy = y + GRID_Y
@@ -265,10 +265,14 @@ if not node_mod.handler("sudoku_view") then
                     label, ch == "0" and rgb(220, 140, 140) or rgb(100, 160, 255))
             end
 
-            -- Bottom hint text
-            theme.set_font("ark10")
-            local hint = solved and "R for new puzzle" or "1-9:place  0:clear"
-            d.draw_text(x + floor((320 - theme.text_width(hint)) / 2), y + 228, hint, rgb(100, 100, 110))
+            -- Hint bar on the bottom edge (the grid ends above it).
+            if solved then
+                dl.draw_bottom_hints(d, x, y, 320, 240,
+                    { { "r", "new puzzle", "new" }, { "back", "quit" } })
+            else
+                dl.draw_bottom_hints(d, x, y, 320, 240, { { "1-9", "place" },
+                    { "0", "clear" }, { "r", "new" }, { "back", "quit" } })
+            end
         end,
     })
 end

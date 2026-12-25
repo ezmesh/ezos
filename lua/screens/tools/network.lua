@@ -36,17 +36,12 @@ local ROLE_CLIENT   = 1
 local ROLE_REPEATER = 2
 local ROLE_ROUTER   = 3
 
--- Sanitize peer-originated strings to printable ASCII so the bitmap
--- font's missing-glyph boxes don't appear in titles. Mirrors the
+-- Sanitize peer-originated strings to printable ASCII plus drawable
+-- emoji so the bitmap font's missing glyphs don't appear in titles. Mirrors the
 -- sanitisation used elsewhere on ADVERT-derived names.
 local function ascii_safe(s)
     if type(s) ~= "string" or s == "" then return s end
-    local out = {}
-    for i = 1, #s do
-        local b = s:byte(i)
-        out[#out + 1] = string.char((b >= 0x20 and b <= 0x7E) and b or 0x3F)
-    end
-    return table.concat(out)
+    return require("util.charset").display(s)
 end
 
 -- Format the time-since-last-advert in a fixed-width-ish way so the
@@ -285,7 +280,8 @@ node_mod.register("net_node_row", {
     end,
 })
 
-local DOT = " \u{00B7} "
+-- Inline metadata separator, same as dl.meta().
+local DOT = " | "
 
 -- One section: accent mono label with its count, then the node rows or
 -- a muted "None heard yet" line.

@@ -52,11 +52,12 @@ KeyEvent Keyboard::read() {
 
 KeyEvent Keyboard::readBlocking(uint32_t) { return read(); }
 
-void Keyboard::injectEvent(const KeyEvent& event) {
+bool Keyboard::injectEvent(const KeyEvent& event) {
     size_t next = (_injectHead + 1) % INJECT_QUEUE_SIZE;
-    if (next == _injectTail) return;
+    if (next == _injectTail) return false;
     _injectQueue[_injectHead] = event;
     _injectHead = next;
+    return true;
 }
 
 bool Keyboard::hasKeyActivity() const { return !queue().empty() || millis() - g_lastKeyMs < 50; }

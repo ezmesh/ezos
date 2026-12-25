@@ -66,15 +66,32 @@ function Nav:menu()
     return {{title='Stop navigation', on_press=function() nav.stop(); self:set_state({}) end}}
 end
 
-local function txt(s, opts) return ui.text_widget(s, opts or {}) end
+-- Body text inset from the bezel like list rows (ui.paragraph); an
+-- ACCENT line is a heading, so it keeps its colour without turning into
+-- an upper-case section label.
+local function txt(s, opts)
+    opts = opts or {}
+    if opts.wrap == nil then opts.wrap = false end
+    return ui.paragraph(s, opts)
+end
+
+-- Body rows above the hint bar. The body takes the free height so the
+-- bar sits on the bottom edge and the arrow row can still grow.
+local function page(rows, gap)
+    return ui.vbox({gap=0, bg='INK'}, {
+        ui.vbox({gap=gap, grow=1}, rows),
+        ui.hint_bar({{'back', 'back'}}),
+    })
+end
 
 function Nav:build()
     local t = nav.target()
     local rows = {}
     if not t then
-        rows[#rows+1] = txt('No destination', {color='ACCENT'})
-        rows[#rows+1] = txt('Pick one from Map (Alt+M), a contact or a location share.', {wrap=true})
-        return ui.vbox({gap=theme.SP.m, bg='INK'}, rows)
+        return page({
+            ui.empty_state({icon='nav', title='No destination',
+                body='Pick one from Map (Alt+M) or a contact.', h=150}),
+        }, 0)
     end
     rows[#rows+1] = txt(t.name, {color='ACCENT'})
     local s, err, fs = nav.solution(require('services.gps').get_location(),
@@ -84,7 +101,7 @@ function Nav:build()
             {font='ark16', style='bold', color='AMBER'})
         rows[#rows+1] = txt(err, {wrap=true})
         rows[#rows+1] = txt(string.format('Target %.5f, %.5f', t.lat, t.lon), {color='MUTED'})
-        return ui.vbox({gap=theme.SP.m, bg='INK'}, rows)
+        return page(rows, theme.SP.m)
     end
     -- Extra large text leaves little room for the arrow: put distance and
     -- bearing on one line and drop the footer (the manual covers it).
@@ -107,7 +124,7 @@ function Nav:build()
             .. 'or face ' .. geo.cardinal(s.bearing) .. ' using the bearing.', {wrap=true, color='AMBER'})
     end
     if not xl then rows[#rows+1] = txt('Straight line only', {color='MUTED'}) end
-    return ui.vbox({gap=theme.SP.s, bg='INK', grow=1}, rows)
+    return page(rows, theme.SP.s)
 end
 
 return Nav

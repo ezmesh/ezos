@@ -3,7 +3,7 @@ CXX := $(or $(FUZZ_CXX),clang++)
 ROOT := ../..
 CPPFLAGS := -Ishims -I$(ROOT)/src
 CXXFLAGS := -std=c++17 -g -O1 -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Wall -Wextra
-TARGETS := packet advert node_store remote remote_wifi rle datagram meshtastic lua_bindings
+TARGETS := packet advert node_store remote remote_wifi rle datagram meshtastic emoji_text lua_bindings
 BINS := $(addprefix build/fuzz_,$(TARGETS))
 
 # Lua bindings target: real Lua VM + ArduinoJson from the PlatformIO library
@@ -18,7 +18,7 @@ LUA_OBJS := $(LUA_OBJS_build/lua)
 all: $(BINS)
 build:
 	mkdir -p $@
-build/fuzz_packet: fuzz_packet.cpp $(ROOT)/src/mesh/packet.cpp $(ROOT)/src/mesh/routing.cpp | build
+build/fuzz_packet: fuzz_packet.cpp $(ROOT)/src/mesh/packet.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
 build/fuzz_advert: fuzz_advert.cpp $(ROOT)/src/mesh/advert_data.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
@@ -32,10 +32,12 @@ build/fuzz_datagram: fuzz_datagram.cpp $(ROOT)/src/mesh/datagram.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
 build/fuzz_meshtastic: fuzz_meshtastic.cpp $(ROOT)/src/mesh/meshtastic_wire.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
+build/fuzz_emoji_text: fuzz_emoji_text.cpp $(ROOT)/src/util/emoji_text.cpp $(ROOT)/src/fonts/emoji_glyphs.cpp | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
 build/fuzz_rle: fuzz_rle.cpp $(ROOT)/src/util/rle.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) -o $@
 # Header changes must rebuild harnesses too.
-$(BINS): $(wildcard $(ROOT)/src/mesh/*.h $(ROOT)/src/remote/request_parser.h $(ROOT)/src/remote/wifi_proto.h $(ROOT)/src/util/rle.h shims/*.h)
+$(BINS): $(wildcard $(ROOT)/src/mesh/*.h $(ROOT)/src/remote/request_parser.h $(ROOT)/src/remote/wifi_proto.h $(ROOT)/src/util/rle.h $(ROOT)/src/util/emoji_text.h $(ROOT)/src/fonts/emoji_glyphs.h shims/*.h)
 seeds:
 	python3 generate_seeds.py
 run: all

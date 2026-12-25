@@ -20,8 +20,8 @@ function FileTransfer.initial_state(role, xfer_id, extra)
     return {
         role         = role,             -- "tx" or "rx"
         xfer_id      = xfer_id,
-        peer_name    = extra.peer_name or "?",
-        file_name    = extra.name or (role == "rx" and "(waiting)" or "?"),
+        peer_name    = extra.peer_name,  -- nil until the offer names it
+        file_name    = extra.name,
         size         = extra.size or 0,
         chunks_total = extra.chunks or 0,
         chunks_done  = 0,
@@ -48,28 +48,39 @@ function FileTransfer:build(state)
 
     local title = state.role == "tx" and "Sending" or "Receiving"
 
+    -- Before an offer arrives the receiver knows no file, peer or size:
+    -- show an empty state instead of "?" and "0 B / 0 B".
+    if not state.file_name and not state.error then
+        return ui.vbox({ gap = 0, bg = "BG" }, {
+            ui.title_bar(title, { back = true }),
+            ui.empty_state({ icon = "upload", title = state.status,
+                body = "Ask the sender to pick this device.", grow = 1 }),
+        })
+    end
+
     local rows = {
         ui.padding({ 10, 10, 4, 10 },
-            ui.text_widget(state.file_name, {
+            ui.text_widget(state.file_name or "File", {
                 font = "ark12", style = "bold", color = "TEXT",
             })
         ),
-        ui.padding({ 0, 10, 6, 10 },
+    }
+    if state.peer_name then
+        rows[#rows + 1] = ui.padding({ 0, 10, 6, 10 },
             ui.text_widget(
-                (state.role == "tx" and "to " or "from ")
-                    .. tostring(state.peer_name),
-                { font = "ark12", color = "TEXT_SEC" }
-            )
-        ),
-        ui.padding({ 4, 10, 8, 10 }, ui.progress(pct, { height = 6 })),
-        ui.padding({ 0, 10, 4, 10 },
-            ui.text_widget(
-                fmt_size(state.bytes) .. " / " .. fmt_size(state.size)
-                .. "   " .. state.chunks_done .. " / "
-                .. state.chunks_total .. " chunks",
-                { font = "ark10", color = "TEXT_MUTED" }
-            )
-        ),
+                (state.role == "tx" and "to " or "from ") .. tostring(state.peer_name),
+                { font = "ark12", color = "TEXT_SEC" }))
+    end
+    rows[#rows + 1] = ui.padding({ 4, 10, 8, 10 }, ui.progress(pct, { height = 6 }))
+    if state.size > 0 then
+        local line = fmt_size(state.bytes) .. " / " .. fmt_size(state.size)
+        if state.chunks_total > 0 then
+            line = line .. "   " .. state.chunks_done .. " / " .. state.chunks_total .. " chunks"
+        end
+        rows[#rows + 1] = ui.padding({ 0, 10, 4, 10 },
+            ui.text_widget(line, { font = "ark10", color = "TEXT_MUTED" }))
+    end
+    rows[#rows + 1] =
         ui.padding({ 8, 10, 4, 10 },
             ui.text_widget(
                 state.error and ("Error: " .. state.error) or state.status,
@@ -81,12 +92,12 @@ function FileTransfer:build(state)
                     wrap  = true,
                 }
             )
-        ),
-    }
+        )
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar(title, { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 
@@ -135,7 +146,7 @@ function FileTransfer:on_enter()
             finished = true,
             bytes    = m.bytes or this._state.size,
             status   = this._state.role == "tx"
-                       and "Sent — press Back to return"
+                       and "Sent - press Back to return"
                        or ("Saved to " .. tostring(m.path)),
         })
     end)

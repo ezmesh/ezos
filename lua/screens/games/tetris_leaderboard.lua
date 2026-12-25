@@ -35,6 +35,13 @@ local function board_section(label, key)
 end
 
 function Screen:build(_state)
+    if #highscores.get(HS_KEYS.easy) == 0 and #highscores.get(HS_KEYS.hard) == 0 then
+        return ui.vbox({ gap = 0, bg = "BG" }, {
+            ui.title_bar("Tetris scores", { back = true }),
+            ui.empty_state({ icon = "blocks", title = "No scores yet",
+                body = "Finish a game of Tetris to get on the board.", grow = 1 }),
+        })
+    end
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Tetris scores", { back = true }),
         ui.scroll({ grow = 1 },
@@ -43,6 +50,7 @@ function Screen:build(_state)
                 board_section("HARD", HS_KEYS.hard),
             })
         ),
+        ui.hint_bar({ { "back", "back" } }),
     })
 end
 

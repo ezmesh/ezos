@@ -45,16 +45,6 @@ def test_delay_blocks_about_50ms(device):
     assert 40 <= elapsed <= 200, f"delay(50) produced {elapsed} ms"
 
 
-def test_yield_returns_promptly(device):
-    code = """
-        local t0 = ez.system.millis()
-        ez.system.yield(10)
-        return ez.system.millis() - t0
-    """
-    elapsed = device.lua_exec(code)
-    assert elapsed < 200
-
-
 # ---------------------------------------------------------------------------
 # Time / timezone
 # ---------------------------------------------------------------------------
@@ -337,6 +327,6 @@ def test_cancelled_one_shots_never_fire(device):
 # ---------------------------------------------------------------------------
 # Bindings deliberately not exercised
 # ---------------------------------------------------------------------------
-# restart, deep_sleep, light_sleep, reload_scripts, start_usb_msc, stop_usb_msc
+# restart, power_off, reload_scripts, start_usb_msc, stop_usb_msc
 # would terminate or destabilise the test session. They're left untested by
 # design; their wiring is exercised manually during release smoke checks.

@@ -9,6 +9,7 @@ local ui         = require("ezui")
 local screen_mod = require("ezui.screen")
 local theme      = require("ezui.theme")
 local node       = require("ezui.node")
+local game_hints = require("ezui.game_hints")
 
 local CELL       = 12
 local GRID_W     = 26              -- 26 * 12 = 312, centred in 320 with a 4 px margin
@@ -123,16 +124,12 @@ node.register("snake_field", {
     draw = function(n, d, x, y, w, h)
         if not game then return end
 
-        -- HUD strip: score on the left, hint on the right.
+        -- HUD strip: score. Keys are in the hint bar drawn last.
         theme.set_font("ark10")
         local hud_y = y
         d.fill_rect(x, hud_y, w, HUD_H, theme.color("SURFACE"))
         d.draw_text(x + 6, hud_y + 3, "Score: " .. game.score,
             theme.color("TEXT"))
-        local hint = game.game_over and "Enter to restart" or "Arrows to steer"
-        local hw = theme.text_width(hint)
-        d.draw_text(x + w - hw - 6, hud_y + 3, hint,
-            theme.color("TEXT_MUTED"))
 
         -- Field background + border. Centred horizontally inside the
         -- content area so 4 px of bg shows on the left/right edges.
@@ -179,6 +176,16 @@ node.register("snake_field", {
             d.draw_text(panel_x + pad, panel_y + pad, msg,
                 theme.color("ACCENT"))
         end
+
+        -- Hint bar over the bottom of the field: a few seconds after a
+        -- new game starts, and for as long as the game is over.
+        if game.game_over then
+            game_hints.draw(d, x, y, w, h,
+                { { "enter", "play again" }, { "back", "quit" } }, true)
+        else
+            game_hints.draw(d, x, y, w, h,
+                { { "ud", "" }, { "lr", "steer" }, { "back", "quit" } })
+        end
     end,
 })
 
@@ -194,6 +201,7 @@ function Snake:on_enter(resumed)
     -- on_leave stopped.
     if not resumed then
         new_game()
+        game_hints.arm()
         self:set_state({ tick = 0 })
     end
     if self._timer then return end
@@ -257,6 +265,7 @@ function Snake:handle_key(key)
     elseif key.special == "ENTER" then
         if game and game.game_over then
             new_game()
+            game_hints.arm()
             self:set_state({ tick = (self._state.tick or 0) + 1 })
         end
         return "handled"

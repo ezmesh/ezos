@@ -37,9 +37,9 @@ function Identity:build(state)
         ui.text_widget("Your identity on the mesh",
             { color = "TEXT", font = "ark12", wrap = true }),
         ui.text_widget(
-            "Other nodes recognise this device by the short ID below. " ..
-            "It's safe to share. The matching private key stays in NVS " ..
-            "and survives a reflash unless explicitly cleared.",
+            "Other devices recognise you by the short ID below. It is " ..
+            "safe to share. The secret key that proves it is you never " ..
+            "leaves this device, and a firmware update keeps it.",
             { color = "TEXT_MUTED", font = "ark10", wrap = true }),
         ui.padding({ 8, 0, 0, 0 },
             ui.text_widget("Short ID",

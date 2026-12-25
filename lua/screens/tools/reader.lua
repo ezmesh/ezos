@@ -67,6 +67,9 @@ end
 function Reader:on_enter()
     if self.loaded then return end
     local st = self._state
+    if type(st.path) ~= 'string' then
+        self:set_state({ error = 'No file selected' }); return
+    end
     self.title = rt.sanitize(st.name or st.path:match('[^/]+$') or 'Reader')
     self.size = ez.storage.file_size(st.path)
     if not self.size or self.size < 0 then
@@ -87,7 +90,14 @@ function Reader:build(state)
     local content = state.error or state.text or 'Loading...'
     local sz = size_def()
     self.line_h = sz.line
-    local md = state.md or state.path:lower():match('%.md$')
+    if not state.path then
+        return ui.vbox({gap = 0}, {
+            ui.empty_state({ icon = 'file_text', title = state.error or 'No file selected',
+                body = 'Open a text file from Files.', grow = 1 }),
+            ui.hint_bar({{'back', 'back'}}),
+        })
+    end
+    local md = state.md or (state.path or ''):lower():match('%.md$')
     self.body = ui.scroll({ grow = 1, id = 'reader_body' },
         ui.padding({4, 8, 4, 8}, md and ui.markdown(content, { font = sz.font })
             or ui.text_widget(content, { wrap = true, font = sz.font })))

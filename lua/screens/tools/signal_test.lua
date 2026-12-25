@@ -190,7 +190,7 @@ local function gen_nonce()
     return string.format("%07x", math.random(0, 0x7FFFFFFF))
 end
 
-local Screen = { title = "Signal Test" }
+local Screen = { title = "Signal test" }
 
 function Screen.initial_state()
     return {
@@ -353,10 +353,10 @@ function Screen:build(state)
     local stats
     if is_initiator(state) then
         local lost = math.max(0, state.sent - state.received)
-        stats = string.format("%s · %d rx · last %s · avg %s · lost %d",
+        stats = string.format("%s | %d rx | last %s | avg %s | lost %d",
             role, sample_count, last_str, avg_str, lost)
     else
-        stats = string.format("%s · %d rx · last %s · avg %s",
+        stats = string.format("%s | %d rx | last %s | avg %s",
             role, sample_count, last_str, avg_str)
     end
 
@@ -427,7 +427,7 @@ function Screen:build(state)
     })
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Signal Test", { back = true }),
+        ui.title_bar("Signal test", { back = true }),
         ui.scroll({ grow = 1 }, scroll_content),
         ui.hint_bar({ { "enter", "choose" }, { "P", "purge" }, { "back", "back" } }),
     })

@@ -1155,24 +1155,69 @@ def stats_overview(store, cfg, days, now=None):
     }
 
 
+MIN_RATE_SPAN = 3600   # below this much observed time a rate is "not enough data"
+
+
+def advert_rates(store, keys, since, now):
+    """Per mesh node: ADVERTs and the observed seconds they were counted
+    over, inside [since, now).
+
+    The denominator is the time the observing home nodes were actually
+    reporting, not the window length or the time since the node was first
+    seen: per observer, the summed interval durations in home_hourly
+    (`log stats on`), or, for an observer that never sent stats, the span
+    from its first node report in the window to now. Only hours an
+    observer covered count. An ADVERT heard by two home nodes counts once:
+    per hour the higher of the observers' counts, and the hour's covered
+    time is the longest of theirs. Returns {key: (adverts, seconds)}."""
+    cover = {}
+    for r in store.q("SELECT node, hour, dur FROM home_hourly WHERE hour >= ?", (since,)):
+        cover.setdefault(r["node"], {})[r["hour"]] = min(3600, r["dur"] or 0)
+    first = {r["observer"]: r["h"] for r in store.q(
+        "SELECT observer, MIN(hour) h FROM mesh_hourly WHERE hour >= ? GROUP BY observer", (since,))}
+    for obs, h0 in first.items():
+        if obs not in cover:
+            cover[obs] = {h: min(3600, now - h) for h in range(h0, now, 3600)}
+    marks = ",".join("?" * len(keys))
+    per = {}
+    for r in store.q("SELECT key, observer, hour, adverts FROM mesh_hourly WHERE hour >= ? AND key IN (%s)"
+                     % marks, (since,) + tuple(keys)):
+        per.setdefault(r["key"], {}).setdefault(r["observer"], {})[r["hour"]] = r["adverts"]
+    out = {}
+    for key in keys:
+        hours = {}
+        for obs, counts in per.get(key, {}).items():
+            for h, dur in cover.get(obs, {}).items():
+                a, d = hours.get(h, (0, 0))
+                hours[h] = (max(a, counts.get(h, 0)), max(d, dur))
+        out[key] = (sum(a for a, _ in hours.values()), sum(d for _, d in hours.values()))
+    return out
+
+
+def _rate(adverts, secs):
+    """ADVERTs per hour, or None when under MIN_RATE_SPAN was observed."""
+    return round(adverts * 3600.0 / secs, 2) if secs >= MIN_RATE_SPAN else None
+
+
 def chattiness(store, cfg, days, now=None):
-    """ADVERTs per hour per mesh node over `days`. An ADVERT heard by two
-    home nodes counts once (the higher per-hour count of the two). Nodes at
-    or above cfg.chatty_per_hour are flagged. The node pushes at most one
-    event per node per 5 minutes, so 12 an hour is the ceiling seen here."""
+    """ADVERTs per hour per mesh node over the observed part of `days` (see
+    advert_rates). Nodes at or above cfg.chatty_per_hour are flagged;
+    per_hour is None when under an hour was observed. The node pushes at
+    most one event per node per 5 minutes, so 12 an hour is the ceiling."""
     now = int(now or time.time())
     since = (now - days * 86400) // 3600 * 3600
     rows = store.q(
-        "SELECT h.key, SUM(h.a) adverts, COUNT(*) hours, m.name, m.role, m.first_seen FROM"
-        " (SELECT key, hour, MAX(adverts) a FROM mesh_hourly WHERE hour >= ? GROUP BY key, hour) h"
-        " LEFT JOIN mesh_nodes m ON m.key = h.key GROUP BY h.key ORDER BY adverts DESC LIMIT 25", (since,))
+        "SELECT h.key, m.name, m.role FROM"
+        " (SELECT key, SUM(adverts) a FROM mesh_hourly WHERE hour >= ? GROUP BY key ORDER BY a DESC LIMIT 200) h"
+        " LEFT JOIN mesh_nodes m ON m.key = h.key", (since,))
+    rates = advert_rates(store, [r["key"] for r in rows], since, now) if rows else {}
     for r in rows:
-        start = max(since, r["first_seen"] or since)
-        span_h = max(1.0, (now - start) / 3600.0)
-        r["per_hour"] = round(r["adverts"] / span_h, 2)
-        r["chatty"] = r["per_hour"] >= cfg.chatty_per_hour
-    rows.sort(key=lambda r: -r["per_hour"])
-    return {"days": days, "threshold": cfg.chatty_per_hour, "nodes": rows}
+        r["adverts"], secs = rates[r["key"]]
+        r["span_s"] = secs
+        r["per_hour"] = _rate(r["adverts"], secs)
+        r["chatty"] = r["per_hour"] is not None and r["per_hour"] >= cfg.chatty_per_hour
+    rows.sort(key=lambda r: (r["per_hour"] is None, -(r["per_hour"] or 0), -r["adverts"]))
+    return {"days": days, "threshold": cfg.chatty_per_hour, "min_span_s": MIN_RATE_SPAN, "nodes": rows[:25]}
 
 
 def stats_home(store, node, hours, now=None):
@@ -1237,14 +1282,10 @@ def stats_node(store, key, days, now=None):
             "rssi_max": r["rssi_max"], "snr": snr, "noise": noise,
             "margin": round(rssi - noise, 1) if rssi is not None and noise is not None else None})
     # An ADVERT heard by two home nodes counts once: per hour, the higher
-    # of the observers' counts.
-    per_hour = {}
-    for r in rows:
-        per_hour[r["hour"]] = max(per_hour.get(r["hour"], 0), r["adverts"])
-    total = sum(per_hour.values())
-    span_h = max(1.0, (now - since) / 3600.0)
-    return {"key": key, "days": days, "observers": by, "adverts": total,
-            "per_hour": round(total / span_h, 2)}
+    # of the observers' counts, over the time they were reporting.
+    total, secs = advert_rates(store, [key], since, now)[key]
+    return {"key": key, "days": days, "observers": by, "adverts": total, "span_s": secs,
+            "per_hour": _rate(total, secs)}
 
 
 # ---------------------------------------------------------------------------
