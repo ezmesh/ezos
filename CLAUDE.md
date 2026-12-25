@@ -282,10 +282,24 @@ key cannot swallow the chord (skipped while a text field is editing).
 Touch doors, all injecting Alt+M: the "more" icon (pixel icon `more`)
 at the right end of the top bar, drawn whenever the def has `menu`
 (`screen.has_menu`, hit target `screen.more_hit_x`); on `fullscreen`
-screens a 1 s hold in the top-right corner. `dl.draw_hint_bar` adds
-"Alt+M more" when the screen has a menu, no Alt+M hint and room left; it records
+screens a 1 s hold in the top-right corner. `dl.draw_hint_bar` picks its hints through
+`lua/ezui/hints.lua` (#500/#501): the focused widget's hints (node field
+`hints`, a list or `function(node)`, `false` to opt out; defaults for
+toggle, slider, dropdown, button and editing text_input) go first and
+replace the screen's `enter`/`lr` hints, so screen-level hints should
+only list keys that hold for every row (`ud`, letters, `back`); pass
+`context = false` on the hint bar node to skip the merge. It adds
+"Alt+M more" (before Back) when the screen has a menu and drops an
+Alt+M hint when there is nothing to open. When the bar is too narrow it
+shortens labels (`{ key, label, short }`, else the first word up to 6
+chars), then drops hints in reverse priority (Back, Alt+M, the first
+hint, then the rest) into `dl._hint_overflow`, which `screen.open_menu`
+lists after the def's menu items (Alt+M works even without a `menu`).
+Back is never dropped. A vbox whose last child is a `dl_hint_bar`
+draws it anchored to its bottom edge and clips the children above it
+(#510), so content taller than the screen cannot push it off. It records
 each keycap's rect in `dl._hint_hits` so `touch_input` turns a tap on a
-hint into that key. **Every bare-letter shortcut must also be a menu
+hint into that key. Host test: `tools/tests/hint_bar.lua`. **Every bare-letter shortcut must also be a menu
 item with `key = "<letter>"`** (shown on the right of the row);
 `tools/tests/screen_shortcuts.py` enforces it, with an allowlist for
 non-actions (q as Back, WASD as arrows, text entry).

@@ -54,22 +54,41 @@ node.register("vbox", {
         end
 
         if n.children then
+            -- A trailing hint bar is anchored to the bottom edge (#510):
+            -- it is drawn last at y + h - its height, and the children
+            -- above it are clipped to the space that is left, so content
+            -- taller than the screen can no longer push the bar off it.
+            local kids = n.children
+            local pin = kids[#kids]
+            if not (pin and pin.type == "dl_hint_bar") then pin = nil end
+            local pin_h = pin and (pin._h or theme.M.HINT_H) or 0
+            local body_h = h - pin_h
+            local count = pin and #kids - 1 or #kids
+
             -- Calculate total fixed height and count grow children
             local total_fixed = 0
             local total_grow = 0
-            for i, child in ipairs(n.children) do
+            for i = 1, count do
+                local child = kids[i]
                 if child.grow and child.grow > 0 then
                     total_grow = total_grow + child.grow
                 else
                     total_fixed = total_fixed + (child._h or 0)
                 end
-                if i < #n.children then total_fixed = total_fixed + gap end
+                if i < count then total_fixed = total_fixed + gap end
             end
 
-            local avail = h - pt - pb - total_fixed
+            local avail = body_h - pt - pb - total_fixed
+            local overflow = avail < 0
+            -- Pixels the children overran by (read by tools/tests/hint_bar.lua).
+            n._overflow = overflow and -avail or nil
             if avail < 0 then avail = 0 end
+            if pin and overflow then
+                d.set_clip_rect(x, y, w, math.max(0, body_h))
+            end
 
-            for i, child in ipairs(n.children) do
+            for i = 1, count do
+                local child = kids[i]
                 local ch
                 if child.grow and child.grow > 0 and total_grow > 0 then
                     ch = math.floor(avail * child.grow / total_grow)
@@ -93,6 +112,10 @@ node.register("vbox", {
 
                 node.draw(child, d, cx, cy, cw, ch)
                 cy = cy + ch + gap
+            end
+            if pin then
+                if overflow then d.clear_clip_rect() end
+                node.draw(pin, d, x, y + h - pin_h, w, pin_h)
             end
         end
     end,
