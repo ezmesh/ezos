@@ -27,19 +27,19 @@ function Screen:build(state)
             end
             local target = state.channel or table.concat(names, ", ")
             if target == "" then self:set_state({ error = "Choose contacts or a private channel" }); return end
-            dialog.confirm({ title = "Share live GPS?", message = target:gsub("[^ -~]", "?") .. " for " .. state.duration/60 .. " min", ok_label = "Share" }, function()
+            dialog.confirm({ title = "Share live GPS?", message = target:gsub("[^ -~]", "?") .. " for " .. state.duration // 60 .. " min", ok_label = "Share" }, function()
                 local ok, err = live.start({ contacts = keys, channel = state.channel,
                     interval = state.interval, duration = state.duration, distance = state.distance })
                 self:set_state({ error = ok and "" or err })
             end)
         end)
-        item("Interval: " .. state.interval/60 .. " min", "Select to cycle 1 / 5 / 15", function()
+        item("Send every " .. state.interval // 60 .. " min", "Select to cycle 1 / 5 / 15", function()
             self:set_state({ interval = ({[60]=300, [300]=900, [900]=60})[state.interval] })
         end)
-        item("Duration: " .. state.duration/60 .. " min", "Select to cycle 15 / 60 / 240", function()
+        item("Stop after " .. state.duration // 60 .. " min", "Select to cycle 15 / 60 / 240", function()
             self:set_state({ duration = ({[900]=3600, [3600]=14400, [14400]=900})[state.duration] })
         end)
-        item("Moved: " .. state.distance .. " m", "Select to cycle 0 / 25 / 100 / 500", function()
+        item(state.distance == 0 and "Send even when not moving" or ("Only when moved " .. state.distance .. " m"), "Select to cycle 0 / 25 / 100 / 500", function()
             self:set_state({ distance = ({[0]=25, [25]=100, [100]=500, [500]=0})[state.distance] })
         end)
         for _, c in ipairs(require("services.contacts").get_all()) do

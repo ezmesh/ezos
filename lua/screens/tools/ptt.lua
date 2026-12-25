@@ -77,7 +77,7 @@ function S:build(state)
         end
         return ui.vbox({ gap = 0, bg = "BG" }, {
             ui.title_bar("Push to talk", { back = true }),
-            ui.text_widget("Pick a contact within WiFi range", { color = "MUTED" }),
+            ui.text_widget("Pick a contact within Wi-Fi range", { color = "MUTED" }),
             ui.scroll({ grow = 1 }, ui.vbox({ gap = 2 }, rows)),
             ui.hint_bar({ { "enter", "open" }, { "back", "back" } }),
         })

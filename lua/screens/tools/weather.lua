@@ -66,7 +66,7 @@ function Weather:build(state)
     end
     if not wx then
         rows[#rows + 1] = ui.text_widget(
-            "No forecast yet. The home node needs WiFi and a location (owner: Set location from GPS).",
+            "No forecast yet. The home node needs Wi-Fi and a location (owner: Set location from GPS).",
             { wrap = true, color = "MUTED" })
         actions()
     else

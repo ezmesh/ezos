@@ -22,19 +22,23 @@ local function version_md()
     if info.build_at and info.build_at ~= "" then
         line = line .. "\n\nBuilt " .. tostring(info.build_at)
     end
-    return "# ezOS\n\n" .. line .. "\n\n"
+    return line .. "\n\n"
+end
+
+local function page_md()
+    local credits = ez.docs and ez.docs.read and ez.docs.read(DOC_PATH) or ""
+    return version_md() .. credits
 end
 
 function About.initial_state()
-    local credits = ez.docs and ez.docs.read and ez.docs.read(DOC_PATH) or ""
-    return { md = version_md() .. credits }
+    return { md = page_md() }
 end
 
 function About:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("About", { back = true }),
         ui.scroll({ grow = 1 },
-            ui.padding({ 4, 10, 8, 10 }, ui.markdown(state.md))
+            ui.padding({ 4, 10, 8, 10 }, ui.markdown(state.md or page_md()))
         ),
         ui.hint_bar({ { "ud", "scroll" }, { "Alt+M", "my QR" }, { "back", "back" } }),
     })

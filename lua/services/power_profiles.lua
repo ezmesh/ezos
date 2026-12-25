@@ -65,7 +65,7 @@ M.PROFILES = {
     {
         id = "balanced",
         name = "Balanced",
-        desc = "Medium brightness, dims after 2 min, WiFi off after 15 min idle.",
+        desc = "Medium brightness, dims after 2 min, Wi-Fi off after 15 min.",
         prefs = {
             screen_bright  = 140,
             ss_timeout     = 120,
@@ -84,7 +84,7 @@ M.PROFILES = {
     {
         id = "saver",
         name = "Battery saver",
-        desc = "Dim, still wallpaper, WiFi off after 5 min idle. Longest life.",
+        desc = "Dim, still wallpaper, Wi-Fi off after 5 min. Longest life.",
         prefs = {
             screen_bright  = 90,
             ss_timeout     = 60,

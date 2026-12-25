@@ -46,15 +46,15 @@ local function overview_rows(out, res)
     out[#out + 1] = ui.section_label("Overview")
     local app = m.app or {}
     if app.slot_size and (app.image_size or 0) > 0 then
-        out[#out + 1] = row("Firmware (" .. (app.label or "app") .. ")",
+        out[#out + 1] = row("Firmware",
             of(app.image_size, app.slot_size))
     end
-    out[#out + 1] = row("Flash files (LittleFS)", of(res.flash.used, res.flash.total))
+    out[#out + 1] = row("Internal files", of(res.flash.used, res.flash.total))
     if res.sd then
         out[#out + 1] = row("SD card", of(res.sd.used, res.sd.total))
     end
     if m.nvs then
-        out[#out + 1] = row("Settings store (NVS)", string.format(
+        out[#out + 1] = row("Settings", string.format(
             "%d of %d entries  (%s)", m.nvs.used, m.nvs.total, pct(m.nvs.used, m.nvs.total)))
     end
     out[#out + 1] = heap_row("Internal RAM", m.internal)
