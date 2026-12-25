@@ -1093,6 +1093,10 @@ custom views) need the `is_top` part of `blocked()`.
   `util.charset.ascii` (cached per value), so peer names and map labels
   reach the bitmap fonts as printable ASCII. Screens drawing with
   `d.draw_text` directly must still sanitise themselves.
+- One-of-N choices: a dropdown whose option labels name the setting
+  ("Send every 5 min") for short lists, or `ui.list_item{radio = bool}`
+  rows when each option needs a description. Multi-select uses toggles.
+  No "Select to cycle" rows or `[x]` text checkboxes.
 - `screen.push` / `pop` call `touch_input.reset_gesture()`: a finger that
   went down on one screen never completes as a tap on the next.
 - Pixel icons: 16x16 1-bit (plus a 24x24 set for the Desktop dock tiles:
