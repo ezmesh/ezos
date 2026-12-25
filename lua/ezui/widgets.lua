@@ -1526,6 +1526,86 @@ function W.paragraph(text, props)
     return { type = "padding", pad = { v, h, v, h }, children = { t } }
 end
 
+-- ---------------------------------------------------------------------------
+-- Settings building blocks. Settings screens are lists of sections, each a
+-- header followed by rows, help text and status lines. These constructors
+-- fix the insets and fonts so every settings screen lines up the same way:
+--   * row controls (toggle, slider, list_item, info_row) run full width so
+--     their focus box spans the screen like a menu row;
+--   * boxed fields (dropdown, text_input, button) sit inset by SP.m - 2 so
+--     their border does not touch the bezel;
+--   * help and status text start at SP.m, the x of the row labels.
+-- ---------------------------------------------------------------------------
+
+-- Node types that draw a bordered box and therefore get a side inset.
+local BOXED = { dropdown = true, text_input = true, button = true, tabs = true }
+
+--- Section header for a settings screen: a section_label (mono capitals
+--- in the accent, optional props.count) with SP.s extra space above, so
+--- it separates from the help text of the section before it.
+--- @function section(title, props)
+function W.section(title, props)
+    return { type = "padding", pad = { theme.SP.s, 0, 0, 0 },
+             children = { W.section_label(title, props) } }
+end
+
+--- Wrap one settings control. Row controls are returned unchanged (full
+--- width); boxed fields (dropdown, text_input, button, tabs) get a side
+--- inset of SP.m - 2 and SP.s above and below. props.gap adds extra
+--- space above the row (pixels).
+--- @param child Node table (toggle, slider, dropdown, list_item, ...)
+--- @return Node table
+--- @function setting_row(child, props)
+function W.setting_row(child, props)
+    props = props or {}
+    local top = props.gap or 0
+    if child and BOXED[child.type] then
+        local h = theme.SP.m - 2
+        local v = theme.SP.s
+        return { type = "padding", pad = { v + top, h, v, h }, children = { child } }
+    end
+    if top > 0 then
+        return { type = "padding", pad = { top, 0, 0, 0 }, children = { child } }
+    end
+    return child
+end
+
+--- Explanation under a setting: muted text, wrapped, inset like the row
+--- labels. Same face as the row labels so it scales with Large text.
+--- props: color (default TEXT_MUTED), font (default ark12).
+--- @function setting_help(text, props)
+function W.setting_help(text, props)
+    props = props or {}
+    local h = theme.SP.m
+    local t = {
+        type = "text", value = text or "",
+        wrap = true,
+        color = props.color or "TEXT_MUTED",
+        font = props.font or "ark12",
+        plain = true,
+    }
+    return { type = "padding", pad = { theme.SP.s // 2, h, theme.SP.s, h }, children = { t } }
+end
+
+--- A one-line or wrapped status message in a settings screen ("Connected",
+--- "Scanning...", an error). color is a theme token, default TEXT_MUTED;
+--- use ACCENT for success, AMBER for warnings, RED for errors.
+--- props: font (default ark12), wrap (default true).
+--- @function setting_status(text, color, props)
+function W.setting_status(text, color, props)
+    props = props or {}
+    local h = theme.SP.m
+    local v = theme.SP.s // 2
+    local t = {
+        type = "text", value = text or "",
+        wrap = props.wrap ~= false,
+        color = color or "TEXT_MUTED",
+        font = props.font or "ark12",
+        plain = true,
+    }
+    return { type = "padding", pad = { v, h, v, h }, children = { t } }
+end
+
 --- Tabs.
 --- @function tabs(items, props)
 function W.tabs(items, props)
