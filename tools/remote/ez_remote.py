@@ -202,8 +202,8 @@ class EzRemote:
         if isinstance(secret, str):
             secret = secret.encode('utf-8')
         old_timeout = self.ser.timeout
-        # The PIN check runs a PBKDF2 on the device; allow for it.
-        self.ser.timeout = max(old_timeout, 15)
+        # The PIN check runs a slow PBKDF2 on the device (minutes).
+        self.ser.timeout = max(old_timeout, 400)
         try:
             self.send_command(self.CMD_UNLOCK, secret)
             status, data = self.read_response()

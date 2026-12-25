@@ -343,6 +343,9 @@ function lockscreen.remote_unlock(secret)
         local LS = package.loaded["screens.tools.lockscreen"]
         local top = screen.peek()
         if LS and top and top._def == LS then screen.pop() end
+        -- The PIN check blocks the loop for a long time; count the unlock
+        -- as input so the idle ladder does not lock again straight away.
+        if screen.notify_input then screen.notify_input() end
         if identity_locked() then return false, "locked:identity" end
         return true, "unlocked"
     end
