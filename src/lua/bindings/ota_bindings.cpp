@@ -99,6 +99,13 @@ extern Keyboard* keyboard;
 // @payload { phase: "start"|"write"|"end"|"error", bytes: integer, error?: string }
 // @end
 
+// The Arduino core marks a PENDING_VERIFY image valid during startup
+// unless this returns true, which would make every update permanent
+// before it has run. Returning true leaves the decision to boot.lua,
+// which calls ez.ota.mark_valid() once the UI is up; an image that
+// resets before then is rolled back by the bootloader.
+extern "C" bool verifyRollbackLater() { return true; }
+
 namespace ota_bindings {
 
 namespace {
