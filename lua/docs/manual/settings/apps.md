@@ -21,6 +21,11 @@ Press Enter on an app for its details, **Open** and **Uninstall**.
 Uninstalling removes the app's files. Saved high scores and settings
 stay, so reinstalling brings them back.
 
+## Get more apps
+
+Opens the App Store: signed apps over WiFi, for your firmware release
+channel. See the Everyday apps guide for its keys and list.
+
 ## Install from SD
 
 1. On a computer, copy the `.ezpkg` file to `/pkg/inbox/` on the SD
@@ -33,7 +38,8 @@ stay, so reinstalling brings them back.
 You can also open an `.ezpkg` file from the Files app.
 
 Packages built from this repository (for example `wasteland.ezpkg` and
-`shooter.ezpkg`) are attached to every ezOS release on GitHub.
+`shooter.ezpkg`) are attached to every ezOS release on GitHub. They are
+signed by the ezOS store, so they install with sideloading off.
 
 Before checking anything, the installer verifies every file against
 the checksums in the package. If something fails, the previously
@@ -41,7 +47,8 @@ installed version stays as it was.
 
 ## Allow sideloading
 
-Packages that are not signed by the ezOS store install only when
+Store apps are signed and do not need this setting. Packages that are
+not signed by the ezOS store install only when
 **Allow sideloading** is on. It is off by default, so a file that
 happens to be on an SD card cannot install itself.
 

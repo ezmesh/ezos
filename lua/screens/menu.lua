@@ -80,6 +80,8 @@ local CATEGORIES = {
               icon = "hash", mod = "screens.apps.calculator" },
             { title = "Paint", subtitle = "Draw with palette, brush, eraser, fill",
               icon = "paintbrush", mod = "screens.apps.paint" },
+            { title = "Get more apps", subtitle = "App Store: install and update apps (WiFi)",
+              icon = "package", mod = "screens.apps.store" },
         },
     },
     {
