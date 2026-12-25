@@ -1,4 +1,4 @@
-# Settings -- Security
+# Settings -- Identity passphrase
 
 Encrypts the Ed25519 identity private key at rest behind a user
 passphrase. Without encryption, anyone with USB / serial access (or
@@ -12,7 +12,7 @@ stored in plaintext.
 
 ## Set passphrase
 
-Settings -- Security -- Set passphrase opens a screen that asks for
+Settings -- Identity passphrase -- Set passphrase opens a screen that asks for
 a passphrase twice. On confirm:
 
 1. PBKDF2-SHA256 (100 000 iterations) derives a 32-byte KEK from
@@ -49,14 +49,14 @@ correct passphrase.
 
 ## Change passphrase
 
-After a successful boot-time unlock, Settings -- Security gains a
+After a successful boot-time unlock, Settings -- Identity passphrase gains a
 "Change passphrase" entry. It asks for the current passphrase and
 a new one twice; on success the wrapped blob is replaced in-place
 under a fresh salt + nonce.
 
 ## Remove passphrase
 
-Settings -- Security -- Remove passphrase undoes the wrap: enter
+Settings -- Identity passphrase -- Remove passphrase undoes the wrap: enter
 your current passphrase, the plaintext key is written back to NVS,
 and the wrapped blob is deleted. The device returns to default
 behaviour and no longer prompts at boot. The next boot is the

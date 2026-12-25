@@ -30,11 +30,10 @@ function Done:build(state)
         ui.scroll({ grow = 1 },
             ui.padding({ 12, 14, 10, 14 },
                 ui.vbox({ gap = 6 }, {
-                    ui.text_widget("You're ready to go.",
+                    ui.text_widget("You're ready to go",
                         { color = "ACCENT", font = "ark12" }),
                     ui.text_widget(
-                        "Settings can fine-tune any of these later. " ..
-                        "Press ENTER to drop to the desktop.",
+                        "Change any of these later in Menu -> Settings.",
                         { color = "TEXT", font = "ark12", wrap = true }),
                     ui.padding({ 12, 0, 0, 0 },
                         ui.button("Open desktop", {

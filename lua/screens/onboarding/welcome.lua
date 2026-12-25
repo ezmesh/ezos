@@ -1,4 +1,4 @@
--- Onboarding step 1 of 5 — welcome.
+-- Onboarding step 1 -- welcome.
 --
 -- One screen of prose and a Begin button (ENTER or a tap advances).
 -- BACKSPACE/ESC are deliberately
@@ -17,8 +17,9 @@ function Welcome:build(state)
         "ezOS is the firmware on this T-Deck. It speaks MeshCore, a " ..
         "long-range encrypted radio mesh -- your messages hop from " ..
         "device to device without needing the internet.\n\n" ..
-        "The next few screens set the must-haves: your node name, the " ..
-        "radio band you're in, your timezone, and your colour scheme. " ..
+        "The next few screens show how the keyboard works, then set " ..
+        "the must-haves: your node name, where you are, your timezone, " ..
+        "your colours and battery use. " ..
         "Nothing here is irreversible -- you can change every setting " ..
         "later from the Settings menu."
 

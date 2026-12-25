@@ -19,8 +19,28 @@ with the switches you change most:
 Alt+M in the panel lists the full settings screen for each row.
 Back closes it.
 
-Open Settings from the app menu. Each section persists its values
-under `ez.storage.set_pref`, so changes survive reboots.
+Open Settings from the app menu: the SETTINGS tab of the Menu. Its
+rows are grouped under four labels:
+
+- CONNECTIONS: Wi-Fi, Bluetooth, Radio, GPS, Home node, Remote
+  control.
+- DEVICE: Display, Sound, Notification settings, Power, Time,
+  Keyboard, Accessibility, Map settings, Storage.
+- PRIVACY AND SECURITY: Privacy, Screen lock, Identity passphrase.
+- SYSTEM: Apps, Firmware, What's New, Repeat onboarding, About and,
+  last, Power off.
+
+Each section persists its values under `ez.storage.set_pref`, so
+changes survive reboots.
+
+Three different things are called a lock:
+
+- Key lock (Shift+Alt+L / Shift+Alt+U) ignores keys and touch until
+  you unlock it. No code. See Input lock.
+- Screen lock (Settings -- Screen lock) asks for a PIN or passphrase
+  before the screen comes back after the screensaver.
+- Identity passphrase (Settings -- Identity passphrase) encrypts your
+  identity key. It is asked for once at boot.
 
 ## Display
 
@@ -293,7 +313,7 @@ Device-level operations.
   screen. The flow over-writes prefs idempotently, so it's safe to
   rerun on an already-onboarded device.
 
-## Security
+## Identity passphrase
 
 Encrypts the Ed25519 identity private key at rest behind a user
 passphrase. By default the key is stored in plaintext NVS and anyone
@@ -303,7 +323,7 @@ passphrase; the wrapped blob is asked for at every subsequent boot.
 A new or changed passphrase must be at least 6 characters.
 
 There is no recovery if you forget the passphrase. See the dedicated
-Security page (Settings -- Security on the device, or
+Identity passphrase page (Settings -- Identity passphrase on the device, or
 `settings/security.md` in the manual) for the full set / change /
 remove ceremonies and the trust model notes.
 
@@ -324,7 +344,7 @@ for packages that are not signed by the ezOS store. See
 A package with the same name as a built-in app (for example the
 Wasteland package) is not listed a second time in the menu; the
 built-in entry opens. It still shows, and can be opened or removed,
-under System > Apps.
+under Settings > Apps.
 
 ## Firmware
 

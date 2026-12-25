@@ -119,7 +119,7 @@ Repeaters relay packets and extend coverage.
 
 ## Browsing the network
 
-Open Menu -> Communication -> Network to see every node we've heard,
+Open Menu -> Chat -> Network to see every node we've heard,
 grouped by role: repeaters, room servers, and unsaved chat clients.
 The number after each section label counts its entries. Each row
 shows the first three characters of the node ID, the name, time since

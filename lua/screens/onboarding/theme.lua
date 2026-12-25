@@ -107,6 +107,7 @@ function Theme:build(state)
                 })
             )
         ),
+        ui.hint_bar({ { "enter", "choose" }, { "back", "back" } }),
     })
 end
 
