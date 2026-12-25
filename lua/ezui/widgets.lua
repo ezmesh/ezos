@@ -1345,8 +1345,14 @@ node.register("empty_state", {
         -- inside ui.scroll the offer is effectively unbounded.
         -- n.h pins the height so callers can stack actions below it.
         if n.h then return max_w, math.min(n.h, max_h or n.h) end
-        local cap = 240 - theme.M.TOP_H - theme.M.HINT_H
-        return max_w, math.max(90, math.min(max_h or 90, cap))
+        if theme.M.COMPACT then
+            theme.set_font("ark10")
+            return max_w, 2 * theme.font_height() + 10
+        end
+        local cap = theme.SCREEN_H - theme.M.TOP_H - theme.M.HINT_H
+        -- 90 px floor, unless the panel's content area is shorter
+        -- (compact panels); draw() then drops the icon tile.
+        return max_w, math.min(cap, math.max(90, math.min(max_h or 90, cap)))
     end,
     draw = function(n, d, x, y, w, h)
         local dl = DL()
@@ -1355,12 +1361,19 @@ node.register("empty_state", {
         local tfh = theme.font_height()
         theme.set_font("ark10")
         local bfh = theme.font_height()
-        local total = ts + 10 + tfh + (n.body and (4 + bfh) or 0)
+        local text_h = tfh + (n.body and (4 + bfh) or 0)
+        -- Compact panels, or a slot too short for the icon tile: text
+        -- only. (Inside a scroll the offered height can exceed what is
+        -- visible, so compact panels drop the tile unconditionally.)
+        if theme.M.COMPACT or ts + 10 + text_h > h then ts = 0 end
+        local total = (ts > 0 and ts + 10 or 0) + text_h
         local cy = y + math.max(0, (h - total) // 2)
-        local tx = x + (w - ts) // 2
-        dl.box(d, tx, cy, ts, ts, 5, dl.c("S2"))
-        dl.icon(d, n.icon or "search", tx + 10, cy + 10, dl.c("ACCENT"))
-        cy = cy + ts + 10
+        if ts > 0 then
+            local tx = x + (w - ts) // 2
+            dl.box(d, tx, cy, ts, ts, 5, dl.c("S2"))
+            dl.icon(d, n.icon or "search", tx + 10, cy + 10, dl.c("ACCENT"))
+            cy = cy + ts + 10
+        end
         theme.set_font("ark10", "bold")
         local t = n.title or ""
         d.draw_text(x + (w - theme.text_width(t)) // 2, cy, t, dl.c("TEXT"))

@@ -1,6 +1,6 @@
 -- Classic Snake.
 --
--- Grid-based snake on a 32x18 cell field (12 px per cell). Trackball
+-- Grid-based snake on a field of 12 px cells sized to the panel. Trackball
 -- arrows or W/A/S/D set heading; the snake keeps moving every tick.
 -- Eat food (one apple at a time) to grow + score; running into a wall
 -- or yourself ends the game. Press Enter on game over to restart.
@@ -12,11 +12,14 @@ local node       = require("ezui.node")
 local game_hints = require("ezui.game_hints")
 
 local CELL       = 12
-local GRID_W     = 26              -- 26 * 12 = 312, centred in 320 with a 4 px margin
-local GRID_H     = 17              -- 17 * 12 = 204, leaves room for status bar + HUD
+local HUD_H      = 16              -- score / hint strip below the title bar
+-- The grid fills the panel: width minus a 4 px margin per side, height
+-- minus the top bar (games run at Normal text) and the HUD. 26x17 on the
+-- T-Deck's 320x240.
+local GRID_W     = (theme.SCREEN_W - 8) // CELL
+local GRID_H     = (theme.SCREEN_H - theme.METRICS.normal.TOP_H - HUD_H) // CELL
 local FIELD_W    = GRID_W * CELL
 local FIELD_H    = GRID_H * CELL
-local HUD_H      = 16              -- score / hint strip below the title bar
 
 local TICK_MS    = 110             -- snake step interval -- slow enough for tap navigation
 
@@ -136,8 +139,12 @@ node.register("snake_field", {
         local fx = x + floor((w - FIELD_W) / 2)
         local fy = y + HUD_H
         d.fill_rect(fx, fy, FIELD_W, FIELD_H, rgb(8, 18, 8))
+        -- The field reaches the bottom edge, so the border's bottom row
+        -- falls just off the panel; clip so it is cut there explicitly.
+        d.set_clip_rect(0, 0, theme.SCREEN_W, theme.SCREEN_H)
         d.draw_rect(fx - 1, fy - 1, FIELD_W + 2, FIELD_H + 2,
             theme.color("BORDER"))
+        d.clear_clip_rect()
 
         -- Food. Drawn first so the snake's head can overlap it on the
         -- frame it's eaten (purely cosmetic; collision already handled).

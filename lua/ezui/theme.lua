@@ -92,6 +92,31 @@ theme.SPACING = {
 local disp = ez and ez.display
 theme.SCREEN_W = disp and disp.get_width and disp.get_width() or 320
 theme.SCREEN_H = disp and disp.get_height and disp.get_height() or 240
+
+--- Size class of the panel, from its width: "compact" below 300 px
+--- (Cardputer 240x135), "wide" from 400 px (T-LoRa Pager 480x222) and
+--- "normal" in between (T-Deck 320x240). Layout code that needs more than
+--- SCREEN_W/H arithmetic (fewer columns, smaller margins) branches on this
+--- or on the matching theme.M fields instead of on pixel sizes.
+--- @function size_class(w)
+function theme.size_class(w)
+    w = w or theme.SCREEN_W
+    if w < 300 then return "compact" end
+    if w >= 400 then return "wide" end
+    return "normal"
+end
+
+-- Per size-class layout metrics merged into theme.M. "normal" holds the
+-- values the T-Deck layouts were drawn with, so 320x240 is unchanged.
+--   MARGIN   outer horizontal margin of page content
+--   DOCK_SLOT width of one Desktop dock tile slot (tile + label)
+--   KEY_GAP  gap between calculator-style key grids
+theme.SIZE_METRICS = {
+    compact = { MARGIN = 6,  DOCK_SLOT = 52, KEY_GAP = 2 },
+    normal  = { MARGIN = 12, DOCK_SLOT = 60, KEY_GAP = 4 },
+    wide    = { MARGIN = 16, DOCK_SLOT = 72, KEY_GAP = 4 },
+}
+
 theme.STATUS_H = 20    -- Top bar height (design: 20 px; 26 px in Large text)
 theme.TITLE_H  = 0     -- Legacy sub-bar; the back chevron now lives in the top bar
 
@@ -534,7 +559,17 @@ function theme.apply_text_size(size, transient)
     if not theme.TEXT_STEPS[size] then size = "normal" end
     if not transient then theme.user_text_size = size end
     theme.text_size = size
-    theme.M = theme.METRICS[size]
+    -- theme.M = text-size metrics + size-class metrics + the class itself,
+    -- so one table answers both "how tall is a row" and "how much room is
+    -- there". Rebuilt here because text size changes at runtime.
+    local m = {}
+    for k, v in pairs(theme.METRICS[size]) do m[k] = v end
+    local cls = theme.size_class()
+    for k, v in pairs(theme.SIZE_METRICS[cls]) do m[k] = v end
+    m.CLASS = cls
+    m.COMPACT = cls == "compact"
+    m.WIDE = cls == "wide"
+    theme.M = m
     theme.SP = theme.SPACING[size]
     theme.STATUS_H = theme.M.TOP_H
     if ez.display.set_text_step then

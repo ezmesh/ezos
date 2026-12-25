@@ -45,7 +45,7 @@ local screen_mod = require("ezui.screen")
 
 -- With the toolbar shown, the global top bar draws back + "Paint" like
 -- every other screen. H hides the toolbar and sets `fullscreen` (read by
--- ezui.screen every frame) so the canvas can claim the full 240 px.
+-- ezui.screen every frame) so the canvas can claim the full panel height.
 local Paint = { title = "Paint", fullscreen = false }
 
 -- ---------------------------------------------------------------------------
@@ -56,11 +56,17 @@ local Paint = { title = "Paint", fullscreen = false }
 -- trackball/keyboard layout) but 80 px when the GT911 came up so each
 -- toolbar button sits comfortably above MIN_TARGET_H. The header is
 -- hideable via H, so the canvas-size cost when shown is bearable.
+-- Panels narrower than 320 px or shorter than 200 px always use the
+-- compact layout: the touch row does not fit in the width, and 80 px of
+-- header would leave almost no canvas.
 local HEADER_H_KEYS  = 40
 local HEADER_H_TOUCH = 80
-local function header_height()
+local function big_header()
     local ti = require("ezui.touch_input")
-    return ti.touch_enabled() and HEADER_H_TOUCH or HEADER_H_KEYS
+    return ti.touch_enabled() and theme.SCREEN_W >= 320 and theme.SCREEN_H >= 200
+end
+local function header_height()
+    return big_header() and HEADER_H_TOUCH or HEADER_H_KEYS
 end
 local PALETTE = {
     { 250, 250, 250 },   -- 1: white (also "transparent" colour for paste)
@@ -93,10 +99,10 @@ local PAN_STEP_PX      = 16
 -- to the available height each frame; the underlying view sprite is
 -- sized once at boot to the worst case so we don't reallocate on
 -- header-toggle. With fullscreen=true the canvas can use the entire
--- 240 px panel height when both the global status bar and the
--- in-screen header are absent.
-local VIEWPORT_W       = 320
-local VIEWPORT_H_MAX   = 240
+-- panel height when both the global status bar and the in-screen header
+-- are absent, so the sprite matches the panel size.
+local VIEWPORT_W       = theme.SCREEN_W
+local VIEWPORT_H_MAX   = theme.SCREEN_H
 
 -- Undo history depth. Each entry is the full canvas raw (RGB565,
 -- canvas_w * canvas_h * 2 bytes), so eight entries on the largest
@@ -274,8 +280,7 @@ if not node.handler("paint_header") then
             -- visible swatches stay small and centred so the row
             -- still reads as a colour picker, but a finger landing
             -- anywhere in the inflated zone selects the colour.
-            local ti = require("ezui.touch_input")
-            local big = ti.touch_enabled()
+            local big = big_header()
             local btn_w   = big and 32 or 18
             local btn_h   = big and 36 or 14
             local font    = big and "ark16" or "ark12"
@@ -283,6 +288,13 @@ if not node.handler("paint_header") then
             local sh      = big and 14 or 14    -- palette swatch visual height
             local row2_h  = big and 32 or 14    -- palette/brush hit zone height
             local cell_w  = big and 26 or 20    -- brush cell width
+            -- Narrow panels: shrink the palette swatches (never below
+            -- 8 px) so eight swatches plus the brush cells fit in `w`.
+            -- At 320 px both layouts fit and keep the sizes above.
+            local nsizes = #(n.brush_sizes or BRUSH_SIZES)
+            local npal = #(n.palette or PALETTE)
+            local fit_sw = (w - 6 - 8 - nsizes * (cell_w + 2)) // npal - 2
+            sw = math.max(8, math.min(sw, fit_sw))
 
             -- ----- Row 1: action toolbar (tools + zoom + undo) -----
             local row1_y = y + (big and 6 or 3)

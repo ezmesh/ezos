@@ -50,18 +50,29 @@ local function rgb(r, g, b) return ez.display.rgb(r, g, b) end
 -- Geometry
 ---------------------------------------------------------------------------
 
-local SW, SH = 320, 240
+local SW, SH = theme.SCREEN_W, theme.SCREEN_H
 local COLS, ROWS = 10, 20
-local CELL = 11                      -- cell size in pixels (10×20 board = 110×220)
+-- Cell size: 11 px on the 320x240 T-Deck (10x20 board = 110x220). Smaller
+-- panels use the largest size <= 11 that keeps the 20 rows inside the
+-- panel with a 20 px vertical margin and leaves at least 60 px beside
+-- the board for the HUD column. Never below 4 px.
+local CELL = math.max(4, math.min(11, floor((SH - 20) / ROWS),
+                                     floor((SW - 60) / COLS)))
 local BOARD_W = COLS * CELL
 local BOARD_H = ROWS * CELL
--- Play board centred on the screen. HUD is tucked into the empty
--- column on the right; there's symmetric margin on the left of the
--- board so the focal point of the screen is the playfield itself.
+-- Play board centred horizontally. The free vertical space is split
+-- 60/40 above/below (12 px top, 8 px bottom on 320x240) to match the
+-- original layout.
 local BOARD_X = floor((SW - BOARD_W) / 2)
-local BOARD_Y = 12
+local BOARD_Y = floor((SH - BOARD_H) * 3 / 5)
 local HUD_GAP = 10
 local HUD_X   = BOARD_X + BOARD_W + HUD_GAP
+-- The single right-hand HUD column needs ~192 px of height (three stat
+-- pairs, the NEXT preview and the status line). On shorter panels the
+-- score/level/lines stats move to a column left of the board and the
+-- right column keeps only NEXT and the status line.
+local HUD_SPLIT = SH < 200
+local STATS_X = HUD_SPLIT and math.max(2, BOARD_X - HUD_GAP - 50) or HUD_X
 
 ---------------------------------------------------------------------------
 -- Pieces. Each tetromino is listed as 4 rotations of 4 cells. Cells are
@@ -488,34 +499,40 @@ end
 
 local function draw_hud(d)
     theme.set_font("ark12")
-    d.draw_text(HUD_X, 10, "SCORE", TEXT_DIM)
+    d.draw_text(STATS_X, 10, "SCORE", TEXT_DIM)
     theme.set_font("ark12", "bold")
-    d.draw_text(HUD_X, 22, tostring(score), TEXT_MAIN)
+    d.draw_text(STATS_X, 22, tostring(score), TEXT_MAIN)
 
     theme.set_font("ark12")
-    d.draw_text(HUD_X, 46, "LEVEL", TEXT_DIM)
+    d.draw_text(STATS_X, 46, "LEVEL", TEXT_DIM)
     theme.set_font("ark12", "bold")
-    d.draw_text(HUD_X, 58, tostring(level + 1), TEXT_MAIN)
+    d.draw_text(STATS_X, 58, tostring(level + 1), TEXT_MAIN)
 
     theme.set_font("ark12")
-    d.draw_text(HUD_X, 82, "LINES", TEXT_DIM)
+    d.draw_text(STATS_X, 82, "LINES", TEXT_DIM)
     theme.set_font("ark12", "bold")
-    d.draw_text(HUD_X, 94, tostring(lines), TEXT_MAIN)
+    d.draw_text(STATS_X, 94, tostring(lines), TEXT_MAIN)
 
+    -- In the split layout NEXT moves to the top of the right column.
+    local next_y = HUD_SPLIT and 10 or 118
     theme.set_font("ark12")
-    d.draw_text(HUD_X, 118, "NEXT", TEXT_DIM)
-    draw_next_preview(d, HUD_X, 130)
+    d.draw_text(HUD_X, next_y, "NEXT", TEXT_DIM)
+    draw_next_preview(d, HUD_X, next_y + 12)
 
     if status_text and status_text ~= "" then
         theme.set_font("ark10")
-        d.draw_text(HUD_X, 182, status_text, TEXT_DIM)
+        local status_y = HUD_SPLIT and (next_y + 12 + 4 * CELL + 6) or 182
+        d.draw_text(HUD_X, status_y, status_text, TEXT_DIM)
     end
 end
 
 local function draw_over(d)
     -- Semi-transparent-ish overlay by simply drawing a solid panel.
-    local panel_x, panel_y = 36, 44
-    local panel_w, panel_h = SW - 72, SH - 80
+    -- 36 px side margins; the top margin is 44 px on 240 px tall panels
+    -- and shrinks proportionally on shorter ones. Height leaves a bottom
+    -- margin 8 px smaller than the top one (36 px on 320x240).
+    local panel_x, panel_y = 36, math.min(44, floor(SH * 44 / 240))
+    local panel_w, panel_h = SW - 72, SH - 2 * panel_y + 8
     d.fill_rect(panel_x, panel_y, panel_w, panel_h, rgb(10, 10, 20))
     d.draw_rect(panel_x, panel_y, panel_w, panel_h, FRAME)
 
@@ -537,6 +554,8 @@ local function draw_over(d)
         return string.format("%d.  %6d   %d lines", i, h.score, h.extra)
     end)
     for i, line in ipairs(rows) do
+        -- Stop once a row would cross the panel's bottom edge.
+        if panel_y + 62 + i * 12 > panel_y + panel_h then break end
         d.draw_text(panel_x + 12, panel_y + 62 + (i - 1) * 12, line, TEXT_MAIN)
     end
 end

@@ -1,7 +1,8 @@
 local ui = require('ezui')
 local theme = require('ezui.theme')
 require('ezui.node').register('radio_history', {
-    measure = function(_, w) return w, 52 end,
+    -- Shorter graphs on compact panels so the text below them stays on screen.
+    measure = function(_, w) return w, theme.M.COMPACT and 30 or 52 end,
     draw = function(n, d, x, y, w, h)
         d.fill_rect(x, y, w, h, theme.color('S1'))
         d.draw_hline(x, y+h-1, w, theme.color('LINE'))

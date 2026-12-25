@@ -11,7 +11,7 @@ local screen_mod = require("ezui.screen")
 local Viewer = { title = "Image" }
 
 -- Screen dimensions
-local SW, SH = 320, 240
+local SW, SH = theme.SCREEN_W, theme.SCREEN_H
 local VIEW_TOP = 18  -- leave room for title bar
 
 -- Per-instance state lives on the instance; these locals are just used by the

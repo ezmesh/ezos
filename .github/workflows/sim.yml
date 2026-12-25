@@ -1,7 +1,8 @@
 name: Simulator
 
 # Builds the ezOS simulator (tools/sim) natively and boots it headless to the
-# Desktop at three panel sizes, then builds the WebAssembly target. Catches
+# Desktop at three panel sizes, opens the main screens at each size (Lua
+# errors and draws outside the panel fail the job), then builds the WebAssembly target. Catches
 # shared firmware code that stops compiling on the host HAL. Not a required
 # check.
 
@@ -68,6 +69,13 @@ jobs:
           SIM_SHOT_DIR: ${{ runner.temp }}/sim-shots
           LIBDEPS: ${{ runner.temp }}/libdeps
         run: sh tools/tests/sim_smoke/run.sh
+
+      - name: Screens at every panel size
+        env:
+          SIM_REQUIRED: '1'
+          SIM_SHOT_DIR: ${{ runner.temp }}/sim-shots/screens
+          LIBDEPS: ${{ runner.temp }}/libdeps
+        run: sh tools/tests/sim_smoke/screens.sh
 
       - name: Upload screenshots
         if: always()

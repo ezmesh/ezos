@@ -9,6 +9,10 @@ local Calculator = { title = 'Calculator', text_entry = true }
 -- Traditional 4x5 keypad. The focus chain follows this order, so key i
 -- sits at row (i-1)//COLS, column (i-1)%COLS.
 local COLS = 4
+-- Columns the keypad is actually laid out in. COLS on the T-Deck; short
+-- panels (Cardputer 240x135) rewrap the same key order into 5 or 10
+-- columns so each key stays taller than its label. Set by build().
+local grid_cols = COLS
 local KEYS = {
     'C', '(', ')', '/',
     '7', '8', '9', '*',
@@ -125,7 +129,7 @@ node.register('calculator_key', {
             n.recall(sp == 'UP' and -1 or 1)
             return 'handled'
         end
-        local step = ({ UP = -COLS, DOWN = COLS, LEFT = -1, RIGHT = 1 })[sp]
+        local step = ({ UP = -grid_cols, DOWN = grid_cols, LEFT = -1, RIGHT = 1 })[sp]
         local target = focus.index + step
         if target >= 1 and target <= #focus.chain then
             focus.index = target
@@ -201,12 +205,34 @@ function Calculator:press(label)
     else self:insert(label) end
 end
 
+-- Pick the fewest columns (4, 5 or 10; each divides the 20 keys) whose
+-- rows are at least as tall as the key label plus a 6 px margin, given
+-- the height left under the display panel.
+-- The T-Deck (size class "normal") keeps its 4-column grid at every
+-- text size.
+local function pick_grid_cols()
+    if theme.size_class() == 'normal' then return COLS end
+    theme.set_font('ark10')
+    local small = theme.font_height()
+    set_big_font('main')
+    local display_h = small + theme.font_height() + 14
+    set_big_font('key')
+    local need = theme.font_height() + 6
+    local avail = theme.SCREEN_H - theme.M.TOP_H - theme.M.HINT_H - 8 - display_h - 3
+    for _, cols in ipairs({ COLS, 5, 10 }) do
+        local rows = #KEYS // cols
+        if (avail - 3 * (rows - 1)) // rows >= need then return cols end
+    end
+    return 10
+end
+
 function Calculator:build(s)
+    grid_cols = pick_grid_cols()
     local rows = {}
-    for row = 1, #KEYS // COLS do
+    for row = 1, #KEYS // grid_cols do
         local children = {}
-        for col = 1, COLS do
-            local label = KEYS[(row - 1) * COLS + col]
+        for col = 1, grid_cols do
+            local label = KEYS[(row - 1) * grid_cols + col]
             children[col] = { type = 'calculator_key', label = label, grow = 1,
                 primary = label == '=',
                 recall = function(delta) self:recall(delta) end,

@@ -158,8 +158,10 @@ if not node.handler("log_view") then
                 visible = math.floor((h - hdr_h) / lh)
             end
 
-            -- Lines.
+            -- Lines. Long lines run past the right edge; clip them to
+            -- the node so they stop at the panel border on every size.
             local row_y = y + hdr_h + 2
+            d.set_clip_rect(x, y, w, h)
             for i = scroll + 1, math.min(total, scroll + visible) do
                 local line = lines[i]
                 if line and line ~= "" then
@@ -167,6 +169,7 @@ if not node.handler("log_view") then
                 end
                 row_y = row_y + lh
             end
+            d.clear_clip_rect()
 
             if total == 0 then
                 local msg = "(no log lines yet)"
