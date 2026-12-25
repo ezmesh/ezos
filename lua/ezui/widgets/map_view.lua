@@ -49,6 +49,7 @@ local LABEL_FONT = {
     [5] = "small",    -- Water body
 }
 local DEFAULT_FONT = "small"
+local CITY_FONT = LABEL_FONT[0]
 
 -- 4-direction halo: cardinal neighbours only. Drops diagonal passes (4 fewer
 -- draw_text calls per label) for ~45% less label-render time, at the cost of
@@ -410,6 +411,7 @@ node.register("map_view", {
             local label_halo  = map_style.label_halo
             local label_water = map_style.label_water
             local label_ink   = map_style.label_ink
+            local bold_cities = map_style.label_bold_cities
             local ox = origin_tile_x * TILE_SIZE - x
             local oy = origin_tile_y * TILE_SIZE - y
             local cur_font = nil
@@ -424,11 +426,22 @@ node.register("map_view", {
                         cur_font = it.font
                     end
                     local text = it.text
+                    local ink = it.water and label_water or label_ink
                     for k = 1, HALO_COUNT do
                         local o = HALO_OFFSETS[k]
                         d.draw_text(lx + o[1], ly + o[2], text, label_halo)
                     end
-                    d.draw_text(lx, ly, text, it.water and label_water or label_ink)
+                    if bold_cities and it.font == CITY_FONT then
+                        -- Spleen 12x24 has 1 px strokes; dark ink inside a
+                        -- light halo reads as outlined letters. Draw it
+                        -- twice 1 px apart (with the halo extended to match)
+                        -- for solid 2 px strokes.
+                        d.draw_text(lx + 2, ly, text, label_halo)
+                        d.draw_text(lx + 1, ly - 1, text, label_halo)
+                        d.draw_text(lx + 1, ly + 1, text, label_halo)
+                        d.draw_text(lx + 1, ly, text, ink)
+                    end
+                    d.draw_text(lx, ly, text, ink)
                     drawn = drawn + 1
                 end
             end

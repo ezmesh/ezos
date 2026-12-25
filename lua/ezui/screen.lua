@@ -1219,7 +1219,14 @@ function screen.render()
     -- Draw the node tree into the content area below the global status bar
     local ax, ay, aw, ah = screen.content_area(inst)
     if inst._tree then
-        node.draw(inst._tree, d, ax, ay, aw, ah)
+        -- Screens drawn over a dark wallpaper (`dark_surface = true`, the
+        -- Desktop) keep the dark palette in every theme so their text and
+        -- bars stay readable; toasts and overlays below follow the theme.
+        if inst._def and inst._def.dark_surface then
+            theme.with_palette("dark", node.draw, inst._tree, d, ax, ay, aw, ah)
+        else
+            node.draw(inst._tree, d, ax, ay, aw, ah)
+        end
     end
 
     -- Draw the global status bar on top (unless the screen opted out)

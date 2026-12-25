@@ -953,8 +953,14 @@ custom views) need the `is_top` part of `blocked()`.
   `ACCENT_DEEP`, `ACCENT_INK` (text drawn on the accent). Legacy names
   (`BG`, `SURFACE`, `BORDER`, `ACCENT_DIM`, `SELECTION`, `MINT`, ...)
   alias onto them so old screens follow along. Light is not on the
-  design boards; it maps the same tokens to light surfaces and uses the
-  accent's deep shade as the accent.
+  design boards; it maps the same tokens to light surfaces and uses each
+  preset's `light` shade (custom colours: deep shade darkened to 4.5:1
+  on S2) as the accent. Light also defines `EDGE`, a 1 px outline that
+  `dl.surface()` draws around bubbles and similar surfaces (dark has no
+  EDGE). Screens drawn over a dark wallpaper set `dark_surface = true`
+  (Desktop) and render through `theme.with_palette("dark", ...)` in
+  every theme. `tools/tests/theme_contrast.lua` asserts 4.5:1 for text
+  tokens on INK/S1/S2 and 3:1 for edges, both themes, all presets.
 - Accent: six presets in `theme.ACCENT_PRESETS` (Mint default, Sky,
   Iris, Orchid, Lime, Frost) with exact accent/deep/ink values; the
   pref `accent_color` stores RGB565 (0 = Mint) and is also read by the

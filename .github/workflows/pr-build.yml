@@ -124,6 +124,7 @@ jobs:
           tools/bin/lua32 tools/tests/history_fail_closed.lua
           tools/bin/lua32 tools/tests/text_input_back.lua
           tools/bin/lua32 tools/tests/fullscreen_back.lua
+          tools/bin/lua32 tools/tests/theme_contrast.lua
           tools/bin/lua32 tools/tests/dm_replay.lua
 
       - name: Test encrypted history format and tier merge
