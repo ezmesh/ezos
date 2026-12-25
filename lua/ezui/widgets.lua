@@ -772,7 +772,10 @@ node.register("dropdown", {
             if cur and cur._rebuild then cur:_rebuild() end
             screen_mod.invalidate()
             return "handled"
-        elseif key.special == "ESCAPE" then
+        elseif key.special == "BACKSPACE" or key.special == "ESCAPE" then
+            -- Cancel: close without changing the value. BACKSPACE is the
+            -- on-device back-arrow key (there is no Esc key, issue #480);
+            -- ESCAPE is the remote tool's synonym.
             n._open = false
             focus_mod.exit_edit()
             local screen_mod = require("ezui.screen")

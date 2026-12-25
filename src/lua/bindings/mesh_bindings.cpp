@@ -3,6 +3,7 @@
 
 #include "../lua_bindings.h"
 #include "../lua_runtime.h"
+#include "../lua_protect.h"
 #include "../../mesh/meshcore.h"
 #include "../../mesh/identity.h"
 #include "../../mesh/datagram.h"
@@ -230,9 +231,14 @@ static void installPacketCallback() {
         // become dangling if the registering coroutine is garbage collected
         lua_State* LS = LUA_STATE;
         if (LS && packetCallbackRef != LUA_NOREF) {
-            lua_rawgeti(LS, LUA_REGISTRYINDEX, packetCallbackRef);
-            pushPacketTable(LS, pkt);
-            if (lua_pcall(LS, 1, 2, 0) != LUA_OK) {
+            // Build the packet table and call the handler under pcall: this
+            // runs from the radio path with no Lua error handler above it.
+            auto call = [&](lua_State* S) {
+                lua_rawgeti(S, LUA_REGISTRYINDEX, packetCallbackRef);
+                pushPacketTable(S, pkt);
+                lua_call(S, 1, 2);
+            };
+            if (lua_protect::call(LS, call, 2) != LUA_OK) {
                 Serial.printf("[Lua] Packet callback error: %s\n",
                              lua_tostring(LS, -1));
                 lua_pop(LS, 1);
@@ -740,10 +746,12 @@ LUA_FUNCTION(l_mesh_on_node_discovered) {
             mesh->setNodeCallback([](const NodeInfo& node) {
                 lua_State* LS = LUA_STATE;
                 if (LS && nodeCallbackRef != LUA_NOREF) {
-                    lua_rawgeti(LS, LUA_REGISTRYINDEX, nodeCallbackRef);
-                    pushNodeTable(LS, node);
-
-                    if (lua_pcall(LS, 1, 0, 0) != LUA_OK) {
+                    auto call = [&](lua_State* S) {
+                        lua_rawgeti(S, LUA_REGISTRYINDEX, nodeCallbackRef);
+                        pushNodeTable(S, node);
+                        lua_call(S, 1, 0);
+                    };
+                    if (lua_protect::call(LS, call, 0) != LUA_OK) {
                         Serial.printf("[Lua] Node callback error: %s\n",
                                      lua_tostring(LS, -1));
                         lua_pop(LS, 1);
@@ -796,11 +804,13 @@ LUA_FUNCTION(l_mesh_on_group_packet) {
                                            uint8_t hopCount) {
                 lua_State* LS = LUA_STATE;
                 if (LS && groupPacketCallbackRef != LUA_NOREF) {
-                    lua_rawgeti(LS, LUA_REGISTRYINDEX, groupPacketCallbackRef);
-                    pushGroupPacketTable(LS, channelHash, data, dataLen, senderHash, rssi, snr,
-                                         hopCount);
-
-                    if (lua_pcall(LS, 1, 0, 0) != LUA_OK) {
+                    auto call = [&](lua_State* S) {
+                        lua_rawgeti(S, LUA_REGISTRYINDEX, groupPacketCallbackRef);
+                        pushGroupPacketTable(S, channelHash, data, dataLen, senderHash, rssi,
+                                             snr, hopCount);
+                        lua_call(S, 1, 0);
+                    };
+                    if (lua_protect::call(LS, call, 0) != LUA_OK) {
                         Serial.printf("[Lua] Group packet callback error: %s\n",
                                      lua_tostring(LS, -1));
                         lua_pop(LS, 1);

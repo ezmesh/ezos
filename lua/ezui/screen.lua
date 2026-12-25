@@ -555,6 +555,128 @@ end
 --- Create a screen instance. screen_def is the screen's module table.
 --- initial_state is the starting state table.
 --- @function create(screen_def, initial_state)
+-- ---------------------------------------------------------------------------
+-- Fault containment (issue #479)
+-- ---------------------------------------------------------------------------
+-- A Lua error in a screen's build, update, draw, key handler or lifecycle
+-- hook used to escape into main_loop, which then failed on every pass:
+-- the UI froze and the loop spun with no idle wait. Each of those calls
+-- now runs under pcall. The first error marks the screen faulted: the
+-- error is logged, the screen stops being built, updated and drawn, and
+-- an error card with a Back hint takes its place. Back pops it (on the
+-- root screen, where there is nothing to pop to, Back rebuilds it).
+
+-- Printable ASCII only (the on-device fonts draw nothing else), at most
+-- 240 bytes.
+local function fault_text(err)
+    local msg = tostring(err):gsub("[^\32-\126]", "?")
+    if #msg > 240 then msg = msg:sub(1, 237) .. "..." end
+    return msg
+end
+
+--- Mark a screen as failed: log the error, drop its node tree and show
+--- an error card with Back in its place until it is popped. Called by
+--- the screen manager when one of the screen's functions raises; only
+--- the first error is kept.
+--- @function fault(inst, phase, err)
+--- @param inst Screen instance that raised
+--- @param phase Where it raised ("build", "update", "draw", "key", "enter", ...)
+--- @param err The error value
+function screen.fault(inst, phase, err)
+    if not inst or inst._fault then return end
+    local msg = fault_text(err)
+    inst._fault = { phase = phase, message = msg }
+    inst._tree = nil
+    ez.log(string.format("[Screen] %s error in '%s': %s",
+        tostring(phase), tostring(inst.title), msg))
+    if screen.peek() == inst then
+        focus.chain = {}
+        focus.index = 0
+        focus.editing = false
+    end
+    screen.dirty = true
+end
+
+-- Calls inst[name](inst, ...) when it exists; an error faults the screen.
+-- Returns false when it raised.
+local function guarded(inst, name, phase, ...)
+    local fn = inst[name]
+    if not fn then return true end
+    local ok, err = pcall(fn, inst, ...)
+    if not ok then screen.fault(inst, phase, err) end
+    return ok
+end
+
+-- Calls a teardown hook (on_leave / on_exit). An error there is logged
+-- but does not fault the screen: the screen is going away or under
+-- another one, and stopping the pop would trap the user.
+local function guarded_teardown(inst, name)
+    local fn = inst[name]
+    if not fn then return end
+    local ok, err = pcall(fn, inst)
+    if not ok then
+        ez.log(string.format("[Screen] %s error in '%s': %s",
+            name, tostring(inst.title), fault_text(err)))
+    end
+end
+
+-- Error card drawn in the content area of a faulted screen.
+function screen._draw_fault(d, inst, x, y, w, h)
+    local f = inst._fault
+    local text_util = require("ezui.text")
+    theme.set_font("ark16")
+    local pad = 8
+    local ty = y + pad
+    d.draw_text(x + pad, ty, "This screen hit an error", theme.color("RED"))
+    ty = ty + theme.font_height() + 6
+    theme.set_font("ark12")
+    local fh = theme.font_height()
+    d.draw_text(x + pad, ty, "Stage: " .. tostring(f.phase), theme.color("MUTED"))
+    ty = ty + fh + 4
+    -- Word-wrap the message by hand: fixed width, at most what fits above
+    -- the hint line.
+    local max_w = w - pad * 2
+    local bottom = y + h - fh - pad * 2
+    local line = ""
+    for word in f.message:gmatch("%S+") do
+        local try = line == "" and word or (line .. " " .. word)
+        if theme.text_width(try) <= max_w then
+            line = try
+        else
+            if line ~= "" then
+                if ty + fh > bottom then break end
+                d.draw_text(x + pad, ty, line, theme.color("TEXT"))
+                ty = ty + fh
+            end
+            line = text_util.truncate(word, max_w)
+        end
+    end
+    if line ~= "" and ty + fh <= bottom then
+        d.draw_text(x + pad, ty, line, theme.color("TEXT"))
+    end
+    local hint = #screen.stack > 1 and "Back: close this screen" or "Back: try again"
+    d.draw_text(x + pad, y + h - fh - pad, hint, theme.color("ACCENT"))
+end
+
+-- Keys on a faulted screen: Back (BACKSPACE, the back-arrow key; ESCAPE
+-- from the remote tool) or ENTER closes it, everything else is ignored.
+local function handle_fault_key(inst, key)
+    if key.special ~= "BACKSPACE" and key.special ~= "ESCAPE" and key.special ~= "ENTER" then
+        return true
+    end
+    local now = ez.system.millis()
+    if now - screen.last_pop_time < screen.pop_cooldown_ms then return true end
+    screen.last_pop_time = now
+    if #screen.stack > 1 then
+        screen.pop()
+    else
+        inst._fault = nil
+        inst:_rebuild()
+        screen.dirty = true
+    end
+    return true
+end
+
 function screen.create(screen_def, initial_state)
     local inst = {
         title   = screen_def.title or "",
@@ -606,6 +728,12 @@ function screen.create(screen_def, initial_state)
 
     -- Internal rebuild
     function inst:_rebuild()
+        if self._fault then return end
+        local ok, err = pcall(self._rebuild_unprotected, self)
+        if not ok then screen.fault(self, "build", err) end
+    end
+
+    function inst:_rebuild_unprotected()
         local old_tree = self._tree
         if self._def.build then
             self._tree = self._def.build(self, self._state)
@@ -660,9 +788,7 @@ function screen.push(inst)
 
     -- Pause current screen
     local current = screen.peek()
-    if current and current.on_leave then
-        current:on_leave()
-    end
+    if current then guarded_teardown(current, "on_leave") end
 
     -- Remember which control was focused so screens that act on their
     -- caller (the accessibility palette) can hand focus back on pop.
@@ -679,7 +805,7 @@ function screen.push(inst)
     -- on_enter(false): first show. Screens start timers and bus
     -- subscriptions here exactly once per push; see screen.pop() for
     -- the resume call.
-    if inst.on_enter then inst:on_enter(false) end
+    guarded(inst, "on_enter", "enter", false)
     inst:_rebuild()
     screen.dirty = true
     play_transition("transition_up")
@@ -692,7 +818,7 @@ end
 function screen.pop()
     if #screen.stack <= 1 then return end  -- Never pop the last (root) screen
     local inst = table.remove(screen.stack)
-    if inst.on_exit then inst:on_exit() end
+    guarded_teardown(inst, "on_exit")
     -- Screens that act on the screen below them (def.restore_caller_focus)
     -- leave it focused on the same control it had before they opened.
     local restore_focus = inst._def and inst._def.restore_caller_focus
@@ -715,7 +841,7 @@ function screen.pop()
         -- popped. Screens refresh their view here but must not start a
         -- second timer or subscription, or restart a game in progress
         -- (issue #439). Anything paused in on_leave is resumed here.
-        if current.on_enter then current:on_enter(true) end
+        guarded(current, "on_enter", "enter", true)
         current:_rebuild()
         if restore_focus and current._saved_focus and #focus.chain > 0 then
             focus.index = math.max(1, math.min(current._saved_focus, #focus.chain))
@@ -734,7 +860,7 @@ end
 function screen.replace(inst)
     if #screen.stack > 0 then
         local old = table.remove(screen.stack)
-        if old.on_exit then old:on_exit() end
+        guarded_teardown(old, "on_exit")
         old._tree = nil
         old = nil
         run_gc("collect", "screen-replace")
@@ -1093,6 +1219,8 @@ local function handle_key_event(key)
     -- Accessibility stage 2: letter keys standing in for the trackball
     -- (nav_keys preset), then the pseudo keys that move focus linearly
     -- regardless of what the focused widget does with arrows.
+    if inst._fault then return handle_fault_key(inst, key) end
+
     key = acc.translate_nav(key, inst)
     if key.special == "FOCUS_NEXT" or key.special == "FOCUS_PREV" then
         if focus.editing then focus.exit_edit() end
@@ -1101,7 +1229,11 @@ local function handle_key_event(key)
         return true
     end
 
-    local result = focus.handle_key(key, inst)
+    local ok_key, result = pcall(focus.handle_key, key, inst)
+    if not ok_key then
+        screen.fault(inst, "key", result)
+        return true
+    end
 
     -- Global menu key: Alt+M. Runs AFTER focus / screen handle_key so
     -- screens that need Alt+M for their own purposes (the script
@@ -1111,7 +1243,11 @@ local function handle_key_event(key)
     if result == nil and key.alt and not key.shift and key.character
             and (key.character == "m" or key.character == "M") then
         if inst._def and type(inst._def.menu) == "function" then
-            local items = inst._def.menu(inst)
+            local ok_menu, items = pcall(inst._def.menu, inst)
+            if not ok_menu then
+                screen.fault(inst, "menu", items)
+                return true
+            end
             if items and #items > 0 then
                 local MenuDialog = require("screens.dialog.menu")
                 screen.push(screen.create(MenuDialog,
@@ -1218,14 +1354,26 @@ function screen.render()
 
     -- Draw the node tree into the content area below the global status bar
     local ax, ay, aw, ah = screen.content_area(inst)
-    if inst._tree then
+    if inst._fault then
+        screen._draw_fault(d, inst, ax, ay, aw, ah)
+    elseif inst._tree then
         -- Screens drawn over a dark wallpaper (`dark_surface = true`, the
         -- Desktop) keep the dark palette in every theme so their text and
         -- bars stay readable; toasts and overlays below follow the theme.
+        local ok, err
         if inst._def and inst._def.dark_surface then
-            theme.with_palette("dark", node.draw, inst._tree, d, ax, ay, aw, ah)
+            ok, err = pcall(theme.with_palette, "dark", node.draw,
+                inst._tree, d, ax, ay, aw, ah)
         else
-            node.draw(inst._tree, d, ax, ay, aw, ah)
+            ok, err = pcall(node.draw, inst._tree, d, ax, ay, aw, ah)
+        end
+        if not ok then
+            d.clear_clip_rect()
+            screen.fault(inst, "draw", err)
+            -- Paint over the half-drawn frame now so the card shows
+            -- without waiting for another pass.
+            d.fill_rect(ax, ay, aw, ah, theme.color("BG"))
+            screen._draw_fault(d, inst, ax, ay, aw, ah)
         end
     end
 
@@ -1452,8 +1600,8 @@ function screen.update()
 
     -- Call screen's update method if it exists (for polling/animations)
     local inst = screen.peek()
-    if inst and inst.update then
-        inst:update()
+    if inst and inst.update and not inst._fault then
+        guarded(inst, "update", "update")
         -- Screens whose update() advances one fixed step per call
         -- (games) set `continuous = true`, so the loop never idles
         -- under them and their speed stays what it was.
@@ -1484,7 +1632,7 @@ function screen.update()
     end
     -- A screen with update() is polled every `update_ms` (def field,
     -- default one frame); between polls the main loop is skipped.
-    if inst and inst.update then
+    if inst and inst.update and not inst._fault then
         local every = (inst._def and inst._def.update_ms) or screen.frame_interval
         wait = math.min(wait, every)
     end

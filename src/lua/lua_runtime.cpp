@@ -83,6 +83,12 @@ void* LuaRuntime::luaAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
         return nullptr;
     }
 
+    // Test-only ceiling (ez.debug.lua_mem_limit): refuse growth past it.
+    if (self->_memoryLimit && nsize > osize &&
+        self->_memoryUsed - (ptr ? osize : 0) + nsize > self->_memoryLimit) {
+        return nullptr;
+    }
+
     // Allocation or reallocation - always prefer PSRAM
     void* newPtr = nullptr;
 

@@ -3,6 +3,7 @@
 
 #include "../../loop_pacer.h"
 #include "bus_bindings.h"
+#include "../lua_protect.h"
 #include "../../util/log.h"
 #include <Arduino.h>
 
@@ -180,9 +181,19 @@ void MessageBus::process(lua_State* L) {
         for (const auto& [id, callback] : cppCallbacks) {
             // An earlier callback for this message may have unsubscribed it.
             if (!isSubscribed(id)) continue;
-            pushMessageData(L, msg);  // Push data onto stack
-            callback(L, msg.topic);   // Callback reads from stack
-            lua_pop(L, 1);            // Pop data
+            // The callback reads the data from the top of the stack.
+            // Building it can fail to allocate, and process() runs with no
+            // Lua error handler above it, so build and call under pcall.
+            auto deliver = [&](lua_State* S) {
+                pushMessageData(S, msg);
+                callback(S, msg.topic);
+                lua_settop(S, 0);
+            };
+            if (lua_protect::call(L, deliver, 0) != LUA_OK) {
+                LOG("MessageBus", "Delivery of %s failed: %s", msg.topic.c_str(),
+                    lua_tostring(L, -1));
+                lua_pop(L, 1);
+            }
         }
 
         // Deliver to Lua subscribers
@@ -192,20 +203,18 @@ void MessageBus::process(lua_State* L) {
             // have been reused for another value.
             if (!isSubscribed(id)) continue;
 
-            // Get callback function from registry
-            lua_rawgeti(L, LUA_REGISTRYINDEX, callbackRef);
-
-            if (lua_isfunction(L, -1)) {
-                // Push arguments: topic, data (string or table)
-                lua_pushstring(L, msg.topic.c_str());
-                pushMessageData(L, msg);
-
-                // Call callback(topic, data)
-                if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
-                    LOG("MessageBus", "Callback error: %s", lua_tostring(L, -1));
-                    lua_pop(L, 1);
-                }
-            } else {
+            // Push callback(topic, data) and call it, all under pcall: the
+            // topic string and the data table are allocated here, and an
+            // allocation error outside a protected call aborts the firmware.
+            auto deliver = [&](lua_State* S) {
+                lua_rawgeti(S, LUA_REGISTRYINDEX, callbackRef);
+                if (!lua_isfunction(S, -1)) return;
+                lua_pushstring(S, msg.topic.c_str());
+                pushMessageData(S, msg);
+                lua_call(S, 2, 0);
+            };
+            if (lua_protect::call(L, deliver, 0) != LUA_OK) {
+                LOG("MessageBus", "Callback error: %s", lua_tostring(L, -1));
                 lua_pop(L, 1);
             }
         }

@@ -323,6 +323,25 @@ passes, loop busy %, per-core CPU busy % from the idle-task run time,
 skips) and `ez.bench.loop_pacing(on)` (off = old spin loop that runs
 `main_loop()` every pass, to compare).
 
+### Fault containment
+
+`ezui.screen` runs every screen callback under `pcall`: `build`,
+`update`, node drawing, `handle_key` / focused-widget keys, `menu` and
+`on_enter`. The first error calls `screen.fault(inst, phase, err)`:
+the error is logged (`[Screen] <phase> error in '<title>'`), the
+screen's tree is dropped, it is no longer built, updated or drawn, and
+an error card with a Back hint replaces it. BACKSPACE / ESCAPE / ENTER
+pop it (on the root screen they rebuild it instead). `on_leave` /
+`on_exit` errors are only logged, so a broken screen can always be
+popped. Host test: `tools/tests/screen_faults.lua`.
+
+On the C++ side, anything that pushes values into Lua from outside a
+Lua call (async results, `ez.http` responses and serve requests, bus
+delivery, mesh callbacks) builds them through `lua_protect::call()`
+(`src/lua/lua_protect.h`), so an allocation failure is an error status
+instead of a panic. A coroutine waiting on a result that cannot be
+handed over is resumed with `nil, "out of memory"`.
+
 ### Module loading
 
 ```lua

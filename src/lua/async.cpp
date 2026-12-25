@@ -1,4 +1,5 @@
 #include "async.h"
+#include "lua_protect.h"
 #include "embedded_scripts.h"
 #include "../config.h"
 #include "../util/rle.h"
@@ -622,6 +623,50 @@ void AsyncIO::update() {
     processResults();
 }
 
+// Pushes the Lua value for a finished request onto L. Called through
+// lua_protect::call() so an allocation failure is caught.
+void AsyncIO::pushResult(lua_State* L, void* ud) {
+    const AsyncIO::Result& result = *static_cast<const AsyncIO::Result*>(ud);
+    switch (result.type) {
+        case AsyncIO::OpType::READ:
+        case AsyncIO::OpType::READ_BYTES:
+        case AsyncIO::OpType::RLE_READ:
+        case AsyncIO::OpType::RLE_READ_RGB565:
+        case AsyncIO::OpType::AES_ENCRYPT:
+        case AsyncIO::OpType::AES_DECRYPT:
+        case AsyncIO::OpType::HMAC_SHA256:
+        case AsyncIO::OpType::X25519_SHARED_SECRET:
+            if (result.success && result.data) {
+                lua_pushlstring(L, (const char*)result.data, result.len);
+            } else {
+                lua_pushnil(L);
+            }
+            break;
+
+        case AsyncIO::OpType::WRITE:
+        case AsyncIO::OpType::WRITE_BYTES:
+        case AsyncIO::OpType::APPEND:
+        case AsyncIO::OpType::EXISTS:
+        case AsyncIO::OpType::JSON_WRITE:
+            lua_pushboolean(L, result.success);
+            break;
+
+        case AsyncIO::OpType::JSON_READ:
+            // processResults() checked the text parses; hand Lua the raw
+            // string (callers decode it with json_decode).
+            if (result.success && result.jsonString) {
+                lua_pushstring(L, result.jsonString);
+            } else {
+                lua_pushnil(L);
+            }
+            break;
+
+        default:
+            lua_pushnil(L);
+            break;
+    }
+}
+
 void AsyncIO::processResults() {
     Result result;
 
@@ -639,59 +684,38 @@ void AsyncIO::processResults() {
         lua_pop(_mainState, 1);
 
         if (co) {
-            // Push result based on operation type
-            switch (result.type) {
-                case OpType::READ:
-                case OpType::READ_BYTES:
-                case OpType::RLE_READ:
-                case OpType::RLE_READ_RGB565:
-                case OpType::AES_ENCRYPT:
-                case OpType::AES_DECRYPT:
-                case OpType::HMAC_SHA256:
-                case OpType::X25519_SHARED_SECRET:
-                    if (result.success && result.data) {
-                        lua_pushlstring(co, (const char*)result.data, result.len);
-                    } else {
-                        lua_pushnil(co);
-                    }
-                    break;
-
-                case OpType::WRITE:
-                case OpType::WRITE_BYTES:
-                case OpType::APPEND:
-                case OpType::EXISTS:
-                case OpType::JSON_WRITE:
-                    lua_pushboolean(co, result.success);
-                    break;
-
-                case OpType::HTTP_FETCH:
-                    // Should never land here -- the worker sets
-                    // coroRef = LUA_NOREF before sending so this op
-                    // gets dropped at the top of the loop. Defensive:
-                    // do nothing if it slips through.
-                    continue;
-
-                case OpType::JSON_READ:
-                    if (result.success && result.jsonString) {
-                        // Parse JSON string to Lua table
-                        JsonDocument doc;
-                        DeserializationError err = deserializeJson(doc, result.jsonString);
-                        if (err) {
-                            lua_pushnil(co);
-                        } else {
-                            // Convert JSON to Lua (recursive helper needed)
-                            // For simplicity, push raw string - Lua can use json_decode
-                            lua_pushstring(co, result.jsonString);
-                        }
-                    } else {
-                        lua_pushnil(co);
-                    }
-                    break;
+            if (result.type == OpType::HTTP_FETCH) {
+                // Should never land here -- the worker sets coroRef =
+                // LUA_NOREF before sending so this op gets dropped at the
+                // top of the loop. Defensive: do nothing if it slips through.
+                continue;
+            }
+            // Build the value on the main state under lua_pcall: a large
+            // read result can fail to allocate, and an unprotected
+            // allocation error here has no handler and aborts the firmware.
+            // On failure the waiting coroutine gets nil, "out of memory".
+            if (result.type == OpType::JSON_READ && result.success && result.jsonString) {
+                JsonDocument doc;
+                if (deserializeJson(doc, result.jsonString)) result.success = false;
+            }
+            int nargs = 0;
+            if (lua_protect::call(_mainState, pushResult, &result, 1) == LUA_OK) {
+                if (lua_protect::moveTo(_mainState, co, 1)) {
+                    nargs = 1;
+                } else {
+                    lua_pop(_mainState, 1);
+                    nargs = lua_protect::pushOutOfMemory(_mainState, co);
+                }
+            } else {
+                LOG("AsyncIO", "Result (%u bytes) not delivered: %s",
+                    (unsigned)result.len, lua_tostring(_mainState, -1));
+                lua_pop(_mainState, 1);
+                nargs = lua_protect::pushOutOfMemory(_mainState, co);
             }
 
             // Lua 5.4 lua_resume requires nresults output parameter
             int nresults = 0;
-            int status = lua_resume(co, _mainState, 1, &nresults);
+            int status = lua_resume(co, _mainState, nargs, &nresults);
             if (status != LUA_OK && status != LUA_YIELD) {
                 const char* errMsg = lua_tostring(co, -1);
                 LOG("AsyncIO", "Coroutine error: %s", errMsg);
