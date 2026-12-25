@@ -300,7 +300,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install PyNaCl
-        run: python -m pip install 'pynacl==1.5.0'
+        run: python -m pip install --require-hashes -r tools/ota/requirements-publish.txt
 
       - name: Download build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -335,10 +335,12 @@ jobs:
           TAG="v${VERSION}"
           git fetch release-meta/release.bundle "refs/tags/${TAG}:refs/tags/${TAG}"
           RELEASE_COMMIT=$(git rev-parse "${TAG}^{commit}")
-          if [ "$(git rev-parse "${RELEASE_COMMIT}^")" != "$GITHUB_SHA" ]; then
-            echo "::error::release commit is not a child of ${GITHUB_SHA}" >&2
-            exit 1
-          fi
+          # The bundle comes from the build job, which runs npm, pip and
+          # PlatformIO code. Only push it if it is a single-parent child
+          # of the reviewed commit that changes nothing but the
+          # changelog/version files. The checker runs from this job's
+          # own checkout of GITHUB_SHA, not from the bundle.
+          bash tools/ota/check_release_commit.sh "$RELEASE_COMMIT" "$GITHUB_SHA"
           # --atomic: the branch and the tag land together or not at
           # all. If main advanced during the build the branch update is
           # non-fast-forward, the whole push is rejected, and the
