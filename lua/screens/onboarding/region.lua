@@ -51,11 +51,11 @@ function Region:build(state)
         ui.scroll({ grow = 1 },
             ui.padding({ 10, 12, 10, 12 },
                 ui.vbox({ gap = 6 }, {
-                    ui.text_widget("Which radio preset does your community use?",
+                    ui.text_widget("Where are you?",
                         { color = "TEXT", font = "ark12", wrap = true }),
                     ui.text_widget(
-                        "Pick the settings for your country or region. All " ..
-                        "nodes in your mesh must use the same ones.",
+                        "Pick your country or region. The radio then uses the " ..
+                        "frequency people near you use, shown after the name.",
                         { color = "TEXT_MUTED", font = "ark10", wrap = true }),
                     ui.padding({ 6, 0, 0, 0 },
                         ui.dropdown(LABELS, {

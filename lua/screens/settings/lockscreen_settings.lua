@@ -7,7 +7,7 @@
 local ui   = require("ezui")
 local lock = require("services.lockscreen")
 
-local LockSettings = { title = "Lockscreen" }
+local LockSettings = { title = "Screen lock" }
 
 function LockSettings.initial_state()
     return {
@@ -121,7 +121,7 @@ function LockSettings:build(state)
             { wrap = true, font = "ark10", color = "TEXT_MUTED" }))
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Lockscreen", { back = true }),
+        ui.title_bar("Screen lock", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         { type = "dl_hint_bar", hints = { { "ud", "move" }, { "enter", "select" }, { "back", "back" } } },
     })

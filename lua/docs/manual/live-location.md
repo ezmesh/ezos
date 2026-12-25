@@ -1,6 +1,6 @@
 # Live location
 
-Open Communication -> Live location, or Map -> Alt+M -> Live location.
+Open Apps -> Live location, or Map -> Alt+M -> Live location.
 Sharing starts OFF after every reboot. Choose up to eight saved contacts
 for encrypted DMs, or one joined private channel. Public is never offered.
 A private-channel position identifies a group member, not a verified person.

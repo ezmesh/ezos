@@ -3,6 +3,7 @@
 -- Behavior:
 --   * If a default archive pref is set, on_enter immediately replaces this
 --     screen with the map viewer for that archive.
+--   * With exactly one archive in /sd/maps/, opens that one directly.
 --   * Otherwise, lists every .tdmap under /sd/maps/. Enter opens; M shows
 --     per-row actions (Open / Set as default / Clear default).
 --
@@ -149,6 +150,14 @@ function Loader:on_enter()
         end
     end
     table.sort(archives, function(a, b) return a.name < b.name end)
+    -- One archive is no choice at all: open it directly (issue #542).
+    -- Not after a failed open (skip_default), where the user needs the
+    -- picker to see what is there.
+    if #archives == 1 and not state.skip_default then
+        state.auto_loaded = true
+        open_map(archives[1].path)
+        return
+    end
     self:set_state({ archives = archives, scan_error = nil })
 end
 
