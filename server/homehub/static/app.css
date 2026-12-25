@@ -108,3 +108,10 @@ svg.chart { width: 100%; max-width: 960px; height: auto; display: block; }
   .cards { grid-template-columns: 1fr; }
   .grid-t td, .grid-t th { padding: 2px 4px; }
 }
+
+/* @[Name] mentions: accent text; the user's own names on an accent fill. */
+button.mention { font: inherit; background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; }
+button.mention:hover, button.mention:focus-visible { text-decoration: underline; outline: none; }
+button.mention.me { color: var(--accent-ink); background: var(--accent); padding: 0 2px; }
+.msg.flash { outline: 2px solid var(--accent); outline-offset: 1px; }
+label.check { display: block; margin: 6px 0 2px; cursor: pointer; }

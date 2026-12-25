@@ -145,8 +145,13 @@ async function buildList(list) {
     list.append(el("div", { class: "section" }, "SEARCH"));
     const inp = el("input", { id: "q", type: "search", placeholder: "text or sender", "aria-label": "Search", style: null });
     inp.style.width = "100%";
-    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { S.sel = { q: inp.value }; renderMain(); } });
-    list.append(inp, el("div", { class: "meta" }, "Enter to search all stored messages."));
+    const mine = el("input", { id: "mine", type: "checkbox" });
+    const go = () => { S.sel = { q: inp.value, mine: mine.checked }; renderMain(); };
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    mine.addEventListener("change", go);
+    list.append(inp, el("label", { class: "meta check" }, mine, " Mentions of me"),
+      el("div", { class: "meta" }, "Enter to search all stored messages. Mentions of me: @[Name] of "
+        + ((S.myNames || []).join(", ") || "no names") + "."));
   }
   markCurrent();
 }
@@ -159,6 +164,65 @@ function rowBtn(sel, label, meta) {
 function markCurrent() {
   const cur = JSON.stringify(S.sel);
   document.querySelectorAll("#list .row").forEach((r) => r.setAttribute("aria-current", r.dataset.sel === cur));
+}
+
+// ---------------------------------------------------------------- mentions
+
+// MeshCore mentions are `@[Name]`; same rules as lua/util/mentions.lua
+// and homehub.parse_mentions: the name ends at the first "]", is trimmed,
+// non-empty and at most 48 bytes; an unclosed or nested "@[" is text.
+function parseMentions(text) {
+  const out = [];
+  if (typeof text !== "string") return out;
+  let pos = 0;
+  for (;;) {
+    const s = text.indexOf("@[", pos);
+    if (s < 0) break;
+    const close = text.indexOf("]", s + 2);
+    if (close < 0) break;
+    const raw = text.slice(s + 2, close), nested = raw.indexOf("@["), name = raw.trim();
+    if (nested >= 0) pos = s + 2 + nested;
+    else if (name && new TextEncoder().encode(raw).length <= 48) { out.push({ name, s, e: close + 1 }); pos = close + 1; }
+    else pos = s + 2;
+  }
+  return out;
+}
+
+// Message text as DOM: plain runs as text nodes, each mention as a
+// button "@Name" (accent; stronger for the user's own names) that jumps
+// to that sender's previous message. Never uses innerHTML.
+function mentionText(text, onMention) {
+  const box = el("div", { class: "text" });
+  let pos = 0;
+  const mine = new Set((S.myNames || []).map((n) => n.toLowerCase()));
+  for (const m of parseMentions(text)) {
+    if (m.s > pos) box.append(text.slice(pos, m.s));
+    box.append(el("button", { class: "mention" + (mine.has(m.name.toLowerCase()) ? " me" : ""),
+      title: "Go to the previous message from " + m.name,
+      onclick: (ev) => { ev.stopPropagation(); onMention(m.name, ev.currentTarget); } }, "@" + m.name));
+    pos = m.e;
+  }
+  if (pos < (text || "").length) box.append(text.slice(pos));
+  return box;
+}
+
+// Scroll to the last message before `msgEl` in the same timeline whose
+// sender is `name`, and flash it; a short note when none is loaded.
+function jumpToSender(name, msgEl) {
+  const want = name.trim().toLowerCase();
+  const all = [...msgEl.parentNode.querySelectorAll(".msg")];
+  for (let i = all.indexOf(msgEl) - 1; i >= 0; i--) {
+    if ((all[i].dataset.sender || "").trim().toLowerCase() === want) {
+      all[i].scrollIntoView({ block: "center", behavior: "smooth" });
+      all[i].classList.remove("flash"); void all[i].offsetWidth; all[i].classList.add("flash");
+      setTimeout(() => all[i].classList.remove("flash"), 1500);
+      return;
+    }
+  }
+  const old = msgEl.querySelector(".note"); if (old) old.remove();
+  const note = el("div", { class: "note meta amber" }, `No earlier message from ${name} loaded here.`);
+  msgEl.append(note);
+  setTimeout(() => note.remove(), 3000);
 }
 
 // ---------------------------------------------------------------- main
@@ -183,7 +247,10 @@ async function buildMain(main) {
   let qs, title;
   if (sel.channel) { qs = "channel=" + encodeURIComponent(sel.channel); title = sel.channel; }
   else if (sel.ident) { qs = `ident=${encodeURIComponent(sel.ident)}&peer=${encodeURIComponent(sel.peer)}`; title = `${sel.ident} <- ${sel.peer}`; }
-  else { qs = "q=" + encodeURIComponent(sel.q || ""); title = "Search: " + (sel.q || ""); }
+  else {
+    qs = "q=" + encodeURIComponent(sel.q || "") + (sel.mine ? "&mentions=1" : "");
+    title = (sel.mine ? "Mentions of me" + (sel.q ? ": " : "") : "Search: ") + (sel.q || "");
+  }
   $("title").textContent = title;
   const msgs = (await api("/api/messages?limit=200&" + qs)).reverse();
   const tl = el("div", { class: "timeline", tabindex: "0", "aria-label": "Messages", role: "log" });
@@ -191,10 +258,11 @@ async function buildMain(main) {
   for (const m of msgs) {
     const where = sel.q ? (m.channel || `${m.ident} <-> ${m.peer_key}`) + " | " : "";
     const who = m.type === "out" ? `${m.sender} (sent from hub)` : (m.sender || "?");
-    tl.append(el("div", { class: "msg box" + (m.type === "out" ? " out" : "") },
+    const row = el("div", { class: "msg box" + (m.type === "out" ? " out" : ""), "data-sender": m.sender || "" },
       el("div", { class: "meta" }, el("span", { class: "who" }, who), "  ", where, when(m.ts || m.received)),
-      el("div", { class: "text" }, m.text),
-      seenText(m)));
+      mentionText(m.text || "", (name) => jumpToSender(name, row)),
+      seenText(m));
+    tl.append(row);
   }
   main.append(tl);
   if (!sel.q) main.append(composer(sel));
@@ -783,7 +851,7 @@ document.addEventListener("keydown", (e) => {
 async function boot() {
   S.icons = await fetch("/static/pixel_icons.json").then((r) => r.json()).catch(() => ({}));
   paintIcons(document);
-  const me = await api("/api/me"); S.csrf = me.csrf;
+  const me = await api("/api/me"); S.csrf = me.csrf; S.myNames = me.my_names || [];
   S.nodes = await api("/api/nodes");
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => setView(t.dataset.view)));
   $("logout").addEventListener("click", async () => { await api("/logout", { method: "POST", body: "{}" }); location.href = "/login"; });

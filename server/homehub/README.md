@@ -32,6 +32,16 @@ Memory use is about 30 MB.
   one of the identities listed for that node. When the node refuses, the
   UI shows its answer, for example `403: channel not in api channels` or
   `429: rate limited`.
+- Mentions in the MeshCore format, `@[Name]`, show as `@Name` in the
+  accent colour; mentions of your own names have an accent background.
+  Clicking one scrolls to that sender's previous message in the same
+  channel or DM and outlines it briefly (or says none is loaded). The
+  search view has a "Mentions of me" checkbox
+  (`GET /api/messages?mentions=1`, combinable with `q`): it lists
+  messages that mention any name in `my_names` (comma-separated, in
+  `[server]`), any node's `identities`, or a node section name.
+  Names are matched without regard to case; an `@[` with no `]` is
+  plain text.
 - Messages older than `retention_days` are deleted every hour.
 - With `log nodes on`, home nodes also push the nodes they hear (see
   [Heard nodes](#heard-nodes)).
