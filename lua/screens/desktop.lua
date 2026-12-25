@@ -9,7 +9,9 @@ local dl      = require("ezui.dl")
 
 -- Fullscreen: the desktop draws its own top bar (node name on the left)
 -- over the wallpaper.
-local Desktop = { title = "Desktop", fullscreen = true }
+-- dark_surface: the wallpapers are dark, so the Desktop draws in the dark
+-- palette under the light theme too (see theme.with_palette).
+local Desktop = { title = "Desktop", fullscreen = true, dark_surface = true }
 
 -- Screen geometry
 local W, H = 320, 240

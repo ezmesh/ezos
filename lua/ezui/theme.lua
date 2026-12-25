@@ -37,13 +37,20 @@ local function dark_palette()
 end
 
 -- Light is not part of the design boards; it keeps the same token set
--- with inverted surfaces and uses the accent's deep shade as the accent
--- so it reads on white.
+-- with inverted surfaces and uses a per-preset light shade as the accent
+-- so it reads on white (see ACCENT_PRESETS). On light surfaces the fill
+-- steps between INK, S1 and S2 are too small to separate a bubble or a
+-- tab from what is under it, so light also defines EDGE: a 1 px outline
+-- (>= 3:1 on INK and S1) that widgets draw around those surfaces. Dark
+-- has no EDGE and keeps the design's borderless look.
+-- Every text token reaches 4.5:1 on INK, S1 and S2; tools/tests/
+-- theme_contrast.lua enforces the ratios.
 local function light_palette()
-    local INK, S1, S2, LINE = c565(0xF4F7F6), c565(0xFFFFFF), c565(0xE3EAE7), c565(0xC9D4D0)
+    local INK, S1, S2, LINE = c565(0xF4F7F6), c565(0xFFFFFF), c565(0xDDE5E2), c565(0x7F8E89)
     local TEXT, MUTED = c565(0x1A2428), c565(0x4A5A56)
-    local AMBER, RED = c565(0xA8650A), c565(0xC0392B)
+    local AMBER, RED = c565(0x8F5500), c565(0xB02E22)
     return {
+        EDGE = LINE,
         INK = INK, S1 = S1, S2 = S2, LINE = LINE, MUTED = MUTED,
         AMBER = AMBER, RED = RED,
         BG = INK, SURFACE = S1, SURFACE_ALT = S2, BORDER = LINE,
@@ -101,6 +108,9 @@ local MAP_PALETTES = {
         label_halo  = 0xFFFF,  -- White halo
         label_water = 0x18C3,  -- Dark navy on light water
         label_park  = 0x1A40,  -- Dark green on light park
+        -- City names use a font with 1 px strokes; thin dark ink inside
+        -- a white halo looks hollow, so map_view doubles it (issue #520).
+        label_bold_cities = true,
     },
     dark = {
         tiles = {
@@ -129,15 +139,17 @@ end
 
 -- Accent presets (Display > Accent): accent, deep shade and the ink drawn
 -- on top of the accent, 24-bit as on the Accents board. All are >= 8.9:1
--- on INK and their ink >= 8.4:1 on the accent. `color` is the RGB565 value
--- stored in the accent_color pref (0 = Mint, the default).
+-- on INK and their ink >= 8.4:1 on the accent. `light` is the accent used
+-- by the light theme: the deep shade darkened until it reaches 4.5:1 on
+-- the light S2 surface, so white text on it passes too. `color` is the
+-- RGB565 value stored in the accent_color pref (0 = Mint, the default).
 theme.ACCENT_PRESETS = {
-    { name = "Mint",   hex = 0x7FE3C4, deep = 0x1F8A7A, ink = 0x05231D },
-    { name = "Sky",    hex = 0x82C8FF, deep = 0x1F6FA8, ink = 0x04182A },
-    { name = "Iris",   hex = 0xABA6FF, deep = 0x5148C2, ink = 0x120F33 },
-    { name = "Orchid", hex = 0xE7A3F7, deep = 0x8A3FA3, ink = 0x2A0B33 },
-    { name = "Lime",   hex = 0xC2E870, deep = 0x5E8A1F, ink = 0x1A2605 },
-    { name = "Frost",  hex = 0xD3E1E8, deep = 0x5F7480, ink = 0x111A1F },
+    { name = "Mint",   hex = 0x7FE3C4, deep = 0x1F8A7A, ink = 0x05231D, light = 0x1A7366 },
+    { name = "Sky",    hex = 0x82C8FF, deep = 0x1F6FA8, ink = 0x04182A, light = 0x1D6AA1 },
+    { name = "Iris",   hex = 0xABA6FF, deep = 0x5148C2, ink = 0x120F33, light = 0x5148C2 },
+    { name = "Orchid", hex = 0xE7A3F7, deep = 0x8A3FA3, ink = 0x2A0B33, light = 0x8A3FA3 },
+    { name = "Lime",   hex = 0xC2E870, deep = 0x5E8A1F, ink = 0x1A2605, light = 0x4B6E18 },
+    { name = "Frost",  hex = 0xD3E1E8, deep = 0x5F7480, ink = 0x111A1F, light = 0x536670 },
 }
 for _, p in ipairs(theme.ACCENT_PRESETS) do p.color = c565(p.hex) end
 
@@ -197,10 +209,18 @@ end
 --- legacy token that used to be blue/mint.
 --- @function apply_accent(color)
 function theme.apply_accent(color)
-    local acc, deep, ink = theme.accent_triple(color)
+    local acc, deep, ink, preset = theme.accent_triple(color)
     if theme.name == "light" then
-        -- Light surfaces need the deep shade as the visible accent.
-        acc, ink = deep, 0xFFFF
+        -- Light surfaces need a dark shade as the visible accent: the
+        -- preset's `light` value, or for a custom colour its deep shade
+        -- darkened to 4.5:1 on S2 (the darkest light surface). White
+        -- text on it then clears 4.5:1 as well.
+        if preset then
+            acc = c565(preset.light)
+        else
+            acc = theme.ensure_contrast(deep, palette.S2, 4.5)
+        end
+        deep, ink = acc, 0xFFFF
     end
     palette.ACCENT      = acc
     palette.ACCENT_DEEP = deep
@@ -294,7 +314,10 @@ end
 --- @function ensure_contrast(fg, bg, ratio)
 function theme.ensure_contrast(fg, bg, ratio)
     if theme.contrast(fg, bg) >= ratio then return fg end
-    local toward_white = luminance(bg) < 0.5
+    -- Head for whichever extreme contrasts more with bg. A plain
+    -- luminance < 0.5 cut sends mid tones (e.g. a grey accent behind its
+    -- ink) toward white, where 7:1 is out of reach.
+    local toward_white = theme.contrast(0xFFFF, bg) > theme.contrast(0x0000, bg)
     for i = 1, 10 do
         local c = blend(fg, toward_white, i / 10)
         if theme.contrast(c, bg) >= ratio then return c end
@@ -334,12 +357,21 @@ local function apply_high_contrast()
     end
 end
 
+-- Palettes resolved by theme.with_palette, keyed by name. Cleared on
+-- every theme.init because they depend on the accent and accessibility
+-- prefs.
+local resolved_cache = {}
+
 --- Initialize with a palette name
 --- @function init(name)
 function theme.init(name)
+    resolved_cache = {}
     name = name or "dark"
     local p = palettes[name]
     if not p then p = palettes.dark end
+    -- Clear first: tokens only one palette defines (EDGE) must not leak
+    -- into the next.
+    for k in pairs(palette) do palette[k] = nil end
     for k, v in pairs(p) do palette[k] = v end
     theme.name = name
     -- Apply saved accent color. Coerce via tonumber so a garbage
@@ -349,6 +381,38 @@ function theme.init(name)
     theme.hi_contrast  = pref_on("hi_contrast")
     theme.focus_strong = pref_on("focus_strong")
     if theme.hi_contrast then apply_high_contrast() end
+end
+
+--- Run fn(...) with another built-in palette active, then restore the
+--- current one. The Desktop uses this to draw in the dark palette under
+--- the light theme, because its wallpapers (contour field, photos) are
+--- dark and light-theme text would not read on them. The palette is
+--- resolved once (accent and high contrast included) and cached until
+--- the next theme.init. Errors from fn are re-raised after restoring.
+--- @function with_palette(name, fn, ...)
+function theme.with_palette(name, fn, ...)
+    if name == theme.name or not palettes[name] then return fn(...) end
+    local saved = {}
+    for k, v in pairs(palette) do saved[k] = v end
+    local saved_name = theme.name
+    local alt = resolved_cache[name]
+    if not alt then
+        local cache = resolved_cache
+        theme.init(name)
+        alt = {}
+        for k, v in pairs(palette) do alt[k] = v end
+        resolved_cache = cache
+        resolved_cache[name] = alt
+    end
+    for k in pairs(palette) do palette[k] = nil end
+    for k, v in pairs(alt) do palette[k] = v end
+    theme.name = name
+    local res = table.pack(pcall(fn, ...))
+    for k in pairs(palette) do palette[k] = nil end
+    for k, v in pairs(saved) do palette[k] = v end
+    theme.name = saved_name
+    if not res[1] then error(res[2], 0) end
+    return table.unpack(res, 2, res.n)
 end
 
 --- Get a color by semantic name

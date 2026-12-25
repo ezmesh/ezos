@@ -244,6 +244,20 @@ function dl.ring(d, x, y, w, h, r, color, fill, t)
     end
 end
 
+--- Fill a surface (bubble, tab, card) that must stand apart from what is
+--- under it. Themes that define an EDGE token (light) get a 1 px EDGE
+--- outline, because their surface fills are too close in luminance to
+--- separate on their own; themes without one (dark) get a plain box.
+--- @function surface(d, x, y, w, h, r, fill)
+function dl.surface(d, x, y, w, h, r, fill)
+    local edge = theme.colors().EDGE
+    if edge then
+        dl.ring(d, x, y, w, h, r, edge, fill, 1)
+    else
+        dl.box(d, x, y, w, h, r, fill)
+    end
+end
+
 --- The one focus style: raised fill (S2) plus a 2 px accent ring.
 --- @function focus_box(d, x, y, w, h, r)
 function dl.focus_box(d, x, y, w, h, r)
