@@ -266,6 +266,9 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    # Signing keys and the release push key live in the 'release'
+    # environment, which only main and test may deploy to.
+    environment: release
     permissions:
       contents: write
     env:
