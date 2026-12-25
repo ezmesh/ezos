@@ -39,14 +39,13 @@ function Spam:build(state)
     local cfg = svc.config()
     local content = {}
     local function label(t)
-        content[#content + 1] = ui.padding({ 8, 8, 2, 8 }, ui.text_widget(t, { color = "ACCENT", font = "ark12" }))
+        content[#content + 1] = ui.section(t)
     end
     local function note(t)
-        content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-            ui.text_widget(t, { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+        content[#content + 1] = ui.setting_help(t)
     end
     local function dropdown(labels, idx, fn)
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 }, ui.dropdown(labels, {
+        content[#content + 1] = ui.setting_row(ui.dropdown(labels, {
             value = idx,
             on_change = function(i) fn(i); self:set_state({}) end,
         }))
@@ -67,9 +66,8 @@ function Spam:build(state)
             "and contacts. Channel messages hide their sender; First relay checks " ..
             "the first repeater instead.")
         if svc.allow_list_empty_warning() then
-            content[#content + 1] = ui.padding({ 2, 8, 6, 8 }, ui.text_widget(
-                "Allow list is empty: only contacts are relayed.",
-                { wrap = true, color = "AMBER", font = "ark10" }))
+            content[#content + 1] = ui.setting_status(
+                "Allow list is empty: only contacts are relayed.", "AMBER")
         end
         content[#content + 1] = ui.list_item({
             title = "Add all contacts",
@@ -96,7 +94,7 @@ function Spam:build(state)
         local v = SRC[i]
         svc.set({ src_burst = v, src_per_min = v > 0 and v or cfg.src_per_min })
     end)
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 }, ui.toggle("Drop malformed packets", cfg.malformed, {
+    content[#content + 1] = ui.setting_row(ui.toggle("Drop malformed packets", cfg.malformed, {
         on_change = function(v) svc.set({ malformed = v }); self:set_state({}) end,
     }))
 

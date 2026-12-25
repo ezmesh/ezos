@@ -78,34 +78,32 @@ function Bluetooth:on_exit()
 end
 
 local function heading(text)
-    return ui.padding({ 10, 8, 4, 8 }, ui.text_widget(text, { color = "ACCENT", font = "ark12" }))
+    return ui.section(text)
 end
 
 local function note(text, color)
-    return ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(text, { wrap = true, color = color or "TEXT_MUTED", font = "ark12" }))
+    return ui.setting_status(text, color)
 end
 
 function Bluetooth:build(state)
     local st = state.status
     local c = {}
 
-    c[#c + 1] = ui.padding({ 4, 6, 2, 6 },
-        ui.toggle("Bluetooth (MeshCore app)", state.on, {
-            on_change = function(val)
-                local ok, err = svc.set_enabled(val)
-                if ok and val then ez.ble.pair_window(PAIR_WINDOW_S) end
-                local msg = nil
-                if not ok and err == "restart" then
-                    msg = "Restart to turn Bluetooth on."
-                elseif not ok and err == "memory" then
-                    msg = "Not enough memory. Restart, or turn WiFi off, and try again."
-                elseif not ok then
-                    msg = "Not started: " .. tostring(err)
-                end
-                self:_refresh({ message = msg })
-            end,
-        }))
+    c[#c + 1] = ui.setting_row(ui.toggle("Bluetooth (MeshCore app)", state.on, {
+        on_change = function(val)
+            local ok, err = svc.set_enabled(val)
+            if ok and val then ez.ble.pair_window(PAIR_WINDOW_S) end
+            local msg = nil
+            if not ok and err == "restart" then
+                msg = "Restart to turn Bluetooth on."
+            elseif not ok and err == "memory" then
+                msg = "Not enough memory. Restart, or turn WiFi off, and try again."
+            elseif not ok then
+                msg = "Not started: " .. tostring(err)
+            end
+            self:_refresh({ message = msg })
+        end,
+    }))
 
     if state.need_restart then
         c[#c + 1] = note("Bluetooth memory is only reserved at boot. Restart to turn it on.")
@@ -120,8 +118,7 @@ function Bluetooth:build(state)
     if st.enabled and (st.pair_window_s or 0) > 0 then
         c[#c + 1] = heading("Pairing open (" .. st.pair_window_s .. " s)")
         if st.passkey and st.state ~= "secured" then
-            c[#c + 1] = ui.padding({ 2, 8, 6, 8 },
-                ui.text_widget(st.passkey, { color = "TEXT", font = "ark16" }))
+            c[#c + 1] = ui.setting_status(st.passkey, "TEXT", { font = "ark16" })
             c[#c + 1] = note("Enter this code in the MeshCore app. Each attempt gets a new code.")
         else
             c[#c + 1] = note("In the MeshCore app, connect to \"MeshCore-"

@@ -173,7 +173,7 @@ function Accent:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Accent", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, {
-            ui.section_label("Presets"),
+            ui.section("Presets"),
             strip,
             ui.list_item({
                 title = "Custom colour",
@@ -198,7 +198,7 @@ function Accent:build(state)
                     })))
                 end,
             }),
-            ui.section_label("Preview"),
+            ui.section("Preview"),
             { type = "accent_preview" },
         })),
         { type = "dl_hint_bar", hints = HINTS },
