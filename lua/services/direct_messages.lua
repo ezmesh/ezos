@@ -923,11 +923,8 @@ local function handle_meta(peer_hex, sender_name, text)
                         -- bubble stored before this fix landed.
                         local ts = math.floor((m.wire_ts and m.wire_ts > 0
                             and m.wire_ts) or m.timestamp or 0)
-                        if ts < 0 then ts = ts + 0x100000000 end
-                        local tsb = string.char(ts & 0xFF,
-                            (ts >> 8) & 0xFF,
-                            (ts >> 16) & 0xFF,
-                            (ts >> 24) & 0xFF)
+                        -- Low 32 bits as on the wire (see compute_msg_hash).
+                        local tsb = string.pack("<I4", ts & 0xFFFFFFFF)
                         local d = ez.crypto.sha256(
                             self_pk .. tsb .. (m.text or ""))
                         if d and d:sub(1, 4) == share.msg_hash then
@@ -1579,9 +1576,10 @@ local function maybe_send_read_receipts(pub_key_hex)
         local pk = ez.crypto.hex_to_bytes(sender_pub_hex)
         if not pk or #pk ~= 32 then return nil end
         local ts = math.floor(timestamp or 0)
-        if ts < 0 then ts = ts + 0x100000000 end
-        local ts_bytes = string.char(ts & 0xFF, (ts >> 8) & 0xFF,
-                                     (ts >> 16) & 0xFF, (ts >> 24) & 0xFF)
+        -- Low 32 bits: `& 0xFFFFFFFF` is a no-op on the device's 32-bit
+        -- integers and masks on 64-bit host Lua (0x100000000 wraps to 0
+        -- on the device, so the old `ts + 0x100000000` did nothing).
+        local ts_bytes = string.pack("<I4", ts & 0xFFFFFFFF)
         local digest = ez.crypto.sha256(pk .. ts_bytes .. (text or ""))
         return digest and digest:sub(1, 4) or nil
     end

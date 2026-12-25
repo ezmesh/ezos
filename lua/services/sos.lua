@@ -117,7 +117,9 @@ end
 function M.tick()
     if not active then return end
     local now = ez.system.millis()
-    local dt = (now - previous) % 4294967296
+    -- Integer mask, not `% 4294967296`: that literal is a single-precision
+    -- float on the device and made dt an inexact float.
+    local dt = (now - previous) & 0xFFFFFFFF
     remaining = remaining - dt
     elapsed_ms = elapsed_ms + dt
     previous = now

@@ -21,7 +21,8 @@ s.receive({sender_key=key,text=sent[2]});assert(#alerts==1 and alerts[1].sticky 
 s.receive({sender_key='unknown',text=sent[2]});assert(#alerts==1)
 s.receive({sender_key=key,is_self=true,text=sent[2]});assert(#alerts==1)
 s.receive({sender_key=key,text='SOS/v1 999,5 age=0s help'});assert(not alerts[2].action)
-ms=4294967000;s.start();local n=#sent;ms=300000;s.tick();assert(#sent==n+1)
+-- 0xFFFFFED8 = 2^32-296: wraps to -296 on 32-bit Lua like the real millis().
+ms=0xFFFFFED8;s.start();local n=#sent;ms=300000;s.tick();assert(#sent==n+1)
 s.stop()
 assert(prefs.sos_state==nil, 'stop clears persisted state')
 

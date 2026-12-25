@@ -412,17 +412,16 @@ end
 -- exact label length from the embedded prefix, so trailing zero bytes
 -- are unambiguous.
 local function pack_i32_le(v)
-    v = v or 0
-    if v < 0 then v = v + 0x100000000 end
-    return string.char(v & 0xFF, (v >> 8) & 0xFF,
-                       (v >> 16) & 0xFF, (v >> 24) & 0xFF)
+    -- Low 32 bits as unsigned: `& 0xFFFFFFFF` is a no-op on the device's
+    -- 32-bit integers and masks on 64-bit host Lua, so negative values
+    -- and values above 2^31 both encode their two's-complement bits.
+    return string.pack("<I4", (v or 0) & 0xFFFFFFFF)
 end
 
 local function unpack_i32_le(s, o)
-    local b1, b2, b3, b4 = s:byte(o, o + 3)
-    local v = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
-    if v >= 0x80000000 then v = v - 0x100000000 end
-    return v
+    -- "<i4" is signed on both integer widths. The old `v - 0x100000000`
+    -- only worked on the device by accident (the literal wraps to 0).
+    return (string.unpack("<i4", s, o))
 end
 
 --- Build a recipient-sealed GPS share URL for hexadecimal recipient key, decimal lat/lon and optional label. Must run in a coroutine. Return URL or nil, error.
