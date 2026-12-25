@@ -233,6 +233,13 @@ function focus.handle_key(key, screen)
                 if result then return result end
             end
         end
+        -- Alt+M always reaches the global screen menu, even from a field
+        -- in edit mode (issue #490); the widget has already left edit mode.
+        if key.alt and not key.shift
+                and (key.character == "m" or key.character == "M") then
+            focus.editing = false
+            return nil
+        end
         -- ESCAPE exits edit mode
         if key.special == "ESCAPE" then
             focus.exit_edit()

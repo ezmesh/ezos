@@ -801,6 +801,23 @@ function DMConversation:handle_key(key)
         if key.special == "BACKSPACE" or key.special == "ESCAPE" then
             return "pop"
         end
+        -- Typing while a bubble (or the idle compose box) is focused
+        -- jumps back into the compose box and types the character, so
+        -- moving UP to a bubble never costs the user a keystroke
+        -- (issue #490). The compose box is the last focusable node.
+        if key.character and not key.alt and #focus_mod.chain > 0 then
+            local input = focus_mod.chain[#focus_mod.chain]
+            if input.type == "text_input" then
+                focus_mod.index = #focus_mod.chain
+                focus_mod._update_marks()
+                focus_mod.enter_edit()
+                input._cursor = #(input.value or "")
+                local handler = require("ezui.node").handler("text_input")
+                handler.on_key(input, key)
+                require("ezui.screen").invalidate()
+                return "handled"
+            end
+        end
     end
     return nil
 end

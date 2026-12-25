@@ -7,6 +7,10 @@ local text_util = require("ezui.text")
 local focus_mod = require("ezui.focus")
 local async = require("ezui.async")
 
+-- A BACKSPACE arriving within this many ms of the previous one on the
+-- same text_input is treated as keyboard auto-repeat (see on_key).
+local BACK_REPEAT_MS = 600
+
 -- Lazy UI-sound hook. ui_sounds is itself gated on a user preference; it
 -- returns nil/no-op if the toggle is off, so widgets can fire events
 -- unconditionally.
@@ -504,6 +508,21 @@ node.register("text_input", {
         if key.special == "ESCAPE" then
             focus_mod.exit_edit()
             return "handled"
+        elseif key.alt and not key.shift and (key.character == "m" or key.character == "M") then
+            -- Alt+M is the global screen-menu chord (issue #490). Leave
+            -- edit mode and return nil so focus.handle_key passes it on
+            -- to screen.handle_input, which opens the screen's menu.
+            focus_mod.exit_edit()
+            return nil
+        elseif key.special == "UP" and focus_mod.index > 1 then
+            -- Single-line field: UP has no line to move to, so leave edit
+            -- mode and move focus to the previous node (in chat, the
+            -- newest message bubble). Without this a screen that opens
+            -- in edit mode traps keyboard navigation (issue #490).
+            focus_mod.exit_edit()
+            focus_mod.prev()
+            invalidate()
+            return "handled"
         elseif key.special == "ENTER" and key.alt and (n.password or n.mask) then
             -- Alt+Enter toggles reveal on secret fields. Not an Alt+letter
             -- chord: Alt+letter types digits/punctuation, which a
@@ -516,12 +535,23 @@ node.register("text_input", {
             if n.on_submit then n.on_submit(val) end
             return "handled"
         elseif key.special == "BACKSPACE" then
+            -- Key events carry no repeat flag, so infer auto-repeat from
+            -- timing: a BACKSPACE that arrives within BACK_REPEAT_MS of
+            -- the previous one on this field is part of a held key.
+            -- Only a fresh press on an empty field counts as "back", so
+            -- holding Back to erase a message stops at the empty field
+            -- instead of closing the screen (issue #487).
+            local now = ez.system.millis() or 0
+            local last = n._last_bs_ms
+            n._last_bs_ms = now
+            local repeating = last and (now - last) < BACK_REPEAT_MS
             if cursor > 0 then
                 n.value = val:sub(1, cursor - 1) .. val:sub(cursor + 1)
                 n._cursor = cursor - 1
                 if n.on_change then n.on_change(n.value) end
                 return "handled"
             end
+            if repeating then return "handled" end
             -- Empty input: let the caller treat this as "back / cancel"
             -- so screens that auto-enter edit mode still have a keyboard
             -- exit path (the T-Deck has no Esc key).

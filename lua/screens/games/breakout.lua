@@ -468,7 +468,7 @@ function Breakout:update()
 end
 
 function Breakout:handle_key(key)
-    if key.character == "q" or key.special == "ESCAPE" then
+    if key.character == "q" or (key.special == "ESCAPE" or key.special == "BACKSPACE") then
         return "pop"
     end
 

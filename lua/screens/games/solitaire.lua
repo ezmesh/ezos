@@ -1,5 +1,5 @@
 -- Solitaire: Klondike solitaire card game
--- Arrows to move cursor, Enter to select/place/draw, Escape to cancel, R to restart, Q to quit.
+-- Arrows to move cursor, Enter to select/place/draw, Back to cancel (or quit when nothing is selected), R to restart, Q to quit.
 
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
@@ -604,7 +604,7 @@ if not node_mod.handler("solitaire_view") then
             else
                 local hint
                 if selection then
-                    hint = "Enter:place  Esc:cancel"
+                    hint = "Enter:place  Back:cancel"
                 else
                     hint = "Enter:sel  A:auto  R:new"
                 end
@@ -682,7 +682,7 @@ end
 function Solitaire:handle_key(key)
     -- Quit with 'q' or Escape when nothing is selected
     if key.character == "q" then return "pop" end
-    if key.special == "ESCAPE" then
+    if (key.special == "ESCAPE" or key.special == "BACKSPACE") then
         if selection then
             selection = nil
             return "handled"

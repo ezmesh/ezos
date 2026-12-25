@@ -290,7 +290,7 @@ end
 
 
 function Minesweeper:handle_key(key)
-    if key.character == "q" or key.special == "ESCAPE" then return "pop" end
+    if key.character == "q" or (key.special == "ESCAPE" or key.special == "BACKSPACE") then return "pop" end
     if key.character == "r" then
         init_grid()
         return "handled"
