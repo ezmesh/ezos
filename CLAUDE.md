@@ -1353,6 +1353,16 @@ entry and releases the callback ref, and a subscriber removed during
 delivery does not get the message being delivered. Timers compare
 deadlines with signed differences, so they survive the millis() wrap.
 
+### Host tests (`tools/tests/`)
+
+`sh tools/tests/run_all.sh` discovers and runs every host test:
+`*.lua` on `tools/bin/lua32` (the firmware's `LUA_32BITS` build) and
+`lua5.4`, `*/run.sh`, `*.py` and `*.cpp`. CI runs it in pr-build.yml's
+"Host tests" step, so a new test needs no workflow edit. Anything that
+can't run there goes in the runner's `SKIP` list with a reason; an
+unrecognised file or directory fails the run. `remote_lua_stack.py`
+needs `LUA_SRC` (the Esp32Lua sources); `ALLOW_MISSING=1` skips it locally.
+
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
 `ez.debug.*` (AsyncIO queue stats, SD remount, heap snapshots, last
