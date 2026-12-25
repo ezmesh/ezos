@@ -85,6 +85,7 @@ class EzRemote:
                                           key_path=key_path or wifi.DEFAULT_KEY)
         else:
             self.ser = serial.Serial(port, baudrate, timeout=timeout)
+        self.framed = isinstance(self.ser, serial.Serial)
         # Flush any pending data
         self.ser.reset_input_buffer()
         self.ser.reset_output_buffer()
@@ -94,8 +95,30 @@ class EzRemote:
         if self.ser and self.ser.is_open:
             self.ser.close()
 
+    # Framed responses (issue #460). A request whose command byte has
+    # FRAMED_BIT set is answered as
+    #   [0xEB 0x90][STATUS:1][LEN:4 LE][DATA:LEN][CRC16:2 LE]
+    # where the CRC is CRC-16/CCITT-FALSE over STATUS..DATA. Log lines
+    # and other serial noise can then never be mistaken for a response.
+    # Firmware without framing answers "Unknown command" in the legacy
+    # format; the tool then drops back to legacy framing and resends.
+    # Only used on USB serial: the WiFi transport has its own framing.
+    FRAMED_BIT = 0x80
+    FRAME_MAGIC = b'\xEB\x90'
+    _LEGACY_UNKNOWN = b'\x01\x0f\x00\x00\x00Unknown command'
+
+    # Largest request payload the device accepts (RequestParser::PAYLOAD_CAP).
+    PAYLOAD_CAP = 16384
+
     def send_command(self, cmd, payload=b''):
         """Send a command with optional payload."""
+        if len(payload) > self.PAYLOAD_CAP:
+            raise ValueError(
+                f"payload of {len(payload)} bytes exceeds the device limit of "
+                f"{self.PAYLOAD_CAP}")
+        self._last_request = (cmd, payload)
+        if getattr(self, 'framed', False):
+            cmd |= self.FRAMED_BIT
         # Clear any pending input (log output, noise) that could corrupt response parsing
         self.ser.reset_input_buffer()
         header = struct.pack('<BH', cmd, len(payload))
@@ -112,8 +135,60 @@ class EzRemote:
             self.ser.write(data)
             self.ser.flush()
 
+    def _read_exact(self, n, what):
+        data = bytearray()
+        while len(data) < n:
+            chunk = self.ser.read(min(n - len(data), 4096))
+            if not chunk:
+                raise TimeoutError(f"Timeout reading {what} (got {len(data)}/{n})")
+            data.extend(chunk)
+        return bytes(data)
+
+    def _read_framed(self, max_payload):
+        """Scan for a framed response; returns (status, data) or None when
+        the device answered in legacy format that it does not know framing."""
+        import binascii
+        MAX_NOISE = 256 * 1024
+        window = bytearray()
+        prev = None
+        for _ in range(MAX_NOISE):
+            b = self.ser.read(1)
+            if not b:
+                raise TimeoutError("Timeout waiting for response")
+            if prev == 0xEB and b[0] == 0x90:
+                head = self._read_exact(5, "response header")
+                status = head[0]
+                length = struct.unpack('<I', head[1:])[0]
+                if status in (0x00, 0x01) and length <= max_payload:
+                    data = self._read_exact(length, "payload")
+                    crc = struct.unpack('<H', self._read_exact(2, "CRC"))[0]
+                    if binascii.crc_hqx(head + data, 0xFFFF) != crc:
+                        raise IOError("response CRC mismatch")
+                    return status, data
+                prev = None
+                continue
+            prev = b[0]
+            window += b
+            if len(window) > len(self._LEGACY_UNKNOWN):
+                del window[0]
+            if bytes(window) == self._LEGACY_UNKNOWN:
+                return None
+        raise TimeoutError("No framed response found")
+
     def read_response(self, max_payload=512 * 1024):
-        """Read response from T-Deck, skipping non-protocol serial noise.
+        """Read the response to the last command (framed or legacy)."""
+        if getattr(self, 'framed', False):
+            r = self._read_framed(max_payload)
+            if r is not None:
+                return r
+            # Older firmware: switch to legacy framing and resend.
+            self.framed = False
+            cmd, payload = self._last_request
+            self.send_command(cmd, payload)
+        return self._read_legacy(max_payload)
+
+    def _read_legacy(self, max_payload=512 * 1024):
+        """Read a legacy response, skipping non-protocol serial noise.
 
         Protocol: [STATUS:1][LEN:4 little-endian][DATA:LEN]
 
@@ -330,6 +405,13 @@ class EzRemote:
         path_bytes = device_path.encode('utf-8')
         if isinstance(data, str):
             data = data.encode('utf-8')
+        # One request carries at most PAYLOAD_CAP bytes; larger files go
+        # out as a WRITE_FILE for the first part and WRITE_AT for the rest.
+        first = self.PAYLOAD_CAP - 2 - len(path_bytes)
+        if len(data) > first:
+            written = self.file_write(device_path, data[:first])
+            written += self.write_at(device_path, first, data[first:])
+            return written
         payload = struct.pack('<H', len(path_bytes)) + path_bytes + data
         old_timeout = self.ser.timeout
         self.ser.timeout = max(old_timeout, 10)
@@ -373,6 +455,10 @@ class EzRemote:
         path_bytes = device_path.encode('utf-8')
         if isinstance(data, str):
             data = data.encode('utf-8')
+        step = self.PAYLOAD_CAP - 2 - len(path_bytes) - 4
+        if len(data) > step:
+            return sum(self.write_at(device_path, offset + i, data[i:i + step])
+                       for i in range(0, len(data), step))
         payload = (struct.pack('<H', len(path_bytes)) + path_bytes +
                    struct.pack('<I', offset) + data)
         old_timeout = self.ser.timeout

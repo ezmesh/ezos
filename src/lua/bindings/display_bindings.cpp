@@ -1520,9 +1520,13 @@ LUA_FUNCTION(l_display_draw_bitmap) {
     size_t dataLen;
     const char* data = luaL_checklstring(L, 5, &dataLen);
 
-    size_t expectedLen = width * height * 2;  // 2 bytes per pixel for RGB565
-    if (dataLen < expectedLen) {
-        return luaL_error(L, "bitmap data too short: got %d, expected %d", dataLen, expectedLen);
+    // Non-positive sizes draw nothing. The size is computed in 64 bits so
+    // huge width/height values cannot wrap into a small expected length.
+    if (width <= 0 || height <= 0) return 0;
+    uint64_t expectedLen = uint64_t(width) * uint64_t(height) * 2;  // RGB565
+    if (uint64_t(dataLen) < expectedLen) {
+        return luaL_error(L, "bitmap data too short: got %f, expected %f",
+                          (double)dataLen, (double)expectedLen);
     }
 
     if (display && width > 0 && height > 0) {
@@ -1559,9 +1563,13 @@ LUA_FUNCTION(l_display_draw_bitmap_transparent) {
     const char* data = luaL_checklstring(L, 5, &dataLen);
     uint16_t transparentColor = luaL_checkinteger(L, 6);
 
-    size_t expectedLen = width * height * 2;
-    if (dataLen < expectedLen) {
-        return luaL_error(L, "bitmap data too short: got %d, expected %d", dataLen, expectedLen);
+    // Non-positive sizes draw nothing. The size is computed in 64 bits so
+    // huge width/height values cannot wrap into a small expected length.
+    if (width <= 0 || height <= 0) return 0;
+    uint64_t expectedLen = uint64_t(width) * uint64_t(height) * 2;  // RGB565
+    if (uint64_t(dataLen) < expectedLen) {
+        return luaL_error(L, "bitmap data too short: got %f, expected %f",
+                          (double)dataLen, (double)expectedLen);
     }
 
     if (display && width > 0 && height > 0) {

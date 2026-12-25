@@ -8,7 +8,7 @@ local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 
-local Viewer = { title = "View" }
+local Viewer = { title = "Image" }
 
 -- Screen dimensions
 local SW, SH = theme.SCREEN_W, theme.SCREEN_H

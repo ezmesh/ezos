@@ -1426,6 +1426,15 @@ python ez_remote.py /dev/ttyACM0 -e \
 - Response: `[STATUS:1][LEN:4 LE][DATA:LEN]` -- 4-byte length to fit
   screenshot BMPs (~225 KiB at 320x240); file reads capped at
   `PAYLOAD_CAP = 16 KiB`.
+- Framed responses: a USB request whose command byte has bit 7 set
+  (`RemoteFrame::FRAMED_BIT`) is answered as `[0xEB 0x90][STATUS][LEN:4
+  LE][DATA][CRC16:2 LE]`, CRC-16/CCITT-FALSE over STATUS..DATA.
+  `ez_remote.py` uses this on serial and falls back to the legacy form
+  when older firmware answers "Unknown command". The console and WiFi
+  transport keep the legacy form.
+- Requests larger than `PAYLOAD_CAP` get one error and their body is
+  skipped. `ez_remote.py` splits large file writes into WRITE_FILE +
+  WRITE_AT requests.
 
 | Cmd | Name | Payload |
 |-----|------|---------|

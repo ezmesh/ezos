@@ -90,13 +90,21 @@ unavailable.
 
 ## Status bar
 
-The status bar at the top shows, left to right:
+The left of the top bar shows your node name (on the Desktop) or a
+back arrow and the screen title. The right side shows, from left to
+right, only what applies:
 
-- The first three hex digits of your node ID
-- The active screen title
-- Mesh signal strength
-- Battery level
-- The current time (set in Settings if it looks wrong)
+- A small square blinking: the device is busy (loading, saving).
+- A small accent square and a number: mesh nodes heard. `128+`
+  means the node list is full.
+- Wi-Fi bars: connected to Wi-Fi.
+- `lp` / `LP` in amber: battery saving (Frugal / Survival).
+- `GPS`: grey while searching for satellites (normal indoors), in the
+  accent colour once it has a position fix.
+- Battery level, with `+` while charging.
+- The current time.
+- Three dots at the far right: the screen has an actions menu (Alt+M,
+  or tap the dots).
 
 ## Powering off
 

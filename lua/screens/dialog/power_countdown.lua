@@ -74,7 +74,7 @@ function M:build(state)
                 on_press = function() finish(self, self._state.on_fire) end,
             }),
         }),
-    }), { { "enter", "choose" }, { "back", "cancel" } })
+    }), { { "enter", "select" }, { "back", "cancel" } })
 end
 
 -- Keys the focused buttons don't consume (Back, letters) cancel.

@@ -1,3 +1,4 @@
+#include "../util/fs_reserve.h"
 #include "remote_control.h"
 #include "lua_result_json.h"
 #include "../util/log.h"
@@ -212,10 +213,12 @@ void RemoteControl::pollUsb() {
         _parser.feed(byte, millis(), _payload,
             [this]() { return ensurePayload(); },
             [this](uint8_t cmd, const uint8_t* data, uint16_t len) {
+                _framed = (cmd & RemoteFrame::FRAMED_BIT) != 0;
                 processCommand(cmd, data, len);
                 if (_waitingForFrame) _frameToWifi = false;
             },
             [this](const char* message, uint16_t len) {
+                _framed = (_parser.cmd() & RemoteFrame::FRAMED_BIT) != 0;
                 sendResponse(RemoteStatus::ERROR, reinterpret_cast<const uint8_t*>(message), len);
             });
     }
@@ -238,6 +241,7 @@ bool RemoteControl::commandsLocked() {
 }
 
 void RemoteControl::processCommand(uint8_t cmd, const uint8_t* payload, uint16_t len) {
+    cmd &= static_cast<uint8_t>(~RemoteFrame::FRAMED_BIT);
     if (cmd != RemoteCmd::PING && cmd != RemoteCmd::SCREEN_INFO &&
         cmd != RemoteCmd::UNLOCK && commandsLocked()) {
         static const char kLocked[] = "Locked: unlock first";
@@ -329,6 +333,16 @@ static bool writeFully(const uint8_t* data, size_t len, uint32_t deadlineMs = 20
     return true;
 }
 
+// CRC-16/CCITT-FALSE update (poly 0x1021), used for framed responses.
+static uint16_t crc16Ccitt(uint16_t crc, const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint16_t)data[i] << 8;
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+    }
+    return crc;
+}
+
 void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t len) {
     if (_toWifi) {
         WifiRemote::instance().queueResponse(status, data, len);
@@ -338,6 +352,10 @@ void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t l
     // tasks can't be spliced between the header and the payload.
     SerialLockGuard lock;
 
+    if (_framed) {
+        static const uint8_t magic[2] = { RemoteFrame::MAGIC0, RemoteFrame::MAGIC1 };
+        if (!writeFully(magic, sizeof(magic))) return;
+    }
     // Response header: [STATUS:1][LEN:4] (little-endian)
     const uint8_t header[5] = {
         status,
@@ -349,7 +367,13 @@ void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t l
     if (!writeFully(header, sizeof(header))) return;
 
     if (len > 0 && data != nullptr) {
-        writeFully(data, len);
+        if (!writeFully(data, len)) return;
+    }
+    if (_framed) {
+        uint16_t crc = crc16Ccitt(0xFFFF, header, sizeof(header));
+        if (len > 0 && data != nullptr) crc = crc16Ccitt(crc, data, len);
+        const uint8_t tail[2] = { (uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8) };
+        writeFully(tail, sizeof(tail));
     }
     Serial.flush();
 }
@@ -667,7 +691,12 @@ void RemoteControl::handleFileWrite(const uint8_t* payload, uint16_t len) {
         }
     }
 
-    // Write file to LittleFS
+    // Write file to LittleFS. A full /fs would make LittleFS panic on
+    // the create/truncate, so refuse first.
+    if (!fs_reserve::littleFsHasRoom()) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Filesystem full", 15);
+        return;
+    }
     auto f = LittleFS.open(fsPath, "w");
     if (!f) {
         sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Cannot open file", 16);
@@ -758,6 +787,10 @@ void RemoteControl::handleWriteAt(const uint8_t* payload, uint16_t len) {
     const uint8_t* fileData = meta + 4;
     uint16_t dataLen = len - 2 - pathLen - 4;
 
+    if (!fs_reserve::littleFsHasRoom()) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Filesystem full", 15);
+        return;
+    }
     // Open for read+write without truncating
     auto f = LittleFS.open(fsPath, "r+");
     if (!f) {
