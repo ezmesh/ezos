@@ -10,7 +10,7 @@ local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 local dl = require("ezui.dl")
 
-local Matrix = { title = "Key Matrix" }
+local Matrix = { title = "Key matrix" }
 
 local COLS = 5
 local ROWS = 7
@@ -81,7 +81,7 @@ end
 
 function Matrix:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Key Matrix", { back = true }),
+        ui.title_bar("Key matrix", { back = true }),
         { type = "matrix_view", grow = 1 },
         ui.hint_bar({ { "back", "quit" } }),
     })

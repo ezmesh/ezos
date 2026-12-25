@@ -49,8 +49,8 @@ end
 
 local REASONS = {
     idle    = "Turned off after the idle time",
-    wifi    = "Turned off: WiFi disconnected",
-    network = "Turned off: WiFi network changed",
+    wifi    = "Turned off: Wi-Fi disconnected",
+    network = "Turned off: Wi-Fi network changed",
 }
 
 --- Subscribe to remote/pair_request and remote/changed. Call once at boot.
@@ -62,7 +62,7 @@ function M.init()
             local code = type(data) == "table" and data.code or "??????"
             require("ezui.dialog").confirm({
                 title = "Pair remote host?",
-                message = "A computer asks for remote control over WiFi. "
+                message = "A computer asks for remote control over Wi-Fi. "
                     .. "Accept only if it shows code " .. code .. ".",
                 ok_label = "Pair",
                 cancel_label = "Reject",

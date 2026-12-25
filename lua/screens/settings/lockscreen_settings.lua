@@ -111,7 +111,8 @@ function LockSettings:build(state)
     end
 
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.button("Apply", { on_press = function() self:_apply() end }))
+        ui.button(state.mode == "off" and "Turn off screen lock"
+            or (state.mode == "pin" and "Set PIN" or "Set passphrase"), { on_press = function() self:_apply() end }))
 
     content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
         ui.text_widget(
