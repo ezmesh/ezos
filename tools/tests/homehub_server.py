@@ -503,9 +503,12 @@ class HubTest(unittest.TestCase):
         ch = homehub.chattiness(st, cfg, 1, now=now + 60)
         by = {r["key"]: r for r in ch["nodes"]}
         self.assertEqual(by[KEY_A]["adverts"], 6)  # counted once across both homes
-        self.assertTrue(by[KEY_A]["chatty"])
+        # Neither home sent stats and their first report was a minute ago:
+        # too short a span for a rate.
+        self.assertEqual(by[KEY_A]["span_s"], 60)
+        self.assertIsNone(by[KEY_A]["per_hour"])
+        self.assertFalse(by[KEY_A]["chatty"])
         self.assertFalse(by[KEY_B]["chatty"])
-        self.assertEqual(ch["nodes"][0]["key"], KEY_A)
         # Noise floor for home-a in the same hour gives the margin.
         # Observations land in the hub's current hour; so does an interval
         # ending at its last second.
@@ -521,6 +524,35 @@ class HubTest(unittest.TestCase):
         self.assertEqual(look(now + 3500), -115.0)
         self.assertEqual(look(now + 100), -115.0)   # no raw row then: hourly average
         self.assertIsNone(look(now - 7200))
+
+    def test_rates_use_observed_span(self):
+        # Rates divide by the time the observing home node reported stats,
+        # not by the window (7 days) or the time since the node was first
+        # seen, and are withheld under an hour.
+        st = homehub.Store(os.path.join(self.tmp.name, "rates.db"))
+        cfg = type("C", (), {"chatty_per_hour": 2.0, "radio_mhz": 869.618})()
+        now = int(time.time()) // 3600 * 3600
+        st.ingest("home-a", [node_event(KEY_A, adv_ts=now - 3000 + i * 500) for i in range(6)])
+        st.ingest("home-b", [node_event(KEY_B, adv_ts=now - 100 + i, node="home-b") for i in range(2)])
+        # home-a: six 5-minute stats intervals = 30 minutes observed.
+        st.ingest("home-a", [stats_event(up=300 * (i + 1), ts=now + 300 * (i + 1)) for i in range(6)])
+        ch = homehub.chattiness(st, cfg, 7, now=now + 3600)
+        by = {r["key"]: r for r in ch["nodes"]}
+        self.assertEqual(by[KEY_A]["span_s"], 1800)
+        self.assertIsNone(by[KEY_A]["per_hour"])
+        self.assertFalse(by[KEY_A]["chatty"])
+        # home-b never sent stats: its span runs from its first report.
+        self.assertEqual(by[KEY_B]["span_s"], 3600)
+        self.assertEqual(by[KEY_B]["per_hour"], 2.0)
+        # Another 30 minutes of stats from home-a: a full hour observed.
+        st.ingest("home-a", [stats_event(up=2100 + 300 * i, ts=now + 1800 + 300 * (i + 1)) for i in range(6)])
+        ch = homehub.chattiness(st, cfg, 7, now=now + 3600)
+        by = {r["key"]: r for r in ch["nodes"]}
+        self.assertEqual((by[KEY_A]["span_s"], by[KEY_A]["per_hour"]), (3600, 6.0))
+        self.assertTrue(by[KEY_A]["chatty"])
+        self.assertEqual(ch["nodes"][0]["key"], KEY_A)
+        sn = homehub.stats_node(st, KEY_A, 7, now=now + 3600)
+        self.assertEqual((sn["adverts"], sn["span_s"], sn["per_hour"]), (6, 3600, 6.0))
 
     def test_stats_api(self):
         self.login()
