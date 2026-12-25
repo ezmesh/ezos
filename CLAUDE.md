@@ -2614,15 +2614,26 @@ the DM link, `;<rssi>;<snr x10>;<hops>` after the nonce in the frame.
 LAN link (phase 5, `src/home/lan_link.cpp`): home nodes sharing a secret
 (`link <secret>` on the UART) bridge packets over UDP 5001, found via
 mDNS `_ezhome._tcp`. Frame format and HMAC-SHA256 auth with replay
-window live in `src/home/link_proto.h`. New RF packets that would be
+window live in `src/home/link_proto.h`. Frame v2 (`EZHL`, version 2,
+44-byte header: type, sender id, receiver id, sender session, receiver
+session, seq, length; 16-byte HMAC tag over all of it, key label
+`ezhome-link-v2`): each boot draws an 8-byte random session (in
+`start()`, after WiFi is up) and bumps NVS `link_boot`; HELLO payload is
+`[pubkey:32][boot:4 LE][name]`. A node that doesn't know a peer's session
+sends a bootstrap HELLO (receiver fields zero), which is only answered,
+never adopted. A peer session is adopted from an addressed HELLO with a
+higher boot counter than the one adopted before (`ezlink::PeerSession`);
+data frames must name this node and its current session, and sequence
+numbers restart at 1 per session with a 64-entry window. Frames for an
+old session get an addressed HELLO back (2/s cap). All of this is RAM
+only; v1 frames are refused, so update both nodes together. New RF packets that would be
 repeated, DIRECT packets whose next hop is a peer's hash or whose path
 is empty (last hop), and our own sends go to peers; LAN packets enter `MeshCore::injectLanPacket()`,
 share the seen-table, never go back to the LAN, and their FLOOD repeat
 waits 0.8-1.6 s in a `relay::DelayedTxQueue` that drops it if the packet
 is heard over RF first (`src/mesh/relay_logic.h`). Per-peer token-bucket
 rate caps both ways. Only a HELLO moves a peer to a new address; each
-peer's highest accepted sequence number is saved to NVS `link_rp` every
-30 s and restored at boot as a replay floor. Link frame types 3/4 (`MBOX_PUT` / `MBOX_DEL`)
+v1 NVS keys `link_seq` / `link_rp` are deleted at boot. Link frame types 3/4 (`MBOX_PUT` / `MBOX_DEL`)
 share mailbox entries. Not yet: owner-signed peer keys (trust is still
 the shared secret).
 
@@ -2695,7 +2706,13 @@ the same signed `manifest.json` as the T-Deck from `rolling-<ch>` (NVS
 `kOtaSigningPubkey` (`src/ota_pubkey.cpp` is in the env's
 `build_src_filter`), and installs `home_bin_url` only when it is newer:
 same SHA = up to date, else version core, else `built_at`; anything
-else (local builds) needs `force`. A core-0 task streams the image with
+else (local builds) needs `force`. Downgrade floor: NVS `ota_floor`
+holds the newest `built_at` of a home build confirmed valid (raised at
+boot when the image is not pending verification, and on confirmation);
+a manifest whose `built_at` is older than max(floor, running build), or
+missing while a floor is set, is refused even with `force` unless
+`allow-downgrade` is given (UART, or owner admin command). Decision in
+`homeota::gate()`. A core-0 task streams the image with
 `esp_ota_write` (HTTPS with `setInsecure`, trust from the signature;
 2 KiB buffer, no PSRAM on the Heltec), resumes stalls (20 s idle) with
 HTTP Range up to 6 attempts, checks `home_sha256`, sets the boot slot
@@ -2706,7 +2723,8 @@ true so Arduino does not confirm the image, and `homeota::loop()` marks
 it valid after 60 s with the mesh up and WiFi connected (if configured),
 or rolls back after 10 min. A crash before that returns to the old slot
 via the bootloader. Triggers: UART `update [check|now [force]|channel
-main|test|auto on|off] [main|test]`, admin `update ...` (status for any
+main|test|auto on|off] [main|test]` (`now` also takes
+`allow-downgrade`), admin `update ...` (status for any
 admin, the rest owner-only; reply `fw= ch= st= pct= new= rb= auto= err=`,
 kept short for a mesh RESP), T-Deck Settings > Home node > Firmware
 update. `ota_auto = "1"` checks daily (never installs on its own). A
@@ -2724,8 +2742,8 @@ only when Tools -> Weather opens with a copy older than 1 h or on
 Refresh; at most every 5 min over LAN / 30 min over mesh unless forced;
 bus `home_feeds/changed`) and `lua/screens/tools/weather.lua`.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
-link frames, admin frames, `AdminList`, mailbox store and filter, OTA
-manifest parsing and version ordering).
+link frames and sessions, admin frames, `AdminList`, mailbox store and
+filter, OTA manifest parsing, version ordering and the downgrade floor).
 
 ## MeshCore protocol reference
 
