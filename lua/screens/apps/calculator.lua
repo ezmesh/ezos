@@ -51,13 +51,29 @@ local function fit_left(text, w)
     return ''
 end
 
+-- Fonts for the result line and the key labels per text size. The word
+-- fonts already move one rung up under Large text, but ark16 stays ark16
+-- and ark12 only reaches ark16, so the digits barely grew (issue #585).
+-- Large and Extra large switch to the Spleen 12x24 / 16x32 faces
+-- ("medium" / "large"), which ignore the text step, instead.
+local BIG_FONTS = {
+    normal = { main = { 'ark16', 'bold' }, key = { 'ark12', 'bold' } },
+    large  = { main = { 'medium' },        key = { 'medium' } },
+    xlarge = { main = { 'large' },         key = { 'medium' } },
+}
+
+local function set_big_font(role)
+    local f = (BIG_FONTS[theme.text_size] or BIG_FONTS.normal)[role]
+    theme.set_font(f[1], f[2])
+end
+
 -- Display panel: the expression (or error) small on top, the current
 -- entry or result large below it, both right-aligned.
 node.register('calculator_display', {
     measure = function(n, max_w)
         theme.set_font('ark10')
         local small = theme.font_height()
-        theme.set_font('ark16', 'bold')
+        set_big_font('main')
         return max_w, small + theme.font_height() + 14
     end,
     draw = function(n, d, x, y, w, h)
@@ -68,7 +84,7 @@ node.register('calculator_display', {
         local top = fit_left(n.top or '', w - 2 * pad)
         d.draw_text(x + w - pad - theme.text_width(top), y + 5, top,
             dl.c(n.error and 'RED' or 'MUTED'))
-        theme.set_font('ark16', 'bold')
+        set_big_font('main')
         local main = fit_left(n.main or '', w - 2 * pad)
         d.draw_text(x + w - pad - theme.text_width(main),
             y + 5 + small_h + 3, main, dl.c('TEXT'))
@@ -95,7 +111,7 @@ node.register('calculator_key', {
         if n.label == 'C' then fg = dl.c('RED')
         elseif OPERATORS[n.label] or n.label == '(' or n.label == ')'
             or n.label == '<-' then fg = dl.c('ACCENT') end
-        theme.set_font('ark12', 'bold')
+        set_big_font('key')
         local tw = theme.text_width(n.label)
         d.draw_text(x + (w - tw) // 2, y + (h - theme.font_height()) // 2, n.label, fg)
     end,

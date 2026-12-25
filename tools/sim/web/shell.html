@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ezOS simulator</title>
+<style>
+  body { margin: 0; background: #0b0f10; color: #c9d4d2; font: 14px/1.4 system-ui, sans-serif;
+         display: flex; flex-direction: column; align-items: center; padding: 24px; }
+  canvas { image-rendering: pixelated; outline: none; border: 1px solid #22302d; }
+  #status { margin: 8px 0; color: #7fe3c4; min-height: 1.4em; }
+  .help { max-width: 640px; color: #8a9995; }
+  kbd { border: 1px solid #3a4a46; border-radius: 3px; padding: 0 4px; font-size: 12px; }
+  a { color: #7fe3c4; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+<div id="status">Loading...</div>
+<div class="help">
+  Click the screen to focus it. Type normally; <kbd>Left Alt</kbd> + key is the T-Deck's alt,
+  <kbd>Backspace</kbd> is back, arrow keys are the trackball, <kbd>Enter</kbd> is the trackball
+  click, the mouse is the touch screen. Options go in the URL:
+  <code>?size=480x222&amp;zoom=2</code>, <code>?reset=1</code> wipes saved state.
+  Settings and /fs persist in this browser (IndexedDB); /sd is sample data and resets on reload.
+</div>
+<script>
+  const params = new URLSearchParams(location.search);
+  const statusEl = document.getElementById('status');
+  const args = ['--fs-dir', '/sim/idb/fs', '--sd-dir', '/sim/sd', '--nvs', '/sim/idb/nvs.txt',
+                '--data', '/sim/tmp'];
+  if (params.get('size')) args.push('--size', params.get('size'));
+  args.push('--zoom', params.get('zoom') || '2');
+  if (params.get('nosd')) args.push('--no-sd');
+
+  function copyTree(FS, from, to) {
+    try { FS.mkdir(to); } catch (e) {}
+    for (const name of FS.readdir(from)) {
+      if (name === '.' || name === '..') continue;
+      const src = from + '/' + name, dst = to + '/' + name;
+      if (FS.isDir(FS.stat(src).mode)) copyTree(FS, src, dst);
+      else FS.writeFile(dst, FS.readFile(src));
+    }
+  }
+
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    noInitialRun: true,
+    print: (t) => console.log(t),
+    printErr: (t) => console.warn(t),
+    setStatus: (t) => { statusEl.textContent = t; },
+    // Called by the simulator after it writes NVS: flush IndexedDB.
+    simSync: () => { Module.FS.syncfs(false, (err) => { if (err) console.warn('IDBFS sync', err); }); },
+    onRuntimeInitialized: () => {
+      const FS = Module.FS;
+      FS.mkdir('/sim/idb');
+      FS.mount(Module.IDBFS, {}, '/sim/idb');
+      FS.syncfs(true, (err) => {
+        if (err) console.warn('IDBFS load', err);
+        if (params.get('reset')) {
+          for (const n of FS.readdir('/sim/idb')) {
+            if (n !== '.' && n !== '..') {
+              const p = '/sim/idb/' + n;
+              if (FS.isDir(FS.stat(p).mode)) removeTree(FS, p); else FS.unlink(p);
+            }
+          }
+        }
+        let fresh = false;
+        try { FS.stat('/sim/idb/fs'); } catch (e) { fresh = true; }
+        if (fresh) copyTree(FS, '/sim/fs-seed', '/sim/idb/fs');
+        statusEl.textContent = 'Running. ' + (fresh ? 'Fresh state.' : 'Restored saved state.');
+        Module.canvas.focus();
+        Module.callMain(args);
+      });
+      // /fs writes do not go through NVS; flush them every few seconds too.
+      setInterval(Module.simSync, 5000);
+      addEventListener('beforeunload', Module.simSync);
+    },
+  };
+  function removeTree(FS, p) {
+    for (const n of FS.readdir(p)) {
+      if (n === '.' || n === '..') continue;
+      const c = p + '/' + n;
+      if (FS.isDir(FS.stat(c).mode)) removeTree(FS, c); else FS.unlink(c);
+    }
+    FS.rmdir(p);
+  }
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

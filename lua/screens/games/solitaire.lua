@@ -608,7 +608,9 @@ if not node_mod.handler("solitaire_view") then
                 else
                     hint = "Enter:sel  A:auto  R:new"
                 end
-                d.draw_text(x + floor((320 - theme.text_width(hint)) / 2), y + 232, hint, CLR_TEXT_DIM)
+                -- Bottom-aligned on the font height so Large text stays on screen (#510).
+                d.draw_text(x + floor((320 - theme.text_width(hint)) / 2),
+                    y + h - theme.font_height() - 1, hint, CLR_TEXT_DIM)
             end
         end,
     })

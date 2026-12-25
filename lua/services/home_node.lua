@@ -15,7 +15,8 @@
 --   hn_nodes     paired nodes, ";"-separated "<pubkey hex>|<lan ip>|<name>|<role>"
 --                records (role "o" owner, "a" admin, "" unknown)
 --   hc_<8 hex>   last request counter used with the node whose pubkey
---                starts with those 8 hex digits (decimal)
+--                starts with those 8 hex digits (16 hex digits; older
+--                builds wrote a decimal that load_counter still reads)
 --   hn_node / hn_ctr  single-node prefs of older builds; migrated into
 --                hn_nodes / hc_<id> on first load, then cleared
 --
@@ -34,6 +35,7 @@
 -- Bus: home_node/changed (no payload) whenever pairing or status changes.
 
 local M = {}
+local u64 = require("util.u64")
 
 local PORT = 5002
 local MAGIC = "EA\1"
@@ -135,13 +137,40 @@ local function load_nodes()
     end
 end
 
+-- Counters are unsigned 64-bit on the wire (admin_proto.h) but Lua
+-- integers are 32-bit on the device, so they are handled as util.u64
+-- and stored as 16 hex digits. Older builds stored a decimal Lua integer
+-- that had wrapped through `now * 1000`; string.pack("<I8") zero-extended
+-- it, so the node saw its low 32 bits as unsigned. Read it the same way.
+local function load_counter(k)
+    local s = ez.storage.get_pref(k, "")
+    if #s == 16 then
+        local c = u64.from_hex(s)
+        if c then return c end
+    end
+    local n = tonumber(s)
+    if not n then return u64.ZERO end
+    if math.type(n) == "float" then
+        -- A decimal beyond the integer range (written by a 64-bit build).
+        if n < 0 or n ~= n then return u64.ZERO end
+        local hi = math.floor(n / 4294967296)
+        return u64.new(math.tointeger(hi) or 0,
+            math.tointeger(n - hi * 4294967296) or 0)
+    end
+    if n < 0 then return u64.from_u32(n) end
+    return u64.new(n >> 32, n)   -- n >> 32 is 0 on 32-bit Lua
+end
+
 local function next_counter(pub_hex, at_least)
     local k = ctr_key(pub_hex)
-    local last = tonumber(ez.storage.get_pref(k, "0")) or 0
-    local now = (ez.system.get_time_unix() or 0)
-    now = now > 1577836800 and now * 1000 or 0
-    local c = math.max(last + 1, now, at_least or 0)
-    ez.storage.set_pref(k, tostring(c))
+    local last = load_counter(k)
+    -- Floor at the wall clock in milliseconds so a lost pref still lands
+    -- above anything sent before. get_time_unix() is read as unsigned so
+    -- the floor keeps rising past 2038.
+    local now = ez.system.get_time_unix() or 0
+    local floor = math.ult(1577836800, now) and u64.mul_u32(now, 1000) or u64.ZERO
+    local c = u64.max(u64.add_small(last, 1), floor, at_least)
+    ez.storage.set_pref(k, u64.to_hex(c))
     return c
 end
 
@@ -231,7 +260,7 @@ local function handle_info(buf, ip)
 end
 
 local function pending_key(node_pub, counter)
-    return node_pub:sub(1, 4) .. string.pack("<I8", counter)
+    return node_pub:sub(1, 4) .. u64.pack_le(counter)
 end
 
 local function handle_resp(buf, ip)
@@ -255,9 +284,9 @@ local function handle_resp(buf, ip)
     local status, body = plain:byte(1), plain:sub(2)
     if status == M.ST_REPLAY and #body == 8 and not p.resynced then
         -- Our counter for this node is behind its record; retry once above it.
-        local last = string.unpack("<I8", body)
+        local last = u64.unpack_le(body)
         p.resynced = true
-        M._send(p, last + 1)
+        M._send(p, u64.add_small(last, 1))
         return
     end
     p.cb(status, body)
@@ -281,7 +310,9 @@ local function poll()
     local now = ez.system.millis()
     local expired = {}
     for k, p in pairs(pending) do
-        if now >= p.deadline then expired[#expired + 1] = k end
+        -- Signed difference so the test survives millis() wrapping past
+        -- 2^31 (about 24.8 days of uptime) on 32-bit Lua.
+        if now - p.deadline >= 0 then expired[#expired + 1] = k end
     end
     for _, k in ipairs(expired) do
         local p = pending[k]
@@ -306,15 +337,17 @@ end
 -- ---------------------------------------------------------------------------
 -- Requests
 
+M._next_counter = next_counter  -- host tests (tools/tests/u64_counter.lua)
+
 function M._send(p, at_least)
     local counter = next_counter(hex(p.node_pub), at_least)
     local my = ez.mesh.get_public_key()
     local nonce = ez.crypto.random_bytes(12)
     local aad
     if p.pair then
-        aad = MAGIC .. string.char(T_PAIR_REQ) .. p.node_pub:sub(1, 4) .. my .. string.pack("<I8", counter)
+        aad = MAGIC .. string.char(T_PAIR_REQ) .. p.node_pub:sub(1, 4) .. my .. u64.pack_le(counter)
     else
-        aad = MAGIC .. string.char(T_REQ) .. p.node_pub:sub(1, 4) .. my:sub(1, 8) .. string.pack("<I8", counter)
+        aad = MAGIC .. string.char(T_REQ) .. p.node_pub:sub(1, 4) .. my:sub(1, 8) .. u64.pack_le(counter)
     end
     local ct = ez.crypto.aes_gcm_encrypt(p.key, nonce, p.text, aad)
     local ok, via = send_frame(aad .. nonce .. ct, p.ip,
@@ -900,7 +933,7 @@ function M._reload() load_nodes(); changed() end
 --- Paired nodes, ";"-separated pubkey|ip|name|role records; managed by pairing/forget.
 
 --- @pref hc_<id>
---- Decimal request counter per node (id = first 8 hex of its pubkey); monotonically increased.
+--- Request counter per node as 16 hex digits (older builds: decimal) (id = first 8 hex of its pubkey); monotonically increased.
 
 --- @pref hn_node
 --- Legacy single-node pairing; migrated into hn_nodes on first load, then cleared.

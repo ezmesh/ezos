@@ -66,10 +66,10 @@ local function hex_to_bytes(hex)
 end
 
 local function pack_u32_le(v)
-    v = v or 0
-    if v < 0 then v = v + 0x100000000 end
-    return string.char(v & 0xFF, (v >> 8) & 0xFF,
-                       (v >> 16) & 0xFF, (v >> 24) & 0xFF)
+    -- Low 32 bits as unsigned: `& 0xFFFFFFFF` is a no-op on the device's
+    -- 32-bit integers and masks on 64-bit host Lua, so negative values
+    -- and values above 2^31 both encode their two's-complement bits.
+    return string.pack("<I4", (v or 0) & 0xFFFFFFFF)
 end
 
 --- Stable 4-byte hash over the message's signed-by-the-original-sender

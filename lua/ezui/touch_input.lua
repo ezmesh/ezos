@@ -229,6 +229,24 @@ local function rect_contains(n, x, y)
        and y >= n._y and y < n._y + (n._ah or 0)
 end
 
+-- True when (x, y) lies inside the visible part of every scroll
+-- viewport that contains `n`. Rows scrolled out of a list keep live
+-- layout rects (they are drawn under the clip rect), which can overlap
+-- the status bar, the hint bar or other widgets; without this check a
+-- tap there fired the hidden row (issue #457). The rects themselves are
+-- already in scrolled screen coordinates (the scroll draws its content
+-- at y - offset), so only the clip needs checking here.
+local function inside_viewports(n, x, y)
+    local s = n._scroll_parent
+    while s do
+        if not rect_contains(s, x, y) then return false end
+        if s._clip_top and y < s._y + s._clip_top then return false end
+        s = s._outer_scroll
+    end
+    return true
+end
+
+
 local function walk_focus_chain_for_point(x, y)
     -- The focus module already collected every focusable in the
     -- active screen tree, with each node's layout rect (_x/_y/_aw/_ah)
@@ -239,10 +257,11 @@ local function walk_focus_chain_for_point(x, y)
     if not chain then return nil end
     for i = #chain, 1, -1 do
         local n = chain[i]
-        if rect_contains(n, x, y) then return n, i end
+        if rect_contains(n, x, y) and inside_viewports(n, x, y) then return n, i end
     end
     return nil
 end
+M._hit_test = walk_focus_chain_for_point  -- host tests (tools/tests/touch_scroll_hit.lua)
 
 -- Find a scroll container whose drawn rectangle contains the point.
 -- Used when the down event landed on a non-focusable area (padding

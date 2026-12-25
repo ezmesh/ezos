@@ -44,16 +44,16 @@ default; turn it on once you've picked times that match your day.
 ## Allow channel mentions
 
 Sub-toggle of the schedule. When on, a channel message that
-contains your node name as a mention (the same check the per-channel
-notify_mode already runs) is **exempt** from the silencing and
+mentions you (`@[Your Name]`, or a trigger word -- the same check
+the per-channel notify_mode runs) is **exempt** from the silencing and
 fires its toast/wake as normal during quiet hours. Off by default
 -- DMs from starred contacts will be similarly exempt once
 favourites land on `services.contacts`.
 
 ## Trigger words
 
-A comma-separated list of words that, in addition to your node
-name, mark a channel message as a "mention" for the per-channel
+A comma-separated list of words that, in addition to a mention of
+your node name, mark a channel message as a "mention" for the per-channel
 notify_mode. Useful when you put a channel on "Mentions only" but
 still want to ring through on specific topics -- e.g. a "Lost dog"
 alert channel can stay on Mentions only but you set a trigger
@@ -61,12 +61,34 @@ word "dog" or "missing" so those messages still wake you.
 
 Matching is case-insensitive substring, so "storm" matches "Big
 storm coming in", you don't need to think about word boundaries.
-An empty list disables the feature; your node name remains a
-trigger either way.
+An empty list disables the feature; a mention of your node name
+counts either way.
 
 The list is shared across every "Mentions only" channel; it is
 not per-channel. Edit it from Settings -- Notifications --
 Trigger words.
+
+## Mentions
+
+A mention uses the MeshCore format: `@` followed by the name in
+square brackets, e.g. `@[Base Camp]`. Names may contain spaces and
+are matched without regard to case. An `@[` with no closing `]` is
+plain text. Your node name written without the brackets does not
+count; add it as a trigger word if you want that.
+
+## Sounds
+
+Each notification that is not silenced plays a sound when
+Settings -- Sound -- Notification sounds is on:
+
+- DM: the "notification" chime.
+- Channel message that mentions you: the "caution" tone.
+- Other channel message: a short "select" blip.
+
+No sound plays when the source is muted, when the channel's notify
+mode filters the message out, during Do Not Disturb (unless an
+exemption above lets it through), or when the conversation is
+already open on screen. The UI sounds toggle does not affect these.
 
 ## Clock-unset fallback
 

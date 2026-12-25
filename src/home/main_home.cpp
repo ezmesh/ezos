@@ -36,10 +36,16 @@ constexpr int PIN_OLED_SCL = 18;
 constexpr int PIN_OLED_RST = 21;
 constexpr int PIN_VEXT     = 36;   // Drive LOW to power the OLED rail
 
-// Matches the T-Deck "normal" power tier announce cadence (services/power).
-constexpr uint32_t kAnnounceIntervalMs = 120 * 1000;
-// First ADVERT shortly after boot so neighbours learn about us quickly.
-constexpr uint32_t kFirstAnnounceDelayMs = 5 * 1000;
+// ADVERT cadence. A FLOOD advert is re-broadcast by every repeater in
+// range, so it is sent rarely, as upstream repeaters do: once ten minutes
+// after boot (not at boot, so frequent restarts do not flood the mesh)
+// and then every 12 hours. Neighbours learn about the node from a
+// zero-hop advert (DIRECT, empty path: not repeated) shortly after boot
+// and every 10 minutes after that.
+constexpr uint32_t kFloodAdvertIntervalMs = 12UL * 60 * 60 * 1000;
+constexpr uint32_t kFirstFloodAdvertMs = 10UL * 60 * 1000;
+constexpr uint32_t kLocalAdvertIntervalMs = 10UL * 60 * 1000;
+constexpr uint32_t kFirstLocalAdvertMs = 5 * 1000;
 constexpr uint32_t kOledRefreshMs = 1000;
 constexpr uint32_t kStatusLineMs = 10 * 1000;
 // Power (issue #312): a repeater needs little compute, so the CPU runs at
@@ -65,7 +71,9 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, PIN_OLED_RST, PIN_OLED_SCL, PI
 Radio radio;
 MeshCore* mesh = nullptr;
 bool radioOk = false;
-bool firstAnnounceSent = false;
+bool firstFloodSent = false;
+uint32_t lastLocalAdvert = 0;
+bool firstLocalSent = false;
 uint32_t lastOledRefresh = 0;
 uint32_t lastStatusLine = 0;
 
@@ -231,7 +239,8 @@ void setup() {
         mesh = new MeshCore(radio);
         if (mesh->init()) {
             mesh->setRepeaterMode(true);
-            mesh->setAnnounceInterval(kAnnounceIntervalMs);
+            // Periodic FLOOD adverts start after the first one (see loop()).
+            mesh->setAnnounceInterval(0);
             companion::begin(mesh);
             lanlink::begin(mesh);
             homeadmin::begin(mesh);
@@ -254,9 +263,17 @@ void setup() {
 void loop() {
     if (mesh) {
         mesh->update();
-        if (!firstAnnounceSent && millis() >= kFirstAnnounceDelayMs) {
-            firstAnnounceSent = true;
-            mesh->sendAnnounce();
+        uint32_t now = millis();
+        if (!firstLocalSent ? now >= kFirstLocalAdvertMs
+                            : now - lastLocalAdvert >= kLocalAdvertIntervalMs) {
+            firstLocalSent = true;
+            lastLocalAdvert = now;
+            mesh->sendAnnounce(false);  // zero-hop
+        }
+        if (!firstFloodSent && now >= kFirstFloodAdvertMs) {
+            firstFloodSent = true;
+            mesh->sendAnnounce(true);
+            mesh->setAnnounceInterval(kFloodAdvertIntervalMs);
         }
     }
 

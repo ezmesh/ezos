@@ -87,9 +87,11 @@ theme.SPACING = {
     xl = 16,
 }
 
--- Screen geometry
-theme.SCREEN_W = 320
-theme.SCREEN_H = 240
+-- Screen geometry: the panel size as the display driver reports it
+-- (320x240 on the T-Deck; the simulator's --size can change it).
+local disp = ez and ez.display
+theme.SCREEN_W = disp and disp.get_width and disp.get_width() or 320
+theme.SCREEN_H = disp and disp.get_height and disp.get_height() or 240
 theme.STATUS_H = 20    -- Top bar height (design: 20 px; 26 px in Large text)
 theme.TITLE_H  = 0     -- Legacy sub-bar; the back chevron now lives in the top bar
 

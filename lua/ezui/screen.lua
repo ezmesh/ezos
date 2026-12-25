@@ -139,6 +139,11 @@ screen.toast = nil  -- { title, body, expires_at_ms, source, action }
 local TOAST_DURATION_MS         = 4000
 local TOAST_STICKY_DURATION_MS  = 8000
 local TOAST_HEIGHT_DEFAULT      = 36
+-- Pixel icon drawn on the toast per notification source tag.
+local TOAST_ICON = {
+    dm = "msg", channel = "msg", rxn = "msg", file = "file", battery = "power",
+    power = "power", sd = "sd", ota = "upload", gps = "gps", system = "gear",
+}
 
 --- Show toast.
 --- @function show_toast(notif)
@@ -162,6 +167,7 @@ function screen.show_toast(notif)
         body          = notif.body,
         source        = notif.source,
         action        = notif.action,
+        posted_ms     = notif.timestamp or now,
         expires_at_ms = now + dur,
     }
     screen.dirty = true
@@ -193,7 +199,16 @@ local function ensure_toast_subscribed()
         -- unread count updates) but don't render a toast and don't
         -- wake the panel. The user catches up next time they look at
         -- the device.
-        if top and not top.silent then
+        -- Toast only a notification that is new since the last one shown:
+        -- dismiss()/mark_all_read() fire the same event and must not
+        -- re-toast the list head. Screens that already show the
+        -- notification (the Notifications list, def.no_toast) skip it,
+        -- or the toast would cover the very row it announces.
+        local fresh = top and top.id ~= screen._toast_last_id
+        if fresh then screen._toast_last_id = top.id end
+        local cur = screen.peek()
+        local covered = cur and cur._def and cur._def.no_toast
+        if fresh and not top.silent and not covered then
             screen.show_toast(top)
         end
         -- An incoming notification is a "high-priority" wake signal:
@@ -312,21 +327,28 @@ function screen._draw_toast(d)
     local w = theme.SCREEN_W - 8
     local x = 4
 
-    -- Design toast: translucent S2 sheet with a shadow, stepped corners
-    -- and a 2 px accent bar on the left edge.
+    -- Design toast: an opaque S2 sheet with a 1 px LINE ring, stepped
+    -- corners and a drop shadow, so nothing underneath shows through the
+    -- 1-bit text. A 2 px accent bar and the source icon sit on the left;
+    -- the age ("now", "2m") is right-aligned on the title row.
     local dl = require("ezui.dl")
-    -- Translucent sheet with a soft shadow, the screen showing through.
     dl.shadow(d, x, y, w, h, 2, 4)
-    dl.box(d, x, y, w, h, 2, theme.color("S2"), 215)
+    dl.ring(d, x, y, w, h, 2, theme.color("LINE"), theme.color("S2"), 1)
     d.fill_rect(x + 3, y + 4, 2, h - 8, theme.color("ACCENT"))
+    dl.icon(d, TOAST_ICON[t.source] or "bell", x + 9, y + pad, theme.color("ACCENT"))
 
-    local tx = x + 8
+    local tx = x + 30
     local ty = y + pad
+    local age_s = math.max(0, (now - (t.posted_ms or now)) // 1000)
+    local age = age_s < 60 and "now" or (age_s < 3600 and (age_s // 60) .. "m"
+        or (age_s // 3600) .. "h")
+    local aw = theme.text_width(age)
+    d.draw_text(x + w - aw - 8, ty, age, theme.color("MUTED"))
     -- Long peer-supplied titles/bodies are cut with an ellipsis so they
     -- never run past the sheet, whatever the text size.
     local text_util = require("ezui.text")
-    local max_tw = w - 16
-    d.draw_text(tx, ty, text_util.truncate(t.title, max_tw), theme.color("TEXT"))
+    local max_tw = w - (tx - x) - 8
+    d.draw_text(tx, ty, text_util.truncate(t.title, max_tw - aw - 6), theme.color("TEXT"))
     if has_body then
         d.draw_text(tx, ty + fh + 2, text_util.truncate(t.body, max_tw),
             theme.color("TEXT_MUTED"))
@@ -567,17 +589,53 @@ end
 --- has no menu or it returned no items.
 --- @function open_menu(inst)
 function screen.open_menu(inst)
-    if not screen.has_menu(inst) then return false end
-    local ok_menu, items = pcall(inst._def.menu, inst)
-    if not ok_menu then
-        screen.fault(inst, "menu", items)
-        return true
+    local items = {}
+    if screen.has_menu(inst) then
+        local ok_menu, res = pcall(inst._def.menu, inst)
+        if not ok_menu then
+            screen.fault(inst, "menu", res)
+            return true
+        end
+        for _, it in ipairs(res or {}) do items[#items + 1] = it end
     end
-    if not items or #items == 0 then return false end
+    -- Hints the hint bar had no room for (#501) are listed too, unless a
+    -- menu item already carries that key.
+    for _, it in ipairs(screen.overflow_items(items)) do items[#items + 1] = it end
+    if #items == 0 then return false end
     local MenuDialog = require("screens.dialog.menu")
     screen.push(screen.create(MenuDialog,
         MenuDialog.initial_state(items, inst.title)))
     return true
+end
+
+--- Menu items for the hints dropped from the last drawn hint bar
+--- (dl._hint_overflow). Each injects the hint's key. Hints whose key is
+--- already a `key` of one of `existing` are skipped, as are direction
+--- pairs (lr, ud) that have no single key to send.
+--- @function overflow_items(existing)
+function screen.overflow_items(existing)
+    local dlm = package.loaded["ezui.dl"]
+    local over = dlm and dlm._hint_overflow or {}
+    local have = {}
+    for _, it in ipairs(existing or {}) do
+        if type(it.key) == "string" then have[it.key:lower()] = true end
+    end
+    local ti = require("ezui.touch_input")
+    local out = {}
+    for _, h in ipairs(over) do
+        local k = type(h[1]) == "string" and h[1] or ""
+        local key = ti._hint_key and ti._hint_key(k)
+        if key and not have[k:lower()] then
+            have[k:lower()] = true
+            local label = h[2] or k
+            out[#out + 1] = {
+                title = label:sub(1, 1):upper() .. label:sub(2),
+                key = k,
+                on_press = function() screen.inject_key(key) end,
+            }
+        end
+    end
+    return out
 end
 
 --- True when `inst` defines an actions menu (a `menu(self)` method on its
@@ -1384,7 +1442,7 @@ function screen.render()
     d.clear_clip_rect()
     -- Hint bar tap targets are re-recorded by this frame's draw.
     local dlm = mod("ezui.dl")
-    if dlm then dlm._hint_hits = {} end
+    if dlm then dlm._hint_hits = {}; dlm._hint_overflow = {} end
 
     -- Clear background
     d.fill_rect(0, 0, theme.SCREEN_W, theme.SCREEN_H, theme.color("BG"))

@@ -222,13 +222,25 @@ end
 -- sanitize centrally here rather than asking every call site to
 -- remember.
 local charset = require("util.charset")
+
+-- Notification sound for a post that got past the source mute and DND
+-- (silent posts never sound). Looked up lazily so the service still
+-- works when the audio service failed to load.
+local notify_sound = require("util.notify_sound")
+local function play_sound(kind, silent)
+    if not kind then return end
+    local ok, snd = pcall(require, "services.ui_sounds")
+    if not ok or not snd or not snd.play_notification then return end
+    local stem = notify_sound.choose(kind, silent, snd.notifications_enabled())
+    if stem then snd.play_notification(stem) end
+end
 local function ascii_safe(s)
     if type(s) ~= "string" then return s end
     return charset.display(s)
 end
 
 --- Post a display-sanitized (ASCII plus drawable emoji) notification, honoring source mute and DND rules.
---- @param opts {title, body?, source?, sticky?, action?={label,on_press}, read?, dnd_fav?, dnd_mention?, bypass_dnd?}. Use bypass_dnd only for explicitly authorized alerts.
+--- @param opts {title, body?, source?, sticky?, action?={label,on_press}, read?, dnd_fav?, dnd_mention?, bypass_dnd?, sound?}. Use bypass_dnd only for explicitly authorized alerts. sound ("dm" / "mention" / "channel") picks the notification sound (util.notify_sound); it plays only when the post is not silenced by DND and the "Notification sounds" pref (notif_snd) is on.
 --- @return Notification id or nil when suppressed; quiet-hour items remain in the list with silent=true.
 --- @function post(opts)
 function notifications.post(opts)
@@ -260,6 +272,7 @@ function notifications.post(opts)
     table.insert(_items, 1, n)
     while #_items > _max_items do table.remove(_items) end
     emit_changed()
+    play_sound(opts.sound, silent)
     return n.id
 end
 

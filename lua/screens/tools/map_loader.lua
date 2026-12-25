@@ -114,7 +114,9 @@ function Loader:on_enter()
         return
     end
 
-    local default_path = ez.storage.get_pref(DEFAULT_PREF, "")
+    -- skip_default: opened from the Map screen's error view, where the
+    -- default archive just failed; auto-opening it again would loop.
+    local default_path = not state.skip_default and ez.storage.get_pref(DEFAULT_PREF, "")
     if default_path and default_path ~= "" then
         local size = ez.storage.file_size(default_path)
         if size and size > 0 then

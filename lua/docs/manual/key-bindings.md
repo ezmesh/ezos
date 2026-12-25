@@ -9,15 +9,14 @@ listed in each app's section.
 |-----------------|-----------------------------------------|
 | Arrows / ball   | Navigate menus and lists                |
 | Enter           | Select / confirm                        |
-| Backspace / Esc | Go back                                 |
-| Q               | Quit the current screen (alias for back)|
-| LShift+RShift   | Open the app menu from any screen       |
+| Backspace       | Go back (the back-arrow key)            |
 | Shift+Alt+L     | Lock all input (see Input lock)         |
 | Shift+Alt+U     | Unlock input                            |
 | Shift+Alt+K     | Lock session (PIN / passphrase, if set) |
 | Shift+Alt+A     | Open Settings > Accessibility           |
 | Shift+Alt+O     | Open the on-screen action palette (if enabled) |
 | Shift+Alt+Q     | Open quick settings (Q on the Desktop)  |
+| Shift+Alt+S     | Open SOS (works even while input is locked) |
 
 Without a working trackball, turn on keyboard navigation (W A S D
 by default) in Settings > Accessibility. See "Accessibility and
@@ -35,6 +34,12 @@ discarding changes still asks.
 The keys in the hint bar can be tapped too: a tap on a key (or its
 label) does the same as pressing it.
 
+The hint bar follows the selected row: on a switch it shows "toggle",
+on a slider "adjust", on a list of choices "choose". The screen's own
+keys follow, and Back is always shown. When the bar is too narrow (for
+example with Large text), labels are shortened first; keys that still
+do not fit move into the Alt+M menu, and the bar shows "Alt+M more".
+
 Games and other full-screen views have no top bar. Backspace leaves
 them, and on the touchscreen you can hold a finger in the top-left
 corner for a second to do the same. The first time you touch such a
@@ -48,8 +53,7 @@ Screens with extra actions have an actions menu. Open it with Alt+M,
 or on the touchscreen tap the three dots at the right end of the top
 bar. In a game or other full-screen view, hold a finger in the
 top-right corner for a second instead. When a screen has a menu but its
-hint bar does not list Alt+M, the hint bar adds "Alt+M more" when
-there is room.
+hint bar does not list Alt+M, the hint bar adds "Alt+M more".
 
 Every letter shortcut on a screen is also an item in its actions menu,
 so you can reach it with the trackball or by touch. The letter is shown

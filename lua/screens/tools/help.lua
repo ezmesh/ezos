@@ -131,6 +131,15 @@ end
 
 local Help = { title = "Help" }
 
+--- Open one embedded manual page (e.g. "@manual/maps.md") in the reader,
+--- so other screens can link straight to the relevant help page.
+--- @param label string  reader title
+--- @param path string  embedded doc path as returned by ez.docs.list()
+--- @function Help.open_doc(label, path)
+function Help.open_doc(label, path)
+    open_reader(label, "embedded", path)
+end
+
 function Help.initial_state()
     return {
         embedded = {},   -- { {label, path}, ... } resolved on_enter

@@ -41,10 +41,19 @@ function M.initial_state(opts, on_ok, on_cancel)
     }
 end
 
+-- Initial focus. Destructive confirms focus Cancel (the safe choice,
+-- matching the board's forget sheet: Cancel focused, Forget red); every
+-- other confirm focuses the primary OK, so the one filled button is also
+-- the focused one and the two never compete for "selected". Runs before
+-- the first rebuild, which keeps an in-range focus.index.
+function M:on_enter(resumed)
+    if resumed then return end
+    require("ezui.focus").index = (self._state.ok_variant == "destructive") and 1 or 2
+end
+
 function M:build(state)
     self.title = state.title or "Confirm"
-    -- Cancel comes first so the initial focus lands on the safe choice,
-    -- matching the board's forget sheet (Cancel focused, Forget red).
+    -- Cancel comes first (left) in both variants; on_enter picks focus.
     local buttons = ui.hbox({ gap = 8 }, {
         ui.spacer({ grow = 1 }),
         ui.button(state.cancel_label, {
@@ -70,7 +79,7 @@ function M:build(state)
             ui.text_widget(state.message, { font = "ark10",
                 color = "TEXT_MUTED", wrap = true })),
         buttons,
-    }), { { "enter", "choose" }, { "back", "cancel" } })
+    }), { { "left/right", "switch" }, { "enter", "choose" }, { "back", "cancel" } })
 end
 
 function M:handle_key(key)

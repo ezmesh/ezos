@@ -87,5 +87,25 @@ for cut = 0, 3 do
     check(replay.check(pub, pt(1000, "one")) == "dup", "cut=" .. cut .. " replay of saved message caught")
 end
 
+-- Issue #446: a write that never reached flash must not replace the good
+-- file. Case 1: write_file reports the failure (new firmware). Case 2:
+-- write_file claims success but the tmp on disk is short (old firmware on
+-- a full LittleFS); file_size exposes it.
+do
+    local st = ez.storage
+    local real_write = st.write_file
+    files, fat = { ["/k"] = "GOOD" }, false
+    st.write_file = function(p, d) files[p] = ""; return false, "Write not committed" end
+    check(af.write("/k", "NEWER") == false, "failed write_file returns false")
+    check(files["/k"] == "GOOD" and files["/k.tmp"] == nil, "failed write_file keeps old file, drops tmp")
+    st.write_file = function(p, d) files[p] = ""; return true end
+    st.file_size = function(p) return files[p] and #files[p] or nil end
+    check(af.write("/k", "NEWER") == false, "short tmp returns false")
+    check(files["/k"] == "GOOD" and files["/k.tmp"] == nil, "short tmp is not renamed over the old file")
+    st.write_file = real_write
+    check(af.write("/k", "NEWER") == true and files["/k"] == "NEWER", "size check passes a full write")
+    st.file_size = nil
+end
+
 if failures > 0 then print(failures .. " failure(s)"); os.exit(1) end
 print("atomic_file: all tests passed")

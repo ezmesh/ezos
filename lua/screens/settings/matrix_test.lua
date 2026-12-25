@@ -83,7 +83,7 @@ function Matrix:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Key Matrix", { back = true }),
         { type = "matrix_view", grow = 1 },
-        ui.hint_bar({ { "enter", "quit" }, { "back", "quit" } }),
+        ui.hint_bar({ { "back", "quit" } }),
     })
 end
 

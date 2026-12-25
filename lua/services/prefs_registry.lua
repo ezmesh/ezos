@@ -174,6 +174,8 @@ local ENTRIES = {
       description = "Master audio volume (0-100)" },
     { key = "ui_sounds_on", type = "int8",  default = 1,  min = 0, max = 1,
       description = "UI feedback sounds (taps, toggles, transitions)" },
+    { key = "notif_snd",    type = "int8",  default = 1,  min = 0, max = 1,
+      description = "Notification sounds (DM, mention, channel message)" },
 
     -- ---- GPS --------------------------------------------------------
     { key = "gps_enabled",   type = "int8",   default = 0, min = 0, max = 1,

@@ -727,72 +727,65 @@ node.register("dl_top_bar", {
 -- `hints` is a list of { key, label } pairs.
 -- ---------------------------------------------------------------------------
 
--- Number of leading hints that fit in a bar at x with width w. Uses the
--- same advance and cut-off as the draw loop in draw_hint_bar.
-local function hint_fit(hints, x, w)
-    local hx, n = x + 8, 0
-    for _, hint in ipairs(hints) do
-        local kw = dl.keycap_width(hint[1])
-        dl.font("mono")
-        local lw = theme.text_width(hint[2] or "")
-        if hx + kw + 4 + lw > x + w - 4 then break end
-        n = n + 1
-        hx = hx + kw + 4 + lw + 12
+local hints_mod = require("ezui.hints")
+
+local HINT_MEASURE = {
+    key = function(k) return dl.keycap_width(k) end,
+    text = function(s) dl.font("mono"); return theme.text_width(s) end,
+}
+
+--- Hints the bar would show for `hints` on the active screen: the
+--- focused widget's hints merged in front of the screen's (#500), plus
+--- "Alt+M more" when the screen has a menu. `context = false` on the
+--- hint bar node skips the focus merge.
+--- @function resolve_hints(hints, context)
+function dl.resolve_hints(hints, context)
+    local scr = package.loaded["ezui.screen"]
+    local focus = package.loaded["ezui.focus"]
+    local list = hints or {}
+    if context ~= false and focus and focus.current then
+        list = hints_mod.merge(
+            hints_mod.widget_hints(focus.current(), focus.editing), list)
     end
-    return n
+    local has_menu = scr and scr.has_menu and scr.has_menu(scr.peek()) or false
+    return hints_mod.prepare(list, has_menu)
 end
 
 --- Draw hint bar.
---- @function draw_hint_bar(d, x, y, w, h, hints, glass)
---- `glass` fades the bar in from the wallpaper (Desktop only).
-function dl.draw_hint_bar(d, x, y, w, h, hints, glass)
+--- @function draw_hint_bar(d, x, y, w, h, hints, glass, context)
+--- `glass` fades the bar in from the wallpaper (Desktop only). Hints
+--- that do not fit are shortened, then moved into the Alt+M menu
+--- (dl._hint_overflow, read by screen.open_menu); Back always stays.
+function dl.draw_hint_bar(d, x, y, w, h, hints, glass, context)
     if glass then
         dl.vfade(d, x, y, w, h, dl.c("INK"), 140, 235)
     else
         d.fill_rect(x, y, w, h, dl.c("INK"))
         d.fill_rect(x, y, w, 1, dl.c("LINE"))
     end
-    hints = hints or {}
-    -- When the active screen has an actions menu but its hints do not
-    -- mention it, add "Alt+M more" so the menu is discoverable (#548).
-    -- It goes before a trailing "back" hint.
-    local scr = package.loaded["ezui.screen"]
-    if scr and scr.has_menu and scr.has_menu(scr.peek()) then
-        local has = false
-        for _, hint in ipairs(hints) do
-            if type(hint[1]) == "string" and hint[1]:lower() == "alt+m" then
-                has = true; break
-            end
-        end
-        if not has then
-            local copy = {}
-            for i, hint in ipairs(hints) do copy[i] = hint end
-            local pos = #copy + 1
-            if pos > 1 and copy[pos - 1][1] == "back" then pos = pos - 1 end
-            table.insert(copy, pos, { "Alt+M", "more" })
-            -- Only when everything still fits: the top bar icon is the
-            -- other way in, and dropping Back for it would be worse.
-            if hint_fit(copy, x, w) == #copy then hints = copy end
-        end
-    end
-    local hx = x + 8
+    local shown, overflow = hints_mod.fit(dl.resolve_hints(hints, context),
+        w, HINT_MEASURE)
+    for _, o in ipairs(overflow) do dl._hint_overflow[#dl._hint_overflow + 1] = o end
+    local hx = x + hints_mod.LEFT
     local ky = y + 1 + (h - 1 - theme.M.KEYCAP_H) // 2
     local hits = dl._hint_hits
-    for _, hint in ipairs(hints) do
+    for _, hint in ipairs(shown) do
         local kw = dl.keycap_width(hint[1])
         dl.font("mono")
-        local lw = theme.text_width(hint[2] or "")
-        if hx + kw + 4 + lw > x + w - 4 then break end
+        local label = hint[2] or ""
+        local lw = label ~= "" and theme.text_width(label) or 0
         dl.keycap(d, hx, ky, hint[1])
         -- Tap target: keycap plus label, the full bar height. Read by
         -- ezui.touch_input, which injects the hint's key (#547).
         hits[#hits + 1] = { x0 = hx - 4, x1 = hx + kw + 4 + lw + 6,
                             y0 = y, y1 = y + h, key = hint[1] }
-        hx = hx + kw + 4
-        dl.font("mono")
-        d.draw_text(hx, y + 1 + (h - 1 - theme.font_height()) // 2,
-            hint[2] or "", dl.c("MUTED"))
-        hx = hx + lw + 12
+        hx = hx + kw + hints_mod.KEY_GAP
+        if label ~= "" then
+            dl.font("mono")
+            d.draw_text(hx, y + 1 + (h - 1 - theme.font_height()) // 2,
+                label, dl.c("MUTED"))
+        end
+        hx = hx + lw + hints_mod.GAP
     end
 end
 
@@ -800,13 +793,16 @@ end
 --- clears it before drawing a frame; the sheet clears it after drawing
 --- the dimmed screen underneath so only live hints stay tappable.
 dl._hint_hits = {}
+--- Hints dropped from this frame's hint bars for lack of room; the
+--- Alt+M menu lists them (screen.open_menu). Cleared with _hint_hits.
+dl._hint_overflow = {}
 
 node.register("dl_hint_bar", {
     measure = function(n, max_w, max_h)
         return max_w, theme.M.HINT_H
     end,
     draw = function(n, d, x, y, w, h)
-        dl.draw_hint_bar(d, x, y, w, h, n.hints, n.glass)
+        dl.draw_hint_bar(d, x, y, w, h, n.hints, n.glass, n.context)
     end,
 })
 

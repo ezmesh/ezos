@@ -213,6 +213,19 @@ local function boot_sequence()
 
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_log_persist") end
 
+    -- Version migrations run before every other service (issue #471):
+    -- they may rename prefs or rewrite files that contacts, channels, DMs
+    -- and the rest read during init. Only log_persist is up, so failures
+    -- are logged to flash; the notification is posted once the
+    -- notifications service exists (below).
+    local mig_ok, mig_result = pcall(function()
+        return require("services.migrations").run()
+    end)
+    if not mig_ok then
+        ez.log("[Boot] migrations crashed: " .. tostring(mig_result))
+        mig_result = { failed = { version = "?", error = tostring(mig_result) } }
+    end
+
     start_service("services.contacts", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_contacts") end
 
@@ -268,6 +281,14 @@ local function boot_sequence()
     -- seconds. Hooking events here means they announce themselves
     -- wherever the user happens to be.
     local notifications = require("services.notifications")
+    if type(mig_result) == "table" and mig_result.failed then
+        notifications.post({
+            title  = "Update step failed",
+            body   = "Migration " .. tostring(mig_result.failed.version)
+                .. " failed; it will retry next boot. See the log.",
+            source = "system",
+        })
+    end
     start_service("services.clock", function(m) m.init() end)
     start_service("services.sos", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_notifications") end
@@ -312,6 +333,7 @@ local function boot_sequence()
             title  = name,
             body   = body,
             source = "dm",
+            sound  = "dm",
             action = {
                 label    = "Open",
                 on_press = function()
@@ -529,23 +551,20 @@ local function boot_sequence()
 
     -- ---- Channel messages ----
     -- Honour the per-channel notify mode (none / mentions / all).
-    -- "Mentions" matches the user's node name as a case-insensitive
-    -- substring of the message text -- word-boundary matching would
-    -- be more accurate but Lua's patterns don't have a real \b and
-    -- the false-positive rate on a substring match is low for the
-    -- typical short device name.
+    -- A message mentions the user when it carries `@[<node name>]`
+    -- (MeshCore mention format, util.mentions -- the same parser the
+    -- chat bubbles use to highlight the user's own name) or matches a
+    -- trigger word from Settings -> Notifications.
     local channels_svc = require("services.channels")
+    local mentions = require("util.mentions")
     ez.bus.subscribe("channel/message", function(_topic, msg)
-        if type(msg) ~= "table" or msg.is_self then return end
+        if type(msg) ~= "table" or msg.is_self or msg.is_repeat then return end
         local name = msg.channel
         if not name then return end
         local mode = channels_svc.get_notify_mode(name)
         if mode == "none" then return end
         local my = ez.mesh and ez.mesh.get_node_name and ez.mesh.get_node_name()
-        local is_mention = false
-        if my and my ~= "" and msg.text then
-            is_mention = msg.text:lower():find(my:lower(), 1, true) ~= nil
-        end
+        local is_mention = mentions.mentions_name(msg.text, my)
         if not is_mention and msg.text then
             -- Trigger-word list from Settings -> Notifications.
             is_mention = notifications.matches_trigger_words(msg.text)
@@ -557,6 +576,7 @@ local function boot_sequence()
                                    msg.sender_name or "?",
                                    (msg.text or ""):sub(1, 80)),
             source = "channel",
+            sound  = is_mention and "mention" or "channel",
             -- Pass the mention hint through to the DND evaluator so a
             -- user with "Allow channel mentions during quiet hours"
             -- on still hears the ping.
@@ -695,11 +715,6 @@ local function boot_sequence()
     ez.log("[Boot] Services started")
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end
 
-    -- Run version migrations before applying settings. Migrations may
-    -- rename or transform prefs, so they must run before anything reads
-    -- the values they touch.
-    local migrations = require("services.migrations")
-    migrations.run()
 
     -- Apply saved display settings
     local brightness = ez.storage.get_pref("screen_bright", 200)

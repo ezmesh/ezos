@@ -111,6 +111,8 @@ bool Display::init() {
 
     // Set rotation (1 = landscape, screen right of keyboard)
     _lcd.setRotation(1);
+    _width = _lcd.width();
+    _height = _lcd.height();
     Serial.println("Display: Rotation set to landscape");
 
     // Keep backlight off while we clear the screen to avoid showing garbage
@@ -126,12 +128,12 @@ bool Display::init() {
 
     // Create sprite buffer for double-buffering (uses PSRAM if available)
     _buffer.setColorDepth(16);
-    void* psram = _buffer.createSprite(TFT_WIDTH, TFT_HEIGHT);
+    void* psram = _buffer.createSprite(_width, _height);
     if (!psram) {
         Serial.println("Display: WARNING - Sprite buffer failed, using direct mode");
         // Continue anyway - will work but may flicker
     } else {
-        Serial.printf("Display: Sprite buffer created (%dx%d)\n", TFT_WIDTH, TFT_HEIGHT);
+        Serial.printf("Display: Sprite buffer created (%dx%d)\n", _width, _height);
     }
     _buffer.fillSprite(Colors::BACKGROUND);
 
@@ -160,7 +162,7 @@ void Display::clear() {
 
 void Display::setDirtyFlush(bool on) {
     if (on && !_shadow) {
-        _shadow = (uint16_t*)heap_caps_malloc(TFT_WIDTH * TFT_HEIGHT * 2,
+        _shadow = (uint16_t*)heap_caps_malloc((size_t)_width * _height * 2,
                                               MALLOC_CAP_SPIRAM);
         if (!_shadow) {
             Serial.println("Display: no PSRAM for flush shadow, dirty flush off");
@@ -235,12 +237,12 @@ void Display::pushBandsDMA(const Band* bands, int n) {
             int rows = b.y1 - y + 1;
             if (rows > rowsPerChunk) rows = rowsPerChunk;
             uint16_t* dst = _bounce[which];
-            const uint16_t* src = fb + y * TFT_WIDTH + b.x0;
-            if (w == TFT_WIDTH) {
+            const uint16_t* src = fb + y * _width + b.x0;
+            if (w == _width) {
                 memcpy(dst, src, (size_t)rows * w * 2);
             } else {
                 for (int r = 0; r < rows; r++) {
-                    memcpy(dst + r * w, src + r * TFT_WIDTH, w * 2);
+                    memcpy(dst + r * w, src + r * _width, w * 2);
                 }
             }
             _lcd.pushImageDMA(b.x0, y, w, rows, (const lgfx::swap565_t*)dst);
@@ -263,7 +265,7 @@ void Display::flush() {
     // Panel is asleep (idle stage 3) and shows nothing: skip the SPI push.
     if (_panelAsleep) return;
     const uint32_t t0 = micros();
-    const int W = TFT_WIDTH, H = TFT_HEIGHT;
+    const int W = _width, H = _height;
     uint16_t* fb = (uint16_t*)_buffer.getBuffer();
 
     Band bands[MAX_BANDS];
@@ -545,7 +547,7 @@ void Display::drawEmoji(int x, int y, uint32_t cp, uint16_t color) {
 void Display::drawTextCentered(int y, const char* text, uint16_t color) {
     if (!text) return;
     int tw = textWidth(text);
-    int x = (TFT_WIDTH - tw) / 2;
+    int x = (_width - tw) / 2;
     drawText(x, y, text, color);
 }
 
@@ -1228,8 +1230,8 @@ bool Display::saveScreenshot(const char* path) {
         return false;
     }
 
-    const int width = TFT_WIDTH;
-    const int height = TFT_HEIGHT;
+    const int width = _width;
+    const int height = _height;
 
     // BMP file uses 24-bit color (3 bytes per pixel) with 4-byte row alignment
     int rowSize = ((width * 3 + 3) / 4) * 4;  // Row size padded to 4-byte boundary
@@ -1329,7 +1331,7 @@ size_t Display::getScreenshotRLE(uint8_t* buffer, size_t maxSize) {
         return 0;
     }
 
-    const int totalPixels = TFT_WIDTH * TFT_HEIGHT;
+    const int totalPixels = _width * _height;
     size_t pos = 0;
 
     uint16_t prev = fb[0];

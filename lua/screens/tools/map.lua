@@ -100,6 +100,25 @@ function Map.restore_state(inst, t)
                      used_saved_view = true })
 end
 
+-- How long the archive open may take before the screen gives up.
+local OPEN_TIMEOUT_MS = 10000
+-- Error text for "no archive at all", so build() can show the empty state.
+local NO_ARCHIVE = "No map archives found"
+
+-- Open every archive under /sd/maps (plus `path`). Returns nil and
+-- NO_ARCHIVE when neither `path` nor any .tdmap in /sd/maps exists, so
+-- the caller does not wait on reads of a file that is not there.
+local function open_archives(path)
+    local any = ez.storage.exists(path)
+    if not any then
+        for _, f in ipairs(ez.storage.list_dir("/sd/maps") or {}) do
+            if not f.is_dir and f.name:lower():match("%.tdmap$") then any = true; break end
+        end
+    end
+    if not any then return nil, NO_ARCHIVE end
+    return map_archive.open_all(path)
+end
+
 function Map:on_enter()
     local inst = self
     -- Power the receiver while the map is open (released in on_exit).
@@ -118,14 +137,23 @@ function Map:on_enter()
     -- async.task wraps spawn with begin()/done() so the status-bar
     -- spinner reflects this load and clears even if something errors.
     local async = require("ezui.async")
+    -- The open must always resolve: a missing SD card or archive, a
+    -- raised error inside the task, or an open that never returns all
+    -- end in the "No map" / error view instead of an endless spinner.
+    local settle = require("ezui.load_state").watchdog(OPEN_TIMEOUT_MS, function()
+        if inst._map_exited then return end
+        inst:set_state({ loading = false, error = "Timed out opening the map archive" })
+    end)
     async.task(function()
-        local arc, err = map_archive.open_all(path)
-        if inst._map_exited then
+        local ok, arc, err = pcall(open_archives, path)
+        if not ok then arc, err = nil, tostring(arc) end
+        if inst._map_exited or not settle() then
             if arc then arc:close() end
             return
         end
         if not arc then
-            inst:set_state({ loading = false, error = err or "failed to open archive" })
+            inst:set_state({ loading = false, error = err or "failed to open archive",
+                             no_archive = err == NO_ARCHIVE })
             return
         end
         -- Clamp the restored zoom against this archive's bounds.
@@ -1106,31 +1134,34 @@ function Map:build(state)
     -- ui.push_screen without initial_state) still see a spinner instead
     -- of the map_view's bare "No map archive loaded" placeholder.
     local path = state.archive_path or "/sd/maps/world.tdmap"
+    local ls = require("ezui.load_state")
     if state.loading or (not state.archive and not state.error) then
         return ui.vbox({ gap = 0 }, {
             ui.title_bar("Map", { back = true }),
-            ui.padding({ 60, 20, 20, 20 },
-                ui.hbox({ gap = 8 }, {
-                    { type = "spinner", size = 16 },
-                    ui.text_widget("Loading " .. path .. "...", { color = "TEXT_SEC" }),
-                })
-            ),
+            ls.view({ kind = "loading", title = "Opening " .. (path:match("[^/]+$") or path) .. "..." }),
         })
     end
 
     if state.error then
+        local actions = {
+            { label = "Choose map", on_press = function()
+                local sm = require("ezui.screen")
+                sm.replace(sm.create(require("screens.tools.map_loader"), { skip_default = true }))
+            end },
+            { label = "Help", on_press = function()
+                require("screens.tools.help").open_doc("Maps", "@manual/maps.md")
+            end },
+        }
         return ui.vbox({ gap = 0 }, {
             ui.title_bar("Map", { back = true }),
-            ui.padding({ 20, 16, 16, 16 },
-                ui.text_widget("Could not open map:\n" .. tostring(state.error), {
-                    wrap = true, color = "ERROR",
-                })
-            ),
-            ui.padding({ 12, 16, 16, 16 },
-                ui.text_widget(
-                    "Could not open " .. path .. ".",
-                    { wrap = true, color = "TEXT_MUTED" })
-            ),
+            ls.view({
+                kind  = state.no_archive and "empty" or "error",
+                icon  = "map",
+                title = state.no_archive and "No map on the SD card" or "Could not open map",
+                body  = state.no_archive and "Copy a .tdmap file to /sd/maps/"
+                        or tostring(state.error),
+                actions = actions,
+            }),
         })
     end
 

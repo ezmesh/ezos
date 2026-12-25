@@ -326,10 +326,24 @@ key cannot swallow the chord (skipped while a text field is editing).
 Touch doors, all injecting Alt+M: the "more" icon (pixel icon `more`)
 at the right end of the top bar, drawn whenever the def has `menu`
 (`screen.has_menu`, hit target `screen.more_hit_x`); on `fullscreen`
-screens a 1 s hold in the top-right corner. `dl.draw_hint_bar` adds
-"Alt+M more" when the screen has a menu, no Alt+M hint and room left; it records
+screens a 1 s hold in the top-right corner. `dl.draw_hint_bar` picks its hints through
+`lua/ezui/hints.lua` (#500/#501): the focused widget's hints (node field
+`hints`, a list or `function(node)`, `false` to opt out; defaults for
+toggle, slider, dropdown, button and editing text_input) go first and
+replace the screen's `enter`/`lr` hints, so screen-level hints should
+only list keys that hold for every row (`ud`, letters, `back`); pass
+`context = false` on the hint bar node to skip the merge. It adds
+"Alt+M more" (before Back) when the screen has a menu and drops an
+Alt+M hint when there is nothing to open. When the bar is too narrow it
+shortens labels (`{ key, label, short }`, else the first word up to 6
+chars), then drops hints in reverse priority (Back, Alt+M, the first
+hint, then the rest) into `dl._hint_overflow`, which `screen.open_menu`
+lists after the def's menu items (Alt+M works even without a `menu`).
+Back is never dropped. A vbox whose last child is a `dl_hint_bar`
+draws it anchored to its bottom edge and clips the children above it
+(#510), so content taller than the screen cannot push it off. It records
 each keycap's rect in `dl._hint_hits` so `touch_input` turns a tap on a
-hint into that key. **Every bare-letter shortcut must also be a menu
+hint into that key. Host test: `tools/tests/hint_bar.lua`. **Every bare-letter shortcut must also be a menu
 item with `key = "<letter>"`** (shown on the right of the row);
 `tools/tests/screen_shortcuts.py` enforces it, with an allowlist for
 non-actions (q as Back, WASD as arrows, text entry).
@@ -416,6 +430,18 @@ spawn(fn)                -- run function in coroutine
 
 `ez.storage.set_pref(key, value)` / `ez.storage.get_pref(key, default)`.
 Restored in `lua/boot.lua` at startup. NVS keys have a **15-char limit**.
+
+### Async loads (`ezui.load_state`)
+
+Every async load must end in content, an error or an empty state, never
+an endless "Loading...". Arm `load_state.watchdog(ms, on_timeout)` when
+the load starts and only apply the result if the returned `settle()`
+returns true. Render with `load_state.view{ kind = "loading"|"error"|
+"empty", title, body, icon, actions }` or the one-line
+`load_state.status(text)` (spinner + muted text; an ACCENT text line
+would render as a section label). Screens that already show
+notifications set `no_toast = true` in their def so the toast does not
+cover them.
 
 ### Chat bubble actions
 
@@ -521,7 +547,11 @@ past 2038-01-19. Every clock-set path (GPS sync, `ez.system.set_time`)
 rejects years outside 2024/2020..2037, and `setup()` clears an
 out-of-range RTC clock to unset at boot.
 
-After services start: `migrations.run()` runs version migrations, then
+`migrations.run()` runs right after `log_persist`, before every other
+service, so a migration may only use `ez.*` bindings. A failing
+migration stops the run and is not stamped (stamp = newest version below
+it), so it retries next boot; boot posts a `system` notification once
+`notifications` is up (issue #471). After services start,
 `ntp` starts its WiFi watcher (`ntp_on` defaults to on when unset; SNTP starts on every WiFi connect and is gated by `power.ntp_allowed()`; it subscribes to the `wifi/connected` bus event, which C++ posts from the loop task; `wifi/disconnected` is the counterpart). `packages.init()` (see "Packages" below) runs
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
@@ -542,7 +572,13 @@ a toast.
 
 Public API:
 - `notifications.post(opts)` -- `{ title, body?, source?, sticky?,
-  action? = { label, on_press }, read?, dnd_fav?, dnd_mention? }`.
+  action? = { label, on_press }, read?, dnd_fav?, dnd_mention?, sound? }`.
+  `sound` (`"dm"` / `"mention"` / `"channel"`) plays the matching SND01
+  sample (`util.notify_sound`: notification / caution / select) via
+  `ui_sounds.play_notification()` when the post is not DND-silent and
+  pref `notif_snd` (Settings > Sound > Notification sounds, independent
+  of `ui_sounds_on`) is on. Muted sources, filtered channels and
+  `post_unless_focused` suppressions never reach the sound.
   Returns id, or nil if suppressed (muted source / missing title).
   `title`/`body` are sanitized to printable ASCII before storage
   (peer-originated, and the fonts can't render anything else).
@@ -564,8 +600,11 @@ keyspace but is NOT a mute pref -- it holds the comma-separated
 trigger-word list for "Mentions only" channels (see
 `matches_trigger_words()` / `get_trigger_words()` /
 `set_trigger_words()` on the service). The `channel/message`
-subscriber in `boot.lua` ORs a trigger-word match against the existing
-node-name mention check, so a trigger hit behaves identically to a name
+subscriber in `boot.lua` ORs a trigger-word match against the
+`@[<node name>]` mention check (`util.mentions.mentions_name`, the
+MeshCore mention format; the same parser highlights mentions in chat
+bubbles and drives the bubble menu's "Go to last message from" /
+"Open DM with" items via `chat_common.mention_actions`), so a trigger hit behaves identically to a name
 mention (gates the DND `dnd_mention` exemption too).
 
 Do Not Disturb (issue #116): `notifications.post()` also evaluates a
@@ -1237,6 +1276,8 @@ Idle stage 3 (panel off) also calls `ez.display.set_sleep(true)`
 `screen.notify_input()` wakes the controller before restoring the
 backlight.
 
+The LGFX panel class lives in `src/hardware/display_panel.h`, included
+through `EZ_DISPLAY_PANEL_HEADER` so the simulator can swap in an SDL panel.
 Rules: everything drawn must go through the sprite (`getBuffer()`);
 anything that writes to the panel directly must call
 `Display::invalidateFlush()`. The SPI bus is shared with the SX1262 and
@@ -1465,6 +1506,24 @@ can't run there goes in the runner's `SKIP` list with a reason; an
 unrecognised file or directory fails the run. `remote_lua_stack.py`
 needs `LUA_SRC` (the Esp32Lua sources); `ALLOW_MISSING=1` skips it locally.
 
+### Simulator (`tools/sim/`)
+
+Native (SDL2) and WebAssembly builds of the real firmware sources and
+embedded Lua against a host HAL in `tools/sim/hal/` (shadow Arduino /
+ESP-IDF / FreeRTOS / RadioLib headers, host-directory `/fs` and `/sd`,
+file-backed NVS, cooperative FreeRTOS). `make -C tools/sim` builds
+`build/native/ezos-sim`; `make -C tools/sim web` builds `web/dist/`
+(needs emsdk). `--size WxH` changes the panel size Lua sees through
+`ez.display.get_width/height`; `--remote-pty LINK` serves
+`tools/remote/ez_remote.py` on a PTY. Radio is a null link behind
+`sim::RadioLink`; WiFi, BLE, ESP-NOW, HTTP, OTA and audio are stubs that
+return `nil, "... not available in the simulator"`.
+`tools/tests/sim_smoke/run.sh` boots it headless to the Desktop.
+Keep shared code buildable there: hardware access belongs behind the
+headers the HAL shadows, not behind `#ifdef EZ_SIM`. Layouts should read
+`theme.SCREEN_W/H` (from the display) rather than 320/240. Details and
+known gaps: `tools/sim/README.md`.
+
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
 `ez.debug.*` (AsyncIO queue stats, SD remount, heap snapshots, last
@@ -1682,9 +1741,13 @@ Download robustness (`pullFullTask` in `ota_bindings.cpp`):
   update screen, stops the audio engine, turns off display DMA flushing
   (internal bounce buffers), pauses Bluetooth
   (`ble_companion.pause()`, issue #382), holds the `ota` wakelock and
-  runs a full GC. `leave()` on error/cancel restores DMA, resumes
-  Bluetooth and drops the wakelock; closed
-  screens stay closed. LoRa RX keeps running (its buffers are static).
+  runs a full GC. `leave()` restores DMA, resumes Bluetooth and drops
+  the wakelock; update_mode calls it itself on `ota/progress` `end` /
+  `error` (not `confirm`), so it never outlives the download. The
+  firmware screen refuses Back while the download runs (it cannot be
+  cancelled), cancels at `confirm`, and defers its own WiFi/BLE cleanup
+  via `update_mode.after_leave(fn)` if closed mid-download (issue #443).
+  Closed screens stay closed. LoRa RX keeps running (its buffers are static).
 
 **Setup ceremony** (once per project):
 
@@ -1823,6 +1886,28 @@ problem for steady-state use; for boot-time crypto (identity key
 generation in `Identity::generateKeyPair`) we already seed via RadioLib
 which mixes in hardware noise from the LoRa modem. New code that runs
 before the first `WiFi.begin()` should be aware of the constraint.
+
+### 32-bit Lua integers
+
+The firmware builds Lua with `LUA_32BITS`: integers are 32-bit and
+floats single precision (`tools/bin/lua32` mirrors it; run host tests
+with it). Hazards:
+
+- Hex literals wrap: `0x100000000` is 0 and `0x80000000` is the most
+  negative integer, so `v + 0x100000000` / `v - 0x100000000` sign fixes
+  do nothing on the device. Encode 32-bit fields with
+  `string.pack("<I4", v & 0xFFFFFFFF)` and decode signed ones with
+  `string.unpack("<i4", s, o)`; both behave the same on 64-bit Lua.
+- 64-bit values (e.g. the home-node admin counter, 8 bytes on the
+  wire) go through `lua/util/u64.lua`, never `"<I8"` on a Lua integer.
+- Large decimal literals (`4294967296`) are single-precision floats;
+  use integer masks for unsigned wrap, e.g. `(now - prev) & 0xFFFFFFFF`.
+- `ez.system.millis()` goes negative after ~24.8 days of uptime and
+  `get_time_unix()` after 2038. Compare deadlines as `now - deadline >= 0`
+  and read unix time with `math.ult` where it matters. Most UI timing
+  code still uses plain `>=` on millis; fix it when touched.
+- File sizes and offsets above 2 GiB do not fit; SD files that large
+  are not supported.
 
 ## Documentation
 
@@ -2502,7 +2587,12 @@ Whole-file rewrites go through `lua/util/atomic_file.lua`:
 (on FAT, which refuses to overwrite, it removes `<path>` first), and
 `read(path)` falls back to a lone `<path>.tmp` left by a cut between
 remove and rename. A cut mid-write therefore keeps the previous file
-instead of truncating it. Users: `dm_replay`, `peer_caps`,
+instead of truncating it. `write()` also refuses to rename a `.tmp`
+whose `file_size` differs from the data. The storage bindings
+(`write_file`, `append_file`, `write_at`, `copy_file`) flush, close,
+then reopen and check the size (`write_at` also reads the patched bytes
+back), so a full LittleFS or pulled card returns false instead of
+leaving a silent empty file (issue #446). Users: `dm_replay`, `peer_caps`,
 `spam_filter`, `history_store`, the packages registry and the GPS
 navigation backup. Host test: `lua tools/tests/atomic_file.lua`.
 Append-only files (`gps_track`, `log_persist`, `battery_log`,
@@ -2762,6 +2852,13 @@ forwards; a TRACE at its end is handled locally. Home-node UART:
 Radio) (NVS `txdelay`, `dtxdelay`, `floodmax`, `loopdet`, `af`);
 `status` prints the `relay` line with the remaining airtime budget. The SSD1306 OLED (U8g2) shows name, last RSSI/SNR, rx/tx,
 node count and uptime. Serial is the CP2102 UART at 115200.
+The CP2102's DTR/RTS drive EN/IO0, so a plain `serial.Serial(port)`
+reboots the node. Talk to it with `tools/home/home_uart.py <port> <cmd>`
+(or its `open_no_reset()`): it opens with DTR asserted and RTS released,
+then releases DTR, which never passes through the RTS-only state that
+pulls EN low. Setting `dtr=False, rts=False` before `open()` does not
+help: Linux asserts both on open and pyserial clears DTR first, which is
+exactly that state. The tool redacts SSID/token/secret values.
 
 Relay spam filter (`src/mesh/spam_filter.{h,cpp}`, pure, host test
 `sh tools/tests/spam_filter/run.sh` in pr-build): `MeshCore::spamAllows()`
@@ -2890,7 +2987,10 @@ Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
 X25519(admin, node))[0..16]` -- the MeshCore DM ECDH, so a valid tag
 proves the admin key; no Ed25519 signatures on the wire. Random 12-byte
 nonces; replay protection is a per-admin counter persisted in the NVS
-blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). A stale counter
+blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). The T-Deck keeps its
+counter per node in pref `hc_<8 hex>` as 16 hex digits (`util.u64`;
+older builds wrote a wrapped decimal, read as its low 32 bits) and
+floors it at unix ms. A stale counter
 gets `kStReplay` with the node's last counter so clients resync.
 Pairing: a `PAIR_REQ` (full pubkey) is considered when unpaired or while
 the pairing window is open (UART `pair` or PRG button GPIO0, 120 s). It

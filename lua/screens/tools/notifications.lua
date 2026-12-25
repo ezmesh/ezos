@@ -74,7 +74,9 @@ local function show_action_menu(n)
     screen_mod.push(screen_mod.create(Menu, {}))
 end
 
-local Center = { title = "Notifications" }
+-- no_toast: the list already shows every notification; a toast would
+-- cover the newest row (see ezui.screen toast subscriber).
+local Center = { title = "Notifications", no_toast = true }
 
 local function fmt_age(ts_ms)
     local now = ez.system.millis()

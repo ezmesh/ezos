@@ -96,6 +96,12 @@ under `ez.storage.set_pref`, so changes survive reboots.
 UI sound effects on / off. The audio engine drives both UI sounds
 and any in-app audio (games, alerts).
 
+Notification sounds is a separate toggle: a sound for each new DM,
+mention of you, and channel message, even with UI sounds off. It
+follows mutes, channel notify modes and Do Not Disturb, and stays
+quiet while the conversation is on screen. See
+`settings/notifications.md`.
+
 ## Home node
 
 Pair with an ezOS home node (Heltec V3) to manage it and to collect

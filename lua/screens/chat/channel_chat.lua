@@ -46,9 +46,10 @@ local function add_sender_actions(actions, chat_inst, sender_name)
     local contacts_svc = require("services.contacts")
     actions[#actions + 1] = ui.list_item({
         title = "Reply",
-        subtitle = "Start a message with @" .. sender_name,
+        subtitle = "Start a message with @[" .. sender_name .. "]",
         on_press = function()
-            chat_inst._state.input = "@" .. sender_name .. " "
+            -- MeshCore mention format, so other clients highlight it too.
+            chat_inst._state.input = "@[" .. sender_name .. "] "
             screen_mod.pop()
         end,
     })
@@ -90,7 +91,7 @@ local function add_sender_actions(actions, chat_inst, sender_name)
 end
 
 -- Context menu for a channel message bubble
-local function show_context_menu(self, channel, msg)
+local function show_context_menu(self, channel, msg, msgs, msg_index)
     local self_chat = self
     local MenuDef = { title = "Message" }
 
@@ -116,6 +117,17 @@ local function show_context_menu(self, channel, msg)
         for _, item in ipairs(cal_share.build_actions(msg)) do
             actions[#actions + 1] = item
         end
+
+        -- `@[Name]` mentions: jump to that sender's previous message,
+        -- or open a DM with them.
+        local my_name = ez.mesh.get_node_name and ez.mesh.get_node_name()
+        chat.mention_actions(actions, msg, {
+            inst = self_chat, msgs = msgs, index = msg_index,
+            sender_of = function(m)
+                if m.is_self then return my_name end
+                return m.sender_name
+            end,
+        })
 
         if not msg.is_self then
             local sender_name = msg.sender_name or "?"
@@ -214,7 +226,7 @@ function ChannelChat:build(state)
         })
     else
         content_items[#content_items + 1] = { type = "spacer", h = 2, grow = 0 }
-        local nodes = chat.message_nodes(msgs, function(msg)
+        local nodes = chat.message_nodes(msgs, function(msg, i)
             return {
                 type = "chat_bubble",
                 msg = msg,
@@ -222,7 +234,7 @@ function ChannelChat:build(state)
                     or gps_share.card_for_message(msg, nil)
                     or cal_share.card_for_message(msg),
                 on_press = function()
-                    show_context_menu(self, channel, msg)
+                    show_context_menu(self, channel, msg, msgs, i)
                 end,
             }
         end, { channel = true })
@@ -363,13 +375,17 @@ function ChannelChat:on_enter()
     -- on_enter before the first _rebuild, so force one now to populate
     -- the focus chain. See dm_conversation.lua for the same pattern.
     self:_rebuild()
-    local focus_mod = require("ezui.focus")
-    if #focus_mod.chain > 0 then
-        focus_mod.index = #focus_mod.chain
-        focus_mod._update_marks()
-        focus_mod.enter_edit()
+    -- Returning from "Go to last message from <Name>" in a bubble
+    -- menu: land on that bubble instead of the compose box.
+    if not chat.apply_jump(self) then
+        local focus_mod = require("ezui.focus")
+        if #focus_mod.chain > 0 then
+            focus_mod.index = #focus_mod.chain
+            focus_mod._update_marks()
+            focus_mod.enter_edit()
+        end
+        stick_to_bottom(self)
     end
-    stick_to_bottom(self)
 
     -- Force-rebuild (not set_state) so a new message shows up even
     -- while the compose box is in edit mode. Same reasoning as

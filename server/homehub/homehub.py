@@ -78,6 +78,45 @@ DEFAULT_ALLOW = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169
 # ---------------------------------------------------------------------------
 # Configuration
 
+MENTION_MAX = 48
+
+
+def parse_mentions(text):
+    """Names mentioned in MeshCore `@[Name]` format, in order.
+
+    Same rules as lua/util/mentions.lua on the T-Deck: the name ends at
+    the first `]`, is trimmed and must be non-empty and at most 48 bytes;
+    an unclosed or nested `@[` is plain text."""
+    out = []
+    if not isinstance(text, str):
+        return out
+    pos = 0
+    while True:
+        s = text.find("@[", pos)
+        if s < 0:
+            break
+        close = text.find("]", s + 2)
+        if close < 0:
+            break
+        raw = text[s + 2:close]
+        nested = raw.find("@[")
+        name = raw.strip()
+        if nested >= 0:
+            pos = s + 2 + nested
+        elif name and len(raw.encode("utf-8")) <= MENTION_MAX:
+            out.append(name)
+            pos = close + 1
+        else:
+            pos = s + 2
+    return out
+
+
+def mentions_any(text, names):
+    """True when `text` mentions one of `names` (case-insensitive)."""
+    want = {n.strip().lower() for n in names if n and n.strip()}
+    return any(m.lower() in want for m in parse_mentions(text))
+
+
 class NodeCfg:
     def __init__(self, name, api_url, log_token, api_token, identities, channels):
         self.name = name
@@ -109,6 +148,9 @@ class Config:
         self.allow = [ipaddress.ip_network(n.strip(), strict=False)
                       for n in s.get("allow", DEFAULT_ALLOW).split(",") if n.strip()]
         self.ui_password_file = os.path.join(self.secrets, "ui_password")
+        # Extra names that count as "me" for the Mentions of me filter,
+        # on top of the home nodes' identities and section names.
+        self.my_names = [x.strip() for x in s.get("my_names", "").split(",") if x.strip()]
         self.nodes = {}
         for sec in cp.sections():
             if not sec.startswith("node:"):
@@ -121,6 +163,15 @@ class Config:
                 name, n.get("api_url", ""), lt, at,
                 [x.strip() for x in n.get("identities", "").split(",") if x.strip()],
                 [x.strip() for x in n.get("channels", "").split(",") if x.strip()])
+
+    def me_names(self):
+        """Names whose `@[Name]` mentions count as mentions of the user:
+        my_names, every node's identities and the node section names."""
+        seen, out = set(), []
+        for n in self.my_names + [i for nd in self.nodes.values() for i in nd.identities] + list(self.nodes):
+            if n.lower() not in seen:
+                seen.add(n.lower()); out.append(n)
+        return out
 
     @staticmethod
     def _path(base, p):
@@ -1490,7 +1541,7 @@ def make_handler(hub):
             def one(k, d=None):
                 return qs.get(k, [d])[0]
             if p == "/api/me":
-                return self.send(200, {"csrf": s["csrf"], "version": VERSION})
+                return self.send(200, {"csrf": s["csrf"], "version": VERSION, "my_names": cfg.me_names()})
             if p == "/api/channels":
                 rows = store.q("SELECT channel, COUNT(*) n, MAX(rowid) last_row, MAX(received) last"
                                " FROM events WHERE channel IS NOT NULL GROUP BY channel ORDER BY last DESC")
@@ -1522,10 +1573,17 @@ def make_handler(hub):
                     qv = one("q")[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                     where.append("(e.text LIKE ? ESCAPE '\\' OR e.sender LIKE ? ESCAPE '\\')")
                     args += ["%" + qv + "%", "%" + qv + "%"]
+                mine = one("mentions") == "1"
+                if mine:
+                    # Narrow in SQL, then apply the exact @[Name] rules.
+                    where.append("e.text LIKE '%@[%'")
                 rows = store.q(
                     "SELECT e.rowid id, e.eid, e.type, e.channel, e.ident, e.peer_key, e.sender, e.text,"
                     " e.ts, e.received FROM events e WHERE " + " AND ".join(where) +
-                    " ORDER BY e.rowid DESC LIMIT ?", args + [limit])
+                    " ORDER BY e.rowid DESC LIMIT ?", args + [limit * 20 if mine else limit])
+                if mine:
+                    names = cfg.me_names()
+                    rows = [r for r in rows if mentions_any(r["text"], names)][:limit]
                 if rows:
                     ids = [r["id"] for r in rows]
                     sg = store.q("SELECT ev, node, rssi, snr, hops FROM sightings WHERE ev IN (%s)"
