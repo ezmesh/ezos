@@ -64,7 +64,7 @@ messages from both are combined.
 The files are encrypted with a key derived from your identity key.
 Someone who takes the SD card cannot read them, and they cannot be
 read on another device. If you protect the identity with a
-passphrase (Settings -- Security), saved messages appear only after
+passphrase (Settings -- Identity passphrase), saved messages appear only after
 you unlock.
 
 Removing the SD card while a channel is cleared or left can leave

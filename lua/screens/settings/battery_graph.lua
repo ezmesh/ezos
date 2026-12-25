@@ -105,10 +105,27 @@ function Graph:load(path)
 end
 
 function Graph:on_enter()
-    if not self._graph then self:load(self._state.path) end
+    if self._graph then return end
+    -- Opened without a log (e.g. pushed directly): show the newest one,
+    -- or an empty state when there are none.
+    local path = self._state.path
+    if not path then
+        local logs = blog.list()
+        path = logs[1] and logs[1].path
+    end
+    if not path then self:set_state({ none = true }); return end
+    self:load(path)
 end
 
 function Graph:build(state)
+    if state.none then
+        return ui.vbox({ gap = 0, bg = "BG" }, {
+            ui.title_bar("Battery graph", { back = true }),
+            ui.empty_state({ icon = "power", title = "No battery logs",
+                body = "Start one in Settings > Power > Battery log.", grow = 1 }),
+            ui.hint_bar({ { "back", "back" } }),
+        })
+    end
     local name = (state.path or ""):match("[^/]+$") or "?"
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Battery graph", { back = true, right = name }),

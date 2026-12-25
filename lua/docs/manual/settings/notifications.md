@@ -1,13 +1,21 @@
-# Settings -- Do Not Disturb
+# Settings -- Notification settings
 
-Settings -- Do Not Disturb gates how the device alerts you when
-events arrive (DMs, channel messages, file transfers, low battery,
-OTA progress, etc.). The sub-screen lives at System -- Do Not
-Disturb and covers Do Not Disturb only; per-source mute
-toggles live in the wiring of the services that post the
-notifications.
+Settings -- Notification settings gates how the device alerts you
+when events arrive (DMs, channel messages, file transfers, low
+battery, OTA progress, etc.). Open it from Menu -> Settings ->
+Notification settings. It has three sections: Do Not Disturb (quiet
+hours), Mentions (trigger words) and Sources.
 
-The Notifications screen (Communication tab, or the bell on the home screen)
+## Sources
+
+One switch per kind of notification: direct messages, channel
+messages, reactions, file transfers, event reminders, clock alarms
+and timers, low battery, power saving tier, SD card, GPS, firmware
+updates and Bluetooth. Off hides that kind completely, even outside
+quiet hours. System messages (crash recovery and similar) cannot be
+muted.
+
+The Notifications screen (Chat tab, or the bell on the home screen)
 lists recent notifications with their age. With nothing pending it
 shows "All quiet". Press D there to flip Manual DND without opening
 Settings; Enter on an entry with an action opens a menu so the action

@@ -176,11 +176,11 @@ local FULL = {
     { "Wi-Fi",          "screens.settings.wifi_settings" },
     { "Bluetooth",      "screens.settings.bluetooth" },
     { "Display",        "screens.settings.display_settings" },
-    { "Do Not Disturb", "screens.settings.notifications" },
+    { "Notification settings", "screens.settings.notifications" },
     { "GPS",            "screens.settings.gps_settings" },
     { "Sound",          "screens.settings.sound_settings" },
     { "Power",          "screens.settings.power_settings" },
-    { "Lockscreen",     "screens.settings.lockscreen_settings" },
+    { "Screen lock",    "screens.settings.lockscreen_settings" },
 }
 
 function QS.menu(inst)

@@ -1505,6 +1505,27 @@ function W.section_label(text, props)
     return props
 end
 
+--- Body text inset from the screen edge like list rows. Wraps by default.
+--- Use it for explanations and status lines between rows, instead of a
+--- bare text node, which draws at x = 0 against the bezel.
+--- props: color (theme token, default TEXT), font (default ark12),
+--- wrap (default true), pad (vertical padding, default theme.SP.s // 2).
+--- @function paragraph(text, props)
+function W.paragraph(text, props)
+    props = props or {}
+    local v = props.pad or (theme.SP.s // 2)
+    local h = theme.SP.m
+    local t = {
+        type = "text", value = text or "",
+        wrap = props.wrap ~= false,
+        color = props.color or "TEXT",
+        font = props.font or "ark12",
+        style = props.style,
+        plain = true,
+    }
+    return { type = "padding", pad = { v, h, v, h }, children = { t } }
+end
+
 --- Tabs.
 --- @function tabs(items, props)
 function W.tabs(items, props)

@@ -27,7 +27,12 @@ local pinch       = require("util.pinch")
 -- LAYOUT_MARGIN is laid out beyond each viewport edge so labels
 -- entering the view during that pan are already placed. CULL_CELL is
 -- the collision grid cell size in px.
-local MAX_LABELS    = 40
+-- MAX_LABELS and LABEL_GAP keep a city view readable (issue #540):
+-- at most ~10 names per view, and no two closer than LABEL_GAP px, so
+-- names spread over the view instead of packing around one city and
+-- leave room for the peer pins.
+local MAX_LABELS    = 10
+local LABEL_GAP     = 14
 local LAYOUT_BUCKET = 64
 local LAYOUT_MARGIN = 96
 local CULL_CELL     = 32
@@ -40,16 +45,18 @@ local PAN_STEP_PIXELS = 26
 -- 3=suburb, 4=road, 5=water). Inks are resolved per-frame from the active
 -- theme's map palette so a T-toggle from light to dark flips both the
 -- tile colors and the labels in the same frame.
+-- Ark Pixel proportional faces: cities in the 12 px face (drawn bold
+-- through label_bold_cities), everything else in the 10 px face. The
+-- Spleen 12x24 city face covered several tiles' worth of map per name.
 local LABEL_FONT = {
-    [0] = "medium",   -- City
-    [1] = "small",    -- Town
-    [2] = "small",    -- Village
+    [0] = "ark12",  -- City
+    [1] = "ark12",  -- Town
+    [2] = "ark10",  -- Village
     [3] = "ark10",  -- Suburb
     [4] = "ark10",  -- Road
-    [5] = "small",    -- Water body
+    [5] = "ark10",  -- Water body
 }
-local DEFAULT_FONT = "small"
-local CITY_FONT = LABEL_FONT[0]
+local DEFAULT_FONT = "ark10"
 
 -- 4-direction halo: cardinal neighbours only. Drops diagonal passes (4 fewer
 -- draw_text calls per label) for ~45% less label-render time, at the cost of
@@ -224,10 +231,10 @@ label_layout = function(arc, z, origin_tile_x, origin_tile_y, w, h)
             -- Centered on the point so labels don't walk while panning.
             local lx = math.floor(px * TILE_SIZE - tw / 2)
             local ly = math.floor(py * TILE_SIZE - lh / 2)
-            local gx0 = (lx - wx0) // CULL_CELL
-            local gy0 = (ly - wy0) // CULL_CELL
-            local gx1 = (lx + tw - wx0) // CULL_CELL
-            local gy1 = (ly + lh - wy0) // CULL_CELL
+            local gx0 = (lx - LABEL_GAP - wx0) // CULL_CELL
+            local gy0 = (ly - LABEL_GAP - wy0) // CULL_CELL
+            local gx1 = (lx + tw + LABEL_GAP - wx0) // CULL_CELL
+            local gy1 = (ly + lh + LABEL_GAP - wy0) // CULL_CELL
             local overlaps = false
             for gy = gy0, gy1 do
                 for gx = gx0, gx1 do
@@ -235,8 +242,8 @@ label_layout = function(arc, z, origin_tile_x, origin_tile_y, w, h)
                     if cell then
                         for k = 1, #cell do
                             local r = cell[k]
-                            if not (lx + tw < r.wx or lx > r.wx + r.tw
-                                    or ly + lh < r.wy or ly > r.wy + r.lh) then
+                            if not (lx + tw + LABEL_GAP < r.wx or lx > r.wx + r.tw + LABEL_GAP
+                                    or ly + lh + LABEL_GAP < r.wy or ly > r.wy + r.lh + LABEL_GAP) then
                                 overlaps = true
                                 break
                             end
@@ -248,6 +255,7 @@ label_layout = function(arc, z, origin_tile_x, origin_tile_y, w, h)
             end
             if not overlaps then
                 local it = { text = lbl.text, font = font, water = (lbl.type == 5),
+                             city = (lbl.type == 0),
                              wx = lx, wy = ly, tw = tw, lh = lh }
                 items[#items + 1] = it
                 seen[lbl.text] = true
@@ -416,6 +424,10 @@ node.register("map_view", {
             local oy = origin_tile_y * TILE_SIZE - y
             local cur_font = nil
             local drawn = 0
+            -- Screen rects of the names drawn this frame, handed to
+            -- overlays so peer names can skip spots a place name holds.
+            local rects = {}
+            n._label_rects = rects
             for i = 1, #layout do
                 local it = layout[i]
                 local lx = math.floor(it.wx - ox)
@@ -431,8 +443,8 @@ node.register("map_view", {
                         local o = HALO_OFFSETS[k]
                         d.draw_text(lx + o[1], ly + o[2], text, label_halo)
                     end
-                    if bold_cities and it.font == CITY_FONT then
-                        -- Spleen 12x24 has 1 px strokes; dark ink inside a
+                    if bold_cities and it.city then
+                        -- Ark Pixel has 1 px strokes; dark ink inside a
                         -- light halo reads as outlined letters. Draw it
                         -- twice 1 px apart (with the halo extended to match)
                         -- for solid 2 px strokes.
@@ -443,6 +455,7 @@ node.register("map_view", {
                     end
                     d.draw_text(lx, ly, text, ink)
                     drawn = drawn + 1
+                    rects[#rects + 1] = { lx, ly, it.tw, it.lh }
                 end
             end
             n._labels_drawn = drawn
@@ -453,7 +466,7 @@ node.register("map_view", {
         -- Overlay hook: GPS dot, pins, route lines. Runs after tiles/labels so
         -- the caller paints on top, and receives the same projection function.
         if n.overlay_fn then
-            n.overlay_fn(d, x, y, w, h, project)
+            n.overlay_fn(d, x, y, w, h, project, n.show_labels ~= false and n._label_rects or nil)
         end
 
         -- Center crosshair so the user knows what zoom is anchored on.

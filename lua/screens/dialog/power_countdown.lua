@@ -54,8 +54,9 @@ function M:on_enter()
 end
 
 function M:build(state)
-    local msg = "Battery at " .. tostring(state.pct or "?") ..
-        "%. Saving and powering off in " .. state.left ..
+    -- Leave the percentage out when the gauge did not report one.
+    local msg = (state.pct and ("Battery at " .. state.pct .. "%. ") or "") ..
+        "Saving and powering off in " .. state.left ..
         " s. Press any key to cancel."
     return sheet.wrap(ui.vbox({ gap = 0 }, {
         ui.text_widget("Battery empty", { font = "ark12", style = "bold",
