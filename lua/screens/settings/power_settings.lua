@@ -74,7 +74,7 @@ function PowerSettings:build(state)
     end
     content[#content + 1] = ui.list_item({
         title    = "Power off...",
-        subtitle = "Rail off + deep sleep. Hold trackball click to wake.",
+        subtitle = "Turns everything off. Hold the trackball click to turn on.",
         icon     = "power",
         on_press = function() require("services.power_off").confirm() end,
     })
@@ -152,9 +152,9 @@ function PowerSettings:build(state)
     )
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_widget(
-            "Pin to Survival regardless of battery. Useful when you " ..
-            "need the device to last another few hours and are OK " ..
-            "with GPS / NTP / non-DM packets being suppressed.",
+            "Stay in Survival whatever the battery level, to make it " ..
+            "last a few more hours. GPS, clock sync and everything " ..
+            "except direct messages are paused.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
@@ -169,16 +169,16 @@ function PowerSettings:build(state)
     )
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_widget(
-            "Run the CPU at 80 MHz while nothing is happening and at " ..
-            "240 MHz for input, drawing and games. On by default.",
+            "Run the processor slower while nothing is happening, and " ..
+            "at full speed for input, drawing and games. On by default.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
     -- ---- WiFi idle power-off (services.wifi_power) ----
     local wp = require("services.wifi_power")
     content[#content + 1] = ui.list_item({
-        title    = "WiFi off when idle: " .. wp.label(wp.minutes()),
-        subtitle = "WiFi blocks light sleep. Reconnects when an app needs it.",
+        title    = "Wi-Fi off when idle: " .. wp.label(wp.minutes()),
+        subtitle = "Saves battery. Reconnects when an app needs it.",
         icon     = "wifi",
         on_press = function()
             local cur, nxt = wp.minutes(), wp.CHOICES[1]
@@ -201,10 +201,9 @@ function PowerSettings:build(state)
     )
     content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
         ui.text_widget(
-            "On by default. The CPU sleeps between tasks, also with the " ..
-            "screen on. Not while USB is connected to a computer, WiFi " ..
-            "or GPS is on, or sound plays. Keys are checked every 20 ms " ..
-            "(50 ms with the screen off); messages still arrive.",
+            "On by default. The processor naps between tasks, also with the " ..
+            "screen on, except while USB is connected to a computer, " ..
+            "Wi-Fi or GPS is on, or sound plays. Messages still arrive.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 
@@ -236,9 +235,8 @@ function PowerSettings:build(state)
 
     content[#content + 1] = ui.padding({ 12, 8, 8, 8 },
         ui.text_widget(
-            "Default thresholds: Frugal kicks in at <= 30 %, " ..
-            "Survival at <= 10 %. Hysteresis: leave Frugal at >= 35 %, " ..
-            "leave Survival at >= 15 %.",
+            "Frugal starts at 30 % battery and ends at 35 %. " ..
+            "Survival starts at 10 % and ends at 15 %.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 

@@ -23,7 +23,7 @@ local screen_mod = require("ezui.screen")
 local update_check = require("services.update_check")
 local update_mode = require("services.update_mode")
 
-local FirmwareUpdate = { title = "Firmware Update", no_restore = true }
+local FirmwareUpdate = { title = "Firmware update", no_restore = true }
 
 
 local CHANNELS = update_check.CHANNELS
@@ -612,7 +612,7 @@ function FirmwareUpdate:build(state)
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Firmware Update", { back = true }),
+        ui.title_bar("Firmware update", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar(is_busy(state) and { { "back", "disabled while updating" } }
             or { { "enter", "select" }, { "back", "back" } }),

@@ -26,7 +26,7 @@ local node   = require("ezui.node")
 local theme  = require("ezui.theme")
 local screen = require("ezui.screen")
 
-local Logs = { title = "System Log" }
+local Logs = { title = "System log" }
 
 local POLL_MS    = 1000  -- live-tail cadence
 local MAX_LINES  = 600   -- cap retained line count to keep render cheap;
@@ -344,7 +344,7 @@ function Logs:build(state)
     self._view.scroll = state.scroll
     self._view.follow = state.follow
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("System Log", { back = true }),
+        ui.title_bar("System log", { back = true }),
         self._view,
         ui.hint_bar({ { "F", "follow" }, { "R", "reload" }, { "C", "clear" },
             { "back", "back" } }),

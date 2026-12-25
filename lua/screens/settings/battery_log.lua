@@ -24,11 +24,11 @@ function S:build(state)
     }))
     local status
     if st.running then
-        status = (st.error and ("Error: " .. st.error) or "Logging") ..
-            " | " .. st.rows .. " rows" ..
+        status = (st.error and ("Error: " .. st.error .. " | ") or "") ..
+            st.rows .. " rows" ..
             (st.path and (" | " .. st.path:match("[^/]+$")) or "")
     else
-        status = "Stopped. Writes to /sd/batlog/, one file per run."
+        status = "Writes to /sd/batlog/, one file per run."
     end
     rows[#rows + 1] = ui.padding({ 0, 8, 6, 8 },
         ui.text_widget(status, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
