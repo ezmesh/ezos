@@ -91,94 +91,69 @@ end
 function Notifications:build(state)
     local content = {}
 
-    content[#content + 1] = ui.section_label("Do Not Disturb")
+    content[#content + 1] = ui.section("Do Not Disturb")
 
-    content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-        ui.toggle("Manual DND now", state.manual, {
-            on_change = function(v)
-                set_bool("dnd_manual", v)
-                self:set_state({ manual = v })
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Manual DND now", state.manual, {
+        on_change = function(v)
+            set_bool("dnd_manual", v)
+            self:set_state({ manual = v })
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-        ui.text_widget(
-            "Silences toasts and wake-on-notification immediately, " ..
-            "until you turn it back off. Wins over the schedule.",
-            { wrap = true, color = "MUTED", font = "ark10" })
-    )
+    content[#content + 1] = ui.setting_help(
+        "Silences toasts and wake-on-notification immediately, " ..
+        "until you turn it back off. Wins over the schedule.")
 
-    content[#content + 1] = ui.padding({ 10, 8, 4, 8 },
-        ui.toggle("Quiet hours schedule", state.enabled, {
-            on_change = function(v)
-                set_bool("dnd_enabled", v)
-                self:set_state({ enabled = v })
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Quiet hours schedule", state.enabled, {
+        on_change = function(v)
+            set_bool("dnd_enabled", v)
+            self:set_state({ enabled = v })
+        end,
+    }), { gap = 8 })
 
     if state.enabled then
-        content[#content + 1] = ui.padding({ 6, 8, 0, 8 },
-            ui.text_widget("Start  " .. fmt_hhmm(state.start_min),
-                { color = "TEXT", font = "ark12" })
-        )
-        content[#content + 1] = ui.padding({ 0, 6, 2, 6 },
-            ui.slider({
-                label = "",
-                value = state.start_min,
-                min = 0, max = 24 * 60 - STEP_MIN, step = STEP_MIN,
-                on_change = function(v)
-                    set_int("dnd_start", v)
-                    self:set_state({ start_min = v })
-                end,
-            })
-        )
+        content[#content + 1] = ui.setting_status("Start  " .. fmt_hhmm(state.start_min), "TEXT")
+        content[#content + 1] = ui.setting_row(ui.slider({
+            label = "",
+            value = state.start_min,
+            min = 0, max = 24 * 60 - STEP_MIN, step = STEP_MIN,
+            on_change = function(v)
+                set_int("dnd_start", v)
+                self:set_state({ start_min = v })
+            end,
+        }))
 
-        content[#content + 1] = ui.padding({ 6, 8, 0, 8 },
-            ui.text_widget("End  " .. fmt_hhmm(state.end_min),
-                { color = "TEXT", font = "ark12" })
-        )
-        content[#content + 1] = ui.padding({ 0, 6, 2, 6 },
-            ui.slider({
-                label = "",
-                value = state.end_min,
-                min = 0, max = 24 * 60 - STEP_MIN, step = STEP_MIN,
-                on_change = function(v)
-                    set_int("dnd_end", v)
-                    self:set_state({ end_min = v })
-                end,
-            })
-        )
+        content[#content + 1] = ui.setting_status("End  " .. fmt_hhmm(state.end_min), "TEXT")
+        content[#content + 1] = ui.setting_row(ui.slider({
+            label = "",
+            value = state.end_min,
+            min = 0, max = 24 * 60 - STEP_MIN, step = STEP_MIN,
+            on_change = function(v)
+                set_int("dnd_end", v)
+                self:set_state({ end_min = v })
+            end,
+        }))
 
-        content[#content + 1] = ui.padding({ 6, 8, 4, 8 },
-            ui.toggle("Allow channel mentions", state.allow_ments, {
-                on_change = function(v)
-                    set_bool("dnd_mentions", v)
-                    self:set_state({ allow_ments = v })
-                end,
-            })
-        )
-        content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_widget(
-                "When a channel message mentions your node name during " ..
-                "quiet hours, the toast and wake go through anyway.",
-                { wrap = true, color = "MUTED", font = "ark10" })
-        )
+        content[#content + 1] = ui.setting_row(ui.toggle("Allow channel mentions", state.allow_ments, {
+            on_change = function(v)
+                set_bool("dnd_mentions", v)
+                self:set_state({ allow_ments = v })
+            end,
+        }), { gap = 4 })
+        content[#content + 1] = ui.setting_help(
+            "When a channel message mentions your node name during " ..
+            "quiet hours, the toast and wake go through anyway.")
 
-        content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
-            ui.text_widget(
-                "Unread counts still update during quiet hours -- only " ..
-                "the toast / panel wake is suppressed. DND is treated " ..
-                "as off if the clock is unset.",
-                { wrap = true, color = "MUTED", font = "ark10" })
-        )
+        content[#content + 1] = ui.setting_help(
+            "Unread counts still update during quiet hours -- only " ..
+            "the toast / panel wake is suppressed. DND is treated " ..
+            "as off if the clock is unset.")
     end
 
     -- ---- Trigger words ----
     -- Extends the "Mentions only" channel notify mode beyond the
     -- node name. See services.notifications for the matcher.
-    content[#content + 1] = ui.section_label("Mentions")
+    content[#content + 1] = ui.section("Mentions")
     content[#content + 1] = ui.list_item({
         title    = "Trigger words",
         subtitle = trigger_summary(),
@@ -190,29 +165,22 @@ function Notifications:build(state)
             screen.push(screen.create(Editor, init))
         end,
     })
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "Words that ring through on 'Mentions only' channels in " ..
-            "addition to your node name.",
-            { wrap = true, color = "MUTED", font = "ark10" })
-    )
+    content[#content + 1] = ui.setting_help(
+        "Words that ring through on 'Mentions only' channels in " ..
+        "addition to your node name.")
 
-    content[#content + 1] = ui.section_label("Sources")
+    content[#content + 1] = ui.section("Sources")
     for _, src in ipairs(SOURCES) do
         local key = "notify_" .. src[1]
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-            ui.toggle(src[2], ez.storage.get_pref(key, "1") ~= "0", {
-                on_change = function(val)
-                    ez.storage.set_pref(key, val and "1" or "0")
-                end,
-            }))
+        content[#content + 1] = ui.setting_row(ui.toggle(src[2], ez.storage.get_pref(key, "1") ~= "0", {
+            on_change = function(val)
+                ez.storage.set_pref(key, val and "1" or "0")
+            end,
+        }))
     end
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "Off hides that kind of notification completely, even " ..
-            "outside quiet hours.",
-            { wrap = true, color = "MUTED", font = "ark10" })
-    )
+    content[#content + 1] = ui.setting_help(
+        "Off hides that kind of notification completely, even " ..
+        "outside quiet hours.")
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Notifications", { back = true }),

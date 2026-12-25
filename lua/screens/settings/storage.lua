@@ -14,8 +14,7 @@ function Storage.initial_state()
 end
 
 local function muted(text)
-    return ui.padding({ 2, 8, 4, 8 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    return ui.setting_help(text)
 end
 
 -- Focusable rows without an action: the scroll view follows focus, so
@@ -43,7 +42,7 @@ end
 
 local function overview_rows(out, res)
     local m = res.mem or {}
-    out[#out + 1] = ui.section_label("Overview")
+    out[#out + 1] = ui.section("Overview")
     local app = m.app or {}
     if app.slot_size and (app.image_size or 0) > 0 then
         out[#out + 1] = row("Firmware (" .. (app.label or "app") .. ")",
@@ -74,7 +73,7 @@ local function dir_rows(out, t, max)
 end
 
 local function tier_rows(out, title, t)
-    out[#out + 1] = ui.section_label(title)
+    out[#out + 1] = ui.section(title)
     out[#out + 1] = row("Used", usage.fmt(t.used) .. " of " .. usage.fmt(t.total)
         .. "  (" .. usage.fmt(t.free) .. " free)")
     for _, c in ipairs(usage.CATEGORIES) do
@@ -117,7 +116,7 @@ function Storage:build(state)
         if res.sd then
             tier_rows(items, "SD card", res.sd)
         else
-            items[#items + 1] = ui.section_label("SD card")
+            items[#items + 1] = ui.section("SD card")
             items[#items + 1] = muted("No SD card inserted.")
         end
     end
@@ -136,7 +135,7 @@ function Storage:build(state)
         end,
     })
 
-    items[#items + 1] = ui.section_label("History")
+    items[#items + 1] = ui.section("History")
     items[#items + 1] = muted("Messages are saved encrypted with a key derived "
         .. "from this device's identity. DMs are saved by default; "
         .. "channels only when turned on in their settings.")

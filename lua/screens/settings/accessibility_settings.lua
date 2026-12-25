@@ -75,17 +75,15 @@ function Acc.initial_state()
 end
 
 local function section(content, label, top)
-    content[#content + 1] = ui.section_label(label)
+    content[#content + 1] = ui.section(label)
 end
 
 local function hint(content, text)
-    content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+    content[#content + 1] = ui.setting_help(text)
 end
 
 local function toggle(content, label, value, on_change)
-    content[#content + 1] = ui.padding({ 0, 0, 0, 0 },
-        ui.toggle(label, value, { on_change = on_change }))
+    content[#content + 1] = ui.setting_row(ui.toggle(label, value, { on_change = on_change }))
 end
 
 function Acc:build(state)
@@ -109,14 +107,13 @@ function Acc:build(state)
         .. "screen. Shift+Alt+A reopens this page from anywhere.")
 
     section(content, "Keyboard navigation")
-    content[#content + 1] = ui.padding({ 0, 0, 0, 0 },
-        ui.dropdown(NAV_LABELS, {
-            value = state.nav,
-            on_change = function(idx)
-                state.nav = idx
-                acc.set(acc.PREF_NAV_KEYS, acc.NAV_OPTIONS[idx])
-            end,
-        }))
+    content[#content + 1] = ui.setting_row(ui.dropdown(NAV_LABELS, {
+        value = state.nav,
+        on_change = function(idx)
+            state.nav = idx
+            acc.set(acc.PREF_NAV_KEYS, acc.NAV_OPTIONS[idx])
+        end,
+    }))
     hint(content, "Letter keys act as the trackball outside text fields. "
         .. "Enter edits a text field; Enter again leaves it. The status "
         .. "bar shows 'nav' while active.")
@@ -137,16 +134,15 @@ function Acc:build(state)
         .. "repeating.")
     if state.guard and ez.keyboard.get_input_guard then
         local g = ez.keyboard.get_input_guard()
-        content[#content + 1] = ui.padding({ 2, 8, 2, 8 }, ui.text_widget(
+        content[#content + 1] = ui.setting_status(
             string.format("Faults so far: %d  Ignored now: %s", g.trips,
-                g.keys ~= "" and g.keys or "none"),
-            { color = "TEXT", font = "ark10" }))
-        content[#content + 1] = ui.button("Reset ignored keys", {
+                g.keys ~= "" and g.keys or "none"), "TEXT")
+        content[#content + 1] = ui.setting_row(ui.button("Reset ignored keys", {
             on_press = function()
                 ez.keyboard.reset_input_guard()
                 self:set_state({})
             end,
-        })
+        }))
     end
 
     section(content, "Action palette")
@@ -160,52 +156,48 @@ function Acc:build(state)
         .. "keys are dead. Open it with Shift+Alt+O or map a surviving "
         .. "key to PALETTE.")
     if state.osk then
-        content[#content + 1] = ui.button("Open palette now", {
+        content[#content + 1] = ui.setting_row(ui.button("Open palette now", {
             on_press = function()
                 require("ezui.screen").open_palette()
             end,
-        })
+        }))
     end
 
     section(content, "Remap keys")
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.text_input({
-            value = state.key_map,
-            placeholder = "e.g. $=ENTER 0=BACK",
-            max_length = acc.KEY_MAP_MAX_LEN,
-            on_change = function(v) state.key_map = v end,
-            on_submit = function(v)
-                local map, err = acc.parse_key_map(v)
-                if not map then
-                    state.map_msg = "Not saved: " .. err
-                else
-                    acc.set(acc.PREF_KEY_MAP, v)
-                    state.map_msg = (v == "") and "Remapping cleared" or "Saved"
-                end
-                self:set_state({})
-            end,
-        }))
+    content[#content + 1] = ui.setting_row(ui.text_input({
+        value = state.key_map,
+        placeholder = "e.g. $=ENTER 0=BACK",
+        max_length = acc.KEY_MAP_MAX_LEN,
+        on_change = function(v) state.key_map = v end,
+        on_submit = function(v)
+            local map, err = acc.parse_key_map(v)
+            if not map then
+                state.map_msg = "Not saved: " .. err
+            else
+                acc.set(acc.PREF_KEY_MAP, v)
+                state.map_msg = (v == "") and "Remapping cleared" or "Saved"
+            end
+            self:set_state({})
+        end,
+    }))
     if state.map_msg then
-        content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-            ui.text_widget(state.map_msg, { color = "TEXT", font = "ark10" }))
+        content[#content + 1] = ui.setting_status(state.map_msg, "TEXT")
     end
     hint(content, "Space-separated key=target pairs. Target is a character "
         .. "or one of: " .. table.concat(acc.KEY_MAP_TARGETS, " ")
         .. ". ALT / SHIFT / SYM latch for the next key. Press Enter to save.")
 
     section(content, "Visibility")
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.text_widget("Text size", { color = "TEXT_SEC", font = "ark10" }))
-    content[#content + 1] = ui.padding({ 0, 0, 4, 0 },
-        ui.dropdown(TEXT_LABELS, {
-            value = state.text_size,
-            on_change = function(idx)
-                state.text_size = idx
-                -- Persists, switches the fonts and rebuilds every screen
-                -- on the stack, this page included.
-                theme.set_text_size(TEXT_SIZES[idx])
-            end,
-        }))
+    content[#content + 1] = ui.setting_status("Text size", "TEXT_SEC")
+    content[#content + 1] = ui.setting_row(ui.dropdown(TEXT_LABELS, {
+        value = state.text_size,
+        on_change = function(idx)
+            state.text_size = idx
+            -- Persists, switches the fonts and rebuilds every screen
+            -- on the stack, this page included.
+            theme.set_text_size(TEXT_SIZES[idx])
+        end,
+    }))
     hint(content, "Larger fonts and rows everywhere except games, the map "
         .. "and the terminal, which keep their size.")
     toggle(content, "High contrast", state.hi_contrast, function(val)
@@ -224,20 +216,18 @@ function Acc:build(state)
     end)
 
     section(content, "Timing")
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.text_widget("Notification popups", { color = "TEXT_SEC", font = "ark10" }))
-    content[#content + 1] = ui.padding({ 0, 0, 4, 0 },
-        ui.dropdown((function()
-            local labels = {}
-            for i, o in ipairs(TOAST_OPTIONS) do labels[i] = o.label end
-            return labels
-        end)(), {
-            value = state.toast,
-            on_change = function(idx)
-                state.toast = idx
-                acc.set(acc.PREF_TOAST, TOAST_OPTIONS[idx].value)
-            end,
-        }))
+    content[#content + 1] = ui.setting_status("Notification popups", "TEXT_SEC")
+    content[#content + 1] = ui.setting_row(ui.dropdown((function()
+        local labels = {}
+        for i, o in ipairs(TOAST_OPTIONS) do labels[i] = o.label end
+        return labels
+    end)(), {
+        value = state.toast,
+        on_change = function(idx)
+            state.toast = idx
+            acc.set(acc.PREF_TOAST, TOAST_OPTIONS[idx].value)
+        end,
+    }))
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Accessibility", { back = true }),
