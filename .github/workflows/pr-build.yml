@@ -84,64 +84,20 @@ jobs:
           python3 -m pip install --quiet numpy pillow scipy
           python3 tools/tests/contour_field/compare.py /tmp/contour_field.bin /tmp
 
-      - name: Test Lua services with firmware numeric types
+      # Every host test under tools/tests/ (Lua on lua32 and lua5.4,
+      # */run.sh, *.py, *.cpp) is discovered by tools/tests/run_all.sh;
+      # exclusions live in its SKIP list with a reason (issue #440).
+      - name: Host tests
         env:
           PIO_ENV: ${{ matrix.env }}
         run: |
-          LUA_SRC=".pio/libdeps/${PIO_ENV}/Esp32Lua/src/lua"
+          LUA_SRC="$GITHUB_WORKSPACE/.pio/libdeps/${PIO_ENV}/Esp32Lua/src/lua"
           (cd "$LUA_SRC" && cc -O2 -DLUA_32BITS=1 -o "$GITHUB_WORKSPACE/tools/bin/lua32" \
               lua.c $(ls l*.c | grep -vE '^(lua|luac)\.c$') -lm)
-          tools/bin/lua32 tools/tests/calculator.lua
-          tools/bin/lua32 tools/tests/ui_restore.lua
-          tools/bin/lua32 tools/tests/screen_lifecycle.lua
-          tools/bin/lua32 tools/tests/sos.lua
-          tools/bin/lua32 tools/tests/clock.lua
-          tools/bin/lua32 tools/tests/identity_lock.lua
-          tools/bin/lua32 tools/tests/battery_log.lua
-          tools/bin/lua32 tools/tests/live_location.lua
-          tools/bin/lua32 tools/tests/reader.lua
-          tools/bin/lua32 tools/tests/wiki.lua
-
-          tools/bin/lua32 tools/tests/navigation.lua
-          tools/bin/lua32 tools/tests/geo.lua
-          tools/bin/lua32 tools/tests/sender_match.lua
-          tools/bin/lua32 tools/tests/kinetic.lua
-          tools/bin/lua32 tools/tests/pinch.lua
-          tools/bin/lua32 tools/tests/chat_ascii.lua
-          tools/bin/lua32 tools/tests/channel_key.lua
-          tools/bin/lua32 tools/tests/channel_leave.lua
-          tools/bin/lua32 tools/tests/dm_wire.lua
-          tools/bin/lua32 tools/tests/local_link.lua
-          tools/bin/lua32 tools/tests/gps_demand.lua
-          tools/bin/lua32 tools/tests/power_profiles.lua
-          tools/bin/lua32 tools/tests/update_check.lua
-          tools/bin/lua32 tools/tests/home_feeds.lua
-          tools/bin/lua32 tools/tests/meshtastic_service.lua
-          tools/bin/lua32 tools/tests/atomic_file.lua
-          tools/bin/lua32 tools/tests/dm_retroactive.lua
-          tools/bin/lua32 tools/tests/history_fail_closed.lua
-          tools/bin/lua32 tools/tests/text_input_back.lua
-          tools/bin/lua32 tools/tests/fullscreen_back.lua
-
-      - name: Test encrypted history format and tier merge
-        run: |
-          sudo apt-get install -y libssl-dev >/dev/null
-          LUA=tools/bin/lua32 sh tools/tests/history/run.sh
-
-      - name: Test on-air timestamp source
-        run: sh tools/tests/wire_clock/run.sh
-
-      - name: Test mesh relay policy and home-node protocols
-        run: |
-          sh tools/tests/mesh_relay/run.sh
-          sh tools/tests/home_link/run.sh
-          sh tools/tests/spam_filter/run.sh
-
-      - name: Test Meshtastic radio profile and wire format
-        run: |
-          sudo apt-get install -y libssl-dev >/dev/null
-          python3 -m pip install --quiet cryptography
-          sh tools/tests/meshtastic/run.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y libssl-dev lua5.4 >/dev/null
+          python3 -m pip install --quiet cryptography -r tools/requirements-docs.txt
+          LUA_SRC="$LUA_SRC" sh tools/tests/run_all.sh
 
       - name: Build firmware
         env:

@@ -5,7 +5,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[2]
 source = (root / 'src/mesh/meshcore.cpp').read_text()
-block = source[source.index('    if (_nodes.size() >= kInMemoryCap)'):source.index('    markDirty();', source.index('    if (_nodes.size() >= kInMemoryCap)'))]
+block = source[source.index('    if (_nodes.size() >= kInMemoryCap)'):source.index('    markDirty(', source.index('    if (_nodes.size() >= kInMemoryCap)'))]
 program = '''
 #include <vector>
 #include <algorithm>

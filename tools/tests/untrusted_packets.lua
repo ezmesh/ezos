@@ -1,4 +1,4 @@
--- Run from the repository root: lua tests/untrusted_packets.lua
+-- Run from the repository root: lua tools/tests/untrusted_packets.lua
 -- Covers issues #192 (unauthenticated ADVERTs must not rename contacts)
 -- and #197 (pending DM ciphertexts: caps, TTL, try-once, plaintext check).
 package.path = 'lua/?.lua;' .. package.path

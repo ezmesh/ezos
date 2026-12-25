@@ -186,31 +186,33 @@ def find_luac(project_root: Path) -> str:
     sys.exit(1)
 
 
+class EmbedError(Exception):
+    """A Lua script could not be compiled or embedded."""
+
+
 def compile_to_bytecode(luac_path: str, source: str, chunk_name: str) -> bytes:
-    """Compile Lua source to bytecode using luac. Returns bytecode or None."""
+    """Compile Lua source to bytecode with luac.
+
+    Raises EmbedError when luac fails, times out or cannot be started, so a
+    syntax error stops the build instead of being reported and skipped.
+    """
     import tempfile
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.lua', delete=False) as src_f:
+        src_f.write(source)
+        src_path = src_f.name
+    out_path = src_path + '.out'
     try:
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.lua', delete=False) as src_f:
-            src_f.write(source)
-            src_path = src_f.name
-
-        out_path = src_path + '.out'
-        result = subprocess.run(
-            [luac_path, '-s', '-o', out_path, src_path],
-            capture_output=True, text=True, timeout=10
-        )
-
-        if result.returncode == 0 and os.path.exists(out_path):
-            bytecode = Path(out_path).read_bytes()
-            return bytecode
-        else:
-            err = result.stderr.strip()
-            if err:
-                print(f"    luac warning for {chunk_name}: {err}")
-            return None
-    except (subprocess.TimeoutExpired, OSError) as e:
-        print(f"    luac error for {chunk_name}: {e}")
-        return None
+        try:
+            result = subprocess.run(
+                [luac_path, '-s', '-o', out_path, src_path],
+                capture_output=True, text=True, timeout=10
+            )
+        except (subprocess.TimeoutExpired, OSError) as e:
+            raise EmbedError(f"luac failed for {chunk_name}: {e}") from e
+        if result.returncode != 0 or not os.path.exists(out_path):
+            err = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
+            raise EmbedError(f"luac failed for {chunk_name}: {err}")
+        return Path(out_path).read_bytes()
     finally:
         for p in [src_path, out_path]:
             try:
@@ -656,8 +658,42 @@ def embed_doc_files(project_root: Path) -> int:
     return total_csize
 
 
+def generated_outputs(project_root: Path) -> list:
+    """Generated C++ sources the firmware build compiles."""
+    lua_dir = project_root / "src" / "lua"
+    return [lua_dir / "embedded_lua_scripts.cpp", lua_dir / "embedded_docs.cpp"]
+
+
 def embed_lua_scripts(project_root: Path) -> int:
-    """Main embedding function. Returns 0 on success, 1 on error."""
+    """Embed lua/ into the firmware sources. Returns 0 on success, 1 on error.
+
+    On any failure (luac error, budget overrun, exception) the generated
+    .cpp files are deleted before returning or re-raising. A build that
+    ignored the failure would then stop at a missing source instead of
+    quietly linking the Lua from the previous successful run.
+    """
+    try:
+        result = _embed_lua_scripts(project_root)
+    except BaseException as e:
+        _remove_outputs(project_root)
+        if isinstance(e, EmbedError):
+            print(f"\n*** ERROR: {e} ***")
+            return 1
+        raise
+    if result != 0:
+        _remove_outputs(project_root)
+    return result
+
+
+def _remove_outputs(project_root: Path):
+    for path in generated_outputs(project_root):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _embed_lua_scripts(project_root: Path) -> int:
     src_dir = project_root / "src"
     output_cpp = src_dir / "lua" / "embedded_lua_scripts.cpp"
     output_h = src_dir / "lua" / "embedded_lua_scripts.h"
@@ -703,10 +739,6 @@ def embed_lua_scripts(project_root: Path) -> int:
 
         # Compile to bytecode
         bytecode = compile_to_bytecode(luac, stripped, virtual_path)
-        if bytecode is None:
-            print(f"\n*** ERROR: Bytecode compilation failed for {virtual_path} ***")
-            return 1
-
         script_data.append((virtual_path, bytecode))
 
     generate_header(output_h)
@@ -746,10 +778,15 @@ def embed_lua_scripts(project_root: Path) -> int:
     return 0
 
 
-# PlatformIO pre-build hook
+# PlatformIO pre-build hook. `Import` only exists when SCons runs this file;
+# catch exactly that NameError so every real failure below still stops the
+# build.
 try:
-    Import("env")
+    Import("env")  # noqa: F821
+except NameError:
+    env = None
 
+if env is not None:
     cpp_defines = env.get("CPPDEFINES", [])
     build_flags = env.get("BUILD_FLAGS", [])
 
@@ -772,13 +809,11 @@ try:
         print("NO_EMBEDDED_SCRIPTS defined - skipping script embedding")
     else:
         project_dir = Path(env.get("PROJECT_DIR", "."))
-        result = embed_lua_scripts(project_dir)
-        if result != 0:
+        if embed_lua_scripts(project_dir) != 0:
             env.Exit(1)
-
-except Exception as e:
-    print(f"Note: Not running under PlatformIO ({e})")
-    pass
+            # env.Exit raises SystemExit; make sure a stub that returns
+            # still fails.
+            raise SystemExit(1)
 
 
 def main():
