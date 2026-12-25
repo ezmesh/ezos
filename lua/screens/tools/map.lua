@@ -346,11 +346,12 @@ function Map:menu()
     items[#items + 1] = { title = "Zoom out", on_press = function() set_zoom(-1) end }
     items[#items + 1] = {
         title = (self._state.show_labels ~= false) and "Hide labels" or "Show labels",
+        key = "l",
         on_press = function()
             self:set_state({ show_labels = not (self._state.show_labels ~= false) })
         end,
     }
-    items[#items + 1] = { title = "Centre on my position", on_press = function()
+    items[#items + 1] = { title = "Centre on my position", key = "h", on_press = function()
         local loc = gps_svc.get_location()
         if loc and loc.valid then
             self:set_state({ center_lat = loc.lat, center_lon = loc.lon })
@@ -358,6 +359,18 @@ function Map:menu()
             notifications.post({ title = "No GPS fix", source = "system" })
         end
     end }
+    -- G and T replay through handle_key so the key and menu paths match.
+    items[#items + 1] = {
+        title = self._state.follow_gps and "Stop following GPS" or "Follow GPS",
+        key = "g",
+        on_press = function() self:handle_key({ character = "g" }) end,
+    }
+    items[#items + 1] = {
+        title = (theme.name == "light") and "Dark map" or "Light map",
+        subtitle = "Switches the system theme",
+        key = "t",
+        on_press = function() self:handle_key({ character = "t" }) end,
+    }
 
     local function point() return {lat=self._state.center_lat,lon=self._state.center_lon,name="Map point"} end
     local function save(p)

@@ -532,7 +532,7 @@ end
 -- ``mesh_bars`` (0..3 LoRa signal bars) and ``hide_title`` (skip the
 -- centred screen title). They are cleared every frame so
 -- a value set by one screen never leaks onto the next.
-function screen._draw_status_bar(d, title, transparent, extras)
+function screen._draw_status_bar(d, title, transparent, extras, more)
     local s = screen.status
     for k, v in pairs(s) do _status_node[k] = v end
     -- pairs omits nil fields; clear a repeater/power tag that just ended.
@@ -547,10 +547,45 @@ function screen._draw_status_bar(d, title, transparent, extras)
     _status_node.label = is_root and (_status_node.left_label or s.node_id) or nil
     _status_node.mesh_nodes = extras and extras.mesh_nodes or nil
     _status_node.mesh_bars  = extras and extras.mesh_bars or nil
+    _status_node.more = more and true or nil
     node.draw(_status_node, d, 0, 0, theme.SCREEN_W, theme.STATUS_H)
     -- Tap target for "Back" in the top bar (chevron + title), consumed
     -- by ezui.touch_input; nil on the root screen.
     screen.back_hit_w = _status_node._back_w
+    -- Left edge of the "more" icon's tap target (nil when the screen
+    -- has no actions menu), consumed by ezui.touch_input.
+    screen.more_hit_x = _status_node._more_x
+end
+
+local function is_menu_chord(key)
+    return key.alt and not key.shift and key.character
+        and (key.character == "m" or key.character == "M") and true or false
+end
+
+--- Open the actions sheet of `inst` (the items its def's menu(self)
+--- returns). Returns true when a sheet was pushed, false when the screen
+--- has no menu or it returned no items.
+--- @function open_menu(inst)
+function screen.open_menu(inst)
+    if not screen.has_menu(inst) then return false end
+    local ok_menu, items = pcall(inst._def.menu, inst)
+    if not ok_menu then
+        screen.fault(inst, "menu", items)
+        return true
+    end
+    if not items or #items == 0 then return false end
+    local MenuDialog = require("screens.dialog.menu")
+    screen.push(screen.create(MenuDialog,
+        MenuDialog.initial_state(items, inst.title)))
+    return true
+end
+
+--- True when `inst` defines an actions menu (a `menu(self)` method on its
+--- screen def). Drives the top bar "more" icon and the hint bar's
+--- automatic "Alt+M more" entry.
+--- @function has_menu(inst)
+function screen.has_menu(inst)
+    return inst ~= nil and inst._def ~= nil and type(inst._def.menu) == "function"
 end
 
 -- ---------------------------------------------------------------------------
@@ -1234,32 +1269,26 @@ local function handle_key_event(key)
         return true
     end
 
+    -- Global menu key: Alt+M (also sent by a tap on the top bar "more"
+    -- icon). A screen that defines menu(self) gets its actions sheet
+    -- before its own handle_key runs, so games and other screens that
+    -- answer "handled" to every key cannot swallow the chord. Skipped
+    -- while a text field is being edited, which gets the key as typed.
+    if not focus.editing and is_menu_chord(key) and screen.open_menu(inst) then
+        screen.dirty = true
+        return true
+    end
+
     local ok_key, result = pcall(focus.handle_key, key, inst)
     if not ok_key then
         screen.fault(inst, "key", result)
         return true
     end
 
-    -- Global menu key: Alt+M. Runs AFTER focus / screen handle_key so
-    -- screens that need Alt+M for their own purposes (the script
-    -- editor's mode cycler) get first dibs — the global menu only
-    -- opens when nothing else claimed the chord and the active screen
-    -- exposes a `menu(self)` method.
-    if result == nil and key.alt and not key.shift and key.character
-            and (key.character == "m" or key.character == "M") then
-        if inst._def and type(inst._def.menu) == "function" then
-            local ok_menu, items = pcall(inst._def.menu, inst)
-            if not ok_menu then
-                screen.fault(inst, "menu", items)
-                return true
-            end
-            if items and #items > 0 then
-                local MenuDialog = require("screens.dialog.menu")
-                screen.push(screen.create(MenuDialog,
-                    MenuDialog.initial_state(items, inst.title)))
-                result = "handled"
-            end
-        end
+    -- Late Alt+M: for a screen whose handlers left the chord unclaimed.
+    -- Normally the early check above already opened the menu.
+    if result == nil and is_menu_chord(key) and screen.open_menu(inst) then
+        result = "handled"
     end
 
     if result == "pop" then
@@ -1353,6 +1382,9 @@ function screen.render()
 
     -- Ensure no stale clip rect from previous frame
     d.clear_clip_rect()
+    -- Hint bar tap targets are re-recorded by this frame's draw.
+    local dlm = mod("ezui.dl")
+    if dlm then dlm._hint_hits = {} end
 
     -- Clear background
     d.fill_rect(0, 0, theme.SCREEN_W, theme.SCREEN_H, theme.color("BG"))
@@ -1390,7 +1422,10 @@ function screen.render()
             local ok, res = pcall(inst._def.status_extras, inst)
             if ok then extras = res end
         end
-        screen._draw_status_bar(d, inst.title, translucent, extras)
+        screen._draw_status_bar(d, inst.title, translucent, extras,
+            screen.has_menu(inst))
+    else
+        screen.back_hit_w, screen.more_hit_x = nil, nil
     end
 
     -- Enlarged focused-control readout (accessibility focus_detail).

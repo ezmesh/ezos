@@ -168,4 +168,13 @@ function Reader.open(path, opts)
     screen.push(screen.create(Reader, st))
 end
 
+-- Actions sheet (Alt+M or the top bar "more" icon).
+function Reader:menu()
+    local me = self
+    return {
+        { title = 'Text size', subtitle = size_def().id, key = 'z',
+          on_press = function() me:handle_key({ character = 'z' }) end },
+    }
+end
+
 return Reader

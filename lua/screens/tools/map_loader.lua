@@ -209,7 +209,9 @@ function Loader:build(state)
 end
 
 function Loader:handle_key(key)
-    if key.character == "m" or key.character == "M" then
+    -- Bare M opens the focused archive's actions directly; Alt+M (and
+    -- the top bar "more" icon) go through Loader:menu below.
+    if (key.character == "m" or key.character == "M") and not key.alt then
         local focus_mod = require("ezui.focus")
         local n = focus_mod.current()
         if n and n._archive_path then
@@ -218,6 +220,27 @@ function Loader:handle_key(key)
         end
     end
     return nil
+end
+
+-- Actions sheet (Alt+M or the top bar "more" icon): the focused
+-- archive's actions, the same ones bare M opens as a page.
+function Loader:menu()
+    local n = require("ezui.focus").current()
+    if not (n and n._archive_path) then return nil end
+    local path = n._archive_path
+    local me = self
+    local is_default = ez.storage.get_pref(DEFAULT_PREF, "") == path
+    return {
+        { title = "Open", subtitle = n._archive_name,
+          on_press = function() open_map(path) end },
+        { title = is_default and "Clear default" or "Set as default",
+          subtitle = is_default and "Always show picker on entry"
+                     or "Skip picker next time",
+          on_press = function()
+              ez.storage.set_pref(DEFAULT_PREF, is_default and "" or path)
+              me:set_state({})
+          end },
+    }
 end
 
 return Loader

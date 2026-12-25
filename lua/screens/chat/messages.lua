@@ -194,9 +194,13 @@ end
 function Messages.menu(inst)
     local tab = (inst._state and inst._state.tab) or 1
     local list = {
+        -- N is the shortcut for whichever of these matches the open tab.
+        -- menu-keys: n
         { title = "New message", subtitle = "Pick a contact",
+          key = tab == 1 and "n" or nil,
           on_press = function() push("screens.chat.contacts") end },
-        { title = "Join channel", on_press = function() push("screens.chat.channel_add") end },
+        { title = "Join channel", key = tab == 2 and "n" or nil,
+          on_press = function() push("screens.chat.channel_add") end },
     }
     if tab == 1 then
         list[#list + 1] = {

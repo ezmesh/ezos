@@ -344,4 +344,22 @@ function Viewer:handle_key(key)
     return nil
 end
 
+-- Actions sheet (Alt+M or the top bar "more" icon). Each item replays
+-- its letter shortcut through handle_key so both paths stay identical.
+function Viewer:menu()
+    local me = self
+    local function press(ch)
+        return function()
+            if me:handle_key({ character = ch }) then
+                require("ezui.screen").invalidate()
+            end
+        end
+    end
+    return {
+        { title = "Zoom in",       key = "z", on_press = press("z") },
+        { title = "Zoom out",      key = "x", on_press = press("x") },
+        { title = "Fit to screen", key = "r", on_press = press("r") },
+    }
+end
+
 return Viewer

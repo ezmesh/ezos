@@ -343,4 +343,22 @@ function Minesweeper:handle_key(key)
     return "handled"
 end
 
+-- Actions sheet (Alt+M, or hold the top-right corner on touch). Lists
+-- the letter shortcuts so trackball and touch players reach them too.
+function Minesweeper:menu()
+    local me = self
+    local function press(ch)
+        return function()
+            me:handle_key({ character = ch })
+            screen_mod.invalidate()
+        end
+    end
+    return {
+        { title = "New game", key = "r", on_press = press("r") },
+        { title = "Flag / unflag cell", key = "f", disabled = game_over,
+          on_press = press("f") },
+        { title = "Toggle mouse mode", key = "m", on_press = press("m") },
+    }
+end
+
 return Minesweeper

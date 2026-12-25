@@ -32,12 +32,28 @@ On the touchscreen, tap the back arrow and screen name at the top left
 to go back. It does the same as Backspace, so a screen that asks before
 discarding changes still asks.
 
+The keys in the hint bar can be tapped too: a tap on a key (or its
+label) does the same as pressing it.
+
 Games and other full-screen views have no top bar. Backspace leaves
 them, and on the touchscreen you can hold a finger in the top-left
 corner for a second to do the same. The first time you touch such a
 view, a small "Hold" tab with a back arrow appears in that corner for
 two seconds to show where to hold. Tapping the tab does nothing extra;
 only the hold goes back.
+
+## Actions menu
+
+Screens with extra actions have an actions menu. Open it with Alt+M,
+or on the touchscreen tap the three dots at the right end of the top
+bar. In a game or other full-screen view, hold a finger in the
+top-right corner for a second instead. When a screen has a menu but its
+hint bar does not list Alt+M, the hint bar adds "Alt+M more" when
+there is room.
+
+Every letter shortcut on a screen is also an item in its actions menu,
+so you can reach it with the trackball or by touch. The letter is shown
+on the right of the item.
 
 ## Dialogs
 
@@ -63,18 +79,19 @@ again (or leave the screen) to hide it.
 - Up / Down: move focus
 - Left / Right: switch between fields where applicable
 - Enter: activate the focused row or button
-- Alt+M: open the actions menu. This works on every screen that has
-  one, and hint bars show it as Alt+M. Desktop, Messages, Files and the
-  map list also accept a bare M, because they have no text field.
+- Alt+M: open the actions menu (see above). Desktop, Messages, Files
+  and the map list also accept a bare M, because they have no text
+  field.
 
 ## Files
 
 - Enter: open the folder or file (images open in the viewer)
-- M or Alt+M on a file: actions for it (rename, copy, transfer, delete)
+- M on a file: actions for it (rename, copy, transfer, delete). The
+  Alt+M menu lists them as "File actions..."
 - S: switch between flash and the SD card
 - Backspace: up one folder; at the top of a storage, back out
-- Alt+M on a folder or empty space: switch between the list and the
-  icon grid, new folder, receive a file
+- Alt+M: switch storage, switch between the list and the icon grid,
+  new folder, receive a file
 
 ## System Log
 

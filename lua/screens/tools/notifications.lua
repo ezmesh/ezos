@@ -188,12 +188,25 @@ function Center:handle_key(key)
     -- D flips the manual Do Not Disturb override (same pref as
     -- Settings > Notifications).
     if (key.character == "d" or key.character == "D") and not key.alt then
-        local on = ez.storage.get_pref("dnd_manual", "0") == "1"
-        ez.storage.set_pref("dnd_manual", on and "0" or "1")
-        self:set_state({})
+        self:toggle_dnd()
         return "handled"
     end
     return nil
+end
+
+function Center:toggle_dnd()
+    local on = ez.storage.get_pref("dnd_manual", "0") == "1"
+    ez.storage.set_pref("dnd_manual", on and "0" or "1")
+    self:set_state({})
+end
+
+-- Actions sheet (Alt+M or the top bar "more" icon).
+function Center:menu()
+    local on = ez.storage.get_pref("dnd_manual", "0") == "1"
+    return {
+        { title = on and "Turn off Do Not Disturb" or "Turn on Do Not Disturb",
+          key = "d", on_press = function() self:toggle_dnd() end },
+    }
 end
 
 return Center

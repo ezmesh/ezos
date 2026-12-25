@@ -725,4 +725,18 @@ function Solitaire:handle_key(key)
     return "handled"
 end
 
+-- Actions sheet (Alt+M, or hold the top-right corner on touch). Lists
+-- the letter shortcuts so trackball and touch players reach them too.
+function Solitaire:menu()
+    return {
+        { title = "New game", key = "r", on_press = function()
+            new_game(); require("ezui.screen").invalidate()
+        end },
+        { title = "Auto-move to foundation", key = "a", disabled = game_won,
+          on_press = function()
+              auto_move(cursor); require("ezui.screen").invalidate()
+          end },
+    }
+end
+
 return Solitaire

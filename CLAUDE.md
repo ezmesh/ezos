@@ -272,6 +272,24 @@ round in progress on resume. `tools/tests/screen_lifecycle.lua` checks
 timer and subscription counts across overlay push/pop for the screens
 that own them; add new ones there.
 
+### Actions menu (Alt+M) and letter shortcuts
+
+A screen def's `menu(self)` returns the items of its actions sheet
+(`screens/dialog/menu`; item fields `title`, `subtitle`, `on_press`,
+`disabled`, `key`). `screen.handle_input` opens it on Alt+M *before*
+the screen's `handle_key`, so a screen that answers "handled" to every
+key cannot swallow the chord (skipped while a text field is editing).
+Touch doors, all injecting Alt+M: the "more" icon (pixel icon `more`)
+at the right end of the top bar, drawn whenever the def has `menu`
+(`screen.has_menu`, hit target `screen.more_hit_x`); on `fullscreen`
+screens a 1 s hold in the top-right corner. `dl.draw_hint_bar` adds
+"Alt+M more" when the screen has a menu, no Alt+M hint and room left; it records
+each keycap's rect in `dl._hint_hits` so `touch_input` turns a tap on a
+hint into that key. **Every bare-letter shortcut must also be a menu
+item with `key = "<letter>"`** (shown on the right of the row);
+`tools/tests/screen_shortcuts.py` enforces it, with an allowlist for
+non-actions (q as Back, WASD as arrows, text entry).
+
 ### Main loop
 
 C++ `loop()` calls `_G.main_loop()` (set by `ui.start()`):

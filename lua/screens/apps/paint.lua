@@ -1218,19 +1218,21 @@ function Paint:menu()
     -- Toolbar parity: every toolbar button and palette swatch is also
     -- reachable here, so painting works without a touchscreen or the
     -- digit / letter shortcuts (digits need the Alt layer).
+    -- Third field: the letter that toggles that tool from the keyboard.
+    -- menu-keys: e y r
     for _, t in ipairs({
-        { "pencil", "Tool: Pencil" }, { "eraser", "Tool: Eraser" },
-        { "spray", "Tool: Spray" }, { "select", "Tool: Select" },
+        { "pencil", "Tool: Pencil" }, { "eraser", "Tool: Eraser", "e" },
+        { "spray", "Tool: Spray", "y" }, { "select", "Tool: Select", "r" },
     }) do
         if st.tool ~= t[1] then
-            items[#items + 1] = { title = t[2], on_press = function()
+            items[#items + 1] = { title = t[2], key = t[3], on_press = function()
                 st.tool = t[1]
                 if t[1] ~= "select" then me._drag_sel = nil end
                 me:set_state({})
             end }
         end
     end
-    items[#items + 1] = { title = "Next brush size",
+    items[#items + 1] = { title = "Next brush size", key = "b",
         subtitle = "Currently " .. tostring(BRUSH_SIZES[st.brush_idx] or "?") .. " px",
         on_press = function()
             st.brush_idx = (st.brush_idx % #BRUSH_SIZES) + 1
@@ -1239,14 +1241,17 @@ function Paint:menu()
     items[#items + 1] = { title = "Colour...",
         subtitle = "Slot " .. tostring(st.color_idx) .. " of " .. #self._palette,
         on_press = function() me:_show_palette_picker() end }
-    items[#items + 1] = { title = "Zoom in",
+    items[#items + 1] = { title = "Zoom in", key = "z",
         on_press = function() me:_set_zoom(st.zoom + 1); me:set_state({}) end }
-    items[#items + 1] = { title = "Zoom out",
+    items[#items + 1] = { title = "Zoom out", key = "x",
         on_press = function() me:_set_zoom(st.zoom - 1); me:set_state({}) end }
-    items[#items + 1] = { title = "Fill area at cursor",
+    items[#items + 1] = { title = "Fill area at cursor", key = "f",
         on_press = function() me:_flood_fill(st.cursor_x, st.cursor_y); me:set_state({}) end }
-    items[#items + 1] = { title = "Clear canvas",
+    items[#items + 1] = { title = "Clear canvas", key = "c",
         on_press = function() me:_clear(); me:set_state({}) end }
+    items[#items + 1] = { title = st.header_hidden and "Show toolbar" or "Hide toolbar",
+        key = "h",
+        on_press = function() st.header_hidden = not st.header_hidden; me:set_state({}) end }
     items[#items + 1] = { title = "Paint at cursor", subtitle = "Same as Space",
         on_press = function()
             me:_begin_action()
@@ -1254,7 +1259,7 @@ function Paint:menu()
             me:_end_action()
             me:set_state({})
         end }
-    items[#items + 1] = { title = "Toggle mouse cursor mode",
+    items[#items + 1] = { title = "Toggle mouse cursor mode", key = "m",
         on_press = function()
             require("ezui.touch_input").toggle_mouse_mode()
             me:set_state({})
@@ -1262,7 +1267,7 @@ function Paint:menu()
 
     if self._undo and #self._undo > 0 then
         items[#items + 1] = {
-            title    = "Undo",
+            title    = "Undo", key = "u",
             subtitle = string.format("%d step%s available",
                 #self._undo, (#self._undo == 1) and "" or "s"),
             on_press = function() me:_undo_step(); me:set_state({}) end,
@@ -1279,7 +1284,7 @@ function Paint:menu()
             on_press = function() me._selection = nil; me:set_state({}) end }
     end
     if self._clipboard then
-        items[#items + 1] = { title = "Paste at cursor",
+        items[#items + 1] = { title = "Paste at cursor", key = "p",
             subtitle = string.format("%dx%d clipboard, white = transparent",
                 self._clipboard.w, self._clipboard.h),
             on_press = function() me:_paste_at_cursor(); me:set_state({}) end }
