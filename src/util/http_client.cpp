@@ -235,6 +235,17 @@ void fetch_streaming(const Request& req,
     int redirectsLeft = req.max_redirects > 0 ? req.max_redirects : 0;
     bool aborted_by_caller = false;
 
+    // Origin of the URL the caller asked for. Once a redirect leaves it,
+    // caller-supplied headers other than a few harmless ones are dropped
+    // (they may carry credentials meant for the first host), and a
+    // redirect from https to plain http is refused.
+    bool firstAttempt = true;
+    bool crossOrigin = false;
+    bool prevHttps = false;
+    bool originHttps = false;
+    int  originPort = 0;
+    char originHost[MAX_HOST_LEN] = {0};
+
     while (true) {
         // Reset the response for this attempt. On a successful
         // non-redirect we keep these and exit the loop; on redirect
@@ -253,6 +264,22 @@ void fetch_streaming(const Request& req,
         }
         LOG("hc", "url parsed host=%s port=%d https=%d",
                       host, port, (int)isHttps);
+        if (firstAttempt) {
+            originHttps = isHttps;
+            originPort = port;
+            strncpy(originHost, host, MAX_HOST_LEN - 1);
+            firstAttempt = false;
+        } else {
+            if (prevHttps && !isHttps) {
+                setError(resp, "redirect from https to http refused");
+                goto cleanup;
+            }
+            if (isHttps != originHttps || port != originPort ||
+                strcasecmp(host, originHost) != 0) {
+                crossOrigin = true;
+            }
+        }
+        prevHttps = isHttps;
 
         if (isHttps) {
             LOG("hc", "new WiFiClientSecure...");
@@ -290,6 +317,13 @@ void fetch_streaming(const Request& req,
             bool sawCType = false, sawCLen = false;
             for (size_t i = 0; i < req.header_count; i++) {
                 if (!req.header_keys[i] || !req.header_vals[i]) continue;
+                if (crossOrigin &&
+                    strcasecmp(req.header_keys[i], "User-Agent") != 0 &&
+                    strcasecmp(req.header_keys[i], "Accept") != 0 &&
+                    strcasecmp(req.header_keys[i], "Range") != 0 &&
+                    strcasecmp(req.header_keys[i], "Content-Type") != 0) {
+                    continue;
+                }
                 headBuf += req.header_keys[i];
                 headBuf += ": ";
                 headBuf += req.header_vals[i];
