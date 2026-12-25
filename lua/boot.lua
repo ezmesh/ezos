@@ -805,7 +805,7 @@ local function boot_sequence()
     -- private key, push the unlock screen on top of whatever else is
     -- on the stack. C++ Identity::init() loaded the public key but
     -- left _hasKeypair=false, so any mesh signing path is inert until
-    -- ez.identity.unlock() lands the unwrapped bytes. The unlock
+    -- ez.identity.unlock_with_passphrase() loads the keys. The unlock
     -- screen swallows all back / cancel keys -- there is no way to
     -- dismiss it from the user side except by entering the right
     -- passphrase.

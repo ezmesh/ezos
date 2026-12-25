@@ -16,9 +16,9 @@ static const char* NVS_NAMESPACE = "meshcore";
 static const char* KEY_PRIVATE_KEY = "privkey";
 static const char* KEY_PUBLIC_KEY = "pubkey";
 static const char* KEY_NODE_NAME = "nodename";
-// Encrypted-at-rest wrapped private key blob (issue #118). Format is
-// owned by `services/identity_lock` on the Lua side; this layer just
-// stores and retrieves bytes. 15-char key max in NVS, "id_wrap" fits.
+// Encrypted-at-rest wrapped private key blob (issue #118). The format
+// and the wrap ceremony live in identity_wrap.cpp. 15-char key max in
+// NVS, "id_wrap" fits.
 static const char* KEY_WRAPPED_KEY = "id_wrap";
 
 Identity::Identity() {
@@ -152,20 +152,6 @@ bool Identity::keypairMatches(const uint8_t* privateKey, const uint8_t* publicKe
     return ok;
 }
 
-bool Identity::getPrivateKeyForWrap(uint8_t* out) const {
-    // One-way trapdoor: only allow Lua to read the plaintext private
-    // key when the device is currently unwrapped AND no wrapped blob
-    // exists yet. Once a wrapped blob is in place, this binding
-    // refuses to return the plaintext -- you have to go through the
-    // unlock path and then back through the wrap (which deletes the
-    // plain copy) to get there.
-    if (!_hasKeypair || _locked) return false;
-    if (hasWrappedBlob()) return false;
-    if (!out) return false;
-    memcpy(out, _privateKey, ED25519_PRIVATE_KEY_SIZE);
-    return true;
-}
-
 bool Identity::deriveKey(const char* info, uint8_t out[32]) const {
     if (!_hasKeypair || _locked || !info || !out) return false;
     return ezcrypto::hkdfSha256(nullptr, 0, _privateKey, ED25519_PRIVATE_KEY_SIZE,
@@ -239,6 +225,16 @@ bool Identity::deletePlainPrivateKey() {
     }
     prefs.end();
     return ok;
+}
+
+bool Identity::writePlainPrivateKey(const uint8_t* privateKey) {
+    if (!_hasKeypair || _locked || !hasWrappedBlob()) return false;
+    if (!keypairMatches(privateKey, _publicKey)) return false;
+    Preferences prefs;
+    if (!prefs.begin(NVS_NAMESPACE, false)) return false;
+    size_t written = prefs.putBytes(KEY_PRIVATE_KEY, privateKey, ED25519_PRIVATE_KEY_SIZE);
+    prefs.end();
+    return written == ED25519_PRIVATE_KEY_SIZE;
 }
 
 bool Identity::loadFromNVS() {
