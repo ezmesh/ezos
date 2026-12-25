@@ -61,4 +61,25 @@ Decision decide(const std::string& curVersion, const std::string& curSha,
 
 const char* decisionName(Decision d);
 
+// Downgrade floor: the newest built_at (ISO 8601 UTC, orders as text) of
+// any home firmware that booted and was confirmed valid on this node.
+// Returns the larger of the stored floor and the running build's built_at
+// (either may be empty).
+std::string effectiveFloor(const std::string& stored, const std::string& curBuiltAt);
+
+enum class Gate {
+    kInstall,
+    kUpToDate,    // same build, not forced
+    kNotNewer,    // older or unordered, not forced
+    kBelowFloor,  // built before the floor (or undated) without allow-downgrade
+};
+
+// Whether to install the manifest build. force installs builds that are
+// not newer, but only allowDowngrade (owner-only) installs one below the
+// floor. An empty floor never blocks.
+Gate gate(Decision d, bool force, bool allowDowngrade, const std::string& floor,
+          const Manifest& m);
+
+const char* gateName(Gate g);
+
 }  // namespace homeota

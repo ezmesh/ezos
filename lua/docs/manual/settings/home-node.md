@@ -93,6 +93,10 @@ On the node's serial console the same commands are:
 - `update check [main|test]` -- check a channel
 - `update now [main|test] [force]` -- install; `force` also installs a
   build that is not newer (or cannot be compared, like a local build)
+- `update now [main|test] allow-downgrade` -- install a build older than
+  the newest one this node has run. Without it the node refuses: it
+  remembers the build time of the newest firmware it confirmed and
+  refuses anything built earlier, even with `force`.
 - `update channel main|test` -- set the default channel (saved)
 - `update auto on|off` -- check once a day (saved, off by default;
   it never installs on its own)

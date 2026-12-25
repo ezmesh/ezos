@@ -217,4 +217,25 @@ const char* decisionName(Decision d) {
     }
 }
 
+std::string effectiveFloor(const std::string& stored, const std::string& curBuiltAt) {
+    return curBuiltAt > stored ? curBuiltAt : stored;
+}
+
+Gate gate(Decision d, bool force, bool allowDowngrade, const std::string& floor,
+          const Manifest& m) {
+    bool below = !floor.empty() && (m.builtAt.empty() || m.builtAt < floor);
+    if (below && !allowDowngrade) return Gate::kBelowFloor;
+    if (d == Decision::kNewer || force || allowDowngrade) return Gate::kInstall;
+    return d == Decision::kUpToDate ? Gate::kUpToDate : Gate::kNotNewer;
+}
+
+const char* gateName(Gate g) {
+    switch (g) {
+        case Gate::kInstall: return "install";
+        case Gate::kUpToDate: return "uptodate";
+        case Gate::kNotNewer: return "notnewer";
+        default: return "belowfloor";
+    }
+}
+
 }  // namespace homeota
