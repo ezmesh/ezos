@@ -139,7 +139,8 @@ function NTP:build(state)
         local selected = state.preset_id == p.id
         content[#content + 1] = ui.list_item({
             title    = preset_label(p),
-            subtitle = preset_subtitle(p, selected),
+            subtitle = preset_subtitle(p, false),
+            radio    = selected,
             on_press = function()
                 if p.id == "custom" then
                     prompt_custom(self)

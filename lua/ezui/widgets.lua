@@ -4,6 +4,7 @@
 local node = require("ezui.node")
 local theme = require("ezui.theme")
 local text_util = require("ezui.text")
+local charset = require("util.charset")
 local focus_mod = require("ezui.focus")
 local async = require("ezui.async")
 local charset = require("util.charset")
@@ -61,17 +62,31 @@ local function is_section(n)
     return n.color == "ACCENT" and not n.wrap and not n.plain
 end
 
+-- Strings reaching the bitmap fonts must be printable ASCII (see
+-- util.charset). Text and list rows often carry peer-supplied names, so
+-- the widgets sanitise here instead of trusting every call site. The
+-- result is cached on the node and recomputed only when value changes.
+local function safe_value(n)
+    local v = n.value
+    if v ~= n._raw then
+        n._raw = v
+        n._safe = v and charset.ascii(v) or ""
+    end
+    return n._safe or ""
+end
+
 node.register("text", {
     measure = function(n, max_w, max_h)
+        safe_value(n)
         if is_section(n) then
             theme.set_font("mono")
-            return math.min(theme.text_width((n.value or ""):upper()), max_w),
+            return math.min(theme.text_width(safe_value(n):upper()), max_w),
                 theme.font_height()
         end
         local font = n.font or "ark12"
         theme.set_font(font, n.style or "regular")
         local fh = theme.font_height()
-        local str = n.value or ""
+        local str = safe_value(n)
 
         if n.wrap then
             local lines = text_util.wrap(str, max_w)
@@ -90,7 +105,7 @@ node.register("text", {
     draw = function(n, d, x, y, w, h)
         if is_section(n) then
             theme.set_font("mono")
-            d.draw_text(x, y, (n.value or ""):upper(), theme.color("ACCENT"))
+            d.draw_text(x, y, safe_value(n):upper(), theme.color("ACCENT"))
             return
         end
         local font = n.font or "ark12"
@@ -109,7 +124,7 @@ node.register("text", {
                 d.draw_text(lx, y + (i - 1) * fh, line, color)
             end
         else
-            local str = n.value or ""
+            local str = safe_value(n)
             if theme.text_width(str) > w then
                 str = text_util.truncate(str, w)
             end
@@ -829,6 +844,8 @@ node.register("dropdown", {
 -- ListItem: a selectable row for use inside scrollable lists
 -- ---------------------------------------------------------------------------
 
+local ROW_TEXT_FIELDS = { "title", "subtitle", "trailing" }
+
 local list_item_handler = {
     focusable = true,
 
@@ -838,6 +855,10 @@ local list_item_handler = {
     -- is the S2 fill + 2 px accent ring. `destructive = true` colours the
     -- title red.
     measure = function(n, max_w, max_h)
+        -- Titles are often peer names: keep them to printable ASCII.
+        for _, k in ipairs(ROW_TEXT_FIELDS) do
+            if type(n[k]) == "string" then n[k] = charset.ascii(n[k]) end
+        end
         local h
         if n.compact then
             h = M().ROW_H - 6
@@ -877,7 +898,17 @@ local list_item_handler = {
         end
 
         local rx = x + w - 8
-        if n.on_press and not n.no_chevron and not disabled then
+        if n.radio ~= nil then
+            -- One-of-N row: a radio mark replaces the chevron. Ring in
+            -- CONTROL (accent when on), filled dot when this is the pick.
+            local cx, cy = rx - 6, y + h // 2
+            local on = n.radio == true
+            local ring = on and dl.c("ACCENT") or (theme.color("CONTROL") or dl.c("MUTED"))
+            d.draw_circle(cx, cy, 6, ring)
+            d.draw_circle(cx, cy, 5, ring)
+            if on then d.fill_circle(cx, cy, 3, dl.c("ACCENT")) end
+            rx = rx - 18
+        elseif n.on_press and not n.no_chevron and not disabled then
             dl.chevron(d, rx - 4, y + h // 2 - 2, focused and dl.c("ACCENT") or dl.c("MUTED"))
             rx = rx - 12
         end
@@ -911,7 +942,8 @@ local list_item_handler = {
         if n.subtitle and not compact then
             theme.set_font("ark10")
             local sub = n.subtitle
-            local sub_avail = x + w - 8 - lx
+            -- Keep clear of the radio mark; otherwise run to the edge.
+            local sub_avail = (n.radio ~= nil and x + w - 26 or x + w - 8) - lx
             if theme.text_width(sub) > sub_avail then
                 sub = text_util.truncate(sub, sub_avail)
             end
@@ -1400,6 +1432,8 @@ function W.dropdown(options, props)
 end
 
 --- Construct a focusable row with title, subtitle, icon and on_press.
+--- Set `radio = true|false` for one option of a one-of-N list with
+--- descriptions: the row then draws a radio mark instead of a chevron.
 --- @param props Row options; disabled prevents activation
 --- @return Node table
 --- @function list_item(props)

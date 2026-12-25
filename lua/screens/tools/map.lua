@@ -970,7 +970,7 @@ local function make_peers_overlay()
                 others = others + 1
             end
             if allowed then
-                local label = peer.name
+                local label = require("util.charset").ascii(peer.name)
                 if #label > 10 then label = label:sub(1, 10) end
                 if peer.live_age then
                     label = label .. (peer.channel and " group " or " live ") .. math.floor(peer.live_age/60) .. "m"

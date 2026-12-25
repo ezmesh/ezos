@@ -21,7 +21,9 @@ local PAGES = {
     { name = "#+=",  chars = ".,:;!?'\"-_/\\()[]{}<>@#$%^&*+=|~`" },
 }
 local COLS = 9
-local CELL_H = 20
+-- 28 px rows keep each cell near the 32 px touch target floor while the
+-- tallest page (four rows plus the tabs) still fits the sheet at 240 px.
+local CELL_H = 28
 
 -- Remembered between re-opens so typing a word keeps the page and cell.
 local memory = { page = 1, row = 1, col = 1 }

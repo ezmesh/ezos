@@ -18,6 +18,11 @@ listed in each app's section.
 | Shift+Alt+Q     | Open quick settings (Q on the Desktop)  |
 | Shift+Alt+S     | Open SOS (works even while input is locked) |
 
+A notification shows as a banner at the top. Alt+Enter (or a tap on
+the banner) runs its action, such as opening the message. Other keys
+close it, except while you are typing: then it stays up until it
+times out, so a message arriving mid-word can still be read.
+
 Without a working trackball, turn on keyboard navigation (W A S D
 by default) in Settings > Accessibility. See "Accessibility and
 broken inputs".
