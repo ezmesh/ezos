@@ -345,8 +345,23 @@ public:
     void setTextStep(int step);
     int textStep() const { return _textStep; }
 
-    // Text measurement (UTF-8 aware)
+    // Text measurement (UTF-8 aware). Emoji count as emojiSize() each, the
+    // same advance drawText uses, so measuring always matches drawing.
     int textWidth(const char* text);
+
+    // Emoji drawn inline by drawText (segmentation in src/util/emoji_text.h,
+    // glyphs from tools/gen_emoji.py). The glyph is square: 12 px next to the
+    // 10..13 px fonts, 16 px next to 16 px fonts, 12 px at 2x (24) next to
+    // 24 px fonts, then multiplied by the emoji scale.
+    int emojiSize() const;
+    // Integer emoji scale 1..3 (emoji-only chat messages). Text glyphs are
+    // not scaled. Callers set it around one draw/measure and reset it to 1.
+    void setEmojiScale(int scale);
+    int emojiScale() const { return _emojiScale; }
+    // Number of emoji when `text` holds only emoji and whitespace, else 0.
+    int emojiOnlyCount(const char* text);
+    // Does the active text font draw `cp` itself (font glyphs win over emoji)?
+    bool fontHasGlyph(uint32_t cp) const;
 
     // Screenshot capture (saves current buffer to BMP file)
     bool saveScreenshot(const char* path);
@@ -390,6 +405,15 @@ private:
     bool _fakeBold = false;
     // Display > Text size = Large: word fonts one step up, Spleen 8x16 mono.
     int _textStep = 0;
+    // Active GFX font, for fontHasGlyph(); emoji scale for setEmojiScale().
+    const lgfx::GFXfont* _gfxFont = nullptr;
+    int _emojiScale = 1;
+
+    static bool fontHasCb(uint32_t cp, void* ctx);
+    static int textRunWidthCb(const char* s, size_t len, void* ctx);
+    void drawEmoji(int x, int y, uint32_t cp, uint16_t color);
+    int textRunWidth(const char* s, size_t len);
+    int drawTextRun(int x, int y, const char* s, size_t len, uint16_t color);
 
     void drawBoxChar(int x, int y, char boxChar, uint16_t color);
 

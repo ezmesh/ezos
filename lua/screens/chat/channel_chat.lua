@@ -274,6 +274,7 @@ end
 function ChannelChat:menu()
     local channel = self._state.channel or "#Public"
     return {
+        chat.emoji_menu_item(self),
         {
             title = "Channel settings",
             subtitle = "History, notifications, hide / leave",

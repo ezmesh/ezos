@@ -13,6 +13,8 @@
 #include "../fonts/ArkPixel12.h"
 #include "../fonts/ArkPixel16.h"
 #include "../config.h"
+#include "../fonts/emoji_glyphs.h"
+#include "../util/emoji_text.h"
 #include <Preferences.h>
 
 // Word fonts. Every text role is a 1-bit bitmap font: Ark Pixel
@@ -393,19 +395,158 @@ void Display::drawText(int x, int y, const char* text, uint16_t color) {
     }
 
     _buffer.setTextColor(color);
-    _buffer.setCursor(x, y);
-    _buffer.print(text);
-    if (_fakeBold) {
-        _buffer.setCursor(x + 1, y);
-        _buffer.print(text);
+    const size_t n = strlen(text);
+    size_t pos = 0;
+    while (pos < n) {
+        emoji_text::Segment seg = emoji_text::next(text, n, pos, fontHasCb, this);
+        if (seg.kind == emoji_text::Kind::Text) {
+            x += drawTextRun(x, y, text + seg.start, seg.len, color);
+        } else if (seg.kind == emoji_text::Kind::Emoji) {
+            drawEmoji(x, y, seg.cp, color);
+            x += emojiSize();
+        }
+        pos += seg.len;
+    }
+}
+
+// LovyanGFX takes NUL-terminated strings, so text runs are copied into a
+// stack buffer in chunks that end on a UTF-8 boundary. textRunWidth and
+// drawTextRun chunk identically, which keeps measuring equal to drawing.
+static constexpr size_t kTextChunk = 128;
+
+static size_t chunkLen(const char* s, size_t len) {
+    if (len < kTextChunk) return len;
+    size_t c = kTextChunk - 1;
+    while (c > 0 && (static_cast<uint8_t>(s[c]) & 0xC0) == 0x80) c--;
+    return c > 0 ? c : kTextChunk - 1;
+}
+
+int Display::textRunWidth(const char* s, size_t len) {
+    char buf[kTextChunk];
+    int w = 0;
+    while (len > 0) {
+        size_t c = chunkLen(s, len);
+        memcpy(buf, s, c);
+        buf[c] = '\0';
+        w += _buffer.textWidth(buf);
+        s += c;
+        len -= c;
+    }
+    return w;
+}
+
+int Display::drawTextRun(int x, int y, const char* s, size_t len, uint16_t color) {
+    char buf[kTextChunk];
+    int x0 = x;
+    while (len > 0) {
+        size_t c = chunkLen(s, len);
+        memcpy(buf, s, c);
+        buf[c] = '\0';
+        _buffer.setCursor(x, y);
+        _buffer.print(buf);
+        if (_fakeBold) {
+            _buffer.setCursor(x + 1, y);
+            _buffer.print(buf);
+        }
+        x += _buffer.textWidth(buf);
+        s += c;
+        len -= c;
+    }
+    return x - x0;
+}
+
+bool Display::fontHasGlyph(uint32_t cp) const {
+    // Same rule as lgfx::GFXfont::getGlyph (private): within first..last and,
+    // when the font has EncodeRanges, inside one of them.
+    if (!_gfxFont || cp > 0xFFFF) return false;
+    if (cp < _gfxFont->first || cp > _gfxFont->last) return false;
+    if (_gfxFont->range_num == 0) return true;
+    for (uint16_t i = 0; i < _gfxFont->range_num; i++) {
+        if (cp >= _gfxFont->range[i].start && cp <= _gfxFont->range[i].end) return true;
+    }
+    return false;
+}
+
+bool Display::fontHasCb(uint32_t cp, void* ctx) {
+    return static_cast<const Display*>(ctx)->fontHasGlyph(cp);
+}
+
+int Display::textRunWidthCb(const char* s, size_t len, void* ctx) {
+    return static_cast<Display*>(ctx)->textRunWidth(s, len);
+}
+
+// Emoji glyph side for the active font: the table sizes are 12 and 16 px,
+// larger fonts use them at 2x so the glyph stays pixel-exact.
+static void emojiClass(int fontHeight, int* side, int* mult) {
+    if (fontHeight >= 32)      { *side = 16; *mult = 2; }
+    else if (fontHeight >= 24) { *side = 12; *mult = 2; }
+    else if (fontHeight >= 16) { *side = 16; *mult = 1; }
+    else                       { *side = 12; *mult = 1; }
+}
+
+int Display::emojiSize() const {
+    int side, mult;
+    emojiClass(_fontHeight, &side, &mult);
+    return side * mult * _emojiScale;
+}
+
+void Display::setEmojiScale(int scale) {
+    _emojiScale = scale < 1 ? 1 : (scale > 3 ? 3 : scale);
+}
+
+int Display::emojiOnlyCount(const char* text) {
+    if (!text) return 0;
+    return emoji_text::emojiOnlyCount(text, strlen(text), fontHasCb, this);
+}
+
+// Draw one emoji cluster with its top-left at (x, y) of a text line: the
+// glyph is centred on the font's cell height, so at scale 1 a 12 px glyph
+// next to a 10 px font overhangs the cell by 1 px above and below. Scaled
+// glyphs (emoji-only bubbles) are top-aligned; the caller sizes the line.
+void Display::drawEmoji(int x, int y, uint32_t cp, uint16_t color) {
+    int side, mult;
+    emojiClass(_fontHeight, &side, &mult);
+    const uint8_t* bits;
+    if (cp == emoji_text::kFlagCluster) {
+        bits = side == 12 ? emoji_glyphs::kFlag12 : emoji_glyphs::kFlag16;
+    } else {
+        int idx = emoji_glyphs::find(cp);
+        if (idx >= 0) {
+            bits = side == 12 ? emoji_glyphs::kGlyph12 + idx * emoji_glyphs::kBytes12
+                              : emoji_glyphs::kGlyph16 + idx * emoji_glyphs::kBytes16;
+        } else {
+            bits = side == 12 ? emoji_glyphs::kPlaceholder12 : emoji_glyphs::kPlaceholder16;
+        }
+    }
+    int scale = mult * _emojiScale;
+    int px = side * scale;
+    int gy = (_emojiScale == 1) ? y + (_fontHeight - px) / 2 : y;
+    if (scale == 1) {
+        uint8_t rows[16 * 2];
+        emoji_text::unpackRows(bits, side, rows);
+        drawBitmap1(x, gy, side, side, rows, color);
+        return;
+    }
+    // Scaled: one fillRect per horizontal run of set pixels.
+    for (int r = 0; r < side; r++) {
+        int c = 0;
+        while (c < side) {
+            int bit = r * side + c;
+            if (!(bits[bit >> 3] & (0x80 >> (bit & 7)))) { c++; continue; }
+            int start = c;
+            while (c < side) {
+                int b2 = r * side + c;
+                if (!(bits[b2 >> 3] & (0x80 >> (b2 & 7)))) break;
+                c++;
+            }
+            _buffer.fillRect(x + start * scale, gy + r * scale, (c - start) * scale, scale, color);
+        }
     }
 }
 
 void Display::drawTextCentered(int y, const char* text, uint16_t color) {
     if (!text) return;
-
-    // Use textWidth() for proper UTF-8 measurement
-    int tw = _buffer.textWidth(text);
+    int tw = textWidth(text);
     int x = (_width - tw) / 2;
     drawText(x, y, text, color);
 }
@@ -417,7 +558,8 @@ void Display::drawChar(int x, int y, char c, uint16_t color) {
 
 int Display::textWidth(const char* text) {
     if (!text) return 0;
-    int w = _buffer.textWidth(text);
+    const size_t n = strlen(text);
+    int w = emoji_text::measure(text, n, fontHasCb, textRunWidthCb, emojiSize(), this);
     return (_fakeBold && w > 0) ? w + 1 : w;
 }
 
@@ -476,6 +618,7 @@ void Display::setFont(FontSize size, FontStyle style) {
         _fakeBold = _proportional &&
             (style == FontStyle::BOLD || style == FontStyle::BOLD_ITALIC);
         _buffer.setFont(face->font);
+        _gfxFont = face->font;
         _fontHeight = face->height;
         // Advance of 'x' as the column step for callers that treat the
         // font as monospace.
@@ -490,6 +633,7 @@ void Display::setFont(FontSize size, FontStyle style) {
     _fontWidth = FONT_METRICS[idx].width;
     _fontHeight = FONT_METRICS[idx].height;
     _buffer.setFont(FONT_METRICS[idx].font);
+    _gfxFont = FONT_METRICS[idx].font;
 }
 
 void Display::setTextStep(int step) {

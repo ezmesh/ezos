@@ -54,7 +54,7 @@ FW_SRCS := \
     mesh/meshtastic_wire.cpp mesh/node_store_codec.cpp mesh/node_store.cpp \
     mesh/packet.cpp mesh/routing.cpp mesh/spam_filter.cpp \
     util/ez_inflate.cpp util/history_seal.cpp util/log.cpp \
-    util/pbkdf2_sha256.cpp util/rle.cpp \
+    util/pbkdf2_sha256.cpp util/rle.cpp util/emoji_text.cpp fonts/emoji_glyphs.cpp \
     remote/remote_control.cpp remote/lua_result_json.cpp remote/wifi_proto.cpp \
     boot_profile.cpp boot_splash.cpp settings.cpp ota_pubkey.cpp store_pubkey.cpp \
     generated/contour_tables.cpp generated/embedded_assets.cpp

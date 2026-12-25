@@ -67,7 +67,7 @@ end
 
 -- Keep only printable ASCII; peer-supplied names would otherwise render
 -- as missing glyphs. See util.charset for the mapping policy.
-dl.ascii = require("util.charset").ascii
+dl.ascii = require("util.charset").display
 
 --- Cozette (or Spleen 8x16 in Large text) drawn twice, 1 px apart, for
 --- the 2 px "bold" strokes the counters use.
@@ -787,6 +787,17 @@ function dl.draw_hint_bar(d, x, y, w, h, hints, glass, context)
         end
         hx = hx + lw + hints_mod.GAP
     end
+end
+
+--- Hint bar on the bottom edge of the area (x, y, w, h), for custom-drawn
+--- and fullscreen screens that do not use a node tree. Returns the bar's
+--- top y, so callers can keep their content above it.
+--- @function draw_bottom_hints(d, x, y, w, h, hints, glass)
+function dl.draw_bottom_hints(d, x, y, w, h, hints, glass)
+    local bh = theme.M.HINT_H
+    local by = y + h - bh
+    dl.draw_hint_bar(d, x, by, w, bh, hints, glass)
+    return by
 end
 
 --- Tap targets of the hint bars drawn this frame. The screen manager

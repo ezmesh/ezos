@@ -40,6 +40,13 @@ keys follow, and Back is always shown. When the bar is too narrow (for
 example with Large text), labels are shortened first; keys that still
 do not fit move into the Alt+M menu, and the bar shows "Alt+M more".
 
+In games whose board fills the screen (Snake, Solitaire, Tetris, Pixel
+Fix), the hint bar shows for three seconds when a game starts and stays
+while the game is over, so it does not cover play.
+
+Screens that cannot be left with Back (the welcome screen, the lock
+screen, the unlock-at-boot passphrase) show no back arrow at the top.
+
 Games and other full-screen views have no top bar. Backspace leaves
 them, and on the touchscreen you can hold a finger in the top-left
 corner for a second to do the same. The first time you touch such a

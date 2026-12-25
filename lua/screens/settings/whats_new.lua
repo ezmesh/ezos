@@ -7,10 +7,10 @@ local ui = require("ezui")
 local WhatsNew = { title = "What's New", granular_scroll = true }
 
 -- Sanitise commit-message-derived strings before they hit text_widget.
--- The on-device fonts only cover printable ASCII (0x20..0x7E); anything
--- else renders as a [] missing-glyph box. Commit messages routinely
--- include em-dashes, curly quotes, ellipses, and the like, so we map
--- the common ones to ASCII and strip the rest.
+-- The on-device fonts only cover printable ASCII (0x20..0x7E) plus the
+-- emoji glyphs. Commit messages routinely include em-dashes, curly
+-- quotes, ellipses, and the like, so we map the common ones to ASCII,
+-- keep drawable emoji and strip the rest.
 local function ascii_safe(s)
     if not s or s == "" then return s end
     -- Common typographic substitutions first (applied to the raw UTF-8
@@ -25,9 +25,11 @@ local function ascii_safe(s)
     s = s:gsub("\xE2\x80\xA2", "*")   -- bullet
     s = s:gsub("\xC2\xB7", "*")       -- middle dot
     -- Strip any remaining bytes outside printable ASCII (covers leftover
-    -- multi-byte sequences from non-Latin scripts, control chars, etc.).
-    s = s:gsub("[^\x20-\x7E\t\n]", "")
-    return s
+    -- multi-byte sequences from non-Latin scripts, control chars, etc.),
+    -- except emoji the display can draw.
+    return (require("util.charset").map_non_emoji(s, function(run)
+        return (run:gsub("[^\x20-\x7E\t\n]", ""))
+    end))
 end
 
 -- Parse the versions.json content. Returns a list of version entries

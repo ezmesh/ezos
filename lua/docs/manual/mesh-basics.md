@@ -100,6 +100,20 @@ under it changes with what is selected: Enter sends and Up moves to
 the messages while typing; on a message, Enter opens its actions and
 Back leaves.
 
+Emoji in messages are drawn as small pictures. A message that is only
+one to three emoji is shown bigger. To type one, press Alt+M in the
+conversation and choose "Insert emoji...": move with the trackball,
+press Up from the top row to reach the tabs (React, Faces, People,
+Nature, Food, Places, Fun, Objects, Symbols, Flags), Left and Right to
+switch tabs, and Enter to add the emoji to your message. Skin tones and
+combined emoji (such as families) from phones show as the plain base
+emoji, country flags as a plain flag, and emoji the device does not know
+as a dotted square.
+
+Reactions (Enter on a message, then React) are the eight emoji on the
+React tab. Older ezOS versions show the same reactions as text such as
++1 or <3.
+
 In a channel, the actions for someone else's message also offer:
 
 - Reply: puts "@name " in the message box.
