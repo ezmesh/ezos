@@ -294,6 +294,7 @@ passphrase. By default the key is stored in plaintext NVS and anyone
 with USB / serial access can read it. Enabling encryption wraps the
 private key with PBKDF2-SHA256 + AES-256-GCM keyed off your
 passphrase; the wrapped blob is asked for at every subsequent boot.
+A new or changed passphrase must be at least 6 characters.
 
 There is no recovery if you forget the passphrase. See the dedicated
 Security page (Settings -- Security on the device, or

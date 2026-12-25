@@ -12,6 +12,7 @@
 #include "mesh_codec_bindings.h"
 #include "spam_bindings.h"
 #include "../../util/ez_crypto.h"
+#include <Crypto.h>  // clean(): wipe the compiler cannot elide
 #include <deque>
 
 // @module ez.mesh
@@ -1114,12 +1115,14 @@ LUA_FUNCTION(l_mesh_calc_shared_secret) {
     );
 
     if (!ok) {
+        clean(sharedSecret, sizeof(sharedSecret));
         lua_pushnil(L);
         lua_pushstring(L, "Failed to calculate shared secret");
         return 2;
     }
 
     lua_pushlstring(L, reinterpret_cast<char*>(sharedSecret), 32);
+    clean(sharedSecret, sizeof(sharedSecret));
     return 1;
 }
 

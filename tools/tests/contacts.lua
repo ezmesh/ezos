@@ -1,4 +1,4 @@
--- Run from the repository root: lua tests/contacts.lua
+-- Run from the repository root: lua tools/tests/contacts.lua
 package.path = 'lua/?.lua;' .. package.path
 local prefs, fail, writes, events = {}, nil, 0, 0
 local callback

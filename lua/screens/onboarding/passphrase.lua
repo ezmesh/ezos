@@ -178,6 +178,11 @@ function Passphrase:_try(state)
                          is_error = true })
         return
     end
+    if (mode == "set" or mode == "change") and #state.pass < lock.MIN_LEN then
+        self:set_state({ busy = false, is_error = true, message =
+            "Use at least " .. lock.MIN_LEN .. " characters" })
+        return
+    end
     if (mode == "set" or mode == "change") and state.pass ~= state.confirm then
         self:set_state({ busy = false, message = mode == "set"
             and "Passphrases don't match" or "New passphrases don't match",

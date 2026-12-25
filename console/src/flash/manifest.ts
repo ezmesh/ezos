@@ -136,6 +136,15 @@ export async function fetchAndVerifyManifest(release: Release): Promise<Manifest
                 (err instanceof Error ? err.message : String(err)),
         );
     }
+    // The signature covers the manifest, not the release it was fetched
+    // from. A signed manifest copied onto a different release (an older
+    // channel, a tag of another name) must not be accepted as this one.
+    if (parsed.tag !== release.tag_name) {
+        throw new ManifestError(
+            `manifest.json is for ${String(parsed.tag)}, not ${release.tag_name}.`,
+            "The release assets don't belong together. Refusing to flash.",
+        );
+    }
     return parsed;
 }
 

@@ -151,6 +151,20 @@ LUA_FUNCTION(l_wifi_forget) {
 // @brief A host asked to pair; show the code and ask the user
 // @payload { code: string }
 
+// @lua ez.remote.set_session_locked(locked) -> nil
+// @brief Tell the remote-control protocol whether the lockscreen is up
+// @description While locked, USB and WiFi remote commands other than
+// PING, SCREEN_INFO and UNLOCK are refused. services/lockscreen calls
+// this; it starts locked when a lockscreen mode is saved. A WiFi session
+// may lock but not unlock.
+// @param locked  true while the session lockscreen is engaged
+LUA_FUNCTION(l_set_session_locked) {
+    bool locked = lua_toboolean(L, 1);
+    if (!locked) GUARD();
+    RemoteControl::instance().setSessionLocked(locked);
+    return 0;
+}
+
 void registerBindings(lua_State* L) {
     static const luaL_Reg funcs[] = {
         {"wifi_enable", l_wifi_enable},
@@ -160,6 +174,7 @@ void registerBindings(lua_State* L) {
         {"wifi_pair_decide", l_wifi_pair_decide},
         {"wifi_hosts", l_wifi_hosts},
         {"wifi_forget", l_wifi_forget},
+        {"set_session_locked", l_set_session_locked},
         {nullptr, nullptr},
     };
     lua_register_module(L, "remote", funcs);

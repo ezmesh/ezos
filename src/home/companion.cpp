@@ -40,9 +40,15 @@
 #include "admin.h"
 #include "home_config.h"
 #include "mailbox.h"
+#include "path_return.h"
 
 namespace companion {
 namespace {
+
+// Unix time before which the clock counts as unset (2020-09-13).
+constexpr time_t kClockValidAfter = 1600000000;
+// Largest correction a companion client may apply to a valid clock.
+constexpr long kMaxClockNudgeS = 300;
 
 using namespace companion_proto;
 
@@ -67,6 +73,7 @@ struct Channel {
 // and the learned DIRECT return path.
 struct PeerState {
     uint8_t pub[32];
+    uint32_t lastUsedMs = 0;  // for evicting the least recently used entry
     uint8_t secret[32];
     bool hasSecret = false;
     uint8_t outPathLenByte = kOutPathUnknown;  // upstream path_len encoding
@@ -114,7 +121,12 @@ void writeFrame(const uint8_t* data, size_t len) {
     buf[1] = (uint8_t)(len & 0xFF);
     buf[2] = (uint8_t)(len >> 8);
     memcpy(buf + 3, data, len);
-    g_client.write(buf, 3 + len);
+    // A client that stopped reading must not stall the mesh loop: a short
+    // write means its socket buffer is full, so drop it.
+    if (g_client.write(buf, 3 + len) != 3 + len) {
+        Serial.println("companion client not reading; dropped");
+        g_client.stop();
+    }
 }
 
 void writeOk() {
@@ -172,12 +184,33 @@ size_t macThenDecrypt(const uint8_t secret[32], const uint8_t* in, size_t len, u
 const uint8_t* selfPub() { return g_mesh->getIdentity().getPublicKey(); }
 uint8_t selfHash() { return selfPub()[0]; }
 
+// Peer state is per public key; the board has no PSRAM, so the table is
+// capped and the least recently used entry is recycled in place (the
+// vector never reallocates once it reached the cap).
+constexpr size_t kMaxPeers = 64;
+
 PeerState& peerFor(const uint8_t* pub) {
+    uint32_t now = millis();
     for (auto& p : g_peers) {
-        if (memcmp(p.pub, pub, 32) == 0) return p;
+        if (memcmp(p.pub, pub, 32) == 0) {
+            p.lastUsedMs = now;
+            return p;
+        }
+    }
+    if (g_peers.size() >= kMaxPeers) {
+        PeerState* lru = &g_peers[0];
+        for (auto& p : g_peers) {
+            if ((int32_t)(p.lastUsedMs - lru->lastUsedMs) < 0) lru = &p;
+        }
+        memset(lru->secret, 0, sizeof(lru->secret));
+        *lru = PeerState();
+        memcpy(lru->pub, pub, 32);
+        lru->lastUsedMs = now;
+        return *lru;
     }
     PeerState p;
     memcpy(p.pub, pub, 32);
+    p.lastUsedMs = now;
     g_peers.push_back(p);
     return g_peers.back();
 }
@@ -338,6 +371,9 @@ bool sendPathReturn(PeerState& p, const ParsedPacket& in, uint8_t extraType,
     const uint8_t* secret = secretFor(p);
     if (!secret) return false;
     uint8_t data[MAX_PACKET_PAYLOAD];
+    // Size the reply before writing it: the incoming path length is chosen
+    // by the network, and the extra payload can be close to the limit.
+    if (!home_path::pathReturnFits(in.pathLen, extraLen > 0 ? extraLen : 4)) return false;
     size_t n = 0;
     data[n++] = encodePathLen(in.pathLen, in.pathHashSize);
     memcpy(data + n, in.path, in.pathLen); n += in.pathLen;
@@ -349,7 +385,6 @@ bool sendPathReturn(PeerState& p, const ParsedPacket& in, uint8_t extraType,
         uint32_t r = esp_random();
         memcpy(data + n, &r, 4); n += 4;
     }
-    if (n + 2 + 15 + 2 > MAX_PACKET_PAYLOAD) return false;
     MeshPacket pkt;
     pkt.clear();
     pkt.payload[0] = p.pub[0];
@@ -954,6 +989,16 @@ void handleCommand(uint8_t* cmd, size_t len) {
             if (len >= 5) {
                 uint32_t secs;
                 memcpy(&secs, cmd + 1, 4);
+                // Once the clock is valid (NTP), a client may only nudge it:
+                // mailbox expiry and replay checks depend on it.
+                time_t cur = time(nullptr);
+                if (cur > kClockValidAfter) {
+                    long delta = (long)secs - (long)cur;
+                    if (delta > kMaxClockNudgeS || delta < -kMaxClockNudgeS) {
+                        writeErr(ERR_ILLEGAL_ARG);
+                        return;
+                    }
+                }
                 struct timeval tv = {(time_t)secs, 0};
                 settimeofday(&tv, nullptr);
                 writeOk();
@@ -1054,8 +1099,51 @@ void begin(MeshCore* mesh) {
     g_mesh->setPacketCallback(onPacket);
 }
 
+namespace {
+bool g_enabled = false;
+bool g_enabledLoaded = false;
+
+bool isPrivateLan(const IPAddress& ip) {
+    uint8_t a = ip[0], b = ip[1];
+    return a == 10 || (a == 172 && (b & 0xF0) == 16) || (a == 192 && b == 168) ||
+           (a == 169 && b == 254);
+}
+}  // namespace
+
+bool enabled() {
+    if (!g_enabledLoaded) {
+        Preferences prefs;
+        if (prefs.begin("ezhome", true)) {
+            g_enabled = prefs.getString("companion", "0") == "1";
+            prefs.end();
+        }
+        g_enabledLoaded = true;
+    }
+    return g_enabled;
+}
+
+bool setEnabled(bool on) {
+    Preferences prefs;
+    if (!prefs.begin("ezhome", false)) return false;
+    bool ok = prefs.putString("companion", on ? "1" : "0") > 0;
+    prefs.end();
+    if (!ok) return false;
+    g_enabled = on;
+    g_enabledLoaded = true;
+    if (on) {
+        if (WiFi.status() == WL_CONNECTED) startServer();
+    } else {
+        if (g_client) g_client.stop();
+        if (g_serverStarted) {
+            g_server.end();
+            g_serverStarted = false;
+        }
+    }
+    return true;
+}
+
 void startServer() {
-    if (g_serverStarted) return;
+    if (g_serverStarted || !enabled()) return;
     g_server.begin();
     g_server.setNoDelay(true);
     g_serverStarted = true;
@@ -1065,7 +1153,9 @@ void loop() {
     if (g_mesh) flushDelayed();
     if (!g_serverStarted) return;
     WiFiClient incoming = g_server.accept();
-    if (incoming) {
+    if (incoming && !isPrivateLan(incoming.remoteIP())) {
+        incoming.stop();
+    } else if (incoming) {
         // One app at a time, as on upstream companions: a new connection
         // replaces the old one.
         if (g_client) g_client.stop();

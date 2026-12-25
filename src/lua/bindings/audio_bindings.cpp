@@ -610,24 +610,41 @@ static bool parseWavHeader(File& file, WavHeader& header, uint32_t& dataSize) {
         return false;
     }
 
-    // Skip any extra format bytes
-    if (header.fmtSize > 16) {
-        file.seek(file.position() + header.fmtSize - 16);
+    // Players divide by the channel count and resample by the rate, so
+    // both must be in the range the playback loops are written for.
+    if (header.numChannels != 1 && header.numChannels != 2) {
+        Serial.printf("[Audio] Unsupported channel count: %u\n", header.numChannels);
+        return false;
     }
+    if (header.sampleRate < 8000 || header.sampleRate > 96000) {
+        Serial.printf("[Audio] Unsupported sample rate: %u\n", (unsigned)header.sampleRate);
+        return false;
+    }
+
+    // Chunk offsets are checked against the file size so a bogus size can
+    // neither seek backwards (wrapping) nor past the end.
+    const uint64_t fileSize = file.size();
+    if (header.fmtSize < 16 || 20ull + header.fmtSize > fileSize) {
+        Serial.println("[Audio] Invalid WAV: bad fmt chunk size");
+        return false;
+    }
+    if (header.fmtSize > 16 && !file.seek(20 + header.fmtSize)) return false;
 
     // Find data chunk
     char chunkId[4];
     uint32_t chunkSize;
-    while (file.available()) {
+    for (int chunks = 0; chunks < 64 && file.available(); chunks++) {
         if (file.read((uint8_t*)chunkId, 4) != 4) return false;
         if (file.read((uint8_t*)&chunkSize, 4) != 4) return false;
 
         if (memcmp(chunkId, "data", 4) == 0) {
-            dataSize = chunkSize;
+            uint64_t avail = fileSize - file.position();
+            dataSize = chunkSize > avail ? (uint32_t)avail : chunkSize;
             return true;
         }
-        // Skip unknown chunks
-        file.seek(file.position() + chunkSize);
+        // Skip unknown chunks (RIFF pads odd sizes to even).
+        uint64_t next = (uint64_t)file.position() + chunkSize + (chunkSize & 1);
+        if (next > fileSize || !file.seek((uint32_t)next)) break;
     }
 
     Serial.println("[Audio] Invalid WAV: no data chunk found");

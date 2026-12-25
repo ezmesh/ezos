@@ -39,6 +39,7 @@ extern "C" {
 #include "lua/bindings/prefs_bindings.h"
 #include "lua/bindings/timer_bindings.h"
 #include "util/log.h"
+#include "remote/lua_result_json.h"
 
 void registerCompanionModule(lua_State* L);
 void registerCompressionModule(lua_State* L);
@@ -265,9 +266,23 @@ int hostDeliver(lua_State* L) {
     return nres;
 }
 
+// host.remote_json(cap, ...) -> string: renders the values after `cap`
+// with the remote-control LUA_EXEC serializer into a heap buffer of exactly
+// `cap` bytes, so ASan catches any write past the end.
+int hostRemoteJson(lua_State* L) {
+    lua_Integer cap = luaL_checkinteger(L, 1);
+    luaL_argcheck(L, cap >= 0 && cap <= (1 << 20), 1, "cap out of range");
+    char* buf = static_cast<char*>(malloc(cap ? (size_t)cap : 1));
+    size_t n = remote_json::serialize(L, 2, lua_gettop(L) - 1, buf, (size_t)cap);
+    lua_pushlstring(L, buf, n);
+    free(buf);
+    return 1;
+}
+
 const luaL_Reg kHostFuncs[] = {
     {"mem_limit", hostMemLimit},
     {"deliver", hostDeliver},
+    {"remote_json", hostRemoteJson},
     {"now", hostNow},
     {"set_millis", hostSetMillis},
     {"tick", hostTick},

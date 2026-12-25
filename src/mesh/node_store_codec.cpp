@@ -71,7 +71,7 @@ std::vector<uint8_t> NodeStore::serialize(const std::vector<NodeInfo>& nodes,
     //   [lat:4][lon:4 if hasLocation, else absent]
     //   [name:nameLen]
     //
-    // flags bit 0 = hasPublicKey, bit 1 = hasLocation. Variable-size
+    // flags bit 0 = hasPublicKey, bit 1 = hasLocation, bit 2 = sigValid. Variable-size
     // sections keyed off flags keep the per-node footprint small for
     // the common case (NVS-friendly).
 
@@ -86,6 +86,10 @@ std::vector<uint8_t> NodeStore::serialize(const std::vector<NodeInfo>& nodes,
     for (size_t i = 0; i < nodes.size(); ++i) idx.push_back(i);
     std::sort(idx.begin(), idx.end(),
               [&](size_t a, size_t b) {
+                  // Signature-verified entries are kept ahead of unsigned
+                  // ones, so a burst of unsigned ADVERTs cannot push known
+                  // peers out of the saved set.
+                  if (nodes[a].sigValid != nodes[b].sigValid) return nodes[a].sigValid;
                   return nodes[a].lastSeen > nodes[b].lastSeen;
               });
     if (idx.size() > cap) idx.resize(cap);
@@ -105,6 +109,9 @@ std::vector<uint8_t> NodeStore::serialize(const std::vector<NodeInfo>& nodes,
         uint8_t flags = 0;
         if (n.hasPublicKey) flags |= 0x01;
         if (n.hasLocation)  flags |= 0x02;
+        // Bit 2: the entry's identity came from a signed ADVERT. Older
+        // firmware ignores the bit; the record layout is unchanged.
+        if (n.sigValid && n.hasPublicKey) flags |= 0x04;
 
         uint8_t nameLen = static_cast<uint8_t>(strnlen(n.name, MAX_NODE_NAME));
 
@@ -187,6 +194,7 @@ bool NodeStore::deserialize(const uint8_t* data, size_t len,
         node.advertTimestamp = advertTimestamp;
         node.hasPublicKey = (flags & 0x01) != 0;
         node.hasLocation  = (flags & 0x02) != 0;
+        node.sigValid     = node.hasPublicKey && (flags & 0x04) != 0;
         // Routing metrics describe the last packet, not the node;
         // explicitly zero them so callers don't see stale numbers
         // from before the reboot. The next ADVERT will refill them.

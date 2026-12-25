@@ -9,6 +9,7 @@
  * @lua ez.http
  */
 
+#include "../../util/deferred_handoff.h"
 #include "../../loop_pacer.h"
 #include "http_bindings.h"
 #include "../../util/log.h"
@@ -503,8 +504,10 @@ static int l_post_json(lua_State* L) {
 //
 // Threading: AsyncWebServer fires handlers on the AsyncTCP worker
 // task. Lua is single-threaded so we can't call the user's callback
-// from there directly. We queue a stack-local LuaServeReq and BLOCK
+// from there directly. We queue a heap-allocated LuaServeReq and BLOCK
 // the worker until update() (Lua main thread) fills in the response.
+// If the main loop has not picked it up within 10 s the worker gives
+// up and the main loop frees it later (DeferredHandoff).
 // The AsyncTCP worker then sends the response synchronously.
 //
 // Bodies are passed through as Lua strings on both sides, so binary
@@ -515,11 +518,10 @@ static int l_post_json(lua_State* L) {
 static AsyncWebServer* g_serveServer = nullptr;
 static int g_serverCallbackRef = LUA_NOREF;
 
-struct LuaServeReq {
-    AsyncWebServerRequest* req;
+struct LuaServeReq : DeferredHandoff {
+    AsyncWebServerRequest* req = nullptr;
     String body;
-    volatile bool done;
-    int status;
+    int status = 0;
     String content_type;
     String response_body;
 };
@@ -602,13 +604,22 @@ static void callServeHandler(lua_State* L, void* ud) {
 
 // Called from update() on the Lua main thread. Builds the request
 // table, calls the user's callback, fills d->status etc, flips done.
+static void dispatchLuaServeOnMainClaimed(LuaServeReq* d);
+
 static void dispatchLuaServeOnMain(LuaServeReq* d) {
     if (!d) return;
+    // The handler gave up waiting: the request object is gone, only our
+    // copy is left to free.
+    if (!d->claim()) { delete d; return; }
+    dispatchLuaServeOnMainClaimed(d);
+}
+
+static void dispatchLuaServeOnMainClaimed(LuaServeReq* d) {
     auto fill_error = [&](int code, const String& msg) {
         d->status = code;
         d->content_type = "text/plain";
         d->response_body = msg;
-        d->done = true;
+        d->complete();
     };
     if (g_serverCallbackRef == LUA_NOREF) { fill_error(500, "no handler"); return; }
     lua_State* L = mainState;
@@ -646,7 +657,7 @@ static void dispatchLuaServeOnMain(LuaServeReq* d) {
         d->response_body = "";
     }
     lua_pop(L, 3);
-    d->done = true;
+    d->complete();
 }
 
 // Body accumulator hung off AsyncWebServerRequest::_tempObject. The
@@ -679,37 +690,33 @@ static void serve_body_cb(AsyncWebServerRequest* req, uint8_t* data,
 }
 
 // Catch-all completion handler. Pulls the accumulated body off
-// _tempObject, queues a stack LuaServeReq, blocks on the main thread
+// _tempObject, queues a heap LuaServeReq, blocks on the main thread
 // filling it in, sends the response.
 static void serve_dispatch_handler(AsyncWebServerRequest* req) {
     auto* b = (ServeBodyBuf*)req->_tempObject;
 
-    LuaServeReq d;
-    d.req = req;
-    d.done = false;
-    d.status = 0;
+    LuaServeReq* p = new LuaServeReq();
+    p->req = req;
     if (b && b->len > 0) {
-        d.body.concat(b->data, b->len);
+        p->body.concat(b->data, b->len);
     }
 
-    LuaServeReq* p = &d;
     if (!g_lua_serve_q || xQueueSend(g_lua_serve_q, &p, 0) != pdTRUE) {
+        delete p;
         req->send(500, "text/plain", "queue full");
         return;
     }
-    // 10 s ceiling so a wedged main loop can't hold the AsyncTCP task
-    // forever. /lua serve handlers are dev-only; the bound is fine.
-    uint32_t deadline = millis() + 10000;
-    while (!d.done && millis() < deadline) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-    if (!d.done) {
+    // 10 s ceiling on queue time so a wedged main loop can't hold the
+    // AsyncTCP task forever. Once the main loop has claimed the request
+    // the handler waits for it to finish, since it reads `req`.
+    if (!p->waitOrAbandon(10000)) {
         req->send(500, "text/plain", "main loop timeout");
         return;
     }
 
-    int code = d.status > 0 ? d.status : 200;
-    req->send(code, d.content_type, d.response_body);
+    int code = p->status > 0 ? p->status : 200;
+    req->send(code, p->content_type, p->response_body);
+    delete p;
 }
 
 static int l_serve_start(lua_State* L) {

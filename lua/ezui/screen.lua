@@ -1357,7 +1357,16 @@ function screen.render()
     if inst._fault then
         screen._draw_fault(d, inst, ax, ay, aw, ah)
     elseif inst._tree then
-        local ok, err = pcall(node.draw, inst._tree, d, ax, ay, aw, ah)
+        -- Screens drawn over a dark wallpaper (`dark_surface = true`, the
+        -- Desktop) keep the dark palette in every theme so their text and
+        -- bars stay readable; toasts and overlays below follow the theme.
+        local ok, err
+        if inst._def and inst._def.dark_surface then
+            ok, err = pcall(theme.with_palette, "dark", node.draw,
+                inst._tree, d, ax, ay, aw, ah)
+        else
+            ok, err = pcall(node.draw, inst._tree, d, ax, ay, aw, ah)
+        end
         if not ok then
             d.clear_clip_rect()
             screen.fault(inst, "draw", err)
@@ -1422,6 +1431,20 @@ function screen.update()
     -- frame, when ez.bus is guaranteed to be live.
     ensure_toast_subscribed()
     ensure_wakelock_subscribed()
+
+    -- Fail closed: while the session is locked the lockscreen must be the
+    -- top screen. Covers a boot that errored before pushing it and any
+    -- screen pushed over it, so input never reaches what sits below.
+    do
+        local lk = mod("services.lockscreen")
+        if lk and lk.is_locked() and #screen.stack > 0 then
+            local def = mod("screens.tools.lockscreen")
+            local top = screen.peek()
+            if def and top and top._def ~= def then
+                screen.push(screen.create(def, def.initial_state and def.initial_state() or {}))
+            end
+        end
+    end
 
     -- Drain all pending input
     while screen.handle_input() do end

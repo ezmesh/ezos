@@ -205,15 +205,21 @@ local function node_for(id)
     local n = state.nodes[id]
     if n then return n end
     if state.node_count >= M.MAX_NODES then
-        -- Drop the node heard longest ago.
+        -- Drop the node heard longest ago, but never one whose public
+        -- key we hold: losing the key would let the next node info pin
+        -- any key for that number. With only keyed nodes left the
+        -- packet gets a node record that is not kept.
         local oldest, oldest_id
         for k, v in pairs(state.nodes) do
-            if not oldest or v.heard_ms - oldest.heard_ms < 0 then oldest, oldest_id = v, k end
+            if not v.key and (not oldest or v.heard_ms - oldest.heard_ms < 0) then
+                oldest, oldest_id = v, k
+            end
         end
-        if oldest_id then
-            state.nodes[oldest_id] = nil
-            state.node_count = state.node_count - 1
+        if not oldest_id then
+            return { id = id, name = "!" .. id, short = id:sub(-4), heard_ms = 0, transient = true }
         end
+        state.nodes[oldest_id] = nil
+        state.node_count = state.node_count - 1
     end
     n = { id = id, name = "!" .. id, short = id:sub(-4), heard_ms = 0 }
     state.nodes[id] = n
@@ -243,17 +249,14 @@ function M.save_nodes()
         end
     end
     table.sort(lines)
-    local tmp = M.NODES_FILE .. ".tmp"
-    if not ez.storage.write_file(tmp, table.concat(lines, "\n") .. "\n") then return false end
-    if ez.storage.exists(M.NODES_FILE) then ez.storage.remove(M.NODES_FILE) end
-    return ez.storage.rename(tmp, M.NODES_FILE) and true or false
+    return require("util.atomic_file").write(M.NODES_FILE, table.concat(lines, "\n") .. "\n")
 end
 
 --- Load saved nodes (names and keys). heard_ms 0 marks them as not heard
 --- since boot.
 --- @function load_nodes()
 function M.load_nodes()
-    local text = ez.storage.exists(M.NODES_FILE) and ez.storage.read_file(M.NODES_FILE)
+    local text = require("util.atomic_file").read(M.NODES_FILE)
     if type(text) ~= "string" then return 0 end
     local count = 0
     for line in text:gmatch("[^\n]+") do
@@ -417,7 +420,12 @@ function M.on_frame(m)
     local ch = p.channel == 0 and list[1] or list[p.channel]
     local to_me = p.to == me
 
-    if p.user then
+    -- A node info carrying a different key than the pinned one is not
+    -- applied at all (name included), only flagged for the UI.
+    local k = p.user and p.user.public_key
+    if k and node.key and k ~= node.key then
+        node.key_mismatch = true
+    elseif p.user then
         local long = ascii(p.user.long_name)
         if long ~= "" then node.name = long end
         local short = ascii(p.user.short_name)
@@ -427,11 +435,8 @@ function M.on_frame(m)
         -- First key wins: upstream also ignores a node info whose key
         -- differs from the stored one, so a spoofed node info cannot
         -- redirect our DMs.
-        local k = p.user.public_key
         if k and not node.key then
             node.key, dirty = k, true
-        elseif k and k ~= node.key then
-            node.key_mismatch = true
         end
         node.pki = node.key ~= nil
         if dirty then M.save_nodes() end
@@ -444,6 +449,9 @@ function M.on_frame(m)
         local msg = {
             from = p.from, name = node.name, text = ascii(p.text), channel = ch.label,
             dm = to_me, pki = p.pki_ok or nil, id = p.id, ms = now, rssi = m.rssi, snr = m.snr, hops = p.hops,
+            -- A direct message under the channel key from a node whose
+            -- public key we hold: anyone on the channel could have sent it.
+            unverified = (to_me and node.key and not p.pki_ok) or nil,
         }
         state.messages[#state.messages + 1] = msg
         while #state.messages > M.MAX_MESSAGES do table.remove(state.messages, 1) end
@@ -505,7 +513,8 @@ function M.nodes()
 end
 
 --- Text messages, oldest first. Each: { from, name, text, channel, dm,
---- mine, id, ms, rssi, snr, hops }.
+--- mine, id, ms, rssi, snr, hops, unverified (channel-key DM from a node
+--- whose public key we hold) }.
 --- @function messages()
 function M.messages()
     return state.messages

@@ -329,6 +329,19 @@ assert(def.title == 'Demo' and def.answer == 42 and def.version == 'v1')
 assert(require('pkg.demo.lib.util').answer == 42)
 assert(not pcall(require, 'pkg.nothere'))
 
+-- A file changed on disk after install is refused at load time.
+do
+  local util_path = packages.install_dir(packages.get('demo')) .. '/lib/util.lua'
+  local orig = files[util_path]
+  files[util_path] = 'return { answer = 7 }'
+  package.loaded['pkg.demo.lib.util'] = nil
+  local ok, err = pcall(require, 'pkg.demo.lib.util')
+  assert(not ok and tostring(err):find('modified'), tostring(err))
+  files[util_path] = orig
+  package.loaded['pkg.demo.lib.util'] = nil
+  assert(require('pkg.demo.lib.util').answer == 42)
+end
+
 -- Launch pushes the screen via ezui.screen.
 local pushed
 package.loaded['ezui.screen'] = {

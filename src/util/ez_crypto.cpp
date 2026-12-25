@@ -123,6 +123,9 @@ bool aesCtr(const uint8_t* key, size_t keyLen, const uint8_t iv[16],
         }
     }
     psa_destroy_key(id);
+    // Volatile so the compiler cannot drop the wipe of keystream bytes.
+    for (volatile uint8_t* p = stream; p < stream + sizeof(stream); p++) *p = 0;
+    for (volatile uint8_t* p = counter; p < counter + sizeof(counter); p++) *p = 0;
     return ok;
 }
 

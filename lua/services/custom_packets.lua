@@ -269,6 +269,15 @@ function M.register_demos()
         label    = "Ping",
         subtype  = "PING",
         on_receive = function(sender_pub, data, meta)
+            -- Only saved contacts get an answer, so a stranger cannot
+            -- make this node transmit on demand.
+            local ok, contacts = pcall(require, "services.contacts")
+            if not (ok and contacts.is_contact and sender_pub
+                    and (contacts.is_contact(sender_pub)
+                         or contacts.is_contact(sender_pub:lower())
+                         or contacts.is_contact(sender_pub:upper()))) then
+                return
+            end
             spawn(function()
                 M.send(sender_pub, "PONG", data)
             end)

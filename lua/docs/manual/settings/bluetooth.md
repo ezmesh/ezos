@@ -21,16 +21,23 @@ use the app.
 
 ## Pair a phone
 
-1. In the MeshCore app, add a Bluetooth device and pick
+New phones can only pair while pairing is open on the T-Deck.
+
+1. On Settings > Bluetooth choose "Pair a new phone". Pairing stays
+   open for 2 minutes (switching Bluetooth on from this page opens it
+   too).
+2. In the MeshCore app, add a Bluetooth device and pick
    `MeshCore-<your node name>`.
-2. The phone asks for a PIN. The T-Deck shows a 6-digit pairing code in
+3. The phone asks for a PIN. The T-Deck shows a 6-digit pairing code in
    a notification and on the Settings > Bluetooth page. Enter that code
    on the phone.
-3. The code changes every time Bluetooth is turned on. A phone that has
-   paired once reconnects without a code.
+4. Every attempt gets a new code. After three failed attempts pairing
+   closes; choose "Pair a new phone" again to retry. A phone that has
+   paired once reconnects without a code, also while pairing is closed.
 
 Nobody can connect without the code shown on your screen, and the link
-is encrypted.
+is encrypted. If a phone that forgot its pairing wants to pair again,
+open pairing on the T-Deck first.
 
 ## What the app can do
 

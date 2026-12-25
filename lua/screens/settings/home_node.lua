@@ -194,6 +194,7 @@ function HomeNode:_pair_loop()
 end
 
 function HomeNode:_start_pair(info)
+    info.pair_nc, info.pair_nn = nil, nil
     self:_set({ pairing = { info = info, code = nil, started = ez.system.millis() },
                 message = nil })
     self:_pair_loop()
@@ -212,13 +213,14 @@ function HomeNode:_build_add(state, c)
     if state.pairing then
         local p = state.pairing
         c[#c + 1] = heading("Pairing with " .. p.info.name)
+        local mine = hn.confirm_code(p.info)
         c[#c + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget("Code: " .. hn.confirm_code(p.info.pub), { font = "ark12" }))
+            ui.text_widget("Code: " .. (mine or "..."), { font = "ark12" }))
         c[#c + 1] = note(p.code and
             "The node shows a code. If it matches, press PRG on the node " ..
             "(or type `pair ok` on its serial console)." or
             "Asking the node...")
-        if p.code and p.code ~= hn.confirm_code(p.info.pub) then
+        if p.code and mine and p.code ~= mine then
             c[#c + 1] = note("Warning: the node reported a different code (" ..
                 p.code .. "). Do not accept it.")
         end

@@ -1,6 +1,7 @@
 #include "identity.h"
 #include <Crypto.h>  // clean(): wipe that the compiler cannot elide
 #include <Preferences.h>
+#include <esp_core_dump.h>
 #include <cstring>
 #include <Arduino.h>
 #include <Ed25519.h>
@@ -97,7 +98,9 @@ bool Identity::init() {
         snprintf(_nodeName, sizeof(_nodeName), "Node-%s", shortId);
 
         // Save the new identity
+        _hasKeypair = true;
         if (!saveToNVS()) {
+            _hasKeypair = false;
             Serial.println("Failed to save identity to NVS");
             return false;
         }
@@ -122,6 +125,12 @@ bool Identity::unlock(const uint8_t* privateKey, const uint8_t* publicKey,
                       const char* nodeName) {
     if (!_locked) return false;
     if (!privateKey || !publicKey) return false;
+    // Accept only the keypair this device was locked with: the public
+    // key must match the one persisted in NVS, and the private key must
+    // actually derive it. Anything else would let a caller swap in an
+    // unrelated identity.
+    if (memcmp(publicKey, _publicKey, ED25519_PUBLIC_KEY_SIZE) != 0) return false;
+    if (!keypairMatches(privateKey, publicKey)) return false;
 
     memcpy(_privateKey, privateKey, ED25519_PRIVATE_KEY_SIZE);
     memcpy(_publicKey,  publicKey,  ED25519_PUBLIC_KEY_SIZE);
@@ -132,6 +141,15 @@ bool Identity::unlock(const uint8_t* privateKey, const uint8_t* publicKey,
     _hasKeypair = true;
     _locked = false;
     return true;
+}
+
+bool Identity::keypairMatches(const uint8_t* privateKey, const uint8_t* publicKey) {
+    if (!privateKey || !publicKey) return false;
+    uint8_t derived[ED25519_PUBLIC_KEY_SIZE];
+    Ed25519::derivePublicKey(derived, const_cast<uint8_t*>(privateKey));
+    bool ok = memcmp(derived, publicKey, ED25519_PUBLIC_KEY_SIZE) == 0;
+    clean(derived, sizeof(derived));
+    return ok;
 }
 
 bool Identity::getPrivateKeyForWrap(uint8_t* out) const {
@@ -191,6 +209,13 @@ bool Identity::writeWrappedBlob(const uint8_t* blob, size_t len) {
 bool Identity::deleteWrappedBlob() {
     Preferences prefs;
     if (!prefs.begin(NVS_NAMESPACE, false)) return false;
+    // The wrapped blob may be the only copy of the private key. Remove
+    // it only while the plaintext key is also stored, so this call can
+    // never leave the device without its identity.
+    if (prefs.isKey(KEY_WRAPPED_KEY) && !prefs.isKey(KEY_PRIVATE_KEY)) {
+        prefs.end();
+        return false;
+    }
     bool ok = true;
     if (prefs.isKey(KEY_WRAPPED_KEY)) {
         ok = prefs.remove(KEY_WRAPPED_KEY);
@@ -202,6 +227,12 @@ bool Identity::deleteWrappedBlob() {
 bool Identity::deletePlainPrivateKey() {
     Preferences prefs;
     if (!prefs.begin(NVS_NAMESPACE, false)) return false;
+    // Same rule in the other direction: the plaintext key goes only once
+    // a wrapped copy is in place.
+    if (prefs.isKey(KEY_PRIVATE_KEY) && !prefs.isKey(KEY_WRAPPED_KEY)) {
+        prefs.end();
+        return false;
+    }
     bool ok = true;
     if (prefs.isKey(KEY_PRIVATE_KEY)) {
         ok = prefs.remove(KEY_PRIVATE_KEY);
@@ -253,6 +284,11 @@ bool Identity::saveNodeNameOnly() {
 }
 
 bool Identity::saveToNVS() {
+    // Writing the plaintext key is only valid for a real, unlocked
+    // keypair on a device without a wrapped copy. With a wrapped copy
+    // present, a plaintext write would make the next boot treat the
+    // state as an interrupted wrap and discard the wrapped blob.
+    if (!_hasKeypair || _locked || hasWrappedBlob()) return false;
     Preferences prefs;
 
     if (!prefs.begin(NVS_NAMESPACE, false)) {  // Read-write
@@ -346,10 +382,17 @@ bool Identity::setNodeName(const char* name) {
     strncpy(_nodeName, name, MAX_NODE_NAME);
     _nodeName[MAX_NODE_NAME] = '\0';
 
-    return saveToNVS();
+    // Only the name changes; the key entries are left as they are.
+    return saveNodeNameOnly();
 }
 
 bool Identity::reset() {
+    // A passphrase-protected identity has to be unwrapped (or factory
+    // reset through NVS erase) before a new keypair can replace it.
+    if (_locked || hasWrappedBlob()) return false;
+    // A crash snapshot from before the reset can hold the old private key
+    // (it lives in RAM), so erase it with the identity.
+    esp_core_dump_image_erase();
     // Generate new keypair
     if (!generateKeypair()) {
         return false;

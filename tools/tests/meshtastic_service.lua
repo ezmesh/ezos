@@ -231,6 +231,12 @@ assert(files[mt.NODES_FILE]:find("0b0b0b0b|BOB|Bob|" .. ("6b"):rep(32), 1, true)
 frame(base({ from = "0b0b0b0b", id = "000000e1", port = 4,
              user = { id = "!0b0b0b0b", long_name = "Bob", short_name = "BOB", pki = true, public_key = K2 } }))
 eq(bob.key, K1, 'first key wins'); eq(bob.key_mismatch, true, 'mismatch noted')
+frame(base({ from = "0b0b0b0b", id = "000000e9", port = 4,
+             user = { id = "!0b0b0b0b", long_name = "Mallory", short_name = "MAL", pki = true, public_key = K2 } }))
+eq(bob.name, "Bob", 'node info with another key does not rename')
+-- A channel-key DM from a node whose key we hold is flagged.
+frame(base({ from = "0b0b0b0b", id = "000000ea", to = "11223344", broadcast = false, text = "hi?" }))
+eq(mt.messages()[#mt.messages()].unverified, true, 'channel-key DM from keyed node flagged')
 eq(keys_seen["0b0b0b0b"], K1, 'decoder gets the peer keys')
 sent = {}
 mt.send_text("secret", { to = "0b0b0b0b" })
@@ -280,6 +286,18 @@ for i = 1, 80 do
     frame(base({ from = string.format("%08x", 0x20000000 + i), id = string.format("%08x", 0x5000 + i), port = 3 }))
 end
 eq(#mt.nodes(), 64, 'capped at 64')
+-- Keyed nodes survive a flood of new node numbers.
+mt.clear({ saved = true })
+frame(base({ from = "0c0c0c0c", id = "00007000", port = 4,
+             user = { id = "!0c0c0c0c", long_name = "Carol", short_name = "CAR", pki = true, public_key = K1 } }))
+for i = 1, 200 do
+    now = now + 1
+    frame(base({ from = string.format("%08x", 0x30000000 + i), id = string.format("%08x", 0x8000 + i), port = 3 }))
+end
+local carol
+for _, n in ipairs(mt.nodes()) do if n.id == "0c0c0c0c" then carol = n end end
+eq(carol and carol.key, K1, 'keyed node not evicted')
+mt.clear({ saved = true })
 
 mt.clear()
 eq(#mt.nodes(), 0, 'cleared'); eq(#mt.messages(), 0, 'cleared'); eq(mt.stats().frames, 0, 'cleared')
