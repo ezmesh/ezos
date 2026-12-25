@@ -21,8 +21,8 @@ work even with no SD card and no network.
 - Accessibility and broken inputs
 - Customization (advanced)
 
-Open any page from the Help app's main list. Use Backspace or Escape
-to go back.
+Open any page from the Help app's main list. Use Backspace (the
+back-arrow key) to go back.
 
 ## More documentation
 

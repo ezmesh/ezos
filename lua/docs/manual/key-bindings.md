@@ -9,15 +9,14 @@ listed in each app's section.
 |-----------------|-----------------------------------------|
 | Arrows / ball   | Navigate menus and lists                |
 | Enter           | Select / confirm                        |
-| Backspace / Esc | Go back                                 |
-| Q               | Quit the current screen (alias for back)|
-| LShift+RShift   | Open the app menu from any screen       |
+| Backspace       | Go back (the back-arrow key)            |
 | Shift+Alt+L     | Lock all input (see Input lock)         |
 | Shift+Alt+U     | Unlock input                            |
 | Shift+Alt+K     | Lock session (PIN / passphrase, if set) |
 | Shift+Alt+A     | Open Settings > Accessibility           |
 | Shift+Alt+O     | Open the on-screen action palette (if enabled) |
 | Shift+Alt+Q     | Open quick settings (Q on the Desktop)  |
+| Shift+Alt+S     | Open SOS (works even while input is locked) |
 
 Without a working trackball, turn on keyboard navigation (W A S D
 by default) in Settings > Accessibility. See "Accessibility and

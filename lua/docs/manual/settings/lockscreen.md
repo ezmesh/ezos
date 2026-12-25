@@ -25,7 +25,7 @@ overlay is pushed on top of the screen stack:
 - After the screensaver activates (the unlock prompt sits behind
   the screensaver; a wake-tap dismisses the screensaver but
   lands you in the prompt, not on the desktop).
-- Immediately on **Alt + L** from any screen.
+- Immediately on **Shift + Alt + K** from any screen.
 
 There is no other exit path. BACKSPACE / ESCAPE on the unlock
 screen are swallowed.
