@@ -2,7 +2,7 @@
 -- Runs one-time upgrade scripts when firmware version changes.
 -- Each migration targets a specific version and runs once after the
 -- device boots into that version (or any later version) for the first
--- time. Migrations execute in order during boot before the UI starts.
+-- time. Migrations execute in order during boot, before the services start.
 --
 -- To add a migration:
 --   1. Append an entry to the MIGRATIONS table below.
@@ -56,45 +56,70 @@ local MIGRATIONS = {
     -- },
 }
 
---- Run pending version migrations and record the current firmware version. Called once during boot.
---- @function run()
-function migrations.run()
+--- Run pending migrations in order and stamp progress. Called once during
+--- boot, before the services that read migrated data start (issue #471),
+--- so a migration may only use ez.* bindings, not services.
+---
+--- A migration that raises stops the run: later migrations may depend on
+--- it. The stamp then records only the versions below the failed one, so
+--- the failed migration and everything after it run again next boot.
+--- `list` overrides the built-in table (host tests). Returns
+--- { ran = n, failed = nil | { version, description, error } }.
+--- @function run(list)
+function migrations.run(list)
+    list = list or MIGRATIONS
+    local result = { ran = 0 }
     local info = ez.system.get_firmware_info() or {}
     local current = info.version
     if not current or current == "" then
         ez.log("[Migrations] No firmware version, skipping")
-        return
+        return result
     end
 
     local last = ez.storage.get_pref(PREF_KEY, "")
-    local count = 0
+    -- Highest version known to be fully applied. Starts at the stored
+    -- stamp and advances only past migrations that succeeded.
+    local done = last
 
-    for _, m in ipairs(MIGRATIONS) do
-        -- Skip migrations already applied (version <= last migrated)
-        if last ~= "" and not version_lt(last, m.version) then
-            -- already applied
-        else
+    for _, m in ipairs(list) do
+        if last == "" or version_lt(last, m.version) then
             ez.log("[Migrations] Running " .. m.version .. ": " .. (m.description or ""))
             local ok, err = pcall(m.run)
             if not ok then
                 ez.log("[Migrations] FAILED " .. m.version .. ": " .. tostring(err))
-                -- Continue with remaining migrations; a broken migration
-                -- shouldn't block the rest.
+                result.failed = { version = m.version, description = m.description,
+                                  error = tostring(err) }
+                break
             end
-            count = count + 1
+            result.ran = result.ran + 1
         end
     end
 
-    -- Always stamp the current version so future boots skip everything
-    -- up to this point, even if there were no migrations to run.
-    if current ~= last then
-        ez.storage.set_pref(PREF_KEY, current)
+    if result.failed then
+        -- Stamp the newest version strictly below the failed one that is
+        -- covered: every migration at or below it has succeeded (or was
+        -- applied on an earlier boot). Two migrations sharing a version
+        -- with the failed one are therefore both retried.
+        for _, m in ipairs(list) do
+            if not version_lt(m.version, result.failed.version) then break end
+            if done == "" or version_lt(done, m.version) then done = m.version end
+        end
+    else
+        done = current
     end
 
-    if count > 0 then
-        ez.log("[Migrations] Ran " .. count .. " migration(s)")
+    if done ~= last and done ~= "" then
+        ez.storage.set_pref(PREF_KEY, done)
     end
+
+    if result.ran > 0 then
+        ez.log("[Migrations] Ran " .. result.ran .. " migration(s)")
+    end
+    return result
 end
+
+-- Exposed for host tests.
+migrations._version_lt = version_lt
 
 
 --- @pref migrated_ver
