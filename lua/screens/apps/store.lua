@@ -55,7 +55,7 @@ end
 
 function Store:_refresh()
     local me = self
-    self:set_state({ loading = true, error = nil, channel = store.channel() })
+    self:set_state({ loading = true, error = false, channel = store.channel() })
     require("services.wifi_power").when_connected(WIFI_TAG, function(ok)
         if me._closed then return end
         if not ok then
@@ -69,7 +69,7 @@ function Store:_refresh()
             if not doc then
                 me:set_state({ loading = false, error = ascii(err) })
             else
-                me:set_state({ loading = false, error = nil, doc = doc })
+                me:set_state({ loading = false, error = false, doc = doc })
             end
         end)
     end, 15000)
@@ -111,15 +111,28 @@ local function find_row(self, id)
     return nil
 end
 
+-- Font-safe text that keeps line breaks (ascii() turns them into "?").
+local function lines_ascii(text)
+    local out = {}
+    for line in (tostring(text) .. "\n"):gmatch("([^\n]*)\n") do out[#out + 1] = ascii(line) end
+    return table.concat(out, "\n")
+end
+
 local function show_message(title, text)
-    dialog.confirm({ title = title, message = ascii(text), ok_label = "OK" })
+    dialog.confirm({ title = title, message = lines_ascii(text), ok_label = "OK",
+        cancel_label = "Close" })
+end
+
+local function open_app(id)
+    local ok, err = packages.launch(id)
+    if not ok then show_message("Cannot open", tostring(err)) end
 end
 
 function Store:_install(row)
     local e = row.entry
     if not e or self._state.busy then return end
     local me = self
-    self:set_state({ busy = e.id, progress = 0, phase = "Downloading" })
+    self:set_state({ busy = e.name, progress = 0, phase = "Downloading" })
     spawn(function()
         local rec, err = store.install(e, function(done, total)
             if me._closed then return end
@@ -127,12 +140,17 @@ function Store:_install(row)
                 phase = done >= total and "Installing" or "Downloading" })
         end, me._state.doc)
         if me._closed then return end
-        me:set_state({ busy = nil, progress = nil, phase = nil })
+        me:set_state({ busy = false, progress = false, phase = false })
         if rec then
-            show_message("Installed", rec.name .. " " .. rec.version ..
-                " is installed. Open it here or from the Menu.")
+            dialog.confirm({ title = "Installed",
+                message = ascii(rec.name .. " " .. rec.version ..
+                    " is installed. Find it in the Menu, or open it now."),
+                ok_label = "Open", cancel_label = "Close" },
+                function() open_app(rec.id) end)
         else
-            show_message("Install failed", tostring(err))
+            dialog.confirm({ title = "Install failed", message = lines_ascii(err),
+                ok_label = "Retry", cancel_label = "Close" },
+                function() me:_install(row) end)
         end
     end)
 end
@@ -152,14 +170,9 @@ function Store:_confirm_install(row)
     local me = self
     dialog.confirm({
         title    = row.rec and ("Update " .. e.name .. "?") or ("Install " .. e.name .. "?"),
-        message  = ascii(table.concat(lines, "\n")),
+        message  = lines_ascii(table.concat(lines, "\n")),
         ok_label = row.rec and "Update" or "Install",
     }, function() me:_install(row) end)
-end
-
-local function open_app(id)
-    local ok, err = packages.launch(id)
-    if not ok then show_message("Cannot open", tostring(err)) end
 end
 
 local function confirm_uninstall(self, row)
