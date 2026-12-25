@@ -79,9 +79,9 @@ local function u32(s, i)
          | (byte(s, i + 3) << 24)
 end
 local function i32(s, i)
-    local v = u32(s, i)
-    if v >= 0x80000000 then v = v - 0x100000000 end
-    return v
+    -- Signed on both integer widths (0x100000000 wraps to 0 on the
+    -- device's 32-bit integers).
+    return (string.unpack("<i4", s, i))
 end
 local function i8(s, i)
     local b = byte(s, i)

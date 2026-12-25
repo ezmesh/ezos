@@ -1780,6 +1780,28 @@ generation in `Identity::generateKeyPair`) we already seed via RadioLib
 which mixes in hardware noise from the LoRa modem. New code that runs
 before the first `WiFi.begin()` should be aware of the constraint.
 
+### 32-bit Lua integers
+
+The firmware builds Lua with `LUA_32BITS`: integers are 32-bit and
+floats single precision (`tools/bin/lua32` mirrors it; run host tests
+with it). Hazards:
+
+- Hex literals wrap: `0x100000000` is 0 and `0x80000000` is the most
+  negative integer, so `v + 0x100000000` / `v - 0x100000000` sign fixes
+  do nothing on the device. Encode 32-bit fields with
+  `string.pack("<I4", v & 0xFFFFFFFF)` and decode signed ones with
+  `string.unpack("<i4", s, o)`; both behave the same on 64-bit Lua.
+- 64-bit values (e.g. the home-node admin counter, 8 bytes on the
+  wire) go through `lua/util/u64.lua`, never `"<I8"` on a Lua integer.
+- Large decimal literals (`4294967296`) are single-precision floats;
+  use integer masks for unsigned wrap, e.g. `(now - prev) & 0xFFFFFFFF`.
+- `ez.system.millis()` goes negative after ~24.8 days of uptime and
+  `get_time_unix()` after 2038. Compare deadlines as `now - deadline >= 0`
+  and read unix time with `math.ult` where it matters. Most UI timing
+  code still uses plain `>=` on millis; fix it when touched.
+- File sizes and offsets above 2 GiB do not fit; SD files that large
+  are not supported.
+
 ## Documentation
 
 The docs site (https://ezme.sh) is generated in CI by
@@ -2845,7 +2867,10 @@ Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
 X25519(admin, node))[0..16]` -- the MeshCore DM ECDH, so a valid tag
 proves the admin key; no Ed25519 signatures on the wire. Random 12-byte
 nonces; replay protection is a per-admin counter persisted in the NVS
-blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). A stale counter
+blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). The T-Deck keeps its
+counter per node in pref `hc_<8 hex>` as 16 hex digits (`util.u64`;
+older builds wrote a wrapped decimal, read as its low 32 bits) and
+floors it at unix ms. A stale counter
 gets `kStReplay` with the node's last counter so clients resync.
 Pairing: a `PAIR_REQ` (full pubkey) is considered when unpaired or while
 the pairing window is open (UART `pair` or PRG button GPIO0, 120 s). It
