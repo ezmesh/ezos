@@ -194,9 +194,15 @@ function Map:on_exit()
     gps_svc.release("map")
     local s = self._state
     if s.archive then
-        map_prefs.set_view(s.archive_path, string.format(
-            "%.6f,%.6f,%d", s.center_lat or 0, s.center_lon or 0, s.zoom or DEFAULT_VIEW.zoom))
-        s.archive:close()
+        -- Leaving the map must never raise: a screen created without
+        -- initial_state() has no archive_path (on_enter falls back to
+        -- the default archive), and saving the view is best effort.
+        local path = s.archive_path or "/sd/maps/world.tdmap"
+        local ok, err = pcall(map_prefs.set_view, path, string.format(
+            "%.6f,%.6f,%d", tonumber(s.center_lat) or 0, tonumber(s.center_lon) or 0,
+            math.tointeger(s.zoom) or DEFAULT_VIEW.zoom))
+        if not ok then ez.log("[map] saving view failed: " .. tostring(err)) end
+        pcall(s.archive.close, s.archive)
         s.archive = nil
     end
 end

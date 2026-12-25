@@ -107,6 +107,27 @@ end
 -- Registry
 -- ---------------------------------------------------------------------
 
+-- A registry record is used without further checks by install_dir(),
+-- launch_problem() and list_launchable(), so a hand-edited or corrupt
+-- index.json is filtered here: a record that fails is dropped (and the
+-- package can be reinstalled) instead of breaking every later caller.
+local function valid_record(rec)
+    if type(rec) ~= "table" then return false end
+    local ezpkg = require("util.ezpkg")
+    if type(rec.id) ~= "string" or not rec.id:match("^[a-z0-9_]+$") or #rec.id > 12
+            or ezpkg.RESERVED_IDS[rec.id] then
+        return false
+    end
+    if rec.location ~= nil and not ROOTS[rec.location] then return false end
+    if type(rec.api) ~= "number" then return false end
+    if type(rec.entry) ~= "string" then return false end
+    for _, k in ipairs({ "name", "summary", "icon", "category", "version" }) do
+        if rec[k] ~= nil and type(rec[k]) ~= "string" then return false end
+    end
+    if rec.files ~= nil and type(rec.files) ~= "table" then return false end
+    return true
+end
+
 local function load_registry()
     if registry then return registry end
     registry = {}
@@ -115,8 +136,10 @@ local function load_registry()
         local ok, doc = pcall(ez.storage.json_decode, raw or "")
         if ok and type(doc) == "table" and type(doc.packages) == "table" then
             for _, rec in pairs(doc.packages) do
-                if type(rec) == "table" and type(rec.id) == "string" then
+                if valid_record(rec) then
                     registry[rec.id] = rec
+                else
+                    ez.log("[packages] dropping malformed registry record")
                 end
             end
         else
