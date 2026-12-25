@@ -373,4 +373,27 @@ void drawLogo(uint16_t* dst, int x0, int y0) {
 
 Stats& stats() { return s_stats; }
 
+void renderInto(uint16_t* dst, int dstW, int dstH, uint16_t phase,
+                const uint8_t* rowFloor, uint8_t fade, Style style) {
+    if (!dst || dstW <= 0 || dstH <= 0) return;
+    if (dstW == W && dstH == H) {
+        render(dst, phase, rowFloor, fade, style);
+        return;
+    }
+    static uint16_t* scratch = nullptr;
+    if (!scratch) {
+        scratch = (uint16_t*)heap_caps_malloc((size_t)W * H * 2, MALLOC_CAP_SPIRAM);
+        if (!scratch) return;
+    }
+    render(scratch, phase, rowFloor, fade, style);
+    for (int y = 0; y < dstH; y++) {
+        const uint16_t* src = scratch + (size_t)(y % H) * W;
+        uint16_t* out = dst + (size_t)y * dstW;
+        for (int x = 0; x < dstW; x += W) {
+            int n = dstW - x < W ? dstW - x : W;
+            memcpy(out + x, src, (size_t)n * 2);
+        }
+    }
+}
+
 }  // namespace contours

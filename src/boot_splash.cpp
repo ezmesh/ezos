@@ -154,7 +154,10 @@ void show(Display* display) {
     s_stats = {};
     s_stats.startMs = millis();
     formatVersionLine(s_versionLine, sizeof(s_versionLine));
-    if (readBootAnimPref()) {
+    // The animated splash is laid out on the contour field's own size;
+    // any other panel size (the simulator's --size) gets the static one.
+    const bool fieldSized = display->getWidth() == kContourW && display->getHeight() == kContourH;
+    if (fieldSized && readBootAnimPref()) {
         s_stats.animated = true;
         s_stats.active = true;
         formatBoardVersionLine(s_versionLine, sizeof(s_versionLine));

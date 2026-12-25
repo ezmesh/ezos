@@ -192,7 +192,8 @@ LUA_FUNCTION(l_display_draw_contours) {
     s_desk.pending = true;
     s_desk.frameStartUs = micros();
     uint16_t* px = (uint16_t*)display->getBuffer().getBuffer();
-    contours::render(px, contours::phaseForMillis(ms), floor, 0, s_wallStyle);
+    contours::renderInto(px, display->getWidth(), display->getHeight(),
+                         contours::phaseForMillis(ms), floor, 0, s_wallStyle);
     return 0;
 }
 
@@ -3064,8 +3065,10 @@ LUA_FUNCTION(l_scene_render) {
 // using to beat the painter's tie-breaker.
 // ============================================================================
 
-#define ZBUF_W 320
-#define ZBUF_H 240
+// Z-buffer dimensions and the framebuffer stride: the display size,
+// fixed at the first scene_render_z call (the panel never resizes).
+static int ZBUF_W = 320;
+static int ZBUF_H = 240;
 
 // Active viewport rectangle used by fill_tri_z / fill_span_z for
 // pixel-level clipping. Set by scene_render_z_run before rasterising so
@@ -3089,6 +3092,8 @@ static uint8_t* z_buffer = nullptr;
 
 static inline bool zbuf_ensure() {
     if (z_buffer) return true;
+    ZBUF_W = display->getWidth();
+    ZBUF_H = display->getHeight();
     z_buffer = (uint8_t*)heap_caps_malloc(
         (size_t)ZBUF_W * ZBUF_H,
         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
