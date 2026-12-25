@@ -480,8 +480,7 @@ local function progress_section(state)
                 { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
         if state.back_blocked then
             nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
-                ui.text_widget("Back is disabled until the update " ..
-                    "finishes; it cannot be stopped once started.",
+                ui.text_widget("Back is disabled until the update finishes.",
                     { wrap = true, color = "AMBER", font = "ark12" }))
         end
     end
