@@ -108,6 +108,9 @@ local MAP_PALETTES = {
         label_halo  = 0xFFFF,  -- White halo
         label_water = 0x18C3,  -- Dark navy on light water
         label_park  = 0x1A40,  -- Dark green on light park
+        -- City names use a font with 1 px strokes; thin dark ink inside
+        -- a white halo looks hollow, so map_view doubles it (issue #520).
+        label_bold_cities = true,
     },
     dark = {
         tiles = {
