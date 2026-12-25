@@ -51,7 +51,7 @@ local text = node.handler('text')
 local n = { type = 'text', value = 'Caf\xC3\xA9 \xE2\x80\x94 \xF0\x9F\x98\x80' }
 text.measure(n, 300, 100)
 text.draw(n, d, 0, 0, 300, 12)
-check(drawn[1] == 'Caf? - ?', 'text node draws ASCII, got ' .. tostring(drawn[1]))
+check(drawn[1] == 'Caf? -- ?', 'text node draws ASCII, got ' .. tostring(drawn[1]))
 check(not drawn[1]:find('[^\32-\126]'), 'no byte outside printable ASCII')
 
 n.value = 'Plain'
