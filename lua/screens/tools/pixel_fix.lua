@@ -141,7 +141,7 @@ if not node_mod.handler("pixel_fix_view") then
             -- Keys for the first seconds (and again after a key press);
             -- the label moves above the bar while it shows.
             local by = game_hints.draw(d, 0, 0, SW, SH,
-                { { "lr", "pattern" }, { "back", "exit" } })
+                { { "lr", "pattern" }, { "back", "back" } })
             if by then ty = by - 13 end
             d.fill_rect(tx - 2, ty - 1, tw + 4, 12, rgb(0, 0, 0))
             d.draw_text(tx, ty, info, rgb(200, 200, 200))

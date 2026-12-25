@@ -151,7 +151,7 @@ function Screen:build(state)
     )
 
     rows[#rows + 1] = ui.spacer({ grow = 1 })
-    rows[#rows + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
+    rows[#rows + 1] = ui.hint_bar({ { "enter", "select" }, { "back", "back" } })
     return ui.vbox({ gap = 0, bg = "BG" }, rows)
 end
 

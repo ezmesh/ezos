@@ -219,7 +219,7 @@ local function open_info(node)
         end
 
         items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, lines))
-        items[#items + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
+        items[#items + 1] = ui.hint_bar({ { "enter", "select" }, { "back", "back" } })
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end
 
@@ -323,7 +323,7 @@ function Network:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.scroll({ grow = 1, scroll_offset = state.scroll or 0 },
             ui.vbox({ gap = 0 }, list_items)),
-        ui.hint_bar({ { "enter", "details" }, { "P", "advert" }, { "back", "back" } }),
+        ui.hint_bar({ { "enter", "open" }, { "P", "advert" }, { "back", "back" } }),
     })
 end
 

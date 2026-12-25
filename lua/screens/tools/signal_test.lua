@@ -429,7 +429,7 @@ function Screen:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Signal test", { back = true }),
         ui.scroll({ grow = 1 }, scroll_content),
-        ui.hint_bar({ { "enter", "choose" }, { "P", "purge" }, { "back", "back" } }),
+        ui.hint_bar({ { "enter", "select" }, { "P", "purge" }, { "back", "back" } }),
     })
 end
 

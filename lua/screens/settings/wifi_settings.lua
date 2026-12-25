@@ -407,7 +407,7 @@ function WiFi:build(state)
 
     local body = ui.vbox({ gap = 0, bg = "BG" }, {
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
-        ui.hint_bar({ { "enter", "choose" }, { "back", state.forget and "cancel" or "back" } }),
+        ui.hint_bar({ { "enter", "select" }, { "back", state.forget and "cancel" or "back" } }),
     })
     if not state.forget then return body end
 

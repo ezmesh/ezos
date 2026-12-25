@@ -195,7 +195,7 @@ function ChannelSettings:build(state)
 
     return ui.vbox({ gap = 0, bg = "INK" }, {
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
-        ui.hint_bar({ { "enter", "change" }, { "back", "back" } }),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 
