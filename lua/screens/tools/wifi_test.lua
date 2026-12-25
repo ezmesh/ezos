@@ -47,7 +47,9 @@ local CHART_BOT_PAD = 4
 
 node.register("rtt_chart", {
     measure = function(n, max_w, max_h)
-        return max_w, n.height or 110
+        -- Minimum height only: the chart grows into whatever the screen
+        -- has left, so Large text cannot push the hint bar off (#510).
+        return max_w, n.min_height or 48
     end,
 
     draw = function(n, d, x, y, w, h)
@@ -351,13 +353,13 @@ function Screen:build(state)
             })
         ),
 
-        ui.padding({ 2, 6, 2, 6 }, {
+        { type = "padding", pad = { 2, 6, 2, 6 }, grow = 1, children = { {
             type = "rtt_chart",
-            height = 110,
+            min_height = 48,
             samples = state.samples,
             now_ms = ez.system.millis(),
             window_ms = CHART_WINDOW_MS,
-        }),
+        } } },
 
         ui.padding({ 0, 8, 0, 8 },
             ui.text_widget(stats, { color = "MUTED", font = "mono" })
@@ -372,8 +374,7 @@ function Screen:build(state)
             })
         ),
     }
-    rows[#rows + 1] = ui.spacer({ grow = 1 })
-    rows[#rows + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
+    rows[#rows + 1] = ui.hint_bar({ { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, rows)
 end

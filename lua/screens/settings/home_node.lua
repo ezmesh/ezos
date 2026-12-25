@@ -30,8 +30,25 @@ function HomeNode.initial_state()
     }
 end
 
+-- Longest a request may show its busy line. services.home_node retries
+-- over UDP and the mesh, but a node that is off or out of range may
+-- never call back; after this the busy line becomes an error so the
+-- screen never sits on "Asking..." forever. A late answer still lands.
+local BUSY_TIMEOUT_MS = 30000
+
 function HomeNode:_set(t)
-    if self._alive then self:set_state(t) end
+    if not self._alive then return end
+    if type(t.busy) == "string" then
+        self._busy_gen = (self._busy_gen or 0) + 1
+        local gen = self._busy_gen
+        ez.system.set_timer(BUSY_TIMEOUT_MS, function()
+            if self._alive and self._busy_gen == gen and self._state.busy then
+                self:set_state({ busy = false,
+                    message = "No answer. Check the node is on and in range." })
+            end
+        end)
+    end
+    self:set_state(t)
 end
 
 function HomeNode:on_enter()
@@ -384,8 +401,7 @@ end
 function HomeNode:build(state)
     local c = {}
     if state.busy then
-        c[#c + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget(state.busy, { color = "ACCENT", font = "ark12" }))
+        c[#c + 1] = require("ezui.load_state").status(state.busy)
     elseif state.message then
         c[#c + 1] = ui.padding({ 6, 8, 2, 8 },
             ui.text_widget(state.message, { wrap = true, font = "ark12" }))

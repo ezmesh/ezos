@@ -84,6 +84,14 @@ button.link:hover { color: var(--accent); }
 .col { padding: 6px 8px; }
 .drow { display: flex; flex-direction: column; padding: 2px 0; border-bottom: 1px solid var(--line); }
 canvas.map { image-rendering: pixelated; max-width: 100%; height: auto; align-self: flex-start; }
+/* Stats charts: plain SVG at a fixed 640 px viewBox, scaled to the width. */
+.panel { display: flex; flex-direction: column; gap: 4px; }
+.stack { display: flex; flex-direction: column; gap: 8px; }
+svg.chart { width: 100%; max-width: 960px; height: auto; display: block; }
+.ctext { font-family: "Ark Pixel 12", monospace; font-size: 12px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.legend .sw { display: inline-block; width: 10px; height: 10px; margin-right: 4px; }
+.hbar { display: inline-block; height: 10px; background: var(--accent); vertical-align: middle; }
 .login { max-width: 420px; margin: 15vh auto; padding: 16px; }
 .login form { display: flex; flex-direction: column; gap: 8px; }
 .menu-btn { display: none; }
@@ -97,4 +105,6 @@ canvas.map { image-rendering: pixelated; max-width: 100%; height: auto; align-se
   .hint { display: none; }
   .layout { height: calc(100% - 40px); }
   .diff { grid-template-columns: 1fr; }
+  .cards { grid-template-columns: 1fr; }
+  .grid-t td, .grid-t th { padding: 2px 4px; }
 }

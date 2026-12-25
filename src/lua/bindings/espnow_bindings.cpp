@@ -18,6 +18,7 @@
 #include <esp_now.h>
 #include <esp_heap_caps.h>
 #include <string.h>
+#include <atomic>
 
 // @module ez.espnow
 // @brief Raw ESP-NOW frames between nearby ESP32 devices
@@ -52,7 +53,19 @@ bool s_active = false;
 bool s_radioOurs = false;   // start() powered the radio up
 bool s_posted = false;      // espnow/rx posted, not yet drained
 volatile uint32_t s_rx = 0, s_drop = 0, s_txOk = 0, s_txFail = 0;
-volatile int32_t s_inflight = 0;
+// Frames handed to esp_now_send() whose send callback has not run yet.
+// Incremented on the loop task, decremented in the WiFi task's send
+// callback, so it must be atomic: a plain volatile ++/-- pair can lose an
+// update and leave the count stuck above zero, which local_link reads as
+// "busy" forever.
+std::atomic<int32_t> s_inflight{0};
+
+// Decrement s_inflight without going below zero (a callback that lands
+// after stop() reset the count must not make it negative).
+void inflightDec() {
+    int32_t cur = s_inflight.load();
+    while (cur > 0 && !s_inflight.compare_exchange_weak(cur, cur - 1)) {}
+}
 uint32_t s_tx = 0;
 
 uint8_t s_peers[kMaxPeers][6];
@@ -81,7 +94,7 @@ void onRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
 
 void onSent(const esp_now_send_info_t*, esp_now_send_status_t status) {
     if (status == ESP_NOW_SEND_SUCCESS) s_txOk++; else s_txFail++;
-    if (s_inflight > 0) s_inflight--;
+    inflightDec();
 }
 
 bool ensurePeer(const uint8_t* mac) {
@@ -142,7 +155,7 @@ void shutdown() {
     esp_now_deinit();
     s_active = false;
     s_peerCount = 0;
-    s_inflight = 0;
+    s_inflight.store(0);
     portENTER_CRITICAL(&s_mux);
     s_head = s_tail = 0;
     portEXIT_CRITICAL(&s_mux);
@@ -255,10 +268,10 @@ LUA_FUNCTION(l_espnow_send) {
     if (memcmp(mac, kBroadcast, 6) != 0 && !ensurePeer(mac)) {
         lua_pushboolean(L, false); lua_pushstring(L, "peer"); return 2;
     }
-    s_inflight++;
+    s_inflight.fetch_add(1);
     esp_err_t err = esp_now_send(mac, (const uint8_t*)data, n);
     if (err != ESP_OK) {
-        s_inflight--;
+        inflightDec();
         lua_pushboolean(L, false);
         lua_pushstring(L, err == ESP_ERR_ESPNOW_NO_MEM ? "busy" : "send failed");
         return 2;
@@ -301,7 +314,7 @@ LUA_FUNCTION(l_espnow_recv) {
 // if ez.espnow.inflight() < 4 then ez.espnow.send(mac, frame) end
 // @end
 LUA_FUNCTION(l_espnow_inflight) {
-    lua_pushinteger(L, s_inflight);
+    lua_pushinteger(L, s_inflight.load());
     return 1;
 }
 
@@ -322,7 +335,7 @@ LUA_FUNCTION(l_espnow_status) {
     lua_pushinteger(L, s_tx); lua_setfield(L, -2, "tx");
     lua_pushinteger(L, s_txOk); lua_setfield(L, -2, "tx_ok");
     lua_pushinteger(L, s_txFail); lua_setfield(L, -2, "tx_fail");
-    lua_pushinteger(L, s_inflight); lua_setfield(L, -2, "inflight");
+    lua_pushinteger(L, s_inflight.load()); lua_setfield(L, -2, "inflight");
     lua_pushinteger(L, s_rx); lua_setfield(L, -2, "rx");
     lua_pushinteger(L, s_drop); lua_setfield(L, -2, "drops");
     lua_pushinteger(L, kMaxLen); lua_setfield(L, -2, "max_len");

@@ -237,10 +237,8 @@ end
 --- @function send_gps(pub_key_hex, fix)
 function M.send_gps(pub_key_hex, fix)
     local function pack_i32(v)
-        v = v or 0
-        if v < 0 then v = v + 0x100000000 end
-        return string.char(v & 0xFF, (v >> 8) & 0xFF,
-                           (v >> 16) & 0xFF, (v >> 24) & 0xFF)
+        -- Low 32 bits; see sharing.lua pack_i32_le for why not `+ 2^32`.
+        return string.pack("<I4", (v or 0) & 0xFFFFFFFF)
     end
     local function pack_i16(v)
         v = v or 0
@@ -312,9 +310,9 @@ function M.register_demos()
                      + s:byte(o+2) * 65536 + s:byte(o+3) * 16777216
             end
             local function i32(s, o)
-                local v = u32(s, o)
-                if v >= 0x80000000 then v = v - 0x100000000 end
-                return v
+                -- Signed on both integer widths (0x100000000 wraps to 0
+                -- on the device, so subtracting it did nothing).
+                return (string.unpack("<i4", s, o))
             end
             local function i16(s, o)
                 local v = s:byte(o) + s:byte(o+1) * 256

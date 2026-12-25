@@ -180,7 +180,7 @@ function Notifications:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Do Not Disturb", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
-        ui.hint_bar({ { "enter", "toggle" }, { "lr", "adjust" }, { "back", "back" } }),
+        ui.hint_bar({ { "ud", "move" }, { "back", "back" } }),
     })
 end
 

@@ -99,10 +99,10 @@ local function pack_i16_le(v)
 end
 
 local function pack_i32_le(v)
-    v = v or 0
-    if v < 0 then v = v + 0x100000000 end
-    return string.char(v & 0xFF, (v >> 8) & 0xFF,
-                       (v >> 16) & 0xFF, (v >> 24) & 0xFF)
+    -- Low 32 bits as unsigned: `& 0xFFFFFFFF` is a no-op on the device's
+    -- 32-bit integers and masks on 64-bit host Lua, so negative values
+    -- and values above 2^31 both encode their two's-complement bits.
+    return string.pack("<I4", (v or 0) & 0xFFFFFFFF)
 end
 
 local function unpack_u16_le(s, o)
@@ -121,9 +121,9 @@ local function unpack_u32_le(s, o)
 end
 
 local function unpack_i32_le(s, o)
-    local v = unpack_u32_le(s, o)
-    if v >= 0x80000000 then v = v - 0x100000000 end
-    return v
+    -- "<i4" is signed on both integer widths; `v - 0x100000000` was a
+    -- no-op on the device, where the literal wraps to 0.
+    return (string.unpack("<i4", s, o))
 end
 
 -- Great-circle distance in metres. Plenty of precision for the

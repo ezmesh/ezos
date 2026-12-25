@@ -62,7 +62,9 @@ end
 local function to_pct(v) return math.floor(v * 100 / 255 + 0.5) end
 local function from_pct(p) return math.floor(p * 255 / 100 + 0.5) end
 
-local HINTS = { { "lr", "adjust" }, { "enter", "toggle" }, { "back", "back" } }
+-- Screen-wide hints only: the focused row adds its own ("toggle",
+-- "adjust", "choose", "open") in front of these (ezui.hints).
+local HINTS = { { "ud", "move" }, { "back", "back" } }
 
 local Display = { title = "Display" }
 
@@ -140,6 +142,7 @@ function Display:build(state)
     add({
         type = "accent_row",
         value = accent_name(),
+        hints = { { "enter", "open" } },
         on_press = function()
             local s = require("ezui.screen")
             local def = require("screens.settings.accent")
@@ -148,6 +151,7 @@ function Display:build(state)
     })
     add(ui.list_item({
         title = "Text size",
+        hints = { { "enter", "change" } },
         trailing = ({ normal = "Normal", large = "Large", xlarge = "Extra large" })[theme.user_text_size],
         on_press = function()
             local nxt = { normal = "large", large = "xlarge", xlarge = "normal" }
@@ -163,6 +167,7 @@ function Display:build(state)
     }))
     add(ui.list_item({
         title = "Wallpaper style",
+        hints = { { "enter", "change" } },
         trailing = WALL_STYLE_LABEL[ez.storage.get_pref("wall_style", "lines")] or "Lines",
         on_press = function()
             local cur = ez.storage.get_pref("wall_style", "lines")

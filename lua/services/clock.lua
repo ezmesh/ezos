@@ -8,8 +8,10 @@ local function now()
     local ms = ez.system.millis()
     if last_ms then
         -- Subtraction wraps as an integer on the 32-bit device VM; the
-        -- modulo also makes host Lua behave the same at unsigned wrap.
-        local delta = math.tointeger((ms - last_ms) % 4294967296)
+        -- mask makes host Lua behave the same at unsigned wrap. (A float
+        -- modulo by 4294967296 is inexact in the device's single-precision
+        -- floats.)
+        local delta = (ms - last_ms) & 0xFFFFFFFF
         if running then
             watch_ms = watch_ms + delta
             total = total + watch_ms // 1000

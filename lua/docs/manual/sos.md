@@ -1,6 +1,7 @@
 # SOS
 
-Open Communication -> SOS or press Alt+Shift+S. Choose up to four contacts,
+Open Communication -> SOS or press Shift+Alt+S (from any
+screen, even while input is locked). Choose up to four contacts,
 a repeat interval (1-60 minutes), and a message (40 ASCII characters).
 Select Start SOS and confirm. A shortcut alone never transmits.
 

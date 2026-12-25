@@ -227,6 +227,10 @@ public:
     void injectLanPacket(const uint8_t* data, size_t len, const RxMetadata& meta,
                          uint32_t txDelayMs);
     uint32_t getLanRxCount() const { return _lanRxCount; }
+    // Packets dropped because they did not parse or failed isValid().
+    uint32_t getMalformedCount() const { return _malformedCount; }
+    // Repeater mode: packets dropped as already in the seen-table.
+    uint32_t getDupCount() const { return _dupCount; }
     uint32_t getLanSuppressedCount() const { return _lanTx.cancelledCount(); }
     uint32_t getLanExpiredCount() const { return _lanTx.expiredCount(); }
 
@@ -252,6 +256,8 @@ private:
     bool _rxFromLan = false;
     LocalTxHook _onLocalTx;
     uint32_t _lanRxCount = 0;
+    uint32_t _malformedCount = 0;
+    uint32_t _dupCount = 0;
 
     // Seen-table key: first 8 bytes of SHA-256 over relay::seenKeyInput()
     // (payload type, path length for TRACE or when withPathLen, payload).

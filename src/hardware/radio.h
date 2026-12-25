@@ -223,9 +223,9 @@ private:
     uint32_t _lastTxTime = 0;
     uint32_t _throttleIntervalMs = TX_THROTTLE_DEFAULT_MS;
 
-    // Interrupt flag (set by ISR)
-    static volatile bool _rxFlag;
-    static volatile bool _txDone;
+    // DIO1 latch set by the ISR. Meaning depends on _transmitting:
+    // TX_DONE while a transmit is in flight, RX/CRC event otherwise.
+    static volatile bool _irqFlag;
 
     // ISR callback
     static void onInterrupt();

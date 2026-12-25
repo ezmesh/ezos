@@ -166,6 +166,9 @@ end
 -- for every subsequent prev/next step. The path-stale check after the
 -- async read means rapid LEFT/RIGHT presses don't paint the wrong image
 -- when reads complete out of order.
+-- How long one image read may take before the viewer shows an error.
+local LOAD_TIMEOUT_MS = 10000
+
 local function load_image(state)
     state.loading = true
     state.error   = nil
@@ -178,10 +181,26 @@ local function load_image(state)
     active_state = state
     screen_mod.invalidate()
 
+    if not state.path then
+        state.loading = false
+        state.error = "No image selected"
+        return
+    end
     local async = require("ezui.async")
     local target_path = state.path
+    -- A read that never completes (or raises) must still end in an
+    -- error line instead of an endless "Loading...".
+    local settle = require("ezui.load_state").watchdog(LOAD_TIMEOUT_MS, function()
+        if state.path ~= target_path then return end
+        state.error = "Timed out loading image"
+        state.loading = false
+        active_state = state
+        screen_mod.invalidate()
+    end)
     async.task(function()
-        local data = async_read(target_path)
+        local ok, data = pcall(async_read, target_path)
+        if not ok then data = nil end
+        if not settle() then return end
         -- The user may have stepped to another image while this read
         -- was in flight; drop the result so we don't clobber the new
         -- state with stale bytes.
@@ -196,7 +215,7 @@ local function load_image(state)
             active_state = state
             screen_mod.invalidate()
         else
-            state.error = "Failed to load"
+            state.error = (data and "Empty file" or "Could not read image")
             state.loading = false
             active_state = state
             screen_mod.invalidate()

@@ -45,6 +45,9 @@ String summary();
 // live peer.
 void shareMailbox(uint8_t type, const uint8_t* payload, size_t len);
 
+// Packet frames sent to peers since boot (all peers together).
+uint32_t packetsSent();
+
 // Multi-line peer details for the `status` command.
 void printDetails();
 

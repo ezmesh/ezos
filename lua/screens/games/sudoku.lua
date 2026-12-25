@@ -1,5 +1,6 @@
 -- Sudoku: Classic 9x9 number puzzle
 -- Arrow keys to move, 1-9 to place, 0/Delete to clear, R to restart, Q to quit.
+-- Touch: tap a cell to select it, then a key in the side digit strip.
 
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
@@ -10,6 +11,24 @@ local Sudoku = { title = "Sudoku", fixed_text = true, fullscreen = true }
 local CELL = 22
 local GRID_X = 61  -- (320 - 9*22) / 2
 local GRID_Y = 28
+
+-- Touch digit strip (issue #548): two columns of five keys in the side
+-- margins beside the grid, 1-5 on the left and 6-9 plus Clear on the
+-- right, so a cell can be filled by touch without opening the menu.
+-- KEY_STEP * 5 fits the grid's 198 px height starting at GRID_Y.
+local KEY_W, KEY_H, KEY_STEP = 44, 34, 40
+local KEY_LEFT_X, KEY_RIGHT_X = 8, 268
+local KEY_Y = GRID_Y + 2
+
+-- Returns the strip key at slot i (1..10): x, y and the character it
+-- types ("0" = clear, same as the keyboard shortcut).
+local function strip_key(i)
+    local col = math.floor((i - 1) / 5)
+    local row = (i - 1) % 5
+    local x = col == 0 and KEY_LEFT_X or KEY_RIGHT_X
+    local ch = i == 10 and "0" or tostring(i)
+    return x, KEY_Y + row * KEY_STEP, ch
+end
 
 local board = {}    -- board[r][c] = number (0 = empty)
 local given = {}    -- given[r][c] = true if pre-filled
@@ -233,6 +252,19 @@ if not node_mod.handler("sudoku_view") then
                 d.draw_rect(cx + 1, cy + 1, CELL - 2, CELL - 2, rgb(255, 220, 50))
             end
 
+            -- Touch digit strip
+            for i = 1, 10 do
+                local kx, ky, ch = strip_key(i)
+                d.fill_rect(x + kx, y + ky, KEY_W, KEY_H, rgb(45, 45, 60))
+                d.draw_rect(x + kx, y + ky, KEY_W, KEY_H, rgb(90, 90, 110))
+                local label = ch == "0" and "Clr" or ch
+                theme.set_font(ch == "0" and "ark10" or "small")
+                local tw = theme.text_width(label)
+                local th = theme.font_height()
+                d.draw_text(x + kx + floor((KEY_W - tw) / 2), y + ky + floor((KEY_H - th) / 2),
+                    label, ch == "0" and rgb(220, 140, 140) or rgb(100, 160, 255))
+            end
+
             -- Bottom hint text
             theme.set_font("ark10")
             local hint = solved and "R for new puzzle" or "1-9:place  0:clear"
@@ -245,11 +277,49 @@ function Sudoku:build(state)
     return { type = "sudoku_view" }
 end
 
+-- Map a tap to a grid cell (r, c) or a strip key character. Mirrors the
+-- GRID_X/GRID_Y/CELL and strip_key() geometry used by the draw handler.
+local function hit(sx, sy)
+    local c = math.floor((sx - GRID_X) / CELL) + 1
+    local r = math.floor((sy - GRID_Y) / CELL) + 1
+    if sx >= GRID_X and sy >= GRID_Y and r >= 1 and r <= 9 and c >= 1 and c <= 9 then
+        return r, c
+    end
+    for i = 1, 10 do
+        local kx, ky, ch = strip_key(i)
+        if sx >= kx and sx < kx + KEY_W and sy >= ky and sy < ky + KEY_H then
+            return nil, nil, ch
+        end
+    end
+end
+
 function Sudoku:on_enter(resumed)
     -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
     -- popped: keep the game in progress instead of starting a new one.
+    -- The tap subscription below lives until on_exit.
     if resumed then return end
     generate()
+    local me = self
+    local ti = require("ezui.touch_input")
+    self._sub_tap = ez.bus.subscribe("touch/tap", function(_, data)
+        -- blocked(): the bus still delivers taps while a dialog or menu
+        -- sheet covers this screen (issue #456).
+        if ti.blocked(me) or type(data) ~= "table" then return end
+        local r, c, ch = hit(data.x, data.y)
+        if r and not solved then
+            cursor_r, cursor_c = r, c
+        elseif ch then
+            me:handle_key({ character = ch })
+        else
+            return
+        end
+        screen_mod.invalidate()
+    end)
+end
+
+function Sudoku:on_exit()
+    if self._sub_tap then ez.bus.unsubscribe(self._sub_tap) end
+    self._sub_tap = nil
 end
 
 

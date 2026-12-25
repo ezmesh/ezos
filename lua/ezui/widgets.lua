@@ -342,12 +342,16 @@ node.register("button", {
             -- Accent with a slight fall toward the deep shade at the bottom.
             local top = dl.c("ACCENT")
             local bot = dl.mix(top, dl.c("ACCENT_DEEP"), 0.35)
-            dl.vgrad(d, x, y, w, h, 2, top, bot)
             if focused then
-                -- Ink ring inside the filled button, gradient kept inside it.
-                dl.ring(d, x + 2, y + 2, w - 4, h - 4, 1, dl.c("ACCENT_INK"), top, 2)
-                dl.vgrad(d, x + 4, y + 4, w - 8, h - 8, 0,
+                -- Focused primary: 2 px accent outer ring, a 2 px INK gap,
+                -- then the accent fill inset. The gap reads as "selected"
+                -- at a glance, where a plain filled button only reads as
+                -- "the default action".
+                dl.ring(d, x, y, w, h, 2, top, dl.c("INK"), 2)
+                dl.vgrad(d, x + 4, y + 4, w - 8, h - 8, 1,
                     dl.mix(top, bot, 4 / h), dl.mix(top, bot, (h - 5) / h))
+            else
+                dl.vgrad(d, x, y, w, h, 2, top, bot)
             end
             fg = dl.c("ACCENT_INK")
         else
@@ -1304,6 +1308,8 @@ node.register("empty_state", {
     measure = function(n, max_w, max_h)
         -- Fill the offered height, but never more than the content area:
         -- inside ui.scroll the offer is effectively unbounded.
+        -- n.h pins the height so callers can stack actions below it.
+        if n.h then return max_w, math.min(n.h, max_h or n.h) end
         local cap = 240 - theme.M.TOP_H - theme.M.HINT_H
         return max_w, math.max(90, math.min(max_h or 90, cap))
     end,

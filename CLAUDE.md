@@ -282,10 +282,24 @@ key cannot swallow the chord (skipped while a text field is editing).
 Touch doors, all injecting Alt+M: the "more" icon (pixel icon `more`)
 at the right end of the top bar, drawn whenever the def has `menu`
 (`screen.has_menu`, hit target `screen.more_hit_x`); on `fullscreen`
-screens a 1 s hold in the top-right corner. `dl.draw_hint_bar` adds
-"Alt+M more" when the screen has a menu, no Alt+M hint and room left; it records
+screens a 1 s hold in the top-right corner. `dl.draw_hint_bar` picks its hints through
+`lua/ezui/hints.lua` (#500/#501): the focused widget's hints (node field
+`hints`, a list or `function(node)`, `false` to opt out; defaults for
+toggle, slider, dropdown, button and editing text_input) go first and
+replace the screen's `enter`/`lr` hints, so screen-level hints should
+only list keys that hold for every row (`ud`, letters, `back`); pass
+`context = false` on the hint bar node to skip the merge. It adds
+"Alt+M more" (before Back) when the screen has a menu and drops an
+Alt+M hint when there is nothing to open. When the bar is too narrow it
+shortens labels (`{ key, label, short }`, else the first word up to 6
+chars), then drops hints in reverse priority (Back, Alt+M, the first
+hint, then the rest) into `dl._hint_overflow`, which `screen.open_menu`
+lists after the def's menu items (Alt+M works even without a `menu`).
+Back is never dropped. A vbox whose last child is a `dl_hint_bar`
+draws it anchored to its bottom edge and clips the children above it
+(#510), so content taller than the screen cannot push it off. It records
 each keycap's rect in `dl._hint_hits` so `touch_input` turns a tap on a
-hint into that key. **Every bare-letter shortcut must also be a menu
+hint into that key. Host test: `tools/tests/hint_bar.lua`. **Every bare-letter shortcut must also be a menu
 item with `key = "<letter>"`** (shown on the right of the row);
 `tools/tests/screen_shortcuts.py` enforces it, with an allowlist for
 non-actions (q as Back, WASD as arrows, text entry).
@@ -372,6 +386,18 @@ spawn(fn)                -- run function in coroutine
 
 `ez.storage.set_pref(key, value)` / `ez.storage.get_pref(key, default)`.
 Restored in `lua/boot.lua` at startup. NVS keys have a **15-char limit**.
+
+### Async loads (`ezui.load_state`)
+
+Every async load must end in content, an error or an empty state, never
+an endless "Loading...". Arm `load_state.watchdog(ms, on_timeout)` when
+the load starts and only apply the result if the returned `settle()`
+returns true. Render with `load_state.view{ kind = "loading"|"error"|
+"empty", title, body, icon, actions }` or the one-line
+`load_state.status(text)` (spinner + muted text; an ACCENT text line
+would render as a section label). Screens that already show
+notifications set `no_toast = true` in their def so the toast does not
+cover them.
 
 ### Chat bubble actions
 
@@ -1780,6 +1806,28 @@ generation in `Identity::generateKeyPair`) we already seed via RadioLib
 which mixes in hardware noise from the LoRa modem. New code that runs
 before the first `WiFi.begin()` should be aware of the constraint.
 
+### 32-bit Lua integers
+
+The firmware builds Lua with `LUA_32BITS`: integers are 32-bit and
+floats single precision (`tools/bin/lua32` mirrors it; run host tests
+with it). Hazards:
+
+- Hex literals wrap: `0x100000000` is 0 and `0x80000000` is the most
+  negative integer, so `v + 0x100000000` / `v - 0x100000000` sign fixes
+  do nothing on the device. Encode 32-bit fields with
+  `string.pack("<I4", v & 0xFFFFFFFF)` and decode signed ones with
+  `string.unpack("<i4", s, o)`; both behave the same on 64-bit Lua.
+- 64-bit values (e.g. the home-node admin counter, 8 bytes on the
+  wire) go through `lua/util/u64.lua`, never `"<I8"` on a Lua integer.
+- Large decimal literals (`4294967296`) are single-precision floats;
+  use integer masks for unsigned wrap, e.g. `(now - prev) & 0xFFFFFFFF`.
+- `ez.system.millis()` goes negative after ~24.8 days of uptime and
+  `get_time_unix()` after 2038. Compare deadlines as `now - deadline >= 0`
+  and read unix time with `math.ult` where it matters. Most UI timing
+  code still uses plain `>=` on millis; fix it when touched.
+- File sizes and offsets above 2 GiB do not fit; SD files that large
+  are not supported.
+
 ## Documentation
 
 The docs site (https://ezme.sh) is generated in CI by
@@ -2852,7 +2900,10 @@ Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
 X25519(admin, node))[0..16]` -- the MeshCore DM ECDH, so a valid tag
 proves the admin key; no Ed25519 signatures on the wire. Random 12-byte
 nonces; replay protection is a per-admin counter persisted in the NVS
-blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). A stale counter
+blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). The T-Deck keeps its
+counter per node in pref `hc_<8 hex>` as 16 hex digits (`util.u64`;
+older builds wrote a wrapped decimal, read as its low 32 bits) and
+floors it at unix ms. A stale counter
 gets `kStReplay` with the node's last counter so clients resync.
 Pairing: a `PAIR_REQ` (full pubkey) is considered when unpaired or while
 the pairing window is open (UART `pair` or PRG button GPIO0, 120 s). It
@@ -3003,6 +3054,40 @@ right away, when a node answers `/status` again after failing, and every
 `pull_minutes`. UI tab Nodes (merged list, per-node detail per observer,
 Compare homes diff, plotted map); home nodes moved to the Homes tab.
 Test: `tools/tests/homehub_server.py`.
+Statistics: `log stats on` (NVS `log_stats`, default off; UART or owner
+admin command via `lanlog::handleCommand`) queues one `"type":"stats"`
+event per 5 minutes (`src/home/stats_proto.h`, `homestats::StatsAgg`:
+keeps one snapshot of the since-boot totals and emits deltas, so no
+counter is ever reset; `lanlog::statsTick()` runs from `lanlog::loop()`
+whether or not stats are pushed). Members: `dur`, `up`, `rx`, `tx`,
+`relay`, `lan_rx`, `lan_tx` (`lanlink::packetsSent()`), `dup`
+(`MeshCore::getDupCount`, repeater seen-table hits), `lan_supp`,
+`malformed` (`getMalformedCount`, deserialize / isValid failures), `crc`
+(`RadioMonitor::crc_errors`, readData CRC mismatch), `rx_air_ms` /
+`tx_air_ms` (`RadioMonitor::{rx,tx}_us_total`), `duty` (% tx), `types`
+(16 rx payload-type counts, `RadioMonitor::types` deltas), `heap`,
+`heap_min`, and `noise_n` / `noise_min` / `noise_avg` / `noise_max`
+(dBm, from `RadioMonitor::takeNoise()`, the once-a-second empty-channel
+RSSI in `Radio::update`; left out without samples). `ts` = unix end
+(0 while the clock is unset). The fields live in `lanapi::StatsObs`, in a
+union with `NodeObs` inside `Event`, so the 32-slot ring did not grow;
+stats events are queued like messages (not deferred) and come back
+through `GET /events?since=`. Host test `sh tools/tests/home_stats/run.sh`.
+Hub schema 3 (`server/homehub/homehub.py`): `home_stats` (raw intervals,
+unique node+boot+up, kept `stats_raw_days` = 30), rollups written in the
+ingest transaction and kept `stats_days` = 365: `home_hourly`,
+`mesh_hourly` (ADVERTs and RSSI/SNR sums per node, observer, hour),
+`msg_hourly`, `sender_hourly`, `node_day`. Upgrading an older database
+backs it up first (`<db>.v<old>-<time>.bak`, sqlite online backup, 0600)
+and backfills the rollups from `events` / `node_obs`. APIs
+`/api/stats?days=`, `/api/stats/home?node=&hours=` (raw <= 72 h, hourly
+beyond), `/api/stats/node?key=&days=`; `/api/mesh/node` history rows get
+`noise` and `margin` (RSSI minus the observer's noise floor then).
+`radio_mhz` (default 869.618 = EU g3 869.40-869.65 MHz, 10 % duty) picks
+the duty-cycle limit shown; `chatty_per_hour` (default 2) flags nodes.
+UI: Stats tab (Alt+5; search moved to Alt+6), SVG charts in `app.js`
+(no libraries), noise panel on a selected home node, signal panel on a
+mesh node.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames and sessions, admin frames, `AdminList`, mailbox store and
 filter, OTA manifest parsing, version ordering and the downgrade floor).

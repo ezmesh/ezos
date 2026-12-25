@@ -13,6 +13,21 @@ public:
     uint32_t types[16]{}, hops[64]{};
     unsigned current = 0;
     uint32_t elapsed = 0;
+    // Totals since boot, for callers that take deltas over their own
+    // interval (the home node's 5-minute stats, src/home/stats_proto.h).
+    uint64_t tx_us_total = 0, rx_us_total = 0;
+    uint32_t crc_errors = 0;  // frames dropped by readData with a CRC mismatch
+    uint32_t rx_errors = 0;   // other readData failures
+    // Noise-floor samples since the last takeNoise().
+    struct NoiseAcc {
+        float min = 0, max = 0, sum = 0;
+        uint32_t n = 0;
+    } noise_acc;
+    NoiseAcc takeNoise() {
+        NoiseAcc a = noise_acc;
+        noise_acc = NoiseAcc();
+        return a;
+    }
     void advance(uint32_t now) {
         uint32_t delta = now - last;
         last = now;
@@ -25,6 +40,7 @@ public:
     }
     void packet(uint32_t now, uint32_t us, bool tx) {
         advance(now);
+        (tx ? tx_us_total : rx_us_total) += us;
         // Split estimated airtime backwards across minute boundaries.
         unsigned slot = current;
         uint32_t room = elapsed * 1000;
@@ -41,6 +57,10 @@ public:
         advance(now);
         minutes[current].noise_sum += dbm;
         ++minutes[current].samples;
+        if (noise_acc.n == 0 || dbm < noise_acc.min) noise_acc.min = dbm;
+        if (noise_acc.n == 0 || dbm > noise_acc.max) noise_acc.max = dbm;
+        noise_acc.sum += dbm;
+        ++noise_acc.n;
     }
     // Tally a CRC-valid MeshCore frame by payload type and hop count.
     // Frames whose layout would fail MeshPacket::deserialize (truncated

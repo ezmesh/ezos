@@ -87,6 +87,9 @@ function node._walk_focusable(n, result, scroll_parent)
     if not n then return end
     -- Track scroll containers as we descend
     if n.type == "scroll" then
+        -- Remember the enclosing scroll too, so touch hit-testing can
+        -- require a point to be inside every viewport a row sits in.
+        n._outer_scroll = scroll_parent
         scroll_parent = n
     end
     local h = types[n.type]

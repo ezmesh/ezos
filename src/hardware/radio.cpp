@@ -5,8 +5,7 @@
 #include <cstring>
 
 // Static member initialization
-volatile bool Radio::_rxFlag = false;
-volatile bool Radio::_txDone = false;
+volatile bool Radio::_irqFlag = false;
 void (*volatile Radio::_irqHook)() = nullptr;
 
 // Interrupt service routine for radio events (RX complete or TX complete)
@@ -32,13 +31,13 @@ static RadioLibTCXOVoltage_t tcxoVoltageFromFloat(float v) {
 #endif
 
 void IRAM_ATTR Radio::onInterrupt() {
-    // This ISR fires for both RX and TX completion
-    // We use _transmitting flag to determine which event occurred
-    if (_txDone == false) {
-        // Could be TX done or RX - set both flags, main loop will sort it out
-        _txDone = true;
-    }
-    _rxFlag = true;
+    // DIO1 carries TX_DONE while a transmit is in flight and RX_DONE /
+    // CRC_ERR otherwise. The ISR cannot read the IRQ status (that is an
+    // SPI transaction on the bus shared with the display and SD card), so
+    // it only latches one flag; the loop task tells the two apart with
+    // _transmitting: checkTxComplete() consumes the flag while TX is in
+    // flight and available()/receive() ignore it until TX is finished.
+    _irqFlag = true;
     if (_irqHook) _irqHook();
 }
 
@@ -46,7 +45,7 @@ Radio::Radio() {
 }
 
 void Radio::recheckIrqPin() {
-    if (_initialized && digitalRead(LORA_IRQ) == HIGH && !_rxFlag) onInterrupt();
+    if (_initialized && digitalRead(LORA_IRQ) == HIGH && !_irqFlag) onInterrupt();
 }
 
 Radio::~Radio() {
@@ -402,12 +401,13 @@ RadioResult Radio::send(const uint8_t* data, size_t len) {
     if (!_initialized) return RadioResult::ERROR_INIT;
     if (len == 0 || len > 255) return RadioResult::ERROR_PARAM;
     if (_transmitting) return RadioResult::ERROR_BUSY;
+    // A latched DIO1 here is an unread RX_DONE. Starting TX would reuse
+    // the flag for TX_DONE and drop that frame, so let receive() run first.
+    if (_irqFlag) return RadioResult::ERROR_BUSY;
 
     _transmitting = true;
     _receiving = false;
-    _txDone = false;
-
-    // Use non-blocking startTransmit - ISR will set _txDone when complete
+    // Non-blocking startTransmit; the ISR latches _irqFlag on TX_DONE
     int state = _radio->startTransmit(const_cast<uint8_t*>(data), len);
 
     if (state != RADIOLIB_ERR_NONE) {
@@ -424,11 +424,11 @@ RadioResult Radio::send(const uint8_t* data, size_t len) {
 bool Radio::checkTxComplete() {
     if (!_transmitting) return true;  // Not transmitting
 
-    if (_txDone) {
+    if (_irqFlag) {
         // TX completed via interrupt
+        _irqFlag = false;
         _radio->finishTransmit();
         _transmitting = false;
-        _txDone = false;
         _lastTxTime = millis();
         monitor.packet(_lastTxTime, _txAirtime, true);
         // Charge the measured airtime, as upstream Dispatcher::loop().
@@ -468,7 +468,7 @@ RadioResult Radio::queueSend(const uint8_t* data, size_t len, bool relay, uint8_
 
 void Radio::processQueue() {
     monitor.advance(millis());
-    if (_initialized && _receiving && !_transmitting && !_rxFlag && millis() - _noiseAt >= 1000) {
+    if (_initialized && _receiving && !_transmitting && !_irqFlag && millis() - _noiseAt >= 1000) {
         _noiseAt = millis();
         float dbm = _radio->getRSSI(false);
         if (isfinite(dbm) && dbm < 0 && dbm >= -200) monitor.noise(_noiseAt, dbm);
@@ -483,6 +483,8 @@ void Radio::processQueue() {
     }
 
     if (_txQueue.empty()) return;
+    // An RX frame is waiting to be read; send() would refuse anyway.
+    if (_irqFlag) return;
 
     uint32_t now = millis();
 
@@ -526,7 +528,7 @@ void Radio::processQueue() {
 RadioResult Radio::startReceive() {
     if (!_initialized) return RadioResult::ERROR_INIT;
 
-    _rxFlag = false;
+    _irqFlag = false;
     _receiving = true;
     _transmitting = false;
 
@@ -551,7 +553,9 @@ RadioResult Radio::startReceive() {
 }
 
 bool Radio::available() {
-    return _rxFlag;
+    // While transmitting, the latched DIO1 flag is our own TX_DONE and
+    // belongs to checkTxComplete(), not to the receive path.
+    return _irqFlag && !_transmitting;
 }
 
 int Radio::receive(uint8_t* buffer, size_t maxLen) {
@@ -561,9 +565,9 @@ int Radio::receive(uint8_t* buffer, size_t maxLen) {
 
 int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
     if (!_initialized) return -1;
-    if (!_rxFlag) return 0;
+    if (!_irqFlag || _transmitting) return 0;
 
-    _rxFlag = false;
+    _irqFlag = false;
 
     // Read received data
     size_t len = _radio->getPacketLength();
@@ -579,6 +583,8 @@ int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
     int state = _radio->readData(buffer, len);
 
     if (state != RADIOLIB_ERR_NONE) {
+        if (state == RADIOLIB_ERR_CRC_MISMATCH) monitor.crc_errors++;
+        else monitor.rx_errors++;
         Serial.printf("Read data failed with code: %d\n", state);
         startReceive();  // Restart reception
         return -1;

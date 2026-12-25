@@ -4,9 +4,19 @@
 // is a cold boot; see powerOffCheckWake() for the hold-to-wake filter.
 #include <stdint.h>
 
-// Never returns. wakeSeconds > 0 adds a timer wake (test hook); the
-// trackball click (GPIO0, active low) is always a wake source.
-[[noreturn]] void powerOffNow(uint32_t wakeSeconds);
+// Reason power off must wait right now (an OTA download or flash write
+// is running, which a rail cut would leave half-written), or nullptr
+// when it is safe to power off.
+const char* powerOffBlocker();
+
+// Quiesce background work and power off. Returns (with the refusal
+// reason) only when powerOffBlocker() refuses; otherwise never returns.
+// Before cutting the rail it stops audio playback and finalises an
+// active recording, lets an in-flight LoRa TX finish, saves the node
+// list, waits for the AsyncIO queue to drain and unmounts SD under the
+// SD lock. wakeSeconds > 0 adds a timer wake (test hook); the trackball
+// click (GPIO0, active low) is always a wake source.
+const char* powerOffNow(uint32_t wakeSeconds);
 
 // Call first thing in setup(), before BOARD_POWERON goes high. When the
 // chip woke from a power off by the trackball click, require the click
