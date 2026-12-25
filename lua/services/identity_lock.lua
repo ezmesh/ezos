@@ -30,6 +30,10 @@
 
 local lock = {}
 
+-- Shortest passphrase accepted for a new wrap or a change. Unlocking
+-- an existing wrap accepts any length.
+lock.MIN_LEN = 6
+
 local MAGIC          = "EZL1"
 local VERSION        = 2
 local VERSION_V1     = 1
@@ -205,6 +209,7 @@ function lock.wrap(passphrase, opts)
     if type(passphrase) ~= "string" or passphrase == "" then
         return false, "passphrase required"
     end
+    if #passphrase < lock.MIN_LEN then return false, "passphrase too short" end
     if lock.is_wrapped() then return false, "already wrapped" end
     if lock.is_locked()  then return false, "device is locked"   end
     if not (ez.identity and ez.identity.get_privkey_for_wrap) then
@@ -375,6 +380,7 @@ function lock.change(old_pass, new_pass, opts)
     if type(new_pass) ~= "string" or new_pass == "" then
         return false, "new passphrase required"
     end
+    if #new_pass < lock.MIN_LEN then return false, "passphrase too short" end
     local priv, pub, mt = lock.unwrap(old_pass)
     if not priv then return false, pub end
     -- A blob without a Meshtastic key picks one up here, as on unlock.
