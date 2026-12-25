@@ -597,11 +597,13 @@ function Game:build(_state)
             difficulty = diff
             reset_world()
             self:set_state({})
+            if self._tick then ez.system.cancel_timer(self._tick) end
+            self._resume_tick = function()
+                tick()
+                screen_mod.invalidate()
+            end
             self._tick = ez.system.set_interval(math.floor(1000/30),
-                function()
-                    tick()
-                    screen_mod.invalidate()
-                end)
+                self._resume_tick)
         end
 
         return ui.vbox({ gap = 0, bg = "BG" }, {
@@ -647,12 +649,27 @@ function Game:build(_state)
     return { type = "tetris_view" }
 end
 
-function Game:on_enter()
+function Game:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress and restart the tick on_leave
+    -- paused.
+    if resumed then
+        if game_state ~= "menu" and not self._tick and self._resume_tick then
+            self._tick = ez.system.set_interval(math.floor(1000/30),
+                self._resume_tick)
+        end
+        return
+    end
     -- engine.highscores caches per-key lists internally; no explicit
     -- load call needed here.
     game_state = "menu"
     status_text = ""
     math.randomseed(ez.system.millis())
+end
+
+-- Pause while covered: pieces must not keep falling under a dialog.
+function Game:on_leave()
+    if self._tick then ez.system.cancel_timer(self._tick); self._tick = nil end
 end
 
 function Game:on_exit()

@@ -11,7 +11,10 @@ local S = { title = "Push to talk", update_ms = 30 }
 
 local function clean(s) return (s or ""):gsub("[^\32-\126]", "?"):sub(1, 32) end
 
-function S:on_enter()
+function S:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     self._sub = ez.bus.subscribe("ptt/state", function() self:set_state({}) end)
 end
 

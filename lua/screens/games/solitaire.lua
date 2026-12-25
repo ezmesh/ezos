@@ -665,12 +665,25 @@ function Solitaire:build(state)
     return { type = "solitaire_view" }
 end
 
-function Solitaire:on_enter()
+function Solitaire:on_enter(resumed)
+    -- resumed = true after an overlay is popped: keep the deal in play.
+    -- The subscription below lives until on_exit.
+    if resumed then return end
     new_game()
     -- One subscription on tap is enough: solitaire doesn't need a
     -- long-press distinction, taps on the same / different locations
     -- already encode select-then-place / draw-from-stock / cancel.
-    self._sub_tap = ez.bus.subscribe("touch/tap", on_tap)
+    -- Gate on blocked(): the bus also delivers taps to this screen while
+    -- a dialog or menu sheet covers it (issue #456).
+    local me = self
+    local ti = require("ezui.touch_input")
+    local function gated(fn)
+        return function(topic, data)
+            if ti.blocked(me) then return end
+            fn(topic, data)
+        end
+    end
+    self._sub_tap = ez.bus.subscribe("touch/tap", gated(on_tap))
 end
 
 function Solitaire:on_exit()

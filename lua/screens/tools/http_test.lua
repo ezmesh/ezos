@@ -149,7 +149,10 @@ function Screen:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, rows)
 end
 
-function Screen:on_enter()
+function Screen:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     self._redraw = ez.system.set_interval(500, function()
         screen_mod.invalidate()
     end)

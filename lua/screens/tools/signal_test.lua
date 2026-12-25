@@ -433,7 +433,10 @@ function Screen:build(state)
     })
 end
 
-function Screen:on_enter()
+function Screen:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     -- Install the responder + DM hook only while the screen is open. The
     -- peer must also have this screen open (or at least have the service
     -- started) for pings to come back. No background traffic otherwise.

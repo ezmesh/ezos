@@ -268,7 +268,10 @@ local function on_touch_move(_, _data)
     if r then cursor_r, cursor_c = r, c end
 end
 
-function Minesweeper:on_enter()
+function Minesweeper:on_enter(resumed)
+    -- resumed = true after an overlay is popped: keep the board in play.
+    -- The subscriptions below live until on_exit.
+    if resumed then return end
     init_grid()
     -- Touch / mouse input. touch/tap = reveal, touch/long_press = flag.
     -- Both events are synthesised by ezui.touch_input regardless of
@@ -276,9 +279,19 @@ function Minesweeper:on_enter()
     -- handlers work either way. The third subscription pulls the
     -- cell highlight along under the mouse cursor so F flags
     -- whatever's hovered.
-    self._sub_tap  = ez.bus.subscribe("touch/tap",        on_tap)
-    self._sub_long = ez.bus.subscribe("touch/long_press", on_long_press)
-    self._sub_move = ez.bus.subscribe("touch/move",       on_touch_move)
+    -- Gate on blocked(): the bus also delivers taps to this screen while
+    -- a dialog or menu sheet covers it (issue #456).
+    local me = self
+    local ti = require("ezui.touch_input")
+    local function gated(fn)
+        return function(topic, data)
+            if ti.blocked(me) then return end
+            fn(topic, data)
+        end
+    end
+    self._sub_tap  = ez.bus.subscribe("touch/tap",        gated(on_tap))
+    self._sub_long = ez.bus.subscribe("touch/long_press", gated(on_long_press))
+    self._sub_move = ez.bus.subscribe("touch/move",       gated(on_touch_move))
 end
 
 function Minesweeper:on_exit()

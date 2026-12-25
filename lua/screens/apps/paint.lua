@@ -1134,7 +1134,9 @@ function Paint:_install_touch_handlers()
     -- touch in the canvas must not draw either.
     local touch_input = require("ezui.touch_input")
     local function suppressed()
-        return touch_input.is_locked() or touch_input.is_wake_event()
+        -- blocked() also covers "not the top screen": a tap on a menu
+        -- sheet over Paint must not paint underneath (issue #456).
+        return touch_input.blocked(me)
     end
     table.insert(self._touch_subs, ez.bus.subscribe("touch/down",
         function(_, data)

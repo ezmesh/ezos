@@ -182,7 +182,7 @@ function Logs.initial_state()
     }
 end
 
-function Logs:on_enter()
+function Logs:on_enter(resumed)
     self._view = self._view or { type = "log_view", grow = 1 }
     -- The on_key handler on the node delegates back here; cache the
     -- screen reference on the node so it can call _scroll_by without
@@ -190,9 +190,14 @@ function Logs:on_enter()
     self._view._screen = self
     self:_refresh()
     local me = self
-    self._timer = ez.system.set_interval(POLL_MS, function()
-        me:_refresh()
-    end)
+    -- The poll timer is stopped in on_leave and restarted here on every
+    -- show; the touch subscriptions are made once and live until on_exit.
+    if not self._timer then
+        self._timer = ez.system.set_interval(POLL_MS, function()
+            me:_refresh()
+        end)
+    end
+    if self._touch_subs then return end
 
     -- Touch drag: convert vertical finger motion within the log
     -- viewport into line-count scrolls. We bus-subscribe rather
@@ -206,7 +211,7 @@ function Logs:on_enter()
         function(_, d)
             if type(d) ~= "table" then return end
             local ti = require("ezui.touch_input")
-            if ti.is_locked() or ti.is_wake_event() then return end
+            if ti.blocked(me) then return end
             local v = me._view
             if not v._x then return end  -- not laid out yet
             -- Reject touches that started in the title bar so back-
@@ -224,7 +229,7 @@ function Logs:on_enter()
     table.insert(self._touch_subs, ez.bus.subscribe("touch/move",
         function(_, d)
             local ti = require("ezui.touch_input")
-            if ti.is_locked() or ti.is_wake_event() then return end
+            if ti.blocked(me) then return end
             if not drag or type(d) ~= "table" then return end
             local dy_px    = d.y - drag.start_y
             local dy_lines = -math.floor(dy_px / drag.row_h)
@@ -255,6 +260,14 @@ function Logs:on_enter()
             -- the old anchor. Clearing is unconditional and cheap.
             drag = nil
         end))
+end
+
+-- Stop polling the log file while another screen is on top.
+function Logs:on_leave()
+    if self._timer then
+        ez.system.cancel_timer(self._timer)
+        self._timer = nil
+    end
 end
 
 function Logs:on_exit()
