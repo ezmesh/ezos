@@ -151,9 +151,7 @@ function Radio:build(state)
     -- them to the radio immediately and persists them for the next boot.
     -- "Custom" is only a display state: it is shown when the saved values
     -- match no preset, and choosing it changes nothing.
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Preset", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Preset")
 
     do
         local labels = {}
@@ -162,7 +160,7 @@ function Radio:build(state)
         end
         labels[#labels + 1] = "Custom"
         state.radio_idx = preset_dropdown_index()
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        content[#content + 1] = ui.setting_row(
             ui.dropdown(labels, {
                 value = state.radio_idx,
                 on_change = function(idx)
@@ -177,31 +175,25 @@ function Radio:build(state)
         )
     end
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "Suggested settings from the official MeshCore tool. All " ..
-            "nodes in your mesh must use the same frequency, bandwidth, " ..
-            "SF and CR. Picking one re-tunes the radio immediately and " ..
-            "persists across reboots; check which one your local " ..
-            "community uses.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "Suggested settings from the official MeshCore tool. All " ..
+        "nodes in your mesh must use the same frequency, bandwidth, " ..
+        "SF and CR. Picking one re-tunes the radio immediately and " ..
+        "persists across reboots; check which one your local " ..
+        "community uses.")
 
     -- Section: MeshCore parameters. Persisted by services/radio_params
     -- (radio_bw, radio_sf, radio_cr, path_hash, region) and re-applied
     -- at boot. Every node in a mesh must share BW / SF / CR.
     local rp = radio_params.get()
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("MeshCore settings", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("MeshCore settings")
     local function picker(label, values, fmt, field, current)
         local labels, idx = {}, 1
         for i, v in ipairs(values) do
             labels[i] = label .. ": " .. fmt(v)
             if v == current then idx = i end
         end
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        content[#content + 1] = ui.setting_row(
             ui.dropdown(labels, {
                 value = idx,
                 on_change = function(i)
@@ -240,28 +232,22 @@ function Radio:build(state)
             end)
         end,
     })
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "Path hash: bytes per hop in paths this node starts. " ..
-            "Region: floods are tagged with this scope; repeaters only " ..
-            "forward regions they carry. Channels can override it.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "Path hash: bytes per hop in paths this node starts. " ..
+        "Region: floods are tagged with this scope; repeaters only " ..
+        "forward regions they carry. Channels can override it.")
 
     -- Section: Air protocol. The SX1262 is single-tuner, so this is a
     -- hard switch -- while Meshtastic is selected the device cannot see
     -- MeshCore traffic and vice versa. Frequency is preserved.
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Protocol", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Protocol")
 
     do
         local profile_labels = {}
         for _, p in ipairs(PROFILE_PRESETS) do
             profile_labels[#profile_labels + 1] = p.label
         end
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        content[#content + 1] = ui.setting_row(
             ui.dropdown(profile_labels, {
                 value = state.profile_idx,
                 on_change = function(idx)
@@ -282,29 +268,23 @@ function Radio:build(state)
         )
     end
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "MeshCore is the native ezOS protocol. Meshtastic moves " ..
-            "the radio to a Meshtastic mesh (Tools > Meshtastic shows " ..
-            "its messages and nodes). MeshCore messages are neither " ..
-            "received nor sent until you switch back.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "MeshCore is the native ezOS protocol. Meshtastic moves " ..
+        "the radio to a Meshtastic mesh (Tools > Meshtastic shows " ..
+        "its messages and nodes). MeshCore messages are neither " ..
+        "received nor sent until you switch back.")
 
     -- Section: TX queue spacing. Persisted under tx_throttle_ms; the
     -- onboarding wizard uses the same key so a value picked there shows
     -- up here on first boot.
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("TX queue spacing", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("TX queue spacing")
 
     do
         local tx_labels = {}
         for _, p in ipairs(TX_THROTTLE_PRESETS) do
             tx_labels[#tx_labels + 1] = p.label
         end
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        content[#content + 1] = ui.setting_row(
             ui.dropdown(tx_labels, {
                 value = state.tx_idx,
                 on_change = function(idx)
@@ -322,21 +302,15 @@ function Radio:build(state)
         )
     end
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "Minimum gap between queued transmissions. Faster = more " ..
-            "responsive but heavier on the channel; politer settings " ..
-            "leave more air-time for neighbours.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "Minimum gap between queued transmissions. Faster = more " ..
+        "responsive but heavier on the channel; politer settings " ..
+        "leave more air-time for neighbours.")
 
     -- Section: Auto-advert toggle + interval picker
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Auto-advert", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Auto-advert")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.setting_row(
         ui.toggle("Enabled", state.enabled, {
             on_change = function(val)
                 state.enabled = val
@@ -354,7 +328,7 @@ function Radio:build(state)
     for _, p in ipairs(INTERVAL_PRESETS) do
         options[#options + 1] = p.label
     end
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.setting_row(
         ui.dropdown(options, {
             value = state.preset_idx,
             on_change = function(idx)
@@ -366,20 +340,16 @@ function Radio:build(state)
         })
     )
 
-    content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(
-            "Current: " .. interval_label(state.enabled
-                and INTERVAL_PRESETS[state.preset_idx].ms or 0),
-            { color = "TEXT_MUTED", font = "ark10" }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "Current: " .. interval_label(state.enabled
+        and INTERVAL_PRESETS[state.preset_idx].ms or 0))
 
     -- On-air timestamp source for adverts, DMs, channel messages and REQ
     -- tags. Pref mesh_time, applied at boot by lua/boot.lua. Both modes
     -- rise strictly across reboots; see src/mesh/wire_clock.h.
     do
         local mode = ez.storage.get_pref("mesh_time", "clock")
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        content[#content + 1] = ui.setting_row(
             ui.dropdown({ "Mesh time: Clock", "Mesh time: Counter only" }, {
                 value = mode == "counter" and 2 or 1,
                 on_change = function(idx)
@@ -394,14 +364,10 @@ function Radio:build(state)
                 end,
             })
         )
-        content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-            ui.text_widget(
-                "Timestamp on adverts and messages. Clock uses the real " ..
-                "time once it is set (GPS, WiFi). Counter only ignores " ..
-                "the clock; pick it if this device's time is often wrong.",
-                { wrap = true, color = "TEXT_MUTED", font = "ark10" }
-            )
-        )
+        content[#content + 1] = ui.setting_help(
+            "Timestamp on adverts and messages. Clock uses the real " ..
+            "time once it is set (GPS, WiFi). Counter only ignores " ..
+            "the clock; pick it if this device's time is often wrong.")
     end
 
     content[#content + 1] = ui.list_item({
@@ -411,9 +377,7 @@ function Radio:build(state)
     })
 
     -- Section: one-shot
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Manual", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Manual")
 
     content[#content + 1] = ui.list_item({
         title = "Send advert now",
@@ -427,22 +391,14 @@ function Radio:build(state)
     })
 
     if state.last_action then
-        content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
-            ui.text_widget(state.last_action, {
-                color = "TEXT_SEC", font = "ark10",
-            })
-        )
+        content[#content + 1] = ui.setting_status(state.last_action, "TEXT_SEC")
     end
 
     -- Section: explanation
-    content[#content + 1] = ui.padding({ 12, 8, 8, 8 },
-        ui.text_widget(
-            "Adverts announce this node to the mesh. Disabled by default " ..
-            "to keep a fresh device silent; enable to let neighbours " ..
-            "discover you automatically.",
-            { color = "TEXT_MUTED", font = "ark10", wrap = true }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "Adverts announce this node to the mesh. Disabled by default " ..
+        "to keep a fresh device silent; enable to let neighbours " ..
+        "discover you automatically.")
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Radio", { back = true }),

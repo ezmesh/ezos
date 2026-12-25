@@ -73,11 +73,9 @@ function GPS:build(state)
     local content = {}
 
     -- Section: Power
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Power", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Power")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.setting_row(
         ui.dropdown(MODE_LABELS, {
             label = "GPS",
             value = state.mode_index,
@@ -88,20 +86,15 @@ function GPS:build(state)
         })
     )
 
-    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-        ui.text_widget(
-            "On demand: the receiver runs only while the map, navigation, a "
-            .. "track, live location, SOS or a clock sync needs it, and sleeps "
-            .. "30 s after. Off: the map hides your position and screens see no fix.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-    )
+    content[#content + 1] = ui.setting_help(
+        "On demand: the receiver runs only while the map, navigation, a "
+        .. "track, live location, SOS or a clock sync needs it, and sleeps "
+        .. "30 s after. Off: the map hides your position and screens see no fix.")
 
     -- Section: Clock sync
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Clock sync", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Clock sync")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.setting_row(
         ui.dropdown(SYNC_LABELS, {
             label = "Mode",
             value = state.sync_index,
@@ -112,12 +105,9 @@ function GPS:build(state)
         })
     )
 
-    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-        ui.text_widget(
-            "At boot: sync once on first fix after boot. Hourly: re-sync every hour. "
-            .. "The GPS clock is satellite-accurate, useful when no NTP server is available.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-    )
+    content[#content + 1] = ui.setting_help(
+        "At boot: sync once on first fix after boot. Hourly: re-sync every hour. "
+        .. "The GPS clock is satellite-accurate, useful when no NTP server is available.")
 
     -- Section: Chip + constellations
     --
@@ -128,105 +118,72 @@ function GPS:build(state)
     -- reports back. The chip gates which constellations are even
     -- shown — the MIA-M10Q's capability table doesn't list GLONASS,
     -- so its row never appears.
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Chip", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Chip")
     if state.chip == nil then
-        content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-            ui.text_widget("Detecting...", { font = "ark12", color = "TEXT_MUTED" })
-        )
+        content[#content + 1] = ui.setting_help("Detecting...")
     elseif state.chip.unsupported then
-        content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-            ui.text_widget("No UBX response (L76K variant?)",
-                { font = "ark12", color = "TEXT_MUTED" })
-        )
+        content[#content + 1] = ui.setting_help("No UBX response (L76K variant?)")
     else
         local caps = state.chip.capabilities or {}
-        content[#content + 1] = ui.padding({ 2, 8, 0, 8 },
-            ui.text_widget(string.format("%s  (hw %s)",
-                caps.name or "Unknown",
-                state.chip.hw or "?"),
-                { font = "ark12", color = "TEXT_SEC" })
-        )
-        content[#content + 1] = ui.padding({ 0, 8, 2, 8 },
-            ui.text_widget(state.chip.sw or "",
-                { font = "ark10", color = "TEXT_MUTED" })
-        )
+        content[#content + 1] = ui.setting_status(
+            string.format("%s  (hw %s)",
+            caps.name or "Unknown",
+            state.chip.hw or "?"), "TEXT_SEC")
+        content[#content + 1] = ui.setting_help(state.chip.sw or "")
         if caps.unknown then
-            content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-                ui.text_widget(
-                    "Unknown chip -- toggles below are best-effort. "
-                    .. "If a toggle won't stick, the chip doesn't support that signal.",
-                    { wrap = true, font = "ark10", color = "WARNING" })
-            )
+            content[#content + 1] = ui.setting_status(
+                "Unknown chip -- toggles below are best-effort. "
+                .. "If a toggle won't stick, the chip doesn't support that signal.", "WARNING")
         end
 
         -- Per-constellation toggles
         if state.constellations and caps.constellations then
-            content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-                ui.text_widget("Constellations", { color = "ACCENT", font = "ark12" })
-            )
+            content[#content + 1] = ui.section("Constellations")
             for _, c in ipairs(caps.constellations) do
                 local cur = state.constellations[c.id]
                 if c.locked then
                     -- Render locked rows as text instead of an
                     -- interactive toggle so the user can't bump them.
-                    content[#content + 1] = ui.padding({ 2, 8, 0, 8 },
-                        ui.text_widget(
-                            string.format("%s -- always on", c.label),
-                            { font = "ark12", color = "TEXT" })
-                    )
+                    content[#content + 1] = ui.setting_status(string.format("%s -- always on", c.label), "TEXT")
                 else
-                    content[#content + 1] = ui.padding({ 2, 8, 0, 8 },
-                        ui.toggle(c.label, cur and true or false, {
-                            on_change = function(val)
-                                -- Optimistically flip the UI; if
-                                -- VALSET NAKs we revert and surface
-                                -- a transient error message.
-                                state.constellations[c.id] = val
-                                state.toggle_error = nil
-                                self:set_state({})
-                                spawn(function()
-                                    local ok = gps_svc.write_constellation(c.id, val)
-                                    if not ok then
-                                        state.constellations[c.id] = not val
-                                        state.toggle_error = c.label
-                                            .. ": chip rejected change"
-                                        self:set_state({})
-                                    end
-                                end)
-                            end,
-                        })
-                    )
+                    content[#content + 1] = ui.setting_row(ui.toggle(c.label, cur and true or false, {
+                        on_change = function(val)
+                            -- Optimistically flip the UI; if
+                            -- VALSET NAKs we revert and surface
+                            -- a transient error message.
+                            state.constellations[c.id] = val
+                            state.toggle_error = nil
+                            self:set_state({})
+                            spawn(function()
+                                local ok = gps_svc.write_constellation(c.id, val)
+                                if not ok then
+                                    state.constellations[c.id] = not val
+                                    state.toggle_error = c.label
+                                        .. ": chip rejected change"
+                                    self:set_state({})
+                                end
+                            end)
+                        end,
+                    }))
                 end
                 if c.hint then
-                    content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-                        ui.text_widget(c.hint,
-                            { wrap = true, font = "ark10", color = "TEXT_MUTED" })
-                    )
+                    content[#content + 1] = ui.setting_help(c.hint)
                 end
             end
             if state.toggle_error then
-                content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-                    ui.text_widget(state.toggle_error,
-                        { wrap = true, font = "ark12", color = "WARNING" })
-                )
+                content[#content + 1] = ui.setting_status(state.toggle_error, "WARNING")
             end
         end
     end
 
     -- Section: Status (live)
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Status", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Status")
 
     local info = gps_svc.demand_info()
     if info then
-        content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-            ui.text_widget(string.format("Receiver: %s  |  used by: %s",
-                info.state, #info.holds > 0 and table.concat(info.holds, " ") or "-"),
-                { wrap = true, font = "ark12", color = "TEXT_SEC" })
-        )
+        content[#content + 1] = ui.setting_status(
+            string.format("Receiver: %s  |  used by: %s",
+            info.state, #info.holds > 0 and table.concat(info.holds, " ") or "-"), "TEXT_SEC")
     end
 
     local loc = ez.gps.get_location()
@@ -240,16 +197,10 @@ function GPS:build(state)
     else
         fix_line = "Fix: none"
     end
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.text_widget(fix_line, { font = "ark12", color = "TEXT_SEC" })
-    )
+    content[#content + 1] = ui.setting_status(fix_line, "TEXT_SEC")
 
     if sats then
-        content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-            ui.text_widget(
-                string.format("Satellites: %d  |  HDOP: %.1f", sats.count or 0, sats.hdop or 99.9),
-                { font = "ark12", color = "TEXT_SEC" })
-        )
+        content[#content + 1] = ui.setting_status(string.format("Satellites: %d  |  HDOP: %.1f", sats.count or 0, sats.hdop or 99.9), "TEXT_SEC")
     end
 
     -- Raw UART + parser diagnostics. Paired with a short hint line so
@@ -257,12 +208,10 @@ function GPS:build(state)
     local stats = ez.gps.get_stats and ez.gps.get_stats()
     if stats then
         local function stat_line(text)
-            return ui.padding({ 1, 8, 0, 8 },
-                ui.text_widget(text, { font = "ark12", color = "TEXT_SEC" }))
+            return ui.setting_status(text, "TEXT_SEC")
         end
         local function hint_line(text)
-            return ui.padding({ 0, 8, 3, 8 },
-                ui.text_widget(text, { font = "ark10", color = "TEXT_MUTED" }))
+            return ui.setting_help(text)
         end
 
         local last_rx
@@ -324,9 +273,7 @@ function GPS:build(state)
 
     -- Section: Track recording. The recorder is started/stopped from
     -- the Map screen; this panel only configures the sampling rule.
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Track recording", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Track recording")
 
     local track_prefs = gps_track.get_prefs()
     local INTERVAL_LABELS = { "1 s", "2 s", "5 s", "10 s", "30 s" }
@@ -339,7 +286,7 @@ function GPS:build(state)
         return 1
     end
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.setting_row(
         ui.dropdown(INTERVAL_LABELS, {
             label    = "Min interval",
             value    = index_for(INTERVAL_VALUES, track_prefs.min_interval_s),
@@ -349,7 +296,7 @@ function GPS:build(state)
         })
     )
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.setting_row(
         ui.dropdown(DISTANCE_LABELS, {
             label    = "Min distance",
             value    = index_for(DISTANCE_VALUES, track_prefs.min_distance_m),
@@ -359,14 +306,11 @@ function GPS:build(state)
         })
     )
 
-    content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(
-            "A point is recorded only when BOTH thresholds clear. "
-            .. "Tighter rules grow the file faster; looser rules can "
-            .. "lose corners on a winding track. Start/stop via Map "
-            .. "-> Alt+M.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-    )
+    content[#content + 1] = ui.setting_help(
+        "A point is recorded only when BOTH thresholds clear. "
+        .. "Tighter rules grow the file faster; looser rules can "
+        .. "lose corners on a winding track. Start/stop via Map "
+        .. "-> Alt+M.")
 
     content[#content + 1] = ui.list_item({
         title = "Sync clock now",
