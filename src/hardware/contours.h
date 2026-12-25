@@ -38,6 +38,13 @@ enum Style : uint8_t { Lines = 0, Terraces = 1, Ripple = 2, Dither = 3, kStyleCo
 void render(uint16_t* dst, uint16_t phase, const uint8_t* rowFloor, uint8_t fade,
             Style style = Lines);
 
+// render() for a framebuffer of any size. The field is baked at
+// kContourW x kContourH; at that size this is render(). Other sizes (the
+// simulator's --size) render into a scratch buffer and tile it, so a
+// larger panel repeats the field and a smaller one shows its top-left.
+void renderInto(uint16_t* dst, int dstW, int dstH, uint16_t phase,
+                const uint8_t* rowFloor, uint8_t fade, Style style = Lines);
+
 // Style names as used by the wall_style pref ("lines", "terraces",
 // "ripple", "dither"). styleFromName returns Lines for unknown names.
 const char* styleName(Style s);

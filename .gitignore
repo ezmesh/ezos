@@ -88,3 +88,9 @@ managed_components/
 # Local flash usage report (tools/size/size_report.py); CI keeps the
 # baseline on the rolling-test release instead of in git.
 /docs/size/
+
+# Simulator build outputs and default state directory
+tools/sim/build/
+tools/sim/web/dist/
+tools/sim/sim-data/
+sim-data/
