@@ -14,23 +14,37 @@ local function rgb(r, g, b) return ez.display.rgb(r, g, b) end
 -- Card dimensions
 local CARD_W = 28
 local CARD_H = 36
-local FACEDOWN_STEP = 6   -- vertical pixels shown per face-down card in tableau
-local FACEUP_STEP = 14    -- vertical pixels shown per face-up card in tableau
+-- Preferred vertical pixels shown per covered card in a tableau column.
+-- col_steps() shrinks them per column when a long column would run
+-- past the bottom edge of the panel.
+local FACEDOWN_STEP = 6
+local FACEUP_STEP = 14
+
+-- Horizontal layout. The playfield is at most 320 px wide (the T-Deck
+-- layout) and is centred on wider panels, with plain felt either side;
+-- PLAY_X is its left edge. On narrower panels the tableau columns get
+-- narrower (never below CARD_W + 4) and the foundations move left so
+-- the fourth one still ends 4 px inside the playfield.
+local SCREEN_W, SCREEN_H = theme.SCREEN_W, theme.SCREEN_H
+local PLAY_W = math.min(SCREEN_W, 320)
+local PLAY_X = floor((SCREEN_W - PLAY_W) / 2)
 
 -- Layout positions for the top row
-local STOCK_X = 4
-local STOCK_Y = 2
-local WASTE_X = 36
-local WASTE_Y = 2
-local FOUND_START_X = 132  -- first foundation pile x
-local FOUND_Y = 2
 local FOUND_GAP = 32       -- spacing between foundation piles
+local STOCK_X = PLAY_X + 4
+local STOCK_Y = 2
+local WASTE_X = PLAY_X + 36
+local WASTE_Y = 2
+local FOUND_START_X = PLAY_X + math.min(132, PLAY_W - 4 - 3 * FOUND_GAP - CARD_W)
+local FOUND_Y = 2
 
 -- Tableau layout
 local TAB_Y = 46
 local TAB_COUNT = 7
-local TAB_COL_W = 40
-local TAB_START_X = floor((320 - TAB_COUNT * TAB_COL_W) / 2)
+local TAB_COL_W = math.max(CARD_W + 4, math.min(40, floor(PLAY_W / TAB_COUNT)))
+local TAB_START_X = PLAY_X + floor((PLAY_W - TAB_COUNT * TAB_COL_W) / 2)
+-- Lowest y a tableau card may reach: 2 px above the bottom edge.
+local TAB_BOTTOM = SCREEN_H - 2
 
 -- Suit definitions: 1=hearts, 2=diamonds, 3=clubs, 4=spades
 local SUIT_RED = { true, true, false, false }
@@ -386,6 +400,34 @@ local function do_action()
     end
 end
 
+-- Steps (face-down, face-up) for tableau column idx. A column of nd
+-- covered face-down and nu covered face-up cards is TAB_Y + nd*down +
+-- nu*up + CARD_H tall. When the preferred steps would pass TAB_BOTTOM,
+-- the face-up step shrinks first but stays >= 10 px (the rank stays
+-- readable), then the face-down step down to 2 px, and only then the
+-- face-up step below 10 px (minimum 3 px), so the column always ends
+-- on screen.
+local function col_steps(idx)
+    local col = tableau[idx]
+    local nd, nu = 0, 0
+    for i = 1, #col - 1 do
+        if col[i].face_up then nu = nu + 1 else nd = nd + 1 end
+    end
+    local avail = TAB_BOTTOM - TAB_Y - CARD_H
+    local down, up = FACEDOWN_STEP, FACEUP_STEP
+    if nd * down + nu * up <= avail then return down, up end
+    if nu > 0 then
+        up = math.min(FACEUP_STEP, math.max(10, floor((avail - nd * down) / nu)))
+    end
+    if nd * down + nu * up > avail and nd > 0 then
+        down = math.min(FACEDOWN_STEP, math.max(2, floor((avail - nu * up) / nd)))
+    end
+    if nd * down + nu * up > avail and nu > 0 then
+        up = math.max(3, floor((avail - nd * down) / nu))
+    end
+    return down, up
+end
+
 -- Get the screen position of a location (for cursor drawing)
 local function get_location_rect(loc)
     local lt, idx = parse_location(loc)
@@ -402,12 +444,13 @@ local function get_location_rect(loc)
             return x, TAB_Y, CARD_W, CARD_H
         end
         -- Cursor goes on the topmost card
+        local down, up = col_steps(idx)
         local y = TAB_Y
         for i = 1, #col - 1 do
             if col[i].face_up then
-                y = y + FACEUP_STEP
+                y = y + up
             else
-                y = y + FACEDOWN_STEP
+                y = y + down
             end
         end
         return x, y, CARD_W, CARD_H
@@ -487,10 +530,10 @@ end
 -- Register the custom drawing node for the solitaire board
 if not node_mod.handler("solitaire_view") then
     node_mod.register("solitaire_view", {
-        measure = function(n, max_w, max_h) return 320, 240 end,
+        measure = function(n, max_w, max_h) return SCREEN_W, SCREEN_H end,
         draw = function(n, d, x, y, w, h)
             -- Fill background with green felt
-            d.fill_rect(x, y, 320, 240, CLR_BG)
+            d.fill_rect(x, y, SCREEN_W, SCREEN_H, CLR_BG)
 
             -- === Top row: Stock, Waste, Foundations ===
 
@@ -543,6 +586,7 @@ if not node_mod.handler("solitaire_view") then
                     draw_empty_pile(d, tx, y + TAB_Y)
                 else
                     local cy = y + TAB_Y
+                    local down_step, up_step = col_steps(col)
                     for ci = 1, #t do
                         local card = t[ci]
                         local is_last = (ci == #t)
@@ -554,14 +598,14 @@ if not node_mod.handler("solitaire_view") then
                                 draw_card_face(d, card, tx, cy, sel)
                             else
                                 -- Draw partial card (only top portion visible)
-                                -- Clip to FACEUP_STEP height by drawing only the top part
-                                d.fill_rect(tx, cy, CARD_W, FACEUP_STEP, CLR_CARD_FACE)
+                                -- Clip to the face-up step of this column by drawing only the top part
+                                d.fill_rect(tx, cy, CARD_W, up_step, CLR_CARD_FACE)
                                 if sel then
-                                    d.draw_rect(tx, cy, CARD_W, FACEUP_STEP, CLR_SELECT)
+                                    d.draw_rect(tx, cy, CARD_W, up_step, CLR_SELECT)
                                 else
                                     d.draw_hline(tx, cy, CARD_W, rgb(80, 80, 80))
-                                    d.fill_rect(tx, cy, 1, FACEUP_STEP, rgb(80, 80, 80))
-                                    d.fill_rect(tx + CARD_W - 1, cy, 1, FACEUP_STEP, rgb(80, 80, 80))
+                                    d.fill_rect(tx, cy, 1, up_step, rgb(80, 80, 80))
+                                    d.fill_rect(tx + CARD_W - 1, cy, 1, up_step, rgb(80, 80, 80))
                                 end
                                 theme.set_font("ark10")
                                 local rank_str = RANK_CHARS[card.rank]
@@ -569,18 +613,18 @@ if not node_mod.handler("solitaire_view") then
                                 d.draw_text(tx + 2, cy + 2, rank_str, tc)
                                 draw_suit(d, card.suit, tx + 2 + theme.text_width(rank_str) + 1, cy + 2, 7, tc)
                             end
-                            cy = cy + (is_last and 0 or FACEUP_STEP)
+                            cy = cy + (is_last and 0 or up_step)
                         else
                             if is_last then
                                 draw_card_back(d, tx, cy)
                             else
                                 -- Face-down partial: just show the top edge
-                                d.fill_rect(tx, cy, CARD_W, FACEDOWN_STEP, CLR_CARD_BACK)
+                                d.fill_rect(tx, cy, CARD_W, down_step, CLR_CARD_BACK)
                                 d.draw_hline(tx, cy, CARD_W, rgb(30, 30, 120))
-                                d.fill_rect(tx, cy, 1, FACEDOWN_STEP, rgb(30, 30, 120))
-                                d.fill_rect(tx + CARD_W - 1, cy, 1, FACEDOWN_STEP, rgb(30, 30, 120))
+                                d.fill_rect(tx, cy, 1, down_step, rgb(30, 30, 120))
+                                d.fill_rect(tx + CARD_W - 1, cy, 1, down_step, rgb(30, 30, 120))
                             end
-                            cy = cy + (is_last and 0 or FACEDOWN_STEP)
+                            cy = cy + (is_last and 0 or down_step)
                         end
                     end
                 end
@@ -605,7 +649,7 @@ if not node_mod.handler("solitaire_view") then
                 theme.set_font("small")
                 local win_msg = "YOU WIN!"
                 local ww = theme.text_width(win_msg)
-                d.draw_text(x + floor((320 - ww) / 2), by - theme.font_height() - 4, win_msg, CLR_WIN)
+                d.draw_text(x + floor((SCREEN_W - ww) / 2), by - theme.font_height() - 4, win_msg, CLR_WIN)
             elseif selection then
                 game_hints.draw(d, x, y, w, h,
                     { { "enter", "place" }, { "back", "cancel" } })
@@ -634,7 +678,7 @@ local function location_at(sx, sy)
         end
     end
     -- Tableau row. Each column is TAB_COL_W wide; cards stack
-    -- downward by FACEDOWN_STEP / FACEUP_STEP, so a touch anywhere
+    -- downward by the col_steps() offsets, so a touch anywhere
     -- below TAB_Y in the column counts as "select that column" --
     -- the column's top card (for the cursor / do_action) is what
     -- gets manipulated regardless of which exact card was hit.

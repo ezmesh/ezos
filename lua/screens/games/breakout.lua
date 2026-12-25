@@ -19,15 +19,19 @@ local Breakout = { title = "Breakout", fixed_text = true, fullscreen = true,
 -- Geometry
 -- ---------------------------------------------------------------------------
 
-local SCREEN_W   = 320
-local SCREEN_H   = 240
-local HUD_H      = 20
+-- Panel size comes from the theme (320x240 on the T-Deck). The HUD strip
+-- matches the Normal-size top bar height; games always use Normal text.
+local SCREEN_W   = theme.SCREEN_W
+local SCREEN_H   = theme.SCREEN_H
+local HUD_H      = theme.METRICS.normal.TOP_H
 
 local PLAYFIELD_TOP    = HUD_H
 local PLAYFIELD_BOTTOM = SCREEN_H
 local PLAYFIELD_H      = PLAYFIELD_BOTTOM - PLAYFIELD_TOP
 
-local PADDLE_W   = 44
+-- Paddle is 44 px wide at 320 px and scales with the panel width on
+-- narrower panels (never wider than 44, so wide panels stay as hard).
+local PADDLE_W   = math.min(44, SCREEN_W * 44 // 320)
 local PADDLE_H   = 4
 local PADDLE_Y   = SCREEN_H - 15
 local PADDLE_SPEED = 9
@@ -36,9 +40,16 @@ local BALL_SIZE  = 4
 local BALL_BASE_SPEED = 2.2  -- magnitude; components derived from angle
 
 local BRICK_COLS = 10
-local BRICK_W    = 30
-local BRICK_H    = 10
 local BRICK_GAP  = 2
+-- Brick width: 30 px when ten columns fit (318 px plus a 1 px margin each
+-- side, which is the 320 px layout); narrower panels shrink the bricks so
+-- the ten level columns still span the panel. Wider panels keep 30 px and
+-- centre the wall.
+local BRICK_W    = math.min(30, (SCREEN_W - 2 - (BRICK_COLS - 1) * BRICK_GAP) // BRICK_COLS)
+-- Brick height: 10 px on 240 px tall panels, scaled with the panel height
+-- on shorter ones (min 4 px, still taller than one ball half-step) so the
+-- 7-row levels leave room above the paddle.
+local BRICK_H    = math.max(4, math.min(10, SCREEN_H * 10 // 240))
 local BRICK_AREA_X = (SCREEN_W - (BRICK_COLS * BRICK_W + (BRICK_COLS - 1) * BRICK_GAP)) // 2
 local BRICK_AREA_Y = PLAYFIELD_TOP + 6
 
@@ -422,6 +433,8 @@ if not node_mod.handler("breakout_view") then
                 local fh = theme.font_height()
                 local base_y = PLAYFIELD_TOP + PLAYFIELD_H // 2 + 40
                 for i, line in ipairs(rows) do
+                    -- Skip rows that would fall off the bottom of short panels.
+                    if base_y + i * (fh + 2) > SCREEN_H then break end
                     local lw = theme.text_width(line)
                     d.draw_text((SCREEN_W - lw) // 2,
                         base_y + (i - 1) * (fh + 2), line, HUD_DIM)

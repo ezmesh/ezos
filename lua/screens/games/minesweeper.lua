@@ -9,9 +9,19 @@ local dl = require("ezui.dl")
 local Minesweeper = { title = "Minesweeper", fixed_text = true, fullscreen = true }
 
 -- Game constants
-local COLS, ROWS = 16, 10
-local MINES = 25
+-- Board sizing: the cell stays 18 px (the digit and flag glyphs are
+-- drawn for that size) and the panel decides how many rows and columns
+-- fit. The board starts GRID_Y px down (title row) and must end above
+-- the hint bar with 4 px to spare; 16 px of side margin is kept on each
+-- side. On 320x240 this gives the classic 16x10 board. Mine density is
+-- held at the 320x240 ratio of 25 mines per 160 cells.
 local CELL = 18
+local GRID_Y = 24
+local SCREEN_W, SCREEN_H = theme.SCREEN_W, theme.SCREEN_H
+local HINT_H = theme.METRICS.normal.HINT_H
+local COLS = math.max(6, math.floor((SCREEN_W - 32) / CELL))
+local ROWS = math.max(4, math.floor((SCREEN_H - GRID_Y - HINT_H - 4) / CELL))
+local MINES = math.max(5, math.floor(25 * COLS * ROWS / 160 + 0.5))
 local grid = {}      -- grid[r][c] = { mine=bool, revealed=bool, flagged=bool, count=int }
 local cursor_r, cursor_c = 1, 1
 local game_over = false
@@ -100,16 +110,16 @@ end
 -- Register custom drawing handler for the minesweeper board
 if not node_mod.handler("minesweeper_view") then
     node_mod.register("minesweeper_view", {
-        measure = function(n, max_w, max_h) return 320, 240 end,
+        measure = function(n, max_w, max_h) return SCREEN_W, SCREEN_H end,
         draw = function(n, d, x, y, w, h)
             local floor = math.floor
-            d.fill_rect(x, y, 320, 240, rgb(40, 40, 50))
+            d.fill_rect(x, y, SCREEN_W, SCREEN_H, rgb(40, 40, 50))
 
             -- Title bar text changes based on game state
             theme.set_font("small")
             local title = game_won and "YOU WIN!" or (game_over and "GAME OVER" or "Minesweeper")
             local title_c = game_won and rgb(50, 220, 50) or (game_over and rgb(220, 50, 50) or rgb(220, 220, 220))
-            d.draw_text(x + floor((320 - theme.text_width(title)) / 2), y + 4, title, title_c)
+            d.draw_text(x + floor((SCREEN_W - theme.text_width(title)) / 2), y + 4, title, title_c)
 
             -- Remaining mines counter (mines minus flags placed)
             theme.set_font("ark10")
@@ -122,8 +132,8 @@ if not node_mod.handler("minesweeper_view") then
             d.draw_text(x + 4, y + 6, (MINES - flags) .. " mines", rgb(180, 180, 180))
 
             -- Grid origin, centered horizontally below the title bar
-            local gx = x + floor((320 - COLS * CELL) / 2)
-            local gy = y + 24
+            local gx = x + floor((SCREEN_W - COLS * CELL) / 2)
+            local gy = y + GRID_Y
 
             -- Colors for neighbor count digits 1-8
             local num_colors = {
@@ -195,10 +205,10 @@ if not node_mod.handler("minesweeper_view") then
 
             -- Hint bar on the bottom edge (the grid ends above it).
             if not game_over then
-                dl.draw_bottom_hints(d, x, y, 320, 240, { { "enter", "reveal" },
+                dl.draw_bottom_hints(d, x, y, SCREEN_W, SCREEN_H, { { "enter", "reveal" },
                     { "f", "flag" }, { "m", "mouse" }, { "r", "new" }, { "back", "quit" } })
             else
-                dl.draw_bottom_hints(d, x, y, 320, 240,
+                dl.draw_bottom_hints(d, x, y, SCREEN_W, SCREEN_H,
                     { { "r", "new game" }, { "back", "quit" } })
             end
         end,
@@ -214,8 +224,8 @@ end
 -- CELL stride used in the draw call so the touch and the visual stay
 -- in sync if either ever moves.
 local function cell_at(sx, sy)
-    local gx = math.floor((320 - COLS * CELL) / 2)
-    local gy = 24
+    local gx = math.floor((SCREEN_W - COLS * CELL) / 2)
+    local gy = GRID_Y
     if sx < gx or sy < gy then return nil end
     local c = math.floor((sx - gx) / CELL) + 1
     local r = math.floor((sy - gy) / CELL) + 1

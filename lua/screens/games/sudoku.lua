@@ -9,18 +9,36 @@ local dl = require("ezui.dl")
 
 local Sudoku = { title = "Sudoku", fixed_text = true, fullscreen = true }
 
-local CELL = 22
-local GRID_X = 61  -- (320 - 9*22) / 2
--- Grid top: below the title, and low enough that the grid (9 * CELL)
--- ends above the 16 px hint bar on the bottom edge.
+-- Board sizing. The grid starts GRID_Y px down (below the title) and
+-- must end 4 px above the hint bar. Each side of the grid keeps
+-- SIDE_RESERVE px for the touch digit strip. CELL is the largest size
+-- up to 22 px that satisfies both, so 320x240 keeps its 22 px cells
+-- (grid 198 px, left edge at x = 61) and smaller panels shrink the
+-- grid. The grid is centred horizontally; the leftover is background.
+local SCREEN_W, SCREEN_H = theme.SCREEN_W, theme.SCREEN_H
 local GRID_Y = 22
+local SIDE_RESERVE = 61
+local CELL = math.max(8, math.min(22,
+    math.floor((SCREEN_H - GRID_Y - theme.METRICS.normal.HINT_H - 4) / 9),
+    math.floor((SCREEN_W - 2 * SIDE_RESERVE) / 9)))
+local GRID_X = math.floor((SCREEN_W - 9 * CELL) / 2)
+-- Digits use the "small" font while cells are big enough for it and
+-- drop to "tiny" on shrunken grids; DIGIT_DY is the 4 px top inset of
+-- the 22 px cell scaled to the actual cell.
+local DIGIT_FONT = CELL >= 18 and "small" or "tiny"
+local DIGIT_DY = math.floor(4 * CELL / 22)
 
 -- Touch digit strip (issue #548): two columns of five keys in the side
 -- margins beside the grid, 1-5 on the left and 6-9 plus Clear on the
 -- right, so a cell can be filled by touch without opening the menu.
--- KEY_STEP * 5 fits the grid's 198 px height starting at GRID_Y.
-local KEY_W, KEY_H, KEY_STEP = 44, 34, 40
-local KEY_LEFT_X, KEY_RIGHT_X = 8, 268
+-- The keys sit 9 px outside the grid edges; five KEY_STEPs span the
+-- grid height plus 2 px (40 px steps at the 22 px cell), and each key
+-- leaves a 6 px gap to the next.
+local KEY_W = math.min(44, SIDE_RESERVE - 17)
+local KEY_STEP = math.floor((9 * CELL + 2) / 5)
+local KEY_H = KEY_STEP - 6
+local KEY_LEFT_X = GRID_X - 9 - KEY_W
+local KEY_RIGHT_X = GRID_X + 9 * CELL + 9
 local KEY_Y = GRID_Y + 2
 
 -- Returns the strip key at slot i (1..10): x, y and the character it
@@ -176,16 +194,16 @@ end
 -- Register custom drawing handler for the Sudoku board
 if not node_mod.handler("sudoku_view") then
     node_mod.register("sudoku_view", {
-        measure = function(n, max_w, max_h) return 320, 240 end,
+        measure = function(n, max_w, max_h) return SCREEN_W, SCREEN_H end,
         draw = function(n, d, x, y, w, h)
             local floor = math.floor
-            d.fill_rect(x, y, 320, 240, rgb(25, 25, 35))
+            d.fill_rect(x, y, SCREEN_W, SCREEN_H, rgb(25, 25, 35))
 
             -- Title bar
             theme.set_font("small")
             local title = solved and "SOLVED!" or "Sudoku"
             local tc = solved and rgb(50, 220, 50) or rgb(220, 220, 220)
-            d.draw_text(x + floor((320 - theme.text_width(title)) / 2), y + 4, title, tc)
+            d.draw_text(x + floor((SCREEN_W - theme.text_width(title)) / 2), y + 4, title, tc)
 
             local gx = x + GRID_X
             local gy = y + GRID_Y
@@ -211,7 +229,7 @@ if not node_mod.handler("sudoku_view") then
 
                     -- Draw the number if the cell is not empty
                     if board[r][c] ~= 0 then
-                        theme.set_font("small")
+                        theme.set_font(DIGIT_FONT)
                         local txt = tostring(board[r][c])
                         local tw = theme.text_width(txt)
                         local nc
@@ -222,7 +240,7 @@ if not node_mod.handler("sudoku_view") then
                         else
                             nc = rgb(100, 160, 255)
                         end
-                        d.draw_text(cx + floor((CELL - tw) / 2), cy + 4, txt, nc)
+                        d.draw_text(cx + floor((CELL - tw) / 2), cy + DIGIT_DY, txt, nc)
                     end
                 end
             end
@@ -267,10 +285,10 @@ if not node_mod.handler("sudoku_view") then
 
             -- Hint bar on the bottom edge (the grid ends above it).
             if solved then
-                dl.draw_bottom_hints(d, x, y, 320, 240,
+                dl.draw_bottom_hints(d, x, y, SCREEN_W, SCREEN_H,
                     { { "r", "new puzzle", "new" }, { "back", "quit" } })
             else
-                dl.draw_bottom_hints(d, x, y, 320, 240, { { "1-9", "place" },
+                dl.draw_bottom_hints(d, x, y, SCREEN_W, SCREEN_H, { { "1-9", "place" },
                     { "0", "clear" }, { "r", "new" }, { "back", "quit" } })
             end
         end,
