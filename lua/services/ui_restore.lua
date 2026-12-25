@@ -133,15 +133,90 @@ function M.encode(v, max_bytes)
     return s
 end
 
---- Decode a literal produced by encode(). Runs in an empty environment,
---- so the text can only build tables.
+-- Data-only parser for exactly what enc() writes: %q strings, integers,
+-- %.17g numbers, true/false and {[k]=v,...} tables. No code is compiled
+-- or run, so a damaged or hand-edited state file can only fail to parse.
+local ESCAPES = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t",
+                  v = "\v", ["\\"] = "\\", ['"'] = '"', ["'"] = "'", ["\n"] = "\n" }
+
+local function parse_string(s, i)
+    -- s:sub(i, i) == '"'
+    local out = {}
+    i = i + 1
+    while true do
+        local j = s:find('[\\"]', i)
+        if not j then return nil end
+        out[#out + 1] = s:sub(i, j - 1)
+        if s:sub(j, j) == '"' then return table.concat(out), j + 1 end
+        local c = s:sub(j + 1, j + 1)
+        if ESCAPES[c] then
+            out[#out + 1] = ESCAPES[c]
+            i = j + 2
+        elseif c == "\r" then
+            out[#out + 1] = "\n"
+            i = j + 2
+            if s:sub(i, i) == "\n" then i = i + 1 end
+        elseif c:match("%d") then
+            local digits = s:match("^%d%d?%d?", j + 1)
+            local n = tonumber(digits)
+            if n > 255 then return nil end
+            out[#out + 1] = string.char(n)
+            i = j + 1 + #digits
+        elseif c == "x" then
+            local hex = s:match("^%x%x", j + 2)
+            if not hex then return nil end
+            out[#out + 1] = string.char(tonumber(hex, 16))
+            i = j + 4
+        else
+            return nil
+        end
+    end
+end
+
+local parse_value
+
+local function parse_table(s, i, depth)
+    if depth > 7 then return nil end
+    local t = {}
+    i = i + 1
+    while true do
+        local c = s:sub(i, i)
+        if c == "}" then return t, i + 1 end
+        if c ~= "[" then return nil end
+        local k, v
+        k, i = parse_value(s, i + 1, depth + 1)
+        if k == nil or (type(k) ~= "string" and type(k) ~= "number") then return nil end
+        if s:sub(i, i + 1) ~= "]=" then return nil end
+        v, i = parse_value(s, i + 2, depth + 1)
+        if v == nil then return nil end
+        t[k] = v
+        if s:sub(i, i) ~= "," then return nil end
+        i = i + 1
+    end
+end
+
+parse_value = function(s, i, depth)
+    local c = s:sub(i, i)
+    if c == '"' then return parse_string(s, i) end
+    if c == "{" then return parse_table(s, i, depth) end
+    if s:sub(i, i + 3) == "true" then return true, i + 4 end
+    if s:sub(i, i + 4) == "false" then return false, i + 5 end
+    local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", i)
+    if num and num ~= "" and num ~= "-" then
+        local v = math.tointeger(tonumber(num)) or tonumber(num)
+        if v == nil then return nil end
+        return v, i + #num
+    end
+    return nil
+end
+
+--- Decode a literal produced by encode(). Parses data only; returns nil
+--- for anything encode() would not have written.
 --- @function decode(s)
 function M.decode(s)
     if type(s) ~= "string" or s == "" then return nil end
-    local fn = load("return " .. s, "=ui_state", "t", {})
-    if not fn then return nil end
-    local ok, v = pcall(fn)
-    if not ok then return nil end
+    local ok, v, nxt = pcall(parse_value, s, 1, 0)
+    if not ok or v == nil or nxt ~= #s + 1 then return nil end
     return v
 end
 
