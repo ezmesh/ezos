@@ -60,7 +60,7 @@ function Store:_refresh()
         if me._closed then return end
         if not ok then
             me:set_state({ loading = false,
-                error = "WiFi not connected. Connect in Settings -> Wi-Fi, then Refresh." })
+                error = "Wi-Fi not connected. Connect in Settings -> Wi-Fi, then Refresh." })
             return
         end
         spawn(function()
@@ -279,7 +279,7 @@ function Store:build(state)
         items[#items + 1] = heading(state.phase or "Working")
         items[#items + 1] = body(state.busy)
         items[#items + 1] = ui.padding({ 4, 14, 4, 14 }, ui.progress(state.progress or 0))
-        items[#items + 1] = muted("Keep WiFi in range until the install finishes.")
+        items[#items + 1] = muted("Keep Wi-Fi in range until the install finishes.")
     elseif state.loading then
         items[#items + 1] = body("Loading the " .. state.channel .. " store...")
     elseif state.error then

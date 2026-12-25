@@ -29,8 +29,8 @@ function Sound:build(state)
     }))
 
     content[#content + 1] = ui.setting_help(
-        "Taps, toggles, and screen transitions play SND01 samples " ..
-        "(Yasuhiro Tsuchiya / snd.dev - see About).")
+        "Short sounds for taps, toggles and screen changes " ..
+        "(SND01 sound pack, credits in About).")
 
     content[#content + 1] = ui.section("Notifications")
 

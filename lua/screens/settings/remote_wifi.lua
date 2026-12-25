@@ -69,7 +69,8 @@ local function note(text)
 end
 
 local function status_line(st)
-    if not st.enabled then return "Off" end
+    -- The toggle already shows "off"; nothing to add then.
+    if not st.enabled then return nil end
     local s = "Listening on " .. st.ip .. ":" .. st.port
     if st.client then s = s .. " | connected: " .. st.client_ip end
     local left = math.floor((st.idle_left_s or 0) / 60)
@@ -81,13 +82,14 @@ function RemoteWifi:build(state)
     local c = {}
 
     c[#c + 1] = ui.padding({ 4, 6, 2, 6 },
-        ui.toggle("Remote control over WiFi", st.enabled, {
+        ui.toggle("Remote control over Wi-Fi", st.enabled, {
             on_change = function(val)
                 local ok, err = rw.set_enabled(val)
                 self:_refresh({ message = (not ok) and ("Not started: " .. tostring(err)) or nil })
             end,
         }))
-    c[#c + 1] = note(status_line(st))
+    local status = status_line(st)
+    if status then c[#c + 1] = note(status) end
     if state.message then c[#c + 1] = note(state.message) end
     c[#c + 1] = note("Lets a paired computer on this network run the remote "
         .. "tool (screenshots, keys, Lua, files). Always off after a reboot. "

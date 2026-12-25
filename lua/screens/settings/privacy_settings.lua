@@ -44,10 +44,8 @@ function Privacy:build(state)
     }))
 
     content[#content + 1] = ui.setting_help(
-        "When on, opening a DM conversation tells the sender "
-        .. "their message was read. Default off -- some people "
-        .. "don't want their reading habits broadcast. "
-        .. "Per-contact overrides aren't here yet.")
+        "When on, opening a conversation tells the sender "
+        .. "their message was read. Off by default.")
 
     content[#content + 1] = ui.setting_row(ui.toggle("Restore screens after a crash",
         ez.storage.get_pref("ui_restore", "1") ~= "0", {
@@ -60,19 +58,18 @@ function Privacy:build(state)
     content[#content + 1] = ui.setting_help(
         "After a crash, reopen the screens you had open, with "
         .. "unsent drafts. After a power cut the Desktop offers "
-        .. "a Resume card. Drafts stay in RAM only, never in flash.")
+        .. "a Resume card. Drafts are kept in memory only, never saved.")
 
     content[#content + 1] = ui.section("Delivery acks")
 
     content[#content + 1] = ui.setting_help(
-        "DMs use MeshCore's protocol-level ACK to confirm "
-        .. "delivery; that is always on. The square on your sent "
-        .. "bubble turns accent once the ACK lands, or amber "
-        .. "(unconfirmed) if none arrives in time.")
+        "The recipient's device always confirms delivery. The "
+        .. "square on your sent message turns accent when it is "
+        .. "delivered, or amber if no confirmation arrives in time.")
 
     local sel = 3
     for i, v in ipairs(LATE_DAYS) do if v == state.late_days then sel = i end end
-    content[#content + 1] = ui.setting_status("Accept late ACKs for", "TEXT")
+    content[#content + 1] = ui.setting_status("Accept late confirmations for", "TEXT")
     content[#content + 1] = ui.setting_row(ui.dropdown(LATE_LABELS, {
         value = sel,
         on_change = function(idx)
@@ -82,8 +79,8 @@ function Privacy:build(state)
         end,
     }))
     content[#content + 1] = ui.setting_help(
-        "An unconfirmed message still turns delivered if its ACK "
-        .. "arrives later, e.g. when the recipient collects it "
+        "An unconfirmed message still turns delivered if its "
+        .. "confirmation arrives later, e.g. when the recipient collects it "
         .. "from a home node's mailbox.")
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
