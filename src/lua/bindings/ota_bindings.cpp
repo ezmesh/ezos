@@ -556,7 +556,11 @@ void key_handler_complete(AsyncWebServerRequest* req) {
                 "{\"ok\":false,\"error\":\"empty char\"}");
             return;
         }
-        keyboard->injectEvent(KeyEvent::fromChar(s[0], shift, ctrl, alt, fn));
+        if (!keyboard->injectEvent(KeyEvent::fromChar(s[0], shift, ctrl, alt, fn))) {
+            req->send(503, "application/json",
+                "{\"ok\":false,\"error\":\"key queue full\"}");
+            return;
+        }
         req->send(200, "application/json", "{\"ok\":true}");
         return;
     }
@@ -579,7 +583,11 @@ void key_handler_complete(AsyncWebServerRequest* req) {
                 "{\"ok\":false,\"error\":\"unknown special key\"}");
             return;
         }
-        keyboard->injectEvent(KeyEvent::fromSpecial(key, shift, ctrl, alt, fn));
+        if (!keyboard->injectEvent(KeyEvent::fromSpecial(key, shift, ctrl, alt, fn))) {
+            req->send(503, "application/json",
+                "{\"ok\":false,\"error\":\"key queue full\"}");
+            return;
+        }
         req->send(200, "application/json", "{\"ok\":true}");
         return;
     }

@@ -170,12 +170,16 @@ just makes the text harder to read.
 
 **Commit descriptions are a partial exception.** They appear on-device in
 the What's New screen (`lua/screens/settings/whats_new.lua`), which runs
-them through `ascii_safe()`. That helper maps the common typographic
-characters (em-dash, en-dash, ellipsis, curly quotes, bullet, middle dot)
-to ASCII and keeps emoji that have a glyph (see "Emoji" below) -- but any
-other non-ASCII byte (e.g. `→`, accented letters) is silently
-**stripped**, not boxed. Prefer ASCII in commit subjects so on-device
+them through `util.charset.display()`. That helper maps the common
+typographic characters (em-dash, en-dash, ellipsis, curly quotes, bullet,
+middle dot, arrows) to ASCII and keeps emoji that have a glyph (see
+"Emoji" below) -- but any other non-ASCII character (e.g. accented
+letters) becomes `?`. Prefer ASCII in commit subjects so on-device
 changelog entries don't lose characters.
+
+`util.charset` is the one display sanitiser: `display(s)` (keeps drawable
+emoji) and `ascii(s)` (pure ASCII). `util.chat_ascii.text` and the screen
+helpers call it rather than keeping their own mapping tables.
 
 Every on-device font is a 1-bit bitmap (no antialiasing). Word fonts are
 Ark Pixel 10/12/16 proportional (`ark10`/`ark12`/`ark16`; the legacy
@@ -1137,6 +1141,13 @@ custom views) need the `is_top` part of `blocked()`.
   bar (node name on the root screen, back chevron + title elsewhere), so
   `ui.title_bar` only renders when given `right` text. A single-line
   `text` node coloured `ACCENT` renders as a section label.
+- Body text and empty lists: `ui.paragraph(text, {color, font, wrap})`
+  is wrapped text inset `theme.SP.m` like list rows; a bare
+  `ui.text_widget` in a row list draws at x = 0 against the bezel.
+  Screens with nothing to list, or opened without the argument they
+  need, show `ui.empty_state{icon, title, body}` (pin `h` inside a
+  scroll, or `grow = 1` as a direct child), never "?" placeholders or a
+  blank frame. A def without `build()` renders "Nothing to show".
 - Pixel icons: 16x16 1-bit (plus a 24x24 set for the Desktop dock tiles:
   `lua/ezui/pixel_icons24.lua` from `tools/icons/pixel_icons24.json`, same
   generator; draw with `dl.icon24(d, name, x, y, color)` or
@@ -1438,8 +1449,11 @@ harness), pairing with `--pair`, host key `~/.config/ezremote/key.json`
 
 libFuzzer + ASan/UBSan harnesses build the pure parsing code on the host:
 `mesh/packet.cpp`, `mesh/advert_data.cpp`, `mesh/node_store_codec.cpp`,
-`remote/request_parser.h`, `util/rle.cpp`, `util/emoji_text.cpp`, and the `ez.crypto`,
-`ez.compression` and JSON bindings inside the real Lua VM. Code that a
+`mesh/datagram.cpp`, `mesh/meshtastic_wire.cpp`, `remote/request_parser.h`,
+`remote/wifi_proto.*`, `util/rle.cpp`, `util/emoji_text.cpp`, and the
+`ez.crypto`, `ez.compression` and JSON bindings inside the real Lua VM
+(one `tools/fuzz/fuzz_<target>.cpp` each; seeds come from
+`tools/fuzz/generate_seeds.py`). Code that a
 harness covers must stay free of hardware headers; when adding a parser,
 put it in its own file like those. `make -C tools/fuzz && tools/fuzz/run.sh 60`
 runs everything; CI (`.github/workflows/fuzz.yml`) does the same on PRs that
@@ -1477,7 +1491,9 @@ Built today: `timer_bindings.cpp` (`ez.system.set_timer` / `set_interval`
 / `cancel_timer`, `defer()`, `processLuaTimers`), `bus_bindings.cpp`,
 `prefs_bindings.cpp` (`ez.storage.*_pref*`), `mesh_codec_bindings.cpp`
 (`ez.mesh.req_*` / `resp_*` / `caps_*`), `companion_bindings.cpp`,
-`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`. The
+`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`,
+`spam_bindings.cpp`, plus `lua_protect.cpp`, `mesh/datagram.cpp`,
+`mesh/companion_proto.cpp` and `remote/lua_result_json.cpp`. The
 rest of `system`, `storage` and `mesh`, and every binding that needs a
 display, radio or filesystem, is only reachable from
 `tools/remote/tests/` on a device.
@@ -2629,7 +2645,7 @@ are later phases of #206.
   file (`ez.compression.inflate` cap), 256 entries, paths
   `[A-Za-z0-9_.-]` segments, max 4 deep, no `..`/hidden segments.
 - Manifest: `id` (`[a-z0-9_]`, <= 12 chars so `pk_<id>` NVS keys fit
-  15), `name` / `summary` (printable ASCII, rejected otherwise),
+  15; `inbox` and `store` are reserved, they name service directories), `name` / `summary` (printable ASCII, rejected otherwise),
   `version` (semver), `api`, optional `min_firmware`, `category`
   (menu tab id; unknown -> Apps), `entry` (listed `.lua` returning a
   screen def), `icon` (pixel icon name, see `ICON_ALIAS`), `permissions`
@@ -2642,7 +2658,7 @@ are later phases of #206.
   512 KB (or `opts.location = "sd"`). The stored `manifest.json` /
   `manifest.sig` are kept byte for byte for later re-export.
 - Registry: `/fs/pkg/index.json` (file, not NVS), written via
-  `.tmp` + rename. Bus `packages/changed` on install/uninstall.
+  `.tmp` + rename. Records failing a shape check on load are dropped. Bus `packages/changed` on install/uninstall.
 - Trust: store key `kStoreSigningPubkey` (`src/store_pubkey.cpp`,
   Lua `ez.crypto.store_pubkey()`, fallback copy
   `M.STORE_PUBKEY_HEX` in `services/packages.lua`; a separate keypair

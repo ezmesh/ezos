@@ -246,13 +246,14 @@ LUA_FUNCTION(l_crypto_random_bytes) {
 // result is uniformly distributed across the inclusive range. Use for
 // any id / nonce / dedup value where math.random's weak seeding could
 // hand a peer a guessable token. min and max must both be non-negative
-// 64-bit values with min <= max.
+// integers with min <= max. Lua integers are 32-bit in this build
+// (LUA_32BITS), so max is at most 0x7FFFFFFF.
 // @param min Lower bound (inclusive)
 // @param max Upper bound (inclusive)
 // @return Random integer in [min, max], or nil + error on invalid args
 // @example
 // local xfer_id = ez.crypto.random_int(1, 0x7FFFFFFF)
-// local seq    = ez.crypto.random_int(0, 0xFFFFFFFF)
+// local seq    = ez.crypto.random_int(0, 0xFFFF)
 // @end
 LUA_FUNCTION(l_crypto_random_int) {
     LUA_CHECK_ARGC(L, 2);
@@ -263,9 +264,8 @@ LUA_FUNCTION(l_crypto_random_int) {
         lua_pushstring(L, "min must be >= 0 and <= max");
         return 2;
     }
-    // Unsigned range so we can express up to 2^63 - 1 without sign
-    // surprises. Lua 5.4 integers are 64 bits in our build (LUA_32BITS=1
-    // for luac, but the runtime is 64-bit-aware), so lo/hi already fit.
+    // Compute the range in uint64 so hi - lo + 1 cannot overflow. Lua
+    // integers are 32-bit here (LUA_32BITS), so lo/hi fit in int32.
     uint64_t range = (uint64_t)(hi - lo) + 1ULL;
     if (range == 0ULL) {
         // hi - lo overflowed: caller asked for the entire uint64 space.

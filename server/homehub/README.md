@@ -177,7 +177,10 @@ The Stats tab (Alt+5) shows:
   above `chatty_per_hour` flagged, and the senders with the most
   messages. A home node reports a node at most once per 5 minutes, so
   12 an hour is the most this can show. An ADVERT heard by two home
-  nodes counts once.
+  nodes counts once. The rate is taken over the part of the window the
+  observing home nodes were sending stats (`log stats on`; a node
+  without stats counts from its first report in the window), shown as
+  "Over"; under 1 h observed shows "not enough data".
 - **Noise floor** per home node: noise (range and average), packets,
   duty cycle against the limit and totals, over 6 hours to a year.
   The same panel appears under the home node in the Homes tab.

@@ -851,6 +851,11 @@ function screen.create(screen_def, initial_state)
         local old_tree = self._tree
         if self._def.build then
             self._tree = self._def.build(self, self._state)
+        elseif not self._tree then
+            -- A module without build() pushed as a screen (a helper, or a
+            -- def missing its builder) would otherwise draw an empty frame.
+            self._tree = { type = "empty_state", icon = "info",
+                title = "Nothing to show", body = "Press Back to return." }
         end
         if self._tree then
             -- Carry over widget-internal state (scroll offset, dropdown
@@ -1373,8 +1378,6 @@ local function handle_key_event(key)
         end
         screen.last_pop_time = now
         screen.pop()
-    elseif result == "exit" then
-        while #screen.stack > 0 do screen.pop() end
     elseif result == "handled" then
         screen.dirty = true
     end

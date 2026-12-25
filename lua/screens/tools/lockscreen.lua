@@ -11,7 +11,7 @@
 local ui   = require("ezui")
 local lock = require("services.lockscreen")
 
-local Lockscreen = { title = "Locked", no_restore = true, no_back = true }
+local Lockscreen = { title = "Screen lock", no_restore = true, no_back = true }
 
 function Lockscreen.initial_state()
     return {
@@ -23,9 +23,11 @@ function Lockscreen.initial_state()
     }
 end
 
+-- PIN progress: one "*" per typed digit, padded with "_" up to the
+-- 4-digit minimum so the field reads as a PIN entry even when empty.
 local function dot_string(len)
-    if len <= 0 then return "" end
-    return string.rep("*", len)
+    local slots = math.max(4, len)
+    return (string.rep("* ", len) .. string.rep("_ ", slots - len)):sub(1, -2)
 end
 
 function Lockscreen:_update_cooldown_label()
@@ -65,9 +67,9 @@ function Lockscreen:build(state)
 
     -- Lock tile, then the prompt, in the empty-state style.
     items[#items + 1] = ui.empty_state({
-        icon = "lock", title = "Locked",
-        body = mode == "pin" and "Enter your PIN to continue"
-            or "Enter your passphrase to continue",
+        icon = "lock", title = "Screen lock",
+        body = mode == "pin" and "Enter your screen lock PIN"
+            or "Enter your screen lock passphrase",
     })
 
     if mode == "pin" then

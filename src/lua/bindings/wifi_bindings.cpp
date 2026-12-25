@@ -994,7 +994,7 @@ LUA_FUNCTION(l_wifi_tcp_serve_blob) {
 // side closes the connection (or max_bytes is reached, or the idle
 // timeout expires), returns the accumulated bytes. Used by the WiFi
 // file transfer to pull a file from the peer. Returns nil on any
-// failure (connect, idle timeout, overflow).
+// failure (connect, idle timeout, or more than max_bytes received).
 // @param ip Target IP address
 // @param port Target port
 // @param max_bytes Safety cap on received bytes (default 1048576 / 1 MB)
@@ -1034,14 +1034,21 @@ LUA_FUNCTION(l_wifi_tcp_fetch_blob) {
     uint32_t last_rx = millis();
 
     while (true) {
-        if (total >= max_bytes) {
-            Serial.printf("[WiFi] tcp_fetch_blob: max_bytes %u reached\n",
+        // Reading one byte past max_bytes tells an oversized blob apart
+        // from one of exactly max_bytes; an oversized blob is a failure,
+        // never a truncated success.
+        if (total > max_bytes) {
+            Serial.printf("[WiFi] tcp_fetch_blob: larger than max_bytes %u\n",
                 (unsigned)max_bytes);
-            break;
+            client.stop();
+            lua_pushnil(L);
+            return 1;
         }
         int avail = client.available();
         if (avail > 0) {
+            size_t room = max_bytes + 1 - total;
             int cap = (int)sizeof(rx);
+            if ((size_t)cap > room) cap = (int)room;
             int want = avail > cap ? cap : avail;
             int n = client.read(rx, want);
             if (n > 0) {

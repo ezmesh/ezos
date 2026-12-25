@@ -41,9 +41,7 @@ local ROLE_ROUTER   = 3
 -- sanitisation used elsewhere on ADVERT-derived names.
 local function ascii_safe(s)
     if type(s) ~= "string" or s == "" then return s end
-    return (require("util.charset").map_non_emoji(s, function(run)
-        return (run:gsub("[^\32-\126]", "?"))
-    end))
+    return require("util.charset").display(s)
 end
 
 -- Format the time-since-last-advert in a fixed-width-ish way so the

@@ -72,12 +72,16 @@ function S:build(state)
             })
         end
         if #rows == 0 then
-            rows[1] = ui.text_widget("No contacts. Add one first (Tools > Nearby).",
-                                     { wrap = true, color = "MUTED" })
+            return ui.vbox({ gap = 0, bg = "BG" }, {
+                ui.title_bar("Push to talk", { back = true }),
+                ui.empty_state({ icon = "mic", title = "No contacts yet",
+                    body = "Add one first in Tools > Nearby.", grow = 1 }),
+                ui.hint_bar({ { "back", "back" } }),
+            })
         end
         return ui.vbox({ gap = 0, bg = "BG" }, {
             ui.title_bar("Push to talk", { back = true }),
-            ui.text_widget("Pick a contact within Wi-Fi range", { color = "MUTED" }),
+            ui.paragraph("Pick a contact within Wi-Fi range", { color = "MUTED" }),
             ui.scroll({ grow = 1 }, ui.vbox({ gap = 2 }, rows)),
             ui.hint_bar({ { "enter", "open" }, { "back", "back" } }),
         })
@@ -90,10 +94,11 @@ function S:build(state)
     else big, color = "Not connected", "MUTED" end
     return ui.vbox({ gap = 6, bg = "BG" }, {
         ui.title_bar("Talk: " .. state.name, { back = true }),
-        ui.text_widget(big, { color = color, font = "large" }),
-        ui.text_widget(state.status or "", { color = "MUTED", wrap = true }),
-        ui.text_widget("Hold the mic key or Space to talk. Enter latches talk on/off.",
-                       { color = "MUTED", wrap = true, grow = 1 }),
+        ui.paragraph(big, { color = color, font = "large", wrap = false }),
+        ui.paragraph(state.status or "", { color = "MUTED" }),
+        ui.paragraph("Hold the mic key or Space to talk. Enter latches talk on/off.",
+                     { color = "MUTED" }),
+        ui.spacer(),
         ui.hint_bar({ { "space", "hold to talk" }, { "back", "back" } }),
     })
 end

@@ -44,6 +44,7 @@ ui.spinner     = widgets.spinner
 ui.slider      = widgets.slider
 ui.rich_text   = widgets.rich_text
 ui.section_label = widgets.section_label
+ui.paragraph   = widgets.paragraph
 ui.tabs        = widgets.tabs
 ui.counter     = widgets.counter
 ui.badge       = widgets.badge

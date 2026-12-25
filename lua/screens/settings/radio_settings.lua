@@ -48,9 +48,7 @@ local function profile_index_for(id)
     return 1
 end
 
--- Keep this list in sync with PRESETS in
--- lua/screens/onboarding/tx_throttle.lua so the two pickers tell the
--- same story. 200 ms is the firmware default. Values below 200 ms used
+-- TX queue spacing presets. 200 ms is the firmware default. Values below 200 ms used
 -- to be offered but were removed: a single packet at SF8/BW62.5 is ~1 s
 -- on air, so anything tighter starves neighbours and causes the
 -- receiver's FLOOD rebroadcast to clobber our follow-up TX. boot.lua

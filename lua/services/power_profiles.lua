@@ -46,7 +46,7 @@ M.PROFILES = {
     {
         id = "performance",
         name = "Performance",
-        desc = "Bright, fast and always awake. Shortest battery life.",
+        desc = "Bright and always awake. Shortest battery.",
         prefs = {
             screen_bright  = 230,
             ss_timeout     = 600,
@@ -65,7 +65,7 @@ M.PROFILES = {
     {
         id = "balanced",
         name = "Balanced",
-        desc = "Medium brightness, dims after 2 min, Wi-Fi off after 15 min.",
+        desc = "Dims after 2 min, Wi-Fi off after 15 min.",
         prefs = {
             screen_bright  = 140,
             ss_timeout     = 120,
@@ -84,7 +84,7 @@ M.PROFILES = {
     {
         id = "saver",
         name = "Battery saver",
-        desc = "Dim, still wallpaper, Wi-Fi off after 5 min. Longest life.",
+        desc = "Dim, Wi-Fi off after 5 min. Longest battery.",
         prefs = {
             screen_bright  = 90,
             ss_timeout     = 60,

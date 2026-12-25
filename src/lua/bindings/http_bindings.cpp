@@ -9,6 +9,7 @@
  * @lua ez.http
  */
 
+#include "json_codec.h"
 #include "../../util/deferred_handoff.h"
 #include "../../loop_pacer.h"
 #include "http_bindings.h"
@@ -255,6 +256,9 @@ static bool initModule() {
  * end)
  */
 static int l_fetch(lua_State* L) {
+    if (!lua_isyieldable(L)) {
+        return luaL_error(L, "ez.http requests must be called from a coroutine");
+    }
     if (!initModule()) {
         lua_pushnil(L);
         lua_pushstring(L, "HTTP module not initialized");
@@ -341,12 +345,26 @@ static int l_fetch(lua_State* L) {
         if (lua_isstring(L, -1)) {
             size_t bodyLen;
             const char* body = lua_tolstring(L, -1, &bodyLen);
-            if (bodyLen > 0 && bodyLen <= MAX_BODY_LEN) {
+            if (bodyLen > MAX_BODY_LEN) {
+                // Refuse instead of silently sending the request without
+                // its body.
+                lua_pop(L, 1);
+                free(preq);
+                lua_pushnil(L);
+                lua_pushstring(L, "request body too large (max 32 KB)");
+                return 2;
+            }
+            if (bodyLen > 0) {
                 req.body = (char*)malloc(bodyLen);
-                if (req.body) {
-                    memcpy(req.body, body, bodyLen);
-                    req.bodyLen = bodyLen;
+                if (!req.body) {
+                    lua_pop(L, 1);
+                    free(preq);
+                    lua_pushnil(L);
+                    lua_pushstring(L, "out of memory");
+                    return 2;
                 }
+                memcpy(req.body, body, bodyLen);
+                req.bodyLen = bodyLen;
             }
         }
         lua_pop(L, 1);
@@ -433,16 +451,12 @@ static int l_post(lua_State* L) {
     lua_setfield(L, -2, "Content-Type");
     lua_setfield(L, -2, "headers");
 
-    // Call fetch with url and options. Capture the top before the call
-    // so we can return only the values fetch pushed — using lua_gettop()
-    // directly would also return the original args still on the stack.
-    int top_before_call = lua_gettop(L);
-    lua_pushcfunction(L, l_fetch);
-    lua_pushstring(L, url);
-    lua_pushvalue(L, -3);  // options table
-    lua_call(L, 2, LUA_MULTRET);
-
-    return lua_gettop(L) - top_before_call;
+    // Rearrange the stack to (url, options) and tail into l_fetch in
+    // the same C frame. l_fetch yields the calling coroutine; calling it
+    // through lua_call would yield across a C call boundary and fail.
+    lua_replace(L, 2);
+    lua_settop(L, 2);
+    return l_fetch(L);
 }
 
 /**
@@ -450,7 +464,6 @@ static int l_post(lua_State* L) {
  * @brief POST a Lua table as JSON
  *
  * Encodes a Lua table to JSON and POSTs it with Content-Type: application/json.
- * Requires json_encode global function to be available.
  * Must be called from a coroutine.
  *
  * @param url string URL to request
@@ -472,25 +485,20 @@ static int l_post_json(lua_State* L) {
     const char* url = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TTABLE);
 
-    // Convert table to JSON using json_encode global
-    lua_getglobal(L, "json_encode");
-    if (!lua_isfunction(L, -1)) {
-        lua_pop(L, 1);
-        lua_pushnil(L);
-        lua_pushstring(L, "json_encode not available");
-        return 2;
-    }
+    // Encode with the same codec as ez.storage.json_encode.
+    lua_pushcfunction(L, luaJsonEncode);
     lua_pushvalue(L, 2);
     lua_call(L, 1, 1);
-
-    const char* jsonBody = lua_tostring(L, -1);
-    if (!jsonBody) {
+    if (!lua_isstring(L, -1)) {
         lua_pushnil(L);
         lua_pushstring(L, "Failed to encode JSON");
         return 2;
     }
 
-    // Call post with JSON content type
+    // Stack becomes (url, json, content_type) for l_post.
+    lua_replace(L, 2);
+    lua_settop(L, 2);
+    lua_pushstring(L, "application/json");
     return l_post(L);
 }
 

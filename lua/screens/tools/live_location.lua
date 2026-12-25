@@ -14,10 +14,11 @@ function Screen:build(state)
     local function item(title, subtitle, fn)
         rows[#rows+1] = ui.list_item({ title = title, subtitle = subtitle, on_press = fn })
     end
-    rows[#rows+1] = ui.text_widget(status.active and "Sharing ON" or "Sharing OFF", { color = status.active and "AMBER" or "TEXT" })
-    if state.error ~= "" then rows[#rows+1] = ui.text_widget(state.error, { color = "RED", wrap = true }) end
+    rows[#rows+1] = ui.paragraph(status.active and "Sharing is on" or "Sharing is off",
+        { color = status.active and "ACCENT" or "MUTED", wrap = false })
+    if state.error ~= "" then rows[#rows+1] = ui.paragraph(state.error, { color = "RED" }) end
     if status.active then
-        rows[#rows+1] = ui.text_widget(status.text .. " | " .. math.ceil(status.remaining/60) .. " min left", { wrap = true })
+        rows[#rows+1] = ui.paragraph(status.text .. " | " .. math.ceil(status.remaining/60) .. " min left")
         item("Stop sharing", "Stop now; in-flight packets may arrive", function() live.stop(); self:set_state({}) end)
     else
         item("Start sharing", "Confirm selected recipients first", function()
@@ -33,35 +34,46 @@ function Screen:build(state)
                 self:set_state({ error = ok and "" or err })
             end)
         end)
-        item("Send every " .. state.interval // 60 .. " min", "Select to cycle 1 / 5 / 15", function()
-            self:set_state({ interval = ({[60]=300, [300]=900, [900]=60})[state.interval] })
-        end)
-        item("Stop after " .. state.duration // 60 .. " min", "Select to cycle 15 / 60 / 240", function()
-            self:set_state({ duration = ({[900]=3600, [3600]=14400, [14400]=900})[state.duration] })
-        end)
-        item(state.distance == 0 and "Send even when not moving" or ("Only when moved " .. state.distance .. " m"), "Select to cycle 0 / 25 / 100 / 500", function()
-            self:set_state({ distance = ({[0]=25, [25]=100, [100]=500, [500]=0})[state.distance] })
-        end)
-        for _, c in ipairs(require("services.contacts").get_all()) do
-            item((state.selected[c.pub_key_hex] and "[x] " or "[ ] ") .. c.name:gsub("[^ -~]", "?"), "DM recipient (up to 8)", function()
-                state.selected[c.pub_key_hex] = not state.selected[c.pub_key_hex]
-                state.channel = nil; self:set_state({})
-            end)
-        end
-        for _, ch in ipairs(require("services.channels").get_list()) do
-            if not ch.is_public then
-                item((state.channel == ch.name and "[x] " or "[ ] ") .. ch.name:gsub("[^ -~]", "?"), "Private channel; replaces contact selection", function()
-                    state.channel = state.channel ~= ch.name and ch.name or nil
-                    self:set_state({ selected = {} })
-                end)
+        -- One-of-N settings are dropdowns whose option labels name the
+        -- setting, like the other settings screens.
+        local function choice(field, values, fmt)
+            local labels, cur = {}, 1
+            for i, v in ipairs(values) do
+                labels[i] = fmt(v)
+                if v == state[field] then cur = i end
             end
+            rows[#rows+1] = ui.padding({ 2, 6, 2, 6 }, ui.dropdown(labels, { value = cur,
+                on_change = function(idx) self:set_state({ [field] = values[idx] }) end }))
+        end
+        choice("interval", { 60, 300, 900 }, function(v) return "Send every " .. v // 60 .. " min" end)
+        choice("duration", { 900, 3600, 14400 }, function(v) return "Share for " .. v // 60 .. " min" end)
+        choice("distance", { 0, 25, 100, 500 }, function(v)
+            return v == 0 and "Send even when still" or ("Only after moving " .. v .. " m") end)
+        local all = require("services.contacts").get_all()
+        if #all > 0 then rows[#rows+1] = ui.section_label("Contacts (up to 8)") end
+        for _, c in ipairs(all) do
+            rows[#rows+1] = ui.toggle((c.name:gsub("[^ -~]", "?")), state.selected[c.pub_key_hex] == true, { on_change = function(v)
+                state.selected[c.pub_key_hex] = v or nil
+                state.channel = nil; self:set_state({})
+            end })
+        end
+        local private = {}
+        for _, ch in ipairs(require("services.channels").get_list()) do
+            if not ch.is_public then private[#private+1] = ch end
+        end
+        if #private > 0 then rows[#rows+1] = ui.section_label("Or a private channel") end
+        for _, ch in ipairs(private) do
+            rows[#rows+1] = ui.toggle((ch.name:gsub("[^ -~]", "?")), state.channel == ch.name, { on_change = function(v)
+                state.channel = v and ch.name or nil
+                self:set_state({ selected = {} })
+            end })
         end
     end
     rows[#rows+1] = ui.toggle("Accept incoming pins", live.accept_incoming(), { on_change = function(value)
         local ok = live.set_accept_incoming(value)
         self:set_state({ error = ok and "" or "Could not save privacy setting" })
     end })
-    rows[#rows+1] = ui.text_widget("Incoming never starts sharing. Survival pauses unless SOS is active. Private-channel pins identify a group member, not a verified person.", { wrap = true, color = "MUTED" })
+    rows[#rows+1] = ui.paragraph("Incoming never starts sharing. Survival pauses unless SOS is active. Private-channel pins identify a group member, not a verified person.", { color = "MUTED" })
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Live location", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 2 }, rows)),

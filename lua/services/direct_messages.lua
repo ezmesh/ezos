@@ -687,13 +687,14 @@ end
 -- recipient, the packet goes out as ROUTE_DIRECT with that path;
 -- otherwise FLOOD. Returns (ok, used_direct) so the caller can tag the
 -- pending-ack entry — stale cached paths are dropped on ACK timeout.
-local function build_and_queue_txt_msg(pub_key_hex, encrypted)
+-- `force_flood` ignores the cached return path, for the final retry.
+local function build_and_queue_txt_msg(pub_key_hex, encrypted, force_flood)
     local pub_key = hex_to_bytes(pub_key_hex)
     local dest_hash = pub_key:byte(1)
     local our_hash = ez.mesh.get_path_hash()
     local payload = string.char(dest_hash) .. string.char(our_hash) .. encrypted
 
-    local rp = return_paths[pub_key_hex]
+    local rp = not force_flood and return_paths[pub_key_hex] or nil
     local path = rp and rp.bytes
     -- An empty cached path means a direct neighbour: a zero-hop DIRECT,
     -- as upstream sends to a contact with out_path_len 0.
@@ -731,13 +732,14 @@ end
 --   used_direct — true if the packet went out via ROUTE_DIRECT using a
 --                 cached return path; the caller tags pending_acks so
 --                 an ACK timeout can drop the stale path.
-local function transmit(pub_key_hex, text, attempt, wire_ts, entry)
+-- `force_flood` sends FLOOD even when a return path is cached.
+local function transmit(pub_key_hex, text, attempt, wire_ts, entry, force_flood)
     local enc = get_enc_key(pub_key_hex)
     if not enc then return false end
     local inner = build_inner(text, attempt, wire_ts)
     local encrypted = encrypt_then_mac(enc.secret, enc.key, inner)
     if not encrypted then return false end
-    local ok, used_direct, hops, pkt_len = build_and_queue_txt_msg(pub_key_hex, encrypted)
+    local ok, used_direct, hops, pkt_len = build_and_queue_txt_msg(pub_key_hex, encrypted, force_flood)
     if not ok then return false end
     -- The ACK hash is keyed by OUR pubkey — the receiver will do the
     -- same hash with the same key (which it knows from our identity)
@@ -1317,17 +1319,24 @@ function dm.init()
                     local pending_wire_ts = pending.wire_ts
                     local entry = pending
                     local need_advert = not contacts_svc.is_known_by(pk)
+                    -- The last attempt floods when the earlier ones went
+                    -- DIRECT: a stale cached path would otherwise make
+                    -- every attempt fail the same way. The PATH_RETURN
+                    -- for a flooded DM re-learns the current path.
+                    local flood_last = att >= MAX_RETRIES and pending.used_direct
                     spawn(function()
                         if need_advert and auto_advert() then
                             wait_ms(POST_ADVERT_WAIT_MS)
                         end
-                        local ok, new_ack, direct, tmo = transmit(pk, txt, att, pending_wire_ts, entry)
+                        local ok, new_ack, direct, tmo = transmit(pk, txt, att, pending_wire_ts, entry, flood_last)
                         -- Time the ACK wait from the actual transmit,
                         -- after any advert gap.
                         entry.sent_at = ez.system.millis()
                         if ok and new_ack then
                             entry.expected_ack = new_ack
-                            entry.used_direct = direct
+                            -- Stays true after a flooded last attempt so a
+                            -- final timeout still evicts the stale path.
+                            entry.used_direct = direct or flood_last
                             entry.timeout_ms = tmo
                             remember_ack(entry.msg_ref, new_ack)
                         end

@@ -5,7 +5,7 @@ firmware. A package is a single `.ezpkg` file. Installed apps show up
 in the Menu next to the built-in ones, on the tab their package asks
 for (Games, Tools, ...; anything else goes to Apps).
 
-Open it from Menu -> System -> Apps.
+Open it from Menu -> Settings -> Apps.
 
 ## Installed apps
 

@@ -7,8 +7,8 @@ the same keys as the Nearby link, so only that contact can listen.
 
 ## Talk
 
-1. Both people open Communication -> Push to talk and pick each other from the
-   contact list. The other device must be a contact; use Communication -> Swap contacts (WiFi)
+1. Both people open Chat -> Push to talk and pick each other from the
+   contact list. The other device must be a contact; use Chat -> Swap contacts (WiFi)
    to swap contacts first.
 2. "Ready" means the link is up.
 3. Hold the mic key (bottom left, marked 0) or Space while you speak.

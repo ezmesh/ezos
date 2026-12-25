@@ -15,7 +15,7 @@ local lock          = require("services.identity_lock")
 local screen_mod    = require("ezui.screen")
 local Passphrase    = require("screens.onboarding.passphrase")
 
-local Security = { title = "Security" }
+local Security = { title = "Identity passphrase" }
 
 function Security.initial_state()
     return {
@@ -108,7 +108,7 @@ function Security:build(state)
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Security", { back = true }),
+        ui.title_bar("Identity passphrase", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })

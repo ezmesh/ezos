@@ -1,4 +1,4 @@
-# Settings -- Lockscreen
+# Settings -- Screen lock
 
 A session lock that sits between the screensaver and the desktop.
 While the device is locked, the keyboard, trackball, and touch are
@@ -14,7 +14,7 @@ input.
   5 6 7 8 9 0).
 - **Passphrase**. Any ASCII string. Use if you want a stronger
   secret than four digits, or to match the at-rest identity wrap
-  (Settings -- Security).
+  (Settings -- Identity passphrase).
 
 ## What gets locked
 
@@ -53,7 +53,7 @@ is not possible.
 
 - "Wipe on too many fails" is not implemented in v1.
 - The lockscreen does not encrypt anything at rest; the on-disk
-  data is unchanged. Combine with Settings -- Security to wrap the
+  data is unchanged. Combine with Settings -- Identity passphrase to wrap the
   identity key for at-rest protection.
 - Notifications still post and toast as usual under the lock; only
   the input path is gated.

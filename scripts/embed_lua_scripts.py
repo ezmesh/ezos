@@ -150,6 +150,34 @@ def strip_lua_source(source: str) -> str:
 # Bytecode compilation
 # ---------------------------------------------------------------------------
 
+def _luac_is_32bit(luac: str) -> bool:
+    """True when luac emits bytecode for 4-byte lua_Integer/lua_Number.
+
+    The firmware VM is built with LUA_32BITS; a stock 64-bit luac 5.4
+    also reports "5.4" but its chunks fail to load on the device. The
+    Lua 5.4 chunk header stores Instruction, lua_Integer and lua_Number
+    sizes at byte offsets 12, 13 and 14.
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, 'probe.lua')
+        out = os.path.join(tmp, 'probe.luac')
+        with open(src, 'w') as f:
+            f.write('return 1\n')
+        try:
+            subprocess.run([luac, '-s', '-o', out, src], check=True,
+                           capture_output=True, timeout=5)
+            with open(out, 'rb') as f:
+                header = f.read(15)
+        except (subprocess.SubprocessError, OSError):
+            return False
+    if len(header) < 15 or header[13] != 4 or header[14] != 4:
+        print(f"*** {luac} is not a LUA_32BITS build "
+              f"(lua_Integer {header[13] if len(header) > 13 else '?'} bytes)")
+        return False
+    return True
+
+
 def find_luac(project_root: Path) -> str:
     """Find the Lua 5.4 bytecode compiler (32-bit, matching ESP32 config).
 
@@ -168,7 +196,7 @@ def find_luac(project_root: Path) -> str:
     if local_luac.exists() and os.access(str(local_luac), os.X_OK):
         try:
             out = subprocess.run([str(local_luac), '-v'], capture_output=True, text=True, timeout=5)
-            if '5.4' in (out.stdout + out.stderr):
+            if '5.4' in (out.stdout + out.stderr) and _luac_is_32bit(str(local_luac)):
                 return str(local_luac)
         except (subprocess.TimeoutExpired, OSError):
             pass
