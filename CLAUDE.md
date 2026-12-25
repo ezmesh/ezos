@@ -1223,6 +1223,8 @@ Idle stage 3 (panel off) also calls `ez.display.set_sleep(true)`
 `screen.notify_input()` wakes the controller before restoring the
 backlight.
 
+The LGFX panel class lives in `src/hardware/display_panel.h`, included
+through `EZ_DISPLAY_PANEL_HEADER` so the simulator can swap in an SDL panel.
 Rules: everything drawn must go through the sprite (`getBuffer()`);
 anything that writes to the panel directly must call
 `Display::invalidateFlush()`. The SPI bus is shared with the SX1262 and
@@ -1450,6 +1452,24 @@ deadlines with signed differences, so they survive the millis() wrap.
 can't run there goes in the runner's `SKIP` list with a reason; an
 unrecognised file or directory fails the run. `remote_lua_stack.py`
 needs `LUA_SRC` (the Esp32Lua sources); `ALLOW_MISSING=1` skips it locally.
+
+### Simulator (`tools/sim/`)
+
+Native (SDL2) and WebAssembly builds of the real firmware sources and
+embedded Lua against a host HAL in `tools/sim/hal/` (shadow Arduino /
+ESP-IDF / FreeRTOS / RadioLib headers, host-directory `/fs` and `/sd`,
+file-backed NVS, cooperative FreeRTOS). `make -C tools/sim` builds
+`build/native/ezos-sim`; `make -C tools/sim web` builds `web/dist/`
+(needs emsdk). `--size WxH` changes the panel size Lua sees through
+`ez.display.get_width/height`; `--remote-pty LINK` serves
+`tools/remote/ez_remote.py` on a PTY. Radio is a null link behind
+`sim::RadioLink`; WiFi, BLE, ESP-NOW, HTTP, OTA and audio are stubs that
+return `nil, "... not available in the simulator"`.
+`tools/tests/sim_smoke/run.sh` boots it headless to the Desktop.
+Keep shared code buildable there: hardware access belongs behind the
+headers the HAL shadows, not behind `#ifdef EZ_SIM`. Layouts should read
+`theme.SCREEN_W/H` (from the display) rather than 320/240. Details and
+known gaps: `tools/sim/README.md`.
 
 ### Test-only Lua surfaces (ez.debug / ez.bench)
 
