@@ -167,7 +167,7 @@ function QS:build(state)
     end
 
     return sheet.wrap(ui.scroll({ grow = 1 }, ui.vbox({ gap = 2 }, rows)),
-        { { "Alt+M", "all settings" }, { "back", "close" } })
+        { { "Alt+M", "all settings" }, { "back", "close" } }, { tall = true })
 end
 
 -- Alt+M: jump to the full settings screen behind a row. The sheet is

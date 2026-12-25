@@ -61,7 +61,10 @@ if not node.handler("dl_sheet") then
             local hint_h = n.hints and theme.M.HINT_H or 0
             local content = n.children and n.children[1]
             local sw = w - MARGIN * 2
-            local max_ch = h - hint_h - MARGIN * 2 - PAD * 2 - theme.M.TOP_H
+            -- A tall sheet may also cover the caller's top bar, so long
+            -- content (quick settings in Large text) is not cut short.
+            local top_gap = n.tall and 0 or theme.M.TOP_H
+            local max_ch = h - hint_h - MARGIN * 2 - PAD * 2 - top_gap
             local ch = 0
             if content then
                 local _
@@ -88,8 +91,10 @@ if not node.handler("dl_sheet") then
     })
 end
 
-function sheet.wrap(content, hints)
-    return { type = "dl_sheet", children = { content }, hints = hints }
+--- opts.tall: let the sheet grow over the caller's top bar.
+function sheet.wrap(content, hints, opts)
+    return { type = "dl_sheet", children = { content }, hints = hints,
+             tall = opts and opts.tall or nil }
 end
 
 return sheet

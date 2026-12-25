@@ -239,5 +239,19 @@ do
     screen.pop()
 end
 
+-- 4. Push and pop forget a touch gesture in progress (issue #481), so a
+-- finger lifted after the stack changed cannot tap the new screen.
+do
+    local resets = 0
+    local orig = ti.reset_gesture
+    ti.reset_gesture = function() resets = resets + 1; orig() end
+    screen.stack = { overlay() }
+    screen.push(overlay())
+    check(resets == 1, 'gesture reset on push, got ' .. resets)
+    screen.pop()
+    check(resets == 2, 'gesture reset on pop, got ' .. resets)
+    ti.reset_gesture = orig
+end
+
 assert(failed == 0, failed .. ' lifecycle check(s) failed')
 print('screen lifecycle tests passed')

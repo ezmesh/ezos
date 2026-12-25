@@ -57,8 +57,9 @@ function PowerSettings:build(state)
     content[#content + 1] = ui.section_label("Profile: " .. profiles.name(active))
     for _, p in ipairs(profiles.PROFILES) do
         content[#content + 1] = ui.list_item({
-            title = (p.id == active) and (p.name .. " (active)") or p.name,
+            title = p.name,
             subtitle = p.desc,
+            radio = p.id == active,
             on_press = function()
                 profiles.apply(p.id)
                 self:set_state(PowerSettings.initial_state())

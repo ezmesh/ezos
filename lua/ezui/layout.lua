@@ -262,6 +262,11 @@ node.register("padding", {
 -- Scroll: scrollable viewport with clip rect
 -- ---------------------------------------------------------------------------
 
+-- Height of the fade over the bottom edge of a scroll that has more
+-- content below, and the scrollbar width.
+local SCROLL_FADE_H = 10
+local SCROLLBAR_W = 3
+
 node.register("scroll", {
     measure = function(n, max_w, max_h)
         -- Measure content at unlimited height to find total content height
@@ -329,14 +334,32 @@ node.register("scroll", {
 
         -- Draw scrollbar if content overflows
         if content_h > h then
-            -- 2 px scrollbar: LINE track, MUTED thumb. No edge shadows;
-            -- the design draws nothing alpha-blended.
-            local bar_x = x + w - 2
+            -- More content below: fade the partly visible last row into
+            -- the background so it reads as "keeps going" rather than as
+            -- a half-drawn glyph. Not drawn at the end of the list.
+            local fade_y = y + h - SCROLL_FADE_H
+            -- Never fade over the focused row: focus scrolling can park it
+            -- flush with the bottom edge.
+            local f = package.loaded["ezui.focus"]
+            f = f and f.current and f.current()
+            local covers_focus = f and f._scroll_parent == n and f._y and f._h
+                and f._y + f._h > fade_y
+            if offset < max_scroll and h > SCROLL_FADE_H * 3 and d.fill_rect_alpha
+                    and not covers_focus then
+                local bg = theme.color(n.bg or "BG")
+                for i = 0, SCROLL_FADE_H - 1 do
+                    local a = math.floor(60 + 180 * i / (SCROLL_FADE_H - 1))
+                    d.fill_rect_alpha(x, fade_y + i, w, 1, bg, a)
+                end
+            end
+            -- 3 px scrollbar: LINE track, MUTED thumb.
+            local bw = SCROLLBAR_W
+            local bar_x = x + w - bw
             local bar_h = h
             local thumb_h = math.max(8, math.floor(h * h / content_h))
             local thumb_y = y + math.floor(offset * (bar_h - thumb_h) / max_scroll)
-            d.fill_rect(bar_x, y, 2, bar_h, theme.color("SCROLLBAR"))
-            d.fill_rect(bar_x, thumb_y, 2, thumb_h, theme.color("SCROLLBAR_T"))
+            d.fill_rect(bar_x, y, bw, bar_h, theme.color("SCROLLBAR"))
+            d.fill_rect(bar_x, thumb_y, bw, thumb_h, theme.color("SCROLLBAR_T"))
         end
     end,
 })
