@@ -1,4 +1,5 @@
 #include "remote_control.h"
+#include "lua_result_json.h"
 #include "../util/log.h"
 #include "../hardware/keyboard.h"
 #include "../hardware/display.h"
@@ -483,147 +484,6 @@ void RemoteControl::handleWaitFramePrimitives() {
     // Response will be sent when frame is flushed (in update())
 }
 
-// Forward declaration for recursive table serialization
-static size_t serializeLuaValue(lua_State* L, int index, char* buf, size_t maxSize, int depth);
-
-static size_t serializeLuaTable(lua_State* L, int index, char* buf, size_t maxSize, int depth) {
-    index = lua_absindex(L, index);
-    if (depth > 5) {
-        return snprintf(buf, maxSize, "\"<nested>\"");
-    }
-
-    size_t pos = 0;
-
-    // Check if array-like (sequential integer keys starting at 1)
-    bool isArray = true;
-    int arrayLen = 0;
-
-    lua_pushnil(L);
-    while (lua_next(L, index) != 0) {
-        if (!lua_isinteger(L, -2)) {
-            isArray = false;
-            lua_pop(L, 2);
-            break;
-        }
-        lua_Integer key = lua_tointeger(L, -2);
-        if (key != arrayLen + 1) {
-            isArray = false;
-            lua_pop(L, 2);
-            break;
-        }
-        arrayLen++;
-        lua_pop(L, 1);
-    }
-
-    if (isArray && arrayLen > 0) {
-        buf[pos++] = '[';
-        for (int i = 1; i <= arrayLen && pos < maxSize - 50; i++) {
-            if (i > 1) buf[pos++] = ',';
-            lua_rawgeti(L, index, i);
-            pos += serializeLuaValue(L, lua_gettop(L), buf + pos, maxSize - pos, depth + 1);
-            lua_pop(L, 1);
-        }
-        buf[pos++] = ']';
-    } else {
-        buf[pos++] = '{';
-        bool first = true;
-
-        lua_pushnil(L);
-        while (lua_next(L, index) != 0) {
-            if (pos >= maxSize - 100) {
-                lua_pop(L, 2);  // Discard both iterator key and value on truncation.
-                break;
-            }
-            if (!first) buf[pos++] = ',';
-            first = false;
-
-            // Key (convert to string)
-            buf[pos++] = '"';
-            if (lua_type(L, -2) == LUA_TSTRING) {
-                const char* key = lua_tostring(L, -2);
-                while (*key && pos < maxSize - 50) {
-                    buf[pos++] = *key++;
-                }
-            } else if (lua_isinteger(L, -2)) {
-                pos += snprintf(buf + pos, maxSize - pos, "%lld", (long long)lua_tointeger(L, -2));
-            }
-            buf[pos++] = '"';
-            buf[pos++] = ':';
-
-            // Value
-            pos += serializeLuaValue(L, lua_gettop(L), buf + pos, maxSize - pos, depth + 1);
-            lua_pop(L, 1);
-        }
-        buf[pos++] = '}';
-    }
-
-    return pos;
-}
-
-static size_t serializeLuaValue(lua_State* L, int index, char* buf, size_t maxSize, int depth) {
-    size_t pos = 0;
-
-    int type = lua_type(L, index);
-    switch (type) {
-        case LUA_TNIL:
-            pos = snprintf(buf, maxSize, "null");
-            break;
-
-        case LUA_TBOOLEAN:
-            pos = snprintf(buf, maxSize, lua_toboolean(L, index) ? "true" : "false");
-            break;
-
-        case LUA_TNUMBER:
-            if (lua_isinteger(L, index)) {
-                pos = snprintf(buf, maxSize, "%lld", (long long)lua_tointeger(L, index));
-            } else {
-                pos = snprintf(buf, maxSize, "%g", lua_tonumber(L, index));
-            }
-            break;
-
-        case LUA_TSTRING: {
-            const char* str = lua_tostring(L, index);
-            buf[pos++] = '"';
-            while (*str && pos < maxSize - 10) {
-                char c = *str++;
-                if (c == '"' || c == '\\') {
-                    buf[pos++] = '\\';
-                    buf[pos++] = c;
-                } else if (c == '\n') {
-                    buf[pos++] = '\\';
-                    buf[pos++] = 'n';
-                } else if (c == '\r') {
-                    buf[pos++] = '\\';
-                    buf[pos++] = 'r';
-                } else if (c == '\t') {
-                    buf[pos++] = '\\';
-                    buf[pos++] = 't';
-                } else if ((unsigned char)c < 32) {
-                    pos += snprintf(buf + pos, maxSize - pos, "\\u%04x", (unsigned char)c);
-                } else {
-                    buf[pos++] = c;
-                }
-            }
-            buf[pos++] = '"';
-            break;
-        }
-
-        case LUA_TTABLE:
-            pos = serializeLuaTable(L, index, buf, maxSize, depth);
-            break;
-
-        case LUA_TFUNCTION:
-            pos = snprintf(buf, maxSize, "\"<function>\"");
-            break;
-
-        default:
-            pos = snprintf(buf, maxSize, "\"<%s>\"", lua_typename(L, type));
-            break;
-    }
-
-    return pos;
-}
-
 void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
     LuaRuntime& lua = LuaRuntime::instance();
 
@@ -689,22 +549,7 @@ void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
         lua_settop(L, 0);
         return;
     }
-    size_t pos = 0;
-
-    if (nresults > 1) {
-        resultBuf[pos++] = '[';
-    }
-
-    for (int i = 1; i <= nresults && pos < RESULT_CAP - 100; i++) {
-        if (i > 1) {
-            resultBuf[pos++] = ',';
-        }
-        pos += serializeLuaValue(L, i, resultBuf + pos, RESULT_CAP - pos, 0);
-    }
-
-    if (nresults > 1) {
-        resultBuf[pos++] = ']';
-    }
+    size_t pos = remote_json::serialize(L, 1, nresults, resultBuf, RESULT_CAP);
 
     lua_settop(L, 0);
     sendResponse(RemoteStatus::OK, (const uint8_t*)resultBuf, pos);
