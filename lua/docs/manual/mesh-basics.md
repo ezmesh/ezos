@@ -59,7 +59,7 @@ Direct messages and adverts always use the default region.
 
 When another node sends an ADVERT in range, it shows up on the
 Heard tab of Contacts, with the first three characters of its node ID
-and its signal in dBm. Press Enter on the row to add it; it then
+and its signal in dBm ("--" when not measured). Press Enter on the row to add it; it then
 appears on the Added tab. The first DM you send to a brand-new contact
 triggers an auto-ADVERT so they can answer back.
 
@@ -78,11 +78,27 @@ join a channel) and M or Alt+M opens the actions menu. "Known contacts only"
 hides DMs from nodes you have not added.
 
 In a conversation, received messages sit on the left and your own on
-the right. A small square in the corner of your message shows its
-state: grey sent, blinking amber waiting for delivery, accent
-delivered, two accent squares read, red failed. Enter on a message
-opens its actions (react, retry, delete, and for shared contacts,
-channels, times, places and events the matching action).
+the right. A time line such as "14:05" (or "Wed 14:05", "24 Dec 14:05"
+for older messages) appears above the first message and again after a
+gap of more than 10 minutes or a new day. Received times come from the
+sender's clock. When your clock is not set, no times are shown.
+
+In a private conversation the sender's name is not repeated (the top
+bar shows it). Under each of your messages a word shows its state:
+sending, sent, delivered, read, no ack, or not delivered (in red). In
+a channel the sender's name appears on the first message of each run.
+
+Enter on a message opens its actions (react, retry, delete, and for
+shared contacts, channels, times, places and events the matching
+action) plus its details: time, and for received messages the signal,
+SNR and hops. "--" means no signal was measured, for example for a
+message collected from a home node.
+
+The message box names where it sends ("Message #Public", "Message
+Alice") and keeps that text visible until you type. The hint bar
+under it changes with what is selected: Enter sends and Up moves to
+the messages while typing; on a message, Enter opens its actions and
+Back leaves.
 
 In a channel, the actions for someone else's message also offer:
 

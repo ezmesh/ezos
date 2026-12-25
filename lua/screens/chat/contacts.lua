@@ -172,7 +172,8 @@ function Contacts:build(state)
                     title = node.name or "Unknown",
                     preview = already and "Added" or "Enter to add as contact",
                     spam_key = node.pub_key_hex, spam_name = node.name or "Unknown",
-                    trailing = node.rssi and string.format("%d dBm", math.floor(node.rssi)) or nil,
+                    -- 0 dBm means "not measured" (restored node): "--".
+                    trailing = require("util.chat_time").rssi_label(node.rssi),
                     on_press = function()
                         if already then
                             local c = contacts_svc.get(node.pub_key_hex)

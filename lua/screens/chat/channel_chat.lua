@@ -120,47 +120,33 @@ local function show_context_menu(self, channel, msg)
         if not msg.is_self then
             local sender_name = msg.sender_name or "?"
             local count = msg.count or 1
-            -- Header row. Annotate the sender label with the repeat
-            -- count when the bubble is the rolled-up view of multiple
-            -- receptions of the same text. Single-receipt messages
-            -- collapse to a one-line "Signal: -94 dBm" subtitle, which
-            -- is what existing users expect.
-            if count > 1 then
+            actions[#actions + 1] = ui.list_item({
+                title = "From: " .. sender_name
+                    .. (count > 1 and (" (heard " .. count .. "x)") or ""),
+                disabled = true,
+            })
+            for _, row in ipairs(chat.detail_rows(msg)) do
                 actions[#actions + 1] = ui.list_item({
-                    title = "From: " .. sender_name
-                        .. " (" .. count .. " repeats)",
+                    title = row.title, subtitle = row.subtitle, disabled = true,
+                })
+            end
+            -- Range rows for a rolled-up bubble (only values we saw).
+            if count > 1 and msg.rssi_min and msg.rssi_max then
+                actions[#actions + 1] = ui.list_item({
+                    title = string.format("RSSI: %d..%d dBm",
+                        math.floor(msg.rssi_min), math.floor(msg.rssi_max)),
                     disabled = true,
                 })
-                -- Range rows (only added if we actually saw the value).
-                if msg.rssi_min and msg.rssi_max then
-                    actions[#actions + 1] = ui.list_item({
-                        title = string.format("RSSI: %d..%d dBm",
-                            math.floor(msg.rssi_min),
-                            math.floor(msg.rssi_max)),
-                        disabled = true,
-                    })
-                end
-                if msg.hops_min and msg.hops_max then
-                    actions[#actions + 1] = ui.list_item({
-                        title = string.format("Hops: %d..%d",
-                            msg.hops_min, msg.hops_max),
-                        disabled = true,
-                    })
-                end
-                if msg.snr_min and msg.snr_max then
-                    actions[#actions + 1] = ui.list_item({
-                        title = string.format("SNR:  %.1f..%.1f dB",
-                            msg.snr_min, msg.snr_max),
-                        disabled = true,
-                    })
-                end
-            else
-                local rssi_str = msg.rssi and
-                    string.format("%d dBm", math.floor(msg.rssi))
-                    or "unknown"
+            end
+            if count > 1 and msg.hops_min and msg.hops_max then
                 actions[#actions + 1] = ui.list_item({
-                    title = "From: " .. sender_name,
-                    subtitle = "Signal: " .. rssi_str,
+                    title = string.format("Hops: %d..%d", msg.hops_min, msg.hops_max),
+                    disabled = true,
+                })
+            end
+            if count > 1 and msg.snr_min and msg.snr_max then
+                actions[#actions + 1] = ui.list_item({
+                    title = string.format("SNR: %.1f..%.1f dB", msg.snr_min, msg.snr_max),
                     disabled = true,
                 })
             end
@@ -168,6 +154,11 @@ local function show_context_menu(self, channel, msg)
         end
 
         if msg.is_self then
+            for _, row in ipairs(chat.detail_rows(msg)) do
+                actions[#actions + 1] = ui.list_item({
+                    title = row.title, subtitle = row.subtitle, disabled = true,
+                })
+            end
             actions[#actions + 1] = ui.list_item({
                 title = "Status: sent",
                 disabled = true,
@@ -223,8 +214,8 @@ function ChannelChat:build(state)
         })
     else
         content_items[#content_items + 1] = { type = "spacer", h = 2, grow = 0 }
-        for _, msg in ipairs(msgs) do
-            content_items[#content_items + 1] = {
+        local nodes = chat.message_nodes(msgs, function(msg)
+            return {
                 type = "chat_bubble",
                 msg = msg,
                 share = time_share.card_for_message(msg)
@@ -234,7 +225,8 @@ function ChannelChat:build(state)
                     show_context_menu(self, channel, msg)
                 end,
             }
-        end
+        end, { channel = true })
+        for _, nd in ipairs(nodes) do content_items[#content_items + 1] = nd end
     end
 
     local content = ui.vbox({ gap = 0 }, content_items)
@@ -245,10 +237,11 @@ function ChannelChat:build(state)
     -- self:set_state, then snaps to the latest bubble so the user's
     -- own message is visible immediately.
     items[#items + 1] = ui.divider()
-    items[#items + 1] = ui.padding({ 3, 4, 3, 4 },
+    items[#items + 1] = ui.padding({ 2, 4, 2, 4 },
         ui.text_input({
             value = state.input or "",
-            placeholder = "Message",
+            -- "Message #Public": the destination stays visible (#499).
+            placeholder = "Message " .. chat.ascii_title(channel),
             on_change = function(val)
                 state.input = val
             end,
@@ -261,6 +254,7 @@ function ChannelChat:build(state)
             end,
         })
     )
+    items[#items + 1] = chat.hints()
 
     return ui.vbox({ gap = 0, bg = "INK" }, items)
 end

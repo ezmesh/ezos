@@ -449,8 +449,18 @@ node.register("text_input", {
         local val = n.value or ""
         local cursor_pos = n._cursor or #val
 
-        if val == "" and n.placeholder and not editing then
-            d.draw_text(tx, ty, n.placeholder, theme.color("TEXT_MUTED"))
+        if val == "" and n.placeholder then
+            -- The placeholder stays visible while editing an empty field
+            -- (it names the destination in chat, issue #499); the cursor
+            -- sits in front of it.
+            d.draw_text(editing and (tx + 4) or tx, ty, n.placeholder,
+                theme.color("TEXT_MUTED"))
+            if editing then
+                if math.floor(ez.system.millis() / 500) % 2 == 0 then
+                    d.fill_rect(tx, ty, 2, fh, theme.color("ACCENT"))
+                end
+                invalidate()
+            end
         else
             -- Secret fields (password = true or mask = true) draw one
             -- ASCII '*' per byte so neither the panel, a screenshot nor

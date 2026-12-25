@@ -212,53 +212,38 @@ local function show_context_menu(self, key, msg, msg_index)
 
         if msg.is_self then
             actions[#actions + 1] = ui.list_item({
-                title = "Status: " .. (msg.status or "sent"),
+                title = "Status: " .. (require("util.chat_time").status(msg.status)),
                 disabled = true,
             })
         end
 
-        if not msg.is_self then
-            local sender_name = msg.sender_name or "?"
-            local count = msg.count or 1
-            -- See channel_chat.lua for the rationale on the count > 1
-            -- branch -- mirrored here so DM bubbles get the same
-            -- repeat-count + RSSI/hops/SNR ranges when the same DM was
-            -- relayed by multiple repeaters.
-            if count > 1 then
+        -- Time and signal details. The bubbles show neither the sender
+        -- (the top bar names the peer) nor RSSI (issue #493).
+        for _, row in ipairs(chat.detail_rows(msg)) do
+            actions[#actions + 1] = ui.list_item({
+                title = row.title, subtitle = row.subtitle, disabled = true,
+            })
+        end
+        if not msg.is_self and (msg.count or 1) > 1 then
+            actions[#actions + 1] = ui.list_item({
+                title = "Heard " .. msg.count .. " times", disabled = true,
+            })
+            if msg.rssi_min and msg.rssi_max then
                 actions[#actions + 1] = ui.list_item({
-                    title = "From: " .. sender_name
-                        .. " (" .. count .. " repeats)",
+                    title = string.format("RSSI: %d..%d dBm",
+                        math.floor(msg.rssi_min), math.floor(msg.rssi_max)),
                     disabled = true,
                 })
-                if msg.rssi_min and msg.rssi_max then
-                    actions[#actions + 1] = ui.list_item({
-                        title = string.format("RSSI: %d..%d dBm",
-                            math.floor(msg.rssi_min),
-                            math.floor(msg.rssi_max)),
-                        disabled = true,
-                    })
-                end
-                if msg.hops_min and msg.hops_max then
-                    actions[#actions + 1] = ui.list_item({
-                        title = string.format("Hops: %d..%d",
-                            msg.hops_min, msg.hops_max),
-                        disabled = true,
-                    })
-                end
-                if msg.snr_min and msg.snr_max then
-                    actions[#actions + 1] = ui.list_item({
-                        title = string.format("SNR:  %.1f..%.1f dB",
-                            msg.snr_min, msg.snr_max),
-                        disabled = true,
-                    })
-                end
-            else
-                local rssi_str = msg.rssi and
-                    string.format("%d dBm", math.floor(msg.rssi))
-                    or "unknown"
+            end
+            if msg.hops_min and msg.hops_max then
                 actions[#actions + 1] = ui.list_item({
-                    title = "From: " .. sender_name,
-                    subtitle = "Signal: " .. rssi_str,
+                    title = string.format("Hops: %d..%d", msg.hops_min, msg.hops_max),
+                    disabled = true,
+                })
+            end
+            if msg.snr_min and msg.snr_max then
+                actions[#actions + 1] = ui.list_item({
+                    title = string.format("SNR: %.1f..%.1f dB", msg.snr_min, msg.snr_max),
                     disabled = true,
                 })
             end
@@ -455,7 +440,7 @@ function DMConversation:build(state)
         -- context menu uses the same dispatch.)
         local self_pub = ez.mesh.get_public_key_hex()
         content_items[#content_items + 1] = { type = "spacer", h = 2, grow = 0 }
-        for vi, msg in ipairs(visible_msgs) do
+        local nodes = chat.message_nodes(visible_msgs, function(msg, vi)
             local share_sender = msg.is_self and self_pub or key
             local target_sender = msg.is_self and self_pub or key
             local target_hash = reactions_svc.compute_msg_hash(
@@ -469,7 +454,7 @@ function DMConversation:build(state)
             -- Preserve the real history index for the context menu's
             -- delete action; SIGT entries change the mapping.
             local orig_index = visible_indexes[vi]
-            content_items[#content_items + 1] = {
+            return {
                 type = "chat_bubble",
                 msg = msg,
                 share = self:_share_for_message(msg, share_sender),
@@ -478,7 +463,8 @@ function DMConversation:build(state)
                     show_context_menu(self, key, msg, orig_index)
                 end,
             }
-        end
+        end)
+        for _, nd in ipairs(nodes) do content_items[#content_items + 1] = nd end
     end
 
     local content = ui.vbox({ gap = 0 }, content_items)
@@ -487,10 +473,11 @@ function DMConversation:build(state)
 
     -- Text input bar at bottom
     items[#items + 1] = ui.divider()
-    items[#items + 1] = ui.padding({ 3, 4, 3, 4 },
+    items[#items + 1] = ui.padding({ 2, 4, 2, 4 },
         ui.text_input({
             value = state.input or "",
-            placeholder = "Message",
+            -- Name the recipient so the destination is explicit (#499).
+            placeholder = "Message " .. chat.ascii_title(name),
             on_change = function(val)
                 state.input = val
             end,
@@ -503,6 +490,7 @@ function DMConversation:build(state)
             end,
         })
     )
+    items[#items + 1] = chat.hints()
 
     return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
