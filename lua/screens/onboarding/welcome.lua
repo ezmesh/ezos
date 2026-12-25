@@ -1,6 +1,7 @@
 -- Onboarding step 1 of 5 — welcome.
 --
--- One screen of prose. ENTER advances. BACKSPACE/ESC are deliberately
+-- One screen of prose and a Begin button (ENTER or a tap advances).
+-- BACKSPACE/ESC are deliberately
 -- suppressed: until the user commits the required steps, this screen
 -- guards the desktop from being reached.
 
@@ -19,8 +20,7 @@ function Welcome:build(state)
         "The next few screens set the must-haves: your node name, the " ..
         "radio band you're in, your timezone, and your colour scheme. " ..
         "Nothing here is irreversible -- you can change every setting " ..
-        "later from the Settings menu.\n\n" ..
-        "Press ENTER to begin."
+        "later from the Settings menu."
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Welcome", { right = M.progress_label(PATH) }),
@@ -31,6 +31,15 @@ function Welcome:build(state)
                         { color = "ACCENT", font = "ark12" }),
                     ui.text_widget(body,
                         { color = "TEXT", font = "ark12", wrap = true }),
+                    -- A button (not just ENTER) so first run can be
+                    -- started by touch alone (issue #524). It is the only
+                    -- focusable node, so ENTER and the trackball click
+                    -- activate it too.
+                    ui.padding({ 6, 0, 0, 0 },
+                        ui.button("Begin", {
+                            on_press = function() M.advance(PATH) end,
+                        })
+                    ),
                 })
             )
         ),

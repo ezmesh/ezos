@@ -388,6 +388,24 @@ local function back_hit(x, y)
     return x >= 0 and x < w
 end
 
+-- Fullscreen screens (games, Pixel Fix) draw no top bar, so there is no
+-- back chevron to tap. Instead, holding a finger in the top-left corner
+-- for FS_BACK_HOLD_MS acts as Backspace (issue #458). The hold is longer
+-- than LONG_PRESS_MS so a game's own long-press (Minesweeper flag) on a
+-- corner cell still works when released sooner.
+local FS_BACK_SIZE = 32
+local FS_BACK_HOLD_MS = 1000
+
+local function fullscreen_back_hit(x, y)
+    local scr = require("ezui.screen")
+    if #(scr.stack or {}) <= 1 then return false end
+    local inst = scr.peek()
+    if not (inst and inst._def and inst._def.fullscreen) then return false end
+    return x >= 0 and x < FS_BACK_SIZE and y >= 0 and y < FS_BACK_SIZE
+end
+M._fullscreen_back_hit = fullscreen_back_hit
+M.FS_BACK_HOLD_MS = FS_BACK_HOLD_MS
+
 local function on_down(_topic, data)
     if type(data) ~= "table" or not data.x or not data.y then return end
     -- Any touch catches a running fling, even one that is swallowed
@@ -711,6 +729,11 @@ local function on_up(_topic, data)
     end
     if p.cancelled then return end
     local dur = ez.system.millis() - p.ms0
+
+    if dur >= FS_BACK_HOLD_MS and fullscreen_back_hit(p.x0, p.y0) then
+        require("ezui.screen").inject_key({ special = "BACKSPACE" })
+        return
+    end
 
     -- Always synthesise the high-level event when the gesture didn't
     -- become a scroll / drag, regardless of whether the down landed

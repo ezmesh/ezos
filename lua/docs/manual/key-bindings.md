@@ -32,6 +32,10 @@ On the touchscreen, tap the back arrow and screen name at the top left
 to go back. It does the same as Backspace, so a screen that asks before
 discarding changes still asks.
 
+Games and other full-screen views have no top bar. Backspace leaves
+them, and on the touchscreen you can hold a finger in the top-left
+corner for a second to do the same.
+
 ## Dialogs
 
 Confirm, prompt and actions-menu dialogs open as a panel at the
@@ -39,7 +43,13 @@ bottom of the screen; the screen behind stays visible through a
 dotted dim. In a confirm dialog the safe choice (Cancel) has focus
 first, so Enter on its own never deletes anything. Backspace cancels.
 In a text prompt Backspace deletes a character, and cancels once the
-field is empty.
+field is empty. Holding Backspace to erase stops at the empty field;
+release it and press again to cancel.
+
+In a chat, the compose box is ready for typing when the conversation
+opens. Up moves to the newest message so you can open its actions,
+Alt+M opens the conversation menu, and typing any letter goes back to
+the compose box.
 
 Password, passphrase, PIN and channel-key fields show one `*` per
 character. While typing in one, Alt+Enter shows the text; press it
