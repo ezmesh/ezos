@@ -357,6 +357,37 @@ end
 
 local function strip_h() return theme.M.TOP_H end
 local STRIP_PAD  = 6    -- horizontal padding on each side of a label
+local STRIP_PAD_MIN = 2 -- padding the strip shrinks to before it scrolls
+local TAB_MIN_W  = 40   -- narrowest tab, so short labels stay tappable
+
+-- Tab widths for `tabs` in the current font within `avail` px. Each tab
+-- gets its label plus STRIP_PAD on both sides, at least TAB_MIN_W.
+-- When that overflows (Large text) the free space is shared out evenly
+-- between the tabs instead, so they all stay visible; only if even
+-- STRIP_PAD_MIN per side does not fit does the strip scroll.
+-- Returns the widths and their total.
+local function tab_widths(tabs, avail)
+    local n = #tabs
+    local tw, sum = {}, 0
+    for i, t in ipairs(tabs) do
+        tw[i] = theme.text_width(t)
+        sum = sum + tw[i]
+    end
+    local widths, total = {}, 0
+    for i = 1, n do
+        widths[i] = math.max(tw[i] + STRIP_PAD * 2, TAB_MIN_W)
+        total = total + widths[i]
+    end
+    if total <= avail or n == 0 then return widths, total end
+    local spare = avail - sum
+    local extra = spare >= n * STRIP_PAD_MIN * 2 and spare // n or STRIP_PAD_MIN * 2
+    widths, total = {}, 0
+    for i = 1, n do
+        widths[i] = tw[i] + extra
+        total = total + widths[i]
+    end
+    return widths, total
+end
 
 -- Current value shown right-aligned on a row, for settings where it is
 -- cheap to read. Returns nil when there is nothing useful to show.
@@ -402,13 +433,9 @@ if not node_mod.handler("dl_tab_strip") then
             d.fill_rect(x, y, w, h, dl.c("INK"))
             d.draw_hline(x, y + h - 1, w, dl.c("LINE"))
             local tabs = n.tabs or {}
-            local widths, total = {}, 0
             dl.font("mono")
             local ty = y + (h - 1 - theme.font_height()) // 2
-            for i, t in ipairs(tabs) do
-                widths[i] = theme.text_width(t) + STRIP_PAD * 2
-                total = total + widths[i]
-            end
+            local widths, total = tab_widths(tabs, w - 4)
             n._widths = widths
             -- Scroll so the active tab is visible; strip starts at the
             -- 8 px margin when everything fits.
@@ -439,31 +466,36 @@ if not node_mod.handler("dl_tab_strip") then
             for i, t in ipairs(tabs) do
                 local tw = widths[i]
                 if cx + tw > x and cx < x + w then
+                    -- Centre the label: tabs widened to TAB_MIN_W have
+                    -- more than `pad` on each side.
+                    local lw = theme.text_width(t)
+                    local lx = cx + (tw - lw) // 2
                     if i == active then
-                        d.draw_text(cx + STRIP_PAD, ty, t, dl.c("MINT"))
-                        d.fill_rect(cx + STRIP_PAD, y + h - 3, tw - STRIP_PAD * 2, 2,
-                            dl.c("MINT"))
+                        d.draw_text(lx, ty, t, dl.c("MINT"))
+                        d.fill_rect(lx, y + h - 3, lw, 2, dl.c("MINT"))
                     else
-                        d.draw_text(cx + STRIP_PAD, ty, t, dl.c("MUTED"))
+                        d.draw_text(lx, ty, t, dl.c("MUTED"))
                     end
                 end
                 cx = cx + tw
             end
             d.clear_clip_rect()
             -- Edge indicators when tabs are hidden past either edge: an
-            -- INK gutter with a small solid triangle pointing outwards.
+            -- INK gutter with a solid triangle pointing outwards, sized
+            -- from the strip height (5 px wide at 20 px, more in Large).
             local mid = y + (h - 1) // 2
+            local aw = math.max(5, h // 4)
             local function arrow(ax, dir)
-                d.fill_rect(ax - 4, y, 9, h - 1, dl.c("INK"))
-                for k = 0, 3 do
-                    -- Column k of a 4 px wide triangle, tip at the edge.
-                    local col = dir > 0 and (ax - 2 + k) or (ax + 2 - k)
-                    local half = 3 - k
+                d.fill_rect(ax - aw, y, aw * 2 + 1, h - 1, dl.c("INK"))
+                for k = 0, aw - 1 do
+                    -- Column k of the triangle, tip at the edge.
+                    local col = dir > 0 and (ax - aw // 2 + k) or (ax + aw // 2 - k)
+                    local half = aw - 1 - k
                     d.fill_rect(col, mid - half, 1, half * 2 + 1, dl.c("MUTED"))
                 end
             end
-            if scroll > 0 then arrow(x + 4, -1) end
-            if total - scroll > w - 4 then arrow(x + w - 5, 1) end
+            if scroll > 0 then arrow(x + aw, -1) end
+            if total - scroll > w - 4 then arrow(x + w - 1 - aw, 1) end
         end,
     })
 
@@ -700,9 +732,8 @@ function Menu:on_enter()
     --                 strip. Touches landing here still claim the
     --                 gesture for the strip (so a horizontal swipe
     --                 that grazes the top of the row beneath doesn't
-    --                 activate it) but they're drag-only -- a tap
-    --                 here doesn't switch tabs because the user
-    --                 didn't really mean to land on the strip.
+    --                 activate it). Above the strip and more than
+    --                 STRIP_TAP_BELOW px below it they're drag-only.
     -- 8 px: capacitive jitter alone often exceeds 4 px on this panel.
     local TAB_TAP_SLOP  = 8
     local STRIP_HIT_PAD = 12
@@ -714,17 +745,21 @@ function Menu:on_enter()
 
         local kinetic = require("util.kinetic")
 
+        -- The tap rect is the strip plus STRIP_TAP_BELOW px of the row
+        -- beneath, so a 20 px strip still gives a 28 px tall target.
+        -- Those px are inside the drag band below, which claims the
+        -- touch anyway, so the row under it never sees the tap.
+        local STRIP_TAP_BELOW = 8
         local function in_strip_visual(strip, x, y)
             if not strip or not strip._x then return false end
             return y >= strip._y
-                and y < strip._y + (strip._ah or 0)
+                and y < strip._y + (strip._ah or 0) + STRIP_TAP_BELOW
                 and x >= strip._x
                 and x < strip._x + (strip._aw or 0)
         end
 
         -- Inflated band above + below the visual strip; touches here
-        -- claim the gesture but only the visual rect lets a tap
-        -- switch tabs.
+        -- claim the gesture but only the tap rect switches tabs.
         local function in_strip_hit(strip, x, y)
             if not strip or not strip._x then return false end
             return y >= strip._y - STRIP_HIT_PAD

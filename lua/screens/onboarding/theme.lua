@@ -73,7 +73,9 @@ function Theme:build(state)
             type = "color_swatch",
             color = preset.color,
             ink = theme.hex565(preset.ink),
-            size = 30,
+            -- 32 px node = MIN_TARGET_H tap target; the colour box is
+            -- inset 4 px inside it.
+            size = 32,
             selected = (preset.color == current_accent),
             on_press = function()
                 theme.save_accent(preset.color)
