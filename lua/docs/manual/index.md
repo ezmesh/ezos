@@ -11,6 +11,7 @@ work even with no SD card and no network.
 - Everyday apps
 - Key bindings
 - Mesh basics
+- Chat: mentions
 - Maps
 - Sharing
 - Swap contacts (ESP-NOW)

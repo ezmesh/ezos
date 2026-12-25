@@ -149,7 +149,8 @@ local function build_share_actions(msg, sender_pub_key_hex)
 end
 
 -- Context menu shown when pressing Enter on a chat bubble
-local function show_context_menu(self, key, msg, msg_index)
+local function show_context_menu(self, key, msg, msg_index, visible, vi)
+    local conv = self
     local MenuDef = { title = "Message" }
 
     function MenuDef:build(state)
@@ -269,6 +270,19 @@ local function show_context_menu(self, key, msg, msg_index)
                 end,
             })
         end
+
+        -- `@[Name]` mentions: jump to that sender's previous message in
+        -- this conversation, or open a DM with another contact.
+        local my_name = ez.mesh.get_node_name and ez.mesh.get_node_name()
+        local peer = contacts_svc.get(key)
+        local peer_name = peer and peer.name
+        chat.mention_actions(actions, msg, {
+            inst = conv, msgs = visible, index = vi, dm_key = key,
+            sender_of = function(m)
+                if m.is_self then return my_name end
+                return peer_name
+            end,
+        })
 
         actions[#actions + 1] = ui.list_item({
             title = "Delete Message",
@@ -482,7 +496,7 @@ function DMConversation:build(state)
                 share = self:_share_for_message(msg, share_sender),
                 reactions = reaction_list,
                 on_press = function()
-                    show_context_menu(self, key, msg, orig_index)
+                    show_context_menu(self, key, msg, orig_index, visible_msgs, vi)
                 end,
             }
         end)
@@ -731,18 +745,22 @@ function DMConversation:on_enter()
     -- zero setup keystrokes. Focus the last focusable node (the text
     -- input, since chat bubbles precede it in the tree) and flip the
     -- global edit flag so keystrokes route into the input immediately.
-    local focus_mod = require("ezui.focus")
-    if #focus_mod.chain > 0 then
-        focus_mod.index = #focus_mod.chain
-        focus_mod._update_marks()
-        focus_mod.enter_edit()
-    end
+    -- Returning from "Go to last message from <Name>" in a bubble
+    -- menu: land on that bubble instead.
+    if not chat.apply_jump(self) then
+        local focus_mod = require("ezui.focus")
+        if #focus_mod.chain > 0 then
+            focus_mod.index = #focus_mod.chain
+            focus_mod._update_marks()
+            focus_mod.enter_edit()
+        end
 
-    -- Snap the scroll to the most recent message. The initial rebuild
-    -- above populated self._tree; reach into it directly because the
-    -- scroll-offset persistence mechanism would otherwise preserve any
-    -- stale offset from a previous screen instance.
-    stick_to_bottom(self)
+        -- Snap the scroll to the most recent message. The initial rebuild
+        -- above populated self._tree; reach into it directly because the
+        -- scroll-offset persistence mechanism would otherwise preserve any
+        -- stale offset from a previous screen instance.
+        stick_to_bottom(self)
+    end
 
     -- set_state({}) would normally do here, but it defers the rebuild
     -- when focus.editing is true (so widgets with internal state -- our

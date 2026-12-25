@@ -23,6 +23,9 @@
 local ui_sounds = {}
 
 local PREF_ENABLED = "ui_sounds_on"
+-- Notification sounds (DM / mention / channel message) have their own
+-- switch so the user can keep message alerts with UI sounds off.
+local PREF_NOTIFY  = "notif_snd"
 local SOUND_DIR    = "snd01/"
 
 -- Map each UI event to either one sample file or a table of variants that
@@ -52,8 +55,8 @@ local _initialized = false
 
 -- Read the stored enabled flag once per call so toggling the setting
 -- takes effect without restarting the service.
-local function pref_enabled()
-    local v = ez.storage.get_pref(PREF_ENABLED, true)
+local function pref_on(key)
+    local v = ez.storage.get_pref(key, true)
     if type(v) == "boolean" then return v end
     if type(v) == "number"  then return v ~= 0 end
     if type(v) == "string"  then return v == "1" or v == "true" end
@@ -68,6 +71,8 @@ local function preload_one(stem)
     end
     return handle
 end
+
+local function pref_enabled() return pref_on(PREF_ENABLED) end
 
 --- Preload every event sample. Safe to call repeatedly — already-loaded
 --- handles are kept. Returns the count of successfully loaded samples.
@@ -134,8 +139,43 @@ function ui_sounds.play(event)
     end
 end
 
+--- Return whether notification sounds (pref notif_snd) are enabled.
+--- Independent of the UI sounds toggle.
+--- @function notifications_enabled()
+function ui_sounds.notifications_enabled()
+    return pref_on(PREF_NOTIFY)
+end
+
+--- Persist boolean v as the notification sound preference.
+--- @function set_notifications_enabled(v)
+function ui_sounds.set_notifications_enabled(v)
+    ez.storage.set_pref(PREF_NOTIFY, v and true or false)
+end
+
+--- Play a notification sample by stem (e.g. "notification", "caution",
+--- "select"), ignoring the UI sounds pref. Callers decide whether to
+--- play (services.notifications via util.notify_sound). Uses the
+--- preloaded handle when the stem is a single-sample event, otherwise
+--- preloads it on first use.
+--- @function play_notification(stem)
+function ui_sounds.play_notification(stem)
+    if not _initialized or type(stem) ~= "string" then return end
+    local h = handles[stem]
+    if type(h) ~= "number" and type(h) ~= "userdata" then
+        h = handles["notify:" .. stem]
+        if not h then
+            h = preload_one(stem)
+            handles["notify:" .. stem] = h or false
+        end
+    end
+    if h then ez.audio.play_preloaded_async(h) end
+end
 
 --- @pref ui_sounds_on
 --- Boolean, default true; enable UI feedback.
+
+--- @pref notif_snd
+--- Boolean, default true; play a sound for DM, mention and channel
+--- notifications.
 
 return ui_sounds
