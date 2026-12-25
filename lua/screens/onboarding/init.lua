@@ -15,12 +15,15 @@
 local M = {}
 
 -- Order of screens. Required first, then optional. The "Step N / M"
--- progress label is computed against #REQUIRED.
+-- progress label counts both lists, so the last optional step reads
+-- "10 / 10" and the user is not told "7 / 7" with three screens to go.
+-- TX queue spacing is no longer a step: the default suits almost
+-- everyone and it stays in Settings -> Radio (issue #545).
 M.REQUIRED = {
     "screens.onboarding.welcome",
+    "screens.onboarding.keyboard",
     "screens.onboarding.node_name",
     "screens.onboarding.region",
-    "screens.onboarding.tx_throttle",
     "screens.onboarding.timezone",
     "screens.onboarding.theme",
     "screens.onboarding.power",
@@ -34,10 +37,13 @@ M.OPTIONAL = {
 
 M.DONE = "screens.onboarding.done"
 
--- Reverse map: module path → 1-based step number among REQUIRED. Keeps
--- the title-bar progress indicator honest if step modules get reordered.
+-- Reverse map: module path -> 1-based step number across REQUIRED and
+-- OPTIONAL. Keeps the title-bar progress indicator honest if step
+-- modules get reordered.
 M.REQUIRED_INDEX = {}
 for i, path in ipairs(M.REQUIRED) do M.REQUIRED_INDEX[path] = i end
+M.OPTIONAL_INDEX = {}
+for i, path in ipairs(M.OPTIONAL) do M.OPTIONAL_INDEX[path] = #M.REQUIRED + i end
 
 M.PREF_ONBOARDED = "onboarded"
 
@@ -102,19 +108,24 @@ function M.finish()
 end
 
 -- Public entry point. Used by boot.lua on first boot and by the
--- "Repeat onboarding" entry under Settings → System.
+-- "Repeat onboarding" entry on the Menu's SETTINGS tab.
 function M.start()
     M.push_step(M.REQUIRED[1])
 end
 
--- Build the title-bar `right` label for a given step path. Required
--- steps show "Step N / total"; optional steps show "Optional".
+-- Build the title-bar `right` label for a given step path: "N / total"
+-- over every step, with "Optional" in front for the optional ones.
 function M.progress_label(path)
+    local total = #M.REQUIRED + #M.OPTIONAL
     local idx = M.REQUIRED_INDEX[path]
     if idx then
-        return string.format("Step %d / %d", idx, #M.REQUIRED)
+        return string.format("Step %d / %d", idx, total)
     end
-    return "Optional"
+    idx = M.OPTIONAL_INDEX[path]
+    if idx then
+        return string.format("Optional %d / %d", idx, total)
+    end
+    return ""
 end
 
 -- The optional steps lay their action buttons out side by side

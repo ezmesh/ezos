@@ -16,11 +16,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 EMBEDDER = ROOT / 'scripts' / 'embed_lua_scripts.py'
 
-# Stands in for luac32: reports 5.4 for the version probe, rejects any
+# Stands in for luac32: reports 5.4 for the version probe, answers the
+# integer-width probe as a LUA_32BITS build, rejects any
 # source containing SYNTAX_ERROR and otherwise copies the source to -o.
 FAKE_LUAC = '''#!/bin/sh
 if [ "$1" = "-v" ]; then echo "Lua 5.4.7"; exit 0; fi
 out="$3"; src="$4"
+case "$src" in *probe.lua)
+    # Width probe: a Lua 5.4 header with 4-byte Instruction/Integer/Number.
+    printf '\\033LuaT\\000\\031\\223\\r\\n\\032\\n\\004\\004\\004' > "$out"; exit 0;;
+esac
 if grep -q SYNTAX_ERROR "$src"; then echo "luac: $src:1: syntax error" >&2; exit 1; fi
 cp "$src" "$out"
 '''

@@ -10,7 +10,7 @@ It turns off again afterwards.
 
 ## Swap contacts
 
-1. Open Communication -> Swap contacts (WiFi) on both devices.
+1. Open Chat -> Swap contacts (WiFi) on both devices.
 2. The other device appears in the list after a few seconds.
 3. Select it and press Enter to send your contact.
 4. The other device asks "Add <name>?" and shows a 6-digit code. Your

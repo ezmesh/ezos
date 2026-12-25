@@ -194,9 +194,15 @@ function Map:on_exit()
     gps_svc.release("map")
     local s = self._state
     if s.archive then
-        map_prefs.set_view(s.archive_path, string.format(
-            "%.6f,%.6f,%d", s.center_lat or 0, s.center_lon or 0, s.zoom or DEFAULT_VIEW.zoom))
-        s.archive:close()
+        -- Leaving the map must never raise: a screen created without
+        -- initial_state() has no archive_path (on_enter falls back to
+        -- the default archive), and saving the view is best effort.
+        local path = s.archive_path or "/sd/maps/world.tdmap"
+        local ok, err = pcall(map_prefs.set_view, path, string.format(
+            "%.6f,%.6f,%d", tonumber(s.center_lat) or 0, tonumber(s.center_lon) or 0,
+            math.tointeger(s.zoom) or DEFAULT_VIEW.zoom))
+        if not ok then ez.log("[map] saving view failed: " .. tostring(err)) end
+        pcall(s.archive.close, s.archive)
         s.archive = nil
     end
 end
@@ -235,7 +241,8 @@ function Map:handle_key(key)
     -- Zoom / labels. ezui.focus only routes arrow keys to the focused widget;
     -- character keys fall through to the screen, so zoom lives here rather
     -- than inside map_view's on_key (where it never gets called).
-    if ch == "+" or ch == "=" or key.special == "PAGE_UP" then
+    -- Bare i / o zoom too: + and - need the sym layer on the device.
+    if ch == "+" or ch == "=" or ch == "i" or ch == "I" or key.special == "PAGE_UP" then
         local arc = s.archive
         if arc then
             local z = math.min((s.zoom or 0) + 1, arc.header.max_zoom)
@@ -246,7 +253,7 @@ function Map:handle_key(key)
         end
         return "handled"
     end
-    if ch == "-" or ch == "_" or key.special == "PAGE_DOWN" then
+    if ch == "-" or ch == "_" or ch == "o" or ch == "O" or key.special == "PAGE_DOWN" then
         local arc = s.archive
         if arc then
             local z = math.max((s.zoom or 0) - 1, arc.header.min_zoom)
@@ -370,8 +377,21 @@ function Map:menu()
             self:set_state({ zoom = z })
         end
     end
-    items[#items + 1] = { title = "Zoom in", on_press = function() set_zoom(1) end }
-    items[#items + 1] = { title = "Zoom out", on_press = function() set_zoom(-1) end }
+    items[#items + 1] = { title = "Zoom in", key = "i", on_press = function() set_zoom(1) end }
+    items[#items + 1] = { title = "Zoom out", key = "o", on_press = function() set_zoom(-1) end }
+    items[#items + 1] = {
+        title = string.format("Centre %.4f, %.4f", self._state.center_lat or 0, self._state.center_lon or 0),
+        subtitle = "Coordinates of the map centre",
+        disabled = true,
+    }
+    items[#items + 1] = {
+        title = "Map settings",
+        subtitle = "Peer pins, staleness",
+        on_press = function()
+            local def = require("screens.settings.map_settings")
+            screen_mod.push(screen_mod.create(def, def.initial_state and def.initial_state() or {}))
+        end,
+    }
     items[#items + 1] = {
         title = (self._state.show_labels ~= false) and "Hide labels" or "Show labels",
         key = "l",
@@ -736,9 +756,7 @@ end
 -- the truncation length stays predictable.
 local function ascii_safe(s)
     if type(s) ~= "string" then return "" end
-    return (require("util.charset").map_non_emoji(s, function(run)
-        return (run:gsub("[^\32-\126]", "?"))
-    end))
+    return require("util.charset").display(s)
 end
 
 -- Build the list of peers to draw, filtered by the user's visibility
@@ -849,72 +867,140 @@ local function draw_peer_pin(d, px, py, peer, ink, halo)
     end
 end
 
-local MAX_PEER_NAMES = 16
+-- Peer names drawn per frame (issue #540). Names are only drawn for
+-- contacts and live-location peers plus the NEAREST_NAMES other peers
+-- closest to the view centre; the rest show a pin only.
+local MAX_PEER_NAMES = 8
+local NEAREST_NAMES  = 5
+-- Pins whose projected positions fall in the same CLUSTER_PX square
+-- collapse into one pin with a count, so a city with dozens of nodes
+-- reads as "23" instead of a solid blob.
+local CLUSTER_PX = 14
+
+local function boxes_overlap(ax, ay, aw, ah, b)
+    return not (ax + aw < b[1] or ax > b[1] + b[3] or ay + ah < b[2] or ay > b[2] + b[4])
+end
 
 -- Peer overlay: pins for every peer with a recent ADVERT location.
+-- `label_rects` holds the screen rects of the place names map_view drew
+-- this frame; peer names that would cover one are skipped.
 local function make_peers_overlay()
-    return function(d, x, y, w, h, project)
+    return function(d, x, y, w, h, project, label_rects)
         local peers = gather_peers()
         if #peers == 0 then return end
 
         local text_ink  = theme.color("TEXT")
         local muted_ink = theme.color("TEXT_MUTED")
         local accent    = theme.color("ACCENT")
+        local deep      = theme.color("ACCENT_DEEP")
         local bg        = theme.color("BG")
+        local cx, cy    = x + w / 2, y + h / 2
 
-        -- Name boxes already drawn this frame. At country zoom dozens of
-        -- pins sit on top of each other and drawing every name (five
-        -- glyph passes each for the halo) cost over 100 ms a frame, so
-        -- a name that would overlap an earlier one is left out and at
-        -- most MAX_PEER_NAMES are drawn. Pins are always drawn.
-        local name_boxes = {}
+        -- Bucket visible peers into clusters.
+        local cells, order = {}, {}
         for _, peer in ipairs(peers) do
             local px, py = project(peer.lat, peer.lon)
-            if px >= x - 6 and px <= x + w + 5 and py >= y - 6 and py <= y + h + 5 then
-                local ink  = peer.stale and muted_ink or accent
-                local halo = peer.stale and bg        or text_ink
-                draw_peer_pin(d, px, py, peer, ink, halo)
+            if px and py and px >= x - 6 and px <= x + w + 5
+                    and py >= y - 6 and py <= y + h + 5 then
+                local key = math.floor(px / CLUSTER_PX) * 4096 + math.floor(py / CLUSTER_PX)
+                local c = cells[key]
+                if not c then
+                    c = { list = {} }
+                    cells[key] = c
+                    order[#order + 1] = c
+                end
+                c.list[#c.list + 1] = { peer = peer, px = px, py = py }
+            end
+        end
 
+        local singles = {}
+        for _, c in ipairs(order) do
+            if #c.list == 1 then
+                local e = c.list[1]
+                local peer = e.peer
+                local is_contact = peer.live_age ~= nil or (peer.pub_key_hex
+                    and contacts.is_contact(peer.pub_key_hex)) or false
+                local ink  = peer.stale and muted_ink or (is_contact and accent or deep)
+                local halo = peer.stale and bg or text_ink
+                draw_peer_pin(d, e.px, e.py, peer, ink, halo)
                 if peer.name ~= "" then
-                    -- Truncate to ~10 chars per spec; the small font keeps
-                    -- labels from crowding the pin at typical zooms.
-                    local label = peer.name
-                    if #label > 10 then label = label:sub(1, 10) end
-                    if peer.live_age then
-                        label = label .. (peer.channel and " group " or " live ") .. math.floor(peer.live_age/60) .. "m"
+                    e.is_contact = is_contact
+                    e.dist = (e.px - cx) ^ 2 + (e.py - cy) ^ 2
+                    singles[#singles + 1] = e
+                end
+            else
+                -- Cluster: one pin at the mean position with the count.
+                local sx, sy, any_contact = 0, 0, false
+                for _, e in ipairs(c.list) do
+                    sx, sy = sx + e.px, sy + e.py
+                    if e.peer.pub_key_hex and contacts.is_contact(e.peer.pub_key_hex) then
+                        any_contact = true
                     end
-                    theme.set_font("ark10")
-                    local tw = theme.text_width(label)
-                    local lx = math.floor(px - tw / 2)
-                    local ly = math.floor(py + 6)
-                    local lh = theme.font_height()
-                    local free = #name_boxes < MAX_PEER_NAMES
-                    if free then
-                        for i = 1, #name_boxes do
-                            local b = name_boxes[i]
-                            if not (lx + tw < b[1] or lx > b[1] + b[3]
-                                    or ly + lh < b[2] or ly > b[2] + lh) then
-                                free = false
-                                break
-                            end
-                        end
-                    end
-                    if free and lx + tw > x and lx < x + w and ly < y + h then
-                        name_boxes[#name_boxes + 1] = { lx, ly, tw }
-                        -- 4-direction halo so the name stays legible on
-                        -- any tile color, matching map_view's label style.
-                        local label_ink  = peer.stale and muted_ink or text_ink
-                        local label_halo = bg
-                        d.draw_text(lx - 1, ly,     label, label_halo)
-                        d.draw_text(lx + 1, ly,     label, label_halo)
-                        d.draw_text(lx,     ly - 1, label, label_halo)
-                        d.draw_text(lx,     ly + 1, label, label_halo)
-                        d.draw_text(lx,     ly,     label, label_ink)
-                    end
-                    theme.set_font("medium")
+                end
+                local mx = math.floor(sx / #c.list)
+                local my = math.floor(sy / #c.list)
+                local label = tostring(#c.list)
+                theme.set_font("ark10")
+                local tw = theme.text_width(label)
+                local bw = math.max(11, tw + 5)
+                local fill = any_contact and accent or deep
+                d.fill_rect(mx - bw // 2, my - 5, bw, 11, fill)
+                d.draw_rect(mx - bw // 2 - 1, my - 6, bw + 2, 13, bg)
+                d.draw_text(mx - tw // 2, my - theme.font_height() // 2,
+                    label, theme.color("ACCENT_INK"))
+                theme.set_font("medium")
+            end
+        end
+
+        -- Contacts first, then the rest by distance from the centre.
+        table.sort(singles, function(a, b)
+            if a.is_contact ~= b.is_contact then return a.is_contact end
+            return a.dist < b.dist
+        end)
+        local name_boxes = {}
+        local others = 0
+        theme.set_font("ark10")
+        local lh = theme.font_height()
+        for _, e in ipairs(singles) do
+            if #name_boxes >= MAX_PEER_NAMES then break end
+            local peer = e.peer
+            local allowed = e.is_contact
+            if not allowed and others < NEAREST_NAMES then
+                allowed = true
+                others = others + 1
+            end
+            if allowed then
+                local label = require("util.charset").ascii(peer.name)
+                if #label > 10 then label = label:sub(1, 10) end
+                if peer.live_age then
+                    label = label .. (peer.channel and " group " or " live ") .. math.floor(peer.live_age/60) .. "m"
+                end
+                local tw = theme.text_width(label)
+                local lx = math.floor(e.px - tw / 2)
+                local ly = math.floor(e.py + 6)
+                local free = lx + tw > x and lx < x + w and ly < y + h
+                for i = 1, #name_boxes do
+                    if not free then break end
+                    if boxes_overlap(lx, ly, tw, lh, name_boxes[i]) then free = false end
+                end
+                for i = 1, #(label_rects or {}) do
+                    if not free then break end
+                    if boxes_overlap(lx, ly, tw, lh, label_rects[i]) then free = false end
+                end
+                if free then
+                    name_boxes[#name_boxes + 1] = { lx, ly, tw, lh }
+                    -- 4-direction halo so the name stays legible on
+                    -- any tile color, matching map_view's label style.
+                    local label_ink = peer.stale and muted_ink or text_ink
+                    d.draw_text(lx - 1, ly,     label, bg)
+                    d.draw_text(lx + 1, ly,     label, bg)
+                    d.draw_text(lx,     ly - 1, label, bg)
+                    d.draw_text(lx,     ly + 1, label, bg)
+                    d.draw_text(lx,     ly,     label, label_ink)
                 end
             end
         end
+        theme.set_font("medium")
     end
 end
 
@@ -1127,6 +1213,50 @@ local function make_gps_overlay()
     end
 end
 
+-- Scale bar for the status strip: the longest 1/2/5 x 10^n distance
+-- that fits in SCALE_MAX_PX at the current zoom and latitude (Web
+-- Mercator ground resolution, TILE_SIZE px per tile).
+local SCALE_MAX_PX = 60
+
+local function nice_scale(lat, zoom)
+    local tile = map_archive.TILE_SIZE or 256
+    local mpp = 40075016.686 * math.cos(math.rad(lat or 0)) / (tile * 2 ^ (zoom or 0))
+    if mpp <= 0 then return nil end
+    local max_m = mpp * SCALE_MAX_PX
+    local p = 10 ^ math.floor(math.log(max_m, 10))
+    local m = p
+    for _, f in ipairs({ 5, 2, 1 }) do
+        if f * p <= max_m then m = f * p; break end
+    end
+    local label = m >= 1000 and (string.format("%g", m / 1000) .. " km")
+        or (string.format("%g", m) .. " m")
+    return math.max(4, math.floor(m / mpp + 0.5)), label
+end
+
+local node_mod = require("ezui.node")
+if not node_mod.handler("map_scale") then
+    node_mod.register("map_scale", {
+        measure = function(n, max_w, max_h)
+            theme.set_font("mono")
+            local h = theme.font_height()
+            theme.set_font("medium")
+            return SCALE_MAX_PX + 60, h
+        end,
+        draw = function(n, d, x, y, w, h)
+            local px, label = nice_scale(n.lat, n.zoom)
+            if not px then return end
+            local ink = theme.color("TEXT")
+            local by = y + h - 3
+            d.fill_rect(x, by, px, 2, ink)
+            d.fill_rect(x, by - 4, 2, 6, ink)
+            d.fill_rect(x + px - 2, by - 4, 2, 6, ink)
+            theme.set_font("mono")
+            d.draw_text(x + px + 4, y + (h - theme.font_height()) // 2, label, theme.color("MUTED"))
+            theme.set_font("medium")
+        end,
+    })
+end
+
 function Map:build(state)
     -- "No archive, no error" means the async open() hasn't resolved yet,
     -- regardless of whether the loading flag got seeded. Treat both as
@@ -1167,14 +1297,10 @@ function Map:build(state)
         })
     end
 
-    -- Status strip: coords, zoom, and GPS follow indicator. The REC
-    -- badge appears whenever a track recording session is active so
-    -- the user has constant visual confirmation -- compensates for
-    -- not having a global indicator outside the map screen.
-    local segments = {
-        string.format("%.4f,%.4f", state.center_lat or 0, state.center_lon or 0),
-        "Z" .. tostring(state.zoom or 0),
-    }
+    -- Status strip: scale bar, zoom level, then the GPS follow and REC
+    -- badges. The REC badge stays visible for the whole recording
+    -- session since there is no global indicator outside the map.
+    -- Centre coordinates moved to the Alt+M menu (issue #541).
     local badges = {}
     if state.follow_gps then badges[#badges + 1] = ui.badge("GPS") end
     if gps_track.is_active() then
@@ -1204,9 +1330,9 @@ function Map:build(state)
             -- appear without a state rebuild.
             local viewer_pts = state.track_overlay
             local viewer_fn  = viewer_pts and make_track_overlay(viewer_pts) or nil
-            return function(d, x, y, w, h, project)
+            return function(d, x, y, w, h, project, label_rects)
                 coverage_fn(d, x, y, w, h, project)
-                peers_fn(d, x, y, w, h, project)
+                peers_fn(d, x, y, w, h, project, label_rects)
                 if viewer_fn then viewer_fn(d, x, y, w, h, project) end
                 walk_fn(d, x, y, w, h, project)
                 local live_pts = gps_track.live_points()
@@ -1239,24 +1365,17 @@ function Map:build(state)
         end,
     })
 
+    local strip = { { type = "map_scale", lat = state.center_lat or 0, zoom = state.zoom or 0 },
+        ui.text_widget("Z" .. tostring(state.zoom or 0), { font = "mono", color = "MUTED" }) }
+    for _, b in ipairs(badges) do strip[#strip + 1] = b end
     return ui.vbox({ gap = 0 }, {
         ui.title_bar("Map", { back = true }),
         mv_node,
-        -- Status strip: machine data in mono (ASCII separators, since
-        -- Spleen 8x16 in Large text has no middle dot), badges after it.
-        ui.padding({ 2, 8, 2, 8 },
-            ui.hbox({ gap = 6 }, (function()
-                local row = { ui.text_widget(table.concat(segments, " | "), {
-                    font = "mono", color = "MUTED",
-                }) }
-                for _, b in ipairs(badges) do row[#row + 1] = b end
-                return row
-            end)())
-        ),
+        ui.padding({ 2, 8, 2, 8 }, ui.hbox({ gap = 8 }, strip)),
         -- Map keys. Hints that do not fit (Large text) move into the
         -- Alt+M menu; the full list is in the Maps manual page.
-        ui.hint_bar({ { "+", "zoom in", "in" }, { "-", "zoom out", "out" },
-            { "g", "follow GPS", "GPS" }, { "l", "labels" }, { "back", "back" } }),
+        ui.hint_bar({ { "i/o", "zoom" }, { "g", "follow GPS", "GPS" },
+            { "l", "labels" }, { "back", "back" } }),
     })
 end
 

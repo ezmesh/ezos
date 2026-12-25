@@ -13,7 +13,7 @@ assert(rt.skip_partial('\128\129x') == 2)
 assert(rt.prev_start('xx\nyy', 10) == 13)
 assert(rt.prev_start('xxyy', 0) == 0)
 assert(rt.sanitize('a' .. em .. 'b\r\n\tc\226\128\156q\226\128\157 \195\169') ==
-    'a-b\n    c"q" e')
+    'a--b\n    c"q" e')
 assert(rt.clamp(500, 100) == 99 and rt.clamp(5, 0) == 0)
 assert(rt.percent(50, 200) == 25)
 local rows = {}

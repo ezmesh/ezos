@@ -672,7 +672,8 @@ void MeshCore::processRebroadcasts() {
 
     auto it = _pendingRebroadcasts.begin();
     while (it != _pendingRebroadcasts.end()) {
-        if (now >= it->sendAt) {
+        // Signed difference stays correct when millis() wraps (~49.7 days).
+        if (static_cast<int32_t>(now - it->sendAt) >= 0) {
             // Use queued send for throttling (respects radio queue)
             RadioResult result = _radio.queueSend(it->data, it->len, true, it->priority);
             if (result == RadioResult::OK) {

@@ -1,4 +1,5 @@
--- Notifications sub-settings: Do Not Disturb / quiet hours.
+-- Notifications settings: Do Not Disturb / quiet hours, mention
+-- trigger words and per-source mute toggles.
 --
 -- Pairs with services.notifications -- this screen only writes the
 -- prefs the evaluator there consumes. See the DND header comment in
@@ -15,7 +16,26 @@
 local ui            = require("ezui")
 local notifications = require("services.notifications")
 
-local Notifications = { title = "Do Not Disturb" }
+local Notifications = { title = "Notifications" }
+
+-- Per-source mute toggles. Each writes notify_<source> ("1" = shown,
+-- "0" = muted), the pref services.notifications.post() consults.
+-- "system" is left out on purpose: it carries crash/recovery and
+-- other messages the user should never silence by accident.
+local SOURCES = {
+    { "dm",      "Direct messages" },
+    { "channel", "Channel messages" },
+    { "rxn",     "Reactions" },
+    { "file",    "File transfers" },
+    { "calev",   "Event reminders" },
+    { "clock",   "Clock alarms and timers" },
+    { "battery", "Low battery" },
+    { "power",   "Power saving tier" },
+    { "sd",      "SD card" },
+    { "gps",     "GPS" },
+    { "ota",     "Firmware updates" },
+    { "ble",     "Bluetooth" },
+}
 
 local DEFAULT_START = 22 * 60   -- 22:00
 local DEFAULT_END   =  7 * 60   --  7:00
@@ -74,7 +94,7 @@ function Notifications:build(state)
     content[#content + 1] = ui.section_label("Do Not Disturb")
 
     content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-        ui.toggle("Manual DND now", state.manual, {
+        ui.toggle("Do Not Disturb", state.manual, {
             on_change = function(v)
                 set_bool("dnd_manual", v)
                 self:set_state({ manual = v })
@@ -84,8 +104,7 @@ function Notifications:build(state)
 
     content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
         ui.text_widget(
-            "Silences toasts and wake-on-notification immediately, " ..
-            "until you turn it back off. Wins over the schedule.",
+            "Mutes pop-ups and screen wake until you turn it off.",
             { wrap = true, color = "MUTED", font = "ark10" })
     )
 
@@ -177,8 +196,25 @@ function Notifications:build(state)
             { wrap = true, color = "MUTED", font = "ark10" })
     )
 
+    content[#content + 1] = ui.section_label("Sources")
+    for _, src in ipairs(SOURCES) do
+        local key = "notify_" .. src[1]
+        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+            ui.toggle(src[2], ez.storage.get_pref(key, "1") ~= "0", {
+                on_change = function(val)
+                    ez.storage.set_pref(key, val and "1" or "0")
+                end,
+            }))
+    end
+    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
+        ui.text_widget(
+            "Off hides that kind of notification completely, even " ..
+            "outside quiet hours.",
+            { wrap = true, color = "MUTED", font = "ark10" })
+    )
+
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Do Not Disturb", { back = true }),
+        ui.title_bar("Notifications", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar({ { "ud", "move" }, { "back", "back" } }),
     })

@@ -125,7 +125,8 @@ public:
     KeyEvent readBlocking(uint32_t timeoutMs = 0);  // 0 = wait forever
 
     // Inject a synthetic key event (for remote control)
-    void injectEvent(const KeyEvent& event);
+    // Returns false when the inject queue is full and the event was dropped.
+    bool injectEvent(const KeyEvent& event);
 
     // Check if keyboard interrupt pin indicates key activity (for wake detection)
     // Returns true if a key press is detected via hardware interrupt pin

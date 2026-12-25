@@ -35,7 +35,7 @@ assert(charset.display('x' .. NOGLYPH .. 'y') == 'x' .. NOGLYPH .. 'y')
 -- Not an emoji: one '?', like any other unsupported character.
 assert(charset.display('x' .. CJK .. 'y') == 'x?y')
 -- Typographic mapping still applies around emoji.
-assert(charset.display('a \xE2\x80\x94 ' .. THUMB) == 'a - ' .. THUMB)
+assert(charset.display('a \xE2\x80\x94 ' .. THUMB) == 'a -- ' .. THUMB)
 -- Stray modifiers are dropped (keycap 1 FE0F 20E3 -> "1").
 assert(charset.display('1\xEF\xB8\x8F\xE2\x83\xA3') == '1')
 -- Broken sequences are never kept.
@@ -50,9 +50,9 @@ assert(charset.prev_boundary(s, #s - 1) == 1)
 assert(charset.prev_boundary(s, 1) == 0)
 assert(charset.prev_boundary('', 0) == 0)
 
--- chat_ascii keeps the byte-wise '?' policy for everything else.
+-- chat_ascii is charset.display: same mapping, one '?' per character.
 local chat_ascii = require('util.chat_ascii')
-assert(chat_ascii.text('hi ' .. THUMB .. ' \xE2\x86\x92') == 'hi ' .. THUMB .. ' ???')
+assert(chat_ascii.text('hi ' .. THUMB .. ' \xE2\x86\x92') == 'hi ' .. THUMB .. ' ->')
 assert(chat_ascii.text('\xE2\x80\x9Cq\xE2\x80\x9D ' .. HEART_VS) == '"q" ' .. HEART_VS)
 
 -- ezui.text: wrapping and truncation step over whole clusters.

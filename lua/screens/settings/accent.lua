@@ -91,6 +91,19 @@ if not node.handler("accent_swatches") then
             if n.on_apply then n.on_apply() end
             return "handled"
         end,
+        -- A tap picks and applies the swatch under the finger. Each
+        -- swatch owns a full-height column (a sixth of the strip, about
+        -- 50 x 45 px), well above the 26 px it draws.
+        on_touch_down = function(n, x, y) end,
+        on_touch_up = function(n, x, y, dx, dy)
+            if math.abs(dx or 0) > 12 or math.abs(dy or 0) > 12 then return end
+            local cnt = #theme.ACCENT_PRESETS
+            local w = n._aw or 320
+            local i = math.floor((x - (n._x or 0)) * cnt / w) + 1
+            if i < 1 or i > cnt then return end
+            if i ~= n.sel then n.on_move(i) end
+            if n.on_apply then n.on_apply() end
+        end,
     })
 end
 

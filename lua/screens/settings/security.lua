@@ -15,7 +15,7 @@ local lock          = require("services.identity_lock")
 local screen_mod    = require("ezui.screen")
 local Passphrase    = require("screens.onboarding.passphrase")
 
-local Security = { title = "Security" }
+local Security = { title = "Identity passphrase" }
 
 function Security.initial_state()
     return {
@@ -59,11 +59,15 @@ function Security:build(state)
 
     content[#content + 1] = ui.padding({ 4, 8, 8, 8 },
         ui.text_widget(
-            "Your Ed25519 identity key lives in NVS. It signs every " ..
-            "ADVERT and decrypts every DM. By default it is stored " ..
-            "in plaintext -- anyone with USB / serial access (or a " ..
-            "reflash) can read it and impersonate you on the mesh.",
+            "Your identity key proves who you are on the mesh and " ..
+            "opens your direct messages. It is stored on the device " ..
+            "without a passphrase by default.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
+        ui.text_widget(
+            "Anyone with a USB cable can copy an unprotected key " ..
+            "and send messages as you.",
+            { wrap = true, color = "AMBER", font = "ark12" }))
 
     if not state.wrapped then
         content[#content + 1] = ui.list_item({
@@ -92,19 +96,19 @@ function Security:build(state)
                     { color = "ACCENT", font = "ark12" }))
             content[#content + 1] = ui.list_item({
                 title    = "Change passphrase",
-                subtitle = "Re-wrap with a new passphrase",
+                subtitle = "Encrypt the key with a new passphrase",
                 on_press = function() push_passphrase("change", self) end,
             })
             content[#content + 1] = ui.list_item({
                 title    = "Remove passphrase",
-                subtitle = "Restore the plaintext key to NVS",
+                subtitle = "Store the key without a passphrase again",
                 on_press = function() push_passphrase("remove", self) end,
             })
         end
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Security", { back = true }),
+        ui.title_bar("Identity passphrase", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })

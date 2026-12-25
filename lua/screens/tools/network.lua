@@ -41,9 +41,7 @@ local ROLE_ROUTER   = 3
 -- sanitisation used elsewhere on ADVERT-derived names.
 local function ascii_safe(s)
     if type(s) ~= "string" or s == "" then return s end
-    return (require("util.charset").map_non_emoji(s, function(run)
-        return (run:gsub("[^\32-\126]", "?"))
-    end))
+    return require("util.charset").display(s)
 end
 
 -- Format the time-since-last-advert in a fixed-width-ish way so the
@@ -282,7 +280,8 @@ node_mod.register("net_node_row", {
     end,
 })
 
-local DOT = " \u{00B7} "
+-- Inline metadata separator, same as dl.meta().
+local DOT = " | "
 
 -- One section: accent mono label with its count, then the node rows or
 -- a muted "None heard yet" line.

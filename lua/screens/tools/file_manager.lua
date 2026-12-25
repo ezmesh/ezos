@@ -619,17 +619,7 @@ local function build_list_content(self, path, files)
         })
     end
 
-    -- New folder action
-    content_items[#content_items + 1] = ui.list_item({
-        title = "New folder",
-        icon = "folder",
-        on_press = function()
-            prompt_name("New Folder", "", function(name)
-                ez.storage.mkdir(path .. name)
-                self:set_state({ path = path })
-            end)
-        end,
-    })
+    -- "New folder" lives in the Alt+M menu.
 
     if files then
         for _, f in ipairs(files) do
@@ -829,7 +819,7 @@ function FileMgr:build(state)
 
     items[#items + 1] = ui.hint_bar({
         { "enter", "open" }, { "Alt+M", "actions" },
-        { "S", is_fs and "SD" or "flash" }, { "back", "up" },
+        { "S", is_fs and "SD card" or "flash" }, { "back", "up" },
     })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)

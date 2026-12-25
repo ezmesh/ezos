@@ -63,6 +63,8 @@ def check_manifest_fields(m):
     """Mirror of ezpkg.validate_manifest for the fields the author writes."""
     if not isinstance(m.get("id"), str) or not re.match(r"^[a-z0-9_]{1,12}$", m["id"]):
         raise PkgError("id must be 1-12 chars of a-z 0-9 _")
+    if m["id"] in ("inbox", "store"):
+        raise PkgError("id '%s' is reserved" % m["id"])
     name = m.get("name")
     if not isinstance(name, str) or not (1 <= len(name) <= 32) or not PRINTABLE.match(name):
         raise PkgError("name must be 1-32 printable ASCII chars")

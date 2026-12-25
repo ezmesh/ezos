@@ -1186,66 +1186,6 @@ LUA_FUNCTION(l_system_get_loop_delay) {
     return 1;
 }
 
-// @lua ez.system.yield(ms)
-// @brief Yield execution to allow C++ background tasks to run
-// @description Temporarily yields execution to allow background C++ tasks (radio,
-// GPS, timers) to run. Also processes Lua timers. Essential in custom main loops
-// to prevent watchdog timeouts and keep mesh networking responsive.
-// @param ms Optional sleep time in milliseconds (default 1, max 100)
-// @example
-// while game_running do
-//     update_game()
-//     render_game()
-//     ez.system.yield(10)  -- Give background tasks time to run
-// end
-// @end
-LUA_FUNCTION(l_system_yield) {
-    int ms = luaL_optinteger(L, 1, 1);
-    if (ms < 0) ms = 0;
-    if (ms > 100) ms = 100;  // Cap to prevent long blocks
-
-    // Process timers while yielding
-    sampleChargingTrend();
-    processLuaTimers();
-
-    // Small delay to yield to other tasks
-    if (ms > 0) {
-        delay(ms);
-    } else {
-        yield();  // Arduino yield for watchdog
-    }
-
-    return 0;
-}
-
-// @lua ez.system.deep_sleep(seconds)
-// @brief Enter deep sleep mode, device will reboot on wake
-// @description Deep sleep is the lowest power mode (~10µA). The CPU and most RAM
-// are powered off, so all program state is lost. When the device wakes (via timer
-// or GPIO), it performs a full reboot and starts from setup().
-// Use this for long idle periods (hours/days) where you want maximum battery life.
-// For shorter pauses where you need to preserve state, use light_sleep() instead.
-// @param seconds Sleep duration (0 = indefinite, wake on GPIO only)
-LUA_FUNCTION(l_system_deep_sleep) {
-    int seconds = luaL_optinteger(L, 1, 0);
-
-    // Configure timer wake source if duration specified
-    if (seconds > 0) {
-        esp_sleep_enable_timer_wakeup((uint64_t)seconds * 1000000ULL);
-    }
-
-    // Configure GPIO wake source (trackball button on GPIO 0)
-    esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
-
-    LOG("System", "Entering deep sleep...");
-    Serial.flush();
-
-    // Enter deep sleep - does not return, device reboots on wake
-    esp_deep_sleep_start();
-
-    return 0;  // Never reached
-}
-
 // @lua ez.system.power_off(wake_seconds) -> false, string
 // @brief Power the device off: peripheral rail cut + deep sleep
 // @description Refuses while an OTA download or flash write runs and then
@@ -1295,40 +1235,6 @@ LUA_FUNCTION(l_system_power_off_blocker) {
 // @brief True when this boot is a wake from ez.system.power_off()
 LUA_FUNCTION(l_system_was_powered_off) {
     lua_pushboolean(L, powerOffWasOff());
-    return 1;
-}
-
-// @lua ez.system.light_sleep(seconds) -> string
-// @brief Enter light sleep mode, execution continues on wake
-// @param seconds Sleep duration (0 = indefinite, wake on GPIO only)
-// @return Wake reason: "timer", "gpio", or "unknown"
-LUA_FUNCTION(l_system_light_sleep) {
-    int seconds = luaL_optinteger(L, 1, 0);
-
-    // Configure timer wake source if duration specified
-    if (seconds > 0) {
-        esp_sleep_enable_timer_wakeup((uint64_t)seconds * 1000000ULL);
-    }
-
-    // Configure GPIO wake source (trackball button on GPIO 0)
-    esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
-
-    // Enter light sleep - blocks until wake
-    esp_err_t err = esp_light_sleep_start();
-
-    if (err != ESP_OK) {
-        lua_pushstring(L, "error");
-        return 1;
-    }
-
-    // Return wake reason
-    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
-    switch (cause) {
-        case ESP_SLEEP_WAKEUP_TIMER: lua_pushstring(L, "timer"); break;
-        case ESP_SLEEP_WAKEUP_EXT0:  lua_pushstring(L, "gpio"); break;
-        case ESP_SLEEP_WAKEUP_EXT1:  lua_pushstring(L, "gpio"); break;
-        default:                      lua_pushstring(L, "unknown"); break;
-    }
     return 1;
 }
 
@@ -1425,18 +1331,15 @@ static const luaL_Reg system_funcs[] = {
     {"rtc_stash_clear",    l_system_rtc_stash_clear},
     {"coredump_status",    l_system_coredump_status},
     {"clear_coredump",     l_system_clear_coredump},
-    {"yield",              l_system_yield},
     {"set_loop_delay",     l_system_set_loop_delay},
     {"set_cpu_scaling",    l_system_set_cpu_scaling},
     {"get_cpu_mhz",        l_system_get_cpu_mhz},
     {"set_light_sleep",    l_system_set_light_sleep},
     {"get_loop_delay",     l_system_get_loop_delay},
     // Power management
-    {"deep_sleep",         l_system_deep_sleep},
     {"power_off",          l_system_power_off},
     {"power_off_blocker",  l_system_power_off_blocker},
     {"was_powered_off",    l_system_was_powered_off},
-    {"light_sleep",        l_system_light_sleep},
     {"get_wake_reason",    l_system_get_wake_reason},
     {"get_mac_address",    l_system_get_mac_address},
     {nullptr, nullptr}
@@ -1626,7 +1529,7 @@ void registerSystemModule(lua_State* L) {
 }
 
 // Feeds the charging detector one averaged battery reading every 30 s.
-// Called on every LuaRuntime::update() pass and from ez.system.yield(),
+// Called on every LuaRuntime::update() pass,
 // right before the timers run.
 void sampleChargingTrend() {
     static uint32_t lastChargeSample = 0;

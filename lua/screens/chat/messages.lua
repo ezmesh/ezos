@@ -87,22 +87,20 @@ function Messages:build(state)
         end
         local convos = state.known_only and known_convos or all_convos
 
-        -- Filter toggle, only when it would change the list.
-        if #all_convos > 0 and (unknown_count > 0 or state.known_only) then
-            content_items[#content_items + 1] = ui.toggle("Known contacts only",
-                state.known_only and true or false, {
-                    on_change = function(v)
-                        ez.storage.set_pref(PREF_DM_KNOWN_ONLY, v and "1" or "0")
-                        self:set_state({ known_only = v, scroll = 0 })
-                    end,
-                })
+        -- The "Known contacts only" filter lives in the Alt+M menu; when
+        -- it hides anything, say so in one muted line instead.
+        if state.known_only and unknown_count > 0 and #convos > 0 then
+            content_items[#content_items + 1] = ui.padding({ 4, 8, 2, 8 },
+                ui.text_widget("Contacts only | " .. unknown_count .. " hidden (Alt+M)", {
+                    color = "TEXT_MUTED", font = "ark10",
+                }))
         end
 
         if #convos == 0 then
             local title, body
             if state.known_only and unknown_count > 0 then
                 title = "No messages from contacts"
-                body = "Turn the filter off to see " .. unknown_count .. " more"
+                body = "Alt+M > Show all senders to see " .. unknown_count .. " more"
             else
                 title = "No conversations yet"
                 body = "Press N to pick a contact"

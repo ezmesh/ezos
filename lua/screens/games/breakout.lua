@@ -403,7 +403,7 @@ if not node_mod.handler("breakout_view") then
                 local next_idx = level_index + 1
                 if next_idx > #LEVELS then
                     draw_banner(d, "Loop cleared!",
-                                "Speed bumped — space to restart the set")
+                                "Speed bumped - space to restart the set")
                 else
                     draw_banner(d, "Level " .. level_index .. " clear",
                                 "Level " .. next_idx .. " incoming...")

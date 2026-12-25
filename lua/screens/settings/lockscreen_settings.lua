@@ -7,7 +7,7 @@
 local ui   = require("ezui")
 local lock = require("services.lockscreen")
 
-local LockSettings = { title = "Lockscreen" }
+local LockSettings = { title = "Screen lock" }
 
 function LockSettings.initial_state()
     return {
@@ -111,7 +111,8 @@ function LockSettings:build(state)
     end
 
     content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.button("Apply", { on_press = function() self:_apply() end }))
+        ui.button(state.mode == "off" and "Turn off screen lock"
+            or (state.mode == "pin" and "Set PIN" or "Set passphrase"), { on_press = function() self:_apply() end }))
 
     content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
         ui.text_widget(
@@ -121,7 +122,7 @@ function LockSettings:build(state)
             { wrap = true, font = "ark10", color = "TEXT_MUTED" }))
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Lockscreen", { back = true }),
+        ui.title_bar("Screen lock", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         { type = "dl_hint_bar", hints = { { "ud", "move" }, { "enter", "select" }, { "back", "back" } } },
     })

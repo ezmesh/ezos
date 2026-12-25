@@ -31,7 +31,7 @@ local MAX_REMINDERS = 16
 -- render anything else). Same pattern as services/notifications.lua.
 local function ascii_safe(s)
     if type(s) ~= "string" then return s end
-    return (s:gsub("[^\32-\126]", "?"))
+    return require("util.charset").display(s)
 end
 
 local store = {}        -- list of { id, ts, dur, title, lat?, lon?, pre_done, fire_done }

@@ -188,7 +188,7 @@ local function serve_file(xfer_id)
     else
         ez.bus.post("file/error", {
             xfer_id = xfer_id, role = "tx",
-            error   = "WiFi serve failed",
+            error   = "Wi-Fi serve failed",
         })
     end
 

@@ -11,7 +11,7 @@ LAN link peers. Select a node to manage it; Back returns to the list.
 **Refresh all** asks every node for its status, **Collect from all**
 fetches stored DMs from every node you own.
 
-Open it from Menu -> System -> Home node.
+Open it from Menu -> Settings -> Home node.
 
 MeshCore apps and `meshcli -t <ip>` reach the node over TCP port 5000.
 That protocol has no password, so the server is off until you turn it

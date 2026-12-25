@@ -38,9 +38,9 @@ local MENU_STATE_KEY = "menu"
 local CATEGORIES = {
     {
         id    = "comm",
-        short = "COMMS",
-        label = "Communication",
-        title = "Communication",
+        short = "CHAT",
+        label = "Chat",
+        title = "Chat",
         entries = {
             { title = "Messages", subtitle = "Private & channels",
               icon = "mail",  screen = "$screens/chat/messages.lua" },
@@ -48,13 +48,11 @@ local CATEGORIES = {
               icon = "users", mod = "screens.chat.contacts" },
             { title = "Notifications", subtitle = "Recent system events",
               icon = "bell", mod = "screens.tools.notifications" },
-            { title = "Live location", subtitle = "Share GPS with selected recipients",
-              icon = "map", mod = "screens.tools.live_location" },
             { title = "Push to talk", subtitle = "Voice with a contact in WiFi range",
-              icon = "wifi", mod = "screens.tools.ptt" },
+              icon = "mic", mod = "screens.tools.ptt" },
             { title = "Swap contacts (WiFi)", subtitle = "With ezOS devices in WiFi range",
-              icon = "wifi", mod = "screens.tools.nearby" },
-            { title = "SOS", subtitle = "Emergency contact alerts", icon = "bell", mod = "screens.tools.sos" },
+              icon = "swap", mod = "screens.tools.nearby" },
+            { title = "SOS", subtitle = "Emergency contact alerts", icon = "sos", mod = "screens.tools.sos" },
             { title = "Network", subtitle = "Repeaters, room servers, unsaved nodes",
               icon = "radio_tower", mod = "screens.tools.network" },
         },
@@ -72,6 +70,10 @@ local CATEGORIES = {
         entries = {
             { title = "Map", subtitle = "Offline maps",
               icon = "map", mod = "screens.tools.map_loader" },
+            { title = "Live location", subtitle = "Share GPS with selected recipients",
+              icon = "nav", mod = "screens.tools.live_location" },
+            { title = "Coverage walk", subtitle = "Map where your home node can be reached",
+              icon = "steps", mod = "screens.tools.coverage_walk" },
             { title = "Files", subtitle = "Flash & SD browser",
               icon = "folder", mod = "screens.tools.file_manager" },
             { title = "Editor", subtitle = "Edit text & Lua files on flash / SD",
@@ -93,11 +95,16 @@ local CATEGORIES = {
             { title = "Search", subtitle = "Find contacts, messages, settings",
               icon = "search", mod = "screens.tools.search" },
             { title = "Clock", subtitle = "Timers, stopwatch and daily alarms",
-              icon = "bell", mod = "screens.tools.clock" },
+              icon = "clock", mod = "screens.tools.clock" },
             { title = "Weather", subtitle = "Forecast from your home node",
-              icon = "globe", mod = "screens.tools.weather" },
+              icon = "cloud", mod = "screens.tools.weather" },
             { title = "Meshtastic", subtitle = "Listen to and text a Meshtastic mesh",
               icon = "radio", mod = "screens.tools.meshtastic" },
+            { title = "Screensaver", subtitle = "Mesh radar with clock and unread count",
+              icon = "monitor", action = function()
+                  local ss = require("ezui.screensaver")
+                  ss.start()
+              end },
             { title = "Help", subtitle = "On-device manual + API",
               icon = "help", mod = "screens.tools.help" },
             { title = "Terminal", subtitle = "Shell: cd, ls, run",
@@ -134,8 +141,6 @@ local CATEGORIES = {
         label = "Diagnostics",
         title = "Diagnostics",
         entries = {
-            { title = "Coverage walk", subtitle = "Map where your home node can be reached",
-              icon = "map", mod = "screens.tools.coverage_walk" },
             { title = "Signal Test", subtitle = "RSSI pingpong vs time",
               icon = "signal", mod = "screens.tools.signal_test" },
             { title = "Radio monitor", subtitle = "Airtime and listening noise", icon = "signal", mod = "screens.tools.radio_monitor" },
@@ -153,81 +158,79 @@ local CATEGORIES = {
               icon = "ball", mod = "screens.tools.touch_test" },
             { title = "Pixel Fix", subtitle = "Clear screen ghosting",
               icon = "monitor", mod = "screens.tools.pixel_fix" },
-            { title = "Screensaver", subtitle = "Mesh radar with clock and unread count",
-              icon = "monitor", action = function()
-                  local ss = require("ezui.screensaver")
-                  ss.start()
-              end },
         },
     },
     {
         id    = "system",
-        short = "SYSTEM",
-        label = "System",
-        title = "System",
-        -- Settings used to be a separate sub-page (screens/settings/
-        -- settings.lua); we flattened those rows directly into this
-        -- tab so users only need one tap to reach Display / WiFi /
-        -- etc. The dev-flavoured operations (Dev OTA, Rollback) sit
-        -- on the Dev tab below; this tab is just the end-user
-        -- "settings" view plus Repeat-onboarding / About.
+        short = "SETTINGS",
+        label = "Settings",
+        title = "Settings",
+        -- End-user settings, grouped under section labels (entries with
+        -- `section` render as a non-focusable accent label). The id stays
+        -- "system" so saved tab positions and package categories keep
+        -- working. Dev-flavoured operations (Dev OTA, Rollback) live on
+        -- the Dev tab.
         entries = {
+            { section = "CONNECTIONS" },
             { title = "Wi-Fi", subtitle = "Scan, connect, save credentials",
               icon = "wifi", mod = "screens.settings.wifi_settings" },
             { title = "Bluetooth", subtitle = "MeshCore phone app, pairing",
               icon = "radio", mod = "screens.settings.bluetooth" },
+            { title = "Radio", subtitle = "Mesh advert, announce cadence",
+              icon = "radio_tower", mod = "screens.settings.radio_settings" },
+            { title = "GPS", subtitle = "Power, clock sync",
+              icon = "gps", mod = "screens.settings.gps_settings" },
+            { title = "Home node", subtitle = "Pair, repeater, mailbox",
+              icon = "home", mod = "screens.settings.home_node" },
+            { title = "Remote control", subtitle = "Remote tool over WiFi, paired hosts",
+              icon = "terminal", mod = "screens.settings.remote_wifi" },
+            { section = "DEVICE" },
             { title = "Display", subtitle = "Brightness, theme, wallpaper, accent",
               icon = "sun", mod = "screens.settings.display_settings" },
             { title = "Sound", subtitle = "UI feedback, volume",
               icon = "volume", mod = "screens.settings.sound_settings" },
-            { title = "Do Not Disturb", subtitle = "Quiet hours, mention trigger words",
+            { title = "Notification settings", subtitle = "Do Not Disturb, mentions, sources",
               icon = "bell",
               mod = "screens.settings.notifications" },
             { title = "Power", subtitle = "Battery-aware tier policy",
               icon = "power",
               mod = "screens.settings.power_settings" },
-            { title = "Firmware", subtitle = "Check rolling-main update + install OTA",
-              icon = "cloud_upload", mod = "screens.settings.firmware_update" },
-            { title = "Radio", subtitle = "Mesh advert, announce cadence",
-              icon = "radio_tower", mod = "screens.settings.radio_settings" },
-            { title = "GPS", subtitle = "Power, clock sync",
-              icon = "gps", mod = "screens.settings.gps_settings" },
             { title = "Time", subtitle = "Timezone, 12 / 24h format, NTP",
               icon = "clock", mod = "screens.settings.time_settings" },
-            { title = "Map settings", subtitle = "Peer pins, staleness",
-              icon = "map", mod = "screens.settings.map_settings" },
             { title = "Keyboard", subtitle = "Repeat, trackball",
               icon = "keyboard", mod = "screens.settings.keyboard_settings" },
             { title = "Accessibility", subtitle = "Broken touch / trackball, remap keys, contrast",
               icon = "acc", mod = "screens.settings.accessibility_settings" },
-            { title = "Privacy", subtitle = "Read receipts and other outbound signals",
-              icon = "lock", mod = "screens.settings.privacy_settings" },
-            { title = "Lockscreen", subtitle = "PIN / passphrase for session lock",
-              icon = "lock",
-              mod = "screens.settings.lockscreen_settings" },
-            { title = "Security", subtitle = "Encrypt identity key at rest",
-              icon = "lock",
-              mod = "screens.settings.security" },
-            { title = "Home node", subtitle = "Pair, repeater, mailbox",
-              icon = "tower", mod = "screens.settings.home_node" },
-            { title = "Remote control", subtitle = "Remote tool over WiFi, paired hosts",
-              icon = "terminal", mod = "screens.settings.remote_wifi" },
+            { title = "Map settings", subtitle = "Peer pins, staleness",
+              icon = "map", mod = "screens.settings.map_settings" },
             { title = "Storage", subtitle = "Flash and SD usage, clear history",
               icon = "folder", mod = "screens.settings.storage" },
+            { section = "PRIVACY AND SECURITY" },
+            { title = "Privacy", subtitle = "Read receipts and other outbound signals",
+              icon = "eye_off", mod = "screens.settings.privacy_settings" },
+            { title = "Screen lock", subtitle = "PIN or passphrase to unlock the screen",
+              icon = "lock",
+              mod = "screens.settings.lockscreen_settings" },
+            { title = "Identity passphrase", subtitle = "Encrypt your identity key at rest",
+              icon = "shield",
+              mod = "screens.settings.security" },
+            { section = "SYSTEM" },
             { title = "Apps", subtitle = "Installed packages, install from SD",
               icon = "package", mod = "screens.settings.apps" },
+            { title = "Firmware", subtitle = "Check rolling-main update + install OTA",
+              icon = "cloud_upload", mod = "screens.settings.firmware_update" },
             { title = "What's New", subtitle = "Changelog for this firmware",
               icon = "info", mod = "screens.settings.whats_new" },
-            { title = "Power off", subtitle = "Turn off; hold trackball click to wake",
-              icon = "power", action = function()
-                  require("services.power_off").confirm()
-              end },
             { title = "Repeat onboarding", subtitle = "Walk through the first-run wizard again",
               icon = "rotate_cw", action = function()
                   require("screens.onboarding").start()
               end },
             { title = "About", subtitle = "Credits, attributions, version",
               icon = "info", mod = "screens.about" },
+            { title = "Power off", subtitle = "Turn off; hold trackball click to wake",
+              icon = "power", action = function()
+                  require("services.power_off").confirm()
+              end },
         },
     },
     {
@@ -512,6 +515,7 @@ end
 local HINTS_NEW = {
     { "enter", "open" },
     { "lr",    "tab" },
+    { "a-z",   "jump", "jump" },
     { "back",  "back" },
 }
 
@@ -533,18 +537,26 @@ function Menu:_build_new(state, active_idx)
     end
     for _, e in ipairs(package_entries(active_cat.id)) do entries[#entries + 1] = e end
     for _, entry in ipairs(entries) do
-        local item = self:_make_item(entry)
-        local vf = VALUES[entry.title]
-        local ok, v = false, nil
-        if vf then ok, v = pcall(vf) end
-        rows[#rows + 1] = {
-            type = "dl_menu_row",
-            title = entry.title,
-            icon = entry.icon,
-            value = ok and v or nil,
-            disabled = entry.disabled,
-            on_press = item.on_press,
-        }
+        if entry.section then
+            -- Section label: a single-line ACCENT text node, which ezui
+            -- renders as a section label. Not focusable, so the focus
+            -- chain (and the saved per-tab focus index) only counts rows.
+            rows[#rows + 1] = ui.padding({ #rows == 0 and 4 or 8, 12, 2, 12 },
+                ui.text_widget(entry.section, { color = "ACCENT", font = "mono" }))
+        else
+            local item = self:_make_item(entry)
+            local vf = VALUES[entry.title]
+            local ok, v = false, nil
+            if vf then ok, v = pcall(vf) end
+            rows[#rows + 1] = {
+                type = "dl_menu_row",
+                title = entry.title,
+                icon = entry.icon,
+                value = ok and v or nil,
+                disabled = entry.disabled,
+                on_press = item.on_press,
+            }
+        end
     end
 
     return ui.vbox({ gap = 0, bg = "INK" }, {
@@ -870,6 +882,24 @@ function Menu:handle_key(key)
         return "handled"
     elseif key.special == "RIGHT" then
         self:_set_tab((self._state.tab_idx or 1) + 1)
+        return "handled"
+    end
+    -- First-letter jump: a bare letter moves focus to the next row in
+    -- the current tab whose title starts with it, wrapping at the end.
+    -- The menu has no text entry, so letters are free here.
+    local ch = key.character
+    if ch and not key.alt and ch:match("^%a$") then
+        ch = ch:lower()
+        local chain = focus_mod.chain or {}
+        local n = #chain
+        for step = 1, n do
+            local node = chain[((focus_mod.index or 1) - 1 + step) % n + 1]
+            if node and type(node.title) == "string" and node.title:sub(1, 1):lower() == ch then
+                focus_mod.set(node)
+                require("ezui.screen").invalidate()
+                return "handled"
+            end
+        end
         return "handled"
     end
     return nil

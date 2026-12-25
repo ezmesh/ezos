@@ -166,7 +166,7 @@ class MenuItem:
 
 @dataclass
 class MenuCategory:
-    """A tab on the main menu (Communication, Apps, Tools, ...)."""
+    """A tab on the main menu (Chat, Apps, Tools, ...)."""
     id: str
     label: str          # short label shown in the tab strip
     title: str          # heading text used inside that tab
@@ -634,7 +634,7 @@ def parse_menu_file(filepath: Path) -> List[MenuCategory]:
     The expected source shape is::
 
         local CATEGORIES = {
-            { id = "comm", label = "Communication", title = "Communication",
+            { id = "comm", label = "Chat", title = "Chat",
               entries = {
                 { title = "Messages", subtitle = "...",
                   icon = icons.mail, screen = "$screens/chat/messages.lua" },
@@ -1281,11 +1281,10 @@ def generate_settings_reference(categories: List[SettingsCategory]) -> str:
 def generate_menu_reference(menu_categories: List[MenuCategory]) -> str:
     """Generate the main-menu reference page.
 
-    The menu is laid out as a horizontal tab strip (Communication, Apps,
-    Tools, Games, Diagnostics, System, Dev, ...) with a vertical list of
-    entries underneath. There are no per-item hotkey shortcuts on this
-    board -- entries are reached via Left/Right (switch tab) and
-    Up/Down (move focus), then Enter to open.
+    The menu is laid out as a horizontal tab strip (Chat, Apps,
+    Tools, Games, Diagnostics, Settings, Dev) with a vertical list of
+    entries underneath. Entries are reached via Left/Right (switch tab), Up/Down (move
+    focus) or a first-letter jump, then Enter to open.
     """
     lines = [
         "# Menu Reference",
@@ -1298,7 +1297,11 @@ def generate_menu_reference(menu_categories: List[MenuCategory]) -> str:
         "- **Left** / **Right**: switch between menu tabs",
         "- **Up** / **Down** (or **Trackball**): move focus through the current tab's entries",
         "- **Enter**: open the focused screen",
+        "- **A letter**: jump to the next entry in the tab that starts with it",
         "- **Backspace** (the back-arrow key on the device): go back to the desktop",
+        "",
+        "The Settings tab groups its entries under CONNECTIONS, DEVICE,",
+        "PRIVACY AND SECURITY and SYSTEM; Power off is the last entry.",
         "",
         "The current tab and last focused entry are remembered, so re-opening the menu",
         "lands you back where you were.",

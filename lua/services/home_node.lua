@@ -356,7 +356,7 @@ function M._send(p, at_least)
     local ok, via = send_frame(aad .. nonce .. ct, p.ip,
         ez.crypto.bytes_to_hex(p.node_pub):lower())
     if not ok then
-        p.cb(nil, "could not send (no WiFi and mesh unavailable)")
+        p.cb(nil, "could not send (no Wi-Fi and mesh unavailable)")
         return
     end
     p.via = via

@@ -116,6 +116,7 @@ inline Outcome apply(std::vector<NodeInfo>& nodes, const Advert& a, size_t cap) 
             out.changed = true;
         }
         n->lastSeen = a.nowMs;
+        n->restoredSeenUnix = 0;
         n->lastRssi = a.rssi;
         n->lastSnr = a.snr;
         n->hopCount = a.hops;

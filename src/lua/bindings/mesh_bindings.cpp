@@ -394,7 +394,7 @@ LUA_FUNCTION(l_mesh_get_node_name) {
 // @lua ez.mesh.set_node_name(name) -> boolean
 // @brief Set this node's display name
 // @description Sets the human-readable name for this node. The name is stored in NVS
-// and broadcast to other nodes in ADVERT packets. Limited to 32 characters.
+// and broadcast to other nodes in ADVERT packets. Limited to 16 characters (MAX_NODE_NAME).
 // @param name New node name
 // @return true if successful
 // @example
@@ -723,7 +723,7 @@ static void pushPacketTable(lua_State* L, const ParsedPacket& pkt) {
 // @brief Set callback for node discovery (DEPRECATED - use bus.subscribe("mesh/node_discovered") instead)
 // @description Registers a callback function invoked when a new node is discovered or
 // an existing node sends a fresh ADVERT. Also posts to message bus "mesh/node_discovered".
-// Pass nil to remove the callback.
+// Pass nil to remove the callback; mesh/node_discovered keeps firing.
 // @param callback Function(node_table) called when node discovered
 // @note node_table contains: path_hash, name, rssi, snr, role, advert_timestamp, age_seconds, pub_key_hex (if available)
 // @example
@@ -766,10 +766,10 @@ LUA_FUNCTION(l_mesh_on_node_discovered) {
             });
         }
     } else if (lua_isnil(L, 1)) {
+        // Clear only the Lua callback. The C++ node callback stays
+        // installed because it also posts mesh/node_discovered, which
+        // contacts and link_quality subscribe to.
         nodeCallbackRef = LUA_NOREF;
-        if (mesh) {
-            mesh->setNodeCallback(nullptr);
-        }
     }
 
     return 0;
