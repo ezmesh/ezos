@@ -73,6 +73,11 @@ local rx = {}   -- [xfer_id] = { pub_key_hex, target_path, name, size }
 -- as the legacy service: nil = not ready, set by the file manager.
 -- Consumed after a successful transfer.
 local armed_dir = nil
+-- millis() when the receiver was armed. An arm left untouched expires
+-- after ARM_TIMEOUT_MS so a forgotten "Receive" does not accept files
+-- indefinitely.
+local armed_at = 0
+local ARM_TIMEOUT_MS = 10 * 60 * 1000
 
 local initialized = false
 
@@ -364,14 +369,19 @@ local function on_file_frame(sender_pub, data, meta)
     if op == OP_OFFER then
         -- Idempotent for sender retries on the OFFER.
         if rx[xfer_id] then return true end
-        if not armed_dir then return false end   -- receiver not ready
+        if not M._armed_dir_live() then return false end   -- receiver not ready
         if #data < 10 then return false end
+        -- Same sender rule as the ESP-NOW path (services/local_files).
+        local contacts = require("services.contacts")
+        if not contacts.is_contact(sender_pub) then return false end
 
         local size     = read_u32le(data, 6)
         local name_len = data:byte(10)
         if #data < 10 + name_len then return false end
-        if size > MAX_TRANSFER_BYTES then return false end
-        local name = data:sub(11, 10 + name_len)
+        if size <= 0 or size > MAX_TRANSFER_BYTES then return false end
+        -- Peer-chosen name: keep it to filename-safe ASCII.
+        local name = basename(data:sub(11, 10 + name_len)):gsub("[^%w%._%-]", "_")
+        if name == "" or name:match("^%.+$") then name = "file" end
 
         -- Only one active receive at a time; reject a different
         -- transfer while one's in flight.
@@ -379,8 +389,7 @@ local function on_file_frame(sender_pub, data, meta)
             if existing_id ~= xfer_id then return false end
         end
 
-        name = basename(name)
-        local target = armed_dir
+        local target = M._claim_armed()
         if target:sub(-1) ~= "/" then target = target .. "/" end
         target = unique_target_path(target .. name)
         local saved_name = basename(target)
@@ -425,6 +434,7 @@ end
 --- @function arm_receive(target_dir)
 function M.arm_receive(target_dir)
     armed_dir = target_dir
+    armed_at = ez.system.millis()
     -- An armed receiver also listens on the ESP-NOW local link, which
     -- the sender tries before the LoRa + SoftAP path.
     local link = require("services.local_link")
@@ -436,7 +446,8 @@ end
 --- Return boolean armed state and the receive directory.
 --- @function is_armed()
 function M.is_armed()
-    return armed_dir ~= nil, armed_dir
+    local d = M._armed_dir_live()
+    return d ~= nil, d
 end
 
 --- Initiate an outbound transfer. Returns (xfer_id, name, 1) on success
@@ -491,9 +502,19 @@ function M._send_legacy(pub_key_hex, path, xfer_id)
 end
 
 --- Take the armed receive directory for one transfer (clears the arm).
+--- Return the armed directory, or nil once the arm has expired (which
+--- also disarms).
+--- @function _armed_dir_live()
+function M._armed_dir_live()
+    if armed_dir and ez.system.millis() - armed_at > ARM_TIMEOUT_MS then
+        M.arm_receive(nil)
+    end
+    return armed_dir
+end
+
 --- @function _claim_armed()
 function M._claim_armed()
-    local d = armed_dir
+    local d = M._armed_dir_live()
     if d then M.arm_receive(nil) end
     return d
 end
