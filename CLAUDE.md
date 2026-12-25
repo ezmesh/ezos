@@ -1129,6 +1129,25 @@ custom views) need the `is_top` part of `blocked()`.
   `theme.sync_text_size()`, which swaps to `normal` while one is on top
   and back to `theme.user_text_size` after. Diagnostics charts and the
   paint canvas also keep fixed geometry.
+- Panel size and size classes: `theme.SCREEN_W` / `theme.SCREEN_H` are
+  the panel size from the display driver (320x240 on the T-Deck; the
+  simulator's `--size` changes it). Never write 320 / 240 in layout code.
+  `theme.size_class()` returns `"compact"` (width < 300, e.g. Cardputer
+  240x135), `"normal"` (T-Deck) or `"wide"` (width >= 400, e.g. T-LoRa
+  Pager 480x222). `theme.M` merges the text-size metrics with the
+  class's `theme.SIZE_METRICS` entry (`MARGIN`, `DOCK_SLOT`, `KEY_GAP`)
+  and adds `CLASS`, `COMPACT`, `WIDE`, so `theme.M.ROW_H` (text size)
+  and `theme.M.COMPACT` (panel) come from one table. The `normal` class
+  holds the T-Deck values, so 320x240 layouts must not change when
+  adding a branch. Examples: Desktop dock slots use `M.DOCK_SLOT`, the
+  calculator rewraps its keypad into 5 or 10 columns on short panels,
+  `empty_state` drops its icon tile on compact, games size their grid
+  from `SCREEN_W/H` and centre it. Draws that may run past the panel
+  (long log lines, scrolled tab strips) clip with `set_clip_rect`.
+  `tools/tests/sim_smoke/screens.sh` opens the main screens in the
+  simulator at 320x240, 480x222 and 240x135 and fails on Lua errors or
+  unclipped draws outside the panel (`bounds_probe.lua`); add new main
+  screens to its list. `tools/sim/survey.sh` takes screenshots of more.
 - Drawing kit `lua/ezui/dl.lua`: stepped-corner boxes (`dl.box`,
   `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), `dl.dim` backdrop,
   pixel icons, battery/bars/hops/node tile/badge/counter/keycap, and the

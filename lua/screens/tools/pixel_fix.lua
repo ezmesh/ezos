@@ -16,7 +16,7 @@ local random = math.random
 
 local function rgb(r, g, b) return ez.display.rgb(r, g, b) end
 
-local SW, SH = 320, 240
+local SW, SH = theme.SCREEN_W, theme.SCREEN_H
 local frame = 0
 local pattern = 0
 local FRAMES_PER_PATTERN = 60  -- ~2 seconds per pattern at 30fps
@@ -122,7 +122,7 @@ local pattern_names = {
 -- Register custom node for full-screen rendering
 if not node_mod.handler("pixel_fix_view") then
     node_mod.register("pixel_fix_view", {
-        measure = function(n, mw, mh) return 320, 240 end,
+        measure = function(n, mw, mh) return theme.SCREEN_W, theme.SCREEN_H end,
 
         draw = function(n, d, x, y, w, h)
             draw_pattern(d, pattern)

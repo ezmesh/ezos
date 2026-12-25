@@ -20,7 +20,7 @@ local dl    = require("ezui.dl")
 
 local M = {}
 
-local SW, SH = 320, 240
+local SW, SH = theme.SCREEN_W, theme.SCREEN_H
 local CX, CY = 160, 92
 local RX = { 52, 92, 130 }
 local RY = { 32, 56, 78 }

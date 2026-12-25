@@ -478,7 +478,7 @@ node.register("map_view", {
             d.draw_rect(x, y, w, h, theme.color("ACCENT"))
         end
 
-        d.set_clip_rect(0, 0, 320, 240)
+        d.set_clip_rect(0, 0, theme.SCREEN_W, theme.SCREEN_H)
     end,
 
     on_key = function(n, key)
