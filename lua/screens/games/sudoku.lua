@@ -280,4 +280,28 @@ function Sudoku:handle_key(key)
     return "handled"
 end
 
+-- Actions sheet (Alt+M, or hold the top-right corner on touch). Lists
+-- the letter and digit shortcuts so trackball and touch players can
+-- fill the selected cell without the keyboard's alt layer.
+function Sudoku:menu()
+    local me = self
+    local function press(ch)
+        return function()
+            me:handle_key({ character = ch })
+            require("ezui.screen").invalidate()
+        end
+    end
+    local items = {
+        { title = "New puzzle", key = "r", on_press = press("r") },
+    }
+    if not solved then
+        for d = 1, 9 do
+            local ch = tostring(d)
+            items[#items + 1] = { title = "Place " .. ch, key = ch, on_press = press(ch) }
+        end
+        items[#items + 1] = { title = "Clear cell", key = "0", on_press = press("0") }
+    end
+    return items
+end
+
 return Sudoku

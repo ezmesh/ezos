@@ -370,19 +370,31 @@ function Network:handle_key(key)
     -- P sends our own ADVERT now so nearby nodes (and their replies)
     -- refresh this list without waiting for the announce interval.
     if (key.character == "p" or key.character == "P") and not key.alt then
-        -- A held key repeats about every 60 ms and each ADVERT floods
-        -- the whole mesh, so allow one manual advert per 15 s.
-        local now = ez.system.millis()
-        if last_manual_advert and now - last_manual_advert < 15000 then
-            return "handled"
-        end
-        if ez.mesh.is_initialized() and ez.mesh.send_announce then
-            last_manual_advert = now
-            ez.mesh.send_announce()
-        end
+        self:send_advert()
         return "handled"
     end
     return nil
+end
+
+--- Send our own ADVERT now. A held key repeats about every 60 ms and
+--- each ADVERT floods the whole mesh, so at most one manual advert
+--- goes out per 15 s.
+function Network:send_advert()
+    local now = ez.system.millis()
+    if last_manual_advert and now - last_manual_advert < 15000 then return end
+    if ez.mesh.is_initialized() and ez.mesh.send_announce then
+        last_manual_advert = now
+        ez.mesh.send_announce()
+    end
+end
+
+-- Actions sheet (Alt+M or the top bar "more" icon). Lists every
+-- letter shortcut so trackball and touch users can reach it too.
+function Network:menu()
+    return {
+        { title = "Send advert now", key = "p",
+          on_press = function() self:send_advert() end },
+    }
 end
 
 return Network

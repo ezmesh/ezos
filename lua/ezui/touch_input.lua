@@ -430,6 +430,64 @@ local function fullscreen_back_hit(x, y)
     if not (inst and inst._def and inst._def.fullscreen) then return false end
     return x >= 0 and x < FS_BACK_SIZE and y >= 0 and y < FS_BACK_SIZE
 end
+-- Tap on the top bar's "more" icon (drawn when the screen defines an
+-- actions menu): opens the menu, same as Alt+M (issue #548).
+local function more_hit(x, y)
+    local scr = require("ezui.screen")
+    local mx = scr.more_hit_x
+    if not mx then return false end
+    local inst = scr.peek()
+    if not scr.has_menu(inst) or inst._def.fullscreen then return false end
+    return y >= 0 and y < (theme().STATUS_H or 20) and x >= mx
+end
+
+-- Hint bar keycaps are tappable: dl.draw_hint_bar records each hint's
+-- rectangle, and a tap on one injects that key (issue #547). Hints whose
+-- key is a direction pair ("ud", "lr") have no single key to send and
+-- are skipped.
+local HINT_SPECIALS = {
+    enter = "ENTER", back = "BACKSPACE", left = "LEFT", right = "RIGHT",
+    up = "UP", down = "DOWN", space = nil,
+}
+local function hint_key(name)
+    if type(name) ~= "string" then return nil end
+    local lower = name:lower()
+    if HINT_SPECIALS[lower] then return { special = HINT_SPECIALS[lower] } end
+    if lower == "space" then return { character = " " } end
+    local alt = lower:match("^alt%+(.)$")
+    if alt then return { character = alt, alt = true } end
+    local shift = lower:match("^shift%+(.)$")
+    if shift then return { character = shift:upper(), shift = true } end
+    if #name == 1 then return { character = lower } end
+    return nil
+end
+M._hint_key = hint_key
+
+local function hint_hit(x, y)
+    local dl = package.loaded["ezui.dl"]
+    local hits = dl and dl._hint_hits
+    if not hits then return nil end
+    for _, r in ipairs(hits) do
+        if x >= r.x0 and x < r.x1 and y >= r.y0 and y < r.y1 then
+            return hint_key(r.key)
+        end
+    end
+    return nil
+end
+M._more_hit = more_hit
+M._hint_hit = hint_hit
+-- Fullscreen screens with an actions menu: holding the top-right corner
+-- for FS_BACK_HOLD_MS opens it (Alt+M), mirroring the top-left Back
+-- hold, since there is no top bar to carry the "more" icon (#548).
+local function fullscreen_more_hit(x, y)
+    local scr = require("ezui.screen")
+    local inst = scr.peek()
+    if not (inst and inst._def and inst._def.fullscreen) then return false end
+    if not scr.has_menu(inst) then return false end
+    local sw = theme().SCREEN_W or 320
+    return x >= sw - FS_BACK_SIZE and x < sw and y >= 0 and y < FS_BACK_SIZE
+end
+M._fullscreen_more_hit = fullscreen_more_hit
 M._fullscreen_back_hit = fullscreen_back_hit
 
 -- The corner hold is invisible, so the first touch on a fullscreen
@@ -575,6 +633,17 @@ local function on_down(_topic, data)
                      back = true }
         return
     end
+    if more_hit(data.x, data.y) then
+        _pending = { x0 = data.x, y0 = data.y, ms0 = ez.system.millis(),
+                     inject = { character = "m", alt = true } }
+        return
+    end
+    local hk = not hit and hint_hit(data.x, data.y)
+    if hk then
+        _pending = { x0 = data.x, y0 = data.y, ms0 = ez.system.millis(),
+                     inject = hk }
+        return
+    end
     -- Resolve the scroll ancestor. If the finger came down on a
     -- focusable inside the list, that focusable's _scroll_parent is
     -- authoritative. Otherwise (padding, section header, raw scroll
@@ -670,7 +739,7 @@ local function on_move(_topic, data)
     -- (stale id) must not drive the primary drag.
     if _pending.id ~= nil and track_id(data) ~= _pending.id then return end
 
-    if _pending.back then
+    if _pending.back or _pending.inject then
         if math.abs(data.x - _pending.x0) > BACK_SLOP
                 or math.abs(data.y - _pending.y0) > BACK_SLOP then
             _pending.cancelled = true
@@ -782,6 +851,12 @@ local function on_up(_topic, data)
 
     -- Back tap: inject Backspace so the screen's own back handling
     -- (leave edit mode, confirm discard, pop) decides what happens.
+    if p.inject then
+        if not p.cancelled and ez.system.millis() - p.ms0 <= BACK_HOLD_MS then
+            require("ezui.screen").inject_key(p.inject)
+        end
+        return
+    end
     if p.back then
         if not p.cancelled and ez.system.millis() - p.ms0 <= BACK_HOLD_MS then
             require("ezui.screen").inject_key({ special = "BACKSPACE" })
@@ -823,6 +898,10 @@ local function on_up(_topic, data)
 
     if dur >= FS_BACK_HOLD_MS and fullscreen_back_hit(p.x0, p.y0) then
         require("ezui.screen").inject_key({ special = "BACKSPACE" })
+        return
+    end
+    if dur >= FS_BACK_HOLD_MS and fullscreen_more_hit(p.x0, p.y0) then
+        require("ezui.screen").inject_key({ character = "m", alt = true })
         return
     end
 

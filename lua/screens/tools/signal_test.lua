@@ -494,4 +494,16 @@ function Screen:handle_key(key)
     return nil
 end
 
+-- Actions sheet (Alt+M or the top bar "more" icon).
+function Screen:menu()
+    local peer = self._state.peer_key
+    return {
+        { title = "Purge test DMs", key = "p", disabled = not peer,
+          subtitle = not peer and "Pick a peer first" or nil,
+          on_press = function()
+              if peer then signal_test.purge_dm_history(peer) end
+          end },
+    }
+end
+
 return Screen

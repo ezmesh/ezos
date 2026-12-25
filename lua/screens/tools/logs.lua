@@ -444,4 +444,24 @@ function Logs:handle_key(key)
     return nil
 end
 
+-- Actions sheet (Alt+M or the top bar "more" icon). Each item replays
+-- its letter shortcut through handle_key so both paths stay identical.
+function Logs:menu()
+    local me = self
+    local function press(ch)
+        return function() me:handle_key({ character = ch }) end
+    end
+    local items = {
+        { title = self._state.follow and "Stop following" or "Follow new lines",
+          key = "f", on_press = press("f") },
+        { title = "Reload", key = "r", on_press = press("r") },
+        { title = "Clear log", key = "c", on_press = press("c") },
+    }
+    if self._view and self._view.coredump_present then
+        items[#items + 1] = { title = "Clear coredump", key = "d",
+                              on_press = press("d") }
+    end
+    return items
+end
+
 return Logs

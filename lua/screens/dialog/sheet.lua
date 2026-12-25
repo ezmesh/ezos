@@ -45,6 +45,8 @@ local function draw_backdrop(d, w, h)
         end
         d.clear_clip_rect()
     end
+    -- The dimmed screen's hint bar is not live; drop its tap targets.
+    dl._hint_hits = {}
     dl.dim(d, 0, 0, w, h)
 end
 

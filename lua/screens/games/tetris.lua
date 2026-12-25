@@ -714,4 +714,17 @@ function Game:handle_key(key)
     return nil
 end
 
+-- Actions sheet (Alt+M, or hold the top-right corner on touch). R and M
+-- only act on the game-over screen, so they are listed only there.
+function Game:menu()
+    if game_state ~= "over" then return nil end
+    local me = self
+    return {
+        { title = "Play again", key = "r",
+          on_press = function() me:handle_key({ character = "r" }) end },
+        { title = "Back to title", key = "m",
+          on_press = function() me:handle_key({ character = "m" }) end },
+    }
+end
+
 return Game

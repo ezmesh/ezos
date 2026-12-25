@@ -180,12 +180,23 @@ function Sniffer:handle_key(key)
     end
     -- `c` clears the list so the user can mark a baseline.
     if key.character == "c" or key.character == "C" then
-        self._view.entries = {}
-        self._view.total   = 0
-        require("ezui.screen").invalidate()
+        self:clear()
         return "handled"
     end
     return nil
+end
+
+function Sniffer:clear()
+    self._view.entries = {}
+    self._view.total   = 0
+    require("ezui.screen").invalidate()
+end
+
+-- Actions sheet (Alt+M or the top bar "more" icon).
+function Sniffer:menu()
+    return {
+        { title = "Clear list", key = "c", on_press = function() self:clear() end },
+    }
 end
 
 return Sniffer

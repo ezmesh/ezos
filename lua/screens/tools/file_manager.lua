@@ -940,6 +940,26 @@ function FileMgr:menu()
 
     local items = {}
 
+    -- Letter shortcuts first: M (actions for the focused file) and S
+    -- (switch storage), so trackball and touch users reach them too.
+    local cur = focus_mod.current()
+    if cur and cur._file_path then
+        local fname = cur._file_path:sub(#path + 1)
+        items[#items + 1] = {
+            title = "File actions...",
+            subtitle = fname,
+            key = "m",
+            on_press = function()
+                show_file_menu(self, path, { name = fname, size = 0, is_dir = false })
+            end,
+        }
+    end
+    items[#items + 1] = {
+        title = path:sub(1, 4) == "/fs/" and "Switch to SD card" or "Switch to internal flash",
+        key = "s",
+        on_press = function() self:handle_key({ character = "s" }) end,
+    }
+
     items[#items + 1] = {
         title    = view == "grid" and "Switch to list view"
                    or "Switch to grid view",
@@ -1042,7 +1062,9 @@ function FileMgr:handle_key(key)
 
     -- M: show the actions menu for the focused item (primary way to reach
     -- rename/delete/wallpaper for images, since ENTER now opens the viewer).
-    if key.character == "m" then
+    -- Bare M only: Alt+M opens the screen's actions sheet (FileMgr:menu),
+    -- which lists "File actions..." for touch and trackball users.
+    if key.character == "m" and not key.alt then
         local n = focus_mod.current()
         if n and n._file_path then
             local p = self._state.path or "/fs/"
