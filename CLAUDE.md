@@ -373,6 +373,18 @@ spawn(fn)                -- run function in coroutine
 `ez.storage.set_pref(key, value)` / `ez.storage.get_pref(key, default)`.
 Restored in `lua/boot.lua` at startup. NVS keys have a **15-char limit**.
 
+### Async loads (`ezui.load_state`)
+
+Every async load must end in content, an error or an empty state, never
+an endless "Loading...". Arm `load_state.watchdog(ms, on_timeout)` when
+the load starts and only apply the result if the returned `settle()`
+returns true. Render with `load_state.view{ kind = "loading"|"error"|
+"empty", title, body, icon, actions }` or the one-line
+`load_state.status(text)` (spinner + muted text; an ACCENT text line
+would render as a section label). Screens that already show
+notifications set `no_toast = true` in their def so the toast does not
+cover them.
+
 ### Chat bubble actions
 
 **All actions on chat bubble content (share cards, time shares, invites)
