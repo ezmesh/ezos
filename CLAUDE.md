@@ -1850,21 +1850,36 @@ Source-of-truth split:
   call refuses cleanly. Lua boot detects the state via
   `ez.identity.is_locked()` and pushes
   `screens/onboarding/passphrase.lua` over the desktop; on a correct
-  passphrase, `services/identity_lock.unlock()` decrypts the wrapped
-  blob (PBKDF2-SHA256 KEK + AES-256-GCM AEAD, pubkey in AAD) and
-  calls `ez.identity.unlock(priv, pub, name)` to feed the keys in.
-  After unlock, mesh signing works again with no service restart.
+  passphrase, `services/identity_lock.unlock()` calls
+  `ez.identity.unlock_with_passphrase(pass[, name])`, which decrypts
+  the wrapped blob in C++ (PBKDF2-SHA256 KEK + AES-256-GCM AEAD, pubkey
+  in AAD) and loads the keys. After unlock, mesh signing works again
+  with no service restart.
+- **Ceremony in C++:** `src/mesh/identity_wrap.{h,cpp}` (blob codec +
+  `Identity::wrapWithPassphrase` / `unlockWithPassphrase` /
+  `unwrapWithPassphrase` / `changePassphrase`), bound as
+  `ez.identity.wrap` / `unlock_with_passphrase` / `unwrap` /
+  `change_passphrase` / `wrap_info`. They take passphrases only; no
+  binding returns or accepts the MeshCore or Meshtastic private key.
+  The Meshtastic key reaches the ceremony through `IdWrapKeyHooks`
+  (`meshtasticWrapHooks()` in `meshtastic_bindings.cpp`).
+  `services/identity_lock` checks arguments, posts `identity/unlocked`
+  and nothing else; the attempt counter is in
+  `screens/onboarding/passphrase.lua`. Host test:
+  `sh tools/tests/identity/run.sh` (`test_identity_wrap.cpp`, with
+  fixture blobs sealed by the earlier Lua implementation via
+  `gen_fixtures.lua`).
 - **KDF cost:** 100k PBKDF2 iterations (stored per blob) take ~0.85 s.
   `ezcrypto::pbkdf2Sha256` runs `src/util/pbkdf2_sha256.cpp` (HMAC
   midstates cached, two compressions per iteration on the SHA
   peripheral), not `PSA_ALG_PBKDF2_HMAC`, which costs ~590 us per
   iteration (~60 s). Host test: `sh tools/tests/pbkdf2/run.sh`.
-- **Wrap format** (`id_wrap` blob, owned by Lua): `[magic:4 "EZL1"]
+- **Wrap format** (`id_wrap` blob, `src/mesh/identity_wrap.h`): `[magic:4 "EZL1"]
   [version:1][kdf:1][iters:4 LE][salt_len:1][salt][nonce_len:1]
   [nonce][ct_len:2 LE][ct]`. Ciphertext is ct || 16-byte GCM tag.
   Version 2 (written now) encrypts `[ed25519 priv:64][meshtastic
   x25519 priv:32]` (the second key may be absent: 64-byte payload).
-  Version 1 holds the Ed25519 key only and is still read; `unlock()`
+  Version 1 holds the Ed25519 key only and is still read; unlock
   re-wraps it as v2 under the same passphrase, taking the plaintext
   `mt_x25519` (or a new RAM-only key if there is none), then deletes
   the plaintext copy. A failed migration keeps the v1 blob and the
@@ -1873,24 +1888,23 @@ Source-of-truth split:
   `ensureKeys()` in `meshtastic_bindings.cpp` never generates a key
   (that would land in plaintext): locked -> PKI, `public_key()` and
   the `user()` key refuse; unlocked -> only a key already in RAM or a
-  leftover plaintext `mt_x25519` is used. `unlock()` feeds the blob's
-  key in with `ez.meshtastic.load_key`. Wrap deletes plain `privkey`
+  leftover plaintext `mt_x25519` is used. Unlock feeds the blob's
+  key in through the `loadFromWrap` hook. Wrap deletes plain `privkey`
   first (the commit point) and `mt_x25519` second; remove writes
   `mt_x25519` back first, then `privkey`, then deletes `id_wrap`, so
   the boot rollback never drops the only copy.
-- **Two-phase wrap commit:** wrap writes `id_wrap` first, then
-  deletes plain `privkey`. Power loss between the two leaves both
+- **Two-phase wrap commit:** wrap writes `id_wrap` first, reads it
+  back and decrypts it, then deletes plain `privkey`. Power loss between the two leaves both
   present; `Identity::init()` detects the inconsistent state and
   rolls back by deleting `id_wrap`, so the next boot is unwrapped
   on the original key.
-- **Trapdoor:** `Identity::getPrivateKeyForWrap()` (used by
-  `ez.identity.get_privkey_for_wrap`) refuses to return the
-  plaintext private key when a wrapped blob already exists. This is
-  what prevents a wrapped device's terminal from exposing the
-  cleartext key once unlock has happened in RAM.
-  `ez.meshtastic.get_privkey_for_wrap` is the Meshtastic equivalent:
-  it refuses while locked and for a key loaded from `id_wrap` (or
-  whose plaintext copy was deleted by `delete_plain_key`).
+- **No key export:** the private keys stay in C++. `Identity` has no
+  getter for `_privateKey`; the wrap ceremony is an `Identity` member.
+  Plaintext is written back only by `unwrapWithPassphrase` (via
+  `Identity::writePlainPrivateKey`, which accepts only this identity's
+  key while unlocked and wrapped). The Meshtastic `keyForWrap` hook
+  refuses while locked and for a key loaded from `id_wrap` (or whose
+  plaintext copy was deleted), so a blob cannot be re-sealed to leak it.
 
 ### Contacts
 - Up to 64 contacts. Escaped v2 records are stored in 3000-byte NVS
@@ -2255,9 +2269,8 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
     DM"): our Curve25519 pair is generated on first use in C++ and kept
     in NVS `meshcore`/`mt_x25519` (wiped with the identity on factory
     reset; moved into the identity passphrase wrap `id_wrap` v2 when one
-    is set, see Identity). Outside the wrap helpers
-    (`get_privkey_for_wrap` / `load_key` / `write_plain_key`) the
-    private key never reaches Lua. `ez.meshtastic.user()` advertises the public key,
+    is set, see Identity). The private key never reaches Lua; the
+    wrap ceremony moves it through `IdWrapKeyHooks` in C++. `ez.meshtastic.user()` advertises the public key,
     `decode(frame, channels, peer_keys)` opens channel-0 DMs to one node,
     `encode{pki_key=}` seals them: key = SHA-256(X25519), AES-256-CCM,
     13-byte nonce `[id LE][extra nonce LE][from LE][0]`, body
