@@ -1438,8 +1438,11 @@ harness), pairing with `--pair`, host key `~/.config/ezremote/key.json`
 
 libFuzzer + ASan/UBSan harnesses build the pure parsing code on the host:
 `mesh/packet.cpp`, `mesh/advert_data.cpp`, `mesh/node_store_codec.cpp`,
-`remote/request_parser.h`, `util/rle.cpp`, `util/emoji_text.cpp`, and the `ez.crypto`,
-`ez.compression` and JSON bindings inside the real Lua VM. Code that a
+`mesh/datagram.cpp`, `mesh/meshtastic_wire.cpp`, `remote/request_parser.h`,
+`remote/wifi_proto.*`, `util/rle.cpp`, `util/emoji_text.cpp`, and the
+`ez.crypto`, `ez.compression` and JSON bindings inside the real Lua VM
+(one `tools/fuzz/fuzz_<target>.cpp` each; seeds come from
+`tools/fuzz/generate_seeds.py`). Code that a
 harness covers must stay free of hardware headers; when adding a parser,
 put it in its own file like those. `make -C tools/fuzz && tools/fuzz/run.sh 60`
 runs everything; CI (`.github/workflows/fuzz.yml`) does the same on PRs that
@@ -1477,7 +1480,9 @@ Built today: `timer_bindings.cpp` (`ez.system.set_timer` / `set_interval`
 / `cancel_timer`, `defer()`, `processLuaTimers`), `bus_bindings.cpp`,
 `prefs_bindings.cpp` (`ez.storage.*_pref*`), `mesh_codec_bindings.cpp`
 (`ez.mesh.req_*` / `resp_*` / `caps_*`), `companion_bindings.cpp`,
-`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`. The
+`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`,
+`spam_bindings.cpp`, plus `lua_protect.cpp`, `mesh/datagram.cpp`,
+`mesh/companion_proto.cpp` and `remote/lua_result_json.cpp`. The
 rest of `system`, `storage` and `mesh`, and every binding that needs a
 display, radio or filesystem, is only reachable from
 `tools/remote/tests/` on a device.
