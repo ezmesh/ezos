@@ -20,12 +20,11 @@
 -- wrap (50_000 rather than 100_000) because the lockscreen is hit on
 -- every wake -- balancing user friction against attacker cost.
 --
--- Failure backoff is persisted: `lock_fail_count` increments on each
--- wrong attempt, `lock_until` records the millis() (synthesised from
--- wall clock + boot offset) at which retries are allowed again. The
--- "wait" is in ms-since-boot; on reboot we re-arm but the user is
--- still on cooldown -- exact retry timing resets but the count
--- doesn't, so a power-cycle attack doesn't bypass the rate limit.
+-- Failure backoff is persisted: `lock_fail_n` increments on each
+-- wrong attempt, `lock_until_ms` records the millis() at which retries
+-- are allowed again. millis() restarts at 0 on every boot, so
+-- arm_at_boot() restarts the full wait for the saved fail count:
+-- rebooting never shortens the wait for the next attempt.
 --
 -- Prefs (all <= 15 chars to dodge NVS truncation):
 --   lock_mode      "off" | "pin" | "passphrase"  default "off"
@@ -82,6 +81,14 @@ local function backoff_for(fail_count)
     if fail_count <= 0 then return 0 end
     local idx = math.min(fail_count, #FAIL_BACKOFF_MS)
     return FAIL_BACKOFF_MS[idx]
+end
+
+-- Mirrors the lock state into the remote-control protocol, which
+-- refuses commands while locked (see ez.remote.set_session_locked).
+local function sync_remote()
+    if ez and ez.remote and ez.remote.set_session_locked then
+        pcall(ez.remote.set_session_locked, _locked or false)
+    end
 end
 
 local function now_ms()
@@ -217,6 +224,7 @@ function lockscreen.clear()
     end
     _locked = false
     _ever_unlocked = false
+    sync_remote()
 end
 
 --- Set up the lockscreen. `mode` is "pin" or "passphrase", `secret` is
@@ -278,6 +286,7 @@ function lockscreen.try_unlock(input)
         set_until_ms(0)
         _locked = false
         _ever_unlocked = true
+        sync_remote()
         if ez and ez.bus and ez.bus.post then
             ez.bus.post("lockscreen/unlocked", {})
         end
@@ -291,14 +300,67 @@ function lockscreen.try_unlock(input)
     return false, "wrong"
 end
 
---- Clear only the cooldown deadline; leaves the fail count intact.
---- Called from boot.lua so a power-cycle resets the retry-wait timer
---- (the millis() snapshot stored in NVS would otherwise overshoot
---- enormously after a reboot, where millis() rolls back to 0) without
---- letting the user wipe the failure history.
---- @function reset_cooldown()
-function lockscreen.reset_cooldown()
-    set_until_ms(0)
+--- Boot-time arm: marks the session locked (without pushing the
+--- screen; boot.lua does that once the UI runs) and restarts the retry
+--- wait for the saved fail count. The saved deadline is a millis()
+--- value from the previous boot, so it cannot be compared with this
+--- boot's clock. Call as early in boot as possible so a later boot
+--- error leaves the session locked rather than open.
+--- @function arm_at_boot()
+function lockscreen.arm_at_boot()
+    if not lockscreen.is_armed() then
+        sync_remote()
+        return false
+    end
+    local fails = get_fails()
+    set_until_ms(fails > 0 and (now_ms() + backoff_for(fails)) or 0)
+    _locked = true
+    sync_remote()
+    return true
+end
+
+--- Unlock request from the USB remote-control UNLOCK command. Goes
+--- through the same checks and backoff as typing on the device:
+--- the session lockscreen first, then the identity passphrase screen
+--- if it is on top. An empty secret only reports the state.
+--- Returns ok, status where status is "unlocked", "pending",
+--- "locked:session", "locked:identity", "cooldown", "busy" or "wrong".
+--- @function remote_unlock(secret)
+function lockscreen.remote_unlock(secret)
+    local screen = require("ezui.screen")
+    local function identity_locked()
+        return ez.identity and ez.identity.is_locked and ez.identity.is_locked() or false
+    end
+    if type(secret) ~= "string" then secret = "" end
+
+    if _locked then
+        if secret == "" then return false, "locked:session" end
+        local ok, err = lockscreen.try_unlock(secret)
+        if not ok then
+            if err == "cooldown" then return false, "cooldown" end
+            return false, "wrong"
+        end
+        local LS = package.loaded["screens.tools.lockscreen"]
+        local top = screen.peek()
+        if LS and top and top._def == LS then screen.pop() end
+        if identity_locked() then return false, "locked:identity" end
+        return true, "unlocked"
+    end
+
+    if identity_locked() then
+        local PP = package.loaded["screens.onboarding.passphrase"]
+        local top = screen.peek()
+        local st = top and top._state
+        if secret == "" or not (PP and top._def == PP and st and st.mode == "unlock") then
+            return false, "locked:identity"
+        end
+        if st.busy then return false, "busy" end
+        if (st.lockout_until or 0) > now_ms() then return false, "cooldown" end
+        st.pass = secret
+        top:_try(st)
+        return true, "pending"
+    end
+    return true, "unlocked"
 end
 
 --- Lock the session. No-op when not armed. Idempotent.
@@ -307,6 +369,7 @@ function lockscreen.lock()
     if not lockscreen.is_armed() then return end
     if _locked then return end
     _locked = true
+    sync_remote()
     if ez and ez.bus and ez.bus.post then
         ez.bus.post("lockscreen/locked", {})
     end
@@ -333,7 +396,8 @@ end
 --- Decimal failed-attempt count, default 0.
 
 --- @pref lock_until_ms
---- Decimal cooldown deadline in monotonic milliseconds; reset on boot.
+--- Decimal cooldown deadline in monotonic milliseconds; restarted from
+--- the fail count on boot.
 
 --- @bus lockscreen/locked
 --- Lockscreen engaged.

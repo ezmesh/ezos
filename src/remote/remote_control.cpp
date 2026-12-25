@@ -10,6 +10,10 @@
 #include <esp_heap_caps.h>
 #include "wifi_remote.h"
 #include "../loop_pacer.h"
+#include "../mesh/meshcore.h"
+#include <Preferences.h>
+
+extern MeshCore* mesh;  // defined in main.cpp
 
 // Miniz deflate compressor from LovyanGFX
 extern "C" size_t tdefl_compress_mem_to_mem(
@@ -217,7 +221,29 @@ void RemoteControl::pollUsb() {
     }
 }
 
+bool RemoteControl::commandsLocked() {
+    if (!_sessionLockLoaded) {
+        // Same NVS namespace as ez.storage prefs; services/lockscreen
+        // stores lock_mode there as a string.
+        Preferences p;
+        if (p.begin("lua_storage", true)) {
+            String mode = p.isKey("lock_mode") ? p.getString("lock_mode", "off") : String("off");
+            p.end();
+            if (mode == "pin" || mode == "passphrase") _sessionLocked = true;
+        }
+        _sessionLockLoaded = true;
+    }
+    if (_sessionLocked) return true;
+    return mesh && mesh->getIdentity().isLocked();
+}
+
 void RemoteControl::processCommand(uint8_t cmd, const uint8_t* payload, uint16_t len) {
+    if (cmd != RemoteCmd::PING && cmd != RemoteCmd::SCREEN_INFO &&
+        cmd != RemoteCmd::UNLOCK && commandsLocked()) {
+        static const char kLocked[] = "Locked: unlock first";
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)kLocked, sizeof(kLocked) - 1);
+        return;
+    }
     switch (cmd) {
         case RemoteCmd::PING:
             handlePing();
@@ -269,6 +295,10 @@ void RemoteControl::processCommand(uint8_t cmd, const uint8_t* payload, uint16_t
 
         case RemoteCmd::WRITE_AT:
             handleWriteAt(payload, len);
+            break;
+
+        case RemoteCmd::UNLOCK:
+            handleUnlock(payload, len);
             break;
 
         default:
@@ -327,6 +357,44 @@ void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t l
 void RemoteControl::handlePing() {
     const uint8_t pong[] = {'P', 'O', 'N', 'G'};
     sendResponse(RemoteStatus::OK, pong, 4);
+}
+
+// Payload: the PIN or passphrase, or nothing to only ask for the state.
+// services/lockscreen.remote_unlock() does the work on the same paths
+// (and the same retry backoff) as typing it on the device. The reply text
+// is "unlocked", "pending" (identity unlock runs on a timer; ask again),
+// "locked:session", "locked:identity", "cooldown", "busy" or "wrong".
+// USB only: a WiFi session must not be able to lift the lock.
+void RemoteControl::handleUnlock(const uint8_t* payload, uint16_t len) {
+    if (_toWifi) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"USB only", 8);
+        return;
+    }
+    LuaRuntime& lua = LuaRuntime::instance();
+    lua_State* L = lua.isInitialized() ? lua.getState() : nullptr;
+    if (!L) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Lua not initialized", 19);
+        return;
+    }
+    lua_settop(L, 0);
+    lua_getglobal(L, "require");
+    lua_pushliteral(L, "services.lockscreen");
+    bool ok = lua_pcall(L, 1, 1, 0) == LUA_OK && lua_istable(L, -1);
+    if (ok) {
+        lua_getfield(L, -1, "remote_unlock");
+        lua_pushlstring(L, (const char*)payload, len);
+        ok = lua_pcall(L, 1, 2, 0) == LUA_OK;
+    }
+    size_t n = 0;
+    const char* msg = ok ? lua_tolstring(L, -1, &n) : nullptr;
+    bool unlocked = ok && lua_toboolean(L, -2);
+    if (!msg) { msg = ok ? "?" : "unlock failed"; n = strlen(msg); }
+    // Copy before clearing the stack: msg points into a Lua string.
+    char buf[48];
+    if (n >= sizeof buf) n = sizeof buf - 1;
+    memcpy(buf, msg, n);
+    lua_settop(L, 0);
+    sendResponse(unlocked ? RemoteStatus::OK : RemoteStatus::ERROR, (const uint8_t*)buf, n);
 }
 
 void RemoteControl::handleScreenshot() {

@@ -599,7 +599,8 @@ terminal, prompt) must set `text_entry = true`. Shift+Alt+A opens
 Settings -> Accessibility from anywhere; Shift+Alt+Q opens the quick
 settings sheet (`screens/dialog/quick_settings.lua`, also `q` on the
 Desktop), refused while the lockscreen is locked. Remote-injected keys pass
-the trackball/touch gates, which is the documented USB recovery path.
+the trackball/touch gates, which is the documented USB recovery path
+(on a locked device, `ez_remote.py --unlock` first).
 
 ### Top-bar Wi-Fi indicator
 
@@ -1139,6 +1140,18 @@ cd tools/remote && pip install pyserial pillow
 | `--monitor` | Real-time log stream |
 | `-e "<lua>"` | Execute Lua, returns JSON |
 | `-f script.lua` | Execute Lua file |
+| `--lock-status` | Print `unlocked` / `locked:session` / `locked:identity` |
+| `--unlock` | Unlock over USB; PIN/passphrase from `$EZ_UNLOCK` or a prompt |
+
+**Locked devices.** While the session lockscreen or the identity lock is
+up, the device answers only PING, SCREEN_INFO and UNLOCK (USB and WiFi);
+everything else returns `Locked: unlock first`. The gate starts closed
+at boot whenever `lock_mode` is set, before Lua runs. Unlock with
+`EZ_UNLOCK=... python ez_remote.py /dev/ttyACM0 --unlock`: it takes the
+same path and retry backoff as typing on the device (session lock first,
+then the identity passphrase screen, which replies `pending` and unlocks
+a second later). UNLOCK is refused over WiFi. Devices without a lock
+configured behave as before.
 | `--ip <addr>` | Use the paired WiFi remote instead of a serial port (see below) |
 
 ### Picking a capture mode
@@ -1204,6 +1217,7 @@ python ez_remote.py /dev/ttyACM0 -e \
 | `0x09` | WRITE_FILE | `[path_len:2][path][data]` |
 | `0x0A` | READ_FILE | `[path_len:2][path][offset:4][length:4]` |
 | `0x0B` | WRITE_AT | `[path_len:2][path][offset:4][data]` |
+| `0x0C` | UNLOCK | secret (empty = status only); USB only |
 
 ### Remote control over WiFi (issue #320)
 

@@ -44,6 +44,7 @@ class EzRemote:
     CMD_FILE_WRITE = 0x09
     CMD_FILE_READ = 0x0A
     CMD_WRITE_AT = 0x0B
+    CMD_UNLOCK = 0x0C
 
     # Response status
     STATUS_OK = 0x00
@@ -189,6 +190,26 @@ class EzRemote:
         self.send_command(self.CMD_PING)
         status, data = self.read_response()
         return status == self.STATUS_OK and data == b'PONG'
+
+    def unlock(self, secret=b''):
+        """Send UNLOCK. Empty secret only asks for the lock state.
+
+        Returns (ok, status) where status is the device's reply, e.g.
+        "unlocked", "pending", "locked:session", "locked:identity",
+        "cooldown" or "wrong". While the device is locked every other
+        command except PING and SCREEN_INFO is refused.
+        """
+        if isinstance(secret, str):
+            secret = secret.encode('utf-8')
+        old_timeout = self.ser.timeout
+        # The PIN check runs a PBKDF2 on the device; allow for it.
+        self.ser.timeout = max(old_timeout, 15)
+        try:
+            self.send_command(self.CMD_UNLOCK, secret)
+            status, data = self.read_response()
+        finally:
+            self.ser.timeout = old_timeout
+        return status == self.STATUS_OK, data.decode('utf-8', 'replace')
 
     def screenshot(self):
         """Capture screenshot as BMP and return PIL Image."""
@@ -426,6 +447,11 @@ WiFi (Settings > Remote control on the device must be on):
                         help='Create the WiFi host key file and print its public key')
     parser.add_argument('--key-file', metavar='FILE',
                         help='WiFi host key file (default ~/.config/ezremote/key.json)')
+    parser.add_argument('--unlock', action='store_true',
+                        help='Unlock the lockscreen / identity lock (USB only). '
+                             'Reads the PIN or passphrase from $EZ_UNLOCK or a prompt')
+    parser.add_argument('--lock-status', action='store_true',
+                        help='Print whether the device is locked')
     parser.add_argument('-s', '--screenshot', metavar='FILE',
                         help='Save screenshot to file (PNG or BMP)')
     parser.add_argument('--crop', metavar='X,Y,W,H',
@@ -518,6 +544,17 @@ WiFi (Settings > Remote control on the device must be on):
         return 1
 
     try:
+        if args.unlock or args.lock_status:
+            secret = ''
+            if args.unlock:
+                secret = os.environ.get('EZ_UNLOCK')
+                if secret is None:
+                    import getpass
+                    secret = getpass.getpass('PIN / passphrase: ')
+            ok, state = remote.unlock(secret)
+            print(state)
+            return 0 if ok else 1
+
         if args.screenshot:
             print(f"Taking screenshot...")
             img = remote.screenshot()
