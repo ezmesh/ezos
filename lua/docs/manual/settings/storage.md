@@ -29,6 +29,13 @@ For internal flash and, when one is inserted, the SD card:
 The numbers come from a scan that runs in the background the first
 time you open the screen. Choose Rescan to measure again.
 
+## When the flash is full
+
+The device keeps 16 KB of the internal flash free. When a save would
+use that reserve, it fails with an error and nothing is written; the
+device keeps running. Free space by deleting files in Files,
+clearing the cache or clearing history, or move files to the SD card.
+
 ## Clearing the cache
 
 Clear cache deletes /fs/cache. Older firmware kept a decoded copy of

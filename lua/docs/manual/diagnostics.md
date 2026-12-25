@@ -1,0 +1,104 @@
+# Diagnostics
+
+The Diagnostics tab of the menu holds tools for checking the radio,
+Wi-Fi, the touchscreen and the display. Most of them only listen.
+Backspace leaves each tool.
+
+Radio monitor has its own page. Coverage walk is in the Maps page.
+
+## Signal test
+
+Signal test sends a ping to one contact at a fixed interval and draws
+the signal strength (RSSI) of each reply over the last 4 minutes. The
+other device must run ezOS.
+
+Open Signal test on both devices and pick each other as the peer. Only
+one of the two sends pings (the device whose key sorts first, shown as
+`initiator` under the chart); the other answers and shows `responder`.
+If your device shows `responder`, it waits for the other one.
+
+1. Select Peer and pick a contact.
+2. Select Mode to choose how the pings travel:
+   - Direct (no relay) -- a ping every 15 seconds that repeaters do
+     not forward. The chart shows the direct radio link between the
+     two devices.
+   - DM (may relay) -- a ping every 60 seconds as a direct message,
+     which repeaters can forward. The chart then shows the last hop
+     only.
+3. Select Start. Select it again to stop.
+
+The line under the chart shows the role, the number of replies, the
+last and average RSSI and, on the initiator, the lost pings. In DM mode the pings land in the DM
+conversation with that contact; press P (or Alt+M, Purge test DMs) to
+remove them.
+
+## Wi-Fi test
+
+Wi-Fi test checks that two T-Decks can reach each other over Wi-Fi.
+It needs two devices.
+
+1. On the first device, set Mode to Host (start AP) and select Start
+   Host. It creates the network `tdeck-test` (password `tdeckpass`).
+2. On the second device, set Mode to Join (connect to AP) and select
+   Start Join.
+
+The joining device sends a packet every second and charts the round
+trip time. Lost packets show as red marks at the top of the chart.
+While the test runs, the device is not on your own Wi-Fi network.
+
+## HTTP test
+
+HTTP test creates the Wi-Fi network `tdeck-http` (password
+`tdeckhttp`) and a small web server. Select Start, join that network
+from a phone or computer, and open the URL on the screen (normally
+`http://192.168.4.1/`). The page shows the uptime, free memory and
+node ID. Select Stop to end it.
+
+## Channel sniffer
+
+Channel sniffer lists every channel the radio hears traffic on, by its
+one-byte channel code, newest first. Each row shows the number of
+packets, the last signal strength, how long ago it was heard, and the
+channel name if you have joined it. You cannot read a channel's
+messages without its password; the sniffer shows which channels are
+active nearby. The list starts empty each time you open it.
+
+## Packet sniffer
+
+Packet sniffer shows every packet the radio receives: the time since
+the previous one, the type (advert, direct message, acknowledgement and
+others), the route, signal strength, size and the first bytes. The
+newest is at the top, and the last 60 are kept. Press C to clear the
+list. The sniffer never sends anything.
+
+## System log
+
+System log shows the end of the log that the device keeps on flash
+across restarts.
+
+| Key              | Action                                   |
+|------------------|------------------------------------------|
+| Up / Down        | Scroll one line                          |
+| Alt+Up / Alt+Down | Scroll one page                         |
+| F                | Follow on or off (stay at the newest line) |
+| R                | Reload now                               |
+| C                | Clear the log (asks first)               |
+| D                | Clear a crash report, when there is one  |
+
+You can also drag a finger up or down to scroll.
+
+## Touch test
+
+Touch test draws a ring under each finger on the touchscreen, in a
+different colour per finger, and shows the coordinates and the touch
+controller's ID. Use it to check that the touchscreen works and that
+taps land where your finger is.
+
+## Pixel fix
+
+Warning: Pixel fix fills the screen with fast-changing colours and
+patterns. Do not use it if flashing images affect you.
+
+Pixel fix cycles through 9 patterns, about 2 seconds each, to clear
+ghost images from the display. Right or Space skips to the next
+pattern, Left goes back. Backspace or Q leaves.

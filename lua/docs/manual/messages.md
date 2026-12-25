@@ -44,4 +44,11 @@ contact.
 
 React opens a row of eight emoji; LEFT and RIGHT choose, Enter sends.
 
+To put an emoji in a message, press Alt+M while typing and choose
+Insert emoji... The picker shows every emoji the screen can draw, in
+tabs; the first tab, React, holds the reaction emoji. Move with the
+trackball; Up from the top row reaches the tabs, where Left and Right
+switch tab. Enter adds the emoji to your message, Backspace closes the
+picker.
+
 See also: Chat: mentions, Contacts, Sharing.
