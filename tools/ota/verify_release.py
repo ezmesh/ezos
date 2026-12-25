@@ -97,6 +97,11 @@ def main(argv):
     if manifest.get("tag") != tag:
         fail(f"manifest tag {manifest.get('tag')!r} != expected {tag!r}")
 
+    # Exact URL, not a suffix: a manifest pointing at another repo's
+    # release with the same tag name must not pass.
+    repo = os.environ.get("GITHUB_REPOSITORY", "ezmesh/ezos")
+    expected_base = f"https://github.com/{repo}/releases/download/{tag}"
+
     for bin_name, size_key, sha_key, url_key in (
         ("firmware.bin", "size", "sha256", "bin_url"),
         ("firmware-full.bin", "full_size", "full_sha256", "full_bin_url"),
@@ -108,7 +113,7 @@ def main(argv):
             fail(f"manifest {size_key} does not match {bin_name}")
         if manifest.get(sha_key) != sha256_of(path):
             fail(f"manifest {sha_key} does not match {bin_name}")
-        if not str(manifest.get(url_key, "")).endswith(f"/releases/download/{tag}/{bin_name}"):
+        if manifest.get(url_key) != f"{expected_base}/{bin_name}":
             fail(f"manifest {url_key} does not point at {tag}/{bin_name}")
 
     # Devices write what the compressed stream inflates to, and check it
