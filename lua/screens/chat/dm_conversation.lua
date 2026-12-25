@@ -77,6 +77,15 @@ local function build_share_actions(msg, sender_pub_key_hex)
         return out
     end
 
+    if share.kind == "channel_invite_v1" then
+        out[#out + 1] = ui.list_item({
+            title = "Channel invite (cannot open)",
+            subtitle = sharing_svc.INVITE_V1_MESSAGE,
+            disabled = true,
+        })
+        return out
+    end
+
     if share.kind == "channel_invite" then
         if msg.is_self then
             out[#out + 1] = ui.list_item({
@@ -105,9 +114,7 @@ local function build_share_actions(msg, sender_pub_key_hex)
                 title = "Already in channel '" .. invite.name .. "'",
                 disabled = true,
             })
-            -- Don't burn the nonce on a no-op accept; user might still
-            -- want to redeem on a different device with the same
-            -- identity.
+            -- Don't burn the nonce on a no-op accept.
             return out
         end
 
@@ -127,6 +134,9 @@ local function build_share_actions(msg, sender_pub_key_hex)
                     else
                         channels_svc.join(invite.name, invite.password)
                     end
+                    -- join/v2 invites are single-use: the same token is
+                    -- refused from now on, even after leaving the channel.
+                    sharing_svc.mark_invite_used(invite)
                     screen_mod.pop()
                     require("screens.chat.ask_save_history").ask(invite.name)
                 end)
@@ -358,6 +368,15 @@ function DMConversation:_share_for_message(msg, sender_pub_key_hex)
         }
     end
 
+    if share.kind == "channel_invite_v1" then
+        return {
+            kind_label = "CHANNEL INVITE",
+            title = "(cannot open)",
+            action_hint = sharing_svc.INVITE_V1_MESSAGE,
+            disabled = true,
+        }
+    end
+
     if share.kind == "channel_invite" then
         if msg.is_self then
             return {
@@ -388,6 +407,9 @@ function DMConversation:_share_for_message(msg, sender_pub_key_hex)
         local hint, disabled
         if channels_svc.is_joined(cached.name) then
             hint = "Already joined"
+            disabled = true
+        elseif sharing_svc.is_invite_used(cached.nonce_hex) then
+            hint = "Invite already used"
             disabled = true
         else
             hint = "Tap to join"

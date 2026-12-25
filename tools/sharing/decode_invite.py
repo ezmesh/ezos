@@ -5,25 +5,27 @@ key needed by `meshcore-cli add_channel`.
 
 Pulls the recipient's Ed25519 private key from a meshcore-cli node by
 running `meshcore-cli -j -s <port> get private_key 2>/dev/null`, derives
-the X25519 ECDH secret with the sender, AES-128-ECB-decrypts the
-invite token, and prints the result. Optionally also calls
-`meshcore-cli add_channel` to install it.
+the X25519 ECDH secret with the sender, checks the join/v2 tag and
+expiry, AES-128-ECB-decrypts the invite token, and prints the result.
+Optionally also calls `meshcore-cli add_channel` to install it.
 
 The sender's pubkey can come from either --from <hex> or
 --from-contact <name> (looked up against meshcore-cli's contact list).
-The 8-byte nonce in the token is consumed but unused -- it's a
-uniqueness salt, not a redeem gate.
+Token layout and key derivation match lua/services/sharing.lua:
+nonce(8) || expiry(4 LE) || AES-128-ECB(k_enc, body) || tag(8). This
+tool does not track used invites; only the device does. join/v1 tokens
+are refused, as on the device.
 
 Requires: cryptography (pip install cryptography)
         : meshcore-cli on PATH
 
 Examples:
     # Use a contact that's already in meshcore-cli
-    decode_invite.py "https://ezme.sh/#join/v1?t=ABC..." \\
+    decode_invite.py "https://ezme.sh/#join/v2?t=ABC..." \\
         --from-contact "Node-A2EF60"
 
     # Pass the sender's pubkey hex directly
-    decode_invite.py "https://ezme.sh/#join/v1?t=ABC..." \\
+    decode_invite.py "https://ezme.sh/#join/v2?t=ABC..." \\
         --from a2ef60b3...
 
     # Decode AND immediately add to the local node
@@ -33,6 +35,8 @@ Examples:
 import argparse
 import base64
 import hashlib
+import hmac
+import time
 import json
 import re
 import subprocess
@@ -48,8 +52,11 @@ except ImportError:
     sys.exit("error: 'cryptography' is required (pip install cryptography)")
 
 
-URL_RE = re.compile(r"https://ezme\.sh/#join/v1\?t=([A-Za-z0-9_\-]+)")
+URL_RE = re.compile(r"https://ezme\.sh/#join/v2\?t=([A-Za-z0-9_\-]+)")
+V1_RE = re.compile(r"https://ezme\.sh/#join/v1\?")
 NONCE_SIZE = 8
+EXPIRY_SIZE = 4
+TAG_SIZE = 8
 AES_BLOCK_SIZE = 16
 
 
@@ -59,6 +66,8 @@ def parse_invite_url(url: str) -> bytes:
     # which would otherwise trip the regex; users tend to escape those
     # characters out of habit when pasting URLs.
     cleaned = url.replace("\\", "")
+    if V1_RE.search(cleaned):
+        sys.exit("error: Invite from older ezOS, ask for a new one")
     m = URL_RE.search(cleaned)
     if not m:
         sys.exit(
@@ -181,12 +190,20 @@ def fetch_contact_pubkey(port: str, name: str) -> bytes:
     sys.exit(f"error: contact {name!r} not found.\nAvailable: {available}")
 
 
-def parse_token(raw: bytes) -> bytes:
-    if len(raw) < NONCE_SIZE + AES_BLOCK_SIZE:
-        sys.exit(f"error: token too short ({len(raw)} bytes, need >= {NONCE_SIZE + AES_BLOCK_SIZE})")
-    if (len(raw) - NONCE_SIZE) % AES_BLOCK_SIZE != 0:
+def parse_token(raw: bytes) -> tuple[bytes, bytes, bytes, bytes]:
+    """Split a join/v2 token into (nonce, expiry bytes, ciphertext, tag)."""
+    overhead = NONCE_SIZE + EXPIRY_SIZE + TAG_SIZE
+    if len(raw) < overhead + AES_BLOCK_SIZE:
+        sys.exit(f"error: token too short ({len(raw)} bytes, need >= {overhead + AES_BLOCK_SIZE})")
+    if (len(raw) - overhead) % AES_BLOCK_SIZE != 0:
         sys.exit("error: token misaligned (ciphertext not a multiple of 16)")
-    return raw[NONCE_SIZE:]  # nonce is uniqueness salt only, drop it
+    nonce = raw[:NONCE_SIZE]
+    expiry = raw[NONCE_SIZE:NONCE_SIZE + EXPIRY_SIZE]
+    return nonce, expiry, raw[NONCE_SIZE + EXPIRY_SIZE:-TAG_SIZE], raw[-TAG_SIZE:]
+
+
+def hmac_sha256(key: bytes, data: bytes) -> bytes:
+    return hmac.new(key, data, hashlib.sha256).digest()
 
 
 def parse_plaintext(plaintext: bytes) -> tuple[str, str]:
@@ -223,6 +240,10 @@ def main():
         help="Sender name as it appears in meshcore-cli contacts",
     )
     ap.add_argument(
+        "--to", dest="to_pubkey",
+        help="Recipient Ed25519 pubkey (64 hex chars); needed to verify the tag",
+    )
+    ap.add_argument(
         "--privkey",
         help="Recipient X25519 private scalar hex, RFC 7748 clamped "
              "(matches meshcore-cli's get private_key output). Skips the CLI fetch.",
@@ -248,7 +269,7 @@ def main():
         ap.error("must pass exactly one of --from or --from-contact")
 
     raw_token = parse_invite_url(args.url)
-    ciphertext = parse_token(raw_token)
+    nonce, expiry_bytes, ciphertext, tag = parse_token(raw_token)
 
     if args.from_pubkey:
         sender_ed_pub = bytes.fromhex(args.from_pubkey)
@@ -291,7 +312,20 @@ def main():
 
     sender_x_pub = ed25519_pub_to_x25519_pub(sender_ed_pub)
     secret = x25519_shared_secret(my_x_priv, sender_x_pub)
-    aes_key = secret[:16]
+    aes_key = hmac_sha256(secret, b"ezinv2-enc" + nonce)[:16]
+    mac_key = hmac_sha256(secret, b"ezinv2-mac")
+    expires = int.from_bytes(expiry_bytes, "little")
+    if args.to_pubkey:
+        my_ed_pub = bytes.fromhex(args.to_pubkey)
+        expect = hmac_sha256(mac_key, b"ezinv2" + sender_ed_pub + my_ed_pub
+                             + nonce + expiry_bytes + ciphertext)[:TAG_SIZE]
+        if not hmac.compare_digest(expect, tag):
+            sys.exit("error: invalid invite (forged, altered, or for another recipient)")
+    else:
+        print("warning: tag not checked; pass --to <your pubkey hex> to verify it",
+              file=sys.stderr)
+    if time.time() >= expires:
+        sys.exit("error: invite expired")
 
     plaintext = aes128_ecb_decrypt(aes_key, ciphertext)
 

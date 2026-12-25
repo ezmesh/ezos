@@ -2093,6 +2093,27 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   continues it. Test hooks: `ptt.talk_start({test_tone_hz=})`,
   `ptt.capture(true/false)`.
 
+### Channel invites (`join/v2`)
+- `services/sharing` sends only `join/v2`. Token = `nonce(8, random_bytes)
+  || expiry(4 LE, sender clock + 7 d) || AES-128-ECB(k_enc, body) || tag(8)`
+  with `k_enc = HMAC(secret, "ezinv2-enc" || nonce)[0..16]`, `k_mac =
+  HMAC(secret, "ezinv2-mac")`, `tag = HMAC(k_mac, "ezinv2" || issuer_pub
+  || target_pub || nonce || expiry || ct)[0..8]` (secret = DM ECDH).
+  A MAC, not Ed25519: a 64-byte signature does not fit one 120-byte DM.
+- Single-use: accepting calls `mark_invite_used()`, which records the
+  nonce in `/fs/inv_used.txt` (atomic_file, <= 64 unexpired entries).
+- `join/v1` parses to `kind = "channel_invite_v1"` and is only shown as
+  "Invite from older ezOS, ask for a new one". Host test:
+  `tools/tests/invite_v2.lua`.
+
+### SOS persistence
+- An active SOS is stored in pref `sos_state` = `"<start_unix>,<elapsed_s>"`
+  (start 0 when the clock was unset; elapsed refreshed on every send).
+  `sos.restore()` (from `init()`) resumes it after boot with a sticky
+  `sos_self` notification and a send 30 s later; it expires 24 h after
+  start by wall clock or by accumulated active time. `stop()` removes
+  the pref and the notification. Host test: `tools/tests/sos.lua`.
+
 ### Untrusted packet data (`mesh/packet`)
 - `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
   packet, posted **before** any signature or MAC check. Its payload table
