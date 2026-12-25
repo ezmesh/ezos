@@ -12,6 +12,9 @@
 #include "hardware/gps.h"
 #include "hardware/keyboard.h"
 #include "hardware/radio.h"
+#include "hardware/sd_manager.h"
+#include "lua/async.h"
+#include "lua/bindings/ota_bindings.h"
 #include "mesh/meshcore.h"
 #include "util/log.h"
 
@@ -19,6 +22,9 @@ extern Display* display;
 extern Keyboard* keyboard;
 extern Radio* radio;
 extern MeshCore* mesh;
+
+// audio_bindings.cpp: stops playback and finalises any open recording.
+extern "C" void ezAudioQuiesce();
 
 // Survives deep sleep (RTC slow memory); garbage after a cold power-up,
 // which the magic value guards against. Cleared on every boot. Marks "the last thing we did was power off".
@@ -73,11 +79,49 @@ static const uint8_t kRailPins[] = {
     TRACKBALL_UP, TRACKBALL_DOWN, TRACKBALL_LEFT, TRACKBALL_RIGHT,
 };
 
-void powerOffNow(uint32_t wakeSeconds) {
+const char* powerOffBlocker() {
+    if (ota_bindings::busy()) return "update in progress";
+    return nullptr;
+}
+
+// Upper bounds for the quiesce waits. A max-length LoRa frame at SF12 /
+// 125 kHz is ~2.8 s on air; AsyncIO ops are single file reads/writes.
+static constexpr uint32_t kTxWaitMs = 4000;
+static constexpr uint32_t kAsyncWaitMs = 3000;
+
+const char* powerOffNow(uint32_t wakeSeconds) {
+    if (const char* why = powerOffBlocker()) {
+        LOG("Power", "Power off refused: %s", why);
+        return why;
+    }
     LOG("Power", "Power off (timer wake %lu s)", (unsigned long)wakeSeconds);
 
-    if (mesh) mesh->flushNodes();
+    // Audio first: finalising a recording writes its WAV header to SD.
+    ezAudioQuiesce();
+
+    // Let a frame already on air finish instead of cutting it mid-packet
+    // (and charge its airtime); queued frames are dropped.
+    if (radio) {
+        uint32_t t0 = millis();
+        while (radio->isTransmitting() && !radio->checkTxComplete() &&
+               millis() - t0 < kTxWaitMs) {
+            delay(5);
+        }
+    }
     if (radio) radio->sleep();
+    if (mesh) mesh->flushNodes();
+
+    // Queued Lua file writes run on the AsyncIO worker (core 0); wait for
+    // them so SD.end() doesn't pull the card out from under a write.
+    {
+        uint32_t t0 = millis();
+        while (millis() - t0 < kAsyncWaitMs) {
+            AsyncIO::Stats st = AsyncIO::instance().getStats();
+            if (st.queue_depth == 0 && st.in_flight == 0) break;
+            delay(10);
+        }
+    }
+
     GPS::instance().setPower(false);   // UBX backup; no-op on the L76K
     if (keyboard) keyboard->setBacklight(0);
     if (display) {
@@ -85,7 +129,11 @@ void powerOffNow(uint32_t wakeSeconds) {
         display->setPanelSleep(true);
     }
 
-    SD.end();
+    {
+        // Held to deep sleep: no other task may touch SD after this.
+        SDManager::lock();
+        SD.end();
+    }
     LittleFS.end();
     Serial.flush();
     delay(50);
@@ -94,6 +142,7 @@ void powerOffNow(uint32_t wakeSeconds) {
         pinMode(pin, INPUT);   // no pull: high-Z
     }
     armAndSleep(wakeSeconds);
+    return nullptr;
 }
 
 void powerOffCheckWake() {
