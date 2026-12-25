@@ -24,6 +24,11 @@
 --     reboot brings Bluetooth back as before.
 --   * Holds a wakelock so the progress stays visible.
 --   * Runs two full Lua GC cycles.
+--   * Subscribes to ota/progress and calls leave() itself when the
+--     download ends ("end" or "error"), so the ota wakelock and the
+--     paused Bluetooth never outlive the download even if no screen is
+--     listening any more (issue #443). "confirm" keeps update mode: the
+--     caller finishes it with ez.ota.confirm_system_write.
 -- The LoRa radio keeps receiving: its buffers are allocated at boot and
 -- are not returned by pausing RX, and DMs should still arrive.
 
@@ -76,6 +81,12 @@ function M.enter(keep)
 
     screen.acquire_wakelock("ota")
 
+    active.after = {}
+    active.sub = ez.bus.subscribe("ota/progress", function(_topic, data)
+        if type(data) ~= "table" then return end
+        if data.phase == "end" or data.phase == "error" then M.leave() end
+    end)
+
     collectgarbage("collect")
     collectgarbage("collect")
 
@@ -87,19 +98,32 @@ function M.enter(keep)
     return active.report
 end
 
---- Leave update mode after a failed or cancelled update: restores display
+--- Leave update mode after the download ends, fails or is cancelled: restores display
 --- DMA flushing, resumes Bluetooth if enter() paused it and releases the
 --- wakelock. No-op when not active.
 --- @function leave()
 function M.leave()
     if not active then return end
-    if active.restore_dma then ez.display.set_flush_mode({ dma = true }) end
-    if active.resume_ble then
+    local st = active
+    active = nil
+    if st.sub then ez.bus.unsubscribe(st.sub) end
+    if st.restore_dma then ez.display.set_flush_mode({ dma = true }) end
+    if st.resume_ble then
         pcall(function() require("services.ble_companion").resume() end)
     end
     require("ezui.screen").release_wakelock("ota")
-    active = nil
+    for _, fn in ipairs(st.after or {}) do pcall(fn) end
     ez.log("[update_mode] leave")
+end
+
+--- Run fn when update mode ends (leave()), or now when it is not active.
+--- The firmware update screen uses this to defer its own cleanup (WiFi
+--- hold, Bluetooth resume) when it closes while a download still runs.
+--- @function after_leave(fn)
+--- @param fn Function called with no arguments
+function M.after_leave(fn)
+    if not active then pcall(fn); return end
+    active.after[#active.after + 1] = fn
 end
 
 return M

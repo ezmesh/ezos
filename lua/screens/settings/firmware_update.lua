@@ -173,14 +173,33 @@ function FirmwareUpdate:on_enter()
 end
 
 function FirmwareUpdate:on_exit()
-    require("services.wifi_power").release("fw_screen")
-    if self._ble_paused then
-        self._ble_paused = false
-        pcall(function() require("services.ble_companion").resume() end)
-    end
     if self._sub then
         ez.bus.unsubscribe(self._sub)
         self._sub = nil
+    end
+    -- Back is refused while a download runs (handle_key), but the screen
+    -- can still be closed by other paths (a fault, "exit"). The download
+    -- task cannot be stopped, so keep WiFi and Bluetooth as they are until
+    -- update mode ends with the download, then undo them (issue #443).
+    local ble_paused = self._ble_paused
+    self._ble_paused = false
+    update_mode.after_leave(function()
+        require("services.wifi_power").release("fw_screen")
+        if ble_paused then
+            pcall(function() require("services.ble_companion").resume() end)
+        end
+    end)
+    -- With nothing running (no install, "end", "error"), make sure the
+    -- wakelock and lean mode go with the screen. A prompt left open at
+    -- "confirm" by a non-Back exit is cancelled first. While the download
+    -- runs this is skipped: update_mode leaves by itself when it ends.
+    local st = self._state or {}
+    local phase = st.progress_phase
+    local running = st.installing and phase ~= "end" and phase ~= "error"
+        and phase ~= "confirm"
+    if not running then
+        if phase == "confirm" then pcall(ez.ota.confirm_system_write, "cancel") end
+        update_mode.leave()
     end
 end
 
@@ -201,6 +220,7 @@ local function install(self, allow_downgrade)
     -- this state has been drawn.
     self:set_state({
         installing     = true,
+        back_blocked   = false,
         progress_phase = "start",
         progress_bytes = 0,
         progress_error = nil,
@@ -458,6 +478,11 @@ local function progress_section(state)
             ui.text_widget("Updating. The device may respond slowly; " ..
                 "keep it powered until it finishes.",
                 { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+        if state.back_blocked then
+            nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
+                ui.text_widget("Back is disabled until the update finishes.",
+                    { wrap = true, color = "AMBER", font = "ark12" }))
+        end
     end
 
     return nodes
@@ -589,12 +614,27 @@ function FirmwareUpdate:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Firmware Update", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
-        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
+        ui.hint_bar(is_busy(state) and { { "back", "disabled while updating" } }
+            or { { "enter", "select" }, { "back", "back" } }),
     })
 end
 
 function FirmwareUpdate:handle_key(key)
-    if key.special == "BACKSPACE" or key.special == "ESCAPE" then return "pop" end
+    if key.special == "BACKSPACE" or key.special == "ESCAPE" then
+        local st = self._state
+        -- The download and flash write cannot be cancelled, so Back is
+        -- refused until it ends (issue #443). The progress text says why.
+        if is_busy(st) then
+            self:set_state({ back_blocked = true })
+            return "handled"
+        end
+        -- Parked at the bootloader / partition prompt: leaving means
+        -- "cancel", which frees the PSRAM copy and leaves update mode.
+        if st.progress_phase == "confirm" then
+            confirm_system(self, "cancel")
+        end
+        return "pop"
+    end
     return nil
 end
 

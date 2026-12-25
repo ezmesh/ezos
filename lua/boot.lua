@@ -213,6 +213,19 @@ local function boot_sequence()
 
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_log_persist") end
 
+    -- Version migrations run before every other service (issue #471):
+    -- they may rename prefs or rewrite files that contacts, channels, DMs
+    -- and the rest read during init. Only log_persist is up, so failures
+    -- are logged to flash; the notification is posted once the
+    -- notifications service exists (below).
+    local mig_ok, mig_result = pcall(function()
+        return require("services.migrations").run()
+    end)
+    if not mig_ok then
+        ez.log("[Boot] migrations crashed: " .. tostring(mig_result))
+        mig_result = { failed = { version = "?", error = tostring(mig_result) } }
+    end
+
     start_service("services.contacts", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_contacts") end
 
@@ -268,6 +281,14 @@ local function boot_sequence()
     -- seconds. Hooking events here means they announce themselves
     -- wherever the user happens to be.
     local notifications = require("services.notifications")
+    if type(mig_result) == "table" and mig_result.failed then
+        notifications.post({
+            title  = "Update step failed",
+            body   = "Migration " .. tostring(mig_result.failed.version)
+                .. " failed; it will retry next boot. See the log.",
+            source = "system",
+        })
+    end
     start_service("services.clock", function(m) m.init() end)
     start_service("services.sos", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_notifications") end
@@ -695,11 +716,6 @@ local function boot_sequence()
     ez.log("[Boot] Services started")
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end
 
-    -- Run version migrations before applying settings. Migrations may
-    -- rename or transform prefs, so they must run before anything reads
-    -- the values they touch.
-    local migrations = require("services.migrations")
-    migrations.run()
 
     -- Apply saved display settings
     local brightness = ez.storage.get_pref("screen_bright", 200)
