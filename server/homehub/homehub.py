@@ -32,6 +32,7 @@ See README.md for configuration and deployment.
 """
 
 import argparse
+import bisect
 import configparser
 import hashlib
 import hmac
@@ -49,7 +50,7 @@ import urllib.request
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "2"
+VERSION = "3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 
@@ -101,6 +102,10 @@ class Config:
         self.retention_days = int(s.get("retention_days", "365"))
         self.node_history_days = int(s.get("node_history_days", "30"))
         self.pull_minutes = int(s.get("pull_minutes", "15"))
+        self.stats_days = int(s.get("stats_days", "365"))
+        self.stats_raw_days = int(s.get("stats_raw_days", "30"))
+        self.radio_mhz = float(s.get("radio_mhz", "869.618"))
+        self.chatty_per_hour = float(s.get("chatty_per_hour", "2"))
         self.allow = [ipaddress.ip_network(n.strip(), strict=False)
                       for n in s.get("allow", DEFAULT_ALLOW).split(",") if n.strip()]
         self.ui_password_file = os.path.join(self.secrets, "ui_password")
@@ -235,8 +240,85 @@ CREATE TABLE IF NOT EXISTS feed_state (
     recovered INTEGER NOT NULL DEFAULT 0, catchups INTEGER NOT NULL DEFAULT 0,
     last_gap INTEGER, last_catchup INTEGER, last_snapshot INTEGER, last_error TEXT
 );
+-- Statistics (schema 3). home_stats holds the 5-minute intervals the
+-- home nodes push (`log stats on`), kept stats_raw_days; the *_hourly
+-- tables and node_day are rollups written at ingest time, kept
+-- stats_days, so the Stats views never scan raw rows.
+CREATE TABLE IF NOT EXISTS home_stats (
+    id INTEGER PRIMARY KEY,
+    node TEXT NOT NULL, boot INTEGER NOT NULL, up INTEGER NOT NULL,
+    t INTEGER NOT NULL,           -- interval end (node clock, else hub clock)
+    dur INTEGER NOT NULL,
+    rx INTEGER, tx INTEGER, relay INTEGER, lan_rx INTEGER, lan_tx INTEGER, dup INTEGER,
+    lan_supp INTEGER, malformed INTEGER, crc INTEGER, rx_air_ms INTEGER, tx_air_ms INTEGER,
+    types TEXT, heap INTEGER, heap_min INTEGER,
+    noise_n INTEGER, noise_min REAL, noise_avg REAL, noise_max REAL,
+    received INTEGER NOT NULL,
+    UNIQUE (node, boot, up)
+);
+CREATE INDEX IF NOT EXISTS hs_node_t ON home_stats (node, t);
+CREATE INDEX IF NOT EXISTS hs_t ON home_stats (t);
+CREATE TABLE IF NOT EXISTS home_hourly (
+    node TEXT NOT NULL, hour INTEGER NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0, dur INTEGER NOT NULL DEFAULT 0,
+    rx INTEGER DEFAULT 0, tx INTEGER DEFAULT 0, relay INTEGER DEFAULT 0, lan_rx INTEGER DEFAULT 0,
+    lan_tx INTEGER DEFAULT 0, dup INTEGER DEFAULT 0, lan_supp INTEGER DEFAULT 0,
+    malformed INTEGER DEFAULT 0, crc INTEGER DEFAULT 0,
+    rx_air_ms INTEGER DEFAULT 0, tx_air_ms INTEGER DEFAULT 0, types TEXT,
+    noise_n INTEGER DEFAULT 0, noise_sum REAL DEFAULT 0, noise_min REAL, noise_max REAL,
+    heap_min INTEGER,
+    PRIMARY KEY (node, hour)
+);
+CREATE INDEX IF NOT EXISTS hh_hour ON home_hourly (hour);
+CREATE TABLE IF NOT EXISTS mesh_hourly (
+    key TEXT NOT NULL, observer TEXT NOT NULL, hour INTEGER NOT NULL,
+    adverts INTEGER NOT NULL DEFAULT 0,
+    rssi_n INTEGER DEFAULT 0, rssi_sum REAL DEFAULT 0, rssi_min INTEGER, rssi_max INTEGER,
+    snr_n INTEGER DEFAULT 0, snr_sum REAL DEFAULT 0, snr_min REAL, snr_max REAL,
+    PRIMARY KEY (key, observer, hour)
+);
+CREATE INDEX IF NOT EXISTS mh_hour ON mesh_hourly (hour);
+CREATE TABLE IF NOT EXISTS msg_hourly (
+    hour INTEGER NOT NULL, channel TEXT NOT NULL, type TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour, channel, type)
+);
+CREATE TABLE IF NOT EXISTS sender_hourly (
+    hour INTEGER NOT NULL, sender TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour, sender)
+);
+CREATE TABLE IF NOT EXISTS node_day (
+    day TEXT NOT NULL, key TEXT NOT NULL,   -- local date, YYYY-MM-DD
+    PRIMARY KEY (day, key)
+);
+CREATE INDEX IF NOT EXISTS mn_first ON mesh_nodes (first_seen);
 """
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+# MeshCore payload types (src/mesh/packet.h), index = type number.
+PAYLOAD_TYPES = ["REQ", "RESPONSE", "TXT_MSG", "ACK", "ADVERT", "GRP_TXT", "GRP_DATA", "ANON_REQ",
+                 "PATH", "TRACE", "MULTIPART", "CONTROL", "T12", "T13", "T14", "RAW_CUSTOM"]
+STAT_COUNTS = ("rx", "tx", "relay", "lan_rx", "lan_tx", "dup", "lan_supp", "malformed", "crc",
+               "rx_air_ms", "tx_air_ms")
+CLOCK_SET = 1577836800     # 2020-01-01; a node clock below this is unset
+
+# EU 863-870 MHz sub-bands (ERC REC 70-03 annex 1, the EN 300 220 "g"
+# bands) with their duty-cycle limit for non-specific SRDs.
+EU_BANDS = [
+    (863.0, 865.0, 0.1, "863-865 MHz"),
+    (865.0, 868.0, 1.0, "865-868 MHz"),
+    (868.0, 868.6, 1.0, "g1 868.0-868.6 MHz"),
+    (868.7, 869.2, 0.1, "g2 868.7-869.2 MHz"),
+    (869.4, 869.65, 10.0, "g3 869.40-869.65 MHz"),
+    (869.7, 870.0, 1.0, "g4 869.7-870.0 MHz"),
+]
+
+
+def eu_band(mhz):
+    """(label, duty limit %) of the EU sub-band holding `mhz`, or None."""
+    for lo, hi, duty, label in EU_BANDS:
+        if lo <= mhz <= hi:
+            return {"band": label, "duty_pct": duty, "mhz": mhz}
+    return None
 
 
 def _str(v, cap):
@@ -300,6 +382,37 @@ def validate_node_event(e):
     }
 
 
+def validate_stats_event(e):
+    """Normalised interval statistics event ("type":"stats"), or None."""
+    dur = _int(e.get("dur"), 1, 86400)
+    up = _int(e.get("up"), 0, 0xFFFFFFFF)
+    if dur is None or up is None:
+        return None
+    out = {"dur": dur, "up": up, "ts": _int(e.get("ts"), 0, 0xFFFFFFFF) or 0,
+           "boot": _int(e.get("boot"), 0, 0xFFFFFFFF) or 0,
+           "heap": _int(e.get("heap"), 0, 0xFFFFFFFF), "heap_min": _int(e.get("heap_min"), 0, 0xFFFFFFFF)}
+    for k in STAT_COUNTS:
+        v = e.get(k, 0)
+        out[k] = _int(v, 0, 0xFFFFFFFF)
+        if out[k] is None:
+            return None
+    if out["tx_air_ms"] > dur * 1000 + 1000 or out["rx_air_ms"] > dur * 1000 + 1000:
+        return None               # more airtime than the interval had
+    types = e.get("types")
+    if isinstance(types, list) and len(types) == 16 and all(_int(x, 0, 0xFFFF) is not None for x in types):
+        out["types"] = [int(x) for x in types]
+    else:
+        out["types"] = [0] * 16
+    n = _int(e.get("noise_n"), 1, 0xFFFFFFFF)
+    vals = [_num(e.get(k)) for k in ("noise_min", "noise_avg", "noise_max")]
+    if n and all(v is not None and -200 <= v <= 0 for v in vals) and vals[0] <= vals[1] <= vals[2]:
+        out["noise_n"], out["noise_min"], out["noise_avg"], out["noise_max"] = n, vals[0], vals[1], vals[2]
+    else:
+        out["noise_n"] = 0
+        out["noise_min"] = out["noise_avg"] = out["noise_max"] = None
+    return out
+
+
 def validate_event(e):
     """Returns a normalised event dict, or None when `e` is not one the node
     could have sent (lanapi::encodeEvent). Node events are validated by
@@ -346,17 +459,64 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.Lock()
+        self.backup_path = None
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
+            old = self.db.execute("PRAGMA user_version").fetchone()[0]
+            has_data = self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone()
+            if has_data and old < SCHEMA_VERSION:
+                self.backup_path = self._backup(path, old)
             # Every table is CREATE IF NOT EXISTS, so an older database
             # gains the new tables in place and keeps its rows.
             self.db.executescript(SCHEMA)
+            if has_data and old < 3:
+                self._backfill_stats()
             self.db.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
         try:
             os.chmod(path, 0o600)
         except OSError:
             pass
+
+    def _backup(self, path, old):
+        """Copies the database next to itself before a schema upgrade
+        (sqlite online backup, so the copy is consistent). Mode 0600."""
+        dest = "%s.v%d-%s.bak" % (path, old, time.strftime("%Y%m%d-%H%M%S"))
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        out = sqlite3.connect(dest)
+        try:
+            self.db.backup(out)
+        finally:
+            out.close()
+        os.chmod(dest, 0o600)
+        sys.stderr.write("homehub: backed up schema %d database to %s\n" % (old, dest))
+        return dest
+
+    def _backfill_stats(self):
+        """Fills the schema-3 rollups from rows an older database already
+        has (messages and heard-node observations)."""
+        c = self.db
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            c.execute("INSERT OR IGNORE INTO msg_hourly (hour,channel,type,n)"
+                      " SELECT received/3600*3600, COALESCE(channel,''), type, COUNT(*) FROM events"
+                      " WHERE type IN ('chan','dm') GROUP BY 1,2,3")
+            c.execute("INSERT OR IGNORE INTO sender_hourly (hour,sender,n)"
+                      " SELECT received/3600*3600, sender, COUNT(*) FROM events"
+                      " WHERE type IN ('chan','dm') AND sender IS NOT NULL AND sender != '' GROUP BY 1,2")
+            c.execute("INSERT OR IGNORE INTO mesh_hourly (key,observer,hour,adverts,rssi_n,rssi_sum,rssi_min,"
+                      " rssi_max,snr_n,snr_sum,snr_min,snr_max)"
+                      " SELECT key, observer, received/3600*3600, COUNT(*), COUNT(rssi), COALESCE(SUM(rssi),0),"
+                      " MIN(rssi), MAX(rssi), COUNT(snr), COALESCE(SUM(snr),0), MIN(snr), MAX(snr)"
+                      " FROM node_obs GROUP BY 1,2,3")
+            c.execute("INSERT OR IGNORE INTO node_day (day,key)"
+                      " SELECT DISTINCT date(received,'unixepoch','localtime'), key FROM node_obs")
+            c.execute("COMMIT")
+        except Exception:
+            c.execute("ROLLBACK")
+            raise
 
     def q(self, sql, args=()):
         with self.lock:
@@ -375,6 +535,15 @@ class Store:
                 if track:
                     self._track(c, node, [seq_of(x) for x in items], now)
                 for raw in items:
+                    if isinstance(raw, dict) and raw.get("type") == "stats":
+                        se = validate_stats_event(raw)
+                        if not se:
+                            rejected += 1
+                        elif self._home_stats(c, node, se, now):
+                            stored += 1
+                        else:
+                            dup += 1
+                        continue
                     if isinstance(raw, dict) and raw.get("type") == "node":
                         ne = validate_node_event(raw)
                         if not ne:
@@ -396,6 +565,7 @@ class Store:
                     if cur.rowcount:
                         stored += 1
                         ev = cur.lastrowid
+                        self._agg_msg(c, e, now)
                     else:
                         dup += 1
                         ev = c.execute("SELECT rowid FROM events WHERE type=? AND eid=?",
@@ -414,6 +584,74 @@ class Store:
                 c.execute("ROLLBACK")
                 raise
         return stored, dup, rejected
+
+    # -- statistics rollups (written inside the ingest transaction)
+
+    @staticmethod
+    def _agg_msg(c, e, now):
+        hour = now // 3600 * 3600
+        c.execute("INSERT INTO msg_hourly (hour,channel,type,n) VALUES (?,?,?,1)"
+                  " ON CONFLICT(hour,channel,type) DO UPDATE SET n=n+1",
+                  (hour, e.get("channel") or "", e["type"]))
+        if e.get("sender"):
+            c.execute("INSERT INTO sender_hourly (hour,sender,n) VALUES (?,?,1)"
+                      " ON CONFLICT(hour,sender) DO UPDATE SET n=n+1", (hour, e["sender"]))
+
+    @staticmethod
+    def _agg_node(c, observer, e, seen_at):
+        hour = seen_at // 3600 * 3600
+        r, s = e.get("rssi"), e.get("snr")
+        c.execute(
+            "INSERT INTO mesh_hourly (key,observer,hour,adverts,rssi_n,rssi_sum,rssi_min,rssi_max,"
+            " snr_n,snr_sum,snr_min,snr_max) VALUES (?,?,?,1,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(key,observer,hour) DO UPDATE SET adverts=adverts+1,"
+            " rssi_n=rssi_n+excluded.rssi_n, rssi_sum=rssi_sum+excluded.rssi_sum,"
+            " rssi_min=MIN(COALESCE(rssi_min,excluded.rssi_min),COALESCE(excluded.rssi_min,rssi_min)),"
+            " rssi_max=MAX(COALESCE(rssi_max,excluded.rssi_max),COALESCE(excluded.rssi_max,rssi_max)),"
+            " snr_n=snr_n+excluded.snr_n, snr_sum=snr_sum+excluded.snr_sum,"
+            " snr_min=MIN(COALESCE(snr_min,excluded.snr_min),COALESCE(excluded.snr_min,snr_min)),"
+            " snr_max=MAX(COALESCE(snr_max,excluded.snr_max),COALESCE(excluded.snr_max,snr_max))",
+            (e["key"], observer, hour, 1 if r is not None else 0, r or 0, r, r,
+             1 if s is not None else 0, s or 0, s, s))
+        c.execute("INSERT OR IGNORE INTO node_day (day,key) VALUES (?,?)",
+                  (time.strftime("%Y-%m-%d", time.localtime(seen_at)), e["key"]))
+
+    @staticmethod
+    def _home_stats(c, node, e, now):
+        """Stores one interval and adds it to home_hourly. False for a
+        duplicate (same node, boot and uptime: a retry or a catch-up)."""
+        t = e["ts"] if e["ts"] >= CLOCK_SET else now
+        cur = c.execute(
+            "INSERT OR IGNORE INTO home_stats (node,boot,up,t,dur,rx,tx,relay,lan_rx,lan_tx,dup,lan_supp,"
+            " malformed,crc,rx_air_ms,tx_air_ms,types,heap,heap_min,noise_n,noise_min,noise_avg,noise_max,received)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (node, e["boot"], e["up"], t, e["dur"]) + tuple(e[k] for k in STAT_COUNTS) +
+            (json.dumps(e["types"]), e["heap"], e["heap_min"], e["noise_n"], e["noise_min"],
+             e["noise_avg"], e["noise_max"], now))
+        if not cur.rowcount:
+            return False
+        hour = (t - e["dur"] // 2) // 3600 * 3600      # hour holding the interval's middle
+        row = c.execute("SELECT types FROM home_hourly WHERE node=? AND hour=?", (node, hour)).fetchone()
+        types = e["types"]
+        if row and row[0]:
+            try:
+                types = [a + b for a, b in zip(json.loads(row[0]), types)]
+            except (ValueError, TypeError):
+                pass
+        nsum = (e["noise_avg"] or 0) * e["noise_n"]
+        sets = ", ".join("%s=%s+excluded.%s" % (k, k, k) for k in STAT_COUNTS)
+        c.execute(
+            "INSERT INTO home_hourly (node,hour,n,dur," + ",".join(STAT_COUNTS) +
+            ",types,noise_n,noise_sum,noise_min,noise_max,heap_min) VALUES (?,?,1,?," +
+            ",".join("?" * len(STAT_COUNTS)) + ",?,?,?,?,?,?)"
+            " ON CONFLICT(node,hour) DO UPDATE SET n=n+1, dur=dur+excluded.dur, " + sets +
+            ", types=excluded.types, noise_n=noise_n+excluded.noise_n, noise_sum=noise_sum+excluded.noise_sum,"
+            " noise_min=MIN(COALESCE(noise_min,excluded.noise_min),COALESCE(excluded.noise_min,noise_min)),"
+            " noise_max=MAX(COALESCE(noise_max,excluded.noise_max),COALESCE(excluded.noise_max,noise_max)),"
+            " heap_min=MIN(COALESCE(heap_min,excluded.heap_min),COALESCE(excluded.heap_min,heap_min))",
+            (node, hour, e["dur"]) + tuple(e[k] for k in STAT_COUNTS) +
+            (json.dumps(types), e["noise_n"], nsum, e["noise_min"], e["noise_max"], e["heap_min"]))
+        return True
 
     # -- heard nodes
 
@@ -457,6 +695,7 @@ class Store:
              e.get("path"), e.get("via_lan", 0), source, seen_at))
         if not cur.rowcount:
             return False
+        Store._agg_node(c, observer, e, seen_at)
         # Identity: a newer ADVERT wins, but an unsigned one never replaces
         # a signed identity (the node's own rule, node_table.h).
         m = c.execute("SELECT adv_ts, sig_valid FROM mesh_nodes WHERE key=?", (e["key"],)).fetchone()
@@ -575,7 +814,17 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO sightings (ev,node,received) VALUES (?,?,?)",
                                 (cur.lastrowid, node, now))
 
-    def prune(self, days, node_days=None):
+    def prune(self, days, node_days=None, stats_days=365, stats_raw_days=30):
+        now = int(time.time())
+        with self.lock:
+            # Raw 5-minute intervals are downsampled: home_hourly keeps
+            # their sums for stats_days.
+            self.db.execute("DELETE FROM home_stats WHERE t < ?", (now - stats_raw_days * 86400,))
+            cut = now - stats_days * 86400
+            for t in ("home_hourly", "mesh_hourly", "msg_hourly", "sender_hourly"):
+                self.db.execute("DELETE FROM %s WHERE hour < ?" % t, (cut,))
+            self.db.execute("DELETE FROM node_day WHERE day < ?",
+                            (time.strftime("%Y-%m-%d", time.localtime(cut)),))
         if node_days is not None:
             with self.lock:
                 self.db.execute("DELETE FROM node_obs WHERE received < ?",
@@ -752,6 +1001,199 @@ class StatusPoller(threading.Thread):
                 sys.stderr.write("poll: %s\n" % e)
             self.wake.wait(STATUS_POLL_S)
             self.wake.clear()
+
+
+
+# ---------------------------------------------------------------------------
+# Statistics queries (rollup tables only, plus home_stats for short spans)
+
+def _local_day(t):
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
+def _days_list(days, now):
+    """Local dates of the last `days` days, oldest first."""
+    return [_local_day(now - i * 86400) for i in range(days - 1, -1, -1)]
+
+
+def _duty(tx_ms, dur_s):
+    return round(100.0 * tx_ms / (dur_s * 1000), 3) if dur_s else None
+
+
+def stats_overview(store, cfg, days, now=None):
+    """Hub-wide statistics for the Stats tab."""
+    now = int(now or time.time())
+    since = (now - days * 86400) // 3600 * 3600
+    day_keys = _days_list(days, now)
+    idx = {d: i for i, d in enumerate(day_keys)}
+
+    # Home nodes: per-day sums, last 24 h duty and the busiest hour.
+    homes = {}
+    types = [0] * 16
+    rx_heat = [[0] * 24 for _ in range(7)]
+    for r in store.q("SELECT * FROM home_hourly WHERE hour >= ? ORDER BY hour", (since,)):
+        h = homes.setdefault(r["node"], {
+            "node": r["node"], "days": [dict(day=d, rx=0, tx=0, relay=0, lan_rx=0, lan_tx=0, dup=0, crc=0,
+                                             malformed=0, rx_air_ms=0, tx_air_ms=0, dur=0, noise_n=0,
+                                             noise_sum=0.0, noise_min=None, noise_max=None)
+                                        for d in day_keys],
+            "duty_24h": None, "tx_ms_24h": 0, "dur_24h": 0, "worst_hour": None})
+        d = idx.get(_local_day(r["hour"]))
+        if d is not None:
+            row = h["days"][d]
+            for k in STAT_COUNTS + ("dur", "noise_n"):
+                if k in row:
+                    row[k] += r[k] or 0
+            row["noise_sum"] += r["noise_sum"] or 0
+            for k, f in (("noise_min", min), ("noise_max", max)):
+                if r[k] is not None:
+                    row[k] = r[k] if row[k] is None else f(row[k], r[k])
+        if r["hour"] >= now - 86400:
+            h["tx_ms_24h"] += r["tx_air_ms"] or 0
+            h["dur_24h"] += r["dur"] or 0
+        duty = _duty(r["tx_air_ms"] or 0, r["dur"])
+        if duty is not None and (h["worst_hour"] is None or duty > h["worst_hour"]["duty"]):
+            h["worst_hour"] = {"hour": r["hour"], "duty": duty}
+        try:
+            for i, v in enumerate(json.loads(r["types"] or "[]")[:16]):
+                types[i] += int(v)
+        except (ValueError, TypeError):
+            pass
+        lt = time.localtime(r["hour"])
+        rx_heat[lt.tm_wday][lt.tm_hour] += r["rx"] or 0
+    for h in homes.values():
+        h["duty_24h"] = _duty(h.pop("tx_ms_24h"), h.pop("dur_24h"))
+        for row in h["days"]:
+            row["duty"] = _duty(row["tx_air_ms"], row["dur"])
+            row["noise_avg"] = round(row["noise_sum"] / row["noise_n"], 1) if row["noise_n"] else None
+            del row["noise_sum"]
+
+    # Messages: per day per channel (DMs as one series) and the heatmap.
+    chans = {}
+    msg_heat = [[0] * 24 for _ in range(7)]
+    for r in store.q("SELECT hour, channel, type, n FROM msg_hourly WHERE hour >= ?", (since,)):
+        name = r["channel"] or "DMs"
+        series = chans.setdefault(name, [0] * days)
+        d = idx.get(_local_day(r["hour"]))
+        if d is not None:
+            series[d] += r["n"]
+        lt = time.localtime(r["hour"])
+        msg_heat[lt.tm_wday][lt.tm_hour] += r["n"]
+
+    # Mesh nodes: active and new per day.
+    active = {r["day"]: r["n"] for r in store.q(
+        "SELECT day, COUNT(*) n FROM node_day WHERE day >= ? GROUP BY day", (day_keys[0],))}
+    new = {}
+    for r in store.q("SELECT first_seen FROM mesh_nodes WHERE first_seen >= ?", (since,)):
+        k = _local_day(r["first_seen"])
+        new[k] = new.get(k, 0) + 1
+
+    talkers = store.q("SELECT sender, SUM(n) n FROM sender_hourly WHERE hour >= ? GROUP BY sender"
+                      " ORDER BY n DESC LIMIT 10", (since,))
+    return {
+        "days": day_keys, "now": now,
+        "limit": eu_band(cfg.radio_mhz) or {"band": "outside EU 863-870 MHz", "duty_pct": None,
+                                            "mhz": cfg.radio_mhz},
+        "homes": [homes[k] for k in sorted(homes)],
+        "types": [{"type": PAYLOAD_TYPES[i], "n": n} for i, n in enumerate(types) if n],
+        "rx_heat": rx_heat, "msg_heat": msg_heat,
+        "channels": [{"channel": k, "days": v} for k, v in sorted(chans.items(), key=lambda x: -sum(x[1]))],
+        "nodes": [{"day": d, "active": active.get(d, 0), "new": new.get(d, 0)} for d in day_keys],
+        "talkers": talkers,
+        "adverts": chattiness(store, cfg, min(days, 7), now),
+    }
+
+
+def chattiness(store, cfg, days, now=None):
+    """ADVERTs per hour per mesh node over `days`. An ADVERT heard by two
+    home nodes counts once (the higher per-hour count of the two). Nodes at
+    or above cfg.chatty_per_hour are flagged. The node pushes at most one
+    event per node per 5 minutes, so 12 an hour is the ceiling seen here."""
+    now = int(now or time.time())
+    since = (now - days * 86400) // 3600 * 3600
+    rows = store.q(
+        "SELECT h.key, SUM(h.a) adverts, COUNT(*) hours, m.name, m.role, m.first_seen FROM"
+        " (SELECT key, hour, MAX(adverts) a FROM mesh_hourly WHERE hour >= ? GROUP BY key, hour) h"
+        " LEFT JOIN mesh_nodes m ON m.key = h.key GROUP BY h.key ORDER BY adverts DESC LIMIT 25", (since,))
+    for r in rows:
+        start = max(since, r["first_seen"] or since)
+        span_h = max(1.0, (now - start) / 3600.0)
+        r["per_hour"] = round(r["adverts"] / span_h, 2)
+        r["chatty"] = r["per_hour"] >= cfg.chatty_per_hour
+    rows.sort(key=lambda r: -r["per_hour"])
+    return {"days": days, "threshold": cfg.chatty_per_hour, "nodes": rows}
+
+
+def stats_home(store, node, hours, now=None):
+    """Noise floor and traffic of one home node: the raw 5-minute rows for
+    spans up to 3 days, hourly rollups beyond."""
+    now = int(now or time.time())
+    since = now - hours * 3600
+    if hours <= 72:
+        rows = store.q("SELECT t, dur, rx, tx, relay, lan_rx, lan_tx, dup, crc, malformed, rx_air_ms, tx_air_ms,"
+                       " noise_n, noise_min, noise_avg, noise_max, heap, heap_min FROM home_stats"
+                       " WHERE node=? AND t >= ? ORDER BY t", (node, since))
+        step = 300
+    else:
+        rows = store.q("SELECT hour + 3600 t, dur, rx, tx, relay, lan_rx, lan_tx, dup, crc, malformed, rx_air_ms,"
+                       " tx_air_ms, noise_n, noise_min, CASE WHEN noise_n > 0 THEN noise_sum / noise_n END noise_avg,"
+                       " noise_max, heap_min FROM home_hourly WHERE node=? AND hour >= ? ORDER BY hour",
+                       (node, since))
+        step = 3600
+    for r in rows:
+        r["duty"] = _duty(r["tx_air_ms"] or 0, r["dur"])
+    return {"node": node, "hours": hours, "step": step, "rows": rows}
+
+
+def noise_lookup(store, observer, t0, t1):
+    """Returns f(t) -> the observer's average noise floor (dBm) in the
+    5-minute interval holding t, or the hourly average when the raw rows
+    are gone; None when the node sent no stats then."""
+    raw = store.q("SELECT t, dur, noise_avg FROM home_stats WHERE node=? AND t >= ? AND t <= ?"
+                  " AND noise_n > 0 ORDER BY t", (observer, t0, t1 + 600))
+    hourly = {r["hour"]: r["v"] for r in store.q(
+        "SELECT hour, noise_sum / noise_n v FROM home_hourly WHERE node=? AND hour >= ? AND hour <= ?"
+        " AND noise_n > 0", (observer, t0 // 3600 * 3600, t1))}
+    ends = [r["t"] for r in raw]
+
+    def f(t):
+        i = bisect.bisect_left(ends, t)
+        if i < len(raw) and raw[i]["t"] - raw[i]["dur"] - 5 <= t:
+            return raw[i]["noise_avg"]
+        return hourly.get(t // 3600 * 3600)
+    return f
+
+
+def stats_node(store, key, days, now=None):
+    """Signal history of one mesh node per observing home node: hourly
+    ADVERT counts, RSSI / SNR, the observer's noise floor in that hour and
+    the margin of the RSSI over it."""
+    now = int(now or time.time())
+    since = (now - days * 86400) // 3600 * 3600
+    rows = store.q(
+        "SELECT m.observer, m.hour, m.adverts, m.rssi_n, m.rssi_sum, m.rssi_min, m.rssi_max,"
+        " m.snr_n, m.snr_sum, m.snr_min, m.snr_max,"
+        " CASE WHEN h.noise_n > 0 THEN h.noise_sum / h.noise_n END noise"
+        " FROM mesh_hourly m LEFT JOIN home_hourly h ON h.node = m.observer AND h.hour = m.hour"
+        " WHERE m.key = ? AND m.hour >= ? ORDER BY m.hour", (key, since))
+    by = {}
+    for r in rows:
+        rssi = round(r["rssi_sum"] / r["rssi_n"], 1) if r["rssi_n"] else None
+        snr = round(r["snr_sum"] / r["snr_n"], 2) if r["snr_n"] else None
+        noise = round(r["noise"], 1) if r["noise"] is not None else None
+        by.setdefault(r["observer"], []).append({
+            "hour": r["hour"], "adverts": r["adverts"], "rssi": rssi, "rssi_min": r["rssi_min"],
+            "rssi_max": r["rssi_max"], "snr": snr, "noise": noise,
+            "margin": round(rssi - noise, 1) if rssi is not None and noise is not None else None})
+    # An ADVERT heard by two home nodes counts once: per hour, the higher
+    # of the observers' counts.
+    per_hour = {}
+    for r in rows:
+        per_hour[r["hour"]] = max(per_hour.get(r["hour"], 0), r["adverts"])
+    total = sum(per_hour.values())
+    span_h = max(1.0, (now - since) / 3600.0)
+    return {"key": key, "days": days, "observers": by, "adverts": total,
+            "per_hour": round(total / span_h, 2)}
 
 
 # ---------------------------------------------------------------------------
@@ -1117,7 +1559,34 @@ def make_handler(hub):
                 n["seen"] = store.q("SELECT * FROM node_seen WHERE key=? ORDER BY observer", (key,))
                 n["history"] = store.q("SELECT observer, name, adv_ts, rssi, snr, hops, path, via_lan, source,"
                                        " received FROM node_obs WHERE key=? ORDER BY received DESC LIMIT 200", (key,))
+                # Noise floor of the observing home node at the time, and
+                # how far the ADVERT's RSSI was above it.
+                if n["history"]:
+                    t0 = min(h["received"] for h in n["history"])
+                    t1 = max(h["received"] for h in n["history"])
+                    look = {o: noise_lookup(store, o, t0, t1) for o in {h["observer"] for h in n["history"]}}
+                    for h in n["history"]:
+                        nz = look[h["observer"]](h["received"])
+                        h["noise"] = round(nz, 1) if nz is not None else None
+                        h["margin"] = round(h["rssi"] - nz, 1) if nz is not None and h["rssi"] is not None else None
                 return self.send(200, n)
+            if p == "/api/stats":
+                days = max(1, min(365, int(one("days", "30"))))
+                return self.send(200, stats_overview(store, cfg, days))
+            if p == "/api/stats/home":
+                node = one("node", "")
+                if node not in cfg.nodes:
+                    return self.send(404, {"error": "unknown node"})
+                hours = max(1, min(24 * 365, int(one("hours", "48"))))
+                out = stats_home(store, node, hours)
+                out["limit"] = eu_band(cfg.radio_mhz)
+                return self.send(200, out)
+            if p == "/api/stats/node":
+                key = (one("key") or "").lower()
+                days = max(1, min(365, int(one("days", "7"))))
+                out = stats_node(store, key, days)
+                out["threshold"] = cfg.chatty_per_hour
+                return self.send(200, out)
             if p == "/api/mesh/diff":
                 days = max(1, min(365, int(one("days", "7"))))
                 a, b = one("a", ""), one("b", "")
@@ -1196,7 +1665,7 @@ def main(argv=None):
 
     def janitor():
         while True:
-            store.prune(cfg.retention_days, cfg.node_history_days)
+            store.prune(cfg.retention_days, cfg.node_history_days, cfg.stats_days, cfg.stats_raw_days)
             time.sleep(3600)
     threading.Thread(target=janitor, daemon=True).start()
 

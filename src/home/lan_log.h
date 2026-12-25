@@ -34,6 +34,15 @@
 //                              node's identities
 //   log nodes on|off           NVS log_nodes, default off: heard-node
 //                              events (ADVERTs)
+//   log stats on|off           NVS log_stats, default off: one stats
+//                              event per 5 minutes (stats_proto.h)
+//
+// Stats events (`log stats on`) carry the RF noise floor (min / avg / max
+// of the once-a-second empty-channel RSSI samples), rx / tx / relay / LAN
+// / duplicate / malformed / CRC counts, airtime, duty cycle, the received
+// packet-type histogram and free heap for the last 5 minutes. They are
+// queued like messages (not deferred like node events), at most 12 an
+// hour, so they stay in the ring for GET /events?since= catch-up.
 //
 // NVS log_boot counts starts; it is the "boot" member of every event.
 #pragma once

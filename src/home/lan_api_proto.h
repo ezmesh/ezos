@@ -29,6 +29,22 @@
 // mailbox id of the ADVERT payload, so the same ADVERT heard by two home
 // nodes has the same id.
 //
+// Interval statistics (`log stats on`, stats_proto.h) are a fourth kind,
+// one per 5 minutes:
+//
+//   {"type":"stats","dur":300,"up":86400,"rx":40,"tx":12,"relay":9,
+//    "lan_rx":3,"lan_tx":5,"dup":17,"lan_supp":1,"malformed":0,"crc":2,
+//    "rx_air_ms":5200,"tx_air_ms":1400,"duty":0.467,"types":[16 counts],
+//    "heap":120000,"heap_min":90000,"noise_n":290,"noise_min":-121.5,
+//    "noise_avg":-117.2,"noise_max":-104.0,"ts":1700000300,...}
+//
+// Counts are for the interval of `dur` seconds that ended at `ts` (unix,
+// 0 while the clock is unset) and `up` seconds of uptime. types[i] counts
+// received packets of MeshCore payload type i. duty is tx airtime as a
+// percentage of the interval. The noise_* members (dBm, RSSI of the
+// empty channel, sampled once a second) are left out when no sample was
+// taken. rssi / snr / hops / id are 0.
+//
 // Every pushed event also carries "seq" (per boot, starting at 1, no
 // gaps in what the node produced) and "boot" (a counter in NVS, bumped
 // on every start). A receiver that sees seq jump knows events were lost
@@ -73,7 +89,7 @@ void jsonString(std::string& out, const char* s);
 // ---------------------------------------------------------------------------
 // Events and the ring
 
-enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3 };
+enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3, kStats = 4 };
 
 constexpr size_t kMaxPathBytes = 64;  // MAX_PATH_SIZE
 
@@ -91,6 +107,18 @@ struct NodeObs {
     uint8_t path[kMaxPathBytes] = {};
 };
 
+// Fields of an interval statistics event (kStats); see stats_proto.h.
+// No member initialisers, so it can share Event's union with NodeObs.
+struct StatsObs {
+    uint32_t durS, upS;
+    uint32_t rx, tx, relay, lanRx, lanTx, dup, lanSupp, malformed, crc;
+    uint32_t rxAirMs, txAirMs;
+    uint16_t types[16];
+    uint32_t noiseN;
+    float noiseMin, noiseAvg, noiseMax;
+    uint32_t heap, heapMin;
+};
+
 struct Event {
     EventType type = EventType::kChannel;
     char channel[kMaxChanName + 1] = {};  // channel name (kChannel)
@@ -104,8 +132,14 @@ struct Event {
     uint8_t hops = 0;
     uint32_t id = 0;                      // mailbox id
     uint32_t seq = 0;                     // set by EventRing::push
-    NodeObs obs;                          // kNode only
+    // kNode uses obs, kStats uses stats. A union, so the stats fields
+    // cost no ring RAM.
+    union {
+        NodeObs obs{};
+        StatsObs stats;
+    };
 };
+static_assert(sizeof(StatsObs) <= sizeof(NodeObs), "StatsObs must not grow Event");
 
 // One JSON object (no trailing comma). node = this node's name. A
 // non-zero boot adds "seq" and "boot".

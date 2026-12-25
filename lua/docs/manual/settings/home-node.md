@@ -176,6 +176,11 @@ Logging:
   first time a node is heard, then at most one every 5 minutes per node,
   or sooner when its name, role or location changes. Each has the key,
   name, role, signal, hops, path and location.
+- `log stats on` also sends statistics every 5 minutes: the radio noise
+  floor (lowest, average and highest signal level on the empty channel,
+  measured once a second), packets received, sent and relayed, LAN
+  traffic, duplicates, bad packets, airtime and duty cycle, the mix of
+  packet types, and free memory. Off by default.
 - `log on` starts it; `log` shows the state. Messages wait in a small
   queue (32) while the server is down; the oldest go first when it is
   full. While the queue is mostly full, node entries are skipped so

@@ -169,6 +169,35 @@ void encodeEvent(const Event& e, const char* node, std::string& out, uint32_t bo
         snprintf(num, sizeof(num), "\",\"path_hash_size\":%u", (unsigned)o.pathHashSize);
         out += num;
         appendLoc(out, o.hasLoc, o.lat, o.lon);
+    } else if (e.type == EventType::kStats) {
+        const StatsObs& t = e.stats;
+        uint32_t durMs = t.durS * 1000u;
+        double duty = durMs ? 100.0 * t.txAirMs / durMs : 0.0;
+        snprintf(num, sizeof(num),
+                 "\"stats\",\"dur\":%lu,\"up\":%lu,\"rx\":%lu,\"tx\":%lu,\"relay\":%lu,\"lan_rx\":%lu,"
+                 "\"lan_tx\":%lu",
+                 (unsigned long)t.durS, (unsigned long)t.upS, (unsigned long)t.rx, (unsigned long)t.tx,
+                 (unsigned long)t.relay, (unsigned long)t.lanRx, (unsigned long)t.lanTx);
+        out += num;
+        snprintf(num, sizeof(num),
+                 ",\"dup\":%lu,\"lan_supp\":%lu,\"malformed\":%lu,\"crc\":%lu,\"rx_air_ms\":%lu,"
+                 "\"tx_air_ms\":%lu,\"duty\":%.3f,\"types\":[",
+                 (unsigned long)t.dup, (unsigned long)t.lanSupp, (unsigned long)t.malformed,
+                 (unsigned long)t.crc, (unsigned long)t.rxAirMs, (unsigned long)t.txAirMs, duty);
+        out += num;
+        for (int i = 0; i < 16; i++) {
+            snprintf(num, sizeof(num), i ? ",%u" : "%u", (unsigned)t.types[i]);
+            out += num;
+        }
+        snprintf(num, sizeof(num), "],\"heap\":%lu,\"heap_min\":%lu", (unsigned long)t.heap,
+                 (unsigned long)t.heapMin);
+        out += num;
+        bool finite = t.noiseMin == t.noiseMin && t.noiseAvg == t.noiseAvg && t.noiseMax == t.noiseMax;
+        if (t.noiseN > 0 && finite) {
+            snprintf(num, sizeof(num), ",\"noise_n\":%lu,\"noise_min\":%.1f,\"noise_avg\":%.1f,\"noise_max\":%.1f",
+                     (unsigned long)t.noiseN, (double)t.noiseMin, (double)t.noiseAvg, (double)t.noiseMax);
+            out += num;
+        }
     } else {
         if (e.type == EventType::kChannel) {
             out += "\"chan\",\"channel\":";

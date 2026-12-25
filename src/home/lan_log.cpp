@@ -6,12 +6,15 @@
 #include <WiFi.h>
 
 #include <cstring>
+#include <ctime>
 
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
 #include "home_ota.h"
 #include "lan_api_proto.h"
+#include "lan_link.h"
 #include "mailbox_store.h"
+#include "stats_proto.h"
 
 namespace lanlog {
 namespace {
@@ -30,6 +33,9 @@ MeshCore* g_mesh = nullptr;
 bool g_on = false;
 bool g_dms = false;
 bool g_nodes = false;
+bool g_stats = false;
+homestats::StatsAgg g_agg;
+uint32_t g_statsEvents = 0;
 uint32_t g_boot = 0;
 uint32_t g_nodeEvents = 0, g_nodeDeferred = 0;
 lanapi::NodeRate<64> g_nodeRate;
@@ -69,6 +75,7 @@ void load() {
     g_on = getStr(p, "log_on") == "1";
     g_dms = getStr(p, "log_dms") == "1";
     g_nodes = getStr(p, "log_nodes") == "1";
+    g_stats = getStr(p, "log_stats") == "1";
     p.end();
 }
 
@@ -194,6 +201,55 @@ String urlSummary() {
     return String(u.https ? "https://" : "http://") + u.host.c_str() + ":" + u.port;
 }
 
+// Totals since boot that the 5-minute stats are taken from.
+homestats::Counters counters() {
+    homestats::Counters c;
+    if (!g_mesh) return c;
+    c.rx = g_mesh->getRxCount();
+    c.tx = g_mesh->getTxCount();
+    c.relay = g_mesh->getRelayCount();
+    c.lanRx = g_mesh->getLanRxCount();
+    c.lanTx = lanlink::packetsSent();
+    c.dup = g_mesh->getDupCount();
+    c.lanSupp = g_mesh->getLanSuppressedCount();
+    c.malformed = g_mesh->getMalformedCount();
+    const RadioMonitor& m = g_mesh->getRadio()->monitor;
+    c.crc = m.crc_errors;
+    c.rxAirUs = m.rx_us_total;
+    c.txAirUs = m.tx_us_total;
+    for (int i = 0; i < 16; i++) c.types[i] = m.types[i];
+    return c;
+}
+
+// Closes the interval when it is due. Runs whether or not stats are
+// pushed, so the first event after `log stats on` covers a whole interval
+// and noise samples never pile up.
+void statsTick() {
+    if (!g_mesh) return;
+    uint32_t now = millis();
+    if (!g_agg.started()) {
+        g_agg.start(now, counters());
+        g_mesh->getRadio()->monitor.takeNoise();
+        return;
+    }
+    if (!g_agg.due(now)) return;
+    RadioMonitor::NoiseAcc na = g_mesh->getRadio()->monitor.takeNoise();
+    homestats::Noise n;
+    n.min = na.min;
+    n.max = na.max;
+    n.sum = na.sum;
+    n.n = na.n;
+    lanapi::StatsObs o = g_agg.close(now, counters(), n, ESP.getFreeHeap(), ESP.getMinFreeHeap(), now / 1000);
+    if (!active() || !g_stats) return;
+    lanapi::Event e;
+    e.type = lanapi::EventType::kStats;
+    e.stats = o;
+    time_t t = time(nullptr);
+    e.ts = t > 1577836800 ? (uint32_t)t : 0;  // 0 until NTP has set the clock
+    g_ring.push(e);
+    g_statsEvents++;
+}
+
 }  // namespace
 
 uint32_t packetId(const uint8_t* payload, size_t len) { return ezmbox::entryId(sha256Fn, payload, len); }
@@ -255,6 +311,7 @@ void logNode(const NodeInfo& n, const MeshPacket& packet, const RxMetadata& meta
 }
 
 void loop() {
+    statsTick();
     if (g_done) {
         g_done = false;
         if (g_okNew) {
@@ -318,9 +375,10 @@ String statusText() {
                " token=" + (g_token.length() ? "set" : "unset") +
                " chans=" + (g_chans.length() ? g_chans : String("none")) +
                " dms=" + (g_dms ? "on" : "off") + " nodes=" + (g_nodes ? "on" : "off") +
+               " stats=" + (g_stats ? "on" : "off") +
                " q=" + g_ring.pending() + " kept=" + g_ring.size() + " seq=" + g_ring.lastSeq() +
                " boot=" + g_boot + " sent=" + g_sent + " drop=" + g_ring.dropped() +
-               " nodeev=" + g_nodeEvents + " deferred=" + g_nodeDeferred + " fail=" + g_failures;
+               " nodeev=" + g_nodeEvents + " statsev=" + g_statsEvents + " deferred=" + g_nodeDeferred + " fail=" + g_failures;
     if (g_err.length()) s += " err=" + g_err;
     return s;
 }
@@ -394,7 +452,14 @@ bool handleCommand(const String& cmd, const char* args, bool owner, String& repl
         reply = ok ? String("log nodes ") + val : String("nvs write failed");
         return true;
     }
-    reply = "usage: log [on|off|url|token|channels|dms|nodes]";
+    if (sub == "stats") {
+        if (val != "on" && val != "off") { reply = "usage: log stats on|off"; ok = false; return true; }
+        ok = putStr("log_stats", val == "on" ? "1" : "");
+        if (ok) g_stats = val == "on";
+        reply = ok ? String("log stats ") + val : String("nvs write failed");
+        return true;
+    }
+    reply = "usage: log [on|off|url|token|channels|dms|nodes|stats]";
     ok = false;
     return true;
 }

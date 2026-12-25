@@ -77,6 +77,7 @@ uint8_t g_selfId[ezlink::kIdLen];
 uint8_t g_session[ezlink::kSessionLen];
 uint32_t g_boot = 0;
 uint32_t g_seq = 0;  // last sequence number sent in this session
+uint32_t g_packetsSent = 0;  // packet frames sent, all peers
 uint32_t g_lastHello = 0;
 uint32_t g_badFrames = 0;
 uint32_t g_replayed = 0;
@@ -215,6 +216,7 @@ void sendPacketTo(Peer& p, const uint8_t* raw, size_t len, float rssi, float snr
     memcpy(payload + ezlink::kPacketMetaLen, raw, len);
     sendFrame(p, ezlink::kTypePacket, payload, ezlink::kPacketMetaLen + len);
     p.txPackets++;
+    g_packetsSent++;
 }
 
 // MeshCore hook: first sighting of a packet over RF.
@@ -534,5 +536,7 @@ void printDetails() {
                       (unsigned long)p.dropped);
     }
 }
+
+uint32_t packetsSent() { return g_packetsSent; }
 
 }  // namespace lanlink

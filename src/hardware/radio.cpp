@@ -579,6 +579,8 @@ int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
     int state = _radio->readData(buffer, len);
 
     if (state != RADIOLIB_ERR_NONE) {
+        if (state == RADIOLIB_ERR_CRC_MISMATCH) monitor.crc_errors++;
+        else monitor.rx_errors++;
         Serial.printf("Read data failed with code: %d\n", state);
         startReceive();  // Restart reception
         return -1;
