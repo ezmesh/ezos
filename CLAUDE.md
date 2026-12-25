@@ -2893,9 +2893,32 @@ public on`; 3 then 1 per 10 s per token, wrong tokens their own bucket;
 text sanitised and capped at 160 bytes. `log`, `ident`, `api`, `chan`
 work on the UART and as admin commands (owner only, status included);
 tokens are never echoed.
+Heard nodes: `log nodes on` (NVS `log_nodes`, default off) queues a
+`"type":"node"` event for every ADVERT the node table accepts
+(`MeshCore::setAdvertHook`, fired from `handleAdvertPacket` with the
+packet and a `fromLan` flag): full pubkey, name, role, ADVERT ts, RSSI /
+SNR (none for a LAN copy), hops, path bytes, location, `sig_valid`,
+`via_lan`. `lanapi::NodeRate<64>` passes the first sighting, then one
+per 5 min per node unless `nodeSig()` (name, role, location to ~10 m)
+changes. Node events are not queued while 24 of 32 slots are pending, but
+their seq is used up (`EventRing::skip`). Every pushed event carries
+`seq` (per boot) and `boot` (NVS `log_boot`, bumped in `lanlog::begin`).
+The ring keeps delivered events (`pending()` vs `size()`, `markSent`)
+so `GET /events?since=<seq>` (8 per page, `more`, `first_seq`) can serve
+them again; `GET /nodes?offset=&limit=` (16 per page) dumps the node
+table (`NodeSnap`, `age_s`). Both are on the send API port with the api
+token. `GET /status` adds `boot`, `nodes`, `heap`.
 The receiving side is `server/homehub/` (stdlib Python + SQLite, web UI,
 systemd unit; README there): per-node bearer tokens, dedupe by event id,
-sends through `POST /send`. Test: `tools/tests/homehub_server.py`.
+sends through `POST /send`. Schema 2 adds `mesh_nodes`, `node_seen`
+(per node and observing home node: first/last seen, count, last/best
+RSSI/SNR, hops, path), `node_obs` (history, unique per observer, key and
+ADVERT ts; `node_history_days`) and `feed_state` (boot, last seq, gaps).
+A seq jump marks a catch-up: the poller fetches `/events` and `/nodes`
+right away, when a node answers `/status` again after failing, and every
+`pull_minutes`. UI tab Nodes (merged list, per-node detail per observer,
+Compare homes diff, plotted map); home nodes moved to the Homes tab.
+Test: `tools/tests/homehub_server.py`.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames and sessions, admin frames, `AdminList`, mailbox store and
 filter, OTA manifest parsing, version ordering and the downgrade floor).
