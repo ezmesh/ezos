@@ -14,7 +14,7 @@ listed in each app's section.
 | Shift+Alt+U     | Unlock input                            |
 | Shift+Alt+K     | Lock session (PIN / passphrase, if set) |
 | Shift+Alt+A     | Open Settings > Accessibility           |
-| Shift+Alt+O     | Open the on-screen action palette (if enabled) |
+| Shift+Alt+O     | Open the on-screen action palette (turn it on in Settings > Accessibility) |
 | Shift+Alt+Q     | Open quick settings (Q on the Desktop)  |
 | Shift+Alt+S     | Open SOS (works even while input is locked) |
 
@@ -120,7 +120,7 @@ again (or leave the screen) to hide it.
 - + / -: zoom in / out (also PgUp / PgDn)
 - L: toggle labels
 - T: toggle dark / light theme (legacy; the same toggle lives in
-  Settings -> Display)
+  Settings > Display)
 - G: jump to GPS fix; press again to follow
 - H: jump once to GPS fix without follow
 - Touch: drag to pan, tap to center, two-finger pinch to zoom (see

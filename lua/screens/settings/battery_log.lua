@@ -19,19 +19,18 @@ end
 function S:build(state)
     local st = blog.status()
     local rows = {}
-    rows[#rows + 1] = ui.padding({ 6, 8, 2, 8 }, ui.toggle("Log battery every minute", blog.is_enabled(), {
+    rows[#rows + 1] = ui.setting_row(ui.toggle("Log battery every minute", blog.is_enabled(), {
         on_change = function(v) blog.set_enabled(v); self:set_state({}) end,
     }))
     local status
     if st.running then
-        status = (st.error and ("Error: " .. st.error) or "Logging") ..
-            " | " .. st.rows .. " rows" ..
+        status = (st.error and ("Error: " .. st.error .. " | ") or "") ..
+            st.rows .. " rows" ..
             (st.path and (" | " .. st.path:match("[^/]+$")) or "")
     else
-        status = "Stopped. Writes to /sd/batlog/, one file per run."
+        status = "Writes to /sd/batlog/, one file per run."
     end
-    rows[#rows + 1] = ui.padding({ 0, 8, 6, 8 },
-        ui.text_widget(status, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    rows[#rows + 1] = ui.setting_help(status)
     rows[#rows + 1] = ui.list_item({
         title = "Label: " .. (blog.label() ~= "" and blog.label() or "(none)"),
         on_press = function()
@@ -41,11 +40,10 @@ function S:build(state)
             end)
         end,
     })
-    rows[#rows + 1] = ui.text_widget("Logs", { color = "ACCENT" })
+    rows[#rows + 1] = ui.section("Logs")
     local logs = blog.list()
     if #logs == 0 then
-        rows[#rows + 1] = ui.padding({ 2, 8, 2, 8 },
-            ui.text_widget("No logs on the SD card yet.", { color = "TEXT_MUTED" }))
+        rows[#rows + 1] = ui.setting_help("No logs on the SD card yet.")
     end
     for _, l in ipairs(logs) do
         rows[#rows + 1] = ui.list_item({

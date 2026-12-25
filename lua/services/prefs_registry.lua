@@ -189,7 +189,7 @@ local ENTRIES = {
 
     -- ---- NTP --------------------------------------------------------
     { key = "ntp_on",        type = "int8",   default = 1, min = 0, max = 1,
-      description = "SNTP client enabled (clock-sync over WiFi)" },
+      description = "SNTP client enabled (clock-sync over Wi-Fi)" },
     { key = "ntp_preset",    type = "string", default = "pool",
       options = { "pool", "google", "cloudflare", "nist", "windows", "custom" },
       description = "Which NTP server preset to trust (or 'custom')" },
@@ -221,12 +221,12 @@ local ENTRIES = {
       description = "Trackball mode (arrow/pointer/scroll)" },
     { key = "upd_check",       type = "string", default = "1",
       options = { "0", "1" },
-      description = "Check for firmware updates in the background while WiFi is up" },
+      description = "Check for firmware updates in the background while Wi-Fi is up" },
     { key = "ble_on",          type = "string", default = "0",
       options = { "0", "1" },
       description = "Bluetooth link for the MeshCore phone apps (1 = on; takes effect at boot)" },
     { key = "wifi_idle_off",   type = "int32",  default = 0, min = 0, max = 1440,
-      description = "Minutes without a network user before WiFi turns off (0 = never)" },
+      description = "Minutes without a network user before Wi-Fi turns off (0 = never)" },
     { key = "touch_mode",      type = "string", default = "direct",
       options = { "direct", "mouse" },
       description = "Touch input style: direct tap or relative cursor (mouse mode)" },
@@ -236,7 +236,7 @@ local ENTRIES = {
 
     -- ---- Secrets (masked in the dev prefs editor) ----
     { key = "wifi_password", type = "string", default = "", secret = true,
-      description = "Password of the last joined WiFi network" },
+      description = "Password of the last joined Wi-Fi network" },
     -- lock_secret (lock screen hash) is deliberately not registered:
     -- registering would offer "Reset to default" in the prefs editor,
     -- writing a blank hash. is_secret() masks it by name.

@@ -1,8 +1,8 @@
 # Settings -- Notification settings
 
-Settings -- Notification settings gates how the device alerts you
+Settings > Notification settings gates how the device alerts you
 when events arrive (DMs, channel messages, file transfers, low
-battery, OTA progress, etc.). Open it from Menu -> Settings ->
+battery, OTA progress, etc.). Open it from Menu > Settings ->
 Notification settings. It has three sections: Do Not Disturb (quiet
 hours), Mentions (trigger words) and Sources.
 
@@ -15,7 +15,8 @@ updates and Bluetooth. Off hides that kind completely, even outside
 quiet hours. System messages (crash recovery and similar) cannot be
 muted.
 
-The Notifications screen (Chat tab, or the bell on the home screen)
+The Notifications screen (Menu > Chat > Notifications, or N on the
+Desktop)
 lists recent notifications with their age. With nothing pending it
 shows "All quiet". Press D there to flip Manual DND without opening
 Settings; Enter on an entry with an action opens a menu so the action
@@ -73,7 +74,7 @@ An empty list disables the feature; a mention of your node name
 counts either way.
 
 The list is shared across every "Mentions only" channel; it is
-not per-channel. Edit it from Settings -- Notifications --
+not per-channel. Edit it from Settings > Notifications --
 Trigger words.
 
 ## Mentions
@@ -87,7 +88,7 @@ count; add it as a trigger word if you want that.
 ## Sounds
 
 Each notification that is not silenced plays a sound when
-Settings -- Sound -- Notification sounds is on:
+Settings > Sound > Notification sounds is on:
 
 - DM: the "notification" chime.
 - Channel message that mentions you: the "caution" tone.

@@ -27,7 +27,7 @@ rows are grouped under four labels:
 - DEVICE: Display, Sound, Notification settings, Power, Time,
   Keyboard, Accessibility, Map settings, Storage.
 - PRIVACY AND SECURITY: Privacy, Screen lock, Identity passphrase.
-- SYSTEM: Apps, Firmware, What's New, Repeat onboarding, About and,
+- SYSTEM: Apps, Firmware, What's new, Repeat onboarding, About and,
   last, Power off.
 
 Each section persists its values under `ez.storage.set_pref`, so
@@ -37,9 +37,9 @@ Three different things are called a lock:
 
 - Key lock (Shift+Alt+L / Shift+Alt+U) ignores keys and touch until
   you unlock it. No code. See Input lock.
-- Screen lock (Settings -- Screen lock) asks for a PIN or passphrase
+- Screen lock (Settings > Screen lock) asks for a PIN or passphrase
   before the screen comes back after the screensaver.
-- Identity passphrase (Settings -- Identity passphrase) encrypts your
+- Identity passphrase (Settings > Identity passphrase) encrypts your
   identity key. It is asked for once at boot.
 
 ## Display
@@ -126,7 +126,7 @@ quiet while the conversation is on screen. See
 
 Pair with an ezOS home node (Heltec V3) to manage it and to collect
 DMs it stored while you were away. See `settings/home-node.md`. The
-node can also fetch a weather forecast for you (Tools -> Weather, see
+node can also fetch a weather forecast for you (Tools > Weather, see
 `weather.md`).
 
 ## Bluetooth
@@ -137,7 +137,7 @@ screen. Off by default; the first time on needs a restart. See
 
 ## Remote control
 
-Control the device from a paired computer over WiFi with the remote
+Control the device from a paired computer over Wi-Fi with the remote
 tool. Off after every reboot. See `settings/remote-control.md`.
 
 ## Keyboard
@@ -184,7 +184,7 @@ isolates you from the rest of the network.
   and nothing is repeated. Switching retunes the frequency and
   modulation for the chosen protocol and puts your MeshCore values
   back when you return. Region, preset, channels and the messages
-  themselves are under Tools -> Meshtastic; see the Meshtastic page.
+  themselves are under Tools > Meshtastic; see the Meshtastic page.
   The top bar shows MT while Meshtastic is selected.
 
 ### Radio presets
@@ -234,7 +234,7 @@ nl, which come from the Dutch community settings.
   channel messages. Other MeshCore apps ignore an advert that is not
   newer than the last one they saw from you, so it always goes up, also
   after a restart, and no two messages share one. "Clock" (default)
-  uses the real time once it is set (GPS, WiFi, manual); before that it
+  uses the real time once it is set (GPS, Wi-Fi, manual); before that it
   estimates the time from the last session or from nearby nodes.
   "Counter only" never uses a clock; choose it if this device's time is
   often wrong. Other apps then show your messages with dates in 1970.
@@ -295,9 +295,9 @@ networks" lists nearby access points, strongest first; secured ones
 show a lock and ask for the password.
 
 "Turn off when idle" (Never, 2, 5, 15, 30 or 60 min; Enter cycles)
-switches the WiFi radio off after that long with nothing using the
-network. The saved network is kept. While WiFi is on the processor
-cannot light-sleep, so this saves a lot of battery. WiFi comes back by
+switches the Wi-Fi radio off after that long with nothing using the
+network. The saved network is kept. While Wi-Fi is on the processor
+cannot light-sleep, so this saves a lot of battery. Wi-Fi comes back by
 itself when something needs it: opening this screen, the Firmware
 update, Home node, Remote control or Dev OTA screens, a background
 update check that is due, or receiving a file. It does not turn off
@@ -323,7 +323,7 @@ passphrase; the wrapped blob is asked for at every subsequent boot.
 A new or changed passphrase must be at least 6 characters.
 
 There is no recovery if you forget the passphrase. See the dedicated
-Identity passphrase page (Settings -- Identity passphrase on the device, or
+Identity passphrase page (Settings > Identity passphrase on the device, or
 `settings/security.md` in the manual) for the full set / change /
 remove ceremonies and the trust model notes.
 
@@ -366,7 +366,7 @@ manifest whose embedded `tag` does not match the channel you asked
 for, so a channel swap can't slip past even with a valid signature.
 
 The screen shows the SHA of the running build and the SHA of the
-build currently published on the chosen channel. WiFi must be
+build currently published on the chosen channel. Wi-Fi must be
 connected; the device fetches a small manifest plus its detached
 Ed25519 signature, verifies the signature against a public key
 baked into the firmware, then -- and only then -- uses the URL and
@@ -379,7 +379,7 @@ there are more. "What's changed" opens the full list.
 
 "Check in background" (on by default) lets the device check the
 chosen channel by itself: about a minute after boot and then every
-4 hours, only while WiFi is connected (or turned off by "Turn off
+4 hours, only while Wi-Fi is connected (or turned off by "Turn off
 when idle", in which case it reconnects for the check), every 8 hours in the
 frugal power tier and never in survival. It downloads only the small
 signed manifest and checks its signature like this screen does. When
@@ -435,7 +435,7 @@ display "OTA signing not configured on this device" and refuse to
 install. The fix is to flash a firmware whose embedded public key
 matches the one CI signs releases with.
 
-## What's New
+## What's new
 
 A scrollable changelog of the firmware running on the device, plus
 (when an update is staged from the Firmware screen) the new entries

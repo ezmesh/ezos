@@ -36,69 +36,44 @@ end
 function Map:build(state)
     local content = {}
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Show on map", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Show on map")
 
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.toggle("Repeaters and room servers", state.show_infra, {
-            on_change = function(v)
-                state.show_infra = v
-                set_pref_bool(PREF_INFRA, v)
-            end,
-        })
-    )
-    content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-        ui.text_widget(
-            "Infrastructure peers with a known location.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Repeaters and room servers", state.show_infra, {
+        on_change = function(v)
+            state.show_infra = v
+            set_pref_bool(PREF_INFRA, v)
+        end,
+    }))
+    content[#content + 1] = ui.setting_help("Infrastructure peers with a known location.")
 
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.toggle("My contacts", state.show_contact, {
-            on_change = function(v)
-                state.show_contact = v
-                set_pref_bool(PREF_CONTACT, v)
-            end,
-        })
-    )
-    content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-        ui.text_widget(
-            "Chat nodes you have added as contacts.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("My contacts", state.show_contact, {
+        on_change = function(v)
+            state.show_contact = v
+            set_pref_bool(PREF_CONTACT, v)
+        end,
+    }))
+    content[#content + 1] = ui.setting_help("Chat nodes you have added as contacts.")
 
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.toggle("All chat nodes", state.show_all, {
-            on_change = function(v)
-                state.show_all = v
-                set_pref_bool(PREF_ALL, v)
-            end,
-        })
-    )
-    content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-        ui.text_widget(
-            "Every chat node we have heard from. Off by default for privacy.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("All chat nodes", state.show_all, {
+        on_change = function(v)
+            state.show_all = v
+            set_pref_bool(PREF_ALL, v)
+        end,
+    }))
+    content[#content + 1] = ui.setting_help(
+        "Every chat node we have heard from. Off by default for privacy.")
 
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Staleness", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Staleness")
 
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.toggle("Show stale peers", state.show_stale, {
-            on_change = function(v)
-                state.show_stale = v
-                set_pref_bool(PREF_STALE, v)
-            end,
-        })
-    )
-    content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-        ui.text_widget(
-            "Peers last heard 1-7 days ago render dimmer. Older than 7 days are always hidden.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Show stale peers", state.show_stale, {
+        on_change = function(v)
+            state.show_stale = v
+            set_pref_bool(PREF_STALE, v)
+        end,
+    }))
+    content[#content + 1] = ui.setting_help(
+        "Peers last heard 1-7 days ago render dimmer. "
+        .. "Older than 7 days are always hidden.")
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Map settings", { back = true }),

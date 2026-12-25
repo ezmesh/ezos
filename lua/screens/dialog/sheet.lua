@@ -14,7 +14,7 @@
 -- `content_node` is a normal ezui node (vbox of text, buttons, ...);
 -- focusable children inside it still join the focus chain because the
 -- sheet exposes it as its only child. `hints` is a hint-bar list such as
--- { { "enter", "choose" }, { "back", "cancel" } }.
+-- { { "enter", "select" }, { "back", "cancel" } }.
 
 local theme = require("ezui.theme")
 local node  = require("ezui.node")

@@ -405,7 +405,7 @@ end
 
 local HINTS_EDIT   = { { "enter", "send" }, { "ud", "messages" }, { "Alt+M", "actions" } }
 local HINTS_BUBBLE = { { "enter", "menu" }, { "ud", "move" }, { "back", "back" } }
-local HINTS_IDLE   = { { "enter", "type" }, { "Alt+M", "actions" }, { "back", "back" } }
+local HINTS_IDLE   = { { "enter", "edit" }, { "Alt+M", "actions" }, { "back", "back" } }
 
 if not node_mod.handler("chat_hints") then
     node_mod.register("chat_hints", {

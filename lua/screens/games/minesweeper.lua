@@ -185,12 +185,13 @@ if not node_mod.handler("minesweeper_view") then
                 end
             end
 
-            -- Cursor highlight (yellow double border)
+            -- Cursor highlight (accent double border, like focus elsewhere)
             if not game_over then
                 local cx = gx + (cursor_c - 1) * CELL
                 local cy = gy + (cursor_r - 1) * CELL
-                d.draw_rect(cx, cy, CELL, CELL, rgb(255, 220, 50))
-                d.draw_rect(cx + 1, cy + 1, CELL - 2, CELL - 2, rgb(255, 220, 50))
+                local acc = theme.color("ACCENT")
+                d.draw_rect(cx, cy, CELL, CELL, acc)
+                d.draw_rect(cx + 1, cy + 1, CELL - 2, CELL - 2, acc)
             end
 
             -- Hint bar on the bottom edge (the grid ends above it).

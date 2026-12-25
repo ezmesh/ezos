@@ -1,6 +1,6 @@
 # Settings -- Privacy
 
-Settings -- Privacy gates the signals the device sends to other nodes
+Settings > Privacy gates the signals the device sends to other nodes
 about the user's behaviour. v1 covers a single toggle: DM read
 receipts.
 

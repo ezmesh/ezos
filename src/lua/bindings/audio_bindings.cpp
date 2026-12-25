@@ -8,6 +8,7 @@
 #include "../../audio/voice.h"
 #include "../../audio/adpcm.h"
 #include "bus_bindings.h"
+#include "../../hardware/sd_manager.h"
 #include <Arduino.h>
 #include <driver/i2s_std.h>
 #include <cmath>
@@ -593,6 +594,18 @@ struct WavHeader {
 };
 
 // Parse WAV file header and find data chunk
+// Holds the shared SD mutex for the rest of a scope when `on` is set.
+// Playback and preload from /sd read the card on the Lua task while the
+// AsyncIO worker may use it from the other core; every SD access has to
+// be serialised through SDManager's lock.
+struct SdScopeLock {
+    bool on;
+    explicit SdScopeLock(bool enable) : on(enable) { if (on) SDManager::lock(); }
+    ~SdScopeLock() { if (on) SDManager::unlock(); }
+    SdScopeLock(const SdScopeLock&) = delete;
+    SdScopeLock& operator=(const SdScopeLock&) = delete;
+};
+
 static bool parseWavHeader(File& file, WavHeader& header, uint32_t& dataSize) {
     // Read RIFF header
     if (file.read((uint8_t*)&header, sizeof(WavHeader)) != sizeof(WavHeader)) {
@@ -694,6 +707,7 @@ LUA_FUNCTION(l_audio_play_wav) {
     // Determine file source (SD card or LittleFS)
     File file;
     bool useSD = (strncmp(filename, "/sd/", 4) == 0);
+    SdScopeLock sdLock(useSD);
 
     if (useSD) {
         file = SD.open(filename + 3);  // Skip "/sd" prefix
@@ -942,6 +956,7 @@ LUA_FUNCTION(l_audio_play_mp3) {
 
     // Determine file source
     bool useSD = (strncmp(filename, "/sd/", 4) == 0);
+    SdScopeLock sdLock(useSD);
 
     if (useSD) {
         mp3File = SD.open(filename + 3);
@@ -1063,6 +1078,7 @@ LUA_FUNCTION(l_audio_preload) {
 
     // Determine file source and format
     bool useSD = (strncmp(filename, "/sd/", 4) == 0);
+    SdScopeLock sdLock(useSD);
     File file;
 
     if (useSD) {

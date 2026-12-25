@@ -25,76 +25,58 @@ function KB:build(state)
     local content = {}
 
     -- Section: Key Repeat
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Key Repeat", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Key Repeat")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.toggle("Enabled", state.repeat_enabled, {
-            on_change = function(val)
-                state.repeat_enabled = val
-                ez.keyboard.set_repeat_enabled(val)
-                ez.storage.set_pref(PREF_REP_ENABLE, val and "1" or "0")
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Enabled", state.repeat_enabled, {
+        on_change = function(val)
+            state.repeat_enabled = val
+            ez.keyboard.set_repeat_enabled(val)
+            ez.storage.set_pref(PREF_REP_ENABLE, val and "1" or "0")
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.slider({
-            label = "Delay",
-            value = state.repeat_delay,
-            min = 50,
-            max = 1000,
-            step = 50,
-            on_change = function(val)
-                state.repeat_delay = val
-                ez.keyboard.set_repeat_delay(val)
-                ez.storage.set_pref(PREF_REP_DELAY, val)
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.slider({
+        label = "Delay",
+        value = state.repeat_delay,
+        min = 50,
+        max = 1000,
+        step = 50,
+        on_change = function(val)
+            state.repeat_delay = val
+            ez.keyboard.set_repeat_delay(val)
+            ez.storage.set_pref(PREF_REP_DELAY, val)
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.slider({
-            label = "Rate",
-            value = state.repeat_rate,
-            min = 10,
-            max = 200,
-            step = 10,
-            on_change = function(val)
-                state.repeat_rate = val
-                ez.keyboard.set_repeat_rate(val)
-                ez.storage.set_pref(PREF_REP_RATE, val)
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.slider({
+        label = "Rate",
+        value = state.repeat_rate,
+        min = 10,
+        max = 200,
+        step = 10,
+        on_change = function(val)
+            state.repeat_rate = val
+            ez.keyboard.set_repeat_rate(val)
+            ez.storage.set_pref(PREF_REP_RATE, val)
+        end,
+    }))
 
     -- Section: Trackball
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Trackball", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Trackball")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.toggle("Interrupt Mode", state.tb_interrupt, {
-            on_change = function(val)
-                state.tb_interrupt = val
-                ez.keyboard.set_trackball_mode(val and "interrupt" or "polling")
-                ez.storage.set_pref(PREF_TB_INTR, val and "1" or "0")
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Interrupt Mode", state.tb_interrupt, {
+        on_change = function(val)
+            state.tb_interrupt = val
+            ez.keyboard.set_trackball_mode(val and "interrupt" or "polling")
+            ez.storage.set_pref(PREF_TB_INTR, val and "1" or "0")
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "Interrupt mode: lower latency, more CPU. Polling: power efficient.",
-            { color = "TEXT_MUTED", font = "ark10" }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "Interrupt mode: lower latency, more CPU. Polling: power efficient.")
 
     -- Section: Diagnostics
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Diagnostics", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Diagnostics")
 
     content[#content + 1] = ui.list_item({
         title = "Key Matrix",

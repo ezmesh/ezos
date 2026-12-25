@@ -1,10 +1,10 @@
 # Relay spam filter
 
-When this device repeats (Settings -> Power -> Repeater) it can refuse to
+When this device repeats (Settings > Power > Repeater) it can refuse to
 repeat some packets. The filter never hides a message sent to you and never
 stops your own messages; it only decides what the repeater passes on.
 
-Open it from Settings -> Radio -> Relay spam filter.
+Open it from Settings > Radio > Relay spam filter.
 
 ## What a repeater can see
 

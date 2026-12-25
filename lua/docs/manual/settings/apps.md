@@ -5,7 +5,7 @@ firmware. A package is a single `.ezpkg` file. Installed apps show up
 in the Menu next to the built-in ones, on the tab their package asks
 for (Games, Tools, ...; anything else goes to Apps).
 
-Open it from Menu -> Settings -> Apps.
+Open it from Menu > Settings > Apps.
 
 ## Installed apps
 
@@ -23,14 +23,14 @@ stay, so reinstalling brings them back.
 
 ## Get more apps
 
-Opens the App Store: signed apps over WiFi, for your firmware release
+Opens the App Store: signed apps over Wi-Fi, for your firmware release
 channel. See the Everyday apps guide for its keys and list.
 
 ## Install from SD
 
 1. On a computer, copy the `.ezpkg` file to `/pkg/inbox/` on the SD
    card.
-2. Put the card in the T-Deck and open Apps -> Install from SD.
+2. Put the card in the T-Deck and open Apps > Install from SD.
 3. Pick the file. The confirmation screen shows the name, version,
    size, what the app says it uses, and whether it is signed.
 4. Choose **Install**.

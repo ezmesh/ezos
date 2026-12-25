@@ -187,7 +187,7 @@ end
 --- @function fetch_verified(tag)
 function M.fetch_verified(tag)
     if not (ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected()) then
-        return nil, "WiFi not connected."
+        return nil, "Wi-Fi not connected."
     end
     local pub = ez.ota.signing_pubkey()
     if not pub then

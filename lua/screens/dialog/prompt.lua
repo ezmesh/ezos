@@ -78,7 +78,7 @@ function Prompt:build(state)
         password    = state.password,
         reveal      = state.reveal,
     })
-    local hints = { { "enter", "confirm" }, { "back", "delete / cancel" } }
+    local hints = { { "enter", "ok" }, { "back", "delete / cancel" } }
     if state.password then
         hints[#hints + 1] = { "alt+enter", state.reveal and "hide" or "show" }
     end

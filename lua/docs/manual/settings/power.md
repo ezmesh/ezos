@@ -18,7 +18,7 @@ receive work the same in all three.
 | Light sleep when idle        | off         | on       | on            |
 | Keyboard light off after     | 30 s        | 10 s     | 5 s           |
 | GPS power (when GPS is on)   | Always on   | On demand | On demand    |
-| WiFi off when idle           | never       | 15 min   | 5 min         |
+| Wi-Fi off when idle           | never       | 15 min   | 5 min         |
 
 The backlight is the largest consumer left (about 40 mA at
 brightness 200), so the profiles differ most in brightness and in how
@@ -105,13 +105,13 @@ On by default. While nothing happens on screen, the processor runs at
 80 MHz instead of 240 MHz. It switches back to full speed as soon as you
 press a key, touch the screen, a message arrives, or something animates
 (the Desktop wallpaper, the screensaver, games), and stays there for
-half a second after. Radio, WiFi and USB keep working at either speed.
+half a second after. Radio, Wi-Fi and USB keep working at either speed.
 Turn it off if something feels slower than it should.
 
-## WiFi off when idle
+## Wi-Fi off when idle
 
-The same setting as Settings -- Wi-Fi -- Turn off when idle; Enter
-cycles Never, 2, 5, 15, 30 and 60 min. WiFi on keeps the processor
+The same setting as Settings > Wi-Fi > Turn off when idle; Enter
+cycles Never, 2, 5, 15, 30 and 60 min. Wi-Fi on keeps the processor
 from light-sleeping, so after this long with nothing using the network
 the radio is switched off (the saved network stays). It reconnects by
 itself when an app or service needs the network.
@@ -125,7 +125,7 @@ It only sleeps while:
 
 - USB is not connected to a computer (USB stops during sleep; a plain
   charger is fine),
-- WiFi is off,
+- Wi-Fi is off,
 - GPS is off, and no sound is playing or recording.
 
 Incoming messages, a touch and the trackball wake it at once. The
@@ -143,10 +143,10 @@ Turn this off if input ever feels sluggish.
 ## What is NOT changed
 
 - DM TXT_MSG traffic flows at full cadence in every tier.
-- The battery tiers do not touch WiFi; only the profiles' "WiFi off
+- The battery tiers do not touch Wi-Fi; only the profiles' "Wi-Fi off
   when idle" does.
 - The screensaver / idle ladder is unaffected by the tier; pick a
-  short `ss_timeout` in Settings -- Display if you want it tighter.
+  short `ss_timeout` in Settings > Display if you want it tighter.
 
 ## Limitations
 
@@ -158,7 +158,7 @@ Turn this off if input ever feels sluggish.
 
 ## Battery log
 
-Settings -- Power -- Battery log records how the battery drains, so
+Settings > Power > Battery log records how the battery drains, so
 runs on different firmware builds can be compared.
 
 - **Log battery every minute** starts a new file in `/sd/batlog/`

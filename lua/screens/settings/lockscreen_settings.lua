@@ -71,54 +71,46 @@ function LockSettings:build(state)
     for i, v in ipairs(mode_values) do
         if v == state.mode then mode_idx = i; break end
     end
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.dropdown(mode_labels, {
-            value = mode_idx,
-            on_change = function(idx)
-                self:set_state({ mode = mode_values[idx],
-                                 secret = "", confirm = "" })
-            end,
-        }))
+    content[#content + 1] = ui.setting_row(ui.dropdown(mode_labels, {
+        value = mode_idx,
+        on_change = function(idx)
+            self:set_state({ mode = mode_values[idx],
+                             secret = "", confirm = "" })
+        end,
+    }))
 
     if state.mode ~= "off" then
-        content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
-            ui.text_widget(state.mode == "pin" and "PIN" or "Passphrase",
-                { font = "ark10", color = "TEXT_SEC" }))
-        content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_input({
-                value = state.secret or "",
-                password = true,
-                placeholder = state.mode == "pin" and "4-8 digits" or "",
-                on_change = function(v) state.secret = v end,
-            }))
-        content[#content + 1] = ui.padding({ 4, 8, 2, 8 },
-            ui.text_widget("Confirm",
-                { font = "ark10", color = "TEXT_SEC" }))
-        content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
-            ui.text_input({
-                value = state.confirm or "",
-                password = true,
-                placeholder = "",
-                on_change = function(v) state.confirm = v end,
-            }))
+        content[#content + 1] = ui.setting_status(state.mode == "pin" and "PIN" or "Passphrase",
+            "TEXT_SEC")
+        content[#content + 1] = ui.setting_row(ui.text_input({
+            value = state.secret or "",
+            password = true,
+            placeholder = state.mode == "pin" and "4-8 digits" or "",
+            on_change = function(v) state.secret = v end,
+        }))
+        content[#content + 1] = ui.setting_status("Confirm", "TEXT_SEC")
+        content[#content + 1] = ui.setting_row(ui.text_input({
+            value = state.confirm or "",
+            password = true,
+            placeholder = "",
+            on_change = function(v) state.confirm = v end,
+        }))
     end
 
     if state.message then
-        content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.text_widget(state.message,
-                { wrap = true, font = "ark10",
-                  color = state.is_error and "ERROR" or "ACCENT" }))
+        content[#content + 1] = ui.setting_status(state.message,
+            state.is_error and "ERROR" or "ACCENT")
     end
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.button("Apply", { on_press = function() self:_apply() end }))
+    content[#content + 1] = ui.setting_row(ui.button(
+        state.mode == "off" and "Turn off screen lock"
+            or (state.mode == "pin" and "Set PIN" or "Set passphrase"),
+        { on_press = function() self:_apply() end }))
 
-    content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
-        ui.text_widget(
-            "PIN matches numbers entered as alt+letter. Once enabled, " ..
-            "the device will lock after the screensaver activates and " ..
-            "on every boot. Shift+Alt+K from any screen locks immediately.",
-            { wrap = true, font = "ark10", color = "TEXT_MUTED" }))
+    content[#content + 1] = ui.setting_help(
+        "PIN matches numbers entered as alt+letter. Once enabled, " ..
+        "the device will lock after the screensaver activates and " ..
+        "on every boot. Shift+Alt+K from any screen locks immediately.")
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Screen lock", { back = true }),

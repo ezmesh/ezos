@@ -1,0 +1,47 @@
+# Messages
+
+Messages holds your conversations. Open it from the Desktop dock or
+the menu. It has two tabs; LEFT and RIGHT switch between them.
+
+## Private
+
+Direct messages (DMs) with one person, newest conversation first. Each
+row shows the name, the last message and when it arrived.
+
+- Enter opens the conversation.
+- N starts a new message: pick a contact.
+- Alt+M opens the actions: New message, Join channel, and Known
+  contacts only / Show all senders.
+
+With "Known contacts only" on, conversations started by people who are
+not in your contacts are hidden. A line at the top says how many.
+
+## Channels
+
+Group chats. Everyone who knows a channel's name and password can read
+and write in it. `#Public` is joined automatically.
+
+- Enter opens the channel.
+- N (or the Add channel row) joins a channel with a shared password.
+
+Messages you send to a channel are visible to everyone in it. The
+public channel is shared with every MeshCore user in range.
+
+## In a conversation
+
+Type and press Enter to send.
+
+Below each message you sent, a small square shows delivery: accent
+when the other device confirmed it, amber when no confirmation
+arrived in time. A late confirmation still turns it accent (see
+Settings > Privacy).
+
+Select a message (move to it and press Enter, or tap it) to open its
+menu: React (DMs), Reply (channels), and actions for anything shared
+in it (a contact, a channel invite, a location or an event). Nothing happens on a plain
+tap without the menu, so a stray touch cannot join a channel or add a
+contact.
+
+React opens a row of eight emoji; LEFT and RIGHT choose, Enter sends.
+
+See also: Chat: mentions, Contacts, Sharing.

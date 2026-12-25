@@ -49,21 +49,13 @@ function Time:build(state)
     local content = {}
 
     -- Section: current time
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Current time", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Current time")
 
     local sys_t = ez.system.get_time and ez.system.get_time()
     local gps_t = ez.gps and ez.gps.get_time and ez.gps.get_time()
 
-    content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
-        ui.text_widget(format_time(sys_t, state.format_12h),
-            { font = "ark12", color = "TEXT" })
-    )
-    content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-        ui.text_widget(format_date(sys_t),
-            { font = "ark12", color = "TEXT_SEC" })
-    )
+    content[#content + 1] = ui.setting_status(format_time(sys_t, state.format_12h), "TEXT")
+    content[#content + 1] = ui.setting_status(format_date(sys_t), "TEXT_SEC")
 
     -- Sync status line. Differentiates "clock is set, not from GPS"
     -- (e.g. via set_time or a previous GPS run in this session) from
@@ -76,53 +68,34 @@ function Time:build(state)
     else
         sync_line = "Not set -- waiting for GPS or manual set"
     end
-    content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
-        ui.text_widget(sync_line, { font = "ark10", color = "TEXT_MUTED" })
-    )
+    content[#content + 1] = ui.setting_help(sync_line)
 
     -- Section: format
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Format", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Format")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.toggle("12-hour clock", state.format_12h, {
-            on_change = function(val)
-                state.format_12h = val
-                ez.storage.set_pref(PREF_TIME_FORMAT, val and "12h" or "24h")
-            end,
-        })
-    )
-    content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
-        ui.text_widget("Affects the status-bar clock and this page.",
-            { font = "ark10", color = "TEXT_MUTED" })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("12-hour clock", state.format_12h, {
+        on_change = function(val)
+            state.format_12h = val
+            ez.storage.set_pref(PREF_TIME_FORMAT, val and "12h" or "24h")
+        end,
+    }))
+    content[#content + 1] = ui.setting_help("Affects the status-bar clock and this page.")
 
     -- Section: timezone
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Timezone", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Timezone")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.dropdown(tzs.LABELS, {
-            label = "Region",
-            value = state.tz_index,
-            on_change = function(idx)
-                state.tz_index = idx
-                tzs.apply_index(idx)
-            end,
-        })
-    )
-    content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
-        ui.text_widget(
-            "DST transitions happen automatically for regions that observe it.",
-            { font = "ark10", color = "TEXT_MUTED" })
-    )
+    content[#content + 1] = ui.setting_row(ui.dropdown(tzs.LABELS, {
+        label = "Region",
+        value = state.tz_index,
+        on_change = function(idx)
+            state.tz_index = idx
+            tzs.apply_index(idx)
+        end,
+    }))
+    content[#content + 1] = ui.setting_help("DST transitions happen automatically for regions that observe it.")
 
     -- Section: GPS sync shortcut
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Source", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Source")
 
     content[#content + 1] = ui.list_item({
         title = "GPS clock sync",
@@ -136,7 +109,7 @@ function Time:build(state)
     })
 
     content[#content + 1] = ui.list_item({
-        title = "NTP server",
+        title = "Internet time",
         subtitle = "Pick a network time source you trust",
         on_press = function()
             local screen_mod = require("ezui.screen")

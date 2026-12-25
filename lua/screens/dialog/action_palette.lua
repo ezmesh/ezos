@@ -92,7 +92,7 @@ function Palette:build(state)
         })
     end
     return sheet.wrap(ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows)),
-        { { "enter", "run" }, { "back", "close" } })
+        { { "enter", "select" }, { "back", "close" } })
 end
 
 function Palette:handle_key(key)

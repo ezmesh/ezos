@@ -53,17 +53,15 @@ end
 function Security:build(state)
     local content = {}
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Identity key",
-            { color = "ACCENT", font = "ark12" }))
+    content[#content + 1] = ui.section("Identity key")
 
-    content[#content + 1] = ui.padding({ 4, 8, 8, 8 },
-        ui.text_widget(
-            "Your Ed25519 identity key lives in NVS. It signs every " ..
-            "ADVERT and decrypts every DM. By default it is stored " ..
-            "in plaintext -- anyone with USB / serial access (or a " ..
-            "reflash) can read it and impersonate you on the mesh.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    content[#content + 1] = ui.setting_help(
+        "Your identity key proves who you are on the mesh and " ..
+        "opens your direct messages. It is stored on the device " ..
+        "without a passphrase by default.")
+    content[#content + 1] = ui.setting_status(
+        "Anyone with a USB cable can copy an unprotected key " ..
+        "and send messages as you.", "AMBER")
 
     if not state.wrapped then
         content[#content + 1] = ui.list_item({
@@ -71,33 +69,24 @@ function Security:build(state)
             subtitle = "Encrypt the identity key at rest",
             on_press = function() push_passphrase("set", self) end,
         })
-        content[#content + 1] = ui.padding({ 4, 8, 8, 8 },
-            ui.text_widget(
-                "After setting, the device will require the passphrase " ..
-                "at every boot before mesh starts. There is NO recovery " ..
-                "if you forget it.",
-                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+        content[#content + 1] = ui.setting_help(
+            "After setting, the device will require the passphrase " ..
+            "at every boot before mesh starts. There is NO recovery " ..
+            "if you forget it.")
     else
         if state.locked then
-            content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-                ui.text_widget("Identity is locked.",
-                    { color = "ACCENT", font = "ark12" }))
-            content[#content + 1] = ui.padding({ 0, 8, 8, 8 },
-                ui.text_widget(
-                    "Unlock at boot to access these controls.",
-                    { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+            content[#content + 1] = ui.setting_status("Identity is locked.", "ACCENT")
+            content[#content + 1] = ui.setting_help("Unlock at boot to access these controls.")
         else
-            content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-                ui.text_widget("Identity is encrypted.",
-                    { color = "ACCENT", font = "ark12" }))
+            content[#content + 1] = ui.setting_status("Identity is encrypted.", "ACCENT")
             content[#content + 1] = ui.list_item({
                 title    = "Change passphrase",
-                subtitle = "Re-wrap with a new passphrase",
+                subtitle = "Encrypt the key with a new passphrase",
                 on_press = function() push_passphrase("change", self) end,
             })
             content[#content + 1] = ui.list_item({
                 title    = "Remove passphrase",
-                subtitle = "Restore the plaintext key to NVS",
+                subtitle = "Store the key without a passphrase again",
                 on_press = function() push_passphrase("remove", self) end,
             })
         end

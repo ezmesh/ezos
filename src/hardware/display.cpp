@@ -421,9 +421,34 @@ static size_t chunkLen(const char* s, size_t len) {
     return c > 0 ? c : kTextChunk - 1;
 }
 
+// Synthesised bold draws each glyph twice, 1 px apart, which fills in the
+// counters of M, #, w and m when glyphs sit at their normal advance. Bold
+// runs are therefore drawn glyph by glyph with 1 px extra spacing, and
+// measured the same way.
+static size_t utf8Len(const char* s, size_t len) {
+    uint8_t b = static_cast<uint8_t>(s[0]);
+    size_t n = b < 0x80 ? 1 : (b >> 5) == 0x06 ? 2 : (b >> 4) == 0x0E ? 3 : (b >> 3) == 0x1E ? 4 : 1;
+    if (n > len) n = len;
+    for (size_t i = 1; i < n; i++) {
+        if ((static_cast<uint8_t>(s[i]) & 0xC0) != 0x80) return i;
+    }
+    return n;
+}
+
 int Display::textRunWidth(const char* s, size_t len) {
     char buf[kTextChunk];
     int w = 0;
+    if (_fakeBold) {
+        while (len > 0) {
+            size_t c = utf8Len(s, len);
+            memcpy(buf, s, c);
+            buf[c] = '\0';
+            w += _buffer.textWidth(buf) + 1;
+            s += c;
+            len -= c;
+        }
+        return w;
+    }
     while (len > 0) {
         size_t c = chunkLen(s, len);
         memcpy(buf, s, c);
@@ -438,16 +463,27 @@ int Display::textRunWidth(const char* s, size_t len) {
 int Display::drawTextRun(int x, int y, const char* s, size_t len, uint16_t color) {
     char buf[kTextChunk];
     int x0 = x;
+    if (_fakeBold) {
+        while (len > 0) {
+            size_t c = utf8Len(s, len);
+            memcpy(buf, s, c);
+            buf[c] = '\0';
+            _buffer.setCursor(x, y);
+            _buffer.print(buf);
+            _buffer.setCursor(x + 1, y);
+            _buffer.print(buf);
+            x += _buffer.textWidth(buf) + 1;
+            s += c;
+            len -= c;
+        }
+        return x - x0;
+    }
     while (len > 0) {
         size_t c = chunkLen(s, len);
         memcpy(buf, s, c);
         buf[c] = '\0';
         _buffer.setCursor(x, y);
         _buffer.print(buf);
-        if (_fakeBold) {
-            _buffer.setCursor(x + 1, y);
-            _buffer.print(buf);
-        }
         x += _buffer.textWidth(buf);
         s += c;
         len -= c;
@@ -560,7 +596,9 @@ int Display::textWidth(const char* text) {
     if (!text) return 0;
     const size_t n = strlen(text);
     int w = emoji_text::measure(text, n, fontHasCb, textRunWidthCb, emojiSize(), this);
-    return (_fakeBold && w > 0) ? w + 1 : w;
+    // Bold runs already include 1 px per glyph (see textRunWidth), which
+    // covers the second pass's overhang.
+    return w;
 }
 
 void Display::setFontSize(FontSize size) {

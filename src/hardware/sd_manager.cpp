@@ -7,6 +7,7 @@
 #include <esp_heap_caps.h>
 
 #include "../util/log.h"
+#include "../util/fs_reserve.h"
 
 namespace SDManager {
 
@@ -60,11 +61,11 @@ bool ensureMounted() {
 
     if (SD.begin(SD_CS)) {
         g_mounted = true;
-        Serial.println("[SDManager] SD card mounted");
+        LOG("SD", "SD card mounted");
         return true;
     }
 
-    Serial.println("[SDManager] SD card not available");
+    LOG("SD", "SD card not available");
     return false;
 }
 
@@ -95,10 +96,10 @@ FormatResult formatUnreadable(bool force) {
     // FR_NO_FILESYSTEM; a missing or unresponsive card still fails here.
     if (SD.begin(SD_CS, SPI, 4000000, "/sd", 5, /*format_if_empty=*/true)) {
         g_mounted = true;
-        Serial.println("[SDManager] SD card formatted and mounted");
+        LOG("SD", "SD card formatted and mounted");
         return FormatResult::Formatted;
     }
-    Serial.println("[SDManager] SD format failed");
+    LOG("SD", "SD format failed");
     return FormatResult::NoCard;
 }
 
@@ -110,10 +111,10 @@ bool remount() {
     }
     if (SD.begin(SD_CS)) {
         g_mounted = true;
-        Serial.println("[SDManager] SD card remounted");
+        LOG("SD", "SD card remounted");
         return true;
     }
-    Serial.println("[SDManager] SD card remount failed");
+    LOG("SD", "SD card remount failed");
     return false;
 }
 
@@ -139,9 +140,36 @@ File openWithRetry(fs::FS* fs, const char* path, const char* mode) {
         }
         return File();
     }
+    if (fs == &LittleFS && fs_reserve::isWriteMode(mode) &&
+        !fs_reserve::littleFsHasRoom()) {
+        // Rate-limited: log_persist appends the log buffer to /fs, so an
+        // unthrottled line here would feed itself on every flush.
+        static uint32_t lastFullLog = 0;
+        static bool loggedFull = false;
+        uint32_t now = millis();
+        if (!loggedFull || now - lastFullLog > 60000) {
+            loggedFull = true;
+            lastFullLog = now;
+            LOG("FS", "open refused, /fs full: path=%s", path ? path : "?");
+        }
+        return File();
+    }
+    if (fs != &SD) return fs->open(path, mode);
+    // Hold the SD mutex across the open, the probe and any remount so the
+    // AsyncIO worker cannot touch the card in between.
+    ScopedLock lk;
     File f = fs->open(path, mode);
     if (f) return f;
-    if (fs == &SD && remount()) {
+    // Most failed opens are ordinary (a missing file, a missing parent
+    // directory). Only remount when the card itself no longer answers:
+    // remounting tears down FATFS under every other open handle, such as
+    // a voice note being recorded.
+    File root = SD.open("/");
+    if (root) {
+        root.close();
+        return f;
+    }
+    if (remount()) {
         f = fs->open(path, mode);
     }
     return f;
