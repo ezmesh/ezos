@@ -1,69 +1,42 @@
 -- About screen: firmware version + credits for third-party assets.
 --
--- Content lives in `data/about.md` on LittleFS (flashed via `pio run
--- -t uploadfs`). Keeping it out of the embedded-Lua blob means the doc
--- can grow without stealing from the firmware flash budget, and the
--- markdown renderer gets a real-world exercise of the LittleFS async
--- load path every time the screen opens.
+-- The version lines are built at runtime from ez.system.get_firmware_info()
+-- so they always match the running build. The credits are firmware-
+-- embedded markdown (lua/docs/about.md, read via ez.docs.read), so the
+-- screen works without a LittleFS upload.
 
-local ui    = require("ezui")
-local async = require("ezui.async")
+local ui = require("ezui")
 
 local About = { title = "About" }
 
-local MD_PATH = "/fs/about.md"
+local DOC_PATH = "@about.md"
 
--- Cache loaded markdown across screen open/close so the LittleFS read
--- only runs once per boot. The state dict still carries it per-instance
--- so hot-reload can drop it cleanly.
-local _cached_md = nil
-
-function About.initial_state()
-    return { md = _cached_md, error = nil }
+-- "ezOS v1.2.3 (abc1234)" plus the build date, from the running firmware.
+local function version_md()
+    local info = ez.system.get_firmware_info and ez.system.get_firmware_info() or {}
+    local ver = info.version and info.version ~= "" and ("v" .. tostring(info.version):gsub("^v", "")) or "dev build"
+    local sha = info.build_sha and tostring(info.build_sha):sub(1, 7) or nil
+    -- Test builds already carry "+test.<sha7>" in the version string.
+    if sha == "" or (sha and ver:find(sha, 1, true)) then sha = nil end
+    local line = "**ezOS " .. ver .. (sha and (" (" .. sha .. ")") or "") .. "**"
+    if info.build_at and info.build_at ~= "" then
+        line = line .. "\n\nBuilt " .. tostring(info.build_at)
+    end
+    return "# ezOS\n\n" .. line .. "\n\n"
 end
 
-function About:on_enter()
-    local state = self:get_state()
-    if state.md or state.error then return end
-
-    local this = self
-    async.task(function()
-        local content = async_read(MD_PATH)
-        if content and content ~= "" then
-            _cached_md = content
-            this:set_state({ md = content, error = nil })
-        else
-            -- Fall back gracefully. The most common reason for a missing
-            -- file is a user that has flashed the firmware but not yet
-            -- run `uploadfs`; point them at it in the error copy.
-            this:set_state({
-                md = nil,
-                error = "about.md not found on LittleFS.\nRun `pio run -t uploadfs`.",
-            })
-        end
-    end)
+function About.initial_state()
+    local credits = ez.docs and ez.docs.read and ez.docs.read(DOC_PATH) or ""
+    return { md = version_md() .. credits }
 end
 
 function About:build(state)
-    local body
-    if state.md then
-        body = ui.markdown(state.md)
-    elseif state.error then
-        body = ui.text_widget(state.error, {
-            font = "ark12", color = "ERROR", wrap = true,
-        })
-    else
-        body = ui.text_widget("Loading...", {
-            font = "ark12", color = "TEXT_MUTED",
-        })
-    end
-
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("About", { back = true }),
         ui.scroll({ grow = 1 },
-            ui.padding({ 4, 10, 8, 10 }, body)
+            ui.padding({ 4, 10, 8, 10 }, ui.markdown(state.md))
         ),
-        ui.hint_bar({ { "ud", "scroll" }, { "Alt+M", "actions" }, { "back", "back" } }),
+        ui.hint_bar({ { "ud", "scroll" }, { "Alt+M", "my QR" }, { "back", "back" } }),
     })
 end
 
