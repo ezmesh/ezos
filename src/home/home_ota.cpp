@@ -56,6 +56,7 @@ struct Job {
     String channel;
     bool install;
     bool force;
+    bool allowDowngrade;
 };
 
 void setState(State s, const String& err = String()) {
@@ -149,6 +150,32 @@ String curBuiltAt() {
 #else
     return "";
 #endif
+}
+
+// Downgrade floor (see ota_manifest.h), NVS "ezhome" / ota_floor.
+constexpr const char* kFloorKey = "ota_floor";
+
+std::string storedFloor() {
+    Preferences p;
+    std::string f;
+    if (p.begin("ezhome", true)) {
+        f = p.getString(kFloorKey, "").c_str();
+        p.end();
+    }
+    return f;
+}
+
+// Called once the running image is known good (confirmed after an OTA, or
+// booted without a pending verification).
+void raiseFloor() {
+    String built = curBuiltAt();
+    if (built.length() != 20) return;
+    Preferences p;
+    if (!p.begin("ezhome", false)) return;
+    if (strcmp(built.c_str(), p.getString(kFloorKey, "").c_str()) > 0) {
+        p.putString(kFloorKey, built);
+    }
+    p.end();
 }
 
 String curVersion() {
@@ -279,9 +306,13 @@ void worker(void* arg) {
         xSemaphoreGive(g_lock);
         Serial.printf("ota: %s has %s (%s), running %s\n", job->channel.c_str(),
                       m.version.c_str(), decisionName(d), homecfg::firmwareVersion());
-        bool install = job->install && (d == Decision::kNewer || job->force);
+        std::string floor = effectiveFloor(storedFloor(), curBuiltAt().c_str());
+        Gate g = gate(d, job->force, job->allowDowngrade, floor, m);
+        bool install = job->install && g == Gate::kInstall;
         if (!job->install || !install) {
-            if (job->install && d == Decision::kUpToDate) setState(State::kUpToDate);
+            if (job->install && g == Gate::kUpToDate) setState(State::kUpToDate);
+            else if (job->install && g == Gate::kBelowFloor)
+                setState(State::kError, "older than installed firmware (allow-downgrade)");
             else if (job->install) setState(State::kError, String("not newer (") + decisionName(d) + ", use force)");
             else setState(d == Decision::kNewer ? State::kAvailable
                           : d == Decision::kUpToDate ? State::kUpToDate : State::kNotNewer);
@@ -308,13 +339,13 @@ void worker(void* arg) {
     vTaskDelete(nullptr);
 }
 
-bool start(const String& ch, bool install, bool force, String& why) {
+bool start(const String& ch, bool install, bool force, bool allowDowngrade, String& why) {
     String c = ch.length() ? ch : g_channel;
     if (!validChannel(c)) { why = "channel must be main or test"; return false; }
     if (g_busy || g_state == State::kRebooting) { why = "busy"; return false; }
     if (!homecfg::wifiConnected()) { why = "wifi not connected"; return false; }
     g_busy = true;
-    Job* job = new Job{c, install, force};
+    Job* job = new Job{c, install, force, allowDowngrade};
     // TLS handshakes need a deep stack; core 0 keeps the loop task (core 1)
     // free to repeat packets during the download.
     if (xTaskCreatePinnedToCore(worker, "ota", 12288, job, 1, nullptr, 0) != pdPASS) {
@@ -335,7 +366,7 @@ bool saveString(const char* key, const String& v) {
 }
 
 String helpText() {
-    return "update [check|now [force]|channel main|test|auto on|off] [main|test]";
+    return "update [check|now [force|allow-downgrade]|channel main|test|auto on|off] [main|test]";
 }
 
 // Shared parser for UART and admin: returns the reply text.
@@ -353,16 +384,18 @@ String runCommand(const char* args, bool allowWrite, bool& ok) {
     if (sub == "check" || sub == "now") {
         String ch;
         bool force = false;
+        bool allowDowngrade = false;
         while (rest.length()) {
             int s2 = rest.indexOf(' ');
             String tok = s2 < 0 ? rest : rest.substring(0, s2);
             rest = s2 < 0 ? String() : rest.substring(s2 + 1);
             rest.trim();
             if (tok == "force") force = true;
+            else if (tok == "allow-downgrade") allowDowngrade = true;
             else ch = tok;
         }
         String why;
-        if (!start(ch, sub == "now", force, why)) { ok = false; return "update: " + why; }
+        if (!start(ch, sub == "now", force, allowDowngrade, why)) { ok = false; return "update: " + why; }
         return sub == "now" ? "update started" : "check started";
     }
     if (sub == "channel") {
@@ -398,6 +431,8 @@ void begin(bool meshOk) {
     if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
         g_pendingVerify = true;
         Serial.printf("ota: new image in %s pending verification\n", run->label);
+    } else {
+        raiseFloor();
     }
     // A slot marked invalid means the bootloader or loop() rolled back.
     const esp_partition_t* bad = esp_ota_get_last_invalid_partition();
@@ -419,6 +454,7 @@ void loop() {
         if (g_meshOk && wifiOk && now >= kConfirmAfterMs) {
             g_pendingVerify = false;
             esp_ota_mark_app_valid_cancel_rollback();
+            raiseFloor();
             Serial.println("ota: new image confirmed");
         } else if (now >= kRollbackAfterMs || (!g_meshOk && now >= kConfirmAfterMs)) {
             Serial.println("ota: health check failed, rolling back");
@@ -437,8 +473,10 @@ void loop() {
     }
 }
 
-bool startCheck(const String& ch, String& why) { return start(ch, false, false, why); }
-bool startUpdate(const String& ch, bool force, String& why) { return start(ch, true, force, why); }
+bool startCheck(const String& ch, String& why) { return start(ch, false, false, false, why); }
+bool startUpdate(const String& ch, bool force, String& why) {
+    return start(ch, true, force, false, why);
+}
 
 State state() { return g_state; }
 int progress() { return g_progress; }

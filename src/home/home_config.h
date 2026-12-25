@@ -1,7 +1,7 @@
 // Home-node configuration over the UART and WiFi client management
 // (issue #185). Settings live in NVS namespace "ezhome":
 //   wifi_ssid, wifi_pass   WiFi client credentials
-//   link_secret, link_seq  LAN-link secret and sequence reservation (lan_link.h)
+//   link_secret, link_boot  LAN-link secret and boot counter (lan_link.h)
 // The node name is the mesh identity's name (NVS namespace of Identity).
 //
 // UART commands, one per line (115200 baud):

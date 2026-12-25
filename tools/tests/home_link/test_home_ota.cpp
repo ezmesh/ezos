@@ -99,6 +99,33 @@ int main() {
         CHECK(decide("0.2.0", "fedcba9", "", m) == Decision::kUnknown);
         CHECK(decide("garbage", "fedcba9", "", m) == Decision::kUnknown);
     }
+    // Downgrade floor.
+    {
+        CHECK(effectiveFloor("", "") == "");
+        CHECK(effectiveFloor("2026-12-20T00:00:00Z", "") == "2026-12-20T00:00:00Z");
+        CHECK(effectiveFloor("2026-12-20T00:00:00Z", "2026-12-21T00:00:00Z") == "2026-12-21T00:00:00Z");
+        CHECK(effectiveFloor("2026-12-22T00:00:00Z", "2026-12-21T00:00:00Z") == "2026-12-22T00:00:00Z");
+        const std::string floor = "2026-12-22T10:00:00Z";
+        Manifest m;
+        m.version = "0.2.0";
+        m.builtAt = "2026-12-23T10:00:00Z";
+        CHECK(gate(Decision::kNewer, false, false, floor, m) == Gate::kInstall);
+        CHECK(gate(Decision::kUpToDate, false, false, floor, m) == Gate::kUpToDate);
+        CHECK(gate(Decision::kUnknown, false, false, floor, m) == Gate::kNotNewer);
+        CHECK(gate(Decision::kUnknown, true, false, floor, m) == Gate::kInstall);
+        m.builtAt = floor;  // equal to the floor is not below it
+        CHECK(gate(Decision::kOlder, true, false, floor, m) == Gate::kInstall);
+        m.builtAt = "2026-12-21T10:00:00Z";
+        // Below the floor: force alone is not enough, even if the version
+        // core claims newer.
+        CHECK(gate(Decision::kOlder, false, false, floor, m) == Gate::kBelowFloor);
+        CHECK(gate(Decision::kOlder, true, false, floor, m) == Gate::kBelowFloor);
+        CHECK(gate(Decision::kNewer, false, false, floor, m) == Gate::kBelowFloor);
+        CHECK(gate(Decision::kOlder, false, true, floor, m) == Gate::kInstall);
+        m.builtAt = "";  // undated manifest counts as below a set floor
+        CHECK(gate(Decision::kUnknown, true, false, floor, m) == Gate::kBelowFloor);
+        CHECK(gate(Decision::kUnknown, true, false, "", m) == Gate::kInstall);
+    }
     if (g_fail) {
         std::printf("home_ota: %d failure(s)\n", g_fail);
         return 1;
