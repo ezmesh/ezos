@@ -91,7 +91,7 @@ function M.last_index() return last end
 function M.fetch_index(channel)
     channel = channel or M.channel()
     if not (ez.wifi and ez.wifi.is_connected and ez.wifi.is_connected()) then
-        return nil, "WiFi not connected."
+        return nil, "Wi-Fi not connected."
     end
     local pub = packages.store_pubkey()
     if not pub then return nil, "Store key not configured in this firmware." end

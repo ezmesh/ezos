@@ -69,7 +69,7 @@ function Weather:build(state)
     end
     if not wx then
         rows[#rows + 1] = ui.empty_state({ icon = "sun", title = "No forecast yet",
-            body = "The home node needs WiFi and a location.", h = 110 })
+            body = "The home node needs Wi-Fi and a location.", h = 110 })
         actions()
     else
         -- First hour that has not ended yet.

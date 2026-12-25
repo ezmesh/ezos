@@ -22,7 +22,7 @@ local ui    = require("ezui")
 local node  = require("ezui.node")
 local theme = require("ezui.theme")
 
-local Sniffer = { title = "Packet Sniffer" }
+local Sniffer = { title = "Packet sniffer" }
 
 local MAX_ENTRIES = 60
 
@@ -168,7 +168,7 @@ end
 
 function Sniffer:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Packet Sniffer", { back = true }),
+        ui.title_bar("Packet sniffer", { back = true }),
         self._view,
         ui.hint_bar({ { "C", "clear" }, { "back", "back" } }),
     })

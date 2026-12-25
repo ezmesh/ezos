@@ -48,10 +48,8 @@ function Privacy:build(state)
 
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(
-            "When on, opening a DM conversation tells the sender "
-            .. "their message was read. Default off -- some people "
-            .. "don't want their reading habits broadcast. "
-            .. "Per-contact overrides aren't here yet.",
+            "When on, opening a conversation tells the sender "
+            .. "their message was read. Off by default.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
@@ -67,7 +65,7 @@ function Privacy:build(state)
         ui.text_widget(
             "After a crash, reopen the screens you had open, with "
             .. "unsent drafts. After a power cut the Desktop offers "
-            .. "a Resume card. Drafts stay in RAM only, never in flash.",
+            .. "a Resume card. Drafts are kept in memory only, never saved.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
     content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
@@ -76,16 +74,15 @@ function Privacy:build(state)
 
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(
-            "DMs use MeshCore's protocol-level ACK to confirm "
-            .. "delivery; that is always on. The square on your sent "
-            .. "bubble turns accent once the ACK lands, or amber "
-            .. "(unconfirmed) if none arrives in time.",
+            "The recipient's device always confirms delivery. The "
+            .. "square on your sent message turns accent when it is "
+            .. "delivered, or amber if no confirmation arrives in time.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
     local sel = 3
     for i, v in ipairs(LATE_DAYS) do if v == state.late_days then sel = i end end
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.text_widget("Accept late ACKs for", { font = "ark12" }))
+        ui.text_widget("Accept late confirmations for", { font = "ark12" }))
     content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
         ui.dropdown(LATE_LABELS, {
             value = sel,
@@ -97,8 +94,8 @@ function Privacy:build(state)
         }))
     content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
         ui.text_widget(
-            "An unconfirmed message still turns delivered if its ACK "
-            .. "arrives later, e.g. when the recipient collects it "
+            "An unconfirmed message still turns delivered if its "
+            .. "confirmation arrives later, e.g. when the recipient collects it "
             .. "from a home node's mailbox.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
 
