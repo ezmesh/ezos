@@ -79,6 +79,11 @@ for _, m in ipairs({ 'ezui', 'ezui.theme', 'ezui.dl', 'ezui.focus',
                      'services.input_lock', 'services.lockscreen' }) do
     package.loaded[m] = any
 end
+-- Screens size their layout from the panel; give them the T-Deck's.
+package.loaded['ezui.theme'] = permissive({ SCREEN_W = 320, SCREEN_H = 240,
+    METRICS = { normal = permissive({ TOP_H = 20 }) },
+    M = permissive({ COMPACT = false, WIDE = false, CLASS = 'normal' }),
+    size_class = function() return 'normal' end })
 package.loaded['services.input_lock'] = { is_locked = function() return false end }
 package.loaded['services.lockscreen'] = permissive({ is_locked = function() return false end,
     cooldown_remaining = function() return 0 end })

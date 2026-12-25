@@ -431,6 +431,8 @@ if not node_mod.handler("dl_tab_strip") then
             n._x0 = x + 2 - scroll
             dl.font("mono")
             local cx = n._x0
+            -- A partly visible tab at either end is cut at the strip edge.
+            d.set_clip_rect(x, y, w, h)
             for i, t in ipairs(tabs) do
                 local tw = widths[i]
                 if cx + tw > x and cx < x + w then
@@ -444,6 +446,7 @@ if not node_mod.handler("dl_tab_strip") then
                 end
                 cx = cx + tw
             end
+            d.clear_clip_rect()
             -- Edge indicators when tabs are hidden past either edge: an
             -- INK gutter with a small solid triangle pointing outwards.
             local mid = y + (h - 1) // 2

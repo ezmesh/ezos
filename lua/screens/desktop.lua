@@ -14,7 +14,7 @@ local dl      = require("ezui.dl")
 local Desktop = { title = "Desktop", fullscreen = true, dark_surface = true }
 
 -- Screen geometry
-local W, H = 320, 240
+local W, H = theme.SCREEN_W, theme.SCREEN_H
 local COLS = 4
 
 -- Available wallpaper files (on LittleFS at /fs/wallpapers/NAME.jpg)
@@ -409,7 +409,9 @@ node.register("desk_info", {
 })
 
 local TILE = 40        -- dock tile edge (px)
-local TILE_SLOT = 60   -- slot width incl. label
+-- Slot width incl. label: 60 px on the T-Deck, narrower on compact
+-- panels so four slots still fit in 240 px, wider on wide panels.
+local function tile_slot() return theme.M.DOCK_SLOT end
 -- Dock tile: 40 x 40 with 5 px stepped corners, 24 px pixel icon. Resting: surface 1 with
 -- a 1 px line ring and an accent icon. Focused: accent fill and an
 -- accent-ink icon (tiles change fill only, no ring). Label below in
@@ -419,7 +421,7 @@ node.register("desk_tile", {
     focusable = true,
 
     measure = function(n, max_w, max_h)
-        return TILE_SLOT, TILE + 2 + 14
+        return tile_slot(), TILE + 2 + 14
     end,
 
     draw = function(n, d, x, y, w, h)
@@ -657,9 +659,9 @@ function Desktop:build(state)
         }
     end
 
-    -- Four 60 px slots spread across 288 px (body inset 12 + dock
-    -- padding 4 on each side).
-    local gap = (W - 32 - COLS * TILE_SLOT) // (COLS - 1)
+    -- Four slots spread across the screen width minus 16 px dock padding
+    -- on each side (on the T-Deck: four 60 px slots across 288 px).
+    local gap = math.max(0, (W - 32 - COLS * tile_slot()) // (COLS - 1))
     local r = get_info()
     -- Cards stack down from under the top bar and stop above the dock
     -- (tile slot 56 px + 6 px spacer + hint bar); at large text sizes
