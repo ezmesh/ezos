@@ -96,12 +96,13 @@ end
 function S:build(state)
     local rows = {}
     local st = link.status()
-    rows[#rows + 1] = ui.text_widget(state.status or
+    rows[#rows + 1] = ui.paragraph(state.status or
         ("Listening on channel " .. tostring(st.channel)
-         .. ". Open Nearby on the other device."), { wrap = true, color = "MUTED" })
+         .. ". Open Nearby on the other device."), { color = "MUTED" })
     local list = link.nearby()
     if #list == 0 then
-        rows[#rows + 1] = ui.text_widget("No devices yet", { color = "MUTED" })
+        rows[#rows + 1] = ui.empty_state({ icon = "wifi", title = "No devices yet",
+            body = "Devices show up here when they are in range.", h = 120 })
     end
     for _, d in ipairs(list) do
         local this = self

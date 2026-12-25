@@ -5,8 +5,9 @@ SD card. There is no online tile fetch -- all data is on disk.
 
 ## Choosing the initial view
 
-Open Map. The loader screen lists every `.tdmap` file under
-`/sd/maps/`. Press Enter on a file to start at its saved view or bounds; press M or Alt+M for actions:
+Open Map. With a single `.tdmap` file under `/sd/maps/` the map opens
+on it directly. With more than one, the loader screen lists them.
+Press Enter on a file to start at its saved view or bounds; press M or Alt+M for actions:
 
 - Open: start here, with all archives available.
 - Set as default: skip the picker on subsequent opens.
@@ -19,8 +20,9 @@ Alt+M and choose "Format SD card". This erases the card.
 
 ## Moving around
 
-- Trackball or arrow keys: pan. + and - (or Alt+M -> Zoom in / Zoom
-  out): change zoom. L: show or hide place names.
+- Trackball or arrow keys: pan. I and O (or + and -, or Alt+M ->
+  Zoom in / Zoom out): change zoom. L: show or hide place names.
+  G: follow your GPS position.
 - Drag one finger: pan. Tap: center the map on that point.
 - Two fingers: drag both to pan. Spread them apart to zoom in one
   level, pinch them together to zoom out. The point between your
@@ -31,9 +33,20 @@ Alt+M and choose "Format SD card". This erases the card.
   re-center the map.
 
 Place names are picked once per view: the most important names win
-(cities, then towns, villages, suburbs), overlapping names are left
-out, and at most about 40 are drawn. Pan a little further or change
-zoom and the selection is worked out again.
+(cities, then towns, villages, suburbs), names closer than a few
+pixels to one already placed are left out, and at most about 10 are
+drawn. Pan a little further or change zoom and the selection is
+worked out again.
+
+The strip under the map shows a scale bar, the zoom level, and GPS /
+REC badges while following GPS or recording a track. Alt+M shows the
+coordinates of the map centre and links to Map settings.
+
+Mesh peers are drawn as pins: contacts in the accent colour, other
+nodes in its darker shade, stale ones grey. Pins that land on top of
+each other merge into one box with a count. Names are shown for
+contacts and live-location peers and for the five other peers nearest
+the centre, and never over a place name.
 
 ## Generating archives
 
@@ -151,7 +164,7 @@ is off by default and requires a current GPS fix to anchor the rings.
 
 ## Coverage walk
 
-Menu -> Diagnostics -> Coverage walk maps where you can reach a fixed
+Menu -> Apps -> Coverage walk maps where you can reach a fixed
 node, normally your paired home node (pick another contact with the
 Node row). Start the walk and carry the T-Deck around; the walk keeps
 running when you leave the screen or the display turns off.

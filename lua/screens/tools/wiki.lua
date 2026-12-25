@@ -18,6 +18,9 @@ end
 function Wiki:on_enter()
     if self.header or self._state.error then return end
     local path = self._state.path
+    if type(path) ~= 'string' then
+        self:set_state({ error = 'No wiki selected. Open a .ezwiki file from Files.' }); return
+    end
     self.title = (path:match('([^/]+)%.ezwiki$') or 'Wiki'):gsub('[^\32-\126]', '?')
     local header, err = wi.parse_header(self:read(0, wi.REC))
     if not header then self:set_state({ error = err }); return end
@@ -77,9 +80,9 @@ function Wiki:build(state)
     }))
     local body = {}
     if state.error then
-        body[1] = ui.text_widget(state.error, { color = 'TEXT_MUTED' })
+        body[1] = ui.paragraph(state.error, { color = 'MUTED' })
     elseif state.results and #state.results == 0 then
-        body[1] = ui.text_widget('No titles match.', { color = 'TEXT_MUTED' })
+        body[1] = ui.paragraph('No titles match.', { color = 'MUTED' })
     else
         for _, e in ipairs(state.results or {}) do
             body[#body + 1] = ui.list_item({ title = e.title,

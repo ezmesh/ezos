@@ -54,9 +54,8 @@ end
 -- If current_sha is provided, entries newer than it are highlighted.
 function WhatsNew.build_version_list(versions, current_sha)
     if not versions or #versions == 0 then
-        return { ui.padding({ 12, 12, 12, 12 },
-            ui.text_widget("No changelog available.",
-                { color = "TEXT_MUTED", font = "ark12" })) }
+        return { ui.empty_state({ icon = "info", title = "No changelog",
+            body = "This build has no release notes.", h = 150 }) }
     end
 
     local items = {}

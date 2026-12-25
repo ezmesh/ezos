@@ -29,7 +29,7 @@ end
 function Screen:build()
     local data = ez.radio.monitor()
     local rows = {}
-    local function text(s) rows[#rows+1] = ui.text_widget(s) end
+    local function text(s) rows[#rows+1] = ui.paragraph(s, { wrap = false, pad = 0 }) end
     if not data then text('Radio unavailable') else
         local m = data.minutes[60]
         text('Estimated airtime: 0-100%')

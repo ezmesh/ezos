@@ -66,7 +66,14 @@ function Nav:menu()
     return {{title='Stop navigation', on_press=function() nav.stop(); self:set_state({}) end}}
 end
 
-local function txt(s, opts) return ui.text_widget(s, opts or {}) end
+-- Body text inset from the bezel like list rows (ui.paragraph); an
+-- ACCENT line is a heading, so it keeps its colour without turning into
+-- an upper-case section label.
+local function txt(s, opts)
+    opts = opts or {}
+    if opts.wrap == nil then opts.wrap = false end
+    return ui.paragraph(s, opts)
+end
 
 -- Body rows above the hint bar. The body takes the free height so the
 -- bar sits on the bottom edge and the arrow row can still grow.
@@ -81,9 +88,10 @@ function Nav:build()
     local t = nav.target()
     local rows = {}
     if not t then
-        rows[#rows+1] = txt('No destination', {color='ACCENT'})
-        rows[#rows+1] = txt('Pick one from Map (Alt+M), a contact or a location share.', {wrap=true})
-        return page(rows, theme.SP.m)
+        return page({
+            ui.empty_state({icon='nav', title='No destination',
+                body='Pick one from Map (Alt+M) or a contact.', h=150}),
+        }, 0)
     end
     rows[#rows+1] = txt(t.name, {color='ACCENT'})
     local s, err, fs = nav.solution(require('services.gps').get_location(),

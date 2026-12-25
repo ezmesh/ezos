@@ -108,18 +108,24 @@ local function stop_server(self)
 end
 
 function Screen:build(state)
-    local ip = ez.wifi.is_ap_active() and ez.wifi.get_ap_ip() or "-"
-    local clients = ez.wifi.is_ap_active()
-        and ez.wifi.get_ap_client_count() or 0
+    local ap = ez.wifi.is_ap_active()
+    local ip = ap and ez.wifi.get_ap_ip() or nil
+    local clients = ap and ez.wifi.get_ap_client_count() or 0
 
+    -- The URL and live counters only mean something while the access
+    -- point is up; before that, list just the credentials.
     local info_lines = {
         "SSID:       " .. SSID,
         "Password:   " .. PASS,
-        "URL:        http://" .. ip .. "/",
-        "Clients:    " .. tostring(clients),
-        "Requests:   " .. tostring(state.requests),
-        "Last URI:   " .. tostring(state.last_uri or "-"),
     }
+    if ip then
+        info_lines[#info_lines + 1] = "URL:        http://" .. ip .. "/"
+        info_lines[#info_lines + 1] = "Clients:    " .. tostring(clients)
+        info_lines[#info_lines + 1] = "Requests:   " .. tostring(state.requests)
+        if state.last_uri then
+            info_lines[#info_lines + 1] = "Last URI:   " .. tostring(state.last_uri)
+        end
+    end
 
     local rows = {
         ui.title_bar("HTTP Test", { back = true }),
