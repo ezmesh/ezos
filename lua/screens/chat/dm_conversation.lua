@@ -176,6 +176,19 @@ local function show_context_menu(self, key, msg, msg_index, visible, vi)
             actions[#actions + 1] = item
         end
 
+        -- `@[Name]` mentions: jump to that sender's previous message in
+        -- this conversation, or open a DM with another contact.
+        local my_name = ez.mesh.get_node_name and ez.mesh.get_node_name()
+        local peer = contacts_svc.get(key)
+        local peer_name = peer and peer.name
+        chat.mention_actions(actions, msg, {
+            inst = conv, msgs = visible, index = vi, dm_key = key,
+            sender_of = function(m)
+                if m.is_self then return my_name end
+                return peer_name
+            end,
+        })
+
         -- React to this message. Picker pops itself before invoking
         -- reactions.send, so the user lands back on this conversation
         -- with the freshly recorded reaction already painted on the
@@ -270,19 +283,6 @@ local function show_context_menu(self, key, msg, msg_index, visible, vi)
                 end,
             })
         end
-
-        -- `@[Name]` mentions: jump to that sender's previous message in
-        -- this conversation, or open a DM with another contact.
-        local my_name = ez.mesh.get_node_name and ez.mesh.get_node_name()
-        local peer = contacts_svc.get(key)
-        local peer_name = peer and peer.name
-        chat.mention_actions(actions, msg, {
-            inst = conv, msgs = visible, index = vi, dm_key = key,
-            sender_of = function(m)
-                if m.is_self then return my_name end
-                return peer_name
-            end,
-        })
 
         actions[#actions + 1] = ui.list_item({
             title = "Delete Message",

@@ -118,6 +118,17 @@ local function show_context_menu(self, channel, msg, msgs, msg_index)
             actions[#actions + 1] = item
         end
 
+        -- `@[Name]` mentions: jump to that sender's previous message,
+        -- or open a DM with them.
+        local my_name = ez.mesh.get_node_name and ez.mesh.get_node_name()
+        chat.mention_actions(actions, msg, {
+            inst = self_chat, msgs = msgs, index = msg_index,
+            sender_of = function(m)
+                if m.is_self then return my_name end
+                return m.sender_name
+            end,
+        })
+
         if not msg.is_self then
             local sender_name = msg.sender_name or "?"
             local count = msg.count or 1
@@ -153,17 +164,6 @@ local function show_context_menu(self, channel, msg, msgs, msg_index)
             end
             add_sender_actions(actions, self_chat, sender_name)
         end
-
-        -- `@[Name]` mentions: jump to that sender's previous message,
-        -- or open a DM with them.
-        local my_name = ez.mesh.get_node_name and ez.mesh.get_node_name()
-        chat.mention_actions(actions, msg, {
-            inst = self_chat, msgs = msgs, index = msg_index,
-            sender_of = function(m)
-                if m.is_self then return my_name end
-                return m.sender_name
-            end,
-        })
 
         if msg.is_self then
             for _, row in ipairs(chat.detail_rows(msg)) do
