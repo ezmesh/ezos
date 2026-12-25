@@ -139,6 +139,11 @@ screen.toast = nil  -- { title, body, expires_at_ms, source, action }
 local TOAST_DURATION_MS         = 4000
 local TOAST_STICKY_DURATION_MS  = 8000
 local TOAST_HEIGHT_DEFAULT      = 36
+-- Pixel icon drawn on the toast per notification source tag.
+local TOAST_ICON = {
+    dm = "msg", channel = "msg", rxn = "msg", file = "file", battery = "power",
+    power = "power", sd = "sd", ota = "upload", gps = "gps", system = "gear",
+}
 
 --- Show toast.
 --- @function show_toast(notif)
@@ -162,6 +167,7 @@ function screen.show_toast(notif)
         body          = notif.body,
         source        = notif.source,
         action        = notif.action,
+        posted_ms     = notif.timestamp or now,
         expires_at_ms = now + dur,
     }
     screen.dirty = true
@@ -193,7 +199,16 @@ local function ensure_toast_subscribed()
         -- unread count updates) but don't render a toast and don't
         -- wake the panel. The user catches up next time they look at
         -- the device.
-        if top and not top.silent then
+        -- Toast only a notification that is new since the last one shown:
+        -- dismiss()/mark_all_read() fire the same event and must not
+        -- re-toast the list head. Screens that already show the
+        -- notification (the Notifications list, def.no_toast) skip it,
+        -- or the toast would cover the very row it announces.
+        local fresh = top and top.id ~= screen._toast_last_id
+        if fresh then screen._toast_last_id = top.id end
+        local cur = screen.peek()
+        local covered = cur and cur._def and cur._def.no_toast
+        if fresh and not top.silent and not covered then
             screen.show_toast(top)
         end
         -- An incoming notification is a "high-priority" wake signal:
@@ -312,21 +327,28 @@ function screen._draw_toast(d)
     local w = theme.SCREEN_W - 8
     local x = 4
 
-    -- Design toast: translucent S2 sheet with a shadow, stepped corners
-    -- and a 2 px accent bar on the left edge.
+    -- Design toast: an opaque S2 sheet with a 1 px LINE ring, stepped
+    -- corners and a drop shadow, so nothing underneath shows through the
+    -- 1-bit text. A 2 px accent bar and the source icon sit on the left;
+    -- the age ("now", "2m") is right-aligned on the title row.
     local dl = require("ezui.dl")
-    -- Translucent sheet with a soft shadow, the screen showing through.
     dl.shadow(d, x, y, w, h, 2, 4)
-    dl.box(d, x, y, w, h, 2, theme.color("S2"), 215)
+    dl.ring(d, x, y, w, h, 2, theme.color("LINE"), theme.color("S2"), 1)
     d.fill_rect(x + 3, y + 4, 2, h - 8, theme.color("ACCENT"))
+    dl.icon(d, TOAST_ICON[t.source] or "bell", x + 9, y + pad, theme.color("ACCENT"))
 
-    local tx = x + 8
+    local tx = x + 30
     local ty = y + pad
+    local age_s = math.max(0, (now - (t.posted_ms or now)) // 1000)
+    local age = age_s < 60 and "now" or (age_s < 3600 and (age_s // 60) .. "m"
+        or (age_s // 3600) .. "h")
+    local aw = theme.text_width(age)
+    d.draw_text(x + w - aw - 8, ty, age, theme.color("MUTED"))
     -- Long peer-supplied titles/bodies are cut with an ellipsis so they
     -- never run past the sheet, whatever the text size.
     local text_util = require("ezui.text")
-    local max_tw = w - 16
-    d.draw_text(tx, ty, text_util.truncate(t.title, max_tw), theme.color("TEXT"))
+    local max_tw = w - (tx - x) - 8
+    d.draw_text(tx, ty, text_util.truncate(t.title, max_tw - aw - 6), theme.color("TEXT"))
     if has_body then
         d.draw_text(tx, ty + fh + 2, text_util.truncate(t.body, max_tw),
             theme.color("TEXT_MUTED"))
