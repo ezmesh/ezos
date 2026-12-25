@@ -101,86 +101,65 @@ function DevOTA:build(state)
     local content = {}
     local can_run = state.wifi_connected
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Push firmware over Wi-Fi", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Push firmware over Wi-Fi")
 
-    content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-        ui.toggle("Enable Wi-Fi OTA", state.running and true or false, {
-            disabled = not can_run,
-            on_change = function(v)
-                if v then
-                    if not can_run then return end
-                    local r = ez.ota.dev_server_start()
-                    ez.storage.set_pref("dev_ota_enabled", true)
-                    self:set_state({
-                        running = r.ok, port = r.port,
-                        token = r.token, ip = r.ip,
-                    })
-                else
-                    ez.ota.dev_server_stop()
-                    ez.storage.set_pref("dev_ota_enabled", false)
-                    self:set_state({
-                        running = false, port = 0, token = "",
-                        in_progress = false,
-                    })
-                end
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Enable Wi-Fi OTA", state.running and true or false, {
+        disabled = not can_run,
+        on_change = function(v)
+            if v then
+                if not can_run then return end
+                local r = ez.ota.dev_server_start()
+                ez.storage.set_pref("dev_ota_enabled", true)
+                self:set_state({
+                    running = r.ok, port = r.port,
+                    token = r.token, ip = r.ip,
+                })
+            else
+                ez.ota.dev_server_stop()
+                ez.storage.set_pref("dev_ota_enabled", false)
+                self:set_state({
+                    running = false, port = 0, token = "",
+                    in_progress = false,
+                })
+            end
+        end,
+    }))
 
     local status = status_line(state)
     if status then
-        content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-            ui.text_widget(status,
-                { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-        )
+        content[#content + 1] = ui.setting_help(status)
     end
 
     if state.running then
-        content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
-            ui.text_widget("Token", { color = "ACCENT", font = "ark12" })
-        )
-        content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_widget(state.token or "?", { font = "default" })
-        )
+        content[#content + 1] = ui.section("Token")
+        content[#content + 1] = ui.setting_status(state.token or "?", "TEXT", { font = "default" })
 
         -- The token is persisted across reboots so the user only has
         -- to copy it once. Regenerate invalidates the old one and
         -- updates the screen + the running server in one shot.
-        content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.button("Regenerate token", {
-                on_press = function()
-                    local new_token = ez.ota.regenerate_token()
-                    self:set_state({ token = new_token })
-                end,
-            })
-        )
+        content[#content + 1] = ui.setting_row(ui.button("Regenerate token", {
+            on_press = function()
+                local new_token = ez.ota.regenerate_token()
+                self:set_state({ token = new_token })
+            end,
+        }))
 
-        content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget("Push from host", { color = "ACCENT", font = "ark12" })
-        )
+        content[#content + 1] = ui.section("Push from host")
         local cmd = "python tools/dev/push_ota.py " ..
                     (state.ip or "?") .. " " ..
                     (state.token or "?") ..
                     " .pio/build/t-deck-plus/firmware.bin"
-        content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_widget(cmd, { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-        )
+        content[#content + 1] = ui.setting_help(cmd)
 
         if state.in_progress then
-            content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
-                ui.text_widget("Receiving: " .. format_bytes(state.progress_bytes),
-                    { color = "ACCENT", font = "ark12" })
-            )
+            content[#content + 1] = ui.setting_status(
+                "Receiving: " .. format_bytes(state.progress_bytes), "ACCENT")
         end
     end
 
     local last = last_result_line(state)
     if last then
-        content[#content + 1] = ui.padding({ 6, 8, 4, 8 },
-            ui.text_widget(last, { wrap = true, color = "TEXT_MUTED", font = "ark12" })
-        )
+        content[#content + 1] = ui.setting_help(last)
     end
 
     -- Reboot button when an image is staged but not yet booted. Tucked
@@ -188,15 +167,11 @@ function DevOTA:build(state)
     -- obvious next step.
     local pending = ez.ota.pending_partition()
     if pending then
-        content[#content + 1] = ui.padding({ 10, 8, 4, 8 },
-            ui.text_widget("New firmware staged (" .. pending .. "). Reboot to apply.",
-                { wrap = true, color = "ACCENT", font = "ark12" })
-        )
-        content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-            ui.button("Reboot now", {
-                on_press = function() ez.system.restart() end,
-            })
-        )
+        content[#content + 1] = ui.setting_status(
+            "New firmware staged (" .. pending .. "). Reboot to apply.", "ACCENT")
+        content[#content + 1] = ui.setting_row(ui.button("Reboot now", {
+            on_press = function() ez.system.restart() end,
+        }))
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {

@@ -218,12 +218,11 @@ function HomeNode:_start_pair(info)
 end
 
 local function heading(text)
-    return ui.padding({ 10, 8, 4, 8 }, ui.text_widget(text, { color = "ACCENT", font = "ark12" }))
+    return ui.section(text)
 end
 
 local function note(text)
-    return ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    return ui.setting_help(text)
 end
 
 function HomeNode:_build_add(state, c)
@@ -231,8 +230,7 @@ function HomeNode:_build_add(state, c)
         local p = state.pairing
         c[#c + 1] = heading("Pairing with " .. p.info.name)
         local mine = hn.confirm_code(p.info)
-        c[#c + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget("Code: " .. (mine or "..."), { font = "ark12" }))
+        c[#c + 1] = ui.setting_status("Code: " .. (mine or "..."), "TEXT")
         c[#c + 1] = note(p.code and
             "The node shows a code. If it matches, press PRG on the node " ..
             "(or type `pair ok` on its serial console)." or
@@ -355,9 +353,9 @@ function HomeNode:_build_node(state, c, node)
         end })
 
     c[#c + 1] = heading("Radio")
-    c[#c + 1] = ui.padding({ 2, 6, 2, 6 }, ui.toggle("Repeat", st["repeat"] ~= "off", {
+    c[#c + 1] = ui.setting_row(ui.toggle("Repeat", st["repeat"] ~= "off", {
         on_change = function(v) self:_command(target, v and "repeat on" or "repeat off") end }))
-    c[#c + 1] = ui.padding({ 2, 6, 2, 6 }, ui.toggle("Mute RF receive (bench)", st.rfmute == "on", {
+    c[#c + 1] = ui.setting_row(ui.toggle("Mute RF receive (bench)", st.rfmute == "on", {
         on_change = function(v) self:_command(target, v and "rfmute on" or "rfmute off") end }))
     c[#c + 1] = ui.list_item({ title = "TX power", subtitle = (st.txpower or "?") .. " dBm",
         on_press = function()
@@ -403,8 +401,7 @@ function HomeNode:build(state)
     if state.busy then
         c[#c + 1] = require("ezui.load_state").status(state.busy)
     elseif state.message then
-        c[#c + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget(state.message, { wrap = true, font = "ark12" }))
+        c[#c + 1] = ui.setting_status(state.message, "TEXT")
     end
     local node = state.selected and hn.get_node(state.selected)
     if node then

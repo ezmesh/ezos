@@ -315,7 +315,7 @@ function WiFi:build(state)
 
     if state.connected then
         local word, tone = rssi_word(state.rssi)
-        content[#content + 1] = ui.section_label("Connected")
+        content[#content + 1] = ui.section("Connected")
         content[#content + 1] = {
             type  = "wifi_net_row",
             icon  = "wifi",
@@ -324,20 +324,15 @@ function WiFi:build(state)
             badge = word, tone = tone,
         }
     else
-        content[#content + 1] = ui.section_label("Not connected")
+        content[#content + 1] = ui.section("Not connected")
         local saved = ez.storage.get_pref(PREF_SSID, "")
         if saved and saved ~= "" then
-            content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-                ui.text_widget("Last used: " .. dl.ascii(saved),
-                    { color = "MUTED", font = "ark10" }))
+            content[#content + 1] = ui.setting_help("Last used: " .. dl.ascii(saved))
         end
     end
 
     if state.message then
-        content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.text_widget(dl.ascii(state.message), {
-                color = "MUTED", font = "ark10", wrap = true,
-            }))
+        content[#content + 1] = ui.setting_help(dl.ascii(state.message))
     end
 
     -- Idle power-off (services.wifi_power): a dropdown like the other
@@ -349,31 +344,28 @@ function WiFi:build(state)
             or ("Turn off after " .. wp.label(v) .. " idle")
         if v == wp.minutes() then idle_cur = i end
     end
-    content[#content + 1] = ui.padding({ 4, 6, 2, 6 }, ui.dropdown(idle_labels, {
+    content[#content + 1] = ui.setting_row(ui.dropdown(idle_labels, {
         value = idle_cur,
         on_change = function(idx)
             wp.set_minutes(wp.CHOICES[idx])
             self:set_state({})
         end,
     }))
-    content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
-        ui.text_widget("Saves battery; it reconnects when needed.", {
-            color = "MUTED", font = "ark10", wrap = true,
-        }))
+    content[#content + 1] = ui.setting_help("Saves battery; it reconnects when needed.")
 
     -- Forget sits below the other rows, away from the network row, so
     -- a stray Enter on the connected network does not land on it.
     if state.connected then
-            content[#content + 1] = ui.list_item({
-                title       = "Forget network...",
-                icon            = "trash",
-                destructive = true,
-                no_chevron  = true,
-                on_press    = function() self:set_state({ forget = true }) end,
-            })
+        content[#content + 1] = ui.list_item({
+            title       = "Forget network...",
+            icon        = "trash",
+            destructive = true,
+            no_chevron  = true,
+            on_press    = function() self:set_state({ forget = true }) end,
+        })
     end
 
-    content[#content + 1] = ui.section_label("Networks",
+    content[#content + 1] = ui.section("Networks",
         state.networks and { count = #state.networks } or nil)
     content[#content + 1] = ui.list_item({
         title    = state.scanning and "Scanning..." or "Scan for networks",
@@ -385,9 +377,7 @@ function WiFi:build(state)
 
     if state.networks then
         if #state.networks == 0 then
-            content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-                ui.text_widget("No networks found",
-                    { color = "MUTED", font = "ark10" }))
+            content[#content + 1] = ui.setting_help("No networks found")
         else
             for _, net in ipairs(state.networks) do
                 local here = state.connected and net.ssid == state.ssid

@@ -29,18 +29,15 @@ end
 local ascii = require("util.charset").ascii
 
 local function body(text)
-    return ui.padding({ 4, 10, 4, 10 },
-        ui.text_widget(text, { wrap = true, color = "TEXT", font = "ark12" }))
+    return ui.setting_status(text, "TEXT")
 end
 
 local function muted(text)
-    return ui.padding({ 0, 10, 6, 10 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    return ui.setting_help(text)
 end
 
 local function heading(text)
-    return ui.padding({ 10, 10, 2, 10 },
-        ui.text_widget(text, { color = "ACCENT", font = "ark12" }))
+    return ui.section(text)
 end
 
 local function push(def, state)
@@ -54,9 +51,8 @@ function Message:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar(state.title, { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, {
-            ui.padding({ 10, 4, 4, 4 }, body(state.message)),
-            ui.padding({ 6, 14, 4, 14 },
-                ui.button("OK", { on_press = function() screen_mod.pop() end })),
+            body(state.message),
+            ui.setting_row(ui.button("OK", { on_press = function() screen_mod.pop() end })),
         })),
         ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
@@ -163,13 +159,13 @@ function Details:build(state)
         muted("Uses: " .. permissions_text(rec.permissions)),
     }
     if problem then items[#items + 1] = body("Cannot open: " .. problem) end
-    items[#items + 1] = ui.padding({ 8, 14, 4, 14 }, ui.button("Open", {
+    items[#items + 1] = ui.setting_row(ui.button("Open", {
         on_press = function()
             local ok, err = packages.launch(rec.id)
             if not ok then message("Cannot open", err) end
         end,
     }))
-    items[#items + 1] = ui.padding({ 4, 14, 4, 14 }, ui.button("Uninstall", {
+    items[#items + 1] = ui.setting_row(ui.button("Uninstall", {
         on_press = function()
             dialog.confirm({
                 title = "Uninstall " .. rec.name .. "?",
@@ -262,11 +258,11 @@ function Moved:build(state)
     local f = inbox_file_for(state.id)
     if f then
         items[#items + 1] = muted("Found " .. ascii(f.name) .. " on the SD card.")
-        items[#items + 1] = ui.padding({ 4, 14, 4, 14 }, ui.button("Install", {
+        items[#items + 1] = ui.setting_row(ui.button("Install", {
             on_press = function() M.confirm_install(f.path) end,
         }))
     else
-        items[#items + 1] = ui.padding({ 4, 14, 4, 14 }, ui.button("Get from App Store", {
+        items[#items + 1] = ui.setting_row(ui.button("Get from App Store", {
             on_press = function() M.open_store() end,
         }))
         items[#items + 1] = heading("Or install from SD")
@@ -277,7 +273,7 @@ function Moved:build(state)
         items[#items + 1] = body("3. Come back here, or open Settings -> Apps "
             .. "-> Install from SD.")
     end
-    items[#items + 1] = ui.padding({ 4, 14, 4, 14 }, ui.button("Open Apps", {
+    items[#items + 1] = ui.setting_row(ui.button("Open Apps", {
         on_press = function() push(M, M.initial_state()) end,
     }))
     return ui.vbox({ gap = 0, bg = "BG" }, {
@@ -343,13 +339,12 @@ function M:build(state)
         subtitle = ".ezpkg files in " .. packages.INBOX_DIR,
         on_press = function() push(Inbox, {}) end,
     })
-    items[#items + 1] = ui.padding({ 6, 8, 2, 8 },
-        ui.toggle("Allow sideloading", state.sideload, {
-            on_change = function(v)
-                packages.set_sideload(v)
-                self:set_state({ sideload = v })
-            end,
-        }))
+    items[#items + 1] = ui.setting_row(ui.toggle("Allow sideloading", state.sideload, {
+        on_change = function(v)
+            packages.set_sideload(v)
+            self:set_state({ sideload = v })
+        end,
+    }))
     items[#items + 1] = muted(
         "Store packages are signed and install without this. It lets you " ..
         "install packages that are not signed by the ezOS store. " ..

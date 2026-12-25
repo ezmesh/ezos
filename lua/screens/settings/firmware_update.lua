@@ -246,8 +246,7 @@ end
 
 local function status_section(state)
     local nodes = {}
-    nodes[#nodes + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Current build", { color = "ACCENT", font = "ark12" }))
+    nodes[#nodes + 1] = ui.section("Current build")
 
     local info = update_check.firmware_info() or {}
     local cur = current_sha() or "(no SHA embedded)"
@@ -259,17 +258,12 @@ local function status_section(state)
         ui.text_widget(cur_label, { font = "default" }))
 
     if is_local_build then
-        nodes[#nodes + 1] = ui.padding({ 0, 8, 6, 8 },
-            ui.text_widget(
-                "Local dev build -- no downgrade detection.",
-                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+        nodes[#nodes + 1] = ui.setting_help("Local dev build -- no downgrade detection.")
     end
 
     if state.manifest then
         local ch = CHANNELS[state.channel] or CHANNELS[1]
-        nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.text_widget("Latest on " .. ch.tag,
-                { color = "ACCENT", font = "ark12" }))
+        nodes[#nodes + 1] = ui.section("Latest on " .. ch.tag)
 
         local latest = state.manifest.short_sha or short(state.manifest.sha)
         local m_ver = state.manifest.version or ""
@@ -284,22 +278,17 @@ local function status_section(state)
         -- larger text sizes.
         local meta = size_str
         if built ~= "" then meta = meta .. ", built " .. built:gsub("T", " "):gsub("Z$", "") end
-        nodes[#nodes + 1] = ui.padding({ 0, 8, 6, 8 },
-            ui.text_widget(meta, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+        nodes[#nodes + 1] = ui.setting_help(meta)
 
         local up_to_date = (cur ~= "(no SHA embedded)") and
                            (cur:sub(1, 7) == latest:sub(1, 7))
         if up_to_date then
-            nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
-                ui.text_widget("Up to date.",
-                    { color = "TEXT_MUTED", font = "ark12" }))
+            nodes[#nodes + 1] = ui.setting_help("Up to date.")
         elseif is_downgrade(state) then
-            nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
-                ui.text_widget(
-                    "! Older build than running firmware.\n" ..
-                    "Installing will downgrade. Could also be a " ..
-                    "MITM serving an old signed manifest.",
-                    { wrap = true, color = "ACCENT", font = "ark12" }))
+            nodes[#nodes + 1] = ui.setting_status(
+                "! Older build than running firmware.\n" ..
+                "Installing will downgrade. Could also be a " ..
+                "MITM serving an old signed manifest.", "ACCENT")
         end
     end
 
@@ -320,16 +309,12 @@ local function summary_section(state)
     local lines, total = update_check.summarize(state.remote_versions,
         cur.version, 5, whats_new.ascii_safe)
     if #lines == 0 then return nodes end
-    nodes[#nodes + 1] = ui.padding({ 6, 8, 2, 8 },
-        ui.text_widget("What's new", { color = "ACCENT", font = "ark12" }))
+    nodes[#nodes + 1] = ui.section("What's new")
     for _, l in ipairs(lines) do
-        nodes[#nodes + 1] = ui.padding({ 0, 8, 2, 12 },
-            ui.text_widget("- " .. l, { wrap = true, font = "ark12" }))
+        nodes[#nodes + 1] = ui.setting_status("- " .. l, "TEXT")
     end
     if total > #lines then
-        nodes[#nodes + 1] = ui.padding({ 0, 8, 2, 12 },
-            ui.text_widget("and " .. (total - #lines) .. " more",
-                { color = "TEXT_MUTED", font = "ark12" }))
+        nodes[#nodes + 1] = ui.setting_help("and " .. (total - #lines) .. " more")
     end
     return nodes
 end
@@ -365,59 +350,50 @@ local function confirm_section(self, state)
     else
         what = "This update comes with a different bootloader."
     end
-    nodes[#nodes + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget(what .. " The new firmware is downloaded and verified.",
-            { wrap = true, color = "ACCENT", font = "ark12" }))
+    nodes[#nodes + 1] = ui.setting_status(what .. " The new firmware is downloaded and verified.", "ACCENT")
 
     if not state.pt_differs then
-        nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_widget("Keeping the current bootloader is safe; the new " ..
-                "firmware runs on it.",
-                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
-        nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.button("Keep bootloader (safe)", {
-                on_press = function() confirm_system(me, "keep") end,
-            }))
+        nodes[#nodes + 1] = ui.setting_help(
+            "Keeping the current bootloader is safe; the new " ..
+            "firmware runs on it.")
+        nodes[#nodes + 1] = ui.setting_row(ui.button("Keep bootloader (safe)", {
+            on_press = function() confirm_system(me, "keep") end,
+        }))
     else
-        nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_widget("The new firmware needs the new layout. The safe " ..
-                "route is the USB web flasher.",
-                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+        nodes[#nodes + 1] = ui.setting_help(
+            "The new firmware needs the new layout. The safe " ..
+            "route is the USB web flasher.")
     end
 
     -- The new partition table moves an app slot or otadata, so writing
     -- it from here would leave nothing bootable (issue #442). Only the
     -- USB flasher can install this update.
     if state.pt_differs and not state.pt_write_ok then
-        nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_widget("It cannot be installed over the air (" ..
-                tostring(state.pt_refusal or "layout moves") ..
-                "). Use the web flasher at ezme.sh/console over USB.",
-                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
-        nodes[#nodes + 1] = ui.padding({ 4, 8, 8, 8 },
-            ui.button("Cancel update", {
-                on_press = function() confirm_system(me, "cancel") end,
-            }))
+        nodes[#nodes + 1] = ui.setting_help(
+            "It cannot be installed over the air (" ..
+            tostring(state.pt_refusal or "layout moves") ..
+            "). Use the web flasher at ezme.sh/console over USB.")
+        nodes[#nodes + 1] = ui.setting_row(ui.button("Cancel update", {
+            on_press = function() confirm_system(me, "cancel") end,
+        }))
         return nodes
     end
 
-    nodes[#nodes + 1] = ui.padding({ 4, 8, 4, 8 },
-        ui.button("Write anyway (at own risk)", {
-            on_press = function()
-                dialog.confirm({
-                    title    = "Write at your own risk?",
-                    message  = "If power is lost during this step the " ..
-                        "device will not boot until it is reflashed over " ..
-                        "USB. Keep it charged and plugged in. Continue?",
-                    ok_label     = "Write",
-                    cancel_label = "Back",
-                }, function() confirm_system(me, "write") end)
-            end,
-        }))
-    nodes[#nodes + 1] = ui.padding({ 4, 8, 8, 8 },
-        ui.button("Cancel update", {
-            on_press = function() confirm_system(me, "cancel") end,
-        }))
+    nodes[#nodes + 1] = ui.setting_row(ui.button("Write anyway (at own risk)", {
+        on_press = function()
+            dialog.confirm({
+                title    = "Write at your own risk?",
+                message  = "If power is lost during this step the " ..
+                    "device will not boot until it is reflashed over " ..
+                    "USB. Keep it charged and plugged in. Continue?",
+                ok_label     = "Write",
+                cancel_label = "Back",
+            }, function() confirm_system(me, "write") end)
+        end,
+    }))
+    nodes[#nodes + 1] = ui.setting_row(ui.button("Cancel update", {
+        on_press = function() confirm_system(me, "cancel") end,
+    }))
     return nodes
 end
 
@@ -440,17 +416,13 @@ local function progress_section(state)
     local nodes = {}
 
     if phase == "error" then
-        nodes[#nodes + 1] = ui.padding({ 8, 8, 4, 8 },
-            ui.text_widget("Update failed: " .. (state.progress_error or "?"),
-                { wrap = true, color = "ACCENT", font = "ark12" }))
+        nodes[#nodes + 1] = ui.setting_status("Update failed: " .. (state.progress_error or "?"), "ACCENT")
     elseif phase == "end" then
         nodes[#nodes + 1] = ui.padding({ 8, 8, 2, 8 },
             ui.progress(1.0, { height = 10 }))
-        nodes[#nodes + 1] = ui.padding({ 2, 8, 4, 8 },
-            ui.text_widget("Download complete -- " ..
-                format_bytes(state.progress_bytes) ..
-                ". Reboot to apply.",
-                { wrap = true, color = "ACCENT", font = "ark12" }))
+        nodes[#nodes + 1] = ui.setting_status("Download complete -- " ..
+            format_bytes(state.progress_bytes) ..
+            ". Reboot to apply.", "ACCENT")
     else
         -- Progress bytes count the compressed download (full_z_size).
         local total = state.manifest and state.manifest.full_z_size or 0
@@ -464,24 +436,18 @@ local function progress_section(state)
             or (phase == "connect") and "Connecting... "
             or (phase == "retry") and "Connection lost, retrying: "
             or "Preparing update... "
-        nodes[#nodes + 1] = ui.padding({ 2, 8, 4, 8 },
-            ui.text_widget(label ..
-                format_bytes(state.progress_bytes) ..
-                (total > 0 and (" / " .. format_bytes(total)) or ""),
-                { color = "TEXT_MUTED", font = "ark12" }))
+        nodes[#nodes + 1] = ui.setting_help(
+            label ..
+            format_bytes(state.progress_bytes) ..
+            (total > 0 and (" / " .. format_bytes(total)) or ""))
         if phase == "retry" and state.progress_error then
-            nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
-                ui.text_widget(state.progress_error,
-                    { wrap = true, color = "AMBER", font = "ark12" }))
+            nodes[#nodes + 1] = ui.setting_status(state.progress_error, "AMBER")
         end
-        nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
-            ui.text_widget("Updating. The device may respond slowly; " ..
-                "keep it powered until it finishes.",
-                { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+        nodes[#nodes + 1] = ui.setting_help(
+            "Updating. The device may respond slowly; " ..
+            "keep it powered until it finishes.")
         if state.back_blocked then
-            nodes[#nodes + 1] = ui.padding({ 0, 8, 4, 8 },
-                ui.text_widget("Back is disabled until the update finishes.",
-                    { wrap = true, color = "AMBER", font = "ark12" }))
+            nodes[#nodes + 1] = ui.setting_status("Back is disabled until the update finishes.", "AMBER")
         end
     end
 
@@ -497,19 +463,17 @@ function FirmwareUpdate:build(state)
     local pending = ez.ota.pending_partition()
 
     if not state.installing and not pending and state.progress_phase ~= "confirm" then
-        content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-            ui.text_widget("Release channel", { color = "ACCENT", font = "ark12" }))
+        content[#content + 1] = ui.section("Release channel")
         local me = self
-        content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-            ui.dropdown(CHANNELS, {
-                value = state.channel,
-                on_change = function(idx)
-                    ez.storage.set_pref("ota_channel", idx)
-                    local ch = CHANNELS[idx] or CHANNELS[1]
-                    me._state.channel = idx
-                    fetch_manifest(me, ch.tag)
-                end,
-            }))
+        content[#content + 1] = ui.setting_row(ui.dropdown(CHANNELS, {
+            value = state.channel,
+            on_change = function(idx)
+                ez.storage.set_pref("ota_channel", idx)
+                local ch = CHANNELS[idx] or CHANNELS[1]
+                me._state.channel = idx
+                fetch_manifest(me, ch.tag)
+            end,
+        }))
     end
 
     if state.loading then
@@ -518,9 +482,7 @@ function FirmwareUpdate:build(state)
             ui.text_widget("Checking " .. ch.tag .. "...",
                 { color = "TEXT_MUTED", font = "ark12" }))
     elseif state.error then
-        content[#content + 1] = ui.padding({ 12, 12, 12, 12 },
-            ui.text_widget(state.error,
-                { wrap = true, color = "ACCENT", font = "ark12" }))
+        content[#content + 1] = ui.setting_status(state.error, "ACCENT")
     else
         for _, n in ipairs(status_section(state)) do
             content[#content + 1] = n
@@ -542,29 +504,28 @@ function FirmwareUpdate:build(state)
 
         if state.remote_versions and #state.remote_versions > 0
                 and not is_busy(state) then
-            content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-                ui.button("What's changed", {
-                    on_press = function()
-                        local cur_sha = current_sha()
-                        local WN = { title = "What's Changed", granular_scroll = true }
-                        function WN:build(s)
-                            local items = whats_new.build_version_list(
-                                state.remote_versions, cur_sha)
-                            return ui.vbox({ gap = 0, bg = "BG" }, {
-                                ui.title_bar("What's Changed", { back = true }),
-                                ui.scroll({ grow = 1 },
-                                    ui.vbox({ gap = 0 }, items)),
-                                ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
-                            })
+            content[#content + 1] = ui.setting_row(ui.button("What's changed", {
+                on_press = function()
+                    local cur_sha = current_sha()
+                    local WN = { title = "What's Changed", granular_scroll = true }
+                    function WN:build(s)
+                        local items = whats_new.build_version_list(
+                            state.remote_versions, cur_sha)
+                        return ui.vbox({ gap = 0, bg = "BG" }, {
+                            ui.title_bar("What's Changed", { back = true }),
+                            ui.scroll({ grow = 1 },
+                                ui.vbox({ gap = 0 }, items)),
+                            ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
+                        })
+                    end
+                    function WN:handle_key(k)
+                        if k.special == "BACKSPACE" or k.special == "ESCAPE" then
+                            return "pop"
                         end
-                        function WN:handle_key(k)
-                            if k.special == "BACKSPACE" or k.special == "ESCAPE" then
-                                return "pop"
-                            end
-                        end
-                        screen_mod.push(screen_mod.create(WN, {}))
-                    end,
-                }))
+                    end
+                    screen_mod.push(screen_mod.create(WN, {}))
+                end,
+            }))
         end
 
         if state.manifest and not state.installing and not pending
@@ -573,42 +534,39 @@ function FirmwareUpdate:build(state)
             local btn_label  = downgrade and "Install (downgrade)"
                                           or "Install update"
             local me = self
-            content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-                ui.button(btn_label, {
-                    on_press = function()
-                        if downgrade then
-                            dialog.confirm({
-                                title    = "Downgrade firmware?",
-                                message  = "This manifest is older " ..
-                                    "than the running build. Install " ..
-                                    "anyway?",
-                                ok_label     = "Downgrade",
-                                cancel_label = "Cancel",
-                            }, function() install(me, true) end)
-                        else
-                            install(me)
-                        end
-                    end,
-                }))
+            content[#content + 1] = ui.setting_row(ui.button(btn_label, {
+                on_press = function()
+                    if downgrade then
+                        dialog.confirm({
+                            title    = "Downgrade firmware?",
+                            message  = "This manifest is older " ..
+                                "than the running build. Install " ..
+                                "anyway?",
+                            ok_label     = "Downgrade",
+                            cancel_label = "Cancel",
+                        }, function() install(me, true) end)
+                    else
+                        install(me)
+                    end
+                end,
+            }))
         end
 
         if pending then
-            content[#content + 1] = ui.padding({ 4, 8, 8, 8 },
-                ui.button("Reboot now", {
-                    on_press = function() ez.system.restart() end,
-                }))
+            content[#content + 1] = ui.setting_row(ui.button("Reboot now", {
+                on_press = function() ez.system.restart() end,
+            }))
         end
     end
 
     if not is_busy(state) then
         local me = self
-        content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
-            ui.toggle("Check in background", update_check.enabled(), {
-                on_change = function(v)
-                    update_check.set_enabled(v)
-                    me:set_state({})
-                end,
-            }))
+        content[#content + 1] = ui.setting_row(ui.toggle("Check in background", update_check.enabled(), {
+            on_change = function(v)
+                update_check.set_enabled(v)
+                me:set_state({})
+            end,
+        }))
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
