@@ -1,5 +1,5 @@
--- Small palette picker for chat reactions. Renders the 8 ASCII tokens
--- in services.reactions.EMOJI_PALETTE as list rows; tapping one fires
+-- Small palette picker for chat reactions. Renders the 8 emoji in
+-- services.reactions.EMOJI_PALETTE as list rows; tapping one fires
 -- reactions.send(target_pub, target_msg_hash, idx) and pops back to
 -- the conversation. The pop happens BEFORE the send because the user
 -- wants to land back on the chat (and the optimistic local record
@@ -24,10 +24,13 @@ function Picker:build(state)
     local items = {}
 
     if state.preview and state.preview ~= "" then
-        -- preview is peer-originated DM text; sanitize to printable
-        -- ASCII so non-ASCII bytes don't render as [] glyph boxes.
-        local snippet = state.preview:gsub("[^\32-\126]", "?")
-        if #snippet > 40 then snippet = snippet:sub(1, 37) .. "..." end
+        -- preview is peer-originated DM text; keep printable ASCII and
+        -- drawable emoji, and cut on a character boundary.
+        local charset = require("util.charset")
+        local snippet = charset.display(state.preview)
+        if #snippet > 40 then
+            snippet = snippet:sub(1, charset.prev_boundary(snippet, 37)) .. "..."
+        end
         items[#items + 1] = ui.padding({ 6, 8, 8, 8 },
             ui.text_widget("Re: " .. snippet, {
                 color = "TEXT_MUTED", font = "ark10", wrap = true,

@@ -160,6 +160,7 @@ function EventCompose:build(state)
         }))
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, form))
+    items[#items + 1] = ui.hint_bar({ { "enter", "edit" }, { "back", "back" } })
     return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
 
