@@ -12,6 +12,14 @@ Endpoints
   GET  /           web UI (session cookie, see /login)
   /api/...         JSON for the web UI (session cookie)
 
+Heard nodes: with `log nodes on` the node also pushes one event per
+ADVERT it accepts ("type":"node"). Every pushed event carries "seq" and
+"boot"; a jump in seq means events were lost or deferred on the node, so
+the hub fetches what the node still has with GET /events?since=<seq> and
+refreshes the node table with GET /nodes (both on the node's send API,
+src/home/lan_api.h). It does the same every pull_minutes, and when a
+node answers GET /status again after being unreachable.
+
 Receiver semantics, matching the node: the node drops a batch from its
 queue on any 2xx answer and retries the whole batch with backoff
 (5 s doubling to 5 min) on anything else. So a 2xx is only sent after
@@ -41,7 +49,7 @@ import urllib.request
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1"
+VERSION = "2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 
@@ -49,6 +57,8 @@ MAX_LOG_BODY = 64 * 1024   # the node sends at most 4 KiB per batch
 MAX_UI_BODY = 8 * 1024
 SESSION_TTL = 30 * 24 * 3600
 STATUS_POLL_S = 60
+PULL_PAGES = 32            # pages per catch-up / snapshot, 8 events or 16 nodes each
+HEX = set("0123456789abcdef")
 MAX_TEXT = 160             # lanapi::kMaxText
 
 # ezOS dark palette (lua/ezui/theme.lua) and the Mint accent preset.
@@ -89,6 +99,8 @@ class Config:
         self.db = self._path(base, s.get("db", "homehub.db"))
         self.secrets = self._path(base, s.get("secrets_dir", "secrets"))
         self.retention_days = int(s.get("retention_days", "365"))
+        self.node_history_days = int(s.get("node_history_days", "30"))
+        self.pull_minutes = int(s.get("pull_minutes", "15"))
         self.allow = [ipaddress.ip_network(n.strip(), strict=False)
                       for n in s.get("allow", DEFAULT_ALLOW).split(",") if n.strip()]
         self.ui_password_file = os.path.join(self.secrets, "ui_password")
@@ -186,7 +198,45 @@ CREATE TABLE IF NOT EXISTS node_stats (
 CREATE TABLE IF NOT EXISTS sessions (
     sid_hash TEXT PRIMARY KEY, created INTEGER NOT NULL, csrf TEXT NOT NULL
 );
+-- Heard nodes (schema 2). mesh_nodes is one row per mesh node (latest
+-- identity), node_seen one row per (node, observing home node), node_obs
+-- the history, pruned after node_history_days.
+CREATE TABLE IF NOT EXISTS mesh_nodes (
+    key TEXT PRIMARY KEY,         -- 64 hex pubkey
+    name TEXT, role INTEGER, lat REAL, lon REAL,
+    adv_ts INTEGER, sig_valid INTEGER,
+    first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_seen (
+    key TEXT NOT NULL, observer TEXT NOT NULL,
+    first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+    last_rssi INTEGER, last_snr REAL, best_rssi INTEGER, best_snr REAL,
+    hops INTEGER, path TEXT, path_hash_size INTEGER, via_lan INTEGER, adv_ts INTEGER,
+    source TEXT,                  -- push | pull (snapshot)
+    PRIMARY KEY (key, observer)
+);
+CREATE INDEX IF NOT EXISTS seen_obs ON node_seen (observer, last_seen);
+CREATE TABLE IF NOT EXISTS node_obs (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL, observer TEXT NOT NULL, eid TEXT, name TEXT,
+    adv_ts INTEGER, rssi INTEGER, snr REAL, hops INTEGER, path TEXT, via_lan INTEGER,
+    source TEXT NOT NULL, received INTEGER NOT NULL,
+    UNIQUE (observer, key, adv_ts)
+);
+CREATE INDEX IF NOT EXISTS obs_key ON node_obs (key, id);
+CREATE INDEX IF NOT EXISTS obs_recv ON node_obs (received);
+-- Push sequence tracking per home node (gap detection and catch-up).
+CREATE TABLE IF NOT EXISTS feed_state (
+    node TEXT PRIMARY KEY,
+    boot INTEGER, last_seq INTEGER NOT NULL DEFAULT 0,
+    want_since INTEGER,           -- catch-up wanted from this seq (NULL = none)
+    want_snapshot INTEGER NOT NULL DEFAULT 0,
+    gaps INTEGER NOT NULL DEFAULT 0, lost INTEGER NOT NULL DEFAULT 0,
+    recovered INTEGER NOT NULL DEFAULT 0, catchups INTEGER NOT NULL DEFAULT 0,
+    last_gap INTEGER, last_catchup INTEGER, last_snapshot INTEGER, last_error TEXT
+);
 """
+SCHEMA_VERSION = 2
 
 
 def _str(v, cap):
@@ -202,9 +252,58 @@ def _int(v, lo, hi):
     return v if lo <= v <= hi else None
 
 
+def _num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+        return None
+    return float(v)
+
+
+def _hex(v, cap):
+    if not isinstance(v, str) or len(v) > cap or len(v) % 2:
+        return None
+    v = v.lower()
+    return v if set(v) <= HEX else None
+
+
+def seq_of(e):
+    """(boot, seq) of a pushed event, or None (firmware before schema 2)."""
+    if not isinstance(e, dict):
+        return None
+    b, q = _int(e.get("boot"), 1, 0xFFFFFFFF), _int(e.get("seq"), 1, 0xFFFFFFFF)
+    return (b, q) if b and q else None
+
+
+def validate_node_event(e):
+    """Normalised heard-node event ("type":"node"), or None."""
+    key = _hex(e.get("key"), 64)
+    if not key or len(key) != 64:
+        return None
+    path = _hex(e.get("path", ""), 128)
+    if path is None:
+        return None
+    lat, lon = _num(e.get("lat")), _num(e.get("lon"))
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        lat = lon = None
+    via_lan = e.get("via_lan") is True
+    rssi = _int(e.get("rssi"), -200, 50)
+    snr = _num(e.get("snr"))
+    if via_lan or (rssi == 0 and not snr):
+        rssi = snr = None     # a LAN copy carries no RF metrics of ours
+    eid = _hex(e.get("id"), 8)
+    return {
+        "key": key, "name": _str(e.get("name"), 64) or "",
+        "role": _int(e.get("role"), 0, 255), "adv_ts": _int(e.get("adv_ts"), 0, 0xFFFFFFFF) or 0,
+        "sig_valid": 1 if e.get("sig_valid") is True else 0, "via_lan": 1 if via_lan else 0,
+        "path": path, "path_hash_size": _int(e.get("path_hash_size"), 1, 4) or 1,
+        "lat": lat, "lon": lon, "rssi": rssi, "snr": snr, "hops": _int(e.get("hops"), 0, 255),
+        "eid": eid if eid and len(eid) == 8 else None,
+    }
+
+
 def validate_event(e):
     """Returns a normalised event dict, or None when `e` is not one the node
-    could have sent (lanapi::encodeEvent)."""
+    could have sent (lanapi::encodeEvent). Node events are validated by
+    validate_node_event."""
     if not isinstance(e, dict):
         return None
     t = e.get("type")
@@ -250,7 +349,10 @@ class Store:
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
+            # Every table is CREATE IF NOT EXISTS, so an older database
+            # gains the new tables in place and keeps its rows.
             self.db.executescript(SCHEMA)
+            self.db.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -260,15 +362,28 @@ class Store:
         with self.lock:
             return [dict(r) for r in self.db.execute(sql, args).fetchall()]
 
-    def ingest(self, node, items, reported_name=""):
-        """Stores one batch atomically. Returns (stored, dup, rejected)."""
+    def ingest(self, node, items, reported_name="", track=True, source="push"):
+        """Stores one batch atomically. Returns (stored, dup, rejected).
+        track: follow the seq numbers (a pushed batch); catch-up pages are
+        ingested with track=False."""
         now = int(time.time())
         stored = dup = rejected = 0
         with self.lock:
             c = self.db
             c.execute("BEGIN IMMEDIATE")
             try:
+                if track:
+                    self._track(c, node, [seq_of(x) for x in items], now)
                 for raw in items:
+                    if isinstance(raw, dict) and raw.get("type") == "node":
+                        ne = validate_node_event(raw)
+                        if not ne:
+                            rejected += 1
+                        elif self._node_obs(c, node, ne, now, source):
+                            stored += 1
+                        else:
+                            dup += 1
+                        continue
                     e = validate_event(raw)
                     if not e:
                         rejected += 1
@@ -300,6 +415,155 @@ class Store:
                 raise
         return stored, dup, rejected
 
+    # -- heard nodes
+
+    @staticmethod
+    def _track(c, node, seqs, now):
+        """Advances the node's seq cursor over one pushed batch and marks a
+        catch-up wanted when seq jumped (or the node restarted and its
+        first event is not seq 1)."""
+        seqs = [x for x in seqs if x]
+        if not seqs:
+            return
+        row = c.execute("SELECT boot, last_seq, want_since FROM feed_state WHERE node=?", (node,)).fetchone()
+        if not row:
+            c.execute("INSERT INTO feed_state (node) VALUES (?)", (node,))
+            boot, last, want = None, 0, None
+        else:
+            boot, last, want = row[0], row[1], row[2]
+        gaps = 0
+        for b, q in sorted(seqs, key=lambda x: (x[0] != boot, x[1])):
+            if b != boot:
+                boot, last = b, 0
+                want = None
+            if q > last + 1:
+                gaps += 1
+                want = last if want is None else min(want, last)
+            last = max(last, q)
+        c.execute("UPDATE feed_state SET boot=?, last_seq=?, want_since=?, gaps=gaps+?,"
+                  " want_snapshot=CASE WHEN ? THEN 1 ELSE want_snapshot END,"
+                  " last_gap=CASE WHEN ? THEN ? ELSE last_gap END WHERE node=?",
+                  (boot, last, want, gaps, gaps, gaps, now, node))
+
+    @staticmethod
+    def _node_obs(c, observer, e, now, source, seen_at=None):
+        """Records one observation. Returns False for a duplicate (same
+        observer, node and ADVERT timestamp)."""
+        seen_at = seen_at or now
+        cur = c.execute(
+            "INSERT OR IGNORE INTO node_obs (key,observer,eid,name,adv_ts,rssi,snr,hops,path,via_lan,source,received)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (e["key"], observer, e.get("eid"), e["name"], e["adv_ts"], e["rssi"], e["snr"], e["hops"],
+             e.get("path"), e.get("via_lan", 0), source, seen_at))
+        if not cur.rowcount:
+            return False
+        # Identity: a newer ADVERT wins, but an unsigned one never replaces
+        # a signed identity (the node's own rule, node_table.h).
+        m = c.execute("SELECT adv_ts, sig_valid FROM mesh_nodes WHERE key=?", (e["key"],)).fetchone()
+        if not m:
+            c.execute("INSERT INTO mesh_nodes (key,name,role,lat,lon,adv_ts,sig_valid,first_seen,last_seen)"
+                      " VALUES (?,?,?,?,?,?,?,?,?)",
+                      (e["key"], e["name"], e["role"], e["lat"], e["lon"], e["adv_ts"], e["sig_valid"],
+                       seen_at, seen_at))
+        else:
+            newer = (e["adv_ts"] or 0) >= (m[0] or 0) and (e["sig_valid"] or not m[1])
+            if newer:
+                c.execute("UPDATE mesh_nodes SET name=?, role=?, lat=?, lon=?, adv_ts=?, sig_valid=?,"
+                          " last_seen=MAX(last_seen, ?) WHERE key=?",
+                          (e["name"], e["role"], e["lat"], e["lon"], e["adv_ts"], e["sig_valid"], seen_at, e["key"]))
+            else:
+                c.execute("UPDATE mesh_nodes SET last_seen=MAX(last_seen, ?) WHERE key=?", (seen_at, e["key"]))
+        c.execute(
+            "INSERT INTO node_seen (key,observer,first_seen,last_seen,count,last_rssi,last_snr,best_rssi,best_snr,"
+            " hops,path,path_hash_size,via_lan,adv_ts,source) VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(key, observer) DO UPDATE SET count=count+1,"
+            " first_seen=MIN(first_seen, excluded.first_seen),"
+            " last_rssi=CASE WHEN excluded.last_seen>=last_seen THEN excluded.last_rssi ELSE last_rssi END,"
+            " last_snr=CASE WHEN excluded.last_seen>=last_seen THEN excluded.last_snr ELSE last_snr END,"
+            " hops=CASE WHEN excluded.last_seen>=last_seen THEN excluded.hops ELSE hops END,"
+            " path=CASE WHEN excluded.last_seen>=last_seen THEN excluded.path ELSE path END,"
+            " path_hash_size=CASE WHEN excluded.last_seen>=last_seen THEN excluded.path_hash_size ELSE path_hash_size END,"
+            " via_lan=CASE WHEN excluded.last_seen>=last_seen THEN excluded.via_lan ELSE via_lan END,"
+            " adv_ts=MAX(COALESCE(adv_ts,0), COALESCE(excluded.adv_ts,0)),"
+            " source=CASE WHEN excluded.last_seen>=last_seen THEN excluded.source ELSE source END,"
+            " best_snr=CASE WHEN excluded.best_rssi IS NOT NULL AND (best_rssi IS NULL OR excluded.best_rssi>best_rssi)"
+            "  THEN excluded.best_snr ELSE best_snr END,"
+            " best_rssi=CASE WHEN best_rssi IS NULL OR excluded.best_rssi>best_rssi THEN COALESCE(excluded.best_rssi, best_rssi)"
+            "  ELSE best_rssi END,"
+            " last_seen=MAX(last_seen, excluded.last_seen)",
+            (e["key"], observer, seen_at, seen_at, e["rssi"], e["snr"], e["rssi"], e["snr"], e["hops"],
+             e.get("path"), e.get("path_hash_size"), e.get("via_lan", 0), e["adv_ts"], source))
+        return True
+
+    def ingest_snapshot(self, observer, nodes):
+        """Merges a GET /nodes snapshot. Only nodes the hub has not already
+        recorded at that ADVERT timestamp become observations (source
+        "pull"); returns how many did."""
+        now = int(time.time())
+        added = 0
+        with self.lock:
+            c = self.db
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                for n in nodes:
+                    if not isinstance(n, dict) or n.get("has_key") is not True:
+                        continue
+                    e = validate_node_event(dict(n, path=""))
+                    age = _int(n.get("age_s"), 0, 0xFFFFFFFF)
+                    if not e or age is None:
+                        continue
+                    if self._node_obs(c, observer, e, now, "pull", seen_at=now - age):
+                        added += 1
+                c.execute("INSERT INTO feed_state (node, last_snapshot, want_snapshot) VALUES (?,?,0)"
+                          " ON CONFLICT(node) DO UPDATE SET last_snapshot=excluded.last_snapshot, want_snapshot=0",
+                          (observer, now))
+                c.execute("COMMIT")
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
+        return added
+
+    def feed(self, node):
+        r = self.q("SELECT * FROM feed_state WHERE node=?", (node,))
+        return r[0] if r else None
+
+    def want_catchup(self, node, snapshot=True):
+        """Asks for a catch-up from the current cursor (node reachable
+        again, or the periodic pull)."""
+        with self.lock:
+            self.db.execute("INSERT INTO feed_state (node) VALUES (?) ON CONFLICT(node) DO NOTHING", (node,))
+            self.db.execute("UPDATE feed_state SET want_since=COALESCE(want_since, last_seq),"
+                            " want_snapshot=CASE WHEN ? THEN 1 ELSE want_snapshot END WHERE node=?",
+                            (1 if snapshot else 0, node))
+
+    def catchup_done(self, node, boot, upto, lost, recovered, error=None):
+        with self.lock:
+            if error:
+                self.db.execute("UPDATE feed_state SET last_error=? WHERE node=?", (error, node))
+                return
+            self.db.execute(
+                "UPDATE feed_state SET want_since=NULL, catchups=catchups+1, last_catchup=?, last_error=NULL,"
+                " lost=lost+?, recovered=recovered+?,"
+                " last_seq=CASE WHEN boot IS ? THEN MAX(last_seq, ?) ELSE ? END, boot=? WHERE node=?",
+                (int(time.time()), lost, recovered, boot, upto, upto, boot, node))
+
+    def mesh_nodes(self, days):
+        """Merged list: every node heard in the last `days`, with one entry
+        per observing home node."""
+        cutoff = int(time.time()) - days * 86400
+        nodes = self.q("SELECT * FROM mesh_nodes WHERE last_seen >= ? ORDER BY last_seen DESC", (cutoff,))
+        seen = self.q("SELECT key, observer, first_seen, last_seen, count, last_rssi, last_snr, best_rssi,"
+                      " best_snr, hops, path, path_hash_size, via_lan, source FROM node_seen WHERE last_seen >= ?",
+                      (cutoff,))
+        by = {}
+        for s in seen:
+            by.setdefault(s["key"], []).append(s)
+        for n in nodes:
+            n["seen"] = sorted(by.get(n["key"], []), key=lambda s: s["observer"])
+            rs = [s["best_rssi"] for s in n["seen"] if s["best_rssi"] is not None]
+            n["best_rssi"] = max(rs) if rs else None
+        return nodes
+
     def add_outgoing(self, node, eid, ident, channel, peer_key, text):
         now = int(time.time())
         with self.lock:
@@ -311,10 +575,16 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO sightings (ev,node,received) VALUES (?,?,?)",
                                 (cur.lastrowid, node, now))
 
-    def prune(self, days):
+    def prune(self, days, node_days=None):
+        if node_days is not None:
+            with self.lock:
+                self.db.execute("DELETE FROM node_obs WHERE received < ?",
+                                (int(time.time()) - node_days * 86400,))
         cutoff = int(time.time()) - days * 86400
         with self.lock:
             self.db.execute("DELETE FROM events WHERE received < ?", (cutoff,))
+            self.db.execute("DELETE FROM node_seen WHERE last_seen < ?", (cutoff,))
+            self.db.execute("DELETE FROM mesh_nodes WHERE last_seen < ?", (cutoff,))
             self.db.execute("DELETE FROM sessions WHERE created < ?", (int(time.time()) - SESSION_TTL,))
 
     # Sessions: only a hash of the cookie value is stored.
@@ -344,7 +614,7 @@ class Store:
 # ---------------------------------------------------------------------------
 # Talking to nodes
 
-def node_request(node, method, path, body=None, timeout=8):
+def node_request(node, method, path, body=None, timeout=8, cap=4096):
     """Calls the node's send API. Returns (http status or 0, parsed json)."""
     if not node.api_url:
         return 0, {"error": "no api_url configured for this node"}
@@ -355,7 +625,7 @@ def node_request(node, method, path, body=None, timeout=8):
         req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, json.loads(r.read(4096) or b"{}")
+            return r.status, json.loads(r.read(cap) or b"{}")
     except urllib.error.HTTPError as e:
         try:
             j = json.loads(e.read(4096) or b"{}")
@@ -368,26 +638,118 @@ def node_request(node, method, path, body=None, timeout=8):
         return 0, {"error": "unreachable: %s" % getattr(e, "reason", e)}
 
 
+def catch_up(store, node, since=None):
+    """GET /events?since=<seq> until the node has nothing newer; stores
+    what the hub missed. Returns (recovered, lost) or raises OSError."""
+    st = store.feed(node.name) or {}
+    since = st.get("want_since") if since is None else since
+    since = since if since is not None else st.get("last_seq", 0)
+    boot = st.get("boot")
+    recovered = lost = 0
+    upto = since
+    first_page = True
+    for _ in range(PULL_PAGES):
+        code, j = node_request(node, "GET", "/events?since=%d" % since, timeout=8, cap=16384)
+        if code != 200 or not isinstance(j, dict) or not isinstance(j.get("events"), list):
+            raise OSError((j or {}).get("error", "http %d" % code) if isinstance(j, dict) else "bad reply")
+        jb = _int(j.get("boot"), 0, 0xFFFFFFFF)
+        if first_page and jb and jb != boot:
+            # The node restarted since the hub last heard from it: its
+            # seq numbers start again at 1, take everything it has.
+            if since != 0:
+                boot, since = jb, 0
+                continue
+            boot = jb
+        first = _int(j.get("first_seq"), 0, 0xFFFFFFFF) or 1
+        if first_page and since + 1 < first:
+            lost += first - since - 1
+        first_page = False
+        evs = j["events"]
+        stored, _, _ = store.ingest(node.name, evs, track=False, source="pull")
+        recovered += stored
+        seqs = [q for b, q in filter(None, (seq_of(e) for e in evs))]
+        if seqs:
+            since = max(seqs)
+        upto = max(upto, since)
+        if not j.get("more") or not seqs:
+            # Nothing left: the cursor may move to the node's newest seq,
+            # past seqs that were used up without an event being kept.
+            upto = max(upto, _int(j.get("last_seq"), 0, 0xFFFFFFFF) or 0)
+            break
+    # Seqs the node produced but never kept (deferred node events) are not
+    # counted as lost here; the snapshot covers them.
+    store.catchup_done(node.name, boot, upto, lost, recovered)
+    return recovered, lost
+
+
+def snapshot(store, node):
+    """Pages through GET /nodes and merges it. Returns observations added."""
+    nodes, offset = [], 0
+    for _ in range(PULL_PAGES):
+        code, j = node_request(node, "GET", "/nodes?offset=%d&limit=16" % offset, timeout=8, cap=16384)
+        if code != 200 or not isinstance(j, dict) or not isinstance(j.get("nodes"), list):
+            raise OSError((j or {}).get("error", "http %d" % code) if isinstance(j, dict) else "bad reply")
+        nodes += j["nodes"]
+        offset += len(j["nodes"])
+        if not j["nodes"] or offset >= (_int(j.get("total"), 0, 100000) or 0):
+            break
+    return store.ingest_snapshot(node.name, nodes)
+
+
 class StatusPoller(threading.Thread):
-    """Polls GET /status on every node with an api_url."""
+    """Polls GET /status on every node with an api_url, and pulls missed
+    events and the node table when a gap was seen, when a node became
+    reachable again, and every pull_minutes."""
     daemon = True
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, store=None):
         super().__init__(name="status-poll")
         self.cfg = cfg
+        self.store = store
         self.results = {}
+        self.last_pull = {}
         self.wake = threading.Event()
 
     def poll_once(self):
+        now = time.time()
         for n in self.cfg.nodes.values():
             if not n.api_url:
                 continue
             code, j = node_request(n, "GET", "/status", timeout=5)
-            self.results[n.name] = {"code": code, "body": j, "at": int(time.time())}
+            was = self.results.get(n.name)
+            self.results[n.name] = {"code": code, "body": j, "at": int(now)}
+            if not self.store or code != 200:
+                continue
+            if was is not None and was["code"] != 200:
+                self.store.want_catchup(n.name)          # back after an outage
+            if now - self.last_pull.get(n.name, 0) >= self.cfg.pull_minutes * 60:
+                self.store.want_catchup(n.name)
+            self.pull(n)
+
+    def pull(self, n):
+        st = self.store.feed(n.name)
+        if not st or (st["want_since"] is None and not st["want_snapshot"]):
+            return
+        # Independent steps: firmware without GET /events (404) can still
+        # serve GET /nodes, and the other way round.
+        self.last_pull[n.name] = time.time()
+        if st["want_since"] is not None:
+            try:
+                catch_up(self.store, n)
+            except OSError as e:
+                self.store.catchup_done(n.name, None, 0, 0, 0, error="events: " + str(e)[:200])
+        if self.store.feed(n.name)["want_snapshot"]:
+            try:
+                snapshot(self.store, n)
+            except OSError as e:
+                self.store.catchup_done(n.name, None, 0, 0, 0, error="nodes: " + str(e)[:200])
 
     def run(self):
         while True:
-            self.poll_once()
+            try:
+                self.poll_once()
+            except Exception as e:  # keep polling whatever one node sent
+                sys.stderr.write("poll: %s\n" % e)
             self.wake.wait(STATUS_POLL_S)
             self.wake.clear()
 
@@ -468,6 +830,29 @@ class Hub:
         with self.flock:
             c, t0 = self.fails.get(ip, (0, time.time()))
             self.fails[ip] = (c + 1, t0)
+
+
+def mesh_diff(nodes, a, b):
+    """Splits a merged node list into heard only by a, only by b, and by
+    both (with both sides' signal), for the diff view."""
+    out = {"a": a, "b": b, "only_a": [], "only_b": [], "both": []}
+    for n in nodes:
+        sides = {s["observer"]: s for s in n["seen"]}
+        sa, sb = sides.get(a), sides.get(b)
+        row = {k: n[k] for k in ("key", "name", "role", "last_seen", "lat", "lon")}
+        if sa and sb:
+            row["a_side"], row["b_side"] = sa, sb
+            ra, rb = sa["best_rssi"], sb["best_rssi"]
+            row["delta"] = (ra - rb) if ra is not None and rb is not None else None
+            out["both"].append(row)
+        elif sa:
+            row["a_side"] = sa
+            out["only_a"].append(row)
+        elif sb:
+            row["b_side"] = sb
+            out["only_b"].append(row)
+    out["both"].sort(key=lambda r: -(abs(r["delta"]) if r["delta"] is not None else -1))
+    return out
 
 
 def make_handler(hub):
@@ -634,6 +1019,9 @@ def make_handler(hub):
                     reported = it["node"][:64]
             stored, dup, rej = store.ingest(node.name, items, reported)
             self.send(200, {"ok": True, "stored": stored, "dup": dup, "rejected": rej})
+            st = store.feed(node.name)
+            if hub.poller and st and st["want_since"] is not None:
+                hub.poller.wake.set()      # gap: catch up now, not in a minute
 
         # -- login
         def post_login(self):
@@ -714,8 +1102,26 @@ def make_handler(hub):
                     out.append({
                         "name": n.name, "api": bool(n.api_url and n.api_token),
                         "log": bool(n.log_token), "identities": n.identities, "channels": n.channels,
-                        "stats": stats.get(n.name), "status": res.get(n.name)})
+                        "stats": stats.get(n.name), "status": res.get(n.name),
+                        "feed": store.feed(n.name)})
                 return self.send(200, out)
+            if p == "/api/mesh":
+                days = max(1, min(365, int(one("days", "7"))))
+                return self.send(200, {"observers": list(cfg.nodes), "nodes": store.mesh_nodes(days)})
+            if p == "/api/mesh/node":
+                key = (one("key") or "").lower()
+                rows = store.q("SELECT * FROM mesh_nodes WHERE key=?", (key,))
+                if not rows:
+                    return self.send(404, {"error": "unknown node"})
+                n = rows[0]
+                n["seen"] = store.q("SELECT * FROM node_seen WHERE key=? ORDER BY observer", (key,))
+                n["history"] = store.q("SELECT observer, name, adv_ts, rssi, snr, hops, path, via_lan, source,"
+                                       " received FROM node_obs WHERE key=? ORDER BY received DESC LIMIT 200", (key,))
+                return self.send(200, n)
+            if p == "/api/mesh/diff":
+                days = max(1, min(365, int(one("days", "7"))))
+                a, b = one("a", ""), one("b", "")
+                return self.send(200, mesh_diff(store.mesh_nodes(days), a, b))
             return self.send(404, {"error": "not found"})
 
         def api_send(self, j):
@@ -784,13 +1190,13 @@ def main(argv=None):
         return cmd_init(a.config, a)
     cfg = Config(a.config)
     store = Store(cfg.db)
-    poller = StatusPoller(cfg)
+    poller = StatusPoller(cfg, store)
     poller.start()
     hub = Hub(cfg, store, poller)
 
     def janitor():
         while True:
-            store.prune(cfg.retention_days)
+            store.prune(cfg.retention_days, cfg.node_history_days)
             time.sleep(3600)
     threading.Thread(target=janitor, daemon=True).start()
 

@@ -53,10 +53,33 @@ function when(t) {
   return d.toDateString() === now.toDateString() ? hm : d.toISOString().slice(0, 10) + " " + hm;
 }
 
+// Which home nodes heard a message, each with its own signal.
 function seenText(m) {
-  return (m.seen || []).map((s) => s.rssi === null || s.rssi === undefined ? s.node
-    : `${s.node} ${s.rssi}dBm ${(+s.snr).toFixed(1)}dB ${s.hops}h`).join(" | ");
+  const seen = m.seen || [];
+  return el("span", { class: "chips" }, seen.map((s) => el("span", { class: "chip" },
+    s.rssi === null || s.rssi === undefined ? s.node : `${s.node} ${s.rssi}dBm ${(+s.snr).toFixed(1)}dB ${s.hops}h`)));
 }
+
+const ROLES = { 0: "?", 1: "client", 2: "repeater", 3: "room", 4: "sensor", 5: "gateway" };
+const dbm = (v) => (v === null || v === undefined ? "-" : `${v}dBm`);
+const db = (v) => (v === null || v === undefined ? "-" : `${(Math.round(v * 10) / 10 || 0).toFixed(1)}dB`);
+function ago(t) {
+  if (!t) return "-";
+  const s = Math.max(0, Date.now() / 1000 - t);
+  if (s < 90) return Math.round(s) + "s ago";
+  if (s < 5400) return Math.round(s / 60) + "m ago";
+  if (s < 172800) return Math.round(s / 3600) + "h ago";
+  return Math.round(s / 86400) + "d ago";
+}
+// Path hashes as "a1>b2>c3" (per-hop hash size from the packet).
+function pathText(p, size) {
+  if (!p) return "direct";
+  const w = 2 * (size || 1), hops = [];
+  for (let i = 0; i < p.length; i += w) hops.push(p.slice(i, i + w));
+  return hops.join(">");
+}
+// "A", "B" or "A+B": short form of which observers heard a node.
+function heardBy(n) { return n.seen.map((s) => s.observer).join(" + ") || "-"; }
 
 // ---------------------------------------------------------------- lists
 
@@ -77,6 +100,16 @@ async function renderList() {
       if (r.ident !== lastIdent) { list.append(el("div", { class: "meta", style: null }, "to " + r.ident)); lastIdent = r.ident; }
       list.append(rowBtn({ ident: r.ident, peer: r.peer_key }, r.peer || r.peer_key, `${r.peer_key} | ${r.n} msg ${when(r.last)}`));
     }
+  } else if (S.view === "mesh") {
+    const j = await api("/api/mesh?days=" + (S.days || 7)); S.mesh = j;
+    list.append(el("div", { class: "section" }, "HEARD NODES"));
+    list.append(rowBtn({ mesh: "all" }, "All nodes", `${j.nodes.length} in ${S.days || 7} days`));
+    list.append(rowBtn({ mesh: "diff" }, "Compare homes", "only A / only B / both"));
+    list.append(rowBtn({ mesh: "map" }, "Map", `${j.nodes.filter((n) => n.lat !== null).length} with a location`));
+    list.append(el("div", { class: "section" }, "BY LAST HEARD"));
+    if (!j.nodes.length) list.append(el("div", { class: "empty small" }, "No nodes yet. Turn on `log nodes on` on a home node."));
+    for (const n of j.nodes) list.append(rowBtn({ key: n.key }, n.name || n.key.slice(0, 12),
+      `${ROLES[n.role] || "?"} | ${heardBy(n)} | best ${dbm(n.best_rssi)} | ${ago(n.last_seen)}`));
   } else if (S.view === "nodes") {
     list.append(el("div", { class: "section" }, "HOME NODES"));
     for (const n of S.nodes) list.append(rowBtn({ node: n.name }, n.name, n.api ? "log + send API" : "log only"));
@@ -106,6 +139,7 @@ async function renderMain() {
   const main = $("main"); main.replaceChildren();
   const sel = S.sel;
   if (S.view === "nodes") return renderNodes(main, sel);
+  if (S.view === "mesh") return renderMesh(main, sel || { mesh: "all" });
   if (!sel) {
     main.append(el("div", { class: "empty" }, S.view === "search" ? "Type a search on the left." : "Pick a conversation."));
     $("title").textContent = "Home hub";
@@ -125,7 +159,7 @@ async function renderMain() {
     tl.append(el("div", { class: "msg box" + (m.type === "out" ? " out" : "") },
       el("div", { class: "meta" }, el("span", { class: "who" }, who), "  ", where, when(m.ts || m.received)),
       el("div", { class: "text" }, m.text),
-      el("div", { class: "meta" }, seenText(m))));
+      seenText(m)));
   }
   main.append(tl);
   tl.scrollTop = tl.scrollHeight;
@@ -192,6 +226,7 @@ async function renderNodes(main, sel) {
       el("dt", {}, "Last log POST"), el("dd", {}, st.last_post ? when(st.last_post) : "never"),
       el("dt", {}, "Posts"), el("dd", {}, `${st.posts || 0} (${st.events || 0} new, ${st.dups || 0} dup, ${st.rejected || 0} rejected)`),
       el("dt", {}, "GET /status"), el("dd", { class: cls }, poll),
+      el("dt", {}, "Push feed"), el("dd", { class: n.feed && n.feed.last_error ? "amber" : "" }, feedText(n.feed)),
       el("dt", {}, "Identities"), el("dd", {}, n.identities.join(", ") || "-"),
       el("dt", {}, "Channels"), el("dd", {}, n.channels.join(", ") || "-"));
     cards.append(el("div", { class: "card box" }, el("div", { class: "section" }, n.name.toUpperCase()), dl));
@@ -199,13 +234,162 @@ async function renderNodes(main, sel) {
   main.append(cards);
 }
 
+function feedText(f) {
+  if (!f) return "no seq numbers yet";
+  let t = `boot ${f.boot ?? "-"} seq ${f.last_seq}, ${f.gaps} gap(s), ${f.recovered} recovered, ${f.lost} lost`;
+  if (f.last_catchup) t += `, catch-up ${when(f.last_catchup)}`;
+  if (f.last_snapshot) t += `, node table ${when(f.last_snapshot)}`;
+  if (f.want_since !== null && f.want_since !== undefined) t += `, catch-up from ${f.want_since} pending`;
+  if (f.last_error) t += ` (${f.last_error})`;
+  return t;
+}
+
+// ---------------------------------------------------------------- heard nodes
+
+function sigCell(s) {
+  if (!s) return el("td", { class: "meta" }, "-");
+  return el("td", {}, `${dbm(s.best_rssi)} `, el("span", { class: "meta" }, `${db(s.best_snr)} ${s.hops ?? "-"}h`));
+}
+
+function nodeLink(n) {
+  return el("button", { class: "link", onclick: () => { S.sel = { key: n.key }; markCurrent(); renderMain(); } },
+    n.name || n.key.slice(0, 12));
+}
+
+async function renderMesh(main, sel) {
+  const j = S.mesh || await api("/api/mesh?days=" + (S.days || 7));
+  const obs = j.observers;
+  if (sel.key) return renderMeshNode(main, sel.key);
+  if (sel.mesh === "diff") return renderDiff(main, obs);
+  if (sel.mesh === "map") return renderMap(main, j);
+  $("title").textContent = "Heard nodes";
+  const days = el("select", { "aria-label": "Window", onchange: (e) => { S.days = +e.target.value; S.mesh = null; renderList().then(renderMain); } },
+    [1, 7, 30, 365].map((d) => el("option", { value: d, selected: (S.days || 7) === d }, `${d} day${d > 1 ? "s" : ""}`)));
+  const t = el("table", { class: "grid-t" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Node"), el("th", {}, "Role"), ...obs.map((o) => el("th", {}, o)),
+      el("th", {}, "Last heard"))));
+  const tb = el("tbody");
+  for (const n of j.nodes) {
+    const by = Object.fromEntries(n.seen.map((s) => [s.observer, s]));
+    tb.append(el("tr", {}, el("td", {}, nodeLink(n)), el("td", { class: "meta" }, ROLES[n.role] || "?"),
+      ...obs.map((o) => sigCell(by[o])), el("td", { class: "meta" }, ago(n.last_seen))));
+  }
+  t.append(tb);
+  main.append(el("div", { class: "toolbar" }, el("span", { class: "meta" }, `${j.nodes.length} nodes heard in`), days),
+    el("div", { class: "scroll" }, j.nodes.length ? t : el("div", { class: "empty" }, "No heard nodes in this window.")));
+}
+
+async function renderMeshNode(main, key) {
+  const n = await api("/api/mesh/node?key=" + encodeURIComponent(key));
+  $("title").textContent = n.name || key.slice(0, 12);
+  const head = el("dl", { class: "kv" },
+    el("dt", {}, "Key"), el("dd", {}, n.key),
+    el("dt", {}, "Role"), el("dd", {}, ROLES[n.role] || "?"),
+    el("dt", {}, "Signed"), el("dd", { class: n.sig_valid ? "acc" : "amber" }, n.sig_valid ? "yes" : "no (unsigned ADVERT)"),
+    el("dt", {}, "Location"), el("dd", {}, n.lat !== null ? `${n.lat.toFixed(5)}, ${n.lon.toFixed(5)}` : "-"),
+    el("dt", {}, "First / last"), el("dd", {}, `${when(n.first_seen)} / ${when(n.last_seen)}`));
+  const cards = el("div", { class: "cards" });
+  for (const s of n.seen) {
+    cards.append(el("div", { class: "card box" }, el("div", { class: "section" }, s.observer.toUpperCase()),
+      el("dl", { class: "kv" },
+        el("dt", {}, "Heard"), el("dd", {}, `${s.count}x, last ${ago(s.last_seen)}`),
+        el("dt", {}, "First"), el("dd", {}, when(s.first_seen)),
+        el("dt", {}, "Last signal"), el("dd", {}, s.via_lan ? "via LAN link" : `${dbm(s.last_rssi)} ${db(s.last_snr)}`),
+        el("dt", {}, "Best signal"), el("dd", { class: "acc" }, `${dbm(s.best_rssi)} ${db(s.best_snr)}`),
+        el("dt", {}, "Hops"), el("dd", {}, String(s.hops ?? "-")),
+        el("dt", {}, "Path"), el("dd", {}, pathText(s.path, s.path_hash_size)),
+        el("dt", {}, "Source"), el("dd", { class: "meta" }, s.source === "pull" ? "node table (pull)" : "push"))));
+  }
+  const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
+    ["When", "Home", "RSSI", "SNR", "Hops", "Path", "Via"].map((h) => el("th", {}, h)))));
+  const tb = el("tbody");
+  for (const h of n.history) {
+    tb.append(el("tr", {}, el("td", { class: "meta" }, when(h.received)), el("td", {}, h.observer),
+      el("td", {}, dbm(h.rssi)), el("td", {}, db(h.snr)), el("td", {}, String(h.hops ?? "-")),
+      el("td", {}, pathText(h.path, 1)), el("td", { class: "meta" }, h.via_lan ? "LAN" : h.source)));
+  }
+  t.append(tb);
+  main.append(el("div", { class: "scroll" }, el("div", { class: "card box" }, head), cards,
+    el("div", { class: "section" }, "HISTORY"), t));
+}
+
+async function renderDiff(main, obs) {
+  $("title").textContent = "Compare homes";
+  S.diffA = S.diffA || obs[0]; S.diffB = S.diffB || obs[1] || obs[0];
+  const pick = (v, set) => el("select", { "aria-label": "Home node", onchange: (e) => { set(e.target.value); renderMain(); } },
+    obs.map((o) => el("option", { value: o, selected: o === v }, o)));
+  const d = await api(`/api/mesh/diff?days=${S.days || 7}&a=${encodeURIComponent(S.diffA)}&b=${encodeURIComponent(S.diffB)}`);
+  const col = (title, rows, fn) => el("div", { class: "card box col" },
+    el("div", { class: "section" }, `${title} (${rows.length})`),
+    rows.length ? rows.map(fn) : el("div", { class: "empty small" }, "none"));
+  const one = (side) => (r) => el("div", { class: "drow" }, nodeLink(r),
+    el("span", { class: "meta" }, `${dbm(r[side].best_rssi)} ${r[side].hops ?? "-"}h ${ago(r[side].last_seen)}`));
+  const both = (r) => {
+    const better = r.delta === null ? "" : r.delta > 0 ? d.a : r.delta < 0 ? d.b : "equal";
+    return el("div", { class: "drow" }, nodeLink(r),
+      el("span", { class: "meta" }, `${d.a} ${dbm(r.a_side.best_rssi)} | ${d.b} ${dbm(r.b_side.best_rssi)}`),
+      r.delta === null ? null : el("span", { class: r.delta === 0 ? "meta" : "small acc" },
+        r.delta === 0 ? " equal" : ` ${better} +${Math.abs(r.delta)}dB`));
+  };
+  main.append(el("div", { class: "toolbar" }, pick(S.diffA, (v) => { S.diffA = v; }), el("span", { class: "meta" }, "vs"),
+    pick(S.diffB, (v) => { S.diffB = v; })),
+  el("div", { class: "diff scroll" }, col("Only " + d.a, d.only_a, one("a_side")),
+    col("Both", d.both, both), col("Only " + d.b, d.only_b, one("b_side"))));
+}
+
+// Plain plot of the nodes with a location: equirectangular, scaled to the
+// bounding box, no map tiles. Square pixel markers, no antialiasing.
+function renderMap(main, j) {
+  $("title").textContent = "Map";
+  const pts = j.nodes.filter((n) => n.lat !== null && n.lon !== null);
+  if (!pts.length) { main.append(el("div", { class: "empty" }, "No heard node has sent a location.")); return; }
+  const css = getComputedStyle(document.documentElement);
+  const C = (v) => css.getPropertyValue(v).trim();
+  const [a, b] = j.observers;
+  const color = (n) => {
+    const o = n.seen.map((s) => s.observer);
+    return o.includes(a) && o.includes(b) ? C("--accent") : o.includes(a) ? C("--amber") : C("--text");
+  };
+  const W = 640, H = 420, pad = 24;
+  const cv = el("canvas", { width: W, height: H, class: "map", "aria-label": "Plot of node locations" });
+  const g = cv.getContext("2d"); g.imageSmoothingEnabled = false;
+  let x0 = Math.min(...pts.map((p) => p.lon)), x1 = Math.max(...pts.map((p) => p.lon));
+  let y0 = Math.min(...pts.map((p) => p.lat)), y1 = Math.max(...pts.map((p) => p.lat));
+  const k = Math.cos(((y0 + y1) / 2) * Math.PI / 180);
+  const span = Math.max((x1 - x0) * k, y1 - y0, 0.01);
+  const sc = Math.min(W - 2 * pad, H - 2 * pad) / span;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const px = (p) => [Math.round(W / 2 + (p.lon - cx) * k * sc), Math.round(H / 2 - (p.lat - cy) * sc)];
+  g.fillStyle = C("--s1"); g.fillRect(0, 0, W, H);
+  g.fillStyle = C("--line");
+  for (let x = 0; x < W; x += 40) g.fillRect(x, 0, 1, H);
+  for (let y = 0; y < H; y += 40) g.fillRect(0, y, W, 1);
+  g.font = "12px 'Ark Pixel 12', monospace"; g.textBaseline = "top";
+  const hits = [];
+  for (const p of pts) {
+    const [x, y] = px(p);
+    g.fillStyle = color(p); g.fillRect(x - 3, y - 3, 6, 6);
+    g.fillStyle = C("--muted"); g.fillText(p.name || p.key.slice(0, 6), x + 6, y - 6);
+    hits.push([x, y, p]);
+  }
+  cv.addEventListener("click", (e) => {
+    const r = cv.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width, my = (e.clientY - r.top) * H / r.height;
+    const h = hits.find(([x, y]) => Math.abs(x - mx) < 8 && Math.abs(y - my) < 8);
+    if (h) { S.sel = { key: h[2].key }; markCurrent(); renderMain(); }
+  });
+  const km = (span * 111).toFixed(span * 111 < 10 ? 1 : 0);
+  main.append(el("div", { class: "toolbar meta" },
+    el("span", { class: "amber" }, `# only ${a}`), el("span", {}, `# only ${b || "-"}`), el("span", { class: "acc" }, "# both"),
+    `${pts.length} nodes, view about ${km} km across. Click a marker.`), el("div", { class: "scroll" }, cv));
+}
+
 // ---------------------------------------------------------------- keys
 
-function setView(v) { S.view = v; S.sel = null; renderList(); renderMain(); }
+function setView(v) { S.view = v; S.sel = null; S.mesh = null; renderList().then(renderMain); }
 
 document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
-  if (e.altKey && /^[1-4]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "nodes", "search"][+e.key - 1]); return; }
+  if (e.altKey && /^[1-5]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "mesh", "nodes", "search"][+e.key - 1]); return; }
   if (typing) { if (e.key === "Escape") document.activeElement.blur(); return; }
   if (e.key === "/") { e.preventDefault(); setView("search"); setTimeout(() => $("q") && $("q").focus(), 0); }
   else if (e.key === "c") { const c = $("compose"); if (c) { e.preventDefault(); c.focus(); } }

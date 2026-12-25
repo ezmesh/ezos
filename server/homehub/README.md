@@ -26,13 +26,63 @@ Memory use is about 30 MB.
   Items that are not valid events are counted as rejected but still get
   200, so one bad item cannot block the node's queue. A body that is not
   a JSON array gets 400, a wrong token 401.
-- The web UI lists channels, DMs per identity and peer, node status
-  (each node's `GET /status`, polled every minute) and a search over all
-  stored text. The compose box sends through a node's `POST /send` as
+- The web UI lists channels, DMs per identity and peer, heard nodes,
+  home node status (each node's `GET /status`, polled every minute) and
+  a search over all stored text. The compose box sends through a node's `POST /send` as
   one of the identities listed for that node. When the node refuses, the
   UI shows its answer, for example `403: channel not in api channels` or
   `429: rate limited`.
 - Messages older than `retention_days` are deleted every hour.
+- With `log nodes on`, home nodes also push the nodes they hear (see
+  [Heard nodes](#heard-nodes)).
+
+## Heard nodes
+
+![Heard nodes](docs/mesh-nodes.png)
+
+A home node with `log nodes on` pushes an entry for every ADVERT it
+accepts: on the first sighting of a node, then at most once every
+5 minutes per node unless its name, role or location changed. The hub
+keeps, for every node and every home node that heard it:
+
+- first and last time heard, how often, last and best RSSI / SNR, hops
+  and the path (repeater hashes) of the last ADVERT, and whether it came
+  over the LAN link instead of the radio,
+- a history of observations, kept for `node_history_days` (30).
+
+The Nodes tab (Alt+3) shows:
+
+- **All nodes**: one row per node with each home node's best signal side
+  by side.
+- **A node**: each home node's view of it side by side, then the history.
+- **Compare homes**: nodes only one home node hears, nodes both hear,
+  and for those the signal difference.
+- **Map**: nodes that sent a location, plotted on a plain grid (no map
+  tiles, nothing loaded from the internet). Click a marker for details.
+
+![Compare homes](docs/mesh-diff.png)
+
+Message views show which home nodes heard each message, each with its
+RSSI, SNR and hops.
+
+### Missed events
+
+Pushing is the normal path; the hub only pulls to catch up. Every
+pushed entry carries a sequence number and the node's boot counter. When
+the number jumps, entries were lost (the node's 32-entry queue overflowed
+while the hub was down) or skipped (the node holds back node entries
+while its queue is mostly full). The hub then asks the node, on its send
+API, for:
+
+- `GET /events?since=<last seq>`: the entries the node still has,
+  including ones already sent,
+- `GET /nodes`: the node's current node table, which fills in nodes
+  whose entries were skipped.
+
+It does the same when a node answers `GET /status` again after being
+unreachable, and every `pull_minutes` (15). Pulling needs `api_url` and
+the API token, like sending. The Homes tab shows per home node how many
+gaps were seen, how many entries were recovered and how many were gone.
 
 ## Install
 
@@ -75,7 +125,8 @@ cd ezos && git pull
 cd server/homehub && sudo sh install.sh
 ```
 
-The config, database and secrets are kept.
+The config, database and secrets are kept. A newer version adds its
+tables to the existing database when it starts; nothing is deleted.
 
 ## Connect a home node
 
@@ -91,7 +142,8 @@ log on
 ```
 
 `log dms on` logs DMs to the node itself and to all its extra
-identities. To send from the UI as well:
+identities. `log nodes on` logs the nodes it hears. To send from the UI,
+and for the hub to catch up after missing entries:
 
 ```
 ident add hubbot
@@ -119,7 +171,9 @@ See `homehub.example.ini`. The `[server]` keys:
 | `port` | `8080` | Listen port |
 | `db` | `homehub.db` | SQLite file |
 | `secrets_dir` | `secrets` | Token and password files |
-| `retention_days` | `365` | Delete messages older than this |
+| `retention_days` | `365` | Delete messages, and nodes not heard, older than this |
+| `node_history_days` | `30` | Delete node observations older than this |
+| `pull_minutes` | `15` | Ask each node for missed entries this often |
 | `allow` | private ranges | Client networks; others get 403 |
 
 Relative paths are relative to the config file.
@@ -144,7 +198,7 @@ from `lua/ezui/theme.lua`, stepped corners from `lua/ezui/dl.lua` (drawn
 by `/box.svg` as 9-slice images, no rounded corners or shadows), the 2 px
 accent focus ring, the pixel icons from `tools/icons/pixel_icons.json`,
 and the Ark Pixel 12 font (SIL OFL 1.1, license in `static/`; subset to
-Latin). Keys: Alt+1 to Alt+4 switch views, `/` search, `j`/`k` move in
+Latin). Keys: Alt+1 to Alt+5 switch views, `/` search, `j`/`k` move in
 the list, `c` compose, Enter send.
 
 ## Tests
