@@ -1,0 +1,3 @@
+Welcome to the ezOS simulator.
+
+This file lives in tools/sim/data/sd/notes and shows up as /sd/notes/welcome.txt.
