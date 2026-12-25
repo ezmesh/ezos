@@ -7,6 +7,7 @@
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h>
 #include "log.h"
+#include "tls_trust.h"
 #include <esp_heap_caps.h>
 #include <string.h>
 #include <stdlib.h>
@@ -284,8 +285,9 @@ void fetch_streaming(const Request& req,
         if (isHttps) {
             LOG("hc", "new WiFiClientSecure...");
             auto* s = new WiFiClientSecure();
-            LOG("hc", "setInsecure...");
-            s->setInsecure();
+            // Chain to a bundled public root + hostname match; see
+            // tls_trust.h for why validity dates are not checked.
+            tls_trust::verify_server(*s);
             client = s;
         } else {
             client = new WiFiClient();
@@ -300,7 +302,11 @@ void fetch_streaming(const Request& req,
                           host, port, (unsigned)timeout);
             if (!client->connect(host, port)) {
                 LOG("hc", "connect FAILED");
-                setError(resp, "connect failed");
+                // NetworkClientSecure::lastError() needs mbedtls_strerror,
+                // which this mbedtls build does not provide, so a refused
+                // certificate and a network failure share one message.
+                setError(resp, isHttps ? "connect failed (network or certificate)"
+                                       : "connect failed");
                 goto cleanup;
             }
 

@@ -2,6 +2,7 @@
 
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
+#include "../util/tls_trust.h"
 #include <Preferences.h>
 
 #include <ctime>
@@ -56,9 +57,7 @@ void worker(void*) {
         err = "no memory";
     } else {
         NetworkClientSecure client;
-        // Public, unauthenticated data; a tampered forecast is the worst
-        // case, so the certificate is not pinned.
-        client.setInsecure();
+        tls_trust::verify_server(client);
         HTTPClient http;
         http.setTimeout(15000);
         if (!http.begin(client, url)) {

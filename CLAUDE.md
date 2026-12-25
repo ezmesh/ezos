@@ -1569,8 +1569,21 @@ chip descriptor with the `region_protected` OS hook cleared
 (`writeProtectedRegion` in `ota_bindings.cpp`). Don't use the ROM
 `esp_rom_spiflash_*` routines for this: they erase with interrupts off
 on both cores and trip the interrupt watchdog.
-Trust flows from the signature, not TLS -- `setInsecure()` is used and
-SHA-256 is re-checked against the manifest while writing.
+Trust flows from the signature: SHA-256 is re-checked against the
+manifest while writing. TLS adds transport authenticity on top: every
+HTTPS client (`ez.http`, pull OTA, package downloads, home node OTA and
+feeds) calls `tls_trust::verify_server()` (`src/util/tls_trust.h`),
+which attaches ESP-IDF's full x509 bundle (Mozilla roots) and checks
+chain + hostname. Validity dates are not checked (`MBEDTLS_HAVE_TIME_DATE`
+is off) because the clock is often unset at boot. Self-signed / LAN
+HTTPS is refused; LAN endpoints use plain http.
+
+Rollback confirm: `verifyRollbackLater()` returns true, so a new image
+stays `pending_verify` until `services/ota_confirm` calls
+`ez.ota.mark_valid()` -- once `boot.lua` has started services AND
+`screen.lua` has flushed a frame with the Desktop at the stack root.
+A reset before that rolls back. `ez.ota.image_state()` reads the
+otadata state.
 
 Download robustness (`pullFullTask` in `ota_bindings.cpp`):
 - The body read uses `Request.idle_timeout_ms` (30 s without a byte),

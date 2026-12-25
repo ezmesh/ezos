@@ -2,6 +2,7 @@
 
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
+#include "../util/tls_trust.h"
 #include <Preferences.h>
 #include <Ed25519.h>
 #include <esp_ota_ops.h>
@@ -79,9 +80,9 @@ bool validChannel(const String& c) { return c == "main" || c == "test"; }
 // release redirect to the asset host.
 bool fetchSmall(const String& url, uint8_t* buf, size_t cap, size_t& len, String& err) {
     NetworkClientSecure client;
-    // Trust comes from the Ed25519 manifest signature and the SHA-256 in
-    // it, not from TLS, so the server certificate is not checked.
-    client.setInsecure();
+    // The Ed25519 manifest signature and its SHA-256 hashes decide what
+    // gets installed; the certificate check adds transport authenticity.
+    tls_trust::verify_server(client);
     HTTPClient http;
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     http.setTimeout(15000);
@@ -219,7 +220,7 @@ bool download(const Manifest& m, String& err) {
         }
         if (!homecfg::wifiConnected()) { err = "wifi down"; continue; }
         NetworkClientSecure client;
-        client.setInsecure();
+        tls_trust::verify_server(client);
         HTTPClient http;
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
         http.setTimeout(15000);

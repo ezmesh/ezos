@@ -103,8 +103,9 @@ extern Keyboard* keyboard;
 
 // The Arduino core marks a PENDING_VERIFY image valid during startup
 // unless this returns true, which would make every update permanent
-// before it has run. Returning true leaves the decision to boot.lua,
-// which calls ez.ota.mark_valid() once the UI is up; an image that
+// before it has run. Returning true leaves the decision to
+// services.ota_confirm, which calls ez.ota.mark_valid() after the first
+// Desktop frame; an image that
 // resets before then is rolled back by the bootloader.
 extern "C" bool verifyRollbackLater() { return true; }
 
@@ -952,13 +953,46 @@ LUA_FUNCTION(l_ota_pending_partition) {
     return 1;
 }
 
+// @lua ez.ota.image_state() -> string|nil
+// @brief Rollback state of the running image as stored in otadata
+// @description
+// One of "new", "pending_verify", "valid", "invalid", "aborted" or
+// "undefined". "pending_verify" means the image was just installed and
+// will be rolled back on the next reset unless ez.ota.mark_valid() is
+// called first; services.ota_confirm does that after the first Desktop
+// frame. "undefined" is normal for an image flashed over USB.
+// @return State string, or nil if the state could not be read
+// @example
+// print(ez.ota.image_state())  -- "valid"
+// @end
+LUA_FUNCTION(l_ota_image_state) {
+    esp_ota_img_states_t st;
+    const esp_partition_t* run = esp_ota_get_running_partition();
+    if (!run || esp_ota_get_state_partition(run, &st) != ESP_OK) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const char* name = "undefined";
+    switch (st) {
+        case ESP_OTA_IMG_NEW:            name = "new"; break;
+        case ESP_OTA_IMG_PENDING_VERIFY: name = "pending_verify"; break;
+        case ESP_OTA_IMG_VALID:          name = "valid"; break;
+        case ESP_OTA_IMG_INVALID:        name = "invalid"; break;
+        case ESP_OTA_IMG_ABORTED:        name = "aborted"; break;
+        default:                         break;
+    }
+    lua_pushstring(L, name);
+    return 1;
+}
+
 // @lua ez.ota.mark_valid() -> boolean
 // @brief Confirm the running image is healthy (cancels auto-rollback)
 // @description
 // After a successful OTA, the new image boots in the "pending verify"
 // state. If the bootloader sees too many crash-reboot cycles before
-// the app calls this, it auto-reverts to the previous slot. boot.lua
-// should call this once the UI has come up and looks sane.
+// the app calls this, it auto-reverts to the previous slot.
+// services.ota_confirm calls it once services are up and the Desktop
+// has flushed its first frame.
 //
 // Calling this on an image that's already marked valid is a no-op.
 // @return true on success, false if the partition manager rejected the call
@@ -1002,10 +1036,10 @@ LUA_FUNCTION(l_ota_rollback_and_reboot) {
 // release, verifies the Ed25519 signature against the embedded
 // kOtaSigningPubkey via ez.crypto.ed25519_verify, and only then passes
 // the manifest's full_z_* / full_* fields down to apply_full_url. We
-// re-check both hashes while streaming so a swapped-out asset still gets
-// rejected even though we drop full TLS cert validation (setInsecure --
-// cert pinning would double the flash budget for no extra security on
-// top of the signature).
+// re-check both hashes while streaming so a swapped-out asset is
+// rejected. http_client also verifies the server certificate against the
+// bundled public roots (util/tls_trust.h), which adds transport
+// authenticity; the signature remains what decides an install.
 //
 // Runs the download on a one-shot FreeRTOS task pinned to Core 0 so the
 // UI loop on Core 1 stays responsive. Progress is reported through the
@@ -2220,6 +2254,7 @@ void registerBindings(lua_State* L) {
         {"running_partition",  l_ota_running_partition},
         {"pending_partition",  l_ota_pending_partition},
         {"mark_valid",         l_ota_mark_valid},
+        {"image_state",        l_ota_image_state},
         {"version_floor",      l_ota_version_floor},
         {"rollback_and_reboot", l_ota_rollback_and_reboot},
         {"confirm_system_write", l_ota_confirm_system_write},

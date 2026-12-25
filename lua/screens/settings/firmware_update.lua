@@ -2,8 +2,9 @@
 -- GitHub Releases, verify its Ed25519 signature against the embedded
 -- ez.ota.signing_pubkey(), and stream firmware-full.bin.zz (the zlib-
 -- compressed bootloader + partition table + app) into the inactive OTA
--- partition via ez.ota.apply_full_url, which inflates while downloading. Authenticity comes entirely from the
--- signature -- TLS is opportunistic (setInsecure).
+-- partition via ez.ota.apply_full_url, which inflates while downloading.
+-- The signature decides what gets installed; TLS (certificates checked
+-- against the bundled public roots) adds transport authenticity.
 --
 -- Flow:
 --   on_enter: fetch manifest.json + manifest.json.sig, verify, compare
