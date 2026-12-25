@@ -60,12 +60,11 @@ function RemoteWifi:on_exit()
 end
 
 local function heading(text)
-    return ui.padding({ 10, 8, 4, 8 }, ui.text_widget(text, { color = "ACCENT", font = "ark12" }))
+    return ui.section(text)
 end
 
 local function note(text)
-    return ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    return ui.setting_help(text)
 end
 
 local function status_line(st)
@@ -81,13 +80,12 @@ function RemoteWifi:build(state)
     local st = state.status
     local c = {}
 
-    c[#c + 1] = ui.padding({ 4, 6, 2, 6 },
-        ui.toggle("Remote control over Wi-Fi", st.enabled, {
-            on_change = function(val)
-                local ok, err = rw.set_enabled(val)
-                self:_refresh({ message = (not ok) and ("Not started: " .. tostring(err)) or nil })
-            end,
-        }))
+    c[#c + 1] = ui.setting_row(ui.toggle("Remote control over Wi-Fi", st.enabled, {
+        on_change = function(val)
+            local ok, err = rw.set_enabled(val)
+            self:_refresh({ message = (not ok) and ("Not started: " .. tostring(err)) or nil })
+        end,
+    }))
     local status = status_line(st)
     if status then c[#c + 1] = note(status) end
     if state.message then c[#c + 1] = note(state.message) end
@@ -97,16 +95,15 @@ function RemoteWifi:build(state)
 
     local sel = 2
     for i, m in ipairs(rw.IDLE_CHOICES) do if m == state.idle then sel = i end end
-    c[#c + 1] = ui.padding({ 2, 6, 2, 6 }, ui.text_widget("Turn off when idle for", { font = "ark12" }))
-    c[#c + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.dropdown(IDLE_LABELS, {
-            value = sel,
-            on_change = function(idx)
-                local m = rw.IDLE_CHOICES[idx] or 30
-                rw.set_idle_minutes(m)
-                self:_refresh({ message = st.enabled and "Applies the next time it is turned on" or nil })
-            end,
-        }))
+    c[#c + 1] = ui.setting_status("Turn off when idle for", "TEXT")
+    c[#c + 1] = ui.setting_row(ui.dropdown(IDLE_LABELS, {
+        value = sel,
+        on_change = function(idx)
+            local m = rw.IDLE_CHOICES[idx] or 30
+            rw.set_idle_minutes(m)
+            self:_refresh({ message = st.enabled and "Applies the next time it is turned on" or nil })
+        end,
+    }))
 
     c[#c + 1] = heading("Pairing")
     if st.pairing then

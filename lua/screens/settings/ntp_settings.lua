@@ -109,31 +109,22 @@ function NTP:build(state)
     local content = {}
 
     -- Section: enable
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Time sync over Wi-Fi", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Time sync over Wi-Fi")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.toggle("Use NTP", state.enabled, {
-            on_change = function(v)
-                state.enabled = v
-                ntp.set_enabled(v)
-                self:_apply()
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Use NTP", state.enabled, {
+        on_change = function(v)
+            state.enabled = v
+            ntp.set_enabled(v)
+            self:_apply()
+        end,
+    }))
     local status = status_line()
     if status then
-        content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-            ui.text_widget(status,
-                { font = "ark10", color = "TEXT_MUTED", wrap = true })
-        )
+        content[#content + 1] = ui.setting_help(status)
     end
 
     -- Section: presets
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Source", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Source")
 
     for _, p in ipairs(ntp.PRESETS) do
         local selected = state.preset_id == p.id
@@ -153,29 +144,24 @@ function NTP:build(state)
         })
     end
 
-    content[#content + 1] = ui.padding({ 6, 8, 8, 8 },
-        ui.text_widget(
-            "All servers run SNTP on UDP/123. The device polls them " ..
-            "in the background; the system clock updates the moment " ..
-            "the first response lands.",
-            { font = "ark10", color = "TEXT_MUTED", wrap = true })
-    )
+    content[#content + 1] = ui.setting_help(
+        "All servers run SNTP on UDP/123. The device polls them " ..
+        "in the background; the system clock updates the moment " ..
+        "the first response lands.")
 
     -- Section: manual sync
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.button("Sync now", {
-            disabled = not state.enabled,
-            on_press = function()
-                -- Restarting the client kicks an immediate poll
-                -- rather than waiting for the next interval. No-op
-                -- when the toggle is off so the button can't run a
-                -- service the user just disabled.
-                if state.enabled then
-                    ntp.start_if_enabled()
-                end
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.button("Sync now", {
+        disabled = not state.enabled,
+        on_press = function()
+            -- Restarting the client kicks an immediate poll
+            -- rather than waiting for the next interval. No-op
+            -- when the toggle is off so the button can't run a
+            -- service the user just disabled.
+            if state.enabled then
+                ntp.start_if_enabled()
+            end
+        end,
+    }), { gap = 6 })
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Internet time", { back = true }),
