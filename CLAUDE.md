@@ -2621,7 +2621,7 @@ are later phases of #206.
   file (`ez.compression.inflate` cap), 256 entries, paths
   `[A-Za-z0-9_.-]` segments, max 4 deep, no `..`/hidden segments.
 - Manifest: `id` (`[a-z0-9_]`, <= 12 chars so `pk_<id>` NVS keys fit
-  15), `name` / `summary` (printable ASCII, rejected otherwise),
+  15; `inbox` and `store` are reserved, they name service directories), `name` / `summary` (printable ASCII, rejected otherwise),
   `version` (semver), `api`, optional `min_firmware`, `category`
   (menu tab id; unknown -> Apps), `entry` (listed `.lua` returning a
   screen def), `icon` (pixel icon name, see `ICON_ALIAS`), `permissions`
@@ -2634,7 +2634,7 @@ are later phases of #206.
   512 KB (or `opts.location = "sd"`). The stored `manifest.json` /
   `manifest.sig` are kept byte for byte for later re-export.
 - Registry: `/fs/pkg/index.json` (file, not NVS), written via
-  `.tmp` + rename. Bus `packages/changed` on install/uninstall.
+  `.tmp` + rename. Records failing a shape check on load are dropped. Bus `packages/changed` on install/uninstall.
 - Trust: store key `kStoreSigningPubkey` (`src/store_pubkey.cpp`,
   Lua `ez.crypto.store_pubkey()`, fallback copy
   `M.STORE_PUBKEY_HEX` in `services/packages.lua`; a separate keypair
