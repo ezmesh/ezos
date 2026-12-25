@@ -10,9 +10,10 @@ work even with no SD card and no network.
 Every page of this manual is a row in the Help app's main list, under
 "Manual (firmware)", in reading order: Getting started, Key bindings,
 Messages, Contacts, Mesh basics, Maps, Sharing, Settings, Accessibility,
-then the apps and tools (Calculator, Clock, Weather, Reader, Navigate
-to a point, Live location, SOS, Contact QR, Meshtastic, Relay filter,
-Repeater, Radio monitor and more). Press Back
+then the apps and tools (Files, Paint, Calculator, Clock, Weather,
+Reader, Notifications, Network, Navigate to a point, Live location,
+SOS, Contact QR, Meshtastic, Relay filter, Repeater, Diagnostics,
+Radio monitor and more). Press Back
 (the back-arrow key) to return to that list, then pick a row with Enter.
 
 ## More documentation

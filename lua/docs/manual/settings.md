@@ -36,7 +36,7 @@ changes survive reboots.
 Three different things are called a lock:
 
 - Key lock (Shift+Alt+L / Shift+Alt+U) ignores keys and touch until
-  you unlock it. No code. See Input lock.
+  you unlock it. No code. See Key lock.
 - Screen lock (Settings > Screen lock) asks for a PIN or passphrase
   before the screen comes back after the screensaver.
 - Identity passphrase (Settings > Identity passphrase) encrypts your

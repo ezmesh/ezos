@@ -10,9 +10,9 @@ listed in each app's section.
 | Arrows / ball   | Navigate menus and lists                |
 | Enter           | Select / confirm                        |
 | Backspace       | Go back (the back-arrow key)            |
-| Shift+Alt+L     | Lock all input (see Input lock)         |
+| Shift+Alt+L     | Key lock: ignore keys and touch (see Key lock) |
 | Shift+Alt+U     | Unlock input                            |
-| Shift+Alt+K     | Lock session (PIN / passphrase, if set) |
+| Shift+Alt+K     | Screen lock now (PIN / passphrase, if set) |
 | Shift+Alt+A     | Open Settings > Accessibility           |
 | Shift+Alt+O     | Open the on-screen action palette (turn it on in Settings > Accessibility) |
 | Shift+Alt+Q     | Open quick settings (Q on the Desktop)  |

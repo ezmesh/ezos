@@ -1,6 +1,6 @@
-# Input lock
+# Key lock
 
-The input lock blocks the keyboard and the touchscreen so a T-Deck
+The key lock (input lock) blocks the keyboard and the touchscreen so a T-Deck
 stowed in a pocket or bag can't fire random keypresses or stray
 touches. Mesh, GPS, and other background services keep running --
 this is purely an input gate, not a sleep or standby mode.
