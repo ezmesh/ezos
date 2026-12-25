@@ -85,6 +85,18 @@ local LARGE_MONO_SUBS = {
     ["\u{2014}"] = "-", ["\u{2019}"] = "'", ["\u{00D7}"] = "x",
     ["\u{2039}"] = "<", ["\u{203A}"] = ">",
 }
+--- Join inline metadata parts with " | ", skipping nil and empty parts:
+--- dl.meta("Repeater", "5 min ago", nil) -> "Repeater | 5 min ago".
+--- @function meta(...)
+function dl.meta(...)
+    local out = {}
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        if v ~= nil and v ~= "" then out[#out + 1] = tostring(v) end
+    end
+    return table.concat(out, " | ")
+end
+
 --- Mono text.
 --- @function mono_text(s)
 function dl.mono_text(s)

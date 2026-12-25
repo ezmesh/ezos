@@ -280,7 +280,8 @@ node_mod.register("net_node_row", {
     end,
 })
 
-local DOT = " \u{00B7} "
+-- Inline metadata separator, same as dl.meta().
+local DOT = " | "
 
 -- One section: accent mono label with its count, then the node rows or
 -- a muted "None heard yet" line.

@@ -15,7 +15,7 @@ function Clock:build(state)
         rows[#rows + 1] = ui.list_item({ title = title, subtitle = subtitle, on_press = fn })
     end
     for _, tab in ipairs({ "Timers", "Stopwatch", "Alarms" }) do
-        item((state.tab == tab and "> " or "") .. tab, nil,
+        item(tab, state.tab == tab and "Showing" or nil,
             function() self:set_state({ tab = tab, error = "" }) end)
     end
     if state.error ~= "" then rows[#rows + 1] = ui.text_widget(state.error, { wrap = true, color = "RED" }) end

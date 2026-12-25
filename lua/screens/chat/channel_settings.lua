@@ -6,9 +6,10 @@ local ui            = require("ezui")
 local screen_mod    = require("ezui.screen")
 local channels_svc  = require("services.channels")
 
-local ChannelSettings = { title = "Channel" }
+local ChannelSettings = { title = "Channel settings" }
 
-local HISTORY_LABELS = { "None", "50",  "200", "500", "1000" }
+local HISTORY_LABELS = { "Keep no messages", "Keep last 50 messages", "Keep last 200 messages",
+    "Keep last 500 messages", "Keep last 1000 messages" }
 local HISTORY_VALUES = { 0,      50,    200,   500,   1000 }
 
 local NOTIFY_LABELS  = { "All messages", "Mentions only", "None" }

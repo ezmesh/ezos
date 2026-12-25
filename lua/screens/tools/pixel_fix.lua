@@ -7,7 +7,7 @@ local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 local game_hints = require("ezui.game_hints")
 
-local PixelFix = { title = "Pixel Fix", fullscreen = true,
+local PixelFix = { title = "Pixel fix", fullscreen = true,
     -- update() counts frames to cycle patterns, so keep the loop running.
     continuous = true }
 
