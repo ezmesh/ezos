@@ -12,3 +12,6 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Wno-sign-compare -O1 -fsanitize=address,un
     "$here/test_identity_store.cpp" "$root/src/mesh/identity.cpp" \
     "$root/tools/tests/history/ez_crypto_openssl.cpp" -lcrypto -o "$out"
 "$out"
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/tools/fuzz/shims" -I"$root/src" "$here/test_node_table.cpp" -o "$out.nodes"
+"$out.nodes"

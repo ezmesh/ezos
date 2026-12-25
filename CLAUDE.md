@@ -1984,10 +1984,14 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
 - Never act on ADVERT fields from `mesh/packet`. Use
   `mesh/node_discovered` / `ez.mesh.get_nodes()` and require
   `sig_valid == true` before changing persistent state (contact renames,
-  DM retroactive decrypt). Unsigned ADVERTs still create nodes
-  (`sig_valid = false`) but cannot rewrite a node whose pubkey is known
-  and signed, or swap its pubkey. `sigValid` is not persisted by the
-  Node Store, so restored nodes read false until they re-advertise.
+  DM retroactive decrypt). The node table (`src/mesh/node_table.h`) is
+  keyed on the full pubkey, never the 1-byte path hash. Unsigned ADVERTs
+  still create nodes (`sig_valid = false`) but cannot change a signed
+  entry and, when the table is full, displace only unsigned entries. A
+  signed ADVERT for a known signed key is accepted only with a newer
+  timestamp, so recorded ADVERTs cannot roll a node back. Forged ADVERTs
+  are not repeated, and only the 32 signed app-data bytes are parsed.
+  `sigValid` is persisted by the Node Store (flags bit 2).
 - Subscriber inventory: `mesh/packet` -> `services.direct_messages`,
   `services.mesh_req`, `screens/tools/packet_sniffer`.
   `mesh/node_discovered` -> `services.contacts` (gated on `sig_valid`),
@@ -2200,7 +2204,9 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   [advertTimestamp:4 LE][lastSeenUnix:4 LE]
   [pubKey:32 if flags&0x01]
   [lat:f32 LE][lon:f32 LE if flags&0x02]
-  [name:nameLen]`. Flags: bit 0 = `hasPublicKey`, bit 1 = `hasLocation`.
+  [name:nameLen]`. Flags: bit 0 = `hasPublicKey`, bit 1 = `hasLocation`,
+  bit 2 = `sigValid` (ignored by older firmware, so no version bump).
+  Signed entries are kept ahead of unsigned ones when truncating.
 - Caps: 128 entries on SD, 64 on NVS. On overflow at save time,
   oldest-by-`lastSeen` (local millis() observation time) entries are
   evicted from the *written* set (the in-memory vector is left
