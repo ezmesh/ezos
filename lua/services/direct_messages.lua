@@ -151,6 +151,16 @@ local PENDING_SWEEP_MS    = 5 * 60 * 1000        -- prune every 5 minutes
 local conversations = {}   -- { [pub_key_hex] = { messages... } }
 local unread = {}           -- { [pub_key_hex] = count }
 local secret_cache = {}     -- { [pub_key_hex] = { secret, key } }
+local secret_cache_n = 0
+-- Bounds on state a non-contact can create: cached shared secrets and
+-- open conversations. Contacts are never dropped by these caps.
+local SECRET_CACHE_MAX = 96
+local MAX_STRANGER_CONVS = 32
+-- Contact lookup that ignores hex case (conversation keys are upper case).
+local function is_contact_key(k)
+    return contacts_svc.is_contact(k) or contacts_svc.is_contact(k:upper())
+        or contacts_svc.is_contact(k:lower())
+end
 -- Return-path cache, populated when we decrypt a PATH_RETURN from a
 -- peer. Lets us send subsequent DMs as ROUTE_DIRECT instead of FLOOD,
 -- which cuts airtime significantly on multi-hop meshes. In-memory only:
@@ -220,8 +230,17 @@ local function get_enc_key(pub_key_hex)
     local secret = async_x25519_shared_secret(pub_key)
     if not secret then return nil end
 
+    if secret_cache_n >= SECRET_CACHE_MAX then
+        for k in pairs(secret_cache) do
+            if not is_contact_key(k) then
+                secret_cache[k] = nil
+                secret_cache_n = secret_cache_n - 1
+            end
+        end
+    end
     local result = { secret = secret, key = secret:sub(1, 16) }
     secret_cache[pub_key_hex] = result
+    secret_cache_n = secret_cache_n + 1
     return result
 end
 
@@ -545,9 +564,28 @@ classify_inbound_protocol = function(msg)
     end
 end
 
+-- Drop the least recently active non-contact conversations so at most
+-- MAX_STRANGER_CONVS - 1 remain, making room for one more.
+local function trim_stranger_conversations()
+    local strangers = {}
+    for k, h in pairs(conversations) do
+        if not is_contact_key(k) then
+            local last = h[#h]
+            strangers[#strangers + 1] = { k = k, t = last and last.timestamp or 0 }
+        end
+    end
+    if #strangers < MAX_STRANGER_CONVS then return end
+    table.sort(strangers, function(a, b) return a.t < b.t end)
+    for i = 1, #strangers - MAX_STRANGER_CONVS + 1 do
+        conversations[strangers[i].k] = nil
+        unread[strangers[i].k] = nil
+    end
+end
+
 store_message = function(pub_key_hex, msg)
     if not msg.is_self then chat_ascii.message(msg) end
     if not conversations[pub_key_hex] then
+        if not is_contact_key(pub_key_hex) then trim_stranger_conversations() end
         conversations[pub_key_hex] = {}
     end
     local h = conversations[pub_key_hex]

@@ -85,6 +85,9 @@ public:
     // prevents a wrapped device from exposing the plaintext key to
     // Lua-side callers.
     bool getPrivateKeyForWrap(uint8_t* out) const;
+    // True when privateKey (rweather 32-byte seed in a 64-byte slot)
+    // derives publicKey.
+    static bool keypairMatches(const uint8_t* privateKey, const uint8_t* publicKey);
     // Derive a 32-byte purpose-bound key from the private key with
     // HKDF-SHA256 (empty salt, `info` as the context label). The private
     // key itself never leaves this class; callers get only the derived

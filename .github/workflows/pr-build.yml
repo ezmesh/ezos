@@ -119,6 +119,7 @@ jobs:
           tools/bin/lua32 tools/tests/atomic_file.lua
           tools/bin/lua32 tools/tests/text_input_back.lua
           tools/bin/lua32 tools/tests/fullscreen_back.lua
+          tools/bin/lua32 tools/tests/dm_replay.lua
 
       - name: Test encrypted history format and tier merge
         run: |
@@ -127,6 +128,11 @@ jobs:
 
       - name: Test on-air timestamp source
         run: sh tools/tests/wire_clock/run.sh
+
+      - name: Test identity key storage and node table rules
+        run: |
+          sudo apt-get install -y libssl-dev >/dev/null
+          sh tools/tests/identity/run.sh
 
       - name: Test mesh relay policy and home-node protocols
         run: |

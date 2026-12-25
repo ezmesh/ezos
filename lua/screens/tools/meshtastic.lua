@@ -127,7 +127,10 @@ function Screen:build(state)
     for i = #messages, math.max(1, #messages - SHOWN_MESSAGES + 1), -1 do
         local m = messages[i]
         local sub = m.channel
-        if m.dm then sub = m.pki and "Direct (PKI)" or "Direct (channel key)" end
+        if m.dm then
+            sub = m.pki and "Direct (PKI)"
+                or (m.unverified and "Direct (channel key, sender unverified)" or "Direct (channel key)")
+        end
         if m.status == "delivered" then
             sub = sub .. " | delivered"
         elseif m.status == "rejected" then
@@ -150,6 +153,7 @@ function Screen:build(state)
     for i = 1, math.min(#nodes, SHOWN_NODES) do
         local n = nodes[i]
         local sub = "!" .. n.id
+        if n.key_mismatch then sub = sub .. " | KEY CHANGED" end
         local sig = signal(n)
         if sig ~= "" then sub = sub .. " | " .. sig end
         if n.lat and n.lon then sub = sub .. string.format(" | %.4f, %.4f", n.lat, n.lon) end

@@ -12,6 +12,11 @@ void putHdr(uint8_t* p, uint8_t type) {
     p[3] = type;
 }
 
+// Zero key material in a way the compiler cannot drop as a dead store.
+void secureWipe(void* p, size_t n) {
+    for (volatile uint8_t* q = static_cast<uint8_t*>(p); n--; ) *q++ = 0;
+}
+
 bool hdrOk(const uint8_t* p, uint8_t type) {
     return p[0] == kMagic0 && p[1] == kMagic1 && p[2] == kVersion && p[3] == type;
 }
@@ -72,8 +77,8 @@ bool deriveKeys(const Crypto& c, const uint8_t shared[32], const uint8_t hostPub
         memcpy(out.c2s, h, 16);
         memcpy(out.s2c, h + 16, 16);
     }
-    memset(buf, 0, sizeof(buf));
-    memset(h, 0, sizeof(h));
+    secureWipe(buf, sizeof(buf));
+    secureWipe(h, sizeof(h));
     return ok;
 }
 
