@@ -1667,6 +1667,10 @@ static const luaL_Reg audio_funcs[] = {
     {nullptr, nullptr}
 };
 
+// @bus audio/recording_stopped
+// @brief Posted when a recording ended on its own, not via stop_record()
+// @payload string: "overflow" (5-minute cap) or "write_error" (SD write failed)
+
 // Register the audio module
 void registerAudioModule(lua_State* L) {
     lua_register_module(L, "audio", audio_funcs);
@@ -1677,7 +1681,7 @@ void registerAudioModule(lua_State* L) {
     ezos::mic::power_down();
 
     // The capture task self-terminates when it hits the 5-minute
-    // safety cap; it can't finalise the WAV / I2S itself without
+    // safety cap or an SD write fails; it can't finalise the WAV / I2S itself without
     // racing the Lua main loop. It posts "audio/recording_overflow"
     // instead, and we handle the teardown here on the main loop --
     // same code path the user-facing stop_record() takes, so both
@@ -1686,14 +1690,15 @@ void registerAudioModule(lua_State* L) {
     // leave is_recording() pinned at true and the WAV header
     // un-patched until reboot.
     MessageBus::instance().subscribeCpp("audio/recording_overflow",
-        [](lua_State*, const std::string&) {
+        [](lua_State*, const std::string& reason) {
             if (!g_record_session) return;
             uint32_t bytes = 0;
             ezos::mic::stop_recording(g_record_session, &bytes);
             g_record_session = nullptr;
             // Post a second event so any Lua screen showing a
             // "Recording... N s" indicator can refresh its UI.
-            MessageBus::instance().post("audio/recording_stopped", "overflow");
+            MessageBus::instance().post("audio/recording_stopped",
+                reason == "write_error" ? "write_error" : "overflow");
         });
 
     Serial.println("[LuaRuntime] Registered ez.audio");

@@ -38,7 +38,6 @@ int MessageBus::subscribe(lua_State* L, const char* topic, int callbackRef) {
     sub.active = true;
 
     _luaSubscriptions[id] = sub;
-    _cachedState = L;
 
     LOG("MessageBus", "Lua subscribe id=%d topic=%s", id, topic);
     return id;
@@ -152,7 +151,6 @@ void MessageBus::process(lua_State* L) {
             toProcess.push_back(std::move(_messageQueue.front()));
             _messageQueue.pop_front();
         }
-        _cachedState = L;
     }
 
     if (toProcess.empty()) return;

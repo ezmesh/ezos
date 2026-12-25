@@ -19,14 +19,16 @@
 local charset = {}
 
 -- Codepoint -> ASCII replacement for typographic characters peers and
--- phone keyboards commonly insert.
+-- phone keyboards commonly insert. This is the one mapping table: other
+-- modules (util.chat_ascii, What's New, notifications, screens) call
+-- charset.display() / charset.ascii() instead of keeping their own.
 local MAP = {
     [0x00A0] = " ",   -- no-break space
     [0x00AB] = "<<", [0x00BB] = ">>",
     [0x00B7] = "|",   -- middle dot
     [0x2010] = "-", [0x2011] = "-", [0x2012] = "-",
     [0x2013] = "-",   -- en dash
-    [0x2014] = "-",   -- em dash
+    [0x2014] = "--",  -- em dash
     [0x2015] = "-",
     [0x2018] = "'", [0x2019] = "'", [0x201A] = "'", [0x201B] = "'",
     [0x201C] = '"', [0x201D] = '"', [0x201E] = '"', [0x201F] = '"',

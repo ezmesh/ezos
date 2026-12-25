@@ -294,7 +294,7 @@ function Screen:build(state)
     local info_line
     if state.mode == MODE_HOST then
         if state.running then
-            info_line = string.format("SSID '%s' · IP %s · %d client(s)",
+            info_line = string.format("SSID '%s' | IP %s | %d client(s)",
                 TEST_SSID, state.info or "-", state.clients or 0)
         else
             info_line = string.format("Will host SSID '%s'", TEST_SSID)
@@ -302,7 +302,7 @@ function Screen:build(state)
     else
         if state.running then
             local rssi = ez.wifi.is_connected() and ez.wifi.get_rssi() or 0
-            info_line = string.format("%s · %s · %d dBm",
+            info_line = string.format("%s | %s | %d dBm",
                 state.status or "?", state.info or "-", rssi or 0)
         else
             info_line = string.format("Will join SSID '%s'", TEST_SSID)
@@ -317,7 +317,7 @@ function Screen:build(state)
             and string.format("%d ms", state.last_rtt)
             or "--"
         local lost = math.max(0, state.sent - state.received)
-        stats = string.format("%d rx · last %s · avg %s · lost %d",
+        stats = string.format("%d rx | last %s | avg %s | lost %d",
             state.received, last_str, avg_str, lost)
     else
         stats = string.format("UDP echo :%d", TEST_PORT)

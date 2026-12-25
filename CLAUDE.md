@@ -170,12 +170,16 @@ just makes the text harder to read.
 
 **Commit descriptions are a partial exception.** They appear on-device in
 the What's New screen (`lua/screens/settings/whats_new.lua`), which runs
-them through `ascii_safe()`. That helper maps the common typographic
-characters (em-dash, en-dash, ellipsis, curly quotes, bullet, middle dot)
-to ASCII and keeps emoji that have a glyph (see "Emoji" below) -- but any
-other non-ASCII byte (e.g. `→`, accented letters) is silently
-**stripped**, not boxed. Prefer ASCII in commit subjects so on-device
+them through `util.charset.display()`. That helper maps the common
+typographic characters (em-dash, en-dash, ellipsis, curly quotes, bullet,
+middle dot, arrows) to ASCII and keeps emoji that have a glyph (see
+"Emoji" below) -- but any other non-ASCII character (e.g. accented
+letters) becomes `?`. Prefer ASCII in commit subjects so on-device
 changelog entries don't lose characters.
+
+`util.charset` is the one display sanitiser: `display(s)` (keeps drawable
+emoji) and `ascii(s)` (pure ASCII). `util.chat_ascii.text` and the screen
+helpers call it rather than keeping their own mapping tables.
 
 Every on-device font is a 1-bit bitmap (no antialiasing). Word fonts are
 Ark Pixel 10/12/16 proportional (`ark10`/`ark12`/`ark16`; the legacy
@@ -576,7 +580,11 @@ battery, so without it every boot is a cold start.
 
 In-memory toast queue. Bus topic `notifications/changed` fires on every
 change; `ezui/screen.lua` subscribes once and renders the most recent as
-a toast.
+a toast. Alt+Enter or a tap on the toast runs its action (`screen.activate_toast`,
+refused while the lockscreen is up); a tap on a toast without one
+dismisses it. Other keys dismiss it, except letters, Backspace and Enter
+while a text field is in edit mode or the screen sets `text_entry`, so a
+toast arriving mid-typing stays up until it expires.
 
 Public API:
 - `notifications.post(opts)` -- `{ title, body?, source?, sticky?,
@@ -1151,7 +1159,7 @@ custom views) need the `is_top` part of `blocked()`.
 - Drawing kit `lua/ezui/dl.lua`: stepped-corner boxes (`dl.box`,
   `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), `dl.dim` backdrop,
   pixel icons, battery/bars/hops/node tile/badge/counter/keycap, and the
-  top bar / hint bar. Nothing is antialiased. Alpha (`ez.display.fill_rect_alpha`) is used only for things drawn once per change: `dl.dim` backdrops, `dl.shadow`, translucent `dl.box(..., alpha)` toasts and Desktop cards, and the Desktop's see-through top and hint bars (`glass = true`, `dl.vfade`). `dl.vgrad` draws the primary button's accent gradient. Every
+  top bar / hint bar. Nothing is antialiased. Alpha (`ez.display.fill_rect_alpha`) is used only for things drawn once per change: `dl.dim` backdrops, `dl.shadow`, translucent `dl.box(..., alpha)` toasts and Desktop cards, and the Desktop's see-through top and hint bars (`glass = true`, `dl.vfade`). A scroll with more content below fades its bottom 10 px into the background (unless the focused row sits there) and draws a 3 px scrollbar. `dl.vgrad` draws the primary button's accent gradient. Every
   ezui widget draws through it; the global status bar is the design top
   bar (node name on the root screen, back chevron + title elsewhere), so
   `ui.title_bar` only renders when given `right` text. A single-line
@@ -1163,6 +1171,16 @@ custom views) need the `is_top` part of `blocked()`.
   need, show `ui.empty_state{icon, title, body}` (pin `h` inside a
   scroll, or `grow = 1` as a direct child), never "?" placeholders or a
   blank frame. A def without `build()` renders "Nothing to show".
+- Text and `list_item` rows run their strings through
+  `util.charset.ascii` (cached per value), so peer names and map labels
+  reach the bitmap fonts as printable ASCII. Screens drawing with
+  `d.draw_text` directly must still sanitise themselves.
+- One-of-N choices: a dropdown whose option labels name the setting
+  ("Send every 5 min") for short lists, or `ui.list_item{radio = bool}`
+  rows when each option needs a description. Multi-select uses toggles.
+  No "Select to cycle" rows or `[x]` text checkboxes.
+- `screen.push` / `pop` call `touch_input.reset_gesture()`: a finger that
+  went down on one screen never completes as a tap on the next.
 - Pixel icons: 16x16 1-bit (plus a 24x24 set for the Desktop dock tiles:
   `lua/ezui/pixel_icons24.lua` from `tools/icons/pixel_icons24.json`, same
   generator; draw with `dl.icon24(d, name, x, y, color)` or
@@ -1464,8 +1482,11 @@ harness), pairing with `--pair`, host key `~/.config/ezremote/key.json`
 
 libFuzzer + ASan/UBSan harnesses build the pure parsing code on the host:
 `mesh/packet.cpp`, `mesh/advert_data.cpp`, `mesh/node_store_codec.cpp`,
-`remote/request_parser.h`, `util/rle.cpp`, `util/emoji_text.cpp`, and the `ez.crypto`,
-`ez.compression` and JSON bindings inside the real Lua VM. Code that a
+`mesh/datagram.cpp`, `mesh/meshtastic_wire.cpp`, `remote/request_parser.h`,
+`remote/wifi_proto.*`, `util/rle.cpp`, `util/emoji_text.cpp`, and the
+`ez.crypto`, `ez.compression` and JSON bindings inside the real Lua VM
+(one `tools/fuzz/fuzz_<target>.cpp` each; seeds come from
+`tools/fuzz/generate_seeds.py`). Code that a
 harness covers must stay free of hardware headers; when adding a parser,
 put it in its own file like those. `make -C tools/fuzz && tools/fuzz/run.sh 60`
 runs everything; CI (`.github/workflows/fuzz.yml`) does the same on PRs that
@@ -1503,7 +1524,9 @@ Built today: `timer_bindings.cpp` (`ez.system.set_timer` / `set_interval`
 / `cancel_timer`, `defer()`, `processLuaTimers`), `bus_bindings.cpp`,
 `prefs_bindings.cpp` (`ez.storage.*_pref*`), `mesh_codec_bindings.cpp`
 (`ez.mesh.req_*` / `resp_*` / `caps_*`), `companion_bindings.cpp`,
-`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`. The
+`crypto_bindings.cpp`, `compression_bindings.cpp`, `json_codec.cpp`,
+`spam_bindings.cpp`, plus `lua_protect.cpp`, `mesh/datagram.cpp`,
+`mesh/companion_proto.cpp` and `remote/lua_result_json.cpp`. The
 rest of `system`, `storage` and `mesh`, and every binding that needs a
 display, radio or filesystem, is only reachable from
 `tools/remote/tests/` on a device.
@@ -2655,7 +2678,7 @@ are later phases of #206.
   file (`ez.compression.inflate` cap), 256 entries, paths
   `[A-Za-z0-9_.-]` segments, max 4 deep, no `..`/hidden segments.
 - Manifest: `id` (`[a-z0-9_]`, <= 12 chars so `pk_<id>` NVS keys fit
-  15), `name` / `summary` (printable ASCII, rejected otherwise),
+  15; `inbox` and `store` are reserved, they name service directories), `name` / `summary` (printable ASCII, rejected otherwise),
   `version` (semver), `api`, optional `min_firmware`, `category`
   (menu tab id; unknown -> Apps), `entry` (listed `.lua` returning a
   screen def), `icon` (pixel icon name, see `ICON_ALIAS`), `permissions`
@@ -2668,7 +2691,7 @@ are later phases of #206.
   512 KB (or `opts.location = "sd"`). The stored `manifest.json` /
   `manifest.sig` are kept byte for byte for later re-export.
 - Registry: `/fs/pkg/index.json` (file, not NVS), written via
-  `.tmp` + rename. Bus `packages/changed` on install/uninstall.
+  `.tmp` + rename. Records failing a shape check on load are dropped. Bus `packages/changed` on install/uninstall.
 - Trust: store key `kStoreSigningPubkey` (`src/store_pubkey.cpp`,
   Lua `ez.crypto.store_pubkey()`, fallback copy
   `M.STORE_PUBKEY_HEX` in `services/packages.lua`; a separate keypair

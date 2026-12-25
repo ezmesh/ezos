@@ -346,22 +346,26 @@ function WiFi:build(state)
             }))
     end
 
-    -- Idle power-off (services.wifi_power): Enter cycles the choices.
+    -- Idle power-off (services.wifi_power): a dropdown like the other
+    -- one-of-N settings, with the explanation as help text below.
     local wp = require("services.wifi_power")
-    content[#content + 1] = ui.list_item({
-        title    = "Turn off when idle",
-        subtitle = wp.label(wp.minutes()) ..
-            " -- WiFi off allows light sleep; it reconnects when needed",
-        icon     = "power",
-        on_press = function()
-            local cur, nxt = wp.minutes(), wp.CHOICES[1]
-            for i, v in ipairs(wp.CHOICES) do
-                if v == cur then nxt = wp.CHOICES[i % #wp.CHOICES + 1] end
-            end
-            wp.set_minutes(nxt)
+    local idle_labels, idle_cur = {}, 1
+    for i, v in ipairs(wp.CHOICES) do
+        idle_labels[i] = v <= 0 and "Never turn off when idle"
+            or ("Turn off after " .. wp.label(v) .. " idle")
+        if v == wp.minutes() then idle_cur = i end
+    end
+    content[#content + 1] = ui.padding({ 4, 6, 2, 6 }, ui.dropdown(idle_labels, {
+        value = idle_cur,
+        on_change = function(idx)
+            wp.set_minutes(wp.CHOICES[idx])
             self:set_state({})
         end,
-    })
+    }))
+    content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
+        ui.text_widget("WiFi off allows light sleep; it reconnects when needed.", {
+            color = "MUTED", font = "ark10", wrap = true,
+        }))
 
     content[#content + 1] = ui.section_label("Networks",
         state.networks and { count = #state.networks } or nil)

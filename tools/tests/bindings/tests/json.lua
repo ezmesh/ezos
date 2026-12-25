@@ -30,6 +30,14 @@ t.test("decodes into the matching Lua types", function()
     t.eq(math.type(dec("7.5")), "float")
 end)
 
+t.test("integers beyond 32 bits decode as floats instead of wrapping", function()
+    t.eq(math.type(dec("2147483647")), "integer")
+    local big = dec("4294967296")
+    t.eq(math.type(big), "float")
+    t.ok(big > 4.29e9, "no wrap to a small or negative value")
+    t.ok(dec("-4294967296") < -4.29e9)
+end)
+
 t.test("round trip of a settings-like table", function()
     local value = { name = "node", list = { 1, 2, 3 }, on = true, sub = { depth = { 2 } } }
     t.eq(dec(enc(value)), value)

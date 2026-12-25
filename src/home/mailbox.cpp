@@ -314,6 +314,7 @@ bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t c
         auto entries = g_store.list();
         size_t o = 3;
         uint8_t n = 0;
+        size_t skipped = 0;
         uint32_t now = nowUnix();
         uint8_t raw[ezmbox::kMaxRaw];
         for (const auto& e : entries) {
@@ -321,7 +322,11 @@ bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t c
             uint32_t at = 0;
             size_t len = g_store.read(e.id, raw, sizeof(raw), &at);
             if (len == 0) continue;
-            if (o + kCollectEntryHdr + len > cap) break;
+            // An entry too large for this reply (a long DM over the mesh)
+            // is skipped rather than ending the scan, so newer entries
+            // behind it are still delivered. It stays stored and counts
+            // in `remaining`; the LAN transport can carry it.
+            if (o + kCollectEntryHdr + len > cap) { skipped++; continue; }
             body[o] = (uint8_t)(e.id >> 24);
             body[o + 1] = (uint8_t)(e.id >> 16);
             body[o + 2] = (uint8_t)(e.id >> 8);
@@ -337,9 +342,9 @@ bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t c
         body[1] = (uint8_t)(remaining >> 8);
         body[2] = n;
         bodyLen = o;
-        // An entry too large for this transport (the mesh) is reported so
-        // the client can fall back to the LAN.
-        status = (n == 0 && !entries.empty()) ? ezadmin::kStErr : ezadmin::kStOk;
+        // When only entries too large for this transport (the mesh) are
+        // left, report it so the client can fall back to the LAN.
+        status = (n == 0 && skipped > 0) ? ezadmin::kStErr : ezadmin::kStOk;
         if (status == ezadmin::kStErr) text("stored message too large for the mesh; use the LAN");
         return true;
     }

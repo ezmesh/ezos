@@ -137,14 +137,16 @@ struct BufferedSink {
     size_t   bodyLen;
     size_t   cap;
     size_t   maxBody;
+    bool     overflow;   // body exceeded maxBody; the read was aborted
 };
 
 static bool bufferedOnChunk(void* user, const uint8_t* chunk, size_t n) {
     BufferedSink* s = (BufferedSink*)user;
+    // A body larger than maxBody is an error, not a shorter success:
+    // callers parse the buffer as the complete response.
     if (s->bodyLen + n > s->maxBody) {
-        size_t fit = s->maxBody - s->bodyLen;
-        if (fit == 0) return false;
-        n = fit;
+        s->overflow = true;
+        return false;
     }
     if (s->bodyLen + n > s->cap) {
         size_t newCap = s->cap == 0 ? 4096 : s->cap;
@@ -592,9 +594,14 @@ cleanup:
 void fetch_buffered(const Request& req, size_t max_body,
                     BufferedResult& out) {
     out = BufferedResult{};
-    BufferedSink sink = {nullptr, 0, 0, max_body};
+    BufferedSink sink = {nullptr, 0, 0, max_body, false};
     fetch_streaming(req, /*on_headers*/ nullptr, bufferedOnChunk,
                     &sink, out.response);
+    if (sink.overflow) {
+        out.response.ok = false;
+        snprintf(out.response.error, sizeof(out.response.error),
+                 "response larger than %u bytes", (unsigned)max_body);
+    }
     out.body = sink.body;
     out.body_len = sink.bodyLen;
     if (out.body && out.body_len < (out.body == nullptr ? 0 : sink.cap)) {

@@ -84,6 +84,12 @@ local function is_int(n)
     return type(n) == "number" and n == math.floor(n)
 end
 
+-- Ids that name directories the package service itself keeps under an
+-- install root (/fs/pkg/store, /sd/pkg/inbox). Installing or
+-- uninstalling a package with one of these ids would replace or delete
+-- that directory.
+M.RESERVED_IDS = { inbox = true, store = true }
+
 --- Validate a decoded manifest table. Returns true or (false, reason).
 --- The reason strings are ASCII so they can be shown on-device as is.
 --- @function validate_manifest(m)
@@ -91,6 +97,9 @@ function M.validate_manifest(m)
     if type(m) ~= "table" then return false, "manifest is not an object" end
     if type(m.id) ~= "string" or not m.id:match("^[a-z0-9_]+$") or #m.id > 12 then
         return false, "id must be 1-12 chars of a-z 0-9 _"
+    end
+    if M.RESERVED_IDS[m.id] then
+        return false, "id '" .. m.id .. "' is reserved"
     end
     if not is_printable_ascii(m.name) or #m.name == 0 or #m.name > 32 then
         return false, "name must be 1-32 printable ASCII chars"

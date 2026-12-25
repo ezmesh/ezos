@@ -78,7 +78,9 @@ void worker(void*) {
                         continue;
                     }
                     if (len + n > kJsonMax) { err = "too large"; break; }
-                    len += s->read((uint8_t*)buf + len, n);
+                    int got = s->read((uint8_t*)buf + len, n);
+                    if (got < 0) { err = "read error"; break; }
+                    len += (size_t)got;
                     last = millis();
                 }
             }

@@ -105,7 +105,9 @@ bool fetchSmall(const String& url, uint8_t* buf, size_t cap, size_t& len, String
             continue;
         }
         if (len + n > cap) { err = "too large"; http.end(); return false; }
-        len += s->read(buf + len, n);
+        int got = s->read(buf + len, n);
+        if (got < 0) { err = "read error"; http.end(); return false; }
+        len += (size_t)got;
         last = millis();
     }
     http.end();
