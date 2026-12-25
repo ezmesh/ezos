@@ -29,43 +29,33 @@ function TriggerWords:build(state)
 
     local content = {}
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget(
-            "Comma-separated list. A channel message on a " ..
-            "'Mentions only' channel that contains any of these " ..
-            "words (case-insensitive) rings through as if it " ..
-            "mentioned you.",
-            { wrap = true, color = "MUTED", font = "ark10" })
-    )
+    content[#content + 1] = ui.setting_help(
+        "Comma-separated list. A channel message on a " ..
+        "'Mentions only' channel that contains any of these " ..
+        "words (case-insensitive) rings through as if it " ..
+        "mentioned you.")
 
     content[#content + 1] = ui.section_label("Words")
-    content[#content + 1] = ui.padding({ 0, 8, 6, 8 },
-        ui.text_input({
-            value = state.text or "",
-            placeholder = "e.g. alert, storm, dog",
-            on_change = function(val)
-                state.text = val
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.text_input({
+        value = state.text or "",
+        placeholder = "e.g. alert, storm, dog",
+        on_change = function(val)
+            state.text = val
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 6, 8, 4, 8 },
-        ui.button("Save", {
-            primary = true,
-            on_press = function()
-                notifications.set_trigger_words(state.text or "")
-                local screen = require("ezui.screen")
-                screen.pop()
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.button("Save", {
+        primary = true,
+        on_press = function()
+            notifications.set_trigger_words(state.text or "")
+            local screen = require("ezui.screen")
+            screen.pop()
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 4, 8, 8, 8 },
-        ui.text_widget(
-            "Leave empty to disable. Your node name is always a " ..
-            "trigger and doesn't need to be listed here.",
-            { wrap = true, color = "MUTED", font = "ark10" })
-    )
+    content[#content + 1] = ui.setting_help(
+        "Leave empty to disable. Your node name is always a " ..
+        "trigger and doesn't need to be listed here.")
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content))
     items[#items + 1] = ui.hint_bar({ { "enter", "edit" }, { "back", "back" } })
