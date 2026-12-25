@@ -47,6 +47,7 @@ local ROOTS = { fs = "/fs/pkg", sd = "/sd/pkg" }
 
 local registry      -- cached { [id] = record }, loaded on first use
 local searcher_installed = false
+local file_hashes  -- defined below; used by install_file
 
 -- ---------------------------------------------------------------------
 -- Filesystem helpers
@@ -323,6 +324,7 @@ function M.install_file(path, opts)
         api = m.api, min_firmware = m.min_firmware, category = m.category,
         icon = m.icon, entry = m.entry, permissions = m.permissions,
         location = loc, signed = info.trust == "signed",
+        files = file_hashes(m),
         source = opts.source or (info.trust == "signed" and "store" or "sideload"),
         installed_at = ez.system.get_time_unix and ez.system.get_time_unix() or 0,
     }
@@ -384,6 +386,26 @@ end
 -- Loader
 -- ---------------------------------------------------------------------
 
+-- path -> lowercase sha256 hex for every file in a manifest.
+file_hashes = function(m)
+    local out = {}
+    for _, f in ipairs(m.files or {}) do out[f.path] = f.sha256:lower() end
+    return out
+end
+
+-- Expected sha256 of a file in an installed package. The registry lives
+-- on internal flash, so a copy made at install time is what an SD-side
+-- file is checked against; records from before that fall back to the
+-- installed manifest.json.
+local function expected_hash(rec, rel)
+    if rec.files then return rec.files[rel] end
+    local raw = ez.storage.read_file(M.install_dir(rec) .. "/" .. ezpkg.MANIFEST)
+    if not raw then return nil end
+    local ok, m = pcall(ez.storage.json_decode, raw)
+    if not ok or type(m) ~= "table" then return nil end
+    return file_hashes(m)[rel]
+end
+
 --- Why a package cannot be launched right now, or nil.
 --- @function launch_problem(rec)
 function M.launch_problem(rec)
@@ -413,6 +435,13 @@ local function searcher(modname)
     end
     local src = ez.storage.read_file(path)
     if not src then return "\n\tcannot read '" .. path .. "'" end
+    -- Re-check the file against its install-time hash on every load: an
+    -- SD card can be edited elsewhere after the package was installed.
+    local want = expected_hash(rec, rel)
+    local got = ez.crypto.bytes_to_hex(ez.crypto.sha256(src)):lower()
+    if not want or got ~= want then
+        error("package '" .. id .. "' file " .. rel .. " was modified since install; reinstall it")
+    end
     local chunk, err = load(src, "@" .. path, "t")
     if not chunk then error("error loading module '" .. modname .. "':\n\t" .. err) end
     return chunk, path
