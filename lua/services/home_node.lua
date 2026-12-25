@@ -223,19 +223,18 @@ local function handle_info(buf, ip)
         local prev = discovered[info.pub_hex]
         if not prev or (ip and not prev.ip) then discovered[info.pub_hex] = info end
     end
-    -- Learn a new LAN address of one of our nodes.
+    -- INFO_RESP is unauthenticated: a new address for one of our nodes is
+    -- only a candidate, tried when the stored one stops answering. It is
+    -- stored once a sealed RESP from it decrypts (handle_resp).
     local n = find(info.pub_hex)
-    if n and ip and n.ip ~= ip then
-        n.ip = ip
-        save_nodes()
-    end
+    if n and ip and n.ip ~= ip then n.alt_ip = ip end
 end
 
 local function pending_key(node_pub, counter)
     return node_pub:sub(1, 4) .. string.pack("<I8", counter)
 end
 
-local function handle_resp(buf)
+local function handle_resp(buf, ip)
     if #buf < 52 then return end
     local my = ez.mesh.get_public_key()
     if not my or buf:sub(5, 12) ~= my:sub(1, 8) then return end
@@ -245,6 +244,14 @@ local function handle_resp(buf)
     local plain = ez.crypto.aes_gcm_decrypt(p.key, buf:sub(25, 36), buf:sub(37), buf:sub(1, 24))
     if not plain or #plain < 1 then return end
     pending[pk] = nil
+    -- An authenticated answer: adopt the address it came from.
+    if ip then
+        local n = find(hex(p.node_pub))
+        if n and n.ip ~= ip then
+            n.ip, n.alt_ip = ip, nil
+            save_nodes()
+        end
+    end
     local status, body = plain:byte(1), plain:sub(2)
     if status == M.ST_REPLAY and #body == 8 and not p.resynced then
         -- Our counter for this node is behind its record; retry once above it.
@@ -260,7 +267,7 @@ on_frame = function(buf, ip)
     if #buf < 4 or buf:sub(1, 3) ~= MAGIC then return end
     local t = buf:byte(4)
     if t == T_INFO_RESP then handle_info(buf, ip)
-    elseif t == T_RESP then handle_resp(buf) end
+    elseif t == T_RESP then handle_resp(buf, ip) end
 end
 
 local function poll()
@@ -281,6 +288,14 @@ local function poll()
         pending[k] = nil
         if p.tries > 0 then
             p.tries = p.tries - 1
+            M._send(p)
+        elseif p.ip and not p.fallback then
+            -- The stored address stopped answering: try the address the
+            -- node last announced (if any), then the mesh.
+            p.fallback = true
+            local n = find(hex(p.node_pub))
+            p.ip = n and n.alt_ip ~= p.ip and n.alt_ip or nil
+            p.tries = p.ip and 1 or 0
             M._send(p)
         else
             p.cb(nil, "no answer from the home node")
@@ -393,10 +408,15 @@ function M.probe(ip, cb)
     end)
 end
 
---- Same 6-digit code the node shows on its OLED.
---- @function confirm_code(node_pub)
-function M.confirm_code(node_pub)
-    local h = ez.crypto.sha256("ezhome-pair-v1" .. node_pub .. ez.mesh.get_public_key())
+--- Same 6-digit code the node shows on its OLED for the pairing attempt
+--- in `info` (see pair_step), or nil before the node sent its nonce.
+--- Code = SHA-256("ezhome-pair-v2" || node pub || our pub || node nonce ||
+--- our nonce), first 4 bytes big-endian mod 10^6.
+--- @function confirm_code(info)
+function M.confirm_code(info)
+    if not info or not info.pair_nn or not info.pair_nc then return nil end
+    local h = ez.crypto.sha256("ezhome-pair-v2" .. info.pub .. ez.mesh.get_public_key()
+        .. info.pair_nn .. info.pair_nc)
     -- Big-endian u32 of the first 4 bytes mod 10^6, reduced per byte:
     -- Lua integers are 32-bit here, so unpacking ">I4" would go negative
     -- whenever the top bit is set and give a different code than the node.
@@ -422,8 +442,9 @@ function M.pair_step(info, cb)
         cb("error", "too many home nodes paired"); return
     end
     local target = existing or { pub = info.pub, pub_hex = info.pub_hex, ip = info.ip, name = info.name }
-    send_request("pair", function(status, body)
+    local function on_reply(status, body)
         if status == M.ST_OK then
+            info.pair_nc, info.pair_nn = nil, nil
             body = ascii(body)
             target.role = role_from(body) or target.role
             if info.ip then target.ip = info.ip end
@@ -433,11 +454,33 @@ function M.pair_step(info, cb)
             cb("paired", body)
             M.sync_contacts(nil, target)
         elseif status == M.ST_PENDING then
-            cb("pending", body)
+            local nn = body:match("^n (%x+)$")
+            if nn then
+                -- Step 2: the node sent its nonce; reveal ours.
+                info.pair_nn = unhex(nn)
+                send_request("pair r " .. hex(info.pair_nc), on_reply, target, true)
+                return
+            end
+            cb("pending", ascii(body))
         else
+            -- The node dropped the attempt (expired, wrong reveal): the
+            -- next step starts over with a new nonce.
+            info.pair_nc, info.pair_nn = nil, nil
             cb("error", ascii(body))
         end
-    end, target, true)
+    end
+    -- Commit-then-reveal (src/home/admin_proto.h): we commit to a nonce
+    -- before the node picks its own, then reveal it.
+    if not info.pair_nc then
+        info.pair_nc = ez.crypto.random_bytes(16)
+        info.pair_nn = nil
+    end
+    if info.pair_nn then
+        send_request("pair r " .. hex(info.pair_nc), on_reply, target, true)
+    else
+        local commit = ez.crypto.sha256("ezhome-pair-c1" .. info.pair_nc)
+        send_request("pair c " .. hex(commit), on_reply, target, true)
+    end
 end
 
 --- Forget one node locally (and ask it to unpair when `remote`; the
