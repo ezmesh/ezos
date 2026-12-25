@@ -1308,6 +1308,8 @@ node.register("empty_state", {
     measure = function(n, max_w, max_h)
         -- Fill the offered height, but never more than the content area:
         -- inside ui.scroll the offer is effectively unbounded.
+        -- n.h pins the height so callers can stack actions below it.
+        if n.h then return max_w, math.min(n.h, max_h or n.h) end
         local cap = 240 - theme.M.TOP_H - theme.M.HINT_H
         return max_w, math.max(90, math.min(max_h or 90, cap))
     end,

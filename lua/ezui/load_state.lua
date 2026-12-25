@@ -70,8 +70,9 @@ end
 --- `opts` fields: kind, title, body (one line, truncated), icon (pixel
 --- icon name), actions (list of { label, on_press, variant }). Loading
 --- shows a spinner with the title; error and empty show the shared
---- empty_state tile followed by the action buttons, so the user always
---- has somewhere to go.
+--- empty_state tile followed by the actions as focusable rows (in a
+--- scroll, so they fit at any text size), so the user always has
+--- somewhere to go.
 --- @param opts table
 --- @return table node
 --- @function view(opts)
@@ -85,27 +86,20 @@ function M.view(opts)
         node.grow = 1
         return node
     end
+    -- Fixed-height tile plus actions as list rows inside a scroll, so the
+    -- actions stay on a 320x240 screen in Large text with the hint bar up.
     local items = {
         ui.empty_state({
+            h     = 96,
             icon  = opts.icon or (opts.kind == "error" and "info" or "search"),
             title = opts.title or (opts.kind == "error" and "Could not load" or "Nothing here"),
             body  = opts.body,
         }),
     }
-    if opts.actions and #opts.actions > 0 then
-        local row = { ui.spacer({ grow = 1 }) }
-        for i, a in ipairs(opts.actions) do
-            row[#row + 1] = ui.button(a.label, {
-                variant = a.variant or (i == 1 and "primary" or nil),
-                on_press = a.on_press,
-            })
-        end
-        row[#row + 1] = ui.spacer({ grow = 1 })
-        items[#items + 1] = ui.padding({ 4, 8, 8, 8 }, ui.hbox({ gap = 8 }, row))
+    for _, a in ipairs(opts.actions or {}) do
+        items[#items + 1] = ui.list_item({ title = a.label, on_press = a.on_press })
     end
-    local node = ui.vbox({ gap = 0 }, items)
-    node.grow = 1
-    return node
+    return ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, items))
 end
 
 return M
