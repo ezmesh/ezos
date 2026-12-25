@@ -895,7 +895,17 @@ local list_item_handler = {
         end
 
         local rx = x + w - 8
-        if n.on_press and not n.no_chevron and not disabled then
+        if n.radio ~= nil then
+            -- One-of-N row: a radio mark replaces the chevron. Ring in
+            -- CONTROL (accent when on), filled dot when this is the pick.
+            local cx, cy = rx - 6, y + h // 2
+            local on = n.radio == true
+            local ring = on and dl.c("ACCENT") or (theme.color("CONTROL") or dl.c("MUTED"))
+            d.draw_circle(cx, cy, 6, ring)
+            d.draw_circle(cx, cy, 5, ring)
+            if on then d.fill_circle(cx, cy, 3, dl.c("ACCENT")) end
+            rx = rx - 18
+        elseif n.on_press and not n.no_chevron and not disabled then
             dl.chevron(d, rx - 4, y + h // 2 - 2, focused and dl.c("ACCENT") or dl.c("MUTED"))
             rx = rx - 12
         end
@@ -929,7 +939,8 @@ local list_item_handler = {
         if n.subtitle and not compact then
             theme.set_font("ark10")
             local sub = n.subtitle
-            local sub_avail = x + w - 8 - lx
+            -- Keep clear of the radio mark; otherwise run to the edge.
+            local sub_avail = (n.radio ~= nil and x + w - 26 or x + w - 8) - lx
             if theme.text_width(sub) > sub_avail then
                 sub = text_util.truncate(sub, sub_avail)
             end
@@ -1418,6 +1429,8 @@ function W.dropdown(options, props)
 end
 
 --- Construct a focusable row with title, subtitle, icon and on_press.
+--- Set `radio = true|false` for one option of a one-of-N list with
+--- descriptions: the row then draws a radio mark instead of a chevron.
 --- @param props Row options; disabled prevents activation
 --- @return Node table
 --- @function list_item(props)
