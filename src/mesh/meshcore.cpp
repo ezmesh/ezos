@@ -295,6 +295,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     }
 
     uint8_t payloadType = packet.getPayloadType();
+    _rxFromLan = fromLan;
 
     // If Lua callback is registered, let it handle the packet first
     bool luaHandled = false;
@@ -482,7 +483,9 @@ void MeshCore::handleAdvertPacket(const MeshPacket& packet, const RxMetadata& me
     }
 
     // Update node info with role, ADVERT timestamp, and location
-    updateNode(pathHash, name, pubKey, meta, packet.hopCount(), role, timestamp, hasLocation, latitude, longitude, sigValid);
+    const NodeInfo* node = updateNode(pathHash, name, pubKey, meta, packet.hopCount(), role, timestamp,
+                                      hasLocation, latitude, longitude, sigValid);
+    if (node && _onAdvert) _onAdvert(*node, packet, meta, _rxFromLan);
 }
 
 void MeshCore::handleTextPacket(const MeshPacket& packet, const RxMetadata& meta) {
@@ -706,7 +709,7 @@ void MeshCore::scheduleRawRebroadcast(const uint8_t* data, size_t len) {
 // Node Management
 // =============================================================================
 
-void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
+const NodeInfo* MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* publicKey,
                           const RxMetadata& meta, uint8_t hops, uint8_t role,
                           uint32_t advertTimestamp, bool hasLocation,
                           float latitude, float longitude, bool sigValid) {
@@ -739,12 +742,13 @@ void MeshCore::updateNode(uint8_t pathHash, const char* name, const uint8_t* pub
     nodetable::Outcome out = nodetable::apply(_nodes, a, kInMemoryCap);
     if (out.result == nodetable::Result::Ignored) {
         MESH_LOG("ADVERT for %02X ignored (unsigned or not newer than stored)\n", pathHash);
-        return;
+        return nullptr;
     }
     if (out.changed) markDirty(out.identityChanged);
     if (_onNode && out.node) {
         _onNode(*out.node);
     }
+    return out.node;
 }
 
 NodeInfo* MeshCore::findNodeByHash(uint8_t hash) {
