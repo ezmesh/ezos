@@ -117,8 +117,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         assert(back.open(g_rec + 2, n - 2, g_plain, plainLen));
         assert(plainLen == take && memcmp(g_plain, data, take) == 0);
     }
-    if (size >= 32) {
-        uint32_t code = confirmCode(kC, data, data + size - 32);
+    if (size >= 64) {
+        uint32_t code = confirmCode(kC, data, data + size - 32, data + 16, data + 32);
         assert(code < 1000000);
     }
     return 0;
