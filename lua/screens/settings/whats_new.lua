@@ -4,7 +4,7 @@
 
 local ui = require("ezui")
 
-local WhatsNew = { title = "What's New", granular_scroll = true }
+local WhatsNew = { title = "What's new", granular_scroll = true }
 
 -- Sanitise commit-message-derived strings before they hit text_widget.
 -- The on-device fonts only cover printable ASCII (0x20..0x7E) plus the
@@ -113,7 +113,7 @@ function WhatsNew:build(state)
     local content = WhatsNew.build_version_list(state.versions, current_sha)
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("What's New", { back = true }),
+        ui.title_bar("What's new", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar({ { "ud", "scroll" }, { "back", "back" } }),
     })

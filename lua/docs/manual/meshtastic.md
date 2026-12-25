@@ -1,6 +1,6 @@
 # Meshtastic
 
-Tools -> Meshtastic lets the device listen to a Meshtastic mesh and
+Tools > Meshtastic lets the device listen to a Meshtastic mesh and
 exchange text messages with it. ezOS is a MeshCore device: this is a
 guest mode, not a full Meshtastic node.
 
@@ -11,7 +11,7 @@ modulation are restored.
 
 ## Start listening
 
-1. Open Tools -> Meshtastic.
+1. Open Tools > Meshtastic.
 2. Under "Region and preset", pick the region you are in and the preset
    the local mesh uses. The defaults are EU_868 and LongFast.
 3. Press Start. The first line shows the frequency in use.
@@ -58,7 +58,7 @@ needed, and includes it in the node info it sends.
   means ezOS sends its node info again before your next message.
 - The first key heard for a node is kept. If a node later shows up
   with a different key (for example after a factory reset), press
-  Clear in Tools -> Meshtastic to forget saved nodes and keys.
+  Clear in Tools > Meshtastic to forget saved nodes and keys.
 
 ## Channels
 

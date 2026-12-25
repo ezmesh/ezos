@@ -29,7 +29,8 @@ them, Enter (or tap) to open one, and Down to go back to the dock.
 Every screen draws with pixel fonts: Ark Pixel (TakWolf, SIL Open Font
 License) for words, Cozette (MIT license) for numbers and status text,
 and Spleen (BSD license) for the clock and Large text. To make the text
-bigger, turn on Menu > Settings > Display > Large text. Pick the accent
+bigger, open Menu > Settings > Display and set Text size to Large or
+Extra large. Pick the accent
 colour (Mint, Sky, Iris, Orchid, Lime or Frost) under Display > Accent
 colour. The license texts ship in the source tree
 under `src/fonts/LICENSES/`.

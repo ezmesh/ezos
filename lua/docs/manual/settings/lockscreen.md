@@ -14,7 +14,7 @@ input.
   5 6 7 8 9 0).
 - **Passphrase**. Any ASCII string. Use if you want a stronger
   secret than four digits, or to match the at-rest identity wrap
-  (Settings -- Identity passphrase).
+  (Settings > Identity passphrase).
 
 ## What gets locked
 
@@ -40,20 +40,20 @@ again when the device boots.
 
 A successful unlock clears both the count and the deadline.
 
-## USB and WiFi remote control
+## USB and Wi-Fi remote control
 
 While the device is locked, the remote-control tool can only check
 that the device is there and ask for the lock state. Everything else
 (running Lua, keys, screenshots, files) is refused until you unlock,
 either on the device or over USB with `ez_remote.py --unlock`, which
-uses the same PIN check and wait as the keyboard. Unlocking over WiFi
+uses the same PIN check and wait as the keyboard. Unlocking over Wi-Fi
 is not possible.
 
 ## What is NOT covered
 
 - "Wipe on too many fails" is not implemented in v1.
 - The lockscreen does not encrypt anything at rest; the on-disk
-  data is unchanged. Combine with Settings -- Identity passphrase to wrap the
+  data is unchanged. Combine with Settings > Identity passphrase to wrap the
   identity key for at-rest protection.
 - Notifications still post and toast as usual under the lock; only
   the input path is gated.
