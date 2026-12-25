@@ -93,9 +93,15 @@ interactive serial monitor.** The user usually has one open already, and
 the second consumer steals the port. Use the remote-control tool instead
 (see "Remote control" below).
 
-**Port assignments**: the T-Deck is on `/dev/ttyACM0`. `/dev/ttyUSB0` is
-typically the user's separate MeshCore CLI node -- never fall back to it.
-If `ttyACM0` isn't present, ask the user to plug it in.
+**Port assignments** (the dev bench): two T-Decks on `/dev/ttyACM0` and
+`/dev/ttyACM1` (USB JTAG serial), and two Heltec V3 home nodes on CP2102
+UARTs at 115200, `/dev/ttyUSB0` and `/dev/ttyUSB1`. ttyUSB numbers follow
+plug order, so tell the home nodes apart by `status` (node name) rather
+than by number. Flash a home node only with
+`pio run -e heltec_v3_home -t upload --upload-port <port>` (no erase: NVS
+holds its WiFi, pairing and link secret), and keep both on the same LAN
+link frame version -- flash them together when the link format changes.
+If a port isn't present, ask the user to plug the device in.
 
 **Don't send to public mesh channels** (e.g. `public <msg>` via
 meshcore-cli) -- the public channel is shared with real users. Only DM
