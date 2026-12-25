@@ -423,7 +423,7 @@ local CLR_CARD_BACK2 = rgb(60, 60, 200)  -- lighter blue for pattern
 local CLR_RED = rgb(220, 30, 30)         -- red suit text
 local CLR_BLACK = rgb(20, 20, 20)        -- black suit text
 local CLR_EMPTY = rgb(10, 60, 30)        -- empty pile outline
-local CLR_CURSOR = rgb(255, 220, 50)     -- yellow cursor
+-- Cursor in the theme accent, like focus everywhere else.
 local CLR_SELECT = rgb(255, 180, 0)      -- orange selection highlight
 local CLR_TEXT = rgb(200, 200, 200)       -- HUD text
 local CLR_TEXT_DIM = rgb(120, 120, 120)   -- dim hint text
@@ -591,8 +591,8 @@ if not node_mod.handler("solitaire_view") then
                 local cx, cy, cw, ch = get_location_rect(cursor)
                 cx = x + cx
                 cy = y + cy
-                d.draw_rect(cx - 1, cy - 1, cw + 2, ch + 2, CLR_CURSOR)
-                d.draw_rect(cx - 2, cy - 2, cw + 4, ch + 4, CLR_CURSOR)
+                d.draw_rect(cx - 1, cy - 1, cw + 2, ch + 2, theme.color("ACCENT"))
+                d.draw_rect(cx - 2, cy - 2, cw + 4, ch + 4, theme.color("ACCENT"))
             end
 
             -- === Hint bar ===

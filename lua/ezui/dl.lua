@@ -599,6 +599,9 @@ end
 -- every screen and available as node type "dl_top_bar".
 -- ---------------------------------------------------------------------------
 
+-- In-memory node cap (MeshCore::kInMemoryCap in src/mesh/meshcore.h).
+local NODE_CAP = 128
+
 --- Draw top bar.
 --- @function draw_top_bar(d, x, y, w, h, n, st)
 function dl.draw_top_bar(d, x, y, w, h, n, st)
@@ -613,7 +616,11 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
     if not n.no_line then
         d.fill_rect(x, y + h - 1, w, 1, dl.c("LINE"))
     end
-    dl.font("mono")
+    -- Normal text: Cozette mono. Large text: mono steps up to Spleen 8x16,
+    -- which is heavier than the bar's title, so the right cluster uses the
+    -- word font instead (Ark Pixel digits are tabular, the clock does not
+    -- jitter).
+    dl.font(theme.text_size ~= "normal" and "body" or "mono")
     local fh = theme.font_height()
     local ty = y + (h - 1 - fh) // 2
     local mid = y + (h - 1) // 2
@@ -653,9 +660,11 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
         rx = rx - 6
     end
     if st.gps_state then
-        -- GPS receiver powered: accent with a fix, amber while searching.
+        -- GPS receiver powered: accent with a fix, muted while searching
+        -- (searching is the normal state indoors, not a warning; amber is
+        -- kept for the low-power tag and real warnings).
         rx = rx - theme.text_width("GPS")
-        d.draw_text(rx, ty, "GPS", dl.c(st.gps_state == "fix" and "ACCENT" or "AMBER"))
+        d.draw_text(rx, ty, "GPS", dl.c(st.gps_state == "fix" and "ACCENT" or "MUTED"))
         rx = rx - 6
     end
     if n.power_tag or st.power_tag then
@@ -671,7 +680,10 @@ function dl.draw_top_bar(d, x, y, w, h, n, st)
     end
     local mesh = n.mesh_count or n.mesh_nodes
     if mesh then
+        -- The node store keeps at most NODE_CAP nodes, so a full store
+        -- means "at least that many": show "128+".
         local s = tostring(mesh)
+        if tonumber(mesh) and tonumber(mesh) >= NODE_CAP then s = NODE_CAP .. "+" end
         rx = rx - theme.text_width(s)
         d.draw_text(rx, ty, s, dl.c("TEXT"))
         rx = rx - 2 - 6
