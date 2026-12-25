@@ -554,7 +554,7 @@ end
 -- ``mesh_bars`` (0..3 LoRa signal bars) and ``hide_title`` (skip the
 -- centred screen title). They are cleared every frame so
 -- a value set by one screen never leaks onto the next.
-function screen._draw_status_bar(d, title, transparent, extras, more)
+function screen._draw_status_bar(d, title, transparent, extras, more, no_back)
     local s = screen.status
     for k, v in pairs(s) do _status_node[k] = v end
     -- pairs omits nil fields; clear a repeater/power tag that just ended.
@@ -562,7 +562,8 @@ function screen._draw_status_bar(d, title, transparent, extras, more)
     -- Root screen: node name on the left. Anything pushed on top: back
     -- chevron plus the screen title (design top bar).
     local is_root = #screen.stack <= 1
-    _status_node.back = not is_root
+    -- Screens that swallow Back (no_back) get no chevron (#488).
+    _status_node.back = not is_root and not no_back
     _status_node.title = (not is_root and not (extras and extras.hide_title)) and title or nil
     _status_node.transparent = transparent and true or nil
     _status_node.left_label = extras and extras.left_label or nil
@@ -636,6 +637,21 @@ function screen.overflow_items(existing)
         end
     end
     return out
+end
+
+--- False when the screen swallows Back, so the top bar shows no back
+--- chevron and a tap there does nothing (#488). A screen def opts out
+--- with `no_back = true`, or `no_back = function(inst) ... end` when it
+--- depends on state (the passphrase screen can be cancelled only when
+--- it was opened with a cancel callback).
+--- @function back_allowed(inst)
+function screen.back_allowed(inst)
+    local nb = inst and inst._def and inst._def.no_back
+    if type(nb) == "function" then
+        local ok, r = pcall(nb, inst)
+        return not (ok and r)
+    end
+    return not nb
 end
 
 --- True when `inst` defines an actions menu (a `menu(self)` method on its
@@ -1481,7 +1497,7 @@ function screen.render()
             if ok then extras = res end
         end
         screen._draw_status_bar(d, inst.title, translucent, extras,
-            screen.has_menu(inst))
+            screen.has_menu(inst), not screen.back_allowed(inst))
     else
         screen.back_hit_w, screen.more_hit_x = nil, nil
     end

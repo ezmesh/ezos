@@ -789,6 +789,17 @@ function dl.draw_hint_bar(d, x, y, w, h, hints, glass, context)
     end
 end
 
+--- Hint bar on the bottom edge of the area (x, y, w, h), for custom-drawn
+--- and fullscreen screens that do not use a node tree. Returns the bar's
+--- top y, so callers can keep their content above it.
+--- @function draw_bottom_hints(d, x, y, w, h, hints, glass)
+function dl.draw_bottom_hints(d, x, y, w, h, hints, glass)
+    local bh = theme.M.HINT_H
+    local by = y + h - bh
+    dl.draw_hint_bar(d, x, by, w, bh, hints, glass)
+    return by
+end
+
 --- Tap targets of the hint bars drawn this frame. The screen manager
 --- clears it before drawing a frame; the sheet clears it after drawing
 --- the dimmed screen underneath so only live hints stay tappable.

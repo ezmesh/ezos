@@ -10,7 +10,7 @@ local M   = require("screens.onboarding")
 
 local PATH = "screens.onboarding.welcome"
 
-local Welcome = { title = "Welcome", no_restore = true }
+local Welcome = { title = "Welcome", no_restore = true, no_back = true }
 
 function Welcome:build(state)
     local body =

@@ -428,6 +428,7 @@ local function back_hit(x, y)
     if #(scr.stack or {}) <= 1 then return false end
     local inst = scr.peek()
     if not inst or (inst._def and inst._def.fullscreen) then return false end
+    if scr.back_allowed and not scr.back_allowed(inst) then return false end
     local th = theme()
     if y < 0 or y >= (th.STATUS_H or 20) + BACK_EXTRA_H then return false end
     local w = math.max(BACK_MIN_W, scr.back_hit_w or 0)

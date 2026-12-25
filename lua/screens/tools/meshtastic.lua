@@ -206,6 +206,7 @@ function Screen:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Meshtastic", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, c)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

@@ -1163,7 +1163,9 @@ end
 
 function Paint:build(state)
     if not self._canvas_node then
-        self._canvas_node = { type = "paint_canvas" }
+        -- grow: the canvas takes the height left by the toolbar and
+        -- the hint bar.
+        self._canvas_node = { type = "paint_canvas", grow = 1 }
     end
     -- Pass-through reference so the canvas node can reach the screen
     -- without a global. Set every build because set_state may have
@@ -1202,6 +1204,12 @@ function Paint:build(state)
         items[#items + 1] = hdr
     end
     items[#items + 1] = self._canvas_node
+    -- Keys in the hint bar while the toolbar shows; H hides both for a
+    -- full-screen canvas. Hints that do not fit go into the Alt+M menu.
+    if not state.header_hidden then
+        items[#items + 1] = ui.hint_bar({ { "space", "draw" }, { "e", "eraser" },
+            { "f", "fill" }, { "u", "undo" }, { "h", "hide" }, { "back", "back" } })
+    end
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end

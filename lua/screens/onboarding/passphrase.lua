@@ -15,6 +15,12 @@ local lock = require("services.identity_lock")
 
 local Passphrase = { title = "Passphrase", no_restore = true }
 
+-- Back cancels only when the caller passed on_cancel; the boot-time
+-- unlock screen has nowhere to go back to, so it shows no chevron.
+function Passphrase.no_back(inst)
+    return not (inst._state and inst._state.on_cancel)
+end
+
 local FAIL_BACKOFF_MS = { 1000, 2000, 4000, 8000, 16000, 32000, 60000 }
 
 local function backoff_for(fail_count)
