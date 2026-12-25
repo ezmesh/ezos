@@ -304,7 +304,9 @@ local function poll()
         for _ = 1, 8 do
             local data, ip = ez.net.udp_recv(udp)
             if not data then break end
-            on_frame(data, ip)
+            -- One bad frame must not stop the expiry pass below.
+            local ok, err = pcall(on_frame, data, ip)
+            if not ok then print("[home_node] frame: " .. tostring(err)) end
         end
     end
     local now = ez.system.millis()
@@ -329,7 +331,8 @@ local function poll()
             p.tries = p.ip and 1 or 0
             M._send(p)
         else
-            p.cb(nil, "no answer from the home node")
+            local ok, err = pcall(p.cb, nil, "no answer from the home node")
+            if not ok then print("[home_node] callback: " .. tostring(err)) end
         end
     end
 end
@@ -905,8 +908,13 @@ function M.init()
     local function schedule()
         local fast = udp ~= nil or next(pending) ~= nil
         poll_timer = ez.system.set_timer(fast and 100 or 1000, function()
-            poll()
+            -- Re-arm even when poll() raises (a malformed reply, a
+            -- failing callback): this timer is the only thing that
+            -- reads replies and expires requests, so losing it would
+            -- leave every later request without a callback.
+            local ok, err = pcall(poll)
             schedule()
+            if not ok then print("[home_node] poll: " .. tostring(err)) end
         end)
     end
     schedule()
