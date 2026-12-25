@@ -106,6 +106,22 @@ delete_ruleset_ids() {
     done
 }
 
+upsert_ruleset() {
+    # Create the ruleset, or update it in place when one with the same
+    # name exists. Ruleset names are unique per repo, so a rerun must
+    # PUT to the existing id; updating in place also never leaves the
+    # ref unprotected. Prints the ruleset id.
+    local name=$1 payload=$2 id
+    id=$(gh api "repos/${REPO}/rulesets" --jq ".[] | select(.name == \"${name}\") | .id" | head -1)
+    if [ -n "$id" ]; then
+        printf '%s\n' "$payload" | gh api --method PUT -H "Accept: application/vnd.github+json" \
+            "repos/${REPO}/rulesets/${id}" --input - --jq .id
+    else
+        printf '%s\n' "$payload" | gh api --method POST -H "Accept: application/vnd.github+json" \
+            "repos/${REPO}/rulesets" --input - --jq .id
+    fi
+}
+
 create_ruleset() {
     local branch=$1
     local payload checks bypass
@@ -156,14 +172,13 @@ EOF
 )
     echo "Creating ruleset for ${branch}..."
     local resp
-    resp=$(printf '%s\n' "$payload" \
-        | gh api --method POST -H "Accept: application/vnd.github+json" \
-            "repos/${REPO}/rulesets" --input - 2>&1) || {
+    resp=$(upsert_ruleset "ezos-branch-${branch}" "$payload" 2>&1) || {
         echo "  ${branch}: failed"
         echo "$resp" | head -3
         return 1
     }
-    echo "  ${branch}: ruleset $(echo "$resp" | jq -r .id) created"
+    KEEP_IDS="${KEEP_IDS} ${resp}"
+    echo "  ${branch}: ruleset ${resp} in place"
 }
 
 create_tag_ruleset() {
@@ -187,11 +202,10 @@ create_tag_ruleset() {
 EOF
 )
     echo "Creating release tag ruleset..."
-    resp=$(printf '%s\n' "$payload" \
-        | gh api --method POST -H "Accept: application/vnd.github+json" \
-            "repos/${REPO}/rulesets" --input - 2>&1) || {
+    resp=$(upsert_ruleset "ezos-tag-release" "$payload" 2>&1) || {
         echo "  tags: failed"; echo "$resp" | head -3; return 1; }
-    echo "  tags: ruleset $(echo "$resp" | jq -r .id) created"
+    KEEP_IDS="${KEEP_IDS} ${resp}"
+    echo "  tags: ruleset ${resp} in place"
 }
 
 # Order matters: snapshot any pre-existing rulesets, then CREATE the
@@ -207,7 +221,8 @@ if [ -n "$STALE_IDS" ]; then
     echo "  found $(echo "$STALE_IDS" | wc -l) stale ruleset(s) to remove after new ones are in place"
 fi
 
-echo "Creating new rulesets..."
+KEEP_IDS=""
+echo "Creating or updating rulesets..."
 create_ruleset main
 create_ruleset test
 create_tag_ruleset
@@ -218,7 +233,10 @@ remove_classic_protection test
 
 if [ -n "$STALE_IDS" ]; then
     echo "Removing snapshotted stale rulesets..."
-    printf '%s\n' "$STALE_IDS" | delete_ruleset_ids
+    # Rulesets updated in place above are kept; only leftovers go.
+    printf '%s\n' "$STALE_IDS" | while read -r id; do
+        case " ${KEEP_IDS} " in *" ${id} "*) ;; *) echo "$id" ;; esac
+    done | delete_ruleset_ids
 fi
 
 echo "Done. Verify in https://github.com/${REPO}/settings/rules"
