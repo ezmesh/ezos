@@ -6,9 +6,9 @@ Select Start SOS and confirm. A shortcut alone never transmits.
 
 SOS immediately queues ordinary DMs, then repeats until Stop SOS is
 selected. Back exits the screen without stopping it. An active SOS
-survives a reboot: after restart it shows an "SOS still active"
-notification and sends again about 30 seconds later. SOS stops on its
-own 24 hours after it started. Stop SOS also clears the saved state.
+survives a reboot: while SOS is on, the status bar shows SOS, and
+after a restart an "SOS still active" notification appears. SOS sends again about 30 seconds after the
+restart. It stops on its own 24 hours after it started. Stop SOS also clears the saved state.
 The screen reports queued messages, not confirmed delivery. SOS is not
 an emergency-services connection and depends on radio coverage.
 

@@ -2110,7 +2110,7 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
 - An active SOS is stored in pref `sos_state` = `"<start_unix>,<elapsed_s>"`
   (start 0 when the clock was unset; elapsed refreshed on every send).
   `sos.restore()` (from `init()`) resumes it after boot with a sticky
-  `sos_self` notification and a send 30 s later; it expires 24 h after
+  `sos_self` notification and a send 30 s later (the status bar shows an `SOS` tag while active); it expires 24 h after
   start by wall clock or by accumulated active time. `stop()` removes
   the pref and the notification. Host test: `tools/tests/sos.lua`.
 

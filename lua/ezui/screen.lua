@@ -512,6 +512,11 @@ function screen.update_status()
             power_tag = (power_tag and power_tag .. " " or "") .. (bst == "secured" and "BT+" or "BT")
         end
     end
+    -- SOS is transmitting (possibly resumed after a reboot): always visible.
+    local sos_svc = package.loaded["services.sos"]
+    if type(sos_svc) == "table" and sos_svc.active and sos_svc.active() then
+        power_tag = "SOS" .. (power_tag and " " .. power_tag or "")
+    end
     if power_tag ~= s.power_tag then s.power_tag = power_tag; changed = true end
 
     if changed then screen.dirty = true end
