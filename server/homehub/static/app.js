@@ -83,8 +83,34 @@ function heardBy(n) { return n.seen.map((s) => s.observer).join(" + ") || "-"; }
 
 // ---------------------------------------------------------------- lists
 
+
+// Refreshes build into a detached element and swap it in at the end, so
+// the page never shows an empty list or main view while waiting for the
+// server, and scroll positions survive a refresh. A timeline that was
+// scrolled to the bottom (or is shown for the first time) stays pinned to
+// the newest message.
+function swapIn(live, built) {
+  const scrolls = [...live.querySelectorAll(".scroll,.timeline")].map((n) => ({
+    cls: n.className, top: n.scrollTop, bottom: n.scrollHeight - n.scrollTop - n.clientHeight < 8,
+  }));
+  const liveTop = live.scrollTop;
+  live.replaceChildren(...built.childNodes);
+  live.scrollTop = liveTop;
+  const now = [...live.querySelectorAll(".scroll,.timeline")];
+  now.forEach((n, i) => {
+    const old = scrolls[i];
+    const pinBottom = n.classList.contains("timeline") && (!old || old.cls !== n.className || old.bottom);
+    if (pinBottom) n.scrollTop = n.scrollHeight;
+    else if (old && old.cls === n.className) n.scrollTop = old.top;
+  });
+}
+
 async function renderList() {
-  const list = $("list"); list.replaceChildren();
+  const live = $("list"), list = document.createElement("div");
+  try { await buildList(list); } finally { swapIn(live, list); }
+}
+
+async function buildList(list) {
   document.querySelectorAll(".tab").forEach((t) => t.setAttribute("aria-selected", t.dataset.view === S.view));
   if (S.view === "chan") {
     const rows = await api("/api/channels");
@@ -138,7 +164,13 @@ function markCurrent() {
 // ---------------------------------------------------------------- main
 
 async function renderMain() {
-  const main = $("main"); main.replaceChildren();
+  const live = $("main"), main = document.createElement("div");
+  // A view change starts at the top; a periodic refresh keeps the scroll.
+  if (S._mainView !== S.view + JSON.stringify(S.sel || null)) { live.replaceChildren(); S._mainView = S.view + JSON.stringify(S.sel || null); }
+  try { await buildMain(main); } finally { swapIn(live, main); }
+}
+
+async function buildMain(main) {
   const sel = S.sel;
   if (S.view === "nodes") return renderNodes(main, sel);
   if (S.view === "mesh") return renderMesh(main, sel || { mesh: "all" });
@@ -165,7 +197,6 @@ async function renderMain() {
       seenText(m)));
   }
   main.append(tl);
-  tl.scrollTop = tl.scrollHeight;
   if (!sel.q) main.append(composer(sel));
 }
 
