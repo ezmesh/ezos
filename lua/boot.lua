@@ -333,6 +333,7 @@ local function boot_sequence()
             title  = name,
             body   = body,
             source = "dm",
+            sound  = "dm",
             action = {
                 label    = "Open",
                 on_press = function()
@@ -550,23 +551,20 @@ local function boot_sequence()
 
     -- ---- Channel messages ----
     -- Honour the per-channel notify mode (none / mentions / all).
-    -- "Mentions" matches the user's node name as a case-insensitive
-    -- substring of the message text -- word-boundary matching would
-    -- be more accurate but Lua's patterns don't have a real \b and
-    -- the false-positive rate on a substring match is low for the
-    -- typical short device name.
+    -- A message mentions the user when it carries `@[<node name>]`
+    -- (MeshCore mention format, util.mentions -- the same parser the
+    -- chat bubbles use to highlight the user's own name) or matches a
+    -- trigger word from Settings -> Notifications.
     local channels_svc = require("services.channels")
+    local mentions = require("util.mentions")
     ez.bus.subscribe("channel/message", function(_topic, msg)
-        if type(msg) ~= "table" or msg.is_self then return end
+        if type(msg) ~= "table" or msg.is_self or msg.is_repeat then return end
         local name = msg.channel
         if not name then return end
         local mode = channels_svc.get_notify_mode(name)
         if mode == "none" then return end
         local my = ez.mesh and ez.mesh.get_node_name and ez.mesh.get_node_name()
-        local is_mention = false
-        if my and my ~= "" and msg.text then
-            is_mention = msg.text:lower():find(my:lower(), 1, true) ~= nil
-        end
+        local is_mention = mentions.mentions_name(msg.text, my)
         if not is_mention and msg.text then
             -- Trigger-word list from Settings -> Notifications.
             is_mention = notifications.matches_trigger_words(msg.text)
@@ -578,6 +576,7 @@ local function boot_sequence()
                                    msg.sender_name or "?",
                                    (msg.text or ""):sub(1, 80)),
             source = "channel",
+            sound  = is_mention and "mention" or "channel",
             -- Pass the mention hint through to the DND evaluator so a
             -- user with "Allow channel mentions during quiet hours"
             -- on still hears the ping.

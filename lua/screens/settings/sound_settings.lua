@@ -1,4 +1,4 @@
--- Sound sub-settings: UI sounds toggle + master volume.
+-- Sound sub-settings: UI sounds and notification sounds toggles + master volume.
 
 local ui        = require("ezui")
 local ui_sounds = require("services.ui_sounds")
@@ -8,6 +8,7 @@ local Sound = { title = "Sound" }
 function Sound.initial_state()
     return {
         enabled = ui_sounds.is_enabled(),
+        notify  = ui_sounds.notifications_enabled(),
         volume  = ez.audio.get_volume and ez.audio.get_volume() or 100,
     }
 end
@@ -35,6 +36,28 @@ function Sound:build(state)
         ui.text_widget(
             "Taps, toggles, and screen transitions play SND01 samples " ..
             "(Yasuhiro Tsuchiya / snd.dev - see About).",
+            { wrap = true, color = "TEXT_MUTED", font = "ark12" })
+    )
+
+    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
+        ui.text_widget("Notifications", { color = "ACCENT", font = "ark12" })
+    )
+
+    content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
+        ui.toggle("Notification sounds", state.notify, {
+            on_change = function(v)
+                ui_sounds.set_notifications_enabled(v)
+                state.notify = v
+                if v then ui_sounds.play_notification("notification") end
+            end,
+        })
+    )
+
+    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+        ui.text_widget(
+            "A sound for new DMs, mentions of you and channel messages. " ..
+            "Works with UI sounds off; follows mutes, channel notify " ..
+            "modes and Do Not Disturb.",
             { wrap = true, color = "TEXT_MUTED", font = "ark12" })
     )
 

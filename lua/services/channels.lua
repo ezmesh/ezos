@@ -153,7 +153,7 @@ local function store_message(channel_name, msg)
         last.rssi = msg.rssi
         last.timestamp = msg.timestamp
         fold_signal(last, msg)
-        return
+        return true
     end
 
     msg.count = 1
@@ -841,10 +841,16 @@ function channels.init()
 
         if require("services.live_location").receive(text, { channel = target_name, name = sender_name }) then return end
 
-        store_message(target_name, msg)
-
-        -- Track unread
-        unread[target_name] = (unread[target_name] or 0) + 1
+        -- A repeat of the previous message (another copy relayed by a
+        -- different repeater) folds into its bubble. It is still posted
+        -- on the bus, flagged is_repeat, so open chat screens refresh
+        -- the "(xN)" count, but it is not a new unread message and does
+        -- not notify again.
+        if store_message(target_name, msg) then
+            msg.is_repeat = true
+        else
+            unread[target_name] = (unread[target_name] or 0) + 1
+        end
 
         -- Post decoded message to bus for any listening screens
         ez.bus.post("channel/message", msg)
@@ -872,7 +878,7 @@ end
 
 --- @bus channel/message
 --- A sent or received visible channel message was stored.
---- @payload Message record: channel, sender_name, text, timestamp, is_self, plus receive metadata when present
+--- @payload Message record: channel, sender_name, text, timestamp, is_self, plus receive metadata when present; is_repeat = true when it was another copy of the previous message (folded into its bubble)
 
 
 --- @field HISTORY_OPTIONS

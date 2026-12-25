@@ -528,7 +528,13 @@ a toast.
 
 Public API:
 - `notifications.post(opts)` -- `{ title, body?, source?, sticky?,
-  action? = { label, on_press }, read?, dnd_fav?, dnd_mention? }`.
+  action? = { label, on_press }, read?, dnd_fav?, dnd_mention?, sound? }`.
+  `sound` (`"dm"` / `"mention"` / `"channel"`) plays the matching SND01
+  sample (`util.notify_sound`: notification / caution / select) via
+  `ui_sounds.play_notification()` when the post is not DND-silent and
+  pref `notif_snd` (Settings > Sound > Notification sounds, independent
+  of `ui_sounds_on`) is on. Muted sources, filtered channels and
+  `post_unless_focused` suppressions never reach the sound.
   Returns id, or nil if suppressed (muted source / missing title).
   `title`/`body` are sanitized to printable ASCII before storage
   (peer-originated, and the fonts can't render anything else).
@@ -550,8 +556,11 @@ keyspace but is NOT a mute pref -- it holds the comma-separated
 trigger-word list for "Mentions only" channels (see
 `matches_trigger_words()` / `get_trigger_words()` /
 `set_trigger_words()` on the service). The `channel/message`
-subscriber in `boot.lua` ORs a trigger-word match against the existing
-node-name mention check, so a trigger hit behaves identically to a name
+subscriber in `boot.lua` ORs a trigger-word match against the
+`@[<node name>]` mention check (`util.mentions.mentions_name`, the
+MeshCore mention format; the same parser highlights mentions in chat
+bubbles and drives the bubble menu's "Go to last message from" /
+"Open DM with" items via `chat_common.mention_actions`), so a trigger hit behaves identically to a name
 mention (gates the DND `dnd_mention` exemption too).
 
 Do Not Disturb (issue #116): `notifications.post()` also evaluates a
