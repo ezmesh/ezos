@@ -110,7 +110,7 @@ class HubTest(unittest.TestCase):
         threading.Thread(target=cls.node_srv.serve_forever, daemon=True).start()
         ini = os.path.join(d, "hub.ini")
         with open(ini, "w") as f:
-            f.write("[server]\nbind=127.0.0.1\nport=0\ndb=hub.db\nsecrets_dir=sec\n"
+            f.write("[server]\nbind=127.0.0.1\nport=0\ndb=hub.db\nsecrets_dir=sec\nmy_names=Base Camp, me2\n"
                     "[node:home-a]\napi_url=http://127.0.0.1:%d\nidentities=bot\nchannels=#t\n"
                     "[node:home-b]\n" % cls.node_srv.server_address[1])
         homehub.cmd_init(ini, type("A", (), {"rotate_ui": False})())
@@ -207,6 +207,33 @@ class HubTest(unittest.TestCase):
         self.assertEqual([h["eid"] for h in hits], ["00000020"])
         _, hits = self.ui("GET", "/api/messages?q=%25")   # LIKE wildcards are literal
         self.assertEqual(hits, [])
+
+    def test_parse_mentions(self):
+        p = homehub.parse_mentions
+        self.assertEqual(p("hi @[Alice] and @[Bob Smith]!"), ["Alice", "Bob Smith"])
+        self.assertEqual(p("mail @[Alice no close"), [])
+        self.assertEqual(p("@[] and @[  ]"), [])
+        self.assertEqual(p("@[broken @[Carol]"), ["Carol"])
+        self.assertEqual(p("@[ x ]"), ["x"])
+        self.assertEqual(p("@[" + "x" * 60 + "]"), [])
+        self.assertEqual(p(None), [])
+        self.assertTrue(homehub.mentions_any("yo @[ALICE]", ["alice"]))
+        self.assertFalse(homehub.mentions_any("yo alice", ["alice"]))
+        self.assertFalse(homehub.mentions_any("@[Alicia]", ["alice"]))
+
+    def test_mentions_filter(self):
+        self.assertEqual(self.cfg.me_names(), ["Base Camp", "me2", "bot", "home-a", "home-b"])
+        self.log("home-a", [event(id="00000301", text="hey @[base camp] look"),
+                            event(id="00000302", text="hey @[Base Camp look"),
+                            event(id="00000303", text="@[bot] ping"),
+                            event(id="00000304", text="@[Someone] else")])
+        self.login()
+        _, hits = self.ui("GET", "/api/messages?mentions=1")
+        self.assertEqual(sorted(h["eid"] for h in hits), ["00000301", "00000303"])
+        _, hits = self.ui("GET", "/api/messages?mentions=1&q=ping")
+        self.assertEqual([h["eid"] for h in hits], ["00000303"])
+        _, me = self.ui("GET", "/api/me")
+        self.assertIn("Base Camp", me["my_names"])
 
     def test_ui_auth(self):
         self.assertEqual(self.req("GET", "/api/channels")[0], 401)
