@@ -1137,6 +1137,13 @@ custom views) need the `is_top` part of `blocked()`.
   bar (node name on the root screen, back chevron + title elsewhere), so
   `ui.title_bar` only renders when given `right` text. A single-line
   `text` node coloured `ACCENT` renders as a section label.
+- Body text and empty lists: `ui.paragraph(text, {color, font, wrap})`
+  is wrapped text inset `theme.SP.m` like list rows; a bare
+  `ui.text_widget` in a row list draws at x = 0 against the bezel.
+  Screens with nothing to list, or opened without the argument they
+  need, show `ui.empty_state{icon, title, body}` (pin `h` inside a
+  scroll, or `grow = 1` as a direct child), never "?" placeholders or a
+  blank frame. A def without `build()` renders "Nothing to show".
 - Pixel icons: 16x16 1-bit (plus a 24x24 set for the Desktop dock tiles:
   `lua/ezui/pixel_icons24.lua` from `tools/icons/pixel_icons24.json`, same
   generator; draw with `dl.icon24(d, name, x, y, color)` or
