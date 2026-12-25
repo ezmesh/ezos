@@ -50,6 +50,7 @@ function Screen:build(_state)
                 board_section("HARD", HS_KEYS.hard),
             })
         ),
+        ui.hint_bar({ { "back", "back" } }),
     })
 end
 

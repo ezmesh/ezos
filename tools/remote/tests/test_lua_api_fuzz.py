@@ -72,7 +72,8 @@ ALLOW: dict[str, set[str]] = {
         "list_embedded", "read_embedded",
     },
     "display": {
-        "text_width", "rgb", "get_width", "get_height", "get_cols", "get_rows",
+        "text_width", "emoji_only", "has_emoji", "get_emoji_size",
+        "emoji_groups", "rgb", "get_width", "get_height", "get_cols", "get_rows",
         "get_font_width", "get_font_height", "get_image_size", "clear_clip_rect",
         "draw_text", "draw_text_bg", "draw_text_shadow", "draw_text_centered",
         "draw_char", "draw_box", "draw_hline", "fill_rect", "draw_rect",

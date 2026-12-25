@@ -566,7 +566,7 @@ end
 -- encryption / ACK / retry path as a normal message bubble.
 function DMConversation:menu()
     local key = self._state.contact_key or ""
-    local items = {}
+    local items = { chat.emoji_menu_item(self) }
 
     items[#items + 1] = {
         title = "Share a contact...",

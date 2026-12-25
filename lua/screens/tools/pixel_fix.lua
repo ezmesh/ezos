@@ -5,6 +5,7 @@
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
+local game_hints = require("ezui.game_hints")
 
 local PixelFix = { title = "Pixel Fix", fullscreen = true,
     -- update() counts frames to cycle patterns, so keep the loop running.
@@ -131,12 +132,17 @@ if not node_mod.handler("pixel_fix_view") then
             theme.set_font("ark10")
             local name = pattern_names[pattern + 1] or ""
             local progress = floor((frame % FRAMES_PER_PATTERN) / FRAMES_PER_PATTERN * 100)
-            local info = name .. "  " .. progress .. "%  [Q:exit]"
+            local info = name .. "  " .. progress .. "%"
 
             -- Draw text with dark outline for readability on any background
             local tw = theme.text_width(info)
             local tx = floor((SW - tw) / 2)
             local ty = SH - 14
+            -- Keys for the first seconds (and again after a key press);
+            -- the label moves above the bar while it shows.
+            local by = game_hints.draw(d, 0, 0, SW, SH,
+                { { "lr", "pattern" }, { "back", "exit" } })
+            if by then ty = by - 13 end
             d.fill_rect(tx - 2, ty - 1, tw + 4, 12, rgb(0, 0, 0))
             d.draw_text(tx, ty, info, rgb(200, 200, 200))
         end,
@@ -155,6 +161,7 @@ function PixelFix:on_enter(resumed)
     init_colors()
     frame = 0
     pattern = 0
+    game_hints.arm()
 end
 
 function PixelFix:update()
