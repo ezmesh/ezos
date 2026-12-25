@@ -727,20 +727,28 @@ function statsTraffic(body, j) {
     el("div", { class: "meta" }, "All home nodes together, local time.")));
 }
 
+// Observed time a rate was computed over, e.g. "3 h 12 m" or "2 d 4 h".
+function spanText(sec) {
+  const m = Math.floor((sec || 0) / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  return d ? `${d} d ${h % 24} h` : h ? `${h} h ${m % 60} m` : `${m} m`;
+}
+const rateText = (r) => (r == null ? "not enough data" : r.toFixed(2));
+
 function statsTalkers(body, j) {
   $("title").textContent = "Chattiness";
   const a = j.adverts;
   const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
-    ["Node", "Role", "ADVERTs", "Per hour", ""].map((h) => el("th", {}, h)))));
+    ["Node", "Role", "ADVERTs", "Per hour", "Over", ""].map((h) => el("th", {}, h)))));
   const tb = el("tbody");
   for (const n of a.nodes) {
     tb.append(el("tr", {}, el("td", {}, nodeLink({ key: n.key, name: n.name })), el("td", { class: "meta" }, ROLES[n.role] || "?"),
-      el("td", {}, String(n.adverts)), el("td", { class: n.chatty ? "amber" : "" }, n.per_hour.toFixed(2)),
+      el("td", {}, String(n.adverts)), el("td", { class: n.chatty ? "amber" : n.per_hour == null ? "meta" : "" }, rateText(n.per_hour)),
+      el("td", { class: "meta" }, spanText(n.span_s)),
       el("td", { class: "amber small" }, n.chatty ? "advertises often" : "")));
   }
   t.append(tb);
   body.append(panel(`ADVERTS PER HOUR (LAST ${a.days} DAYS)`, a.nodes.length ? t : el("div", { class: "empty small" }, "No heard nodes. Turn on `log nodes on`."),
-    el("div", { class: "meta" }, `Flagged at ${a.threshold}/h or more. A home node reports a node at most once per 5 minutes, so 12/h is the most this can show. An ADVERT heard by two home nodes counts once.`)));
+    el("div", { class: "meta" }, `Flagged at ${a.threshold}/h or more. A home node reports a node at most once per 5 minutes, so 12/h is the most this can show. An ADVERT heard by two home nodes counts once. Rates use only the time the observing home nodes were reporting stats ("Over"); under 1 h shows "not enough data".`)));
   const tt = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, el("th", {}, "Sender"), el("th", {}, "Messages"))));
   const tbb = el("tbody");
   for (const r of j.talkers) tbb.append(el("tr", {}, el("td", {}, r.sender), el("td", {}, String(r.n))));
@@ -808,7 +816,9 @@ async function signalPanel(key) {
     [1, 7, 30, 365].map((d) => el("option", { value: d, selected: days === d }, `${d} day${d > 1 ? "s" : ""}`)));
   const obs = Object.keys(j.observers).sort(), col = SERIES();
   const out = el("div", { class: "stack" }, el("div", { class: "toolbar" }, el("span", { class: "meta" }, "Signal over"), pick,
-    el("span", { class: j.per_hour >= j.threshold ? "amber" : "meta" }, `${j.adverts} ADVERTs, ${j.per_hour}/h${j.per_hour >= j.threshold ? " (advertises often)" : ""}`)));
+    el("span", { class: j.per_hour != null && j.per_hour >= j.threshold ? "amber" : "meta" },
+      j.per_hour == null ? `${j.adverts} ADVERTs, not enough data for a rate (${spanText(j.span_s)} observed)`
+        : `${j.adverts} ADVERTs, ${j.per_hour}/h over ${spanText(j.span_s)}${j.per_hour >= j.threshold ? " (advertises often)" : ""}`)));
   if (!obs.length) { out.append(el("div", { class: "empty small" }, "No hourly signal data in this window.")); return out; }
   const xf = days > 1 ? mmdd : hhmm;
   const ser = [];
