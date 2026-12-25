@@ -79,5 +79,38 @@ lock = load()
 check(lock.arm_at_boot() == false, 'not armed when off')
 check(not lock.is_locked(), 'off stays unlocked')
 
+-- With ez.crypto.pbkdf2_sha256 present the KDF runs in C++ (issue #449):
+-- a secret stored by the Lua loop still verifies when the binding returns
+-- the same standard PBKDF2 value. The stand-in binding reproduces the
+-- Lua loop over the mock HMAC, so equality here checks argument order,
+-- dkLen and the iteration count read back from the stored blob.
+assert(lock.setup('pin', '5678'))
+local calls = {}
+ez.crypto.pbkdf2_sha256 = function(pw, salt, iters, len)
+    calls[#calls + 1] = { pw = pw, salt = salt, iters = iters, len = len }
+    local u = ez.crypto.hmac_sha256(pw, salt .. '\0\0\0\1')
+    local t = u
+    for _ = 2, iters do
+        u = ez.crypto.hmac_sha256(pw, u)
+        local x = {}
+        for i = 1, #t do x[i] = string.char(t:byte(i) ~ u:byte(i)) end
+        t = table.concat(x)
+    end
+    return t:sub(1, len)
+end
+lock = load()
+lock.arm_at_boot()
+check(lock.try_unlock('5678') == true, 'legacy secret verifies via binding')
+check(#calls == 1 and calls[1].pw == '5678' and calls[1].iters == 50000
+      and calls[1].len == 32 and calls[1].salt == string.rep('s', 16),
+      'binding called with pin, salt, 50000, 32')
+lock.lock()
+check(lock.try_unlock('9999') ~= true, 'wrong pin refused via binding')
+ez.crypto.pbkdf2_sha256 = function() error('boom') end
+millis = millis + 1000000
+local ok, why = lock.try_unlock('5678')
+check(not ok and why == 'kdf failure', 'binding error is a kdf failure, not a match')
+lock.clear()
+
 if failures > 0 then os.exit(1) end
 print('lockscreen: ok')
