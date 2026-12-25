@@ -42,6 +42,7 @@ node_modules/
 # carry the release version and would go stale on every release commit.
 /docs/api/
 /docs/manual/
+/docs/packages/
 /docs/assets/
 /docs/index.html
 /docs/CNAME

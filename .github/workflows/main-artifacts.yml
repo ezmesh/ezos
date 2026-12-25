@@ -198,8 +198,8 @@ jobs:
           # while writing (ez.ota.apply_full_url).
           python tools/ota/compress_image.py artifacts/firmware-full.bin artifacts/firmware-full.bin.zz
           # Optional apps (packages/<id>/) ship as release assets so users
-          # can sideload them from SD (issue #389). Unsigned until the
-          # store key exists (#206 phase 2).
+          # can sideload them from SD (issue #389). Built unsigned here;
+          # the publish job signs them with the store key (#206).
           for d in packages/*/; do
             id=$(basename "$d")
             python tools/pkg/build_pkg.py build "$d" -o "artifacts/${id}.ezpkg" >/dev/null
@@ -327,6 +327,30 @@ jobs:
           name: release-meta-${{ github.sha }}
           path: release-meta
 
+      # Store packages (issue #206): sign every built .ezpkg and the
+      # main-channel index with the store key, a separate keypair from
+      # the OTA key. Runs before the OTA manifest is signed because the
+      # signed archives replace the unsigned <id>.ezpkg sideload assets
+      # and --manifest rewrites their digests in manifest.json. The
+      # verified files are attached to rolling-main; docs.yml copies them
+      # to GitHub Pages (https://ezme.sh/packages/main/).
+      - name: Sign packages and build the store index
+        env:
+          STORE_SIGNING_PRIVKEY: ${{ secrets.STORE_SIGNING_PRIVKEY }}
+          CHANNEL: main
+        run: |
+          set -euo pipefail
+          if [ -z "${STORE_SIGNING_PRIVKEY:-}" ]; then
+            echo "::error::STORE_SIGNING_PRIVKEY secret is not set. Refusing to publish unsigned store packages." >&2
+            exit 1
+          fi
+          python tools/pkg/store.py publish --channel "$CHANNEL" \
+            --base-url "https://ezme.sh/packages/$CHANNEL" --out artifacts/store \
+            --revoked packages/revoked.json --replace-inputs \
+            --manifest artifacts/manifest.json artifacts/*.ezpkg
+          python tools/pkg/verify_store.py artifacts/store --channel "$CHANNEL" \
+            --base-url "https://ezme.sh/packages/$CHANNEL"
+
       - name: Sign and validate manifest
         env:
           OTA_SIGNING_PRIVKEY: ${{ secrets.OTA_SIGNING_PRIVKEY }}
@@ -381,7 +405,8 @@ jobs:
           - firmware-full.bin.zz -- the same image zlib-compressed, for on-device updates
           - home-firmware.bin -- Heltec V3 home node application image (OTA)
           - manifest.json + manifest.json.sig -- consumed by the on-device firmware-update screen
-          - <id>.ezpkg -- optional apps (Wasteland, Starshot); copy to /sd/pkg/inbox/ and install from Settings -> Apps
+          - <id>.ezpkg -- optional apps (Wasteland, Starshot), signed by the store key; copy to /sd/pkg/inbox/ and install from Settings -> Apps
+          - store-index.json(.sig), <id>-<hash>.ezpkg -- the main App Store channel, copied to https://ezme.sh/packages/main/ by docs.yml
           EOF
 
           # Move the tag to the current commit (force-update both ref + tag).
@@ -400,9 +425,25 @@ jobs:
           # sees either the old manifest (still matching sizes/hashes it
           # checks after download) or a new manifest whose SHA-256
           # rejects a stale binary -- never an accepted mismatch.
+          STORE_DIR="$RUNNER_TEMP/store-assets"
+          mkdir -p "$STORE_DIR"
+          cp artifacts/store/*.ezpkg "$STORE_DIR/"
+          cp artifacts/store/index.json "$STORE_DIR/store-index.json"
+          cp artifacts/store/index.json.sig "$STORE_DIR/store-index.json.sig"
+          STORE_ASSETS=("$STORE_DIR"/*.ezpkg "$STORE_DIR/store-index.json" "$STORE_DIR/store-index.json.sig")
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber \
               artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json artifacts/*.ezpkg
+            # Store files: content-addressed archives first, then the
+            # signed index (renamed store-index.json so it can not be
+            # mistaken for the OTA manifest), then drop archives the new
+            # index no longer names.
+            gh release upload "$TAG" --clobber "${STORE_ASSETS[@]}"
+            gh release view "$TAG" --json assets -q '.assets[].name' \
+              | { grep -E '^[a-z0-9_]+-[0-9a-f]{12}\.ezpkg$' || true; } | while read -r a; do
+                  [ -f "artifacts/store/$a" ] || gh release delete-asset "$TAG" "$a" -y
+                done
             gh release upload "$TAG" --clobber \
               artifacts/manifest.json artifacts/manifest.json.sig
             gh release edit "$TAG" \
@@ -413,6 +454,7 @@ jobs:
           else
             gh release create "$TAG" \
               artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json artifacts/*.ezpkg \
+              "${STORE_ASSETS[@]}" \
               artifacts/manifest.json artifacts/manifest.json.sig \
               --title "ezOS v${VERSION}" \
               --notes-file "$NOTES_FILE" \

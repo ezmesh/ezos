@@ -2389,9 +2389,10 @@ appended. NVS prefs and contacts are atomic per entry / per bank.
 
 ### Packages (`.ezpkg` v1, issue #206)
 
-Optional apps ship as packages instead of being embedded. Phase 1
-(runtime + SD sideload) is in; the store index, on-device App Store,
-console install and peer sharing are later phases of #206.
+Optional apps ship as packages instead of being embedded. Phases 1
+(runtime + SD sideload), 2 (store key, signed index on Pages) and 3
+(on-device App Store) are in; console install (4) and peer sharing (5)
+are later phases of #206.
 
 - Files: `lua/util/ezpkg.lua` (archive reader + manifest validator,
   pure), `lua/services/packages.lua` (registry, installer, `pkg.*`
@@ -2422,12 +2423,69 @@ console install and peer sharing are later phases of #206.
   `manifest.sig` are kept byte for byte for later re-export.
 - Registry: `/fs/pkg/index.json` (file, not NVS), written via
   `.tmp` + rename. Bus `packages/changed` on install/uninstall.
-- Trust: `M.STORE_PUBKEY_HEX` in `services/packages.lua` is `nil`
-  until the store key ceremony (phase 2), so today every package is
-  unsigned. Unsigned installs need pref `pkg_sideload = "1"` AND
-  `opts.allow_unsigned`; a present-but-invalid signature is always
-  refused; replacing a signed install with an unsigned one, or a
-  downgrade, needs `opts.allow_replace`.
+- Trust: store key `kStoreSigningPubkey` (`src/store_pubkey.cpp`,
+  Lua `ez.crypto.store_pubkey()`, fallback copy
+  `M.STORE_PUBKEY_HEX` in `services/packages.lua`; a separate keypair
+  from the OTA key). `manifest.sig` valid under it = signed; signed
+  packages install without the sideload gate. Unsigned installs need pref
+  `pkg_sideload = "1"` AND `opts.allow_unsigned`; a present-but-invalid
+  signature is always refused; replacing a signed install with an
+  unsigned one, or a downgrade, needs `opts.allow_replace`. A version
+  revoked in any cached signed index (`packages.revoked()`, which
+  re-verifies `/fs/pkg/store/<channel>.json` + `.sig`) is refused by
+  `inspect_file` / `install_file`. Registry records keep
+  `manifest_sha256`.
+- Store index (`lua/util/store_index.lua`, pure; host tests
+  `tools/tests/store_index.lua`, `tools/tests/pkg_store.py`):
+  `https://ezme.sh/packages/<channel>/index.json` + `index.json.sig`
+  (raw 64-byte Ed25519 over the exact bytes), channel `main` / `test`
+  from pref `ota_channel`. `{format:1, channel, generated (ISO UTC),
+  packages:[{id,name,summary,version,api,min_firmware?,category,url,
+  size,sha256 (archive), manifest_sha256}], revoked:[{id, version |
+  manifest_sha256, reason?}]}`. The device rejects a wrong `channel`
+  and an index whose `generated` is older than the cached one.
+  Archives are served as `<id>-<sha256[:12]>.ezpkg` so a CDN never pairs
+  a new index with an old file. Withdraw a version by adding it to
+  `packages/revoked.json`.
+- Store client `services/package_store` (`fetch_index`, `rows`,
+  `download` in 48 KB `Range` chunks to `/fs/pkg/incoming/<id>.ezpkg`
+  (a 200 full body is accepted), sha256 check, `install` with
+  `install_file(path, {source="store", manifest_sha256,
+  require_signed=true})` under wakelock `pkg_store`). Screen
+  `screens/apps/store.lua` (Menu -> Apps -> Get more apps, Settings ->
+  Apps, the moved-game pages); claims WiFi (`wifi_power` tag
+  `pkg_store`) and pauses BLE while open.
+- Dev testing: builds with `-DEZ_STORE_DEV=1` (e.g.
+  `PLATFORMIO_BUILD_FLAGS=-DEZ_STORE_DEV=1 pio run`) return true as the
+  second value of `ez.crypto.store_pubkey()`; only then prefs
+  `pkg_dev_key` (64 hex) and `pkg_dev_url` (base URL, e.g.
+  `http://<host>:8765/packages`) replace the key and index base. Sign a
+  local index with a throwaway key via `tools/pkg/store.py publish`.
+  Release builds ignore both prefs.
+- CI: the `build` jobs of `main-artifacts.yml` / `test-artifacts.yml`
+  (no secrets) build unsigned `<id>.ezpkg`. The `publish` jobs run
+  `tools/pkg/store.py publish` with `STORE_SIGNING_PRIVKEY` (signs each
+  manifest, writes the index + sig, replaces the `<id>.ezpkg` sideload
+  assets with the signed copies and rewrites the OTA manifest's
+  `packages` digests before it is signed), then
+  `tools/pkg/verify_store.py`, and attach `store-index.json(.sig)` and
+  `<id>-<hash>.ezpkg` to `rolling-<channel>`. `docs.yml` (no secrets;
+  also runs after either artifacts workflow, deploys from main) downloads
+  both channels' store assets, verifies them against the key in
+  `src/store_pubkey.cpp` and stages them in `docs/packages/<channel>/`
+  (git-ignored). A channel that is missing or fails verification is
+  skipped with an error annotation, so the test channel can not block a
+  docs deploy; Pages is the only host, the releases are the hand-off.
+- Store key rotation (same shape as the OTA key): (a) new keypair with
+  `tools/ota/gen_signing_key.py`, (b) `kStoreSigningPubkey` in
+  `src/store_pubkey.cpp`, (c) `M.STORE_PUBKEY_HEX` in
+  `services/packages.lua`, (d) `STORE_PUBKEY_HEX` in
+  `console/src/flash/manifest.ts`, (e) ship that firmware, (f) rotate the
+  `STORE_SIGNING_PRIVKEY` secret (`tools/tests/pkg_store.py` checks that
+  b-d agree). Devices on the old key see the new index as "signature
+  does not match" until updated, and installed packages signed with the
+  old key then read as invalid on reinstall, so rotate only for a
+  compromise.
 - API: `packages.PKG_API = 1`. Bump it when an `ez.*` / `ezui.*` /
   `engine.*` surface packages may use is removed or changes
   incompatibly. Install refuses `api > PKG_API`; launch marks
