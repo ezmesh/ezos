@@ -373,6 +373,7 @@ function Search:build(state)
     end
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, body))
+    items[#items + 1] = ui.hint_bar({ { "enter", "open" }, { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end

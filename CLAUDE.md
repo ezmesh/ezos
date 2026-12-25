@@ -343,7 +343,15 @@ Back is never dropped. A vbox whose last child is a `dl_hint_bar`
 draws it anchored to its bottom edge and clips the children above it
 (#510), so content taller than the screen cannot push it off. It records
 each keycap's rect in `dl._hint_hits` so `touch_input` turns a tap on a
-hint into that key. Host test: `tools/tests/hint_bar.lua`. **Every bare-letter shortcut must also be a menu
+hint into that key. Host test: `tools/tests/hint_bar.lua`.
+Every user-facing screen ends its vbox with `ui.hint_bar` (#502).
+Custom-drawn screens call `dl.draw_bottom_hints(d, x, y, w, h, hints)`
+(returns the bar's top y) instead of their own text lines (#503);
+games whose board fills the panel use `ezui.game_hints`: `arm()` on a
+new game shows a glass bar for 3 s, `draw(..., force)` keeps it up
+while the game is over. A def with `no_back = true` (or
+`function(inst)`) swallows Back: the top bar drops the chevron and its
+tap target (`screen.back_allowed`, #488). **Every bare-letter shortcut must also be a menu
 item with `key = "<letter>"`** (shown on the right of the row);
 `tools/tests/screen_shortcuts.py` enforces it, with an allowlist for
 non-actions (q as Back, WASD as arrows, text entry).

@@ -162,6 +162,7 @@ function Detail:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Pref", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 
@@ -253,6 +254,7 @@ function Editor:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Prefs Editor", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, items)),
+        ui.hint_bar({ { "enter", "open" }, { "back", "back" } }),
     })
 end
 

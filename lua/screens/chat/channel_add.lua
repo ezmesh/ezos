@@ -124,6 +124,7 @@ function ChannelAdd:build(state)
 
     local content = ui.vbox({ gap = 0 }, form_items)
     items[#items + 1] = ui.scroll({ grow = 1 }, content)
+    items[#items + 1] = ui.hint_bar({ { "enter", "edit" }, { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "INK" }, items)
 end

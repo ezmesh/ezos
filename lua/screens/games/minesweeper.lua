@@ -4,6 +4,7 @@
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
+local dl = require("ezui.dl")
 
 local Minesweeper = { title = "Minesweeper", fixed_text = true, fullscreen = true }
 
@@ -119,7 +120,6 @@ if not node_mod.handler("minesweeper_view") then
                 end
             end
             d.draw_text(x + 4, y + 6, (MINES - flags) .. " mines", rgb(180, 180, 180))
-            d.draw_text(x + 260, y + 6, "R:new Q:quit", rgb(120, 120, 120))
 
             -- Grid origin, centered horizontally below the title bar
             local gx = x + floor((320 - COLS * CELL) / 2)
@@ -193,14 +193,13 @@ if not node_mod.handler("minesweeper_view") then
                 d.draw_rect(cx + 1, cy + 1, CELL - 2, CELL - 2, rgb(255, 220, 50))
             end
 
-            -- Bottom hint text
-            theme.set_font("ark10")
+            -- Hint bar on the bottom edge (the grid ends above it).
             if not game_over then
-                local hint = "Space/tap reveal  F flag  M mouse"
-                d.draw_text(x + floor((320 - theme.text_width(hint)) / 2), y + 228, hint, rgb(100, 100, 110))
+                dl.draw_bottom_hints(d, x, y, 320, 240, { { "enter", "reveal" },
+                    { "f", "flag" }, { "m", "mouse" }, { "r", "new" }, { "back", "quit" } })
             else
-                local hint = "R to restart"
-                d.draw_text(x + floor((320 - theme.text_width(hint)) / 2), y + 228, hint, rgb(150, 150, 150))
+                dl.draw_bottom_hints(d, x, y, 320, 240,
+                    { { "r", "new game" }, { "back", "quit" } })
             end
         end,
     })

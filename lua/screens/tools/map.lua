@@ -1139,6 +1139,7 @@ function Map:build(state)
         return ui.vbox({ gap = 0 }, {
             ui.title_bar("Map", { back = true }),
             ls.view({ kind = "loading", title = "Opening " .. (path:match("[^/]+$") or path) .. "..." }),
+            ui.hint_bar({ { "back", "back" } }),
         })
     end
 
@@ -1162,6 +1163,7 @@ function Map:build(state)
                         or tostring(state.error),
                 actions = actions,
             }),
+            ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
         })
     end
 
@@ -1251,6 +1253,10 @@ function Map:build(state)
                 return row
             end)())
         ),
+        -- Map keys. Hints that do not fit (Large text) move into the
+        -- Alt+M menu; the full list is in the Maps manual page.
+        ui.hint_bar({ { "+", "zoom in", "in" }, { "-", "zoom out", "out" },
+            { "g", "follow GPS", "GPS" }, { "l", "labels" }, { "back", "back" } }),
     })
 end
 
