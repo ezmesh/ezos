@@ -1567,9 +1567,9 @@ function W.setting_row(child, props)
     return child
 end
 
---- Explanation under a setting: small muted text, wrapped, inset like
---- the row labels.
---- props: color (default MUTED), font (default ark10).
+--- Explanation under a setting: muted text, wrapped, inset like the row
+--- labels. Same face as the row labels so it scales with Large text.
+--- props: color (default TEXT_MUTED), font (default ark12).
 --- @function setting_help(text, props)
 function W.setting_help(text, props)
     props = props or {}
@@ -1577,8 +1577,8 @@ function W.setting_help(text, props)
     local t = {
         type = "text", value = text or "",
         wrap = true,
-        color = props.color or "MUTED",
-        font = props.font or "ark10",
+        color = props.color or "TEXT_MUTED",
+        font = props.font or "ark12",
         plain = true,
     }
     return { type = "padding", pad = { theme.SP.s // 2, h, theme.SP.s, h }, children = { t } }
