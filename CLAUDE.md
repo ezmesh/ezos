@@ -2927,6 +2927,9 @@ public on`; 3 then 1 per 10 s per token, wrong tokens their own bucket;
 text sanitised and capped at 160 bytes. `log`, `ident`, `api`, `chan`
 work on the UART and as admin commands (owner only, status included);
 tokens are never echoed.
+The receiving side is `server/homehub/` (stdlib Python + SQLite, web UI,
+systemd unit; README there): per-node bearer tokens, dedupe by event id,
+sends through `POST /send`. Test: `tools/tests/homehub_server.py`.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames and sessions, admin frames, `AdminList`, mailbox store and
 filter, OTA manifest parsing, version ordering and the downgrade floor).
