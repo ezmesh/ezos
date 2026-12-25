@@ -66,7 +66,7 @@ link.register_app(link.APP_NEARBY, on_card)
 function S:on_enter()
     active = self
     if not link.hold("nearby", { discoverable = true }) then
-        self:set_state({ status = "WiFi radio unavailable" })
+        self:set_state({ status = "Wi-Fi radio unavailable" })
     end
     self._t = ez.system.set_interval(1000, function() self:set_state({}) end)
 end

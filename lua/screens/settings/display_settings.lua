@@ -151,7 +151,7 @@ function Display:build(state)
     })
     add(ui.list_item({
         title = "Text size",
-        hints = { { "enter", "change" } },
+        hints = { { "enter", "select" } },
         trailing = ({ normal = "Normal", large = "Large", xlarge = "Extra large" })[theme.user_text_size],
         on_press = function()
             local nxt = { normal = "large", large = "xlarge", xlarge = "normal" }
@@ -167,7 +167,7 @@ function Display:build(state)
     }))
     add(ui.list_item({
         title = "Wallpaper style",
-        hints = { { "enter", "change" } },
+        hints = { { "enter", "select" } },
         trailing = WALL_STYLE_LABEL[ez.storage.get_pref("wall_style", "lines")] or "Lines",
         on_press = function()
             local cur = ez.storage.get_pref("wall_style", "lines")

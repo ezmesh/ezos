@@ -61,7 +61,7 @@ with a new code. Up to 4 phones can be paired.
 
 ## During a firmware update
 
-Bluetooth and WiFi together leave too little memory for a firmware
+Bluetooth and Wi-Fi together leave too little memory for a firmware
 update, so Bluetooth is paused while the Firmware update screen is open.
 The phone app shows the device as disconnected. When you leave the
 screen (also after a failed or cancelled update), Bluetooth starts again

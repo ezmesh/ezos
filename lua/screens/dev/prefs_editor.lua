@@ -252,7 +252,7 @@ function Editor:build(state)
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Prefs Editor", { back = true }),
+        ui.title_bar("Prefs editor", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, items)),
         ui.hint_bar({ { "enter", "open" }, { "back", "back" } }),
     })

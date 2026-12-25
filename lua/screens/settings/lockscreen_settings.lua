@@ -102,7 +102,10 @@ function LockSettings:build(state)
             state.is_error and "ERROR" or "ACCENT")
     end
 
-    content[#content + 1] = ui.setting_row(ui.button("Apply", { on_press = function() self:_apply() end }))
+    content[#content + 1] = ui.setting_row(ui.button(
+        state.mode == "off" and "Turn off screen lock"
+            or (state.mode == "pin" and "Set PIN" or "Set passphrase"),
+        { on_press = function() self:_apply() end }))
 
     content[#content + 1] = ui.setting_help(
         "PIN matches numbers entered as alt+letter. Once enabled, " ..

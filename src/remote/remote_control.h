@@ -20,6 +20,19 @@ namespace RemoteCmd {
     constexpr uint8_t UNLOCK = 0x0C;                // Unlock the session: [secret]; empty = status only
 }
 
+// Framed responses (issue #460). A request whose command byte has
+// FRAMED_BIT set is answered as
+//   [0xEB][0x90][STATUS:1][LEN:4 LE][DATA:LEN][CRC16:2 LE]
+// with CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) over STATUS..DATA,
+// so a host can tell responses from log text reliably. Requests without
+// the bit get the legacy [STATUS][LEN][DATA] form. USB serial only; the
+// WiFi transport has its own framing and ignores the bit.
+namespace RemoteFrame {
+    constexpr uint8_t FRAMED_BIT = 0x80;
+    constexpr uint8_t MAGIC0 = 0xEB;
+    constexpr uint8_t MAGIC1 = 0x90;
+}
+
 // Response status codes
 namespace RemoteStatus {
     constexpr uint8_t OK = 0x00;
@@ -110,6 +123,8 @@ private:
     RequestParser _wifiParser;
     uint8_t* _wifiPayload = nullptr;
     bool _toWifi = false;
+    // The USB request being answered asked for a framed response.
+    bool _framed = false;
     bool _frameToWifi = false;
     uint32_t _wifiSession = 0;
     // Lazily allocated in PSRAM on first use. Used to be a 16 KiB

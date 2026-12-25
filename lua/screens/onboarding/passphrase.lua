@@ -172,8 +172,8 @@ function Passphrase:build(state)
                      state.on_cancel and { back = true } or nil),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar(state.on_cancel
-            and { { "enter", "confirm" }, { "back", "cancel" } }
-            or { { "enter", "confirm" } }),
+            and { { "enter", "ok" }, { "back", "cancel" } }
+            or { { "enter", "ok" } }),
     })
 end
 

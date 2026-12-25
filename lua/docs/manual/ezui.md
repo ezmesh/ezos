@@ -125,7 +125,7 @@ The bus delivers touch events to every subscriber, including screens
  saves screen state.
 
 After a crash, services.ui_restore reopens the screen stack; after a
- power cut the Desktop offers a Resume card (Settings -- Privacy can turn
+ power cut the Desktop offers a Resume card (Settings > Privacy can turn
  both off). A screen comes back with the state table it was created with,
  if that is plain data (no functions) and under 768 bytes, and if its def
  can be found with require() or was opened with ui.push_screen(path). Set

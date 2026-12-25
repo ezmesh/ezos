@@ -93,16 +93,14 @@ function Notifications:build(state)
 
     content[#content + 1] = ui.section("Do Not Disturb")
 
-    content[#content + 1] = ui.setting_row(ui.toggle("Manual DND now", state.manual, {
+    content[#content + 1] = ui.setting_row(ui.toggle("Do Not Disturb", state.manual, {
         on_change = function(v)
             set_bool("dnd_manual", v)
             self:set_state({ manual = v })
         end,
     }))
 
-    content[#content + 1] = ui.setting_help(
-        "Silences toasts and wake-on-notification immediately, " ..
-        "until you turn it back off. Wins over the schedule.")
+    content[#content + 1] = ui.setting_help("Mutes pop-ups and screen wake until you turn it off.")
 
     content[#content + 1] = ui.setting_row(ui.toggle("Quiet hours schedule", state.enabled, {
         on_change = function(v)

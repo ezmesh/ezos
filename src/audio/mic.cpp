@@ -29,6 +29,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <SD.h>
+#include "../hardware/sd_manager.h"
 #include <driver/i2s_std.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -381,7 +382,13 @@ static void capture_task(void* arg) {
                 mono[f] = s16[f * 2];  // CH0
             }
             size_t mono_bytes = frames * 2;
-            size_t w = sess->file.write(reinterpret_cast<uint8_t*>(mono), mono_bytes);
+            // The capture task runs beside the Lua task and the AsyncIO
+            // worker; every SD write goes through the shared SD mutex.
+            size_t w;
+            {
+                SDManager::ScopedLock lk;
+                w = sess->file.write(reinterpret_cast<uint8_t*>(mono), mono_bytes);
+            }
             sess->data_bytes += (uint32_t)w;
             if (w != mono_bytes) {
                 LOG("Mic", "short write: wrote %u of %u",
@@ -454,6 +461,7 @@ MicSession* start_recording(const char* wav_path, const RecordOpts& opts) {
     // play_wav / play_mp3 do (audio_bindings.cpp).
     const char* fs_path = wav_path;
     if (strncmp(wav_path, "/sd/", 4) == 0) fs_path = wav_path + 3;
+    SDManager::ScopedLock sdLock;
     sess->file = SD.open(fs_path, FILE_WRITE);
     if (!sess->file) {
         LOG("Mic", "failed to open %s", fs_path);
@@ -502,6 +510,7 @@ bool stop_recording(MicSession* sess, uint32_t* out_bytes_written) {
     // Patch the WAV header now that we know the final size.
     uint32_t data_size = sess->data_bytes;
     uint32_t riff_size = data_size + 36;
+    SDManager::ScopedLock sdLock;
     sess->file.seek(4);
     sess->file.write(reinterpret_cast<const uint8_t*>(&riff_size), 4);
     sess->file.seek(40);

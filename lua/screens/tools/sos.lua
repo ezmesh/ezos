@@ -11,7 +11,7 @@ function S:build(state)
     rows[#rows+1] = ui.paragraph(sos.active() and 'SOS ACTIVE' or 'SOS is off',
         {color=sos.active() and 'RED' or 'MUTED', wrap=false})
     local err = state.error ~= '' and state.error
-    rows[#rows+1] = ui.paragraph(err or sos.status or 'Alt+Shift+S opens SOS',
+    rows[#rows+1] = ui.paragraph(err or sos.status or 'Shift+Alt+S opens SOS from any screen',
         {color=err and 'AMBER' or 'TEXT'})
     item(sos.active() and 'Stop SOS' or 'Start SOS...', function()
         if sos.active() then sos.stop(); self:set_state({}); return end

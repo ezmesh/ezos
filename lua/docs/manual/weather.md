@@ -1,8 +1,8 @@
 # Weather
 
-Tools -> Weather shows an hourly forecast for the next 24 hours. Your
-paired home node (Settings -> Home node) fetches it from Open-Meteo
-over its own WiFi, so the T-Deck gets it anywhere the node is reachable:
+Tools > Weather shows an hourly forecast for the next 24 hours. Your
+paired home node (Settings > Home node) fetches it from Open-Meteo
+over its own Wi-Fi, so the T-Deck gets it anywhere the node is reachable:
 over the LAN at home, or over the mesh when you are out.
 
 ## Setting the place

@@ -190,7 +190,7 @@ local function gen_nonce()
     return string.format("%07x", math.random(0, 0x7FFFFFFF))
 end
 
-local Screen = { title = "Signal Test" }
+local Screen = { title = "Signal test" }
 
 function Screen.initial_state()
     return {
@@ -427,9 +427,9 @@ function Screen:build(state)
     })
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Signal Test", { back = true }),
+        ui.title_bar("Signal test", { back = true }),
         ui.scroll({ grow = 1 }, scroll_content),
-        ui.hint_bar({ { "enter", "choose" }, { "P", "purge" }, { "back", "back" } }),
+        ui.hint_bar({ { "enter", "select" }, { "P", "purge" }, { "back", "back" } }),
     })
 end
 

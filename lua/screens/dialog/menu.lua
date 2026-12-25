@@ -51,7 +51,7 @@ function Menu:build(state)
     end
     -- The sheet caps the content at the free height; long menus scroll.
     return sheet.wrap(ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows)),
-        { { "enter", "run" }, { "back", "close" } })
+        { { "enter", "select" }, { "back", "close" } })
 end
 
 function Menu:handle_key(key)

@@ -97,7 +97,7 @@ function Bluetooth:build(state)
             if not ok and err == "restart" then
                 msg = "Restart to turn Bluetooth on."
             elseif not ok and err == "memory" then
-                msg = "Not enough memory. Restart, or turn WiFi off, and try again."
+                msg = "Not enough memory. Restart, or turn Wi-Fi off, and try again."
             elseif not ok then
                 msg = "Not started: " .. tostring(err)
             end
@@ -111,7 +111,8 @@ function Bluetooth:build(state)
             ez.system.restart()
         end })
     else
-        c[#c + 1] = note(STATE_LABEL[st.state] or st.state)
+        -- The toggle already shows "off"; only add a line when on.
+        if st.state ~= "off" then c[#c + 1] = note(STATE_LABEL[st.state] or st.state) end
     end
     if state.message then c[#c + 1] = note(state.message, "AMBER") end
 

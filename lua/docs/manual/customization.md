@@ -5,7 +5,7 @@ preset). This page is for the rest -- the things you can do from the
 Lua REPL when the built-in pickers aren't enough.
 
 Every recipe below works from the terminal in lua mode. Open
-Tools -> Terminal, type `lua`, then enter the snippets one line at
+Tools > Terminal, type `lua`, then enter the snippets one line at
 a time.
 
 The REPL pre-populates `ezui`, `services`, and `screens` as lazy
@@ -17,7 +17,7 @@ there).
 
 ## Custom accent color
 
-Settings -> Display -> Accent gives you six presets and a "Custom
+Settings > Display > Accent gives you six presets and a "Custom
 colour" picker. From Lua, pass any 24-bit hex value:
 
     ezui.theme.set_accent_hex(0xFFC0E0)

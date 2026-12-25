@@ -198,6 +198,15 @@ function QS.menu(inst)
             end,
         }
     end
+    -- The global chords (Shift+Alt+...) are listed on the manual's key
+    -- bindings page; this is the in-product way to find them.
+    items[#items + 1] = {
+        title = "Keyboard shortcuts",
+        on_press = function()
+            require("ezui.screen").pop()
+            require("screens.tools.help").open_doc("Key bindings", "@manual/key-bindings.md")
+        end,
+    }
     return items
 end
 

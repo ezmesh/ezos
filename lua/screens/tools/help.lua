@@ -110,6 +110,28 @@ local function label_for(path)
     return name:sub(1, 1):upper() .. name:sub(2)
 end
 
+-- Title of an embedded page: its first "# " heading, else the file name.
+local function embedded_title(path)
+    local md = ez.docs.read(path)
+    local h = md and md:match("^#%s+([^\n]+)") or (md and md:match("\n#%s+([^\n]+)"))
+    if h and h ~= "" then return (h:gsub("%s+$", "")) end
+    return label_for(path)
+end
+
+-- Reading order for the Help list, like a table of contents. Pages not
+-- named here follow alphabetically by title.
+local TOC = {
+    "index", "getting-started", "key-bindings", "navigation", "messages",
+    "contacts", "chat", "mesh-basics", "nearby", "sharing", "maps",
+    "apps", "settings", "accessibility", "input-lock",
+}
+local TOC_RANK = {}
+for i, name in ipairs(TOC) do TOC_RANK["@manual/" .. name .. ".md"] = i end
+
+local function toc_rank(path)
+    return TOC_RANK[path] or (#TOC + 1)
+end
+
 local function list_sd_dir(dir)
     -- The SD layer returns empty for paths with a trailing slash; strip it.
     local clean = dir:gsub("/+$", "")
@@ -151,24 +173,20 @@ end
 function Help:on_enter()
     -- Always re-scan SD: a `pio run -t uploadfs` or a fresh card insert
     -- should surface immediately when the screen reopens.
-    local embedded = {}
+    local rows_embedded = {}
     local paths = ez.docs.list and ez.docs.list() or {}
-    -- Keep "manual/index.md" first if present so the entry list reads
-    -- naturally; rest preserves the path-sorted order from the binding.
-    local index_path = nil
     for _, p in ipairs(paths) do
-        if p == "@manual/index.md" then index_path = p
-        else embedded[#embedded + 1] = p
+        -- Only manual pages; other embedded docs (About credits, the
+        -- changelog) have their own screens.
+        if p:sub(1, 8) == "@manual/" then
+            rows_embedded[#rows_embedded + 1] = { label = embedded_title(p), path = p }
         end
     end
-    if index_path then
-        table.insert(embedded, 1, index_path)
-    end
-
-    local rows_embedded = {}
-    for _, p in ipairs(embedded) do
-        rows_embedded[#rows_embedded + 1] = { label = label_for(p), path = p }
-    end
+    table.sort(rows_embedded, function(a, b)
+        local ra, rb = toc_rank(a.path), toc_rank(b.path)
+        if ra ~= rb then return ra < rb end
+        return a.label:lower() < b.label:lower()
+    end)
 
     local rows_sd_manual = {}
     for _, p in ipairs(list_sd_dir(SD_MANUAL_DIR)) do
