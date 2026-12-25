@@ -727,6 +727,21 @@ node.register("dl_top_bar", {
 -- `hints` is a list of { key, label } pairs.
 -- ---------------------------------------------------------------------------
 
+-- Number of leading hints that fit in a bar at x with width w. Uses the
+-- same advance and cut-off as the draw loop in draw_hint_bar.
+local function hint_fit(hints, x, w)
+    local hx, n = x + 8, 0
+    for _, hint in ipairs(hints) do
+        local kw = dl.keycap_width(hint[1])
+        dl.font("mono")
+        local lw = theme.text_width(hint[2] or "")
+        if hx + kw + 4 + lw > x + w - 4 then break end
+        n = n + 1
+        hx = hx + kw + 4 + lw + 12
+    end
+    return n
+end
+
 --- Draw hint bar.
 --- @function draw_hint_bar(d, x, y, w, h, hints, glass)
 --- `glass` fades the bar in from the wallpaper (Desktop only).
@@ -757,13 +772,7 @@ function dl.draw_hint_bar(d, x, y, w, h, hints, glass)
             table.insert(copy, pos, { "Alt+M", "more" })
             -- Only when everything still fits: the top bar icon is the
             -- other way in, and dropping Back for it would be worse.
-            local need = 8
-            for _, hint in ipairs(copy) do
-                dl.font("mono")
-                need = need + dl.keycap_width(hint[1]) + 4
-                    + theme.text_width(hint[2] or "") + 12
-            end
-            if need - 12 <= w - 4 then hints = copy end
+            if hint_fit(copy, x, w) == #copy then hints = copy end
         end
     end
     local hx = x + 8
