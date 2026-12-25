@@ -142,7 +142,16 @@ File openWithRetry(fs::FS* fs, const char* path, const char* mode) {
     }
     if (fs == &LittleFS && fs_reserve::isWriteMode(mode) &&
         !fs_reserve::littleFsHasRoom()) {
-        LOG("FS", "open refused, /fs full: path=%s", path ? path : "?");
+        // Rate-limited: log_persist appends the log buffer to /fs, so an
+        // unthrottled line here would feed itself on every flush.
+        static uint32_t lastFullLog = 0;
+        static bool loggedFull = false;
+        uint32_t now = millis();
+        if (!loggedFull || now - lastFullLog > 60000) {
+            loggedFull = true;
+            lastFullLog = now;
+            LOG("FS", "open refused, /fs full: path=%s", path ? path : "?");
+        }
         return File();
     }
     if (fs != &SD) return fs->open(path, mode);
