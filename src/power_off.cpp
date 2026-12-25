@@ -146,7 +146,17 @@ const char* powerOffNow(uint32_t wakeSeconds) {
 }
 
 void powerOffCheckWake() {
-    if (s_offMagic != kOffMagic) return;
+    if (s_offMagic != kOffMagic) {
+        // Not a wake from our power-off, as far as RTC memory says. The
+        // holds are released anyway: if RTC memory was lost while the
+        // pins were held (brown-out during deep sleep), keeping them
+        // would pin the peripheral rail and backlight low with the
+        // device running. Releasing a pin that is not held is a no-op.
+        gpio_hold_dis((gpio_num_t)BOARD_POWERON);
+        gpio_hold_dis((gpio_num_t)TFT_BL);
+        gpio_deep_sleep_hold_dis();
+        return;
+    }
     s_offMagic = 0;
     s_wasOff = true;
     if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) {
