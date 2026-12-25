@@ -35,20 +35,26 @@ local M = {}
 local dm = require("services.direct_messages")
 local sharing = require("services.sharing")
 
--- ASCII-only palette. Per CLAUDE.md "On-device font character set" the
--- bundled bitmap fonts only cover printable ASCII; a literal heart or
--- thumbs-up glyph would paint as `[]`. ASCII tokens are honest and
--- portable. Index 0 reserved as "unset" so we never send it.
+-- Reaction palette. The wire format (rxn/v1) carries the one-based index,
+-- never the glyph, so these strings can change without breaking peers:
+-- index 1 is still "thumbs up" to firmware that shows it as "+1". Keep the
+-- order and meaning of existing entries; append new ones at the end (an
+-- older peer ignores an index it doesn't know). Index 0 is reserved as
+-- "unset" so we never send it. Every entry must have a glyph in the emoji
+-- table (tools/gen_emoji.py); EMOJI_ASCII is the old text form, used
+-- where emoji can't be drawn.
 M.EMOJI_PALETTE = {
-    [1] = "+1",
-    [2] = "<3",
-    [3] = ":D",
-    [4] = ":(",
-    [5] = "^_^",
-    [6] = "!!",
-    [7] = "??",
-    [8] = "OK",
+    [1] = "\u{1F44D}",          -- thumbs up        (was "+1")
+    [2] = "\u{2764}\u{FE0F}",   -- red heart        (was "<3")
+    [3] = "\u{1F600}",          -- grinning face    (was ":D")
+    [4] = "\u{1F641}",          -- frowning face    (was ":(")
+    [5] = "\u{1F60A}",          -- smiling eyes     (was "^_^")
+    [6] = "\u{203C}\u{FE0F}",   -- double !!        (was "!!")
+    [7] = "\u{2753}",           -- question mark    (was "??")
+    [8] = "\u{1F44C}",          -- OK hand          (was "OK")
 }
+
+M.EMOJI_ASCII = { "+1", "<3", ":D", ":(", "^_^", "!!", "??", "OK" }
 
 -- target_pub_hex -> target_msg_hash (raw 4 bytes) -> sender_pub_hex -> idx
 local reactions = {}
@@ -247,6 +253,9 @@ end
 
 
 --- @field EMOJI_PALETTE
---- Ordered reaction descriptors; wire emoji_index is a one-based index. Treat as read-only.
+--- Ordered reaction emoji (UTF-8); wire emoji_index is a one-based index into it, so older peers that show ASCII tokens stay compatible. Treat as read-only.
+
+--- @field EMOJI_ASCII
+--- ASCII form of each palette entry (same index), as older firmware displays it.
 
 return M

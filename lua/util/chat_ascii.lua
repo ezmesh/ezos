@@ -15,12 +15,18 @@ local TYPOGRAPHIC = {
     {"\xE2\x80\xA2", "*"},  -- bullet
     {"\xC2\xB7", "*"},       -- middle dot
 }
---- Map common typographic characters to ASCII, then replace each remaining byte outside printable ASCII with ?; nil becomes an empty string. Only use on display text.
+--- Map common typographic characters to ASCII, then replace each remaining byte outside printable ASCII with ?, keeping emoji the display can draw; nil stays nil. Only use on display text.
 --- @function text(s)
-function M.text(s)
-    if s == nil then return nil end
+local function ascii_run(s)
     for _, r in ipairs(TYPOGRAPHIC) do s = s:gsub(r[1], r[2]) end
     return (s:gsub("[^ -~]", "?"))
+end
+
+function M.text(s)
+    if s == nil then return nil end
+    -- Emoji the display can draw are kept (util.charset); the rest of the
+    -- string gets the byte-wise ASCII treatment above.
+    return require("util.charset").map_non_emoji(s, ascii_run)
 end
 --- Sanitize msg.sender_name and msg.text in place and return msg; do not use on binary protocol fields.
 --- @function message(msg)

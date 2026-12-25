@@ -6,6 +6,7 @@ local theme = require("ezui.theme")
 local text_util = require("ezui.text")
 local focus_mod = require("ezui.focus")
 local async = require("ezui.async")
+local charset = require("util.charset")
 
 -- A BACKSPACE arriving within this many ms of the previous one on the
 -- same text_input is treated as keyboard auto-repeat (see on_key).
@@ -556,8 +557,10 @@ node.register("text_input", {
             n._last_bs_ms = now
             local repeating = last and (now - last) < BACK_REPEAT_MS
             if cursor > 0 then
-                n.value = val:sub(1, cursor - 1) .. val:sub(cursor + 1)
-                n._cursor = cursor - 1
+                -- Erase a whole character / emoji cluster, not one byte.
+                local keep = charset.prev_boundary(val, cursor)
+                n.value = val:sub(1, keep) .. val:sub(cursor + 1)
+                n._cursor = keep
                 if n.on_change then n.on_change(n.value) end
                 return "handled"
             end
@@ -578,15 +581,15 @@ node.register("text_input", {
             return "pop"
         elseif key.special == "DELETE" then
             if cursor < #val then
-                n.value = val:sub(1, cursor) .. val:sub(cursor + 2)
+                n.value = val:sub(1, cursor) .. val:sub(charset.next_boundary(val, cursor + 1))
                 if n.on_change then n.on_change(n.value) end
             end
             return "handled"
         elseif key.special == "LEFT" then
-            if cursor > 0 then n._cursor = cursor - 1 end
+            if cursor > 0 then n._cursor = charset.prev_boundary(val, cursor) end
             return "handled"
         elseif key.special == "RIGHT" then
-            if cursor < #val then n._cursor = cursor + 1 end
+            if cursor < #val then n._cursor = charset.next_boundary(val, cursor + 1) - 1 end
             return "handled"
         elseif key.special == "HOME" then
             n._cursor = 0
@@ -596,9 +599,9 @@ node.register("text_input", {
             return "handled"
         elseif key.character then
             local max = n.max_length or 256
-            if #val < max then
+            if #val + #key.character <= max then
                 n.value = val:sub(1, cursor) .. key.character .. val:sub(cursor + 1)
-                n._cursor = cursor + 1
+                n._cursor = cursor + #key.character
                 play_sound("type")
                 if n.on_change then n.on_change(n.value) end
             end

@@ -215,9 +215,8 @@ local function dnd_exempt(opts)
     return false
 end
 
--- The on-device bitmap fonts only cover printable ASCII 0x20..0x7E
--- (see CLAUDE.md "On-device font character set"); anything else
--- renders as `[]` boxes. Notification title/body strings often come
+-- The on-device bitmap fonts only cover printable ASCII 0x20..0x7E plus
+-- the emoji glyphs (see CLAUDE.md "On-device font character set"). Notification title/body strings often come
 -- from peer-originated mesh data (contact names, DM bodies, file
 -- names) where there's no upstream guarantee on character set, so
 -- sanitize centrally here rather than asking every call site to
@@ -225,10 +224,10 @@ end
 local charset = require("util.charset")
 local function ascii_safe(s)
     if type(s) ~= "string" then return s end
-    return charset.ascii(s)
+    return charset.display(s)
 end
 
---- Post an ASCII-sanitized notification, honoring source mute and DND rules.
+--- Post a display-sanitized (ASCII plus drawable emoji) notification, honoring source mute and DND rules.
 --- @param opts {title, body?, source?, sticky?, action?={label,on_press}, read?, dnd_fav?, dnd_mention?, bypass_dnd?}. Use bypass_dnd only for explicitly authorized alerts.
 --- @return Notification id or nil when suppressed; quiet-hour items remain in the list with silent=true.
 --- @function post(opts)
