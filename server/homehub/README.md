@@ -35,6 +35,8 @@ Memory use is about 30 MB.
 - Messages older than `retention_days` are deleted every hour.
 - With `log nodes on`, home nodes also push the nodes they hear (see
   [Heard nodes](#heard-nodes)).
+- With `log stats on`, home nodes push their radio noise floor and
+  traffic counters every 5 minutes (see [Statistics](#statistics)).
 
 ## Heard nodes
 
@@ -127,6 +129,71 @@ cd server/homehub && sudo sh install.sh
 
 The config, database and secrets are kept. A newer version adds its
 tables to the existing database when it starts; nothing is deleted.
+Before it changes the schema, the hub copies the database next to
+itself (`homehub.db.v<old schema>-<date>-<time>.bak`, mode 0600) and
+logs the name. To keep your own copy as well, stop the service and copy
+`/var/lib/homehub/homehub.db` first. Version 3 (statistics) also fills
+the new hourly tables from the messages and node history already
+stored.
+
+## Statistics
+
+![Stats overview](docs/stats-overview.png)
+
+A home node with `log stats on` pushes one entry every 5 minutes with:
+
+- the **noise floor**: lowest, average and highest RSSI of the empty
+  channel, sampled once a second while the radio listens,
+- packets received, sent and relayed, packets to and from the LAN link,
+  duplicates, packets with a bad CRC and packets that did not parse,
+- receive and transmit airtime and the duty cycle (transmit airtime as a
+  share of the 5 minutes),
+- how many received packets were of each MeshCore type, and free heap.
+
+These entries have sequence numbers like the others, so intervals the
+hub missed come back with the catch-up described under
+[Missed events](#missed-events), as long as the node still has them in
+its 32-entry queue (about 2.5 hours of stats alone).
+
+The Stats tab (Alt+5) shows:
+
+- **Overview**: per home node the duty cycle of the last 24 hours and
+  of the worst hour against the EU limit, noise floor, packet totals,
+  the duty cycle and packets per day, the packet type mix, and active
+  and new mesh nodes per day.
+- **Traffic**: messages per day per channel (DMs as one series), and
+  the busiest hours of the week for messages and for received packets.
+- **Chattiness**: ADVERTs per hour per mesh node, with the nodes at or
+  above `chatty_per_hour` flagged, and the senders with the most
+  messages. A home node reports a node at most once per 5 minutes, so
+  12 an hour is the most this can show. An ADVERT heard by two home
+  nodes counts once.
+- **Noise floor** per home node: noise (range and average), packets,
+  duty cycle against the limit and totals, over 6 hours to a year.
+  The same panel appears under the home node in the Homes tab.
+
+![Noise floor of a home node](docs/stats-noise.png)
+
+A heard node's page (Nodes tab) also plots its RSSI per home node with
+that home node's noise floor, and its SNR with the **margin**: the
+RSSI minus the noise floor in the same hour. The history table has the
+noise floor and margin of each observation.
+
+![Signal of a mesh node](docs/node-signal.png)
+
+Duty-cycle limit: `radio_mhz` (default 869.618, the MeshCore EU narrow
+preset) falls in the EU g3 sub-band, 869.40-869.65 MHz, where the limit
+is 10 %. Other sub-bands are 1 % (g1 868.0-868.6, g4 869.7-870.0) or
+0.1 % (g2 868.7-869.2); set `radio_mhz` if your nodes use another
+frequency.
+
+Storage: the 5-minute entries are kept for `stats_raw_days` (30).
+Everything the views need is also summed per hour as it arrives
+(per home node, per mesh node and home node, per channel and per
+sender) and kept for `stats_days` (365), so the views never scan raw
+rows. Views longer than 3 days read the hourly tables.
+
+![Stats on a phone](docs/stats-phone.png)
 
 ## Connect a home node
 
@@ -142,7 +209,8 @@ log on
 ```
 
 `log dms on` logs DMs to the node itself and to all its extra
-identities. `log nodes on` logs the nodes it hears. To send from the UI,
+identities. `log nodes on` logs the nodes it hears, `log stats on` the
+noise floor and traffic counters. To send from the UI,
 and for the hub to catch up after missing entries:
 
 ```
@@ -174,6 +242,10 @@ See `homehub.example.ini`. The `[server]` keys:
 | `retention_days` | `365` | Delete messages, and nodes not heard, older than this |
 | `node_history_days` | `30` | Delete node observations older than this |
 | `pull_minutes` | `15` | Ask each node for missed entries this often |
+| `stats_days` | `365` | Keep hourly statistics this long |
+| `stats_raw_days` | `30` | Keep 5-minute statistics this long |
+| `radio_mhz` | `869.618` | Frequency used to pick the EU duty-cycle limit |
+| `chatty_per_hour` | `2` | Flag mesh nodes with this many ADVERTs per hour or more |
 | `allow` | private ranges | Client networks; others get 403 |
 
 Relative paths are relative to the config file.
@@ -198,7 +270,8 @@ from `lua/ezui/theme.lua`, stepped corners from `lua/ezui/dl.lua` (drawn
 by `/box.svg` as 9-slice images, no rounded corners or shadows), the 2 px
 accent focus ring, the pixel icons from `tools/icons/pixel_icons.json`,
 and the Ark Pixel 12 font (SIL OFL 1.1, license in `static/`; subset to
-Latin). Keys: Alt+1 to Alt+5 switch views, `/` search, `j`/`k` move in
+Latin). Charts are plain SVG drawn by `app.js`, without antialiasing; nothing
+is loaded from the internet. Keys: Alt+1 to Alt+6 switch views, `/` search, `j`/`k` move in
 the list, `c` compose, Enter send.
 
 ## Tests

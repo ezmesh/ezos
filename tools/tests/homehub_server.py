@@ -3,7 +3,10 @@
 dedupe across retries and nodes, malformed items), UI login + CSRF, the
 message queries, relaying node send API errors, and heard-node tracking
 (per-observer rows, seq gap detection and catch-up, snapshot merge, the
-diff query, migrating a schema-1 database).
+diff query, migrating a schema-1 database), and statistics (stats event
+ingest, dedupe and hourly rollup, catch-up of missed intervals, node
+chattiness, signal margin over the noise floor, the Stats API,
+retention and backfill when migrating a schema-2 database).
 
 Run: python3 tools/tests/homehub_server.py
 """
@@ -12,6 +15,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -40,6 +44,18 @@ def node_event(key=KEY_A, **kw):
     e = {"type": "node", "key": key, "name": "rpt-1", "role": 2, "adv_ts": 1700000100,
          "sig_valid": True, "via_lan": False, "path": "a1", "path_hash_size": 1,
          "ts": 1700000100, "rssi": -90, "snr": 2.5, "hops": 1, "id": "0000aa01", "node": "home-a"}
+    e.update(kw)
+    return e
+
+
+def stats_event(up=300, ts=1700000300, **kw):
+    # Shape of lanapi::encodeEvent for EventType::kStats.
+    e = {"type": "stats", "dur": 300, "up": up, "rx": 40, "tx": 12, "relay": 9, "lan_rx": 3,
+         "lan_tx": 5, "dup": 17, "lan_supp": 1, "malformed": 0, "crc": 2, "rx_air_ms": 5200,
+         "tx_air_ms": 1400, "duty": 0.467, "types": [0, 0, 1, 0, 6, 2] + [0] * 10,
+         "heap": 120000, "heap_min": 90000, "noise_n": 290, "noise_min": -121.5,
+         "noise_avg": -117.0, "noise_max": -104.0, "ts": ts, "rssi": 0, "snr": 0.0, "hops": 0,
+         "id": "00000000", "node": "home-a"}
     e.update(kw)
     return e
 
@@ -397,6 +413,159 @@ class HubTest(unittest.TestCase):
         self.store.prune(30, 30)
         self.assertEqual(self.store.q("SELECT * FROM events WHERE eid='deadbeef'"), [])
         self.assertEqual(self.store.q("SELECT * FROM node_obs WHERE key='ff'"), [])
+
+
+    # -- statistics
+
+    def test_stats_ingest_and_rollup(self):
+        st = homehub.Store(os.path.join(self.tmp.name, "stats1.db"))
+        t0 = 1700002800  # on an hour boundary
+        evs = [stats_event(up=300 * (i + 1), ts=t0 + 300 * (i + 1), seq=i + 1, boot=4) for i in range(3)]
+        self.assertEqual(st.ingest("home-a", evs), (3, 0, 0))
+        # A retry and a catch-up page carry the same intervals: no double count.
+        self.assertEqual(st.ingest("home-a", evs[:2]), (0, 2, 0))
+        st.ingest("home-a", evs, track=False, source="pull")
+        self.assertEqual(len(st.q("SELECT * FROM home_stats")), 3)
+        h = st.q("SELECT * FROM home_hourly")
+        self.assertEqual(len(h), 1)
+        h = h[0]
+        self.assertEqual((h["n"], h["dur"], h["rx"], h["tx_air_ms"], h["crc"]), (3, 900, 120, 4200, 6))
+        self.assertAlmostEqual(h["noise_sum"] / h["noise_n"], -117.0)
+        self.assertEqual((h["noise_min"], h["noise_max"]), (-121.5, -104.0))
+        self.assertEqual(json.loads(h["types"])[4], 18)
+        # Bad items are rejected, not stored.
+        bad = [stats_event(up=5, dur=0), stats_event(up=6, rx=-1), stats_event(up=7, tx_air_ms=999999),
+               stats_event(up=8, rx="x")]
+        self.assertEqual(st.ingest("home-a", bad)[2], 4)
+        # Noise out of range or min > max is dropped, the counts kept.
+        st.ingest("home-a", [stats_event(up=9, noise_min=-90.0, noise_avg=-100.0)])
+        r = st.q("SELECT noise_n, noise_avg, rx FROM home_stats WHERE up=9")[0]
+        self.assertEqual((r["noise_n"], r["noise_avg"], r["rx"]), (0, None, 40))
+        # Clock unset on the node: the hub's clock places the interval.
+        st.ingest("home-a", [stats_event(up=10, ts=0)])
+        r = st.q("SELECT t FROM home_stats WHERE up=10")[0]
+        self.assertLess(abs(r["t"] - time.time()), 60)
+
+    def test_stats_catchup(self):
+        # A stats event the push missed comes back through GET /events.
+        import sqlite3  # noqa: F401
+        self.store.ingest("home-a", [stats_event(up=60000, ts=1700100000, seq=1, boot=9)])
+        FakeNode.events = {"node": "home-a", "boot": 9, "first_seq": 1, "last_seq": 3, "pending": 0,
+                           "more": False, "events": [stats_event(up=60300, ts=1700100300, seq=2, boot=9),
+                                                     stats_event(up=60600, ts=1700100600, seq=3, boot=9)]}
+        self.store.ingest("home-a", [stats_event(up=60900, ts=1700100900, seq=4, boot=9)])
+        self.assertEqual(self.store.feed("home-a")["want_since"], 1)
+        rec, lost = homehub.catch_up(self.store, self.cfg.nodes["home-a"])
+        self.assertEqual((rec, lost), (2, 0))
+        ups = [r["up"] for r in self.store.q("SELECT up FROM home_stats WHERE node='home-a' AND boot=9 ORDER BY up")]
+        self.assertEqual(ups, [60000, 60300, 60600, 60900])
+
+    def test_chattiness_and_margin(self):
+        st = homehub.Store(os.path.join(self.tmp.name, "stats2.db"))
+        cfg = type("C", (), {"chatty_per_hour": 2.0, "radio_mhz": 869.618})()
+        now = int(time.time()) // 3600 * 3600
+        # Node A advertises 6 times in an hour (heard by both homes),
+        # node B once.
+        items_a, items_b = [], []
+        for i in range(6):
+            items_a.append(node_event(KEY_A, adv_ts=now - 3000 + i * 500, rssi=-90 - i, snr=2.0))
+            items_b.append(node_event(KEY_A, adv_ts=now - 3000 + i * 500, rssi=-80, snr=5.0, node="home-b"))
+        items_a.append(node_event(KEY_B, adv_ts=now - 100, name="quiet"))
+        st.ingest("home-a", items_a)
+        st.ingest("home-b", items_b)
+        ch = homehub.chattiness(st, cfg, 1, now=now + 60)
+        by = {r["key"]: r for r in ch["nodes"]}
+        self.assertEqual(by[KEY_A]["adverts"], 6)  # counted once across both homes
+        self.assertTrue(by[KEY_A]["chatty"])
+        self.assertFalse(by[KEY_B]["chatty"])
+        self.assertEqual(ch["nodes"][0]["key"], KEY_A)
+        # Noise floor for home-a in the same hour gives the margin.
+        # Observations land in the hub's current hour; so does an interval
+        # ending at its last second.
+        st.ingest("home-a", [stats_event(up=1, ts=now + 3599, noise_avg=-115.0, noise_min=-118.0, noise_max=-100.0)])
+        sn = homehub.stats_node(st, KEY_A, 1, now=now + 60)
+        self.assertEqual(sn["adverts"], 6)          # not 12: both homes heard the same ADVERTs
+        a = sn["observers"]["home-a"]
+        hour = [r for r in a if r["adverts"]][0]
+        self.assertEqual(hour["noise"], -115.0)
+        self.assertAlmostEqual(hour["margin"], hour["rssi"] + 115.0, places=1)
+        self.assertIsNone(sn["observers"]["home-b"][0]["noise"])
+        look = homehub.noise_lookup(st, "home-a", now, now + 3600)
+        self.assertEqual(look(now + 3500), -115.0)
+        self.assertEqual(look(now + 100), -115.0)   # no raw row then: hourly average
+        self.assertIsNone(look(now - 7200))
+
+    def test_stats_api(self):
+        self.login()
+        now = int(time.time())
+        self.log("home-a", [stats_event(up=99000 + i, ts=now - 600 + i, tx_air_ms=30000 * (i + 1)) for i in range(2)])
+        self.log("home-a", [event(id="5ca1ab1e", channel="#stats", text="x")])
+        code, j = self.ui("GET", "/api/stats?days=7")
+        self.assertEqual(code, 200)
+        self.assertEqual(j["limit"]["duty_pct"], 10.0)
+        self.assertIn("g3", j["limit"]["band"])
+        home = [h for h in j["homes"] if h["node"] == "home-a"][0]
+        self.assertEqual(len(home["days"]), 7)
+        self.assertGreater(home["duty_24h"], 0)
+        self.assertTrue(any(c["channel"] == "#stats" and sum(c["days"]) >= 1 for c in j["channels"]))
+        self.assertEqual(len(j["msg_heat"]), 7)
+        self.assertEqual(len(j["msg_heat"][0]), 24)
+        self.assertTrue(any(t["type"] == "ADVERT" for t in j["types"]))
+        code, j = self.ui("GET", "/api/stats/home?node=home-a&hours=24")
+        self.assertEqual((code, j["step"]), (200, 300))
+        self.assertTrue(any(r["noise_avg"] == -117.0 for r in j["rows"]))
+        code, j = self.ui("GET", "/api/stats/home?node=home-a&hours=720")
+        self.assertEqual((code, j["step"]), (200, 3600))
+        code, _ = self.ui("GET", "/api/stats/home?node=nope")
+        self.assertEqual(code, 404)
+        code, j = self.ui("GET", "/api/stats/node?key=" + KEY_C)
+        self.assertEqual((code, j["adverts"]), (200, 0))
+
+    def test_eu_band(self):
+        self.assertEqual(homehub.eu_band(869.618)["duty_pct"], 10.0)
+        self.assertEqual(homehub.eu_band(868.1)["duty_pct"], 1.0)
+        self.assertEqual(homehub.eu_band(869.0)["duty_pct"], 0.1)
+        self.assertIsNone(homehub.eu_band(915.0))
+
+    def test_stats_retention(self):
+        st = homehub.Store(os.path.join(self.tmp.name, "stats3.db"))
+        old = int(time.time()) - 40 * 86400
+        st.ingest("home-a", [stats_event(up=1, ts=old)])
+        st.prune(365, 30, stats_days=365, stats_raw_days=30)
+        self.assertEqual(st.q("SELECT * FROM home_stats"), [])
+        self.assertEqual(len(st.q("SELECT * FROM home_hourly")), 1)   # downsampled copy stays
+        st.prune(365, 30, stats_days=30, stats_raw_days=30)
+        self.assertEqual(st.q("SELECT * FROM home_hourly"), [])
+
+    def test_migrate_v2_db_backfills(self):
+        import sqlite3
+        path = os.path.join(self.tmp.name, "v2.db")
+        db = sqlite3.connect(path)
+        db.executescript(homehub.SCHEMA.split("-- Statistics (schema 3)")[0])
+        db.execute("INSERT INTO events (eid,type,channel,sender,text,received) VALUES"
+                   " ('c0ffee01','chan','#old','amy','kept',1700000000)")
+        db.execute("INSERT INTO node_obs (key,observer,adv_ts,rssi,snr,source,received) VALUES"
+                   " (?,?,?,?,?,?,?)", (KEY_A, "home-a", 1, -90, 3.0, "push", 1700000000))
+        db.execute("PRAGMA user_version=2")
+        db.commit()
+        db.close()
+        st = homehub.Store(path)
+        self.assertTrue(st.backup_path and os.path.exists(st.backup_path))
+        self.assertEqual(os.stat(st.backup_path).st_mode & 0o077, 0)
+        bk = sqlite3.connect(st.backup_path)
+        self.assertEqual(bk.execute("SELECT text FROM events").fetchone()[0], "kept")
+        self.assertEqual(bk.execute("PRAGMA user_version").fetchone()[0], 2)
+        bk.close()
+        self.assertEqual(st.q("PRAGMA user_version")[0]["user_version"], 3)
+        self.assertEqual(st.q("SELECT n FROM msg_hourly WHERE channel='#old'")[0]["n"], 1)
+        self.assertEqual(st.q("SELECT n FROM sender_hourly WHERE sender='amy'")[0]["n"], 1)
+        mh = st.q("SELECT * FROM mesh_hourly")[0]
+        self.assertEqual((mh["adverts"], mh["rssi_sum"]), (1, -90))
+        self.assertEqual(len(st.q("SELECT * FROM node_day")), 1)
+        # Opening it again does not back up or backfill twice.
+        st2 = homehub.Store(path)
+        self.assertIsNone(st2.backup_path)
+        self.assertEqual(st2.q("SELECT n FROM msg_hourly WHERE channel='#old'")[0]["n"], 1)
 
 
 if __name__ == "__main__":

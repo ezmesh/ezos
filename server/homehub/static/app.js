@@ -113,6 +113,8 @@ async function renderList() {
   } else if (S.view === "nodes") {
     list.append(el("div", { class: "section" }, "HOME NODES"));
     for (const n of S.nodes) list.append(rowBtn({ node: n.name }, n.name, n.api ? "log + send API" : "log only"));
+  } else if (S.view === "stats") {
+    await renderStatsList(list);
   } else {
     list.append(el("div", { class: "section" }, "SEARCH"));
     const inp = el("input", { id: "q", type: "search", placeholder: "text or sender", "aria-label": "Search", style: null });
@@ -140,6 +142,7 @@ async function renderMain() {
   const sel = S.sel;
   if (S.view === "nodes") return renderNodes(main, sel);
   if (S.view === "mesh") return renderMesh(main, sel || { mesh: "all" });
+  if (S.view === "stats") return renderStats(main, sel || { stats: "overview" });
   if (!sel) {
     main.append(el("div", { class: "empty" }, S.view === "search" ? "Type a search on the left." : "Pick a conversation."));
     $("title").textContent = "Home hub";
@@ -231,7 +234,9 @@ async function renderNodes(main, sel) {
       el("dt", {}, "Channels"), el("dd", {}, n.channels.join(", ") || "-"));
     cards.append(el("div", { class: "card box" }, el("div", { class: "section" }, n.name.toUpperCase()), dl));
   }
-  main.append(cards);
+  // One home node picked: its noise floor and traffic below the card.
+  if (sel && sel.node) main.append(el("div", { class: "scroll" }, cards, await homePanel(sel.node)));
+  else main.append(cards);
 }
 
 function feedText(f) {
@@ -301,16 +306,18 @@ async function renderMeshNode(main, key) {
         el("dt", {}, "Source"), el("dd", { class: "meta" }, s.source === "pull" ? "node table (pull)" : "push"))));
   }
   const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
-    ["When", "Home", "RSSI", "SNR", "Hops", "Path", "Via"].map((h) => el("th", {}, h)))));
+    ["When", "Home", "RSSI", "SNR", "Noise", "Margin", "Hops", "Path", "Via"].map((h) => el("th", {}, h)))));
   const tb = el("tbody");
   for (const h of n.history) {
     tb.append(el("tr", {}, el("td", { class: "meta" }, when(h.received)), el("td", {}, h.observer),
-      el("td", {}, dbm(h.rssi)), el("td", {}, db(h.snr)), el("td", {}, String(h.hops ?? "-")),
+      el("td", {}, dbm(h.rssi)), el("td", {}, db(h.snr)), el("td", { class: "meta" }, dbm(h.noise)),
+      el("td", { class: h.margin !== null && h.margin !== undefined && h.margin < 6 ? "amber" : "" }, db(h.margin)),
+      el("td", {}, String(h.hops ?? "-")),
       el("td", {}, pathText(h.path, 1)), el("td", { class: "meta" }, h.via_lan ? "LAN" : h.source)));
   }
   t.append(tb);
   main.append(el("div", { class: "scroll" }, el("div", { class: "card box" }, head), cards,
-    el("div", { class: "section" }, "HISTORY"), t));
+    await signalPanel(key), el("div", { class: "section" }, "HISTORY"), t));
 }
 
 async function renderDiff(main, obs) {
@@ -383,13 +390,353 @@ function renderMap(main, j) {
     `${pts.length} nodes, view about ${km} km across. Click a marker.`), el("div", { class: "scroll" }, cv));
 }
 
+// ---------------------------------------------------------------- charts
+// Plain SVG, no library. Lines are drawn as steps (horizontal and vertical
+// runs only) with crispEdges, so nothing is antialiased, like the device.
+
+const NS = "http://www.w3.org/2000/svg";
+const cssVar = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function svg(tag, attrs, ...kids) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== undefined && v !== null) e.setAttribute(k, v);
+  for (const k of kids.flat()) if (k !== null && k !== undefined) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+const tip = (t) => svg("title", {}, t);
+const fmtN = (v) => (v === null || v === undefined ? "-" : Math.abs(v) >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + "k" : String(Math.round(v * 10) / 10));
+function hhmm(t) { return new Date(t * 1000).toTimeString().slice(0, 5); }
+function mmdd(t) { const d = new Date(t * 1000); return `${d.getMonth() + 1}-${d.getDate()}`; }
+// Mixes two #rrggbb colours (k = 0..1), for the heatmap steps.
+function mix(a, b, k) {
+  const p = (c, i) => parseInt(c.slice(1 + 2 * i, 3 + 2 * i), 16);
+  return "#" + [0, 1, 2].map((i) => Math.round(p(a, i) + (p(b, i) - p(a, i)) * k).toString(16).padStart(2, "0")).join("");
+}
+
+// Plain SVG at a fixed viewBox width (chartW), scaled to the panel.
+// opts: { series: [{ name, color, kind: "line"|"bar"|"band", pts: [[x, y]] | [[x, lo, hi]] }],
+//   x0, x1, xfmt, yfmt, ymin, ymax, hlines: [{ y, label, color }], h, stacked }
+// Narrow screens get a narrower viewBox, so 12 px labels stay 12 px.
+const chartW = () => (window.innerWidth < 700 ? 360 : 640);
+
+function chart(opts) {
+  const W = chartW(), H = opts.h || 180, L = 44, R = 8, T = 8, B = 20;
+  const all = [];
+  for (const s of opts.series) for (const p of s.pts) for (const v of p.slice(1)) if (v !== null && v !== undefined) all.push(v);
+  for (const h of opts.hlines || []) all.push(h.y);
+  let ymin = opts.ymin ?? Math.min(...all), ymax = opts.ymax ?? Math.max(...all);
+  if (!all.length) { ymin = 0; ymax = 1; }
+  if (opts.stacked) {
+    const sums = {};
+    for (const s of opts.series) for (const [x, y] of s.pts) sums[x] = (sums[x] || 0) + (y || 0);
+    ymax = Math.max(ymax, ...Object.values(sums), 1);
+  }
+  if (ymax === ymin) { ymax += 1; ymin -= opts.ymin === 0 ? 0 : 1; }
+  const pad = (ymax - ymin) * 0.06;
+  if (opts.ymin === undefined) ymin -= pad;
+  if (opts.ymax === undefined) ymax += pad;
+  const xs = opts.series.flatMap((s) => s.pts.map((p) => p[0]));
+  const x0 = opts.x0 ?? Math.min(...xs), x1 = opts.x1 ?? Math.max(...xs, x0 + 1);
+  const X = (x) => Math.round(L + (x - x0) / (x1 - x0 || 1) * (W - L - R));
+  const Y = (y) => Math.round(T + (ymax - y) / (ymax - ymin) * (H - T - B));
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", "shape-rendering": "crispEdges", role: "img",
+    "aria-label": opts.label || "chart" });
+  const muted = cssVar("--muted"), line = cssVar("--line");
+  root.append(svg("rect", { x: 0, y: 0, width: W, height: H, fill: cssVar("--s1") }));
+  for (let i = 0; i <= 3; i++) {
+    const v = ymin + (ymax - ymin) * i / 3, y = Y(v);
+    root.append(svg("rect", { x: L, y, width: W - L - R, height: 1, fill: line }),
+      svg("text", { x: L - 4, y: y + 4, "text-anchor": "end", class: "ctext", fill: muted }, (opts.yfmt || fmtN)(v)));
+  }
+  const xf = opts.xfmt || hhmm;
+  for (const [x, anchor] of [[x0, "start"], [(x0 + x1) / 2, "middle"], [x1, "end"]]) {
+    root.append(svg("text", { x: X(x), y: H - 4, "text-anchor": anchor, class: "ctext", fill: muted }, xf(x)));
+  }
+  const step = opts.step || (xs.length > 1 ? (x1 - x0) / Math.max(1, new Set(xs).size - 1) : 1);
+  const bw = Math.max(1, Math.floor((W - L - R) * step / (x1 - x0 || 1)) - 1);
+  const base = {};
+  for (const s of opts.series) {
+    if (s.kind === "bar") {
+      for (const [x, y] of s.pts) {
+        if (!y) continue;
+        const b0 = opts.stacked ? (base[x] || 0) : Math.max(0, ymin);
+        const top = b0 + y;
+        if (opts.stacked) base[x] = top;
+        const yt = Y(top), yb = Y(b0);
+        root.append(svg("rect", { x: X(x) - Math.floor(bw / 2), y: yt, width: bw, height: Math.max(1, yb - yt), fill: s.color },
+          tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
+      }
+    } else if (s.kind === "band") {
+      for (const [x, lo, hi] of s.pts) {
+        if (lo === null || hi === null) continue;
+        root.append(svg("rect", { x: X(x) - Math.floor(bw / 2), y: Y(hi), width: bw, height: Math.max(1, Y(lo) - Y(hi)), fill: s.color },
+          tip(`${s.name} ${xf(x)}: ${fmtN(lo)}..${fmtN(hi)}`)));
+      }
+    } else {
+      // Step line; a gap (null or a jump of more than 3 steps) starts a new run.
+      let d = "", prev = null;
+      for (const [x, y] of s.pts) {
+        if (y === null || y === undefined) { prev = null; continue; }
+        const px = X(x), py = Y(y);
+        if (prev && x - prev[0] <= step * 3.5) d += `H${px}V${py}`;
+        else d += `M${px} ${py}`;
+        prev = [x, y];
+      }
+      root.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 2 }));
+      for (const [x, y] of s.pts) if (y !== null && y !== undefined)
+        root.append(svg("rect", { x: X(x) - 2, y: Y(y) - 2, width: 4, height: 4, fill: "transparent" }, tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
+    }
+  }
+  for (const h of opts.hlines || []) {
+    const y = Y(h.y);
+    for (let x = L; x < W - R; x += 8) root.append(svg("rect", { x, y, width: 4, height: 2, fill: h.color }));
+    root.append(svg("text", { x: W - R - 2, y: y - 4, "text-anchor": "end", class: "ctext", fill: h.color }, h.label));
+  }
+  return root;
+}
+
+function legend(items) {
+  return el("div", { class: "legend meta" }, items.map(([name, color]) => {
+    const sw = el("span", { class: "sw" }); sw.style.background = color;
+    return el("span", {}, sw, name);
+  }));
+}
+
+// 7 x 24 heatmap, rows = weekdays (Mon first), columns = local hours.
+function heatmap(grid, label) {
+  const W = chartW(), L = 40, T = 4, H = T + 7 * 18 + 18;
+  const max = Math.max(1, ...grid.flat());
+  const s2 = cssVar("--s2"), deep = cssVar("--accent-deep"), acc = cssVar("--accent");
+  const steps = [s2, mix(s2, deep, 0.5), deep, mix(deep, acc, 0.5), acc];
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", "shape-rendering": "crispEdges", role: "img", "aria-label": label });
+  root.append(svg("rect", { x: 0, y: 0, width: W, height: H, fill: cssVar("--s1") }));
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const cw = Math.floor((W - L - 4) / 24);
+  grid.forEach((row, d) => {
+    root.append(svg("text", { x: L - 6, y: T + d * 18 + 13, "text-anchor": "end", class: "ctext", fill: cssVar("--muted") }, days[d]));
+    row.forEach((v, h) => {
+      const k = v ? Math.min(4, 1 + Math.floor(3.999 * v / max)) : 0;
+      root.append(svg("rect", { x: L + h * cw, y: T + d * 18, width: cw - 2, height: 16, fill: steps[k] },
+        tip(`${days[d]} ${String(h).padStart(2, "0")}:00 ${v}`)));
+    });
+  });
+  for (const h of [0, 6, 12, 18, 23])
+    root.append(svg("text", { x: L + h * cw, y: H - 2, class: "ctext", fill: cssVar("--muted") }, String(h).padStart(2, "0")));
+  return root;
+}
+
+function panel(title, ...kids) {
+  return el("div", { class: "card box panel" }, el("div", { class: "section" }, title), ...kids);
+}
+const SERIES = () => [cssVar("--accent"), cssVar("--amber"), cssVar("--text"), cssVar("--red"), cssVar("--muted"), cssVar("--accent-deep")];
+const dayX = (days) => days.map((d) => Date.parse(d + "T12:00:00") / 1000);
+const dutyCls = (d, lim) => (d === null || d === undefined || !lim ? "" : d >= lim ? "red" : d >= lim / 2 ? "amber" : "acc");
+const pct = (v) => (v === null || v === undefined ? "-" : `${(+v).toFixed(v < 1 ? 2 : 1)}%`);
+
+// ---------------------------------------------------------------- stats views
+
+async function renderStatsList(list) {
+  list.append(el("div", { class: "section" }, "STATISTICS"));
+  list.append(rowBtn({ stats: "overview" }, "Overview", "duty cycle, packet mix, nodes per day"));
+  list.append(rowBtn({ stats: "traffic" }, "Traffic", "messages per channel, busy hours"));
+  list.append(rowBtn({ stats: "talkers" }, "Chattiness", "top talkers, frequent ADVERTs"));
+  list.append(el("div", { class: "section" }, "NOISE FLOOR"));
+  for (const n of S.nodes) list.append(rowBtn({ stats: "home", node: n.name }, n.name, "noise, rx/tx, airtime"));
+}
+
+async function renderStats(main, sel) {
+  const days = S.statDays || 30;
+  const pick = el("select", { "aria-label": "Window", onchange: (e) => { S.statDays = +e.target.value; renderMain(); } },
+    [7, 30, 90, 365].map((d) => el("option", { value: d, selected: days === d }, `${d} days`)));
+  if (sel.stats === "home") return renderHomeStats(main, sel.node);
+  const j = await api("/api/stats?days=" + days);
+  const tb = el("div", { class: "toolbar" }, el("span", { class: "meta" }, "Window"), pick,
+    el("span", { class: "meta" }, j.limit.duty_pct ? `${j.limit.mhz} MHz: EU ${j.limit.band}, ${j.limit.duty_pct}% duty cycle` : j.limit.band));
+  const body = el("div", { class: "scroll" });
+  main.append(tb, body);
+  if (sel.stats === "traffic") return statsTraffic(body, j);
+  if (sel.stats === "talkers") return statsTalkers(body, j);
+  return statsOverview(body, j);
+}
+
+function statsOverview(body, j) {
+  $("title").textContent = "Statistics";
+  const lim = j.limit.duty_pct;
+  const cards = el("div", { class: "cards" });
+  if (!j.homes.length) cards.append(el("div", { class: "empty" }, "No stats yet. Turn on `log stats on` on a home node (sent every 5 minutes)."));
+  for (const h of j.homes) {
+    const tot = h.days.reduce((a, d) => { for (const k of ["rx", "tx", "relay", "lan_rx", "lan_tx", "dup", "crc", "malformed"]) a[k] = (a[k] || 0) + d[k]; return a; }, {});
+    const nz = h.days.filter((d) => d.noise_avg !== null);
+    const last = nz.length ? nz[nz.length - 1] : null;
+    cards.append(el("div", { class: "card box" }, el("div", { class: "section" }, h.node.toUpperCase()),
+      el("dl", { class: "kv" },
+        el("dt", {}, "Duty 24h"), el("dd", { class: dutyCls(h.duty_24h, lim) }, `${pct(h.duty_24h)}${lim ? ` of ${lim}%` : ""}`),
+        el("dt", {}, "Worst hour"), el("dd", { class: dutyCls(h.worst_hour && h.worst_hour.duty, lim) },
+          h.worst_hour ? `${pct(h.worst_hour.duty)} at ${when(h.worst_hour.hour)}` : "-"),
+        el("dt", {}, "Noise floor"), el("dd", {}, last ? `${last.noise_avg} dBm avg (${last.noise_min}..${last.noise_max}), ${last.day}` : "-"),
+        el("dt", {}, "Packets"), el("dd", {}, `rx ${tot.rx} tx ${tot.tx} relay ${tot.relay}`),
+        el("dt", {}, "LAN"), el("dd", {}, `rx ${tot.lan_rx} tx ${tot.lan_tx}`),
+        el("dt", {}, "Dropped"), el("dd", {}, `dup ${tot.dup}, crc ${tot.crc}, malformed ${tot.malformed}`))));
+  }
+  body.append(cards);
+  const xs = dayX(j.days), col = SERIES();
+  if (j.homes.length) {
+    body.append(panel("DUTY CYCLE PER DAY",
+      legend(j.homes.map((h, i) => [h.node, col[i % col.length]]).concat(lim ? [[`EU limit ${lim}%`, cssVar("--red")]] : [])),
+      chart({ label: "Duty cycle per day", xfmt: mmdd, step: 86400, ymin: 0, yfmt: (v) => v.toFixed(1) + "%",
+        hlines: lim && lim <= 3 * Math.max(0.1, ...j.homes.flatMap((h) => h.days.map((d) => d.duty || 0))) ? [{ y: lim, label: `${lim}%`, color: cssVar("--red") }] : [],
+        series: j.homes.map((h, i) => ({ name: h.node, color: col[i % col.length], kind: "line", pts: h.days.map((d, k) => [xs[k], d.duty]) })) }),
+      el("div", { class: "meta" }, lim ? `Limit shown only when it is in range of the data. ${j.limit.band}: ${lim}% (1% applies in g1/g4, 0.1% in g2).` : "")));
+    body.append(panel("PACKETS PER DAY (RX)",
+      legend(j.homes.map((h, i) => [h.node, col[i % col.length]])),
+      chart({ label: "Packets received per day", xfmt: mmdd, step: 86400, ymin: 0,
+        series: j.homes.map((h, i) => ({ name: h.node, color: col[i % col.length], kind: "line", pts: h.days.map((d, k) => [xs[k], d.dur ? d.rx : null]) })) })));
+  }
+  const tot = j.types.reduce((a, t) => a + t.n, 0) || 1;
+  const mixT = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, el("th", {}, "Type"), el("th", {}, "Packets"), el("th", {}, "Share"))));
+  const mb = el("tbody");
+  for (const t of j.types.sort((a, b) => b.n - a.n)) {
+    const bar = el("span", { class: "hbar" }); bar.style.width = Math.max(2, Math.round(160 * t.n / tot)) + "px";
+    mb.append(el("tr", {}, el("td", {}, t.type), el("td", {}, String(t.n)), el("td", {}, bar, ` ${(100 * t.n / tot).toFixed(1)}%`)));
+  }
+  mixT.append(mb);
+  body.append(panel("PACKET TYPE MIX (RECEIVED)", j.types.length ? mixT : el("div", { class: "empty small" }, "No stats yet.")));
+  body.append(panel("MESH NODES PER DAY", legend([["active", col[0]], ["new", col[1]]]),
+    chart({ label: "Active and new nodes per day", xfmt: mmdd, step: 86400, ymin: 0,
+      series: [{ name: "active", color: col[0], kind: "bar", pts: j.nodes.map((d, k) => [xs[k], d.active]) },
+        { name: "new", color: col[1], kind: "line", pts: j.nodes.map((d, k) => [xs[k], d.new]) }] })));
+}
+
+function statsTraffic(body, j) {
+  $("title").textContent = "Traffic";
+  const xs = dayX(j.days), col = SERIES();
+  const top = j.channels.slice(0, 6);
+  body.append(panel("MESSAGES PER DAY",
+    top.length ? [legend(top.map((c, i) => [c.channel, col[i % col.length]])),
+      chart({ label: "Messages per day per channel", xfmt: mmdd, step: 86400, ymin: 0, stacked: true,
+        series: top.map((c, i) => ({ name: c.channel, color: col[i % col.length], kind: "bar", pts: c.days.map((v, k) => [xs[k], v]) })) })]
+      : el("div", { class: "empty small" }, "No messages in this window.")));
+  const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, el("th", {}, "Channel"), el("th", {}, "Messages"), el("th", {}, "Per day"))));
+  const tb = el("tbody");
+  for (const c of j.channels) {
+    const n = c.days.reduce((a, b) => a + b, 0);
+    tb.append(el("tr", {}, el("td", {}, c.channel), el("td", {}, String(n)), el("td", { class: "meta" }, (n / j.days.length).toFixed(1))));
+  }
+  t.append(tb);
+  body.append(panel("CHANNELS", t));
+  body.append(panel("BUSIEST HOURS: MESSAGES", heatmap(j.msg_heat, "Messages by weekday and hour")));
+  body.append(panel("BUSIEST HOURS: PACKETS RECEIVED", heatmap(j.rx_heat, "Packets received by weekday and hour"),
+    el("div", { class: "meta" }, "All home nodes together, local time.")));
+}
+
+function statsTalkers(body, j) {
+  $("title").textContent = "Chattiness";
+  const a = j.adverts;
+  const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
+    ["Node", "Role", "ADVERTs", "Per hour", ""].map((h) => el("th", {}, h)))));
+  const tb = el("tbody");
+  for (const n of a.nodes) {
+    tb.append(el("tr", {}, el("td", {}, nodeLink({ key: n.key, name: n.name })), el("td", { class: "meta" }, ROLES[n.role] || "?"),
+      el("td", {}, String(n.adverts)), el("td", { class: n.chatty ? "amber" : "" }, n.per_hour.toFixed(2)),
+      el("td", { class: "amber small" }, n.chatty ? "advertises often" : "")));
+  }
+  t.append(tb);
+  body.append(panel(`ADVERTS PER HOUR (LAST ${a.days} DAYS)`, a.nodes.length ? t : el("div", { class: "empty small" }, "No heard nodes. Turn on `log nodes on`."),
+    el("div", { class: "meta" }, `Flagged at ${a.threshold}/h or more. A home node reports a node at most once per 5 minutes, so 12/h is the most this can show. An ADVERT heard by two home nodes counts once.`)));
+  const tt = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, el("th", {}, "Sender"), el("th", {}, "Messages"))));
+  const tbb = el("tbody");
+  for (const r of j.talkers) tbb.append(el("tr", {}, el("td", {}, r.sender), el("td", {}, String(r.n))));
+  tt.append(tbb);
+  body.append(panel(`TOP TALKERS (${j.days.length} DAYS)`, j.talkers.length ? tt : el("div", { class: "empty small" }, "No messages logged.")));
+}
+
+// Noise floor and traffic of one home node (Stats tab and the Homes view).
+async function homePanel(node) {
+  const hours = S.homeHours || 48;
+  const wrap = el("div", { class: "stack" });
+  const pick = el("select", { "aria-label": "Span", onchange: (e) => { S.homeHours = +e.target.value; renderMain(); } },
+    [[6, "6 hours"], [48, "48 hours"], [168, "7 days"], [720, "30 days"], [8760, "1 year"]].map(([h, l]) => el("option", { value: h, selected: hours === h }, l)));
+  const j = await api(`/api/stats/home?node=${encodeURIComponent(node)}&hours=${hours}`);
+  wrap.append(el("div", { class: "toolbar" }, el("span", { class: "meta" }, "Span"), pick,
+    el("span", { class: "meta" }, j.step === 300 ? "5-minute intervals" : "hourly averages")));
+  if (!j.rows.length) {
+    wrap.append(el("div", { class: "empty" }, `No stats from ${node} in this span. On the node: log stats on.`));
+    return wrap;
+  }
+  const xf = hours > 48 ? mmdd : hours > 12 ? (t) => `${mmdd(t)} ${hhmm(t)}` : hhmm;
+  const nz = j.rows.filter((r) => r.noise_avg !== null);
+  const col = SERIES();
+  wrap.append(panel("NOISE FLOOR (dBm)", legend([["min..max", cssVar("--accent-deep")], ["average", col[0]]]),
+    nz.length ? chart({ label: "Noise floor", xfmt: xf, step: j.step,
+      series: [{ name: "range", color: cssVar("--accent-deep"), kind: "band", pts: nz.map((r) => [r.t, r.noise_min, r.noise_max]) },
+        { name: "avg", color: col[0], kind: "line", pts: nz.map((r) => [r.t, r.noise_avg]) }] })
+      : el("div", { class: "empty small" }, "No noise samples (radio busy or firmware without sampling)."),
+    el("div", { class: "meta" }, "RSSI of the empty channel, sampled once a second while the radio is listening.")));
+  wrap.append(panel("PACKETS", legend([["rx", col[0]], ["tx", col[1]], ["relayed", col[2]]]),
+    chart({ label: "Packets per interval", xfmt: xf, step: j.step, ymin: 0,
+      series: [{ name: "rx", color: col[0], kind: "line", pts: j.rows.map((r) => [r.t, r.rx]) },
+        { name: "tx", color: col[1], kind: "line", pts: j.rows.map((r) => [r.t, r.tx]) },
+        { name: "relay", color: col[2], kind: "line", pts: j.rows.map((r) => [r.t, r.relay]) }] })));
+  const lim = j.limit && j.limit.duty_pct;
+  const maxDuty = Math.max(0, ...j.rows.map((r) => r.duty || 0));
+  wrap.append(panel("DUTY CYCLE (TX AIRTIME)",
+    chart({ label: "Duty cycle", xfmt: xf, step: j.step, ymin: 0, yfmt: (v) => v.toFixed(2) + "%",
+      hlines: lim && lim <= maxDuty * 3 ? [{ y: lim, label: `EU ${lim}%`, color: cssVar("--red") }] : [],
+      series: [{ name: "duty", color: col[1], kind: "bar", pts: j.rows.map((r) => [r.t, r.duty]) }] }),
+    el("div", { class: "meta" }, lim ? `Peak ${pct(maxDuty)} per ${j.step === 300 ? "5 minutes" : "hour"}; limit ${lim}% (${j.limit.band}, ${j.limit.mhz} MHz).` : "")));
+  const sum = (k) => j.rows.reduce((a, r) => a + (r[k] || 0), 0);
+  const heap = j.rows.map((r) => r.heap_min).filter((v) => v !== null && v !== undefined);
+  wrap.append(panel("TOTALS IN SPAN", el("dl", { class: "kv" },
+    el("dt", {}, "rx / tx / relay"), el("dd", {}, `${sum("rx")} / ${sum("tx")} / ${sum("relay")}`),
+    el("dt", {}, "LAN rx / tx"), el("dd", {}, `${sum("lan_rx")} / ${sum("lan_tx")}`),
+    el("dt", {}, "Duplicates"), el("dd", {}, String(sum("dup"))),
+    el("dt", {}, "Bad CRC / malformed"), el("dd", { class: sum("crc") + sum("malformed") ? "amber" : "" }, `${sum("crc")} / ${sum("malformed")}`),
+    el("dt", {}, "Airtime rx / tx"), el("dd", {}, `${(sum("rx_air_ms") / 1000).toFixed(0)} s / ${(sum("tx_air_ms") / 1000).toFixed(0)} s`),
+    el("dt", {}, "Lowest free heap"), el("dd", {}, heap.length ? `${Math.min(...heap)} bytes` : "-"))));
+  return wrap;
+}
+
+async function renderHomeStats(main, node) {
+  $("title").textContent = "Noise: " + node;
+  main.append(el("div", { class: "scroll" }, await homePanel(node)));
+}
+
+// RSSI / SNR of one mesh node over time per home node, with the margin
+// over that home node's noise floor.
+async function signalPanel(key) {
+  const days = S.sigDays || 7;
+  const j = await api(`/api/stats/node?key=${encodeURIComponent(key)}&days=${days}`);
+  const pick = el("select", { "aria-label": "Window", onchange: (e) => { S.sigDays = +e.target.value; renderMain(); } },
+    [1, 7, 30, 365].map((d) => el("option", { value: d, selected: days === d }, `${d} day${d > 1 ? "s" : ""}`)));
+  const obs = Object.keys(j.observers).sort(), col = SERIES();
+  const out = el("div", { class: "stack" }, el("div", { class: "toolbar" }, el("span", { class: "meta" }, "Signal over"), pick,
+    el("span", { class: j.per_hour >= j.threshold ? "amber" : "meta" }, `${j.adverts} ADVERTs, ${j.per_hour}/h${j.per_hour >= j.threshold ? " (advertises often)" : ""}`)));
+  if (!obs.length) { out.append(el("div", { class: "empty small" }, "No hourly signal data in this window.")); return out; }
+  const xf = days > 1 ? mmdd : hhmm;
+  const ser = [];
+  obs.forEach((o, i) => {
+    ser.push({ name: `${o} rssi`, color: col[i % col.length], kind: "line", pts: j.observers[o].map((r) => [r.hour, r.rssi]) });
+    if (j.observers[o].some((r) => r.noise !== null))
+      ser.push({ name: `${o} noise`, color: mix(col[i % col.length], cssVar("--s1"), 0.55), kind: "line", pts: j.observers[o].map((r) => [r.hour, r.noise]) });
+  });
+  out.append(panel("RSSI AND NOISE FLOOR (dBm, HOURLY)",
+    legend(obs.flatMap((o, i) => [[`${o} rssi`, col[i % col.length]], [`${o} noise floor`, mix(col[i % col.length], cssVar("--s1"), 0.55)]])),
+    chart({ label: "RSSI per home node", xfmt: xf, step: 3600, series: ser })));
+  out.append(panel("SNR AND MARGIN OVER NOISE FLOOR (dB)", legend(obs.flatMap((o, i) => [[`${o} snr`, col[i % col.length]], [`${o} margin`, col[(i + 2) % col.length]]])),
+    chart({ label: "SNR and margin", xfmt: xf, step: 3600,
+      series: obs.flatMap((o, i) => [
+        { name: `${o} snr`, color: col[i % col.length], kind: "line", pts: j.observers[o].map((r) => [r.hour, r.snr]) },
+        { name: `${o} margin`, color: col[(i + 2) % col.length], kind: "line", pts: j.observers[o].map((r) => [r.hour, r.margin]) }]) }),
+    el("div", { class: "meta" }, "Margin = average RSSI minus the home node's average noise floor in the same hour.")));
+  return out;
+}
+
 // ---------------------------------------------------------------- keys
 
 function setView(v) { S.view = v; S.sel = null; S.mesh = null; renderList().then(renderMain); }
 
 document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
-  if (e.altKey && /^[1-5]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "mesh", "nodes", "search"][+e.key - 1]); return; }
+  if (e.altKey && /^[1-6]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "mesh", "nodes", "stats", "search"][+e.key - 1]); return; }
   if (typing) { if (e.key === "Escape") document.activeElement.blur(); return; }
   if (e.key === "/") { e.preventDefault(); setView("search"); setTimeout(() => $("q") && $("q").focus(), 0); }
   else if (e.key === "c") { const c = $("compose"); if (c) { e.preventDefault(); c.focus(); } }
@@ -417,6 +764,9 @@ async function boot() {
     $("clock").textContent = new Date().toTimeString().slice(0, 5);
     const a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    // Stats change every 5 minutes; redraw the charts once a minute only.
+    S.tick = (S.tick || 0) + 1;
+    if (S.view === "stats" && S.tick % 4) return;
     renderList().then(renderMain).catch(() => {});
   }, 15000);
 }
