@@ -1,3 +1,4 @@
+#include "fs_reserve.h"
 #include "log.h"
 
 #include <freertos/FreeRTOS.h>
@@ -241,6 +242,13 @@ void log_panic_flush(const char* reason) {
     // somehow it didn't (rare path: crash during init), we still
     // get a working FS.
     if (!LittleFS.begin(false)) {
+        if (buf) free(buf);
+        return;
+    }
+
+    // A full /fs makes LittleFS assert on the next metadata write; skip
+    // the flush rather than panic again inside the panic handler.
+    if (!fs_reserve::littleFsHasRoom()) {
         if (buf) free(buf);
         return;
     }

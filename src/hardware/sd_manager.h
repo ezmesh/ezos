@@ -77,7 +77,11 @@ struct ScopedLock {
     ScopedLock& operator=(const ScopedLock&) = delete;
 };
 
-// Open a file with one transparent remount-on-failure retry. Used by
+// Open a file with one transparent remount-and-retry when the card has
+// stopped answering (a failed open of "/" after the real open failed).
+// A plain missing file does not remount, so other open handles stay
+// valid. Write-mode opens on LittleFS are refused when /fs is nearly
+// full (see util/fs_reserve.h). Used by
 // every SD-touching consumer (storage_bindings LUA_FUNCTIONs, the
 // AsyncIO worker on Core 0, copy_file, etc) so a USB-MSC-induced
 // FATFS desync auto-recovers on the very next call instead of
