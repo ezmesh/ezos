@@ -124,30 +124,142 @@ void jsonString(std::string& out, const char* s) {
     out += '"';
 }
 
-void encodeEvent(const Event& e, const char* node, std::string& out) {
-    char num[128];
-    out += "{\"type\":";
-    if (e.type == EventType::kChannel) {
-        out += "\"chan\",\"channel\":";
-        jsonString(out, e.channel);
-    } else {
-        out += "\"dm\",\"to\":";
-        jsonString(out, e.to);
-        out += ",\"from_key\":";
-        jsonString(out, e.fromKey);
+namespace {
+
+void appendHex(std::string& out, const uint8_t* b, size_t n) {
+    static const char* kHex = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) {
+        out += kHex[b[i] >> 4];
+        out += kHex[b[i] & 0x0F];
     }
-    out += ",\"from\":";
-    jsonString(out, e.from);
-    out += ",\"text\":";
-    jsonString(out, e.text);
-    float snr = e.snr;
-    if (!(snr == snr) || snr > 100 || snr < -100) snr = 0;  // NaN / garbage guard
+}
+
+float cleanSnr(float snr) {
+    return (!(snr == snr) || snr > 100 || snr < -100) ? 0 : snr;  // NaN / garbage guard
+}
+
+// Location members; a coordinate that is not a finite degree value is
+// left out rather than sent as garbage.
+void appendLoc(std::string& out, bool hasLoc, float lat, float lon) {
+    if (!hasLoc || !(lat == lat) || !(lon == lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        return;
+    }
+    char num[64];
+    snprintf(num, sizeof(num), ",\"lat\":%.6f,\"lon\":%.6f", (double)lat, (double)lon);
+    out += num;
+}
+
+}  // namespace
+
+void encodeEvent(const Event& e, const char* node, std::string& out, uint32_t boot) {
+    char num[160];
+    out += "{\"type\":";
+    if (e.type == EventType::kNode) {
+        const NodeObs& o = e.obs;
+        out += "\"node\",\"key\":\"";
+        appendHex(out, o.pub, sizeof(o.pub));
+        out += "\",\"name\":";
+        jsonString(out, e.from);
+        uint8_t pl = o.pathLen > kMaxPathBytes ? kMaxPathBytes : o.pathLen;
+        snprintf(num, sizeof(num), ",\"role\":%u,\"adv_ts\":%lu,\"sig_valid\":%s,\"via_lan\":%s,\"path\":\"",
+                 (unsigned)o.role, (unsigned long)e.ts, o.sigValid ? "true" : "false",
+                 o.viaLan ? "true" : "false");
+        out += num;
+        appendHex(out, o.path, pl);
+        snprintf(num, sizeof(num), "\",\"path_hash_size\":%u", (unsigned)o.pathHashSize);
+        out += num;
+        appendLoc(out, o.hasLoc, o.lat, o.lon);
+    } else {
+        if (e.type == EventType::kChannel) {
+            out += "\"chan\",\"channel\":";
+            jsonString(out, e.channel);
+        } else {
+            out += "\"dm\",\"to\":";
+            jsonString(out, e.to);
+            out += ",\"from_key\":";
+            jsonString(out, e.fromKey);
+        }
+        out += ",\"from\":";
+        jsonString(out, e.from);
+        out += ",\"text\":";
+        jsonString(out, e.text);
+    }
     snprintf(num, sizeof(num), ",\"ts\":%lu,\"rssi\":%d,\"snr\":%.2f,\"hops\":%u,\"id\":\"%08lx\"",
-             (unsigned long)e.ts, (int)e.rssi, (double)snr, (unsigned)e.hops, (unsigned long)e.id);
+             (unsigned long)e.ts, (int)e.rssi, (double)cleanSnr(e.snr), (unsigned)e.hops,
+             (unsigned long)e.id);
     out += num;
     out += ",\"node\":";
     jsonString(out, node ? node : "");
+    if (boot != 0) {
+        snprintf(num, sizeof(num), ",\"seq\":%lu,\"boot\":%lu", (unsigned long)e.seq, (unsigned long)boot);
+        out += num;
+    }
     out += '}';
+}
+
+uint32_t nodeSig(const char* name, uint8_t role, bool hasLoc, float lat, float lon) {
+    // FNV-1a over the name, role and the location rounded to ~10 m, so
+    // float noise in a re-encoded position does not count as a move.
+    uint32_t h = 2166136261u;
+    auto mix = [&h](uint8_t b) { h = (h ^ b) * 16777619u; };
+    for (const char* p = name ? name : ""; *p; p++) mix((uint8_t)*p);
+    mix(0);
+    mix(role);
+    mix(hasLoc ? 1 : 0);
+    if (hasLoc) {
+        int32_t v[2] = {(int32_t)(lat * 10000.0f), (int32_t)(lon * 10000.0f)};
+        for (int32_t x : v) for (int i = 0; i < 4; i++) mix((uint8_t)(x >> (8 * i)));
+    }
+    return h;
+}
+
+void encodeNodeSnap(const NodeSnap& n, std::string& out) {
+    char num[200];
+    out += "{\"key\":\"";
+    if (n.hasKey) appendHex(out, n.pub, sizeof(n.pub));
+    else appendHex(out, &n.hash, 1);
+    out += "\",\"name\":";
+    jsonString(out, n.name);
+    snprintf(num, sizeof(num),
+             ",\"has_key\":%s,\"role\":%u,\"adv_ts\":%lu,\"age_s\":%lu,\"rssi\":%d,\"snr\":%.2f,"
+             "\"hops\":%u,\"sig_valid\":%s",
+             n.hasKey ? "true" : "false", (unsigned)n.role, (unsigned long)n.advTs,
+             (unsigned long)n.ageS, (int)n.rssi, (double)cleanSnr(n.snr), (unsigned)n.hops,
+             n.sigValid ? "true" : "false");
+    out += num;
+    appendLoc(out, n.hasLoc, n.lat, n.lon);
+    out += '}';
+}
+
+bool queryUint(const std::string& path, const char* key, uint32_t& out) {
+    size_t q = path.find('?');
+    if (q == std::string::npos) return false;
+    size_t klen = strlen(key);
+    size_t i = q + 1;
+    while (i < path.size()) {
+        size_t amp = path.find('&', i);
+        if (amp == std::string::npos) amp = path.size();
+        if (amp - i > klen && path.compare(i, klen, key) == 0 && path[i + klen] == '=') {
+            size_t v = i + klen + 1;
+            if (v == amp || amp - v > 10) return false;
+            uint64_t n = 0;
+            for (size_t j = v; j < amp; j++) {
+                char c = path[j];
+                if (c < '0' || c > '9') return false;
+                n = n * 10 + (uint64_t)(c - '0');
+            }
+            if (n > 0xFFFFFFFFull) return false;
+            out = (uint32_t)n;
+            return true;
+        }
+        i = amp + 1;
+    }
+    return false;
+}
+
+std::string pathOnly(const std::string& path) {
+    size_t q = path.find('?');
+    return q == std::string::npos ? path : path.substr(0, q);
 }
 
 uint32_t backoffMs(uint32_t failures) {

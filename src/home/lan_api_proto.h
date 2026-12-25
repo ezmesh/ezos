@@ -17,12 +17,32 @@
 // payload, as 8 hex digits), identical on every node that heard the
 // packet, so a receiver can drop duplicates from two home nodes.
 //
+// Heard-node observations (`log nodes on`) are a third kind, sent on the
+// first sighting of a node and on fresh ADVERTs (NodeRate below):
+//
+//   {"type":"node","key":"<64 hex pubkey>","name":"bob","role":1,
+//    "adv_ts":1700000000,"sig_valid":true,"via_lan":false,
+//    "path":"a1b2","path_hash_size":1,"lat":52.1,"lon":4.3,
+//    "ts":1700000000,"rssi":-80,"snr":5.25,"hops":2,"id":"..","node":".."}
+//
+// lat/lon are present only when the ADVERT carried a location; id is the
+// mailbox id of the ADVERT payload, so the same ADVERT heard by two home
+// nodes has the same id.
+//
+// Every pushed event also carries "seq" (per boot, starting at 1, no
+// gaps in what the node produced) and "boot" (a counter in NVS, bumped
+// on every start). A receiver that sees seq jump knows events were lost
+// (ring overflow) or skipped (node events deferred, see lan_log.h) and
+// can fetch what is left with GET /events?since=<seq> (lan_api.h).
+//
 // Send API (lan_api.cpp): one HTTP/1.1 request per connection, at most
 // kMaxRequest bytes, bearer token, flat JSON object body.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace lanapi {
@@ -53,7 +73,23 @@ void jsonString(std::string& out, const char* s);
 // ---------------------------------------------------------------------------
 // Events and the ring
 
-enum class EventType : uint8_t { kChannel = 1, kDm = 2 };
+enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3 };
+
+constexpr size_t kMaxPathBytes = 64;  // MAX_PATH_SIZE
+
+// Fields of a heard-node observation (kNode). The node name goes in
+// Event::from, the ADVERT timestamp in Event::ts.
+struct NodeObs {
+    uint8_t pub[32] = {};
+    uint8_t role = 0;
+    bool sigValid = false;
+    bool viaLan = false;       // ADVERT arrived over the LAN link
+    bool hasLoc = false;
+    float lat = 0, lon = 0;
+    uint8_t pathHashSize = 1;
+    uint8_t pathLen = 0;       // bytes in path
+    uint8_t path[kMaxPathBytes] = {};
+};
 
 struct Event {
     EventType type = EventType::kChannel;
@@ -68,69 +104,193 @@ struct Event {
     uint8_t hops = 0;
     uint32_t id = 0;                      // mailbox id
     uint32_t seq = 0;                     // set by EventRing::push
+    NodeObs obs;                          // kNode only
 };
 
-// One JSON object (no trailing comma). node = this node's name.
-void encodeEvent(const Event& e, const char* node, std::string& out);
+// One JSON object (no trailing comma). node = this node's name. A
+// non-zero boot adds "seq" and "boot".
+void encodeEvent(const Event& e, const char* node, std::string& out, uint32_t boot = 0);
 
+// Fixed ring of the most recent events. The newest pending() entries are
+// waiting to be POSTed; older ones were delivered and are kept so
+// GET /events?since= can serve them again. When full, push drops the
+// oldest entry, delivered first; dropped() counts pending events lost
+// that way.
 template <size_t N>
 class EventRing {
 public:
-    // Adds an event; returns true when the oldest one was dropped.
+    // Adds an event; returns true when a pending event was dropped.
     bool push(const Event& e) {
         bool dropped = false;
         if (_count == N) {
+            if (_pending == _count) {
+                _pending--;
+                _dropped++;
+                dropped = true;
+            }
             _head = (_head + 1) % N;
             _count--;
-            _dropped++;
-            dropped = true;
         }
         Event& slot = _items[(_head + _count) % N];
         slot = e;
         slot.seq = ++_nextSeq;
         _count++;
+        _pending++;
         return dropped;
     }
+    // Every retained event, delivered or not.
     size_t size() const { return _count; }
     const Event& at(size_t i) const { return _items[(_head + i) % N]; }
-    // Removes every event with seq <= lastSeq (they were delivered).
-    void popThrough(uint32_t lastSeq) {
-        while (_count > 0 && (int32_t)(_items[_head].seq - lastSeq) <= 0) {
-            _head = (_head + 1) % N;
-            _count--;
-        }
+    // Events not yet delivered, oldest first.
+    size_t pending() const { return _pending; }
+    const Event& pendingAt(size_t i) const { return at(_count - _pending + i); }
+    // Marks every pending event with seq <= lastSeq as delivered.
+    void markSent(uint32_t lastSeq) {
+        while (_pending > 0 && (int32_t)(pendingAt(0).seq - lastSeq) <= 0) _pending--;
     }
-    void clear() { _head = _count = 0; }
+    // Index of the first retained event with seq > since (size() if none).
+    size_t indexAfter(uint32_t since) const {
+        size_t i = 0;
+        while (i < _count && (int32_t)(at(i).seq - since) <= 0) i++;
+        return i;
+    }
+    // Seq of the newest event produced this boot (0 = none yet).
+    uint32_t lastSeq() const { return _nextSeq; }
+    // Seq of the oldest retained event (lastSeq() + 1 when empty).
+    uint32_t firstSeq() const { return _count ? at(0).seq : _nextSeq + 1; }
+    // Consumes a seq number without storing an event, for an event that
+    // was produced but not queued (a deferred node event), so the
+    // receiver still sees the gap.
+    void skip() { ++_nextSeq; }
+    void clear() { _head = _count = _pending = 0; }
     uint32_t dropped() const { return _dropped; }
 
 private:
     Event _items[N];
-    size_t _head = 0, _count = 0;
+    size_t _head = 0, _count = 0, _pending = 0;
     uint32_t _nextSeq = 0;
     uint32_t _dropped = 0;
 };
 
-// JSON array of the oldest events, at most maxEvents and maxBytes (at
-// least one event is always included). Returns the count; lastSeq gets
+// JSON array of the oldest pending events, at most maxEvents and maxBytes
+// (at least one event is always included). Returns the count; lastSeq gets
 // the seq of the last event encoded.
 template <size_t N>
 size_t encodeBatch(const EventRing<N>& ring, const char* node, size_t maxEvents, size_t maxBytes,
-                   std::string& out, uint32_t& lastSeq) {
+                   std::string& out, uint32_t& lastSeq, uint32_t boot = 0) {
     out = "[";
     size_t n = 0;
     std::string one;
-    for (size_t i = 0; i < ring.size() && n < maxEvents; i++) {
+    for (size_t i = 0; i < ring.pending() && n < maxEvents; i++) {
         one.clear();
-        encodeEvent(ring.at(i), node, one);
+        encodeEvent(ring.pendingAt(i), node, one, boot);
         if (n > 0 && out.size() + 1 + one.size() + 1 > maxBytes) break;
         if (n > 0) out += ',';
         out += one;
-        lastSeq = ring.at(i).seq;
+        lastSeq = ring.pendingAt(i).seq;
         n++;
     }
     out += ']';
     return n;
 }
+
+// GET /events?since=<seq> body: retained events with seq > since, at most
+// maxEvents / maxBytes (at least one when any is left).
+//   {"node":"home-a","boot":7,"first_seq":12,"last_seq":40,"pending":3,
+//    "more":false,"events":[...]}
+// first_seq is the oldest seq still retained: when since + 1 < first_seq
+// the events in between are gone. more says another page is waiting
+// (ask again with since = seq of the last event returned).
+template <size_t N>
+size_t encodeSince(const EventRing<N>& ring, const char* node, uint32_t boot, uint32_t since,
+                   size_t maxEvents, size_t maxBytes, std::string& out) {
+    char head[160];
+    snprintf(head, sizeof(head), ",\"boot\":%lu,\"first_seq\":%lu,\"last_seq\":%lu,\"pending\":%u",
+             (unsigned long)boot, (unsigned long)ring.firstSeq(), (unsigned long)ring.lastSeq(),
+             (unsigned)ring.pending());
+    out = "{\"node\":";
+    jsonString(out, node ? node : "");
+    out += head;
+    std::string evs = "[";
+    size_t i = ring.indexAfter(since), n = 0;
+    std::string one;
+    for (; i < ring.size() && n < maxEvents; i++) {
+        one.clear();
+        encodeEvent(ring.at(i), node, one, boot);
+        if (n > 0 && evs.size() + 1 + one.size() + 1 > maxBytes) break;
+        if (n > 0) evs += ',';
+        evs += one;
+        n++;
+    }
+    evs += ']';
+    out += i < ring.size() ? ",\"more\":true,\"events\":" : ",\"more\":false,\"events\":";
+    out += evs;
+    out += '}';
+    return n;
+}
+
+// Per-node rate limit for heard-node events: one event per node per
+// interval, except that the first sighting and a change of name, role or
+// location (`sig`, a hash of those) always pass. Remembers the N most
+// recently posted nodes by the first 8 bytes of their key; the oldest
+// entry is reused when full, which at worst lets an extra event through.
+template <size_t N>
+class NodeRate {
+public:
+    bool allow(const uint8_t key[8], uint32_t sig, uint32_t nowMs, uint32_t intervalMs) {
+        size_t slot = N, oldest = 0;
+        for (size_t i = 0; i < _used; i++) {
+            if (memcmp(_e[i].key, key, 8) == 0) { slot = i; break; }
+            if ((int32_t)(_e[i].at - _e[oldest].at) < 0) oldest = i;
+        }
+        if (slot == N) {
+            slot = _used < N ? _used++ : oldest;
+            memcpy(_e[slot].key, key, 8);
+        } else if (_e[slot].sig == sig && nowMs - _e[slot].at < intervalMs) {
+            return false;
+        }
+        _e[slot].sig = sig;
+        _e[slot].at = nowMs;
+        return true;
+    }
+    void clear() { _used = 0; }
+
+private:
+    struct Entry {
+        uint8_t key[8];
+        uint32_t sig;
+        uint32_t at;
+    };
+    Entry _e[N] = {};
+    size_t _used = 0;
+};
+
+// Hash of the fields whose change makes NodeRate post at once.
+uint32_t nodeSig(const char* name, uint8_t role, bool hasLoc, float lat, float lon);
+
+// One entry of the GET /nodes snapshot (the node table, lan_api.h).
+struct NodeSnap {
+    uint8_t pub[32] = {};
+    bool hasKey = false;
+    uint8_t hash = 0;          // path hash, used when there is no key
+    char name[33] = {};
+    uint8_t role = 0;
+    uint32_t advTs = 0;
+    uint32_t ageS = 0;         // seconds since last heard
+    int16_t rssi = 0;
+    float snr = 0;
+    uint8_t hops = 0;
+    bool sigValid = false;
+    bool hasLoc = false;
+    float lat = 0, lon = 0;
+};
+void encodeNodeSnap(const NodeSnap& n, std::string& out);
+
+// Value of `key` in the query string of a request path ("/x?a=1&b=2"),
+// as an unsigned decimal. False when absent or not a number.
+bool queryUint(const std::string& path, const char* key, uint32_t& out);
+// Path without the query string.
+std::string pathOnly(const std::string& path);
 
 // Retry delay after `failures` consecutive failed POSTs: 5 s doubling,
 // capped at 5 minutes.

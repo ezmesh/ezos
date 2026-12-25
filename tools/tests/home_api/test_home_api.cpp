@@ -68,15 +68,139 @@ static void testEvents() {
     uint32_t last = 0;
     CHECK(encodeBatch(r, "n", 2, 4096, batch, last) == 2);
     CHECK(last == 2 && batch.front() == '[' && batch.back() == ']');
-    // Two more arrive while the POST is in flight; the ring wraps.
+    CHECK(batch.find("\"seq\"") == std::string::npos);  // no boot id: old format
+    // Two more arrive while the POST is in flight; the ring wraps and the
+    // oldest entry (seq 1, still pending) is dropped.
     CHECK(!r.push(ev("m")));
-    CHECK(r.push(ev("m")));  // drops seq 1
-    CHECK(r.dropped() == 1 && r.size() == 4);
-    r.popThrough(last);      // delivered 1..2: only seq 2 was still there
-    CHECK(r.size() == 3 && r.at(0).seq == 3);
+    CHECK(r.push(ev("m")));
+    CHECK(r.dropped() == 1 && r.size() == 4 && r.pending() == 4);
+    r.markSent(last);        // delivered 1..2: only seq 2 was still there
+    CHECK(r.size() == 4 && r.pending() == 3 && r.pendingAt(0).seq == 3);
+    // Delivered entries are pushed out first, without counting as drops.
+    CHECK(!r.push(ev("m")));
+    CHECK(r.dropped() == 1 && r.at(0).seq == 3 && r.pending() == 4);
     // Byte cap keeps at least one event.
-    CHECK(encodeBatch(r, "n", 8, 10, batch, last) == 1 && last == 3);
+    CHECK(encodeBatch(r, "n", 8, 10, batch, last, 7) == 1 && last == 3);
+    CHECK(batch.find(",\"seq\":3,\"boot\":7}") != std::string::npos);
     CHECK(backoffMs(0) == 5000 && backoffMs(1) == 10000 && backoffMs(20) == 300000);
+}
+
+static void testRingSince() {
+    EventRing<4> r;
+    std::string o;
+    encodeSince(r, "n", 3, 0, 8, 4096, o);
+    CHECK(o == "{\"node\":\"n\",\"boot\":3,\"first_seq\":1,\"last_seq\":0,\"pending\":0,"
+               "\"more\":false,\"events\":[]}");
+    for (int i = 0; i < 6; i++) r.push(ev("m"));   // keeps 3..6
+    uint32_t last = 0;
+    std::string b;
+    encodeBatch(r, "n", 8, 4096, b, last, 3);
+    r.markSent(last);
+    CHECK(r.pending() == 0 && r.firstSeq() == 3 && r.lastSeq() == 6);
+    // Delivered events are still served.
+    CHECK(encodeSince(r, "n", 3, 4, 8, 4096, o) == 2);
+    CHECK(o.find("\"first_seq\":3,\"last_seq\":6") != std::string::npos);
+    CHECK(o.find("\"seq\":5,") != std::string::npos && o.find("\"seq\":4,") == std::string::npos);
+    CHECK(o.find("\"more\":false") != std::string::npos);
+    // since older than the ring returns everything left; paging sets more.
+    CHECK(encodeSince(r, "n", 3, 0, 2, 4096, o) == 2);
+    CHECK(o.find("\"more\":true") != std::string::npos && o.find("\"seq\":3,") != std::string::npos);
+    CHECK(encodeSince(r, "n", 3, 6, 8, 4096, o) == 0);
+    // skip() consumes a seq so the receiver sees a gap.
+    r.skip();
+    r.push(ev("m"));
+    CHECK(r.lastSeq() == 8 && r.at(r.size() - 1).seq == 8);
+}
+
+static void testNodeEvents() {
+    Event e;
+    e.type = EventType::kNode;
+    strcpy(e.from, "bob \"x\"");
+    for (int i = 0; i < 32; i++) e.obs.pub[i] = (uint8_t)i;
+    e.obs.role = 2;
+    e.obs.sigValid = true;
+    e.obs.pathHashSize = 1;
+    e.obs.pathLen = 2;
+    e.obs.path[0] = 0xa1;
+    e.obs.path[1] = 0x0b;
+    e.obs.hasLoc = true;
+    e.obs.lat = 52.5f;
+    e.obs.lon = 4.25f;
+    e.ts = 1700000001;
+    e.rssi = -90;
+    e.snr = -3.5f;
+    e.hops = 2;
+    e.id = 0x01020304;
+    e.seq = 9;
+    std::string o;
+    encodeEvent(e, "home-a", o, 4);
+    CHECK(o == "{\"type\":\"node\",\"key\":\"000102030405060708090a0b0c0d0e0f"
+               "101112131415161718191a1b1c1d1e1f\",\"name\":\"bob \\\"x\\\"\",\"role\":2,"
+               "\"adv_ts\":1700000001,\"sig_valid\":true,\"via_lan\":false,\"path\":\"a10b\","
+               "\"path_hash_size\":1,\"lat\":52.500000,\"lon\":4.250000,\"ts\":1700000001,"
+               "\"rssi\":-90,\"snr\":-3.50,\"hops\":2,\"id\":\"01020304\",\"node\":\"home-a\","
+               "\"seq\":9,\"boot\":4}");
+    // No location member without a location, nor for garbage values.
+    e.obs.hasLoc = false;
+    o.clear();
+    encodeEvent(e, "n", o);
+    CHECK(o.find("\"lat\"") == std::string::npos);
+    e.obs.hasLoc = true;
+    e.obs.lat = 200;
+    o.clear();
+    encodeEvent(e, "n", o);
+    CHECK(o.find("\"lat\"") == std::string::npos);
+    // An oversized path length is clamped to the buffer.
+    e.obs.pathLen = 200;
+    o.clear();
+    encodeEvent(e, "n", o);
+    CHECK(o.find("\"path\":\"") != std::string::npos);
+    size_t p = o.find("\"path\":\"") + 8;
+    CHECK(o.find('"', p) - p == 2 * kMaxPathBytes);
+
+    NodeSnap s;
+    s.hasKey = false;
+    s.hash = 0xab;
+    strcpy(s.name, "rpt");
+    s.ageS = 12;
+    s.snr = 0.0f / 0.0f;
+    o.clear();
+    encodeNodeSnap(s, o);
+    CHECK(o == "{\"key\":\"ab\",\"name\":\"rpt\",\"has_key\":false,\"role\":0,\"adv_ts\":0,"
+               "\"age_s\":12,\"rssi\":0,\"snr\":0.00,\"hops\":0,\"sig_valid\":false}");
+}
+
+static void testNodeRate() {
+    NodeRate<2> r;
+    uint8_t a[8] = {1}, b[8] = {2}, c[8] = {3};
+    uint32_t sa = nodeSig("a", 1, false, 0, 0);
+    CHECK(r.allow(a, sa, 1000, 300000));            // first sighting
+    CHECK(!r.allow(a, sa, 2000, 300000));           // too soon
+    CHECK(r.allow(a, nodeSig("a2", 1, false, 0, 0), 3000, 300000));  // renamed
+    CHECK(!r.allow(a, nodeSig("a2", 1, false, 0, 0), 4000, 300000));
+    CHECK(r.allow(a, nodeSig("a2", 1, false, 0, 0), 303000, 300000));  // interval passed
+    CHECK(r.allow(b, 7, 303500, 300000));
+    CHECK(r.allow(c, 7, 304000, 300000));           // evicts a (oldest)
+    CHECK(!r.allow(b, 7, 304500, 300000));
+    CHECK(r.allow(a, nodeSig("a2", 1, false, 0, 0), 305000, 300000));  // forgotten: first again
+    // Location: a move of a few metres is not a change, a real one is.
+    CHECK(nodeSig("x", 1, true, 52.00001f, 4.0f) == nodeSig("x", 1, true, 52.00002f, 4.0f));
+    CHECK(nodeSig("x", 1, true, 52.0f, 4.0f) != nodeSig("x", 1, true, 52.01f, 4.0f));
+    CHECK(nodeSig("x", 1, false, 0, 0) != nodeSig("x", 2, false, 0, 0));
+}
+
+static void testQuery() {
+    uint32_t v = 99;
+    CHECK(queryUint("/events?since=42", "since", v) && v == 42);
+    CHECK(queryUint("/nodes?offset=16&limit=8", "limit", v) && v == 8);
+    CHECK(queryUint("/nodes?offset=16&limit=8", "offset", v) && v == 16);
+    CHECK(!queryUint("/nodes?xlimit=8", "limit", v));
+    CHECK(!queryUint("/nodes", "limit", v));
+    CHECK(!queryUint("/nodes?limit=", "limit", v));
+    CHECK(!queryUint("/nodes?limit=-1", "limit", v));
+    CHECK(!queryUint("/nodes?limit=99999999999", "limit", v));
+    CHECK(queryUint("/e?since=4294967295", "since", v) && v == 4294967295u);
+    CHECK(pathOnly("/events?since=1") == "/events" && pathOnly("/status") == "/status");
 }
 
 static void testUrl() {
@@ -183,6 +307,10 @@ static void testIdents() {
 int main() {
     testUtf8();
     testEvents();
+    testRingSince();
+    testNodeEvents();
+    testNodeRate();
+    testQuery();
     testUrl();
     testAuthRate();
     testRequest();

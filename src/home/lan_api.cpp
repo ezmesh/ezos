@@ -138,6 +138,47 @@ void handleSend(const lanapi::Request& rq) {
     respond(200, out);
 }
 
+constexpr size_t kNodesPage = 16;
+
+// GET /nodes?offset=<n>&limit=<n>: one page of the node table.
+void handleNodes(const lanapi::Request& rq) {
+    uint32_t offset = 0, limit = kNodesPage;
+    lanapi::queryUint(rq.path, "offset", offset);
+    lanapi::queryUint(rq.path, "limit", limit);
+    if (limit == 0 || limit > kNodesPage) limit = kNodesPage;
+    const auto& nodes = g_mesh->getNodes();
+    uint32_t now = millis();
+    char head[200];
+    snprintf(head, sizeof(head), ",\"boot\":%lu,\"uptime_s\":%lu,\"total\":%u,\"offset\":%lu,\"nodes\":[",
+             (unsigned long)lanlog::bootId(), (unsigned long)(now / 1000), (unsigned)nodes.size(),
+             (unsigned long)offset);
+    std::string out = "{\"node\":";
+    lanapi::jsonString(out, g_mesh->getIdentity().getNodeName());
+    out += head;
+    for (size_t i = offset, n = 0; i < nodes.size() && n < limit; i++, n++) {
+        const NodeInfo& ni = nodes[i];
+        lanapi::NodeSnap s;
+        s.hasKey = ni.hasPublicKey;
+        memcpy(s.pub, ni.publicKey, sizeof(s.pub));
+        s.hash = ni.pathHash;
+        lanapi::sanitizeUtf8((const uint8_t*)ni.name, strnlen(ni.name, sizeof(ni.name)), s.name, sizeof(s.name));
+        s.role = ni.role;
+        s.advTs = ni.advertTimestamp;
+        s.ageS = (now - ni.lastSeen) / 1000;
+        s.rssi = (int16_t)ni.lastRssi;
+        s.snr = ni.lastSnr;
+        s.hops = ni.hopCount;
+        s.sigValid = ni.sigValid;
+        s.hasLoc = ni.hasLocation;
+        s.lat = ni.latitude;
+        s.lon = ni.longitude;
+        if (n > 0) out += ',';
+        lanapi::encodeNodeSnap(s, out);
+    }
+    out += "]}";
+    respond(200, out);
+}
+
 void handleRequest(const lanapi::Request& rq) {
     // Throttle wrong tokens before comparing, so guessing is slow.
     if (!lanapi::bearerMatches(rq.auth.c_str(), g_token.c_str())) {
@@ -146,17 +187,34 @@ void handleRequest(const lanapi::Request& rq) {
         error(401, "bad or missing token");
         return;
     }
-    if (rq.path == "/send") {
+    std::string path = lanapi::pathOnly(rq.path);
+    if (path == "/nodes" || path == "/events") {
+        if (rq.method != "GET") { error(400, "use GET"); return; }
+        if (path == "/nodes") {
+            handleNodes(rq);
+        } else {
+            uint32_t since = 0;
+            lanapi::queryUint(rq.path, "since", since);
+            std::string out;
+            lanlog::eventsSince(since, out);
+            respond(200, out);
+        }
+        return;
+    }
+    if (path == "/send") {
         if (rq.method != "POST") { error(400, "use POST"); return; }
         handleSend(rq);
         return;
     }
-    if (rq.path == "/status") {
+    if (path == "/status") {
         if (rq.method != "GET") { error(400, "use GET"); return; }
-        char out[128];
-        snprintf(out, sizeof(out), "{\"queue\":%u,\"log_queue\":%u,\"idents\":%u,\"sent\":%lu}",
+        char out[200];
+        snprintf(out, sizeof(out),
+                 "{\"queue\":%u,\"log_queue\":%u,\"idents\":%u,\"sent\":%lu,\"boot\":%lu,"
+                 "\"nodes\":%u,\"heap\":%lu}",
                  (unsigned)g_mesh->getRadio()->getQueueSize(), (unsigned)lanlog::queued(),
-                 (unsigned)idents::count(), (unsigned long)g_sent);
+                 (unsigned)idents::count(), (unsigned long)g_sent, (unsigned long)lanlog::bootId(),
+                 (unsigned)g_mesh->getNodes().size(), (unsigned long)ESP.getFreeHeap());
         respond(200, out);
         return;
     }
