@@ -136,7 +136,7 @@ function Time:build(state)
     })
 
     content[#content + 1] = ui.list_item({
-        title = "NTP server",
+        title = "Internet time",
         subtitle = "Pick a network time source you trust",
         on_press = function()
             local screen_mod = require("ezui.screen")

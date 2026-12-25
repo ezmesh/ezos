@@ -1,4 +1,4 @@
-# Remote control over WiFi
+# Remote control over Wi-Fi
 
 Settings > Remote control lets a paired computer on the same network
 use the remote tool (`tools/remote/ez_remote.py`) without a USB cable:
@@ -10,7 +10,7 @@ full control of the device, so it is protected:
   receive is encrypted, and recorded traffic cannot be replayed.
 - Only addresses on the local network (10.x, 172.16-31.x, 192.168.x,
   169.254.x) are answered. One computer at a time.
-- It turns itself off after the idle time (default 30 min), when WiFi
+- It turns itself off after the idle time (default 30 min), when Wi-Fi
   disconnects and when the device joins another network.
 - While it is on, the status bar shows `RC`.
 
@@ -18,9 +18,9 @@ Remote control over USB keeps working as before.
 
 ## Turn it on
 
-1. Connect to WiFi (Settings > Wi-Fi).
+1. Connect to Wi-Fi (Settings > Wi-Fi).
 2. Open Settings > Remote control and switch on "Remote control over
-   WiFi". The line below shows the address, for example
+   Wi-Fi". The line below shows the address, for example
    `192.168.1.20:5003`.
 
 If the identity is passphrase-locked, unlock it first.
@@ -48,7 +48,7 @@ Every remote tool command works with `--ip` instead of a serial port:
     python ez_remote.py --ip 192.168.1.20 --text
     python ez_remote.py --ip 192.168.1.20 -e "return 1+1"
 
-The test suite runs over WiFi with
+The test suite runs over Wi-Fi with
 `EZ_REMOTE_PORT=192.168.1.20 pytest tools/remote/tests`.
 
 `--logs` works, but `--monitor` (the raw serial stream) is USB only.

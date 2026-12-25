@@ -12,7 +12,7 @@ stored in plaintext.
 
 ## Set passphrase
 
-Settings -- Identity passphrase -- Set passphrase opens a screen that asks for
+Settings > Identity passphrase > Set passphrase opens a screen that asks for
 a passphrase twice. On confirm:
 
 1. PBKDF2-SHA256 (100 000 iterations) derives a 32-byte KEK from
@@ -49,14 +49,14 @@ correct passphrase.
 
 ## Change passphrase
 
-After a successful boot-time unlock, Settings -- Identity passphrase gains a
+After a successful boot-time unlock, Settings > Identity passphrase gains a
 "Change passphrase" entry. It asks for the current passphrase and
 a new one twice; on success the wrapped blob is replaced in-place
 under a fresh salt + nonce.
 
 ## Remove passphrase
 
-Settings -- Identity passphrase -- Remove passphrase undoes the wrap: enter
+Settings > Identity passphrase > Remove passphrase undoes the wrap: enter
 your current passphrase, the plaintext key is written back to NVS,
 and the wrapped blob is deleted. The device returns to default
 behaviour and no longer prompts at boot. The next boot is the
@@ -82,7 +82,7 @@ identity is never silently lost to a power loss.
 
 ## Trust model notes
 
-- The Lua terminal (Settings -- Apps -- Terminal) and the USB
+- The Lua terminal (Menu > Tools > Terminal) and the USB
   remote-control protocol can call `ez.identity.*` after unlock.
   Physical access to the device with the screen unlocked is
   outside the threat model the wrap is designed to defeat -- the

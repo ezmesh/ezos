@@ -1,6 +1,6 @@
 # Settings -- Storage
 
-Settings -- Storage shows how much space is used on the internal
+Settings > Storage shows how much space is used on the internal
 flash and on the SD card, what uses it, and how much memory is free.
 
 ## Overview
@@ -11,9 +11,9 @@ One line per pool, with the share in use:
 - Flash files (LittleFS): files on the internal flash.
 - SD card, when one is inserted.
 - Settings store (NVS): entries used of the 20 KB settings area that
-  holds preferences, contacts, keys and WiFi networks.
+  holds preferences, contacts, keys and Wi-Fi networks.
 - Internal RAM and PSRAM: free memory, the share used and the largest
-  free block. Low internal RAM (under ~20 KB) can make WiFi and TLS
+  free block. Low internal RAM (under ~20 KB) can make Wi-Fi and TLS
   downloads fail.
 - Lua heap: memory used by the apps and screens.
 
@@ -64,7 +64,7 @@ messages from both are combined.
 The files are encrypted with a key derived from your identity key.
 Someone who takes the SD card cannot read them, and they cannot be
 read on another device. If you protect the identity with a
-passphrase (Settings -- Identity passphrase), saved messages appear only after
+passphrase (Settings > Identity passphrase), saved messages appear only after
 you unlock.
 
 Removing the SD card while a channel is cleared or left can leave

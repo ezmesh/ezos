@@ -72,7 +72,7 @@ archive -- switching does not strand you outside the new bounds.
 
 Tiles store semantic indices (Land, Water, Park, Building, road
 classes, Railway). The renderer maps those to colors via the active
-ezui theme (Settings -> Display -> Dark mode). Switching themes
+ezui theme (Settings > Display > Dark mode). Switching themes
 repaints tiles in the same frame -- no archive reload required.
 
 ## Layers
@@ -128,7 +128,7 @@ at the bottom of the map adds a `REC` badge while a session is active,
 and the live polyline appears in the accent colour as you move.
 
 A point is captured only when both the time and distance thresholds
-pass (defaults: 5 s and 5 m). Tune them in Settings -> GPS -> Track
+pass (defaults: 5 s and 5 m). Tune them in Settings > GPS > Track
 recording. Losing the GPS fix pauses the session implicitly; the next
 valid fix starts a new segment, with no interpolation across the gap.
 
@@ -164,7 +164,7 @@ is off by default and requires a current GPS fix to anchor the rings.
 
 ## Coverage walk
 
-Menu -> Apps -> Coverage walk maps where you can reach a fixed
+Menu > Apps > Coverage walk maps where you can reach a fixed
 node, normally your paired home node (pick another contact with the
 Node row). Start the walk and carry the T-Deck around; the walk keeps
 running when you leave the screen or the display turns off.
@@ -205,7 +205,7 @@ The T-Deck saves the GPS receiver's satellite data to
 back at boot. Within a few hours of the last save the next fix takes
 seconds instead of minutes.
 
-The GPS runs only while something needs it (see Settings -> GPS). The
+The GPS runs only while something needs it (see Settings > GPS). The
 Map keeps it on while open; track recording, live location and the
 coverage walk keep it on for as long as they run, also with the Map
 closed. A last-known position from before the receiver woke is not

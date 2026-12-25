@@ -1,6 +1,6 @@
 # Clock
 
-Open Tools -> Clock for Timers, Stopwatch and Alarms. Select a section,
+Open Tools > Clock for Timers, Stopwatch and Alarms. Select a section,
 then scroll down to its controls. Enter or a tap activates a row; Back
 leaves the app. Timing continues while another screen is open or the
 panel is off.
@@ -25,9 +25,9 @@ Choose New daily alarm and enter local time as HH:MM (24-hour format).
 Up to eight alarms are saved across reboots. Select an alarm to toggle
 it on or off; its Delete row asks for confirmation.
 
-NTP is on by default and syncs the clock each time WiFi connects (turn it off under Settings -> Time -> NTP server).
+NTP is on by default and syncs the clock each time Wi-Fi connects (turn it off under Settings > Time > Internet time).
 
-The clock must be set (GPS, NTP or Settings -> Time). Alarms fire once
+The clock must be set (GPS, NTP or Settings > Time). Alarms fire once
 per local date during their chosen minute. They do not catch up on
 minutes missed while powered off or after a forward clock correction.
 A backwards clock correction will not repeat an already delivered date.
@@ -38,7 +38,7 @@ until its last-fired date can be saved to avoid duplicate reboot alerts.
 ## Alerts and Do Not Disturb
 
 A finished timer or alarm plays a 1.5-second tone, wakes the panel and
-adds a sticky notification. Open Chat -> Notifications to dismiss it.
+adds a sticky notification. Open Chat > Notifications to dismiss it.
 The tone uses the current speaker volume, independently of UI sounds;
 a muted speaker remains muted.
 

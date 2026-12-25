@@ -13,7 +13,7 @@ local SSID = "tdeck-http"
 local PASS = "tdeckhttp"
 local PORT = 80
 
-local Screen = { title = "HTTP Test" }
+local Screen = { title = "HTTP test" }
 
 function Screen.initial_state()
     return {
@@ -128,7 +128,7 @@ function Screen:build(state)
     end
 
     local rows = {
-        ui.title_bar("HTTP Test", { back = true }),
+        ui.title_bar("HTTP test", { back = true }),
         ui.padding({ 8, 10, 4, 10 },
             ui.text_widget(
                 state.running

@@ -51,7 +51,7 @@ local SETTINGS_PANELS = {
       mod = "screens.settings.remote_wifi" },
     { title = "Firmware",  subtitle = "OTA update, install rolling-main",
       mod = "screens.settings.firmware_update" },
-    { title = "What's New",subtitle = "Changelog for this firmware",
+    { title = "What's new",subtitle = "Changelog for this firmware",
       mod = "screens.settings.whats_new" },
 }
 
