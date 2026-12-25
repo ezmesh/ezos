@@ -350,7 +350,7 @@ function map_archive.open(path)
     if version ~= TDMAP_VERSION then
         return nil, string.format(
             "unsupported TDMAP version: %d (reader expects v%d; pre-v6 "
-            .. "archives are no longer supported — regenerate with the "
+            .. "archives are no longer supported - regenerate with the "
             .. "current writer)",
             version, TDMAP_VERSION)
     end
@@ -456,7 +456,9 @@ function map_archive.open(path)
                     labels[#labels + 1] = {
                         lat = lat, lon = lon,
                         zmin = zmin, zmax = zmax,
-                        type = ltype, text = text,
+                        -- Archive labels come from OSM names (any script);
+                        -- the bitmap fonts draw printable ASCII only.
+                        type = ltype, text = require("util.charset").ascii(text),
                     }
                     p = p + LABEL_FIXED_SIZE + 1 + tlen
                 end

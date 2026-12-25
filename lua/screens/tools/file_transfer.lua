@@ -135,7 +135,7 @@ function FileTransfer:on_enter()
             finished = true,
             bytes    = m.bytes or this._state.size,
             status   = this._state.role == "tx"
-                       and "Sent — press Back to return"
+                       and "Sent - press Back to return"
                        or ("Saved to " .. tostring(m.path)),
         })
     end)

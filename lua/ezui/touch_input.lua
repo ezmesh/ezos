@@ -640,6 +640,15 @@ local function on_down(_topic, data)
         return
     end
 
+    -- Tap on a toast: runs its action (or dismisses it) on release.
+    -- Checked first because the toast is drawn over everything else.
+    local scr = require("ezui.screen")
+    if scr.toast_hit and scr.toast_hit(data.x, data.y) then
+        _pending = { x0 = data.x, y0 = data.y, ms0 = ez.system.millis(),
+                     toast = true }
+        return
+    end
+
     -- Tap on the top bar's back chevron / title: acts as Backspace on
     -- release (see on_up). Only on pushed, non-fullscreen screens, where
     -- the global top bar draws the chevron.
@@ -758,7 +767,7 @@ local function on_move(_topic, data)
     -- (stale id) must not drive the primary drag.
     if _pending.id ~= nil and track_id(data) ~= _pending.id then return end
 
-    if _pending.back or _pending.inject then
+    if _pending.back or _pending.inject or _pending.toast then
         if math.abs(data.x - _pending.x0) > BACK_SLOP
                 or math.abs(data.y - _pending.y0) > BACK_SLOP then
             _pending.cancelled = true
@@ -873,6 +882,12 @@ local function on_up(_topic, data)
     if p.inject then
         if not p.cancelled and ez.system.millis() - p.ms0 <= BACK_HOLD_MS then
             require("ezui.screen").inject_key(p.inject)
+        end
+        return
+    end
+    if p.toast then
+        if not p.cancelled and ez.system.millis() - p.ms0 <= BACK_HOLD_MS then
+            require("ezui.screen").activate_toast()
         end
         return
     end

@@ -173,6 +173,32 @@ function screen.show_toast(notif)
     screen.dirty = true
 end
 
+--- True if (x, y) is inside the toast drawn on the last frame.
+--- @function toast_hit(x, y)
+function screen.toast_hit(x, y)
+    local r = screen.toast and screen.toast._rect
+    if not r then return false end
+    return x >= r[1] and x < r[1] + r[3] and y >= r[2] and y < r[2] + r[4]
+end
+
+--- Run the toast's action (Alt+Enter, or a tap on the toast), or just
+--- dismiss it when it has none. Refused while the lockscreen is up:
+--- some actions (open a DM, OTA restart) would otherwise bypass it.
+--- @function activate_toast()
+function screen.activate_toast()
+    local t = screen.toast
+    if not t then return end
+    local fn = t.action and t.action.on_press
+    if type(fn) ~= "function" then screen.dismiss_toast(); return end
+    local lk = mod("services.lockscreen")
+    if lk and lk.is_locked() then return end
+    screen.dismiss_toast()
+    local ok, err = pcall(fn)
+    if not ok then
+        ez.log("[Toast] action error: " .. tostring(err))
+    end
+end
+
 --- Dismiss toast.
 --- @function dismiss_toast()
 function screen.dismiss_toast()
@@ -358,12 +384,21 @@ function screen._draw_toast(d)
     -- not just informational. Drawn only when an action is attached.
     -- The "ALT+ENTER" prefix matches the key gate in handle_input --
     -- bare ENTER would dismiss the toast without invoking the action.
+    -- Drawn as keycaps like the hint bar; a tap on the toast runs the
+    -- action too (touch_input checks screen.toast_hit).
     if t.action and t.action.label then
-        local hint = "Alt+Enter " .. t.action.label
-        local hw = theme.text_width(hint)
-        d.draw_text(x + w - hw - 8, y + h - fh - pad, hint,
-            theme.color("ACCENT"))
+        local label = t.action.label
+        local lw = theme.text_width(label)
+        local kh = theme.M.KEYCAP_H
+        local ry = y + h - fh - pad
+        local kx = x + w - 8 - lw - 4 - dl.keycap_width("enter") - 2 - dl.keycap_width("alt")
+        local ky = ry + (fh - kh) // 2
+        kx = kx + dl.keycap(d, kx, ky, "alt") + 2
+        kx = kx + dl.keycap(d, kx, ky, "enter") + 4
+        theme.set_font("ark12")
+        d.draw_text(kx, ry, label, theme.color("ACCENT"))
     end
+    t._rect = { x, y, w, h }
 
     -- Keep redrawing until the toast expires so it disappears on time
     -- without needing other activity to trigger a frame.
@@ -876,6 +911,14 @@ end
 -- field in edit mode; restored by pop() for defs with restore_caller_focus.
 screen.caller_editing = false
 
+-- Forget the touch gesture in progress. A touch that started on one
+-- screen must not complete as a tap, long press or drag on another
+-- after a push or pop changed what is under the finger.
+local function reset_touch_gesture()
+    local ti = mod("ezui.touch_input")
+    if ti and ti.reset_gesture then ti.reset_gesture() end
+end
+
 --- Push.
 --- @function push(inst)
 function screen.push(inst)
@@ -894,6 +937,7 @@ function screen.push(inst)
 
     table.insert(screen.stack, inst)
     theme.sync_text_size(inst._def and inst._def.fixed_text)
+    reset_touch_gesture()
 
     -- Reset focus for new screen
     focus.chain = {}
@@ -926,6 +970,10 @@ function screen.pop()
     inst._tree = nil
     inst = nil
     run_gc("collect", "screen-pop")
+
+    -- A finger still down from the popped screen must not lift onto the
+    -- one below and activate whatever sits under it.
+    reset_touch_gesture()
 
     -- Restore previous screen
     local current = screen.peek()
@@ -1236,24 +1284,17 @@ local function handle_key_event(key)
         local t = screen.toast
         if t.action and type(t.action.on_press) == "function"
                and key.special == "ENTER" and key.alt then
-            -- Don't fire the toast action while the device is locked.
-            -- Some actions (DM open, OTA restart) would otherwise let
-            -- a notification bypass the lockscreen invariant that
-            -- only the input path is gated.
-            local lk = mod("services.lockscreen")
-            local lk_ok = lk ~= nil
-            if lk_ok and lk and lk.is_locked() then
-                return true  -- consumed; swallow without firing
-            end
-            local fn = t.action.on_press
-            screen.dismiss_toast()
-            local ok, err = pcall(fn)
-            if not ok then
-                ez.log("[Toast] action error: " .. tostring(err))
-            end
+            screen.activate_toast()
             return true  -- consumed
         end
-        screen.dismiss_toast()
+        -- While the user is typing, keys belong to the text: a toast
+        -- that vanished on the next letter could never be read. It
+        -- expires on its own timer instead.
+        local cur = screen.peek()
+        local typing = focus.editing or (cur and cur._def and cur._def.text_entry)
+        local text_key = key.character ~= nil or key.special == "BACKSPACE"
+            or key.special == "ENTER"
+        if not (typing and text_key) then screen.dismiss_toast() end
     end
 
     local inst = screen.peek()

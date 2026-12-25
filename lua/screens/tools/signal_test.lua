@@ -353,10 +353,10 @@ function Screen:build(state)
     local stats
     if is_initiator(state) then
         local lost = math.max(0, state.sent - state.received)
-        stats = string.format("%s · %d rx · last %s · avg %s · lost %d",
+        stats = string.format("%s | %d rx | last %s | avg %s | lost %d",
             role, sample_count, last_str, avg_str, lost)
     else
-        stats = string.format("%s · %d rx · last %s · avg %s",
+        stats = string.format("%s | %d rx | last %s | avg %s",
             role, sample_count, last_str, avg_str)
     end
 

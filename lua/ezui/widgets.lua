@@ -4,6 +4,7 @@
 local node = require("ezui.node")
 local theme = require("ezui.theme")
 local text_util = require("ezui.text")
+local charset = require("util.charset")
 local focus_mod = require("ezui.focus")
 local async = require("ezui.async")
 
@@ -60,17 +61,31 @@ local function is_section(n)
     return n.color == "ACCENT" and not n.wrap and not n.plain
 end
 
+-- Strings reaching the bitmap fonts must be printable ASCII (see
+-- util.charset). Text and list rows often carry peer-supplied names, so
+-- the widgets sanitise here instead of trusting every call site. The
+-- result is cached on the node and recomputed only when value changes.
+local function safe_value(n)
+    local v = n.value
+    if v ~= n._raw then
+        n._raw = v
+        n._safe = v and charset.ascii(v) or ""
+    end
+    return n._safe or ""
+end
+
 node.register("text", {
     measure = function(n, max_w, max_h)
+        safe_value(n)
         if is_section(n) then
             theme.set_font("mono")
-            return math.min(theme.text_width((n.value or ""):upper()), max_w),
+            return math.min(theme.text_width(safe_value(n):upper()), max_w),
                 theme.font_height()
         end
         local font = n.font or "ark12"
         theme.set_font(font, n.style or "regular")
         local fh = theme.font_height()
-        local str = n.value or ""
+        local str = safe_value(n)
 
         if n.wrap then
             local lines = text_util.wrap(str, max_w)
@@ -89,7 +104,7 @@ node.register("text", {
     draw = function(n, d, x, y, w, h)
         if is_section(n) then
             theme.set_font("mono")
-            d.draw_text(x, y, (n.value or ""):upper(), theme.color("ACCENT"))
+            d.draw_text(x, y, safe_value(n):upper(), theme.color("ACCENT"))
             return
         end
         local font = n.font or "ark12"
@@ -108,7 +123,7 @@ node.register("text", {
                 d.draw_text(lx, y + (i - 1) * fh, line, color)
             end
         else
-            local str = n.value or ""
+            local str = safe_value(n)
             if theme.text_width(str) > w then
                 str = text_util.truncate(str, w)
             end
@@ -826,6 +841,8 @@ node.register("dropdown", {
 -- ListItem: a selectable row for use inside scrollable lists
 -- ---------------------------------------------------------------------------
 
+local ROW_TEXT_FIELDS = { "title", "subtitle", "trailing" }
+
 local list_item_handler = {
     focusable = true,
 
@@ -835,6 +852,10 @@ local list_item_handler = {
     -- is the S2 fill + 2 px accent ring. `destructive = true` colours the
     -- title red.
     measure = function(n, max_w, max_h)
+        -- Titles are often peer names: keep them to printable ASCII.
+        for _, k in ipairs(ROW_TEXT_FIELDS) do
+            if type(n[k]) == "string" then n[k] = charset.ascii(n[k]) end
+        end
         local h
         if n.compact then
             h = M().ROW_H - 6

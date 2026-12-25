@@ -524,7 +524,7 @@ local function draw_over(d)
     d.draw_text(floor((SW - tw) / 2), panel_y + 8, title, rgb(240, 120, 120))
 
     theme.set_font("ark12")
-    local sub = string.format("%d pts  ·  %d lines", score, lines)
+    local sub = string.format("%d pts  |  %d lines", score, lines)
     local sw = theme.text_width(sub)
     d.draw_text(floor((SW - sw) / 2), panel_y + 28, sub, TEXT_MAIN)
 

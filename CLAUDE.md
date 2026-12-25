@@ -524,7 +524,11 @@ battery, so without it every boot is a cold start.
 
 In-memory toast queue. Bus topic `notifications/changed` fires on every
 change; `ezui/screen.lua` subscribes once and renders the most recent as
-a toast.
+a toast. Alt+Enter or a tap on the toast runs its action (`screen.activate_toast`,
+refused while the lockscreen is up); a tap on a toast without one
+dismisses it. Other keys dismiss it, except letters, Backspace and Enter
+while a text field is in edit mode or the screen sets `text_entry`, so a
+toast arriving mid-typing stays up until it expires.
 
 Public API:
 - `notifications.post(opts)` -- `{ title, body?, source?, sticky?,
@@ -1080,11 +1084,17 @@ custom views) need the `is_top` part of `blocked()`.
 - Drawing kit `lua/ezui/dl.lua`: stepped-corner boxes (`dl.box`,
   `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), `dl.dim` backdrop,
   pixel icons, battery/bars/hops/node tile/badge/counter/keycap, and the
-  top bar / hint bar. Nothing is antialiased. Alpha (`ez.display.fill_rect_alpha`) is used only for things drawn once per change: `dl.dim` backdrops, `dl.shadow`, translucent `dl.box(..., alpha)` toasts and Desktop cards, and the Desktop's see-through top and hint bars (`glass = true`, `dl.vfade`). `dl.vgrad` draws the primary button's accent gradient. Every
+  top bar / hint bar. Nothing is antialiased. Alpha (`ez.display.fill_rect_alpha`) is used only for things drawn once per change: `dl.dim` backdrops, `dl.shadow`, translucent `dl.box(..., alpha)` toasts and Desktop cards, and the Desktop's see-through top and hint bars (`glass = true`, `dl.vfade`). A scroll with more content below fades its bottom 10 px into the background (unless the focused row sits there) and draws a 3 px scrollbar. `dl.vgrad` draws the primary button's accent gradient. Every
   ezui widget draws through it; the global status bar is the design top
   bar (node name on the root screen, back chevron + title elsewhere), so
   `ui.title_bar` only renders when given `right` text. A single-line
   `text` node coloured `ACCENT` renders as a section label.
+- Text and `list_item` rows run their strings through
+  `util.charset.ascii` (cached per value), so peer names and map labels
+  reach the bitmap fonts as printable ASCII. Screens drawing with
+  `d.draw_text` directly must still sanitise themselves.
+- `screen.push` / `pop` call `touch_input.reset_gesture()`: a finger that
+  went down on one screen never completes as a tap on the next.
 - Pixel icons: 16x16 1-bit (plus a 24x24 set for the Desktop dock tiles:
   `lua/ezui/pixel_icons24.lua` from `tools/icons/pixel_icons24.json`, same
   generator; draw with `dl.icon24(d, name, x, y, color)` or

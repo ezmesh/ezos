@@ -876,7 +876,7 @@ local function make_peers_overlay()
                 if peer.name ~= "" then
                     -- Truncate to ~10 chars per spec; the small font keeps
                     -- labels from crowding the pin at typical zooms.
-                    local label = peer.name
+                    local label = require("util.charset").ascii(peer.name)
                     if #label > 10 then label = label:sub(1, 10) end
                     if peer.live_age then
                         label = label .. (peer.channel and " group " or " live ") .. math.floor(peer.live_age/60) .. "m"
