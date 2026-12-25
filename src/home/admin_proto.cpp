@@ -63,12 +63,27 @@ bool deriveKey(const Crypto& c, const uint8_t shared[32], uint8_t key[16]) {
     return ok;
 }
 
-uint32_t confirmCode(const Crypto& c, const uint8_t nodePub[32], const uint8_t adminPub[32]) {
-    static const char kLabel[] = "ezhome-pair-v1";
-    uint8_t buf[sizeof(kLabel) - 1 + 64];
-    memcpy(buf, kLabel, sizeof(kLabel) - 1);
-    memcpy(buf + sizeof(kLabel) - 1, nodePub, 32);
-    memcpy(buf + sizeof(kLabel) - 1 + 32, adminPub, 32);
+bool pairCommit(const Crypto& c, const uint8_t clientNonce[kPairNonceLen], uint8_t out[32]) {
+    static const char kLabel[] = "ezhome-pair-c1";
+    constexpr size_t L = sizeof(kLabel) - 1;
+    uint8_t buf[L + kPairNonceLen];
+    memcpy(buf, kLabel, L);
+    memcpy(buf + L, clientNonce, kPairNonceLen);
+    return c.sha256(buf, sizeof(buf), out);
+}
+
+uint32_t confirmCode(const Crypto& c, const uint8_t nodePub[32], const uint8_t adminPub[32],
+                     const uint8_t nodeNonce[kPairNonceLen],
+                     const uint8_t clientNonce[kPairNonceLen]) {
+    static const char kLabel[] = "ezhome-pair-v2";
+    constexpr size_t L = sizeof(kLabel) - 1;
+    uint8_t buf[L + 64 + 2 * kPairNonceLen];
+    uint8_t* p = buf;
+    memcpy(p, kLabel, L); p += L;
+    memcpy(p, nodePub, 32); p += 32;
+    memcpy(p, adminPub, 32); p += 32;
+    memcpy(p, nodeNonce, kPairNonceLen); p += kPairNonceLen;
+    memcpy(p, clientNonce, kPairNonceLen);
     uint8_t h[32] = {};
     c.sha256(buf, sizeof(buf), h);
     uint32_t v = ((uint32_t)h[0] << 24) | ((uint32_t)h[1] << 16) | ((uint32_t)h[2] << 8) | h[3];

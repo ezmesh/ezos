@@ -42,18 +42,26 @@ assert(h.pub == pubA and h.name == 'Node-1' and h.flags == 3)
 assert(W.parse_hello(W.hello(pubA, 'Node-1'):sub(1, -2)) == nil)
 assert(W.frame_type('XX\1\1') == nil)
 
--- OPEN / ACCEPT.
-local o = W.parse_open(W.open(pubA, pubB, na))
-assert(o.pub == pubA and o.to == 'BBBB' and o.nonce_a == na)
-local kb = W.derive(C, secret, na, nb, pubA, pubB)
-local acc = W.parse_accept(W.accept(C, pubB, pubA, na, nb, kb))
-assert(acc.to == 'AAAA' and acc.nonce_b == nb)
-local ka = W.derive(C, secret, acc.nonce_a, acc.nonce_b, pubA, acc.pub)
-assert(W.check_confirm(C, ka, acc.confirm))
+-- OPEN / ACCEPT / REVEAL (commit-then-reveal).
+local cm = W.commit(C, na)
+assert(#cm == 16 and cm ~= W.commit(C, nb))
+local o = W.parse_open(W.open(pubA, pubB, cm))
+assert(o.pub == pubA and o.to == 'BBBB' and o.commit == cm)
+assert(W.parse_open(W.open(pubA, pubB, cm):sub(1, -2)) == nil)
+local acc = W.parse_accept(W.accept(pubB, pubA, o.commit, nb))
+assert(acc.to == 'AAAA' and acc.nonce_b == nb and acc.commit == cm)
+local ka = W.derive(C, secret, na, acc.nonce_b, pubA, acc.pub)
+local rv = W.parse_reveal(W.reveal(C, pubA, pubB, nb, na, ka))
+assert(rv.to == 'BBBB' and rv.nonce_a == na and rv.nonce_b == nb)
+-- B checks the reveal against the commit from OPEN, then the confirm tag.
+assert(W.commit(C, rv.nonce_a) == o.commit)
+assert(W.commit(C, string.rep('9', 16)) ~= o.commit)
+local kb = W.derive(C, secret, rv.nonce_a, rv.nonce_b, rv.pub, pubB)
+assert(W.check_confirm(C, kb, rv.confirm))
 assert(ka.code == kb.code and #ka.code == 6 and ka.code:match('^%d+$'))
--- A different secret (someone without B's key) fails the confirm.
+-- A different secret (someone without A's key) fails the confirm.
 local bad = W.derive(C, string.rep('x', 32), na, nb, pubA, pubB)
-assert(not W.check_confirm(C, bad, acc.confirm))
+assert(not W.check_confirm(C, bad, rv.confirm))
 -- Fresh nonces give fresh keys.
 assert(W.derive(C, secret, na, string.rep('3', 16), pubA, pubB).k_ab ~= ka.k_ab)
 assert(ka.k_ab ~= ka.k_ba and ka.sid_ab ~= ka.sid_ba)

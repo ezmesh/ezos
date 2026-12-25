@@ -87,7 +87,13 @@ static void testKnownAnswer() {
     stx.init(&kC, k.s2c, false);
     n = stx.seal((const uint8_t*)"PONG", 4, out, sizeof(out));
     CHECK(hex(out, n) == "14007f51b4934b5f8a155e1ce66a982dd722b4af56c5");
-    CHECK(confirmCode(kC, dev, host) == 831578);
+    uint8_t reveal[16], commit[16];
+    memset(reveal, 0x55, 16);
+    CHECK(pairCommit(kC, reveal, commit));
+    CHECK(hex(commit, 16) == "453a5aeb5167d3d240e06dee3b04ef12");
+    CHECK(confirmCode(kC, dev, host, sn, reveal) == 528753);
+    sn[0] ^= 1;
+    CHECK(confirmCode(kC, dev, host, sn, reveal) != 528753);
 }
 
 static void testRecordLayer() {

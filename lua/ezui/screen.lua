@@ -1277,6 +1277,20 @@ function screen.update()
     ensure_toast_subscribed()
     ensure_wakelock_subscribed()
 
+    -- Fail closed: while the session is locked the lockscreen must be the
+    -- top screen. Covers a boot that errored before pushing it and any
+    -- screen pushed over it, so input never reaches what sits below.
+    do
+        local lk = mod("services.lockscreen")
+        if lk and lk.is_locked() and #screen.stack > 0 then
+            local def = mod("screens.tools.lockscreen")
+            local top = screen.peek()
+            if def and top and top._def ~= def then
+                screen.push(screen.create(def, def.initial_state and def.initial_state() or {}))
+            end
+        end
+    end
+
     -- Drain all pending input
     while screen.handle_input() do end
 

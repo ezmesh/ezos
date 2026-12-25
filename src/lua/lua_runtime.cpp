@@ -319,7 +319,7 @@ bool LuaRuntime::executeFile(const char* path) {
     if (path[0] == '$') {
         embedded_lua::EmbeddedScript embedded(path);
         if (embedded) {
-            return executeBuffer(embedded.data, embedded.size, path);
+            return executeBuffer(embedded.data, embedded.size, path, "b");
         }
         char err[128];
         snprintf(err, sizeof(err), "System script not found: %s", path);
@@ -389,7 +389,7 @@ bool LuaRuntime::executeFile(const char* path) {
         const char* embeddedPath = path + 4;  // Strip "/img"
         embedded_lua::EmbeddedScript embedded(embeddedPath);
         if (embedded) {
-            return executeBuffer(embedded.data, embedded.size, path);
+            return executeBuffer(embedded.data, embedded.size, path, "b");
         }
         char err[128];
         snprintf(err, sizeof(err), "Embedded script not found: %s", path);
@@ -444,7 +444,7 @@ bool LuaRuntime::executeFile(const char* path) {
         // 3. Fall back to embedded
         embedded_lua::EmbeddedScript embedded(path);
         if (embedded) {
-            return executeBuffer(embedded.data, embedded.size, path);
+            return executeBuffer(embedded.data, embedded.size, path, "b");
         }
     }
 
@@ -455,7 +455,8 @@ bool LuaRuntime::executeFile(const char* path) {
     return false;
 }
 
-bool LuaRuntime::executeBuffer(const char* buffer, size_t size, const char* name) {
+bool LuaRuntime::executeBuffer(const char* buffer, size_t size, const char* name,
+                               const char* mode) {
     if (_state == nullptr) {
         reportError("Lua not initialized");
         return false;
@@ -466,7 +467,7 @@ bool LuaRuntime::executeBuffer(const char* buffer, size_t size, const char* name
     int errfunc = lua_gettop(_state);
 
     // Load the script from buffer
-    int status = luaL_loadbuffer(_state, buffer, size, name);
+    int status = luaL_loadbufferx(_state, buffer, size, name, mode);
     if (status != LUA_OK) {
         const char* err = lua_tostring(_state, -1);
         reportError(err ? err : "Load error");

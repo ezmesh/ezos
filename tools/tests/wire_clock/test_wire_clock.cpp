@@ -72,6 +72,16 @@ int main() {
         d.st.observePeer(12345, d.up);
         d.st.observePeer(T + 10 * 86400, d.up);
         CHECK(d.send(Mode::Clock, 0) == T + 61);
+        // Without an estimate, a peer far past the build date is ignored.
+        Device f; f.st.buildTs = T; f.boot();
+        CHECK(f.st.buildTs == T);
+        f.st.observePeer(T + 3u * 366u * 86400u, 0);
+        CHECK(f.st.peerTs == 0);
+        f.st.observePeer(T + 300u * 86400u, 0);
+        CHECK(f.st.peerTs == T + 300u * 86400u);
+        CHECK(buildEpochFromDate("Jan  1 2024") == 1704067200u);
+        CHECK(buildEpochFromDate("Dec 25 2026") == 1798156800u);
+        CHECK(buildEpochFromDate("Foo 25 2026") == 0);
         // Counter mode ignores peers.
         Device c; c.boot();
         c.st.observePeer(T, 0);

@@ -97,6 +97,7 @@ jobs:
           tools/bin/lua32 tools/tests/sos.lua
           tools/bin/lua32 tools/tests/clock.lua
           tools/bin/lua32 tools/tests/identity_lock.lua
+          tools/bin/lua32 tools/tests/lockscreen.lua
           tools/bin/lua32 tools/tests/battery_log.lua
           tools/bin/lua32 tools/tests/log_tail.lua
           tools/bin/lua32 tools/tests/live_location.lua
@@ -123,6 +124,7 @@ jobs:
           tools/bin/lua32 tools/tests/history_fail_closed.lua
           tools/bin/lua32 tools/tests/text_input_back.lua
           tools/bin/lua32 tools/tests/fullscreen_back.lua
+          tools/bin/lua32 tools/tests/dm_replay.lua
 
       - name: Test encrypted history format and tier merge
         run: |
@@ -132,11 +134,22 @@ jobs:
       - name: Test on-air timestamp source
         run: sh tools/tests/wire_clock/run.sh
 
+      - name: Test identity key storage and node table rules
+        run: |
+          sudo apt-get install -y libssl-dev >/dev/null
+          sh tools/tests/identity/run.sh
+
       - name: Test mesh relay policy and home-node protocols
         run: |
           sh tools/tests/mesh_relay/run.sh
           sh tools/tests/home_link/run.sh
           sh tools/tests/spam_filter/run.sh
+
+      - name: Test WiFi remote handshake and pairing vectors
+        run: |
+          sudo apt-get install -y libssl-dev >/dev/null
+          python3 -m pip install --quiet cryptography
+          sh tools/tests/remote_wifi/run.sh
 
       - name: Test Meshtastic radio profile and wire format
         run: |

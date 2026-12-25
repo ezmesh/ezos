@@ -30,3 +30,7 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
 ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_feed_wx.cpp" "$root/src/home/feed_wx.cpp" -o "${out}_wx"
 "${out}_wx"
+# PATH return sizing in the home companion.
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_path_return.cpp" -o "${out}_path"
+"${out}_path"

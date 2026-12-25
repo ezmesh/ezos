@@ -74,12 +74,21 @@ Decode decode(HmacFn hmac, const uint8_t key[32], const uint8_t* buf, size_t len
 // Sliding replay window over the last 64 sequence numbers of one sender.
 // Accepts each sequence number once; rejects anything older than the
 // window.
+// A floor (restored from flash after a reboot) rejects every sequence
+// number at or below it, so frames captured before the reboot do not
+// replay into the fresh window.
 class ReplayWindow {
 public:
     bool accept(uint32_t seq);
-    void reset() { _init = false; _max = 0; _bits = 0; }
+    void reset() { _init = false; _max = 0; _bits = 0; _floor = 0; _hasFloor = false; }
+    void setFloor(uint32_t floor) { _floor = floor; _hasFloor = true; }
+    // Highest accepted sequence number (valid once anything was accepted).
+    bool started() const { return _init; }
+    uint32_t highest() const { return _max; }
 
 private:
+    uint32_t _floor = 0;
+    bool _hasFloor = false;
     bool _init = false;
     uint32_t _max = 0;
     uint64_t _bits = 0;  // bit i set = (_max - i) seen

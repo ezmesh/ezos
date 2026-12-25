@@ -8,6 +8,7 @@
 #include <cstring>
 #include <vector>
 
+#include "../mesh/identity.h"
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
 #include "admin.h"
@@ -26,6 +27,9 @@ constexpr size_t kSlots = 512;
 constexpr uint32_t kMaxAgeSec = 7 * 24 * 3600;
 constexpr uint32_t kAwayAfterMs = 15 * 60 * 1000;
 constexpr uint32_t kExpireEveryMs = 10 * 60 * 1000;
+// Slots one source hash may fill. The filter only sees two public bytes,
+// so forged DMs from one hash can no longer evict everyone else's mail.
+constexpr size_t kPerSenderSlots = 64;
 // Per-entry header inside a `collect` body: [id:4][age:4][len:1].
 constexpr size_t kCollectEntryHdr = 9;
 
@@ -55,9 +59,13 @@ public:
     }
     bool write(size_t off, const uint8_t* buf, size_t n) override {
         if (!_f || !_f.seek(off)) return false;
-        bool ok = _f.write(buf, n) == n;
+        return _f.write(buf, n) == n;
+    }
+    // One flush per store operation instead of one per write.
+    bool sync() override {
+        if (!_f) return false;
         _f.flush();
-        return ok;
+        return true;
     }
 
 private:
@@ -147,13 +155,34 @@ void shareDel(const uint32_t* ids, size_t n) {
     lanlink::shareMailbox(ezlink::kTypeMboxDel, buf, 8 + 4 * used);
 }
 
+uint32_t g_ownerAdvertTs = 0;  // newest signed owner ADVERT timestamp
+
+bool ownerAdvertFresh(const MeshPacket& pkt) {
+    // ADVERT: [pub:32][ts:4][sig:64][app data <= 32], signed over pub||ts||app.
+    constexpr size_t kSigOff = 36, kAppOff = 100, kMaxAppData = 32;
+    if (pkt.payloadLen < kAppOff) return false;
+    uint32_t ts;
+    memcpy(&ts, pkt.payload + 32, 4);
+    if (ts <= g_ownerAdvertTs) return false;  // replay of an older ADVERT
+    uint8_t msg[kAppOff + kMaxAppData];
+    size_t appLen = pkt.payloadLen - kAppOff;
+    if (appLen > kMaxAppData) return false;
+    memcpy(msg, pkt.payload, 36);
+    memcpy(msg + 36, pkt.payload + kAppOff, appLen);
+    if (!Identity::verify(msg, 36 + appLen, pkt.payload + kSigOff, pkt.payload)) return false;
+    g_ownerAdvertTs = ts;
+    return true;
+}
+
 bool storeRaw(const uint8_t* raw, size_t len, uint32_t storedAt, bool share) {
     const uint8_t* payload;
     size_t plen;
     uint8_t type;
     if (!payloadOf(raw, len, payload, plen, type)) return false;
     uint32_t id = ezmbox::entryId(sha256, payload, plen);
-    if (!g_store.put(id, storedAt, raw, len)) return false;
+    // Group by the DM's src_hash so the per-sender quota applies.
+    uint8_t group = plen >= 2 ? payload[1] : 0;
+    if (!g_store.put(id, storedAt, raw, len, group)) return false;
     g_stored++;
     Serial.printf("mbox stored %08lx (%u held)\n", (unsigned long)id, (unsigned)g_store.count());
     if (share) sharePut(storedAt, raw, len);
@@ -194,6 +223,7 @@ void begin(MeshCore* mesh) {
     } else if (!g_backend.open()) {
         Serial.println("mbox could not open store; mailbox disabled");
     } else {
+        g_store.setGroupQuota(kPerSenderSlots);
         g_store.load();
         g_ready = true;
     }
@@ -219,7 +249,9 @@ void onPacket(const uint8_t* raw, size_t len, const MeshPacket& pkt, bool fromLa
     if (!o) return;
     if (type == PayloadType::ADVERT && pkt.payloadLen >= 32 &&
         memcmp(pkt.payload, o, 32) == 0) {
-        noteOwnerSeen();
+        // This hook runs before the mesh checks the signature: only a
+        // signed, newer ADVERT counts as the owner being home.
+        if (ownerAdvertFresh(pkt)) noteOwnerSeen();
         return;
     }
     if (!g_ready || !ownerAway()) return;
