@@ -21,6 +21,7 @@
 #include "debug_bindings.h"
 #include "../lua_bindings.h"
 #include "../async.h"
+#include "../lua_runtime.h"
 #include "../../hardware/sd_manager.h"
 
 #include <Arduino.h>
@@ -100,6 +101,30 @@ LUA_FUNCTION(l_debug_heap) {
     lua_setfield(L, -2, "largest_free_psram");
     lua_pushinteger(L, (lua_Integer)esp_get_minimum_free_heap_size());
     lua_setfield(L, -2, "min_free");
+    return 1;
+}
+
+// @lua ez.debug.lua_mem_limit(extra_bytes) -> integer
+// @brief Cap the Lua heap to test out-of-memory handling
+// @description Test-only. Caps the Lua heap at its current size plus
+// extra_bytes; any allocation that would grow it further fails, as if
+// PSRAM were full. Pass nil or 0 to remove the cap. The cap is not
+// persisted, so a reboot always clears it. Used by the device tests to
+// check that a large async result reaches the waiting coroutine as
+// nil, "out of memory" instead of aborting the firmware.
+// @param extra_bytes Headroom above current use, or nil/0 to clear
+// @return The cap now in force in bytes (0 = none)
+// @example
+// ez.debug.lua_mem_limit(32 * 1024)
+// local data, err = async_read("/sd/big.bin")  -- nil, "out of memory"
+// ez.debug.lua_mem_limit(nil)
+// @end
+LUA_FUNCTION(l_debug_lua_mem_limit) {
+    lua_Integer extra = luaL_optinteger(L, 1, 0);
+    size_t limit = 0;
+    if (extra > 0) limit = LuaRuntime::instance().getMemoryUsed() + (size_t)extra;
+    LuaRuntime::instance().setMemoryLimit(limit);
+    lua_pushinteger(L, (lua_Integer)limit);
     return 1;
 }
 
@@ -232,6 +257,7 @@ static const luaL_Reg debug_funcs[] = {
     {"sd_remount",    l_debug_sd_remount},
     {"heap",          l_debug_heap},
     {"last_panic",    l_debug_last_panic},
+    {"lua_mem_limit", l_debug_lua_mem_limit},
     {nullptr, nullptr},
 };
 

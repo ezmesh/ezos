@@ -317,3 +317,37 @@ t.test("argument checks", function()
     t.raises(function() bus.has_subscribers() end, "Expected 1 arguments")
     t.raises(function() bus.unsubscribe() end, "Expected 1 arguments")
 end)
+
+t.test("a delivery that runs out of memory is logged and does not abort", function()
+    local got = 0
+    bus.subscribe("big/data", function() got = got + 1 end)
+    host.bus_post("big/data", string.rep("y", 300000))
+    host.mem_limit(64 * 1024)
+    host.tick()
+    host.mem_limit(nil)
+    t.eq(got, 0, "callback not reached")
+    local logged = false
+    for _, line in ipairs(host.logs()) do
+        if line:find("Callback error", 1, true) then logged = true end
+    end
+    t.ok(logged, "failure logged")
+    bus.post("big/data", "small")
+    host.tick()
+    t.eq(got, 1, "bus still delivers afterwards")
+end)
+
+t.test("a result too large for the heap resumes the waiter with nil, out of memory", function()
+    local co = coroutine.create(function() return coroutine.yield() end)
+    coroutine.resume(co)
+    host.mem_limit(64 * 1024)
+    local v, err = host.deliver(co, 300000)
+    t.eq(v, nil)
+    t.eq(err, "out of memory")
+end)
+
+t.test("a result that fits is delivered intact", function()
+    local co = coroutine.create(function() return coroutine.yield() end)
+    coroutine.resume(co)
+    local v = host.deliver(co, 1000)
+    t.eq(#v, 1000)
+end)

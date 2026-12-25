@@ -46,6 +46,10 @@
       "baseline": 100.0,
       "floor": 90
     },
+    "src/lua/lua_protect.cpp": {
+      "baseline": 84.6,
+      "floor": 70
+    },
     "src/mesh/companion_proto.cpp": {
       "baseline": 97.5,
       "floor": 85

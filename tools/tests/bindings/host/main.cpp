@@ -31,6 +31,7 @@ extern "C" {
 #include "host_nvs.h"
 #include "loop_pacer.h"
 #include "lua/lua_runtime.h"
+#include "lua/lua_protect.h"
 #include "lua/bindings/bus_bindings.h"
 #include "lua/bindings/json_codec.h"
 #include "lua/bindings/mesh_codec_bindings.h"
@@ -72,8 +73,34 @@ LuaRuntime& LuaRuntime::instance() {
     return runtime;
 }
 LuaRuntime::~LuaRuntime() {}
+// Allocator with an optional ceiling so tests can make Lua run out of
+// memory (host.mem_limit). Mirrors luaL_newstate's default otherwise.
+namespace {
+size_t g_memUsed = 0;
+size_t g_memLimit = 0;  // 0 = unlimited
+
+void* limitedAlloc(void*, void* ptr, size_t osize, size_t nsize) {
+    size_t old = ptr ? osize : 0;
+    if (nsize == 0) {
+        free(ptr);
+        g_memUsed -= old;
+        return nullptr;
+    }
+    if (g_memLimit && nsize > old && g_memUsed - old + nsize > g_memLimit) return nullptr;
+    void* p = realloc(ptr, nsize);
+    if (p) g_memUsed = g_memUsed - old + nsize;
+    return p;
+}
+
+int panicHandler(lua_State* L) {
+    fprintf(stderr, "PANIC: unprotected error in call to Lua API (%s)\n", lua_tostring(L, -1));
+    return 0;  // Lua aborts after this returns
+}
+}  // namespace
+
 bool LuaRuntime::init() {
-    _state = luaL_newstate();
+    _state = lua_newstate(limitedAlloc, nullptr);
+    if (_state) lua_atpanic(_state, panicHandler);
     return _state != nullptr;
 }
 
@@ -195,7 +222,52 @@ int hostBusPostTable(lua_State* L) {
     return 0;
 }
 
+// host.mem_limit(extra_bytes | nil): cap Lua's heap at what it uses now
+// plus extra_bytes; nil removes the cap.
+int hostMemLimit(lua_State* L) {
+    if (lua_isnoneornil(L, 1)) {
+        g_memLimit = 0;
+    } else {
+        lua_gc(L, LUA_GCCOLLECT);
+        g_memLimit = g_memUsed + (size_t)luaL_checkinteger(L, 1);
+    }
+    return 0;
+}
+
+// host.deliver(co, nbytes): hand a suspended coroutine an nbytes string
+// the way AsyncIO::processResults and the ez.http response path do
+// (lua_protect::call on the main state, then moveTo, or nil, "out of
+// memory"), resume it, and return what the coroutine returned.
+int hostDeliver(lua_State* L) {
+    lua_State* co = lua_tothread(L, 1);
+    luaL_argcheck(L, co != nullptr, 1, "coroutine expected");
+    size_t n = (size_t)luaL_checkinteger(L, 2);
+    std::string data(n, 'x');
+    lua_State* M = LUA_STATE;
+    auto push = [&](lua_State* S) { lua_pushlstring(S, data.data(), data.size()); };
+    int nargs = 0;
+    if (lua_protect::call(M, push, 1) == LUA_OK) {
+        if (lua_protect::moveTo(M, co, 1)) {
+            nargs = 1;
+        } else {
+            lua_pop(M, 1);
+            nargs = lua_protect::pushOutOfMemory(M, co);
+        }
+    } else {
+        lua_pop(M, 1);
+        nargs = lua_protect::pushOutOfMemory(M, co);
+    }
+    g_memLimit = 0;  // let the coroutine and the test run freely again
+    int nres = 0;
+    int status = lua_resume(co, L, nargs, &nres);
+    if (status != LUA_OK && status != LUA_YIELD) return lua_error(L);
+    lua_xmove(co, L, nres);
+    return nres;
+}
+
 const luaL_Reg kHostFuncs[] = {
+    {"mem_limit", hostMemLimit},
+    {"deliver", hostDeliver},
     {"now", hostNow},
     {"set_millis", hostSetMillis},
     {"tick", hostTick},

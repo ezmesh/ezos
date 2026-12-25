@@ -68,6 +68,10 @@ public:
 
     // Get memory usage info
     size_t getMemoryUsed() const { return _memoryUsed; }
+    // Test-only ceiling on the Lua heap (bytes, 0 = none); allocations
+    // that would grow past it fail as if PSRAM were exhausted. Set by
+    // ez.debug.lua_mem_limit to exercise out-of-memory paths.
+    void setMemoryLimit(size_t limit) { _memoryLimit = limit; }
 
     // Error handling
     void setErrorCallback(LuaErrorCallback callback) { _errorCallback = callback; }
@@ -95,6 +99,7 @@ private:
 
     lua_State* _state = nullptr;
     size_t _memoryUsed = 0;
+    size_t _memoryLimit = 0;
     char _lastError[256] = {0};
     LuaErrorCallback _errorCallback = nullptr;
 

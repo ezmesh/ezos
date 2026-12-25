@@ -22,6 +22,7 @@ include $(ROOT)/tools/host/lua_vm.mk
 FIRMWARE_SRCS := \
     lua/bindings/timer_bindings.cpp \
     lua/bindings/bus_bindings.cpp \
+    lua/lua_protect.cpp \
     lua/bindings/prefs_bindings.cpp \
     lua/bindings/mesh_codec_bindings.cpp \
     lua/bindings/companion_bindings.cpp \

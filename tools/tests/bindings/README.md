@@ -59,7 +59,7 @@ gdb --args build/asan/bindtest --no-fork --filter "re-armed" lib/t.lua tests/tim
 | Script | Firmware source | Lua surface |
 |--------|-----------------|-------------|
 | `tests/timers.lua` | `timer_bindings.cpp` | `ez.system.set_timer`, `set_interval`, `cancel_timer`, `defer()`, the `processLuaTimers` tick |
-| `tests/bus.lua` | `bus_bindings.cpp` | `ez.bus.*`, `MessageBus` posting from C++ |
+| `tests/bus.lua` | `bus_bindings.cpp`, `lua_protect.cpp` | `ez.bus.*`, `MessageBus` posting from C++, out-of-memory delivery (`host.mem_limit`, `host.deliver`) |
 | `tests/prefs.lua` | `prefs_bindings.cpp` | `ez.storage.get_pref`, `set_pref`, `remove_pref`, `clear_prefs`, `list_prefs` |
 | `tests/mesh_codec.lua` | `mesh_codec_bindings.cpp`, `mesh/datagram.cpp` | `ez.mesh.req_pack` / `req_unpack` / `resp_pack` / `resp_unpack` / `caps_pack` / `caps_unpack` |
 | `tests/spam.lua` | `spam_bindings.cpp` (links `mesh/spam_filter.cpp`, not gated: its logic is tested by `tools/tests/spam_filter`) | `ez.mesh.spam_*` |
@@ -122,6 +122,8 @@ The `host` table plays the hardware's part:
 | `host.nvs_type(key)` | Stored type of a key, or nil |
 | `host.nvs_fail_writes(on)` | Makes every NVS write fail, as on a full partition |
 | `host.bus_post(topic [, text])`, `host.bus_post_table(topic, n)` | `MessageBus::post` / `postTable` from C++; the table is `{ value = n }` |
+| `host.mem_limit(extra)` | Caps the Lua heap at current use plus `extra` bytes (after a full GC); `nil` removes the cap |
+| `host.deliver(co, n)` | Hands suspended coroutine `co` an `n`-byte string the way `AsyncIO` and `ez.http` deliver results (`nil, "out of memory"` when it does not fit), resumes it and returns its results; clears the cap |
 
 Check behaviour a caller depends on: the bytes of an encoded frame
 written out from the format description, the time a callback fires, what
