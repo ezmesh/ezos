@@ -17,7 +17,19 @@ local M = {}
 --- @function write(path, data)
 function M.write(path, data)
     local tmp = path .. ".tmp"
-    if not ez.storage.write_file(tmp, data) then return false end
+    if not ez.storage.write_file(tmp, data) then
+        if ez.storage.exists(tmp) then ez.storage.remove(tmp) end
+        return false
+    end
+    -- Second guard against a write that never reached flash (issue #446):
+    -- firmware before the write_file commit check could return true for
+    -- an empty tmp on a full filesystem. Never rename a short tmp over
+    -- the good file.
+    local size = ez.storage.file_size and ez.storage.file_size(tmp)
+    if size ~= nil and size ~= #data then
+        ez.storage.remove(tmp)
+        return false
+    end
     if ez.storage.rename(tmp, path) then return true end
     -- FAT: the target exists. Remove it and retry; read() covers the gap.
     if ez.storage.exists(path) then ez.storage.remove(path) end

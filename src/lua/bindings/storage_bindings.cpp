@@ -77,6 +77,23 @@ static inline File openWithRetry(fs::FS* fs, const char* path, const char* mode)
 // Filesystem type enum
 enum class FSType { SD_CARD, LITTLEFS, EMBEDDED, VIRTUAL_ROOT, INVALID };
 
+// Arduino's File::write() only reports what landed in the stdio/VFS
+// buffer, and flush()/close() return void, so a LittleFS that runs out of
+// blocks while committing at close (or an SD card pulled mid-write) still
+// looked like a full write. finishWrite() flushes (fflush + fsync inside
+// VFSFileImpl), closes, then reopens the file and checks that its size is
+// what the write should have produced. Callers return false when this
+// does not hold, so Lua never treats lost data as saved.
+static bool finishWrite(fs::FS* fs, File& file, const char* path, size_t expectedSize) {
+    file.flush();
+    file.close();
+    File check = openWithRetry(fs, path, "r");
+    if (!check) return false;
+    size_t actual = check.size();
+    check.close();
+    return actual == expectedSize;
+}
+
 // Preserve Lua's byte length before any filesystem C-string conversion.
 static const char* checkStoragePath(lua_State* L, int arg) {
     size_t len;
@@ -413,7 +430,10 @@ LUA_FUNCTION(l_storage_read_file) {
 // with binary bytes. Use append_file() to add to existing file instead.
 // @param path File path (prefix /sd/ for SD card)
 // @param content Content to write (string, can be binary)
-// @return true if successful, or false with error message
+// @return true once the data is flushed and the file on disk has the
+// expected size; false plus an error message otherwise (open/write
+// failure, filesystem full, card removed). A false result means the file
+// may be empty or truncated.
 // @example
 // local config = {brightness = 200, volume = 80}
 // local json = ez.storage.json_encode(config)
@@ -442,11 +462,15 @@ LUA_FUNCTION(l_storage_write_file) {
     }
 
     size_t written = file.write((const uint8_t*)content, len);
-    file.close();
-
     if (written != len) {
+        file.close();
         lua_pushboolean(L, false);
         lua_pushstring(L, "Write incomplete");
+        return 2;
+    }
+    if (!finishWrite(fs, file, adjustedPath, len)) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "Write not committed (filesystem full or removed?)");
         return 2;
     }
 
@@ -489,12 +513,17 @@ LUA_FUNCTION(l_storage_append_file) {
         return 2;
     }
 
+    size_t before = file.size();
     size_t written = file.write((const uint8_t*)content, len);
-    file.close();
-
     if (written != len) {
+        file.close();
         lua_pushboolean(L, false);
         lua_pushstring(L, "Write incomplete");
+        return 2;
+    }
+    if (!finishWrite(fs, file, adjustedPath, before + len)) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "Write not committed (filesystem full or removed?)");
         return 2;
     }
 
@@ -564,12 +593,31 @@ LUA_FUNCTION(l_storage_write_at) {
         return 2;
     }
 
+    size_t fileSize = file.size();
     size_t written = file.write((const uint8_t*)data, len);
-    file.close();
-
     if (written != len) {
+        file.close();
         lua_pushboolean(L, false);
         lua_pushstring(L, "Write incomplete");
+        return 2;
+    }
+    // The size never changes here, so also read the patched range back:
+    // a failed commit leaves the old bytes in place.
+    bool committed = finishWrite(fs, file, adjustedPath, fileSize);
+    if (committed) {
+        File check = openWithRetry(fs, adjustedPath, "r");
+        committed = check && check.seek((uint32_t)offset);
+        uint8_t buf[64];
+        for (size_t done = 0; committed && done < len;) {
+            size_t n = len - done < sizeof(buf) ? len - done : sizeof(buf);
+            committed = check.read(buf, n) == n && memcmp(buf, data + done, n) == 0;
+            done += n;
+        }
+        if (check) check.close();
+    }
+    if (!committed) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "Write not committed (filesystem full or removed?)");
         return 2;
     }
 
@@ -1147,8 +1195,13 @@ LUA_FUNCTION(l_storage_copy_file) {
         }
     }
 
+    size_t srcSize = srcFile.size();
     srcFile.close();
-    dstFile.close();
+    if (success) {
+        success = finishWrite(dstFs, dstFile, dstPath, srcSize);
+    } else {
+        dstFile.close();
+    }
 
     lua_pushboolean(L, success);
     return 1;
