@@ -92,4 +92,14 @@ struct ScopedLock {
 // initial open so callers don't need to branch).
 File openWithRetry(fs::FS* fs, const char* path, const char* mode);
 
+// Smallest largest-free internal block openWithRetry() needs before it
+// calls fs->open(). Covers newlib's per-FILE lock (~100 B), the VFS
+// FILE glue block and LittleFS's per-file cache, which all come from
+// internal RAM; below this the open is refused instead of letting
+// newlib abort() (issue #559).
+constexpr size_t kMinInternalForOpen = 4096;
+
+// True when internal RAM can take a file open (see kMinInternalForOpen).
+bool internalHeapOkForOpen();
+
 }  // namespace SDManager

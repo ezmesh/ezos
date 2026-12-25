@@ -225,8 +225,53 @@ LUA_FUNCTION(l_debug_crash) {
     return 0;
 }
 
+// Blocks taken by ez.debug.squeeze_internal(), freed by release_internal().
+static void* g_squeezed[64];
+static int g_squeezedCount = 0;
+
+// @lua ez.debug.squeeze_internal(target) -> integer
+// @brief Allocate internal RAM until its largest free block is below target (test-only)
+// @description Simulates internal-heap exhaustion so tests can check that
+// file opens fail with an error instead of aborting (issue #559). Takes
+// the largest free internal block repeatedly, up to 64 blocks, until the
+// largest remaining block is smaller than `target` bytes. Always call
+// ez.debug.release_internal() in the same Lua chunk: WiFi, BLE and the
+// display need that RAM. Not for app code.
+// @param target  Stop once the largest free internal block is below this
+// @return Largest free internal block after squeezing
+// @end
+LUA_FUNCTION(l_debug_squeeze_internal) {
+    size_t target = (size_t)luaL_checkinteger(L, 1);
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    while (g_squeezedCount < 64) {
+        size_t largest = heap_caps_get_largest_free_block(caps);
+        if (largest < target) break;
+        // Leave target-1 bytes in this block so the result lands just
+        // below the threshold rather than at zero.
+        size_t take = largest - (target > 64 ? target - 64 : 0);
+        void* p = heap_caps_malloc(take, caps);
+        if (!p) break;
+        g_squeezed[g_squeezedCount++] = p;
+    }
+    lua_pushinteger(L, (lua_Integer)heap_caps_get_largest_free_block(caps));
+    return 1;
+}
+
+// @lua ez.debug.release_internal() -> integer
+// @brief Free the blocks taken by ez.debug.squeeze_internal (test-only)
+// @return Number of blocks freed
+// @end
+LUA_FUNCTION(l_debug_release_internal) {
+    int n = g_squeezedCount;
+    while (g_squeezedCount > 0) heap_caps_free(g_squeezed[--g_squeezedCount]);
+    lua_pushinteger(L, n);
+    return 1;
+}
+
 static const luaL_Reg debug_funcs[] = {
     {"crash",         l_debug_crash},
+    {"squeeze_internal", l_debug_squeeze_internal},
+    {"release_internal", l_debug_release_internal},
     {"backlight_probe", l_debug_backlight_probe},
     {"asyncio_stats", l_debug_asyncio_stats},
     {"sd_remount",    l_debug_sd_remount},

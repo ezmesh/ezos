@@ -98,6 +98,7 @@ jobs:
           tools/bin/lua32 tools/tests/clock.lua
           tools/bin/lua32 tools/tests/identity_lock.lua
           tools/bin/lua32 tools/tests/battery_log.lua
+          tools/bin/lua32 tools/tests/log_tail.lua
           tools/bin/lua32 tools/tests/live_location.lua
           tools/bin/lua32 tools/tests/reader.lua
           tools/bin/lua32 tools/tests/wiki.lua

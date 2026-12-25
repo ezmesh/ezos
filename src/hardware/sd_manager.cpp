@@ -4,6 +4,9 @@
 #include <Arduino.h>
 #include <SD.h>
 #include <SPI.h>
+#include <esp_heap_caps.h>
+
+#include "../util/log.h"
 
 namespace SDManager {
 
@@ -114,7 +117,28 @@ bool remount() {
     return false;
 }
 
+bool internalHeapOkForOpen() {
+    return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+        >= kMinInternalForOpen;
+}
+
+static uint32_t g_openRefused = 0;
+
 File openWithRetry(fs::FS* fs, const char* path, const char* mode) {
+    // newlib's fopen() creates a per-FILE recursive mutex from internal
+    // RAM and calls abort() if that allocation fails (locks.c
+    // lock_init_generic), so an open with internal RAM exhausted reboots
+    // the device instead of returning NULL (issue #559). Refuse the open
+    // up front; callers already handle a false File as an I/O error.
+    if (!internalHeapOkForOpen()) {
+        if ((g_openRefused++ & 0x3F) == 0) {
+            LOG("SD", "open refused, internal heap low: largest=%u free=%u path=%s",
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                path ? path : "?");
+        }
+        return File();
+    }
     File f = fs->open(path, mode);
     if (f) return f;
     if (fs == &SD && remount()) {
