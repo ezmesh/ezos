@@ -219,11 +219,8 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
     MeshPacket packet;
 
     size_t consumed = packet.deserialize(data, len);
-    if (consumed == 0) {
-        return;
-    }
-
-    if (!packet.isValid()) {
+    if (consumed == 0 || !packet.isValid()) {
+        _malformedCount++;
         return;
     }
 
@@ -243,6 +240,7 @@ void MeshCore::handlePacket(const uint8_t* data, size_t len, const RxMetadata& m
         bool direct = relay::isDirectRoute(packet);
         uint8_t key[relay::kKeyLen];
         if (seenKey(packet, key, direct) && _seen.checkAndMark(key)) {
+            _dupCount++;
             // Heard again over RF: a LAN copy still waiting out its delay
             // is now redundant in this area.
             if (!fromLan) {
