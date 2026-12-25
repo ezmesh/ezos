@@ -1,0 +1,321 @@
+#include "lan_log.h"
+
+#include <HTTPClient.h>
+#include <NetworkClientSecure.h>
+#include <Preferences.h>
+#include <WiFi.h>
+
+#include <cstring>
+
+#include "../mesh/meshcore.h"
+#include "../util/ez_crypto.h"
+#include "home_ota.h"
+#include "lan_api_proto.h"
+#include "mailbox_store.h"
+
+namespace lanlog {
+namespace {
+
+constexpr const char* kNs = "ezhome";
+constexpr size_t kRing = 32;
+constexpr size_t kBatchEvents = 8;
+constexpr size_t kBatchBytes = 4096;
+
+MeshCore* g_mesh = nullptr;
+bool g_on = false;
+bool g_dms = false;
+String g_url;
+String g_token;
+String g_chans;
+
+lanapi::EventRing<kRing> g_ring;
+
+// Worker hand-off. The loop task fills Job and starts the task; the task
+// only touches its Job and sets g_done / g_okNew / g_errNew last.
+struct Job {
+    lanapi::Url url;
+    std::string token;
+    std::string body;
+};
+volatile bool g_busy = false;
+volatile bool g_done = false;
+volatile bool g_okNew = false;
+String g_errNew;
+uint32_t g_inflightSeq = 0;
+uint32_t g_failures = 0;
+uint32_t g_nextTry = 0;
+uint32_t g_sent = 0;
+String g_err;
+
+bool sha256Fn(const uint8_t* d, size_t n, uint8_t out[32]) { return ezcrypto::sha256(d, n, out); }
+
+String getStr(Preferences& p, const char* key) { return p.isKey(key) ? p.getString(key, "") : String(); }
+
+void load() {
+    Preferences p;
+    if (!p.begin(kNs, true)) return;
+    g_url = getStr(p, "log_url");
+    g_token = getStr(p, "log_token");
+    g_chans = getStr(p, "log_chans");
+    g_on = getStr(p, "log_on") == "1";
+    g_dms = getStr(p, "log_dms") == "1";
+    p.end();
+}
+
+bool putStr(const char* key, const String& v) {
+    Preferences p;
+    if (!p.begin(kNs, false)) return false;
+    bool ok = v.length() == 0 ? (p.remove(key), true) : p.putString(key, v) == v.length();
+    p.end();
+    return ok;
+}
+
+uint8_t hopsOf(const ParsedPacket& in) {
+    return in.pathHashSize ? (uint8_t)(in.pathLen / in.pathHashSize) : 0;
+}
+
+bool active() { return g_on && g_url.length() > 0; }
+
+void worker(void* arg) {
+    Job* job = (Job*)arg;
+    String err;
+    IPAddress ip;
+    uint8_t lit[4];
+    bool ok = false;
+    if (lanapi::parseIpv4(job->url.host.c_str(), lit)) {
+        ip = IPAddress(lit[0], lit[1], lit[2], lit[3]);
+    } else if (!WiFi.hostByName(job->url.host.c_str(), ip)) {
+        err = "dns";
+    }
+    if (err.length() == 0) {
+        uint8_t b[4] = {ip[0], ip[1], ip[2], ip[3]};
+        if (!lanapi::isPrivateIpv4(b)) err = "not a private LAN address";
+    }
+    if (err.length() == 0) {
+        HTTPClient http;
+        http.setTimeout(8000);
+        http.setConnectTimeout(5000);
+        http.setReuse(false);
+        NetworkClient plain;
+        NetworkClientSecure tls;
+        bool begun;
+        if (job->url.https) {
+            // LAN only; there is no CA to check a home server against.
+            tls.setInsecure();
+            begun = http.begin(tls, ip.toString(), job->url.port, job->url.path.c_str(), true);
+        } else {
+            begun = http.begin(plain, ip.toString(), job->url.port, job->url.path.c_str(), false);
+        }
+        if (!begun) {
+            err = "http begin";
+        } else {
+            http.addHeader("Content-Type", "application/json");
+            if (!job->token.empty()) {
+                http.addHeader("Authorization", String("Bearer ") + job->token.c_str());
+            }
+            int code = http.POST((uint8_t*)job->body.data(), job->body.size());
+            if (code >= 200 && code < 300) ok = true;
+            else err = "http " + String(code);
+            http.end();
+        }
+    }
+    // Wipe the token copy before freeing.
+    for (auto& c : job->token) c = 0;
+    delete job;
+    g_errNew = err;
+    g_okNew = ok;
+    g_done = true;
+    g_busy = false;
+    vTaskDelete(nullptr);
+}
+
+void startPost() {
+    lanapi::Url url;
+    if (!lanapi::parseUrl(g_url.c_str(), url)) {
+        g_err = "bad url";
+        g_nextTry = millis() + lanapi::backoffMs(g_failures++);
+        return;
+    }
+    Job* job = new (std::nothrow) Job();
+    if (!job) return;
+    job->url = url;
+    job->token = g_token.c_str();
+    uint32_t last = 0;
+    char node[24];
+    snprintf(node, sizeof(node), "%s", g_mesh ? g_mesh->getIdentity().getNodeName() : "");
+    if (lanapi::encodeBatch(g_ring, node, kBatchEvents, kBatchBytes, job->body, last) == 0) {
+        delete job;
+        return;
+    }
+    g_inflightSeq = last;
+    g_busy = true;
+    g_done = false;
+    if (xTaskCreatePinnedToCore(worker, "lanlog", 8192, job, 1, nullptr, 0) != pdPASS) {
+        g_busy = false;
+        delete job;
+        g_err = "no memory";
+        g_nextTry = millis() + lanapi::backoffMs(g_failures++);
+    }
+}
+
+void push(lanapi::Event& e, const ParsedPacket& in) {
+    e.rssi = (int16_t)in.rssi;
+    e.snr = in.snr;
+    e.hops = hopsOf(in);
+    e.id = packetId(in.payload, in.payloadLen);
+    g_ring.push(e);
+}
+
+String urlSummary() {
+    lanapi::Url u;
+    if (g_url.length() == 0) return "unset";
+    if (!lanapi::parseUrl(g_url.c_str(), u)) return "invalid";
+    return String(u.https ? "https://" : "http://") + u.host.c_str() + ":" + u.port;
+}
+
+}  // namespace
+
+uint32_t packetId(const uint8_t* payload, size_t len) { return ezmbox::entryId(sha256Fn, payload, len); }
+
+void begin(MeshCore* mesh) {
+    g_mesh = mesh;
+    load();
+}
+
+void loop() {
+    if (g_done) {
+        g_done = false;
+        if (g_okNew) {
+            g_ring.popThrough(g_inflightSeq);
+            g_failures = 0;
+            g_sent++;
+            g_err = "";
+            g_nextTry = millis();
+        } else {
+            g_err = g_errNew;
+            g_nextTry = millis() + lanapi::backoffMs(g_failures++);
+        }
+    }
+    if (g_busy || !active() || g_ring.size() == 0) return;
+    if (WiFi.status() != WL_CONNECTED) return;
+    // An OTA download needs the heap and the network more than a log push.
+    if (homeota::state() == homeota::State::kDownloading) return;
+    if ((int32_t)(millis() - g_nextTry) < 0) return;
+    startPost();
+}
+
+void logChannel(const char* name, bool isPublic, const uint8_t* plain, size_t len, uint32_t ts,
+                const ParsedPacket& in) {
+    if (!active() || !lanapi::channelAllowed(g_chans.c_str(), name, isPublic, true)) return;
+    lanapi::Event e;
+    e.type = lanapi::EventType::kChannel;
+    lanapi::sanitizeUtf8((const uint8_t*)name, strlen(name), e.channel, sizeof(e.channel));
+    // "<sender>: <text>"; a message without the separator has no sender.
+    size_t split = 0;
+    for (size_t i = 0; i + 1 < len && i < sizeof(e.from); i++) {
+        if (plain[i] == ':' && plain[i + 1] == ' ') { split = i; break; }
+    }
+    if (split > 0) {
+        lanapi::sanitizeUtf8(plain, split, e.from, sizeof(e.from));
+        lanapi::sanitizeUtf8(plain + split + 2, len - split - 2, e.text, sizeof(e.text));
+    } else {
+        lanapi::sanitizeUtf8(plain, len, e.text, sizeof(e.text));
+    }
+    e.ts = ts;
+    push(e, in);
+}
+
+void logDm(const char* to, const NodeInfo& from, const uint8_t* text, size_t len, uint32_t ts,
+           const ParsedPacket& in) {
+    if (!active() || !g_dms) return;
+    lanapi::Event e;
+    e.type = lanapi::EventType::kDm;
+    lanapi::sanitizeUtf8((const uint8_t*)to, strlen(to), e.to, sizeof(e.to));
+    lanapi::sanitizeUtf8((const uint8_t*)from.name, strnlen(from.name, sizeof(from.name)), e.from,
+                         sizeof(e.from));
+    for (int i = 0; i < 6; i++) snprintf(e.fromKey + 2 * i, 3, "%02x", from.publicKey[i]);
+    lanapi::sanitizeUtf8(text, len, e.text, sizeof(e.text));
+    e.ts = ts;
+    push(e, in);
+}
+
+size_t queued() { return g_ring.size(); }
+
+String statusText() {
+    String s = String("log ") + (g_on ? "on" : "off") + " url=" + urlSummary() +
+               " token=" + (g_token.length() ? "set" : "unset") +
+               " chans=" + (g_chans.length() ? g_chans : String("none")) +
+               " dms=" + (g_dms ? "on" : "off") + " q=" + g_ring.size() + " sent=" + g_sent +
+               " drop=" + g_ring.dropped() + " fail=" + g_failures;
+    if (g_err.length()) s += " err=" + g_err;
+    return s;
+}
+
+bool handleCommand(const String& cmd, const char* args, bool owner, String& reply, bool& ok) {
+    if (cmd != "log") return false;
+    ok = true;
+    if (!owner) { reply = "owner only"; ok = false; return true; }
+    String a = args ? String(args) : String();
+    a.trim();
+    int sp = a.indexOf(' ');
+    String sub = sp < 0 ? a : a.substring(0, sp);
+    String val = sp < 0 ? String() : a.substring(sp + 1);
+    val.trim();
+    if (sub.length() == 0) { reply = statusText(); return true; }
+    if (sub == "on" || sub == "off") {
+        if (sub == "on" && g_url.length() == 0) { reply = "set log url first"; ok = false; return true; }
+        ok = putStr("log_on", sub == "on" ? "1" : "");
+        if (ok) g_on = sub == "on";
+        if (ok && !g_on) g_ring.clear();
+        reply = ok ? String("log ") + sub : String("nvs write failed");
+        return true;
+    }
+    if (sub == "url") {
+        if (val == "clear") val = "";
+        lanapi::Url u;
+        if (val.length() && (val.length() > 160 || !lanapi::parseUrl(val.c_str(), u))) {
+            reply = "usage: log url http(s)://host[:port]/path";
+            ok = false;
+            return true;
+        }
+        uint8_t ip[4];
+        if (val.length() && lanapi::parseIpv4(u.host.c_str(), ip) && !lanapi::isPrivateIpv4(ip)) {
+            reply = "not a private LAN address";
+            ok = false;
+            return true;
+        }
+        ok = putStr("log_url", val);
+        if (ok) { g_url = val; g_failures = 0; g_nextTry = millis(); g_err = ""; }
+        if (ok && val.length() == 0 && g_on) { putStr("log_on", ""); g_on = false; g_ring.clear(); }
+        reply = ok ? String("log url ") + urlSummary() : String("nvs write failed");
+        return true;
+    }
+    if (sub == "token") {
+        if (val == "clear") val = "";
+        if (val.length() > 128 || val.indexOf(' ') >= 0) { reply = "token: 1..128 chars, no spaces"; ok = false; return true; }
+        ok = putStr("log_token", val);
+        if (ok) g_token = val;
+        reply = ok ? String(val.length() ? "token set" : "token cleared") : String("nvs write failed");
+        return true;
+    }
+    if (sub == "channels") {
+        if (val == "none") val = "";
+        if (val.length() > 200) { reply = "list too long"; ok = false; return true; }
+        ok = putStr("log_chans", val);
+        if (ok) g_chans = val;
+        reply = ok ? String("log channels ") + (val.length() ? val : String("none")) : String("nvs write failed");
+        return true;
+    }
+    if (sub == "dms") {
+        if (val != "on" && val != "off") { reply = "usage: log dms on|off"; ok = false; return true; }
+        ok = putStr("log_dms", val == "on" ? "1" : "");
+        if (ok) g_dms = val == "on";
+        reply = ok ? String("log dms ") + val : String("nvs write failed");
+        return true;
+    }
+    reply = "usage: log [on|off|url|token|channels|dms]";
+    ok = false;
+    return true;
+}
+
+}  // namespace lanlog

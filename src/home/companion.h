@@ -19,6 +19,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <Arduino.h>
+
 class MeshCore;
 struct ParsedPacket;
 
@@ -43,5 +45,16 @@ void loop();
 
 bool clientConnected();
 size_t queuedMessages();
+
+// Channels ch0..ch7 (issue #576). findChannel matches the exact name;
+// isPublic is true for the MeshCore public key.
+bool findChannel(const char* name, uint8_t& idx, bool& isPublic);
+// Sends "<sender>: <text>" as GRP_TXT on channel idx (text capped to the
+// MeshCore text limit at a UTF-8 boundary). idOut gets the mailbox id.
+bool sendChannelText(uint8_t idx, const char* sender, const char* text, size_t len, uint32_t* idOut);
+// `chan [list] | chan add <name> [hex32] | chan del <name>` for the UART
+// and the admin channel (changes owner-only). Returns false for other
+// commands.
+bool handleChanCommand(const String& cmd, const char* args, bool owner, String& reply, bool& ok);
 
 }  // namespace companion

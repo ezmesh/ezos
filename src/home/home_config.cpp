@@ -15,6 +15,9 @@
 #include "lan_link.h"
 #include "home_ota.h"
 #include "feeds.h"
+#include "idents.h"
+#include "lan_api.h"
+#include "lan_log.h"
 #include "mailbox.h"
 #include "spam_admin.h"
 
@@ -334,6 +337,15 @@ void printHelp() {
     Serial.println("  wx                   weather feed state");
     Serial.println("  wx loc <lat> <lon>   weather location, rounded to 0.1 deg (saved)");
     Serial.println("  wx off | wx now      forget the location / fetch now");
+    Serial.println("  chan [list]          channels ch0..ch7 (keys never shown)");
+    Serial.println("  chan add <name> [hex32] | chan del <name>   add (no key: #name hashtag key) / remove");
+    Serial.println("  ident [list] | ident add|del <name>   extra identities (max 4, saved)");
+    Serial.println("  ident advert <name> [now|<min>]   advert now / every <min> (0 = off, >= 30)");
+    Serial.println("  log                  LAN log push state");
+    Serial.println("  log url <url>|clear, log token <t>|clear, log on|off (default off)");
+    Serial.println("  log channels <a,b|*|none>, log dms on|off");
+    Serial.println("  api                  send API state (HTTP port 5003)");
+    Serial.println("  api token <t>|clear, api on|off, api channels <a,b|*|none>, api public on|off");
     Serial.println("  version              firmware version");
     Serial.println("  update               firmware update state");
     Serial.println("  update check|now [main|test] [force]  check / install the release build");
@@ -496,6 +508,9 @@ void cmdStatus() {
     mailbox::printDetails();
     Serial.println(homeota::statusText());
     Serial.println(feeds::statusText());
+    Serial.println(lanlog::statusText());
+    Serial.println(lanapi_srv::statusText());
+    Serial.println(idents::statusText());
 }
 
 void handleLine(char* line) {
@@ -530,6 +545,18 @@ void handleLine(char* line) {
         String reply;
         bool ok = true;
         homespam::handleCommand(cmd, args, true, reply, ok);
+        Serial.printf("%s %s\n", ok ? "ok" : "err", reply.c_str());
+    }
+    else if (cmd == "log" || cmd == "ident" || cmd == "api" || cmd == "chan") {
+        // LAN log, extra identities, send API and channels (issue #576).
+        // The UART acts as the owner.
+        String reply;
+        bool ok = true;
+        if (!lanlog::handleCommand(cmd, args, true, reply, ok) &&
+                !idents::handleCommand(cmd, args, true, reply, ok) &&
+                !lanapi_srv::handleCommand(cmd, args, true, reply, ok)) {
+            companion::handleChanCommand(cmd, args, true, reply, ok);
+        }
         Serial.printf("%s %s\n", ok ? "ok" : "err", reply.c_str());
     }
     else if (cmd == "version") Serial.printf("version %s\n", firmwareVersion());

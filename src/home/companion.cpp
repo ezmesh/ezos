@@ -38,6 +38,10 @@
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
 #include "admin.h"
+#include "dm_crypto.h"
+#include "idents.h"
+#include "lan_api_proto.h"
+#include "lan_log.h"
 #include "home_config.h"
 #include "mailbox.h"
 #include "path_return.h"
@@ -151,35 +155,8 @@ void queueOffline(const uint8_t* frame, size_t len) {
     writeFrame(&push, 1);
 }
 
-// ---------------------------------------------------------------------------
-// Crypto helpers (upstream Utils::encryptThenMAC / MACThenDecrypt): AES-128
-// ECB with the first 16 secret bytes, zero padded, prefixed by a 2-byte
-// HMAC-SHA256 tag keyed with the full 32-byte secret.
-
-size_t encryptThenMac(const uint8_t secret[32], const uint8_t* plain, size_t len, uint8_t* out) {
-    size_t encLen = (len + 15) & ~(size_t)15;
-    uint8_t padded[MAX_PACKET_PAYLOAD];
-    if (encLen > sizeof(padded)) return 0;
-    memset(padded, 0, encLen);
-    memcpy(padded, plain, len);
-    if (!ezcrypto::aes128EcbEncrypt(secret, padded, out + 2, encLen)) return 0;
-    uint8_t mac[32];
-    if (!ezcrypto::hmacSha256(secret, 32, out + 2, encLen, mac)) return 0;
-    out[0] = mac[0];
-    out[1] = mac[1];
-    return 2 + encLen;
-}
-
-size_t macThenDecrypt(const uint8_t secret[32], const uint8_t* in, size_t len, uint8_t* out) {
-    if (len <= 2) return 0;
-    size_t encLen = len - 2;
-    if (encLen % 16 != 0) return 0;
-    uint8_t mac[32];
-    if (!ezcrypto::hmacSha256(secret, 32, in + 2, encLen, mac)) return 0;
-    if (mac[0] != in[0] || mac[1] != in[1]) return 0;
-    if (!ezcrypto::aes128EcbDecrypt(secret, in + 2, out, encLen)) return 0;
-    return encLen;
-}
+using homedm::encryptThenMac;
+using homedm::macThenDecrypt;
 
 const uint8_t* selfPub() { return g_mesh->getIdentity().getPublicKey(); }
 uint8_t selfHash() { return selfPub()[0]; }
@@ -293,6 +270,8 @@ void loadChannels() {
     }
     if (open) prefs.end();
 }
+
+bool isPublicChannel(const Channel& c) { return memcmp(c.secret, kPublicPsk, 16) == 0; }
 
 bool saveChannel(uint8_t idx) {
     Preferences prefs;
@@ -647,6 +626,9 @@ bool onEzReq(const ParsedPacket& in) {
     return true;
 }
 
+// DMs to the main identity already logged, so a retry is not logged twice.
+lanapi::ReplayRing g_mainReplay;
+
 bool onTextMsg(const ParsedPacket& in) {
     uint8_t plain[MAX_PACKET_PAYLOAD + 1];
     const NodeInfo* from = nullptr;
@@ -673,6 +655,9 @@ bool onTextMsg(const ParsedPacket& in) {
     ezcrypto::sha256(hashIn, h + 32, digest);
     uint32_t ack;
     memcpy(&ack, digest, 4);
+    if (!g_mainReplay.seen(in.payload[1], ack)) {
+        lanlog::logDm(g_mesh->getIdentity().getNodeName(), *from, plain + 5, textLen, plainTs(plain), in);
+    }
     // A signal-test ping's ACK and reply both wait (see sendOut); the
     // reply is queued after the ACK, so it never overtakes it.
     bool isPing = textLen > sizeof(kSigtPing) - 1 &&
@@ -739,6 +724,7 @@ void onGroupText(const ParsedPacket& in) {
                                     flood ? encodePathLen(in.pathLen, in.pathHashSize) : 0xFF,
                                     TXT_TYPE_PLAIN, plainTs(plain), plain + 5, textLen, f);
         queueOffline(f, i);
+        lanlog::logChannel(c.name, isPublicChannel(c), plain + 5, textLen, plainTs(plain), in);
         return;
     }
 }
@@ -748,9 +734,9 @@ void onGroupText(const ParsedPacket& in) {
 std::pair<bool, bool> onPacket(const ParsedPacket& in) {
     switch (in.payloadType) {
         case PayloadType::TXT_MSG:
-            return {onTextMsg(in), false};
+            return {onTextMsg(in) || idents::onTextMsg(in), false};
         case PayloadType::PATH:
-            return {onPath(in), false};
+            return {onPath(in) || idents::onPath(in), false};
         case PayloadType::ACK:
             if (in.payloadLen >= 4) {
                 uint32_t ack;
@@ -1176,5 +1162,121 @@ void loop() {
 
 bool clientConnected() { return g_client && g_client.connected(); }
 size_t queuedMessages() { return g_offline.size(); }
+
+// ---------------------------------------------------------------------------
+// Channels for the LAN log and send API (issue #576)
+
+bool findChannel(const char* name, uint8_t& idx, bool& isPublic) {
+    for (uint8_t i = 0; i < kMaxChannels; i++) {
+        if (g_channels[i].used && strcmp(g_channels[i].name, name) == 0) {
+            idx = i;
+            isPublic = isPublicChannel(g_channels[i]);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool sendChannelText(uint8_t idx, const char* sender, const char* text, size_t len, uint32_t* idOut) {
+    if (idx >= kMaxChannels || !g_channels[idx].used || !g_mesh) return false;
+    const Channel& c = g_channels[idx];
+    uint8_t plain[5 + kMaxText + 1];
+    uint32_t ts = g_mesh->nextWireTime();
+    if (ts == 0) return false;
+    memcpy(plain, &ts, 4);
+    plain[4] = 0;
+    int prefix = snprintf((char*)plain + 5, kMaxText, "%s: ", sender);
+    if (prefix < 0 || (size_t)prefix >= kMaxText) return false;
+    size_t textLen = lanapi::utf8Prefix(text, len, kMaxText - prefix);
+    memcpy(plain + 5 + prefix, text, textLen);
+    uint8_t key[32] = {};
+    memcpy(key, c.secret, 16);
+    MeshPacket pkt;
+    pkt.clear();
+    pkt.header = makeHeader(RouteType::FLOOD, PayloadType::GRP_TXT);
+    pkt.payload[0] = c.hash;
+    size_t enc = encryptThenMac(key, plain, 5 + prefix + textLen, pkt.payload + 1);
+    if (enc == 0 || 1 + enc > MAX_PACKET_PAYLOAD) return false;
+    pkt.payloadLen = 1 + enc;
+    if (idOut) *idOut = lanlog::packetId(pkt.payload, pkt.payloadLen);
+    return g_mesh->sendLocal(pkt);
+}
+
+String channelList() {
+    String s;
+    for (uint8_t i = 0; i < kMaxChannels; i++) {
+        if (!g_channels[i].used) continue;
+        if (s.length()) s += ", ";
+        s += String(i) + ":" + g_channels[i].name;
+    }
+    return s.length() ? s : String("none");
+}
+
+// chan [list] | chan add <name> [<32 hex key>] | chan del <name>
+// Without a key the name must start with '#' and the key is the MeshCore
+// hashtag-channel key, SHA-256(name)[0..16]. Keys are never printed.
+bool handleChanCommand(const String& cmd, const char* args, bool owner, String& reply, bool& ok) {
+    if (cmd != "chan") return false;
+    ok = true;
+    char buf[128];
+    strncpy(buf, args ? args : "", sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = 0;
+    char* save = nullptr;
+    char* sub = strtok_r(buf, " ", &save);
+    if (!sub || strcmp(sub, "list") == 0) { reply = channelList(); return true; }
+    if (!owner) { reply = "owner only"; ok = false; return true; }
+    char* name = strtok_r(nullptr, " ", &save);
+    char* hex = strtok_r(nullptr, " ", &save);
+    if (!name || strlen(name) == 0 || strlen(name) > 31) {
+        reply = "usage: chan add <name> [hex32] | chan del <name>";
+        ok = false;
+        return true;
+    }
+    uint8_t idx;
+    bool pub;
+    if (strcmp(sub, "del") == 0) {
+        if (!findChannel(name, idx, pub)) { reply = "no such channel"; ok = false; return true; }
+        if (idx == 0) { reply = "slot 0 (Public) stays"; ok = false; return true; }
+        Channel& c = g_channels[idx];
+        memset(&c, 0, sizeof(c));
+        ok = saveChannel(idx);
+        reply = ok ? String("deleted ") + name : String("nvs write failed");
+        return true;
+    }
+    if (strcmp(sub, "add") != 0) { reply = "usage: chan add|del|list"; ok = false; return true; }
+    for (const char* q = name; *q; q++) {
+        if (*q < 0x21 || *q > 0x7E) { reply = "name must be printable ASCII"; ok = false; return true; }
+    }
+    if (findChannel(name, idx, pub)) { reply = "channel exists"; ok = false; return true; }
+    uint8_t secret[16];
+    if (hex) {
+        if (lanapi::parseHex(hex, secret, sizeof(secret)) != 16) {
+            reply = "key must be 32 hex digits";
+            ok = false;
+            return true;
+        }
+    } else {
+        if (name[0] != '#') { reply = "give a key, or a #name for a hashtag channel"; ok = false; return true; }
+        uint8_t d[32];
+        ezcrypto::sha256((const uint8_t*)name, strlen(name), d);
+        memcpy(secret, d, 16);
+    }
+    for (uint8_t i = 1; i < kMaxChannels; i++) {
+        if (g_channels[i].used) continue;
+        Channel& c = g_channels[i];
+        memset(&c, 0, sizeof(c));
+        strncpy(c.name, name, sizeof(c.name) - 1);
+        memcpy(c.secret, secret, 16);
+        c.used = true;
+        setChannelHash(c);
+        ok = saveChannel(i);
+        if (!ok) { memset(&c, 0, sizeof(c)); reply = "nvs write failed"; return true; }
+        reply = String("added ") + name + " as ch" + i;
+        return true;
+    }
+    reply = "no free channel slot";
+    ok = false;
+    return true;
+}
 
 }  // namespace companion

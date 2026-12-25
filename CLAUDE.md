@@ -2770,9 +2770,43 @@ T-Deck: `lua/services/home_feeds.lua` (cache `/fs/feed_wx.bin`, asks
 only when Tools -> Weather opens with a copy older than 1 h or on
 Refresh; at most every 5 min over LAN / 30 min over mesh unless forced;
 bus `home_feeds/changed`) and `lua/screens/tools/weather.lua`.
+LAN log and send API (issue #576; pure logic in
+`src/home/lan_api_proto.{h,cpp}`: UTF-8 sanitising, JSON event encoder,
+`EventRing`, URL / HTTP request / send-body parsing, bearer check,
+`TokenBucket`, channel allow-list, identity hash routing, `ReplayRing`;
+host test `sh tools/tests/home_api/run.sh`). Extra identities
+(`src/home/idents.{h,cpp}`): up to 4 keypairs generated on the node
+(`esp_fill_random` seed), NVS blob `idents` (`[n]` + n x
+`[name:17][seed:32][pub:32][advert_min:2 LE]`), never printed; each
+advertises as a chat node (`ident advert <name> now|<min>`, auto off by
+default), decrypts TXT_MSG / PATH addressed to it (tried after the main
+identity in `companion.cpp`'s packet hook), ACKs (PATH return for a
+flood, else DIRECT ACK), keeps its own 16-entry replay ring and learns
+DIRECT paths in RAM. Datagram crypto moved to `src/home/dm_crypto.h`.
+Channels: `chan [list] | add <name> [hex32] | del <name>` (no key = the
+`#name` hashtag key SHA-256(name)[0..16]; keys never printed). Logging
+(`src/home/lan_log.{h,cpp}`, NVS `log_url`, `log_token`, `log_on`,
+`log_chans`, `log_dms`, all default off/empty): allow-listed channel
+messages (`*` = all but Public, which must be named) and, with `log dms
+on`, DMs to the main and extra identities go into a 32-event RAM ring
+(drop oldest); a core-0 worker task POSTs up to 8 per batch as JSON with
+`Authorization: Bearer`, 5 s..5 min backoff, skipped during an OTA
+download. The target must be or resolve to a private IPv4 (checked in the
+worker); https uses `setInsecure`. Event `id` = mailbox id, so two nodes'
+copies dedup. Send API (`src/home/lan_api.{h,cpp}`, HTTP on TCP 5003,
+private LAN clients, one request per connection, 2 KiB cap, served from
+`loop()` with a 3 s client timeout; NVS `api_on`, `api_token` (16..128),
+`api_chans`, `api_public`): `POST /send` (`identity` + `to` pubkey
+prefix or `channel`, `text`) -> `{id, queued}`, `GET /status`. Only
+extra identities send; channels need `api channels`, Public also `api
+public on`; 3 then 1 per 10 s per token, wrong tokens their own bucket;
+text sanitised and capped at 160 bytes. `log`, `ident`, `api`, `chan`
+work on the UART and as admin commands (owner only, status included);
+tokens are never echoed.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames and sessions, admin frames, `AdminList`, mailbox store and
 filter, OTA manifest parsing, version ordering and the downgrade floor).
+`sh tools/tests/home_api/run.sh` covers the LAN log / send API logic.
 
 ## MeshCore protocol reference
 
