@@ -392,16 +392,25 @@ end
 
 -- Minimum width of the top-bar back target, so a short title still
 -- leaves a thumb-sized area.
-local BACK_MIN_W = 64
+-- Back tap target. The top bar is only TOP_H (20/26 px) tall and sits at
+-- the panel edge, where a thumb lands imprecisely, so the target reaches
+-- BACK_EXTRA_H px below the bar and is at least BACK_MIN_W wide. A press
+-- there may last up to BACK_HOLD_MS and drift BACK_SLOP px before it no
+-- longer counts as a tap.
+local BACK_MIN_W    = 96
+local BACK_EXTRA_H  = 14
+local BACK_HOLD_MS  = 1200
+local BACK_SLOP     = 20
 
--- True when (x, y) is on the back chevron / title of the global top bar.
+-- True when (x, y) is on the back chevron / title of the global top bar
+-- (or just below it, see BACK_EXTRA_H).
 local function back_hit(x, y)
     local scr = require("ezui.screen")
     if #(scr.stack or {}) <= 1 then return false end
     local inst = scr.peek()
     if not inst or (inst._def and inst._def.fullscreen) then return false end
     local th = theme()
-    if y < 0 or y >= (th.STATUS_H or 20) then return false end
+    if y < 0 or y >= (th.STATUS_H or 20) + BACK_EXTRA_H then return false end
     local w = math.max(BACK_MIN_W, scr.back_hit_w or 0)
     return x >= 0 and x < w
 end
@@ -422,6 +431,7 @@ local function fullscreen_back_hit(x, y)
     return x >= 0 and x < FS_BACK_SIZE and y >= 0 and y < FS_BACK_SIZE
 end
 M._fullscreen_back_hit = fullscreen_back_hit
+M._back_hit = back_hit
 M.FS_BACK_HOLD_MS = FS_BACK_HOLD_MS
 
 local function on_down(_topic, data)
@@ -495,13 +505,15 @@ local function on_down(_topic, data)
     -- Tap on the top bar's back chevron / title: acts as Backspace on
     -- release (see on_up). Only on pushed, non-fullscreen screens, where
     -- the global top bar draws the chevron.
-    if back_hit(data.x, data.y) then
+    local hit, idx = walk_focus_chain_for_point(data.x, data.y)
+    -- The strip just below the bar only counts as Back when no widget
+    -- sits under the finger, so the first row stays tappable.
+    local in_bar = data.y < (theme().STATUS_H or 20)
+    if back_hit(data.x, data.y) and (in_bar or not hit) then
         _pending = { x0 = data.x, y0 = data.y, ms0 = ez.system.millis(),
                      back = true }
         return
     end
-
-    local hit, idx = walk_focus_chain_for_point(data.x, data.y)
     -- Resolve the scroll ancestor. If the finger came down on a
     -- focusable inside the list, that focusable's _scroll_parent is
     -- authoritative. Otherwise (padding, section header, raw scroll
@@ -598,8 +610,8 @@ local function on_move(_topic, data)
     if _pending.id ~= nil and track_id(data) ~= _pending.id then return end
 
     if _pending.back then
-        if math.abs(data.x - _pending.x0) > TAP_SLOP
-                or math.abs(data.y - _pending.y0) > TAP_SLOP then
+        if math.abs(data.x - _pending.x0) > BACK_SLOP
+                or math.abs(data.y - _pending.y0) > BACK_SLOP then
             _pending.cancelled = true
         end
         return
@@ -710,7 +722,7 @@ local function on_up(_topic, data)
     -- Back tap: inject Backspace so the screen's own back handling
     -- (leave edit mode, confirm discard, pop) decides what happens.
     if p.back then
-        if not p.cancelled and ez.system.millis() - p.ms0 <= TAP_HOLD_MS then
+        if not p.cancelled and ez.system.millis() - p.ms0 <= BACK_HOLD_MS then
             require("ezui.screen").inject_key({ special = "BACKSPACE" })
         end
         return
