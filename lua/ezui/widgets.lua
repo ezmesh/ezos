@@ -1540,16 +1540,19 @@ end
 -- Node types that draw a bordered box and therefore get a side inset.
 local BOXED = { dropdown = true, text_input = true, button = true, tabs = true }
 
---- Section header for a settings screen: mono capitals in the accent,
---- with an optional count. Same node as section_label.
+--- Section header for a settings screen: a section_label (mono capitals
+--- in the accent, optional props.count) with SP.s extra space above, so
+--- it separates from the help text of the section before it.
 --- @function section(title, props)
 function W.section(title, props)
-    return W.section_label(title, props)
+    return { type = "padding", pad = { theme.SP.s, 0, 0, 0 },
+             children = { W.section_label(title, props) } }
 end
 
 --- Wrap one settings control. Row controls are returned unchanged (full
---- width); boxed fields (dropdown, text_input, button, tabs) get a small
---- side inset. props.gap adds extra space above the row (pixels).
+--- width); boxed fields (dropdown, text_input, button, tabs) get a side
+--- inset of SP.m - 2 and SP.s above and below. props.gap adds extra
+--- space above the row (pixels).
 --- @param child Node table (toggle, slider, dropdown, list_item, ...)
 --- @return Node table
 --- @function setting_row(child, props)
@@ -1558,7 +1561,7 @@ function W.setting_row(child, props)
     local top = props.gap or 0
     if child and BOXED[child.type] then
         local h = theme.SP.m - 2
-        local v = theme.SP.s // 2
+        local v = theme.SP.s
         return { type = "padding", pad = { v + top, h, v, h }, children = { child } }
     end
     if top > 0 then

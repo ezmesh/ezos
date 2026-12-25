@@ -34,73 +34,57 @@ end
 function Privacy:build(state)
     local content = {}
 
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Outbound signals",
-            { color = "ACCENT", font = "ark12" }))
+    content[#content + 1] = ui.section("Outbound signals")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.toggle("Send DM read receipts", state.read_receipts, {
-            on_change = function(val)
-                set_pref_bool("send_read_rcpt", val)
-                self:set_state({ read_receipts = val })
-            end,
-        }))
+    content[#content + 1] = ui.setting_row(ui.toggle("Send DM read receipts", state.read_receipts, {
+        on_change = function(val)
+            set_pref_bool("send_read_rcpt", val)
+            self:set_state({ read_receipts = val })
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "When on, opening a DM conversation tells the sender "
-            .. "their message was read. Default off -- some people "
-            .. "don't want their reading habits broadcast. "
-            .. "Per-contact overrides aren't here yet.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    content[#content + 1] = ui.setting_help(
+        "When on, opening a DM conversation tells the sender "
+        .. "their message was read. Default off -- some people "
+        .. "don't want their reading habits broadcast. "
+        .. "Per-contact overrides aren't here yet.")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.toggle("Restore screens after a crash",
-            ez.storage.get_pref("ui_restore", "1") ~= "0", {
-            on_change = function(val)
-                ez.storage.set_pref("ui_restore", val and "1" or "0")
-                if not val then require("services.ui_restore").clear() end
-            end,
-        }))
+    content[#content + 1] = ui.setting_row(ui.toggle("Restore screens after a crash",
+        ez.storage.get_pref("ui_restore", "1") ~= "0", {
+        on_change = function(val)
+            ez.storage.set_pref("ui_restore", val and "1" or "0")
+            if not val then require("services.ui_restore").clear() end
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "After a crash, reopen the screens you had open, with "
-            .. "unsent drafts. After a power cut the Desktop offers "
-            .. "a Resume card. Drafts stay in RAM only, never in flash.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    content[#content + 1] = ui.setting_help(
+        "After a crash, reopen the screens you had open, with "
+        .. "unsent drafts. After a power cut the Desktop offers "
+        .. "a Resume card. Drafts stay in RAM only, never in flash.")
 
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Delivery acks",
-            { color = "ACCENT", font = "ark12" }))
+    content[#content + 1] = ui.section("Delivery acks")
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "DMs use MeshCore's protocol-level ACK to confirm "
-            .. "delivery; that is always on. The square on your sent "
-            .. "bubble turns accent once the ACK lands, or amber "
-            .. "(unconfirmed) if none arrives in time.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    content[#content + 1] = ui.setting_help(
+        "DMs use MeshCore's protocol-level ACK to confirm "
+        .. "delivery; that is always on. The square on your sent "
+        .. "bubble turns accent once the ACK lands, or amber "
+        .. "(unconfirmed) if none arrives in time.")
 
     local sel = 3
     for i, v in ipairs(LATE_DAYS) do if v == state.late_days then sel = i end end
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.text_widget("Accept late ACKs for", { font = "ark12" }))
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.dropdown(LATE_LABELS, {
-            value = sel,
-            on_change = function(idx)
-                local v = LATE_DAYS[idx] or "7"
-                ez.storage.set_pref("late_ack_days", v)
-                self:set_state({ late_days = v })
-            end,
-        }))
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "An unconfirmed message still turns delivered if its ACK "
-            .. "arrives later, e.g. when the recipient collects it "
-            .. "from a home node's mailbox.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    content[#content + 1] = ui.setting_status("Accept late ACKs for", "TEXT")
+    content[#content + 1] = ui.setting_row(ui.dropdown(LATE_LABELS, {
+        value = sel,
+        on_change = function(idx)
+            local v = LATE_DAYS[idx] or "7"
+            ez.storage.set_pref("late_ack_days", v)
+            self:set_state({ late_days = v })
+        end,
+    }))
+    content[#content + 1] = ui.setting_help(
+        "An unconfirmed message still turns delivered if its ACK "
+        .. "arrives later, e.g. when the recipient collects it "
+        .. "from a home node's mailbox.")
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Privacy", { back = true }),
