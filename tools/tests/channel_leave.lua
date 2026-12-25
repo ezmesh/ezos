@@ -55,18 +55,22 @@ assert(prefs.ch_p__Public == "1" and prefs.ch_n__Public == "mentions")
 assert(prefs.ch_hist == "x")
 assert(prefs.chpref_gc1 == "1")
 
--- Two channels whose names truncate to the same pref keys, and a third
--- with a merely similar name.
+-- Two channels whose names used to truncate to the same pref keys now
+-- get distinct ones; a short name keeps the plain key.
 local A, B, C = "#hikingclubAAAA", "#hikingclubBBBB", "#hikingcl"
 assert(ch.join(A, "pa")); assert(ch.join(B, "pb")); assert(ch.join(C, "pc"))
 local function keys(name)
-    local san = name:gsub("[^%w]", "_")
     local t = {}
     for _, p in ipairs({ "ch_h", "ch_p", "ch_n", "ch_s" }) do
-        t[#t + 1] = p .. "_" .. san:sub(1, 15 - #p - 1)
+        local k = ch._pref_key(p, name)
+        assert(#k <= 15, k)
+        t[#t + 1] = k
     end
     return t
 end
+assert(ch._pref_key("ch_h", C) == "ch_h__hikingcl")
+assert(ch._pref_key("ch_h", A) ~= ch._pref_key("ch_h", B))
+assert(ch._pref_key("ch_h", "#a b") ~= ch._pref_key("ch_h", "#a_b"))
 for _, n in ipairs({ A, C }) do
     ch.set_history_limit(n, 500)
     ch.set_notify_mode(n, "none")
@@ -75,15 +79,20 @@ for _, n in ipairs({ A, C }) do
 end
 for _, k in ipairs(keys(A)) do assert(prefs[k] ~= nil, k) end
 for _, k in ipairs(keys(C)) do assert(prefs[k] ~= nil, k) end
+assert(ch.get_notify_mode(B) ~= "none", "B does not inherit A's settings")
+-- A value under the old truncated key is still read.
+prefs["ch_n__hikingclu"] = "none"
+assert(ch.get_notify_mode(B) == "none", "legacy key fallback")
 
--- Leaving A keeps the keys B shares; C untouched.
+-- Leaving A removes its keys; the legacy key B still reads stays.
 assert(ch.leave(A))
-for _, k in ipairs(keys(A)) do assert(prefs[k] ~= nil, "shared " .. k) end
+for _, k in ipairs(keys(A)) do assert(prefs[k] == nil, "left " .. k) end
+assert(prefs["ch_n__hikingclu"] == "none")
 assert(removed_stores[#removed_stores] == "ch/" .. A)
 
--- Leaving B (last owner) removes them; C still untouched.
+-- Leaving B (last reader of the legacy key) removes it; C untouched.
 assert(ch.leave(B))
-for _, k in ipairs(keys(B)) do assert(prefs[k] == nil, "left " .. k) end
+assert(prefs["ch_n__hikingclu"] == nil)
 for _, k in ipairs(keys(C)) do assert(prefs[k] ~= nil, "kept " .. k) end
 
 -- Leaving C removes its prefs and history; re-joining starts at defaults.
