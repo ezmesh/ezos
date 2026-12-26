@@ -40,6 +40,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -150,18 +151,19 @@ def validate_spam_rule(rule):
     return rule
 
 
-def parse_spam_rules(text):
+def parse_spam_rules(text, validate=None, key="spam_names"):
     """Valid rules from a comma-separated list, deduplicated
     case-insensitively; invalid entries are skipped with a warning."""
+    validate = validate or validate_spam_rule
     out, seen = [], set()
     for x in (text or "").split(","):
         x = x.strip()
         if not x:
             continue
         try:
-            validate_spam_rule(x)
+            validate(x)
         except ValueError as e:
-            sys.stderr.write("homehub: spam_names: skipping %r: %s\n" % (x, e))
+            sys.stderr.write("homehub: %s: skipping %r: %s\n" % (key, x, e))
             continue
         if _fold(x) not in seen:
             seen.add(_fold(x)); out.append(x)
@@ -182,17 +184,107 @@ def spam_rule_matches(rule, sender):
     return name == r
 
 
+# Message-text hide rules. Matched in Python (SQLite cannot do the
+# folding); see Store.spam_text_sync for how the results reach SQL.
+
+TEXT_RULE_MAX = 32
+TEXT_RULE_STARS = 2
+
+
+def _latin1_base():
+    """U+00C0..U+00FF letters -> base ASCII letter (lowercase). Other
+    code points in that block (x, division sign, thorn) are dropped."""
+    m = {}
+    for base, chars in (("a", "\u00c0\u00c1\u00c2\u00c3\u00c4\u00c5\u00c6"), ("c", "\u00c7"),
+                        ("e", "\u00c8\u00c9\u00ca\u00cb"), ("i", "\u00cc\u00cd\u00ce\u00cf"),
+                        ("d", "\u00d0"), ("n", "\u00d1"),
+                        ("o", "\u00d2\u00d3\u00d4\u00d5\u00d6\u00d8"),
+                        ("u", "\u00d9\u00da\u00db\u00dc"), ("y", "\u00dd"), ("s", "\u00df")):
+        for c in chars:
+            m[c] = base
+            if c != "\u00df":
+                m[chr(ord(c) + 0x20)] = base       # lowercase twin
+    m["\u00ff"] = "y"
+    return m
+
+
+_LATIN1 = _latin1_base()
+
+
+def fold_text(text):
+    """Message body as text rules see it: ASCII lowercased, Latin-1
+    letters (U+00C0..U+00FF) reduced to their base letter, every other
+    non-ASCII code point removed ("b\U0001F600uy" -> "buy")."""
+    out = []
+    for c in text or "":
+        o = ord(c)
+        if o < 0x80:
+            out.append(chr(o + 32) if 0x41 <= o <= 0x5A else c)
+        else:
+            b = _LATIN1.get(c)
+            if b:
+                out.append(b)
+    return "".join(out)
+
+
+def validate_text_rule(rule):
+    """The rule, unchanged, when valid; raises ValueError otherwise.
+
+    1..32 printable ASCII characters, no leading or trailing space, at
+    most two `*` wildcards, at least two characters that are neither `*`
+    nor space. `"word"` (quotes around the whole rule) is a whole-word
+    match; a `"` anywhere else is not allowed."""
+    if not isinstance(rule, str) or not rule:
+        raise ValueError("rule empty")
+    if len(rule) > TEXT_RULE_MAX:
+        raise ValueError("rule longer than %d characters" % TEXT_RULE_MAX)
+    if any(not (0x20 <= ord(c) <= 0x7E) for c in rule):
+        raise ValueError("rule must be printable ASCII")
+    if rule != rule.strip(" "):
+        raise ValueError("rule has leading or trailing spaces")
+    inner = rule
+    if len(rule) >= 2 and rule[0] == '"' and rule[-1] == '"':
+        inner = rule[1:-1]
+        if not inner:
+            raise ValueError("empty quoted rule")
+    if '"' in inner:
+        raise ValueError('quotes only around the whole rule ("word")')
+    if inner.count("*") > TEXT_RULE_STARS:
+        raise ValueError("at most %d * wildcards" % TEXT_RULE_STARS)
+    if sum(1 for c in inner if c not in "* ") < 2:
+        raise ValueError("rule needs at least 2 characters besides * and spaces")
+    return rule
+
+
+def text_rule_regex(rule):
+    """Compiled pattern for a valid text rule, applied to fold_text()."""
+    word = len(rule) >= 2 and rule[0] == '"' and rule[-1] == '"'
+    inner = _fold(rule[1:-1] if word else rule)
+    pat = ".*?".join(re.escape(x) for x in inner.split("*"))
+    if word:
+        pat = r"(?<![a-z0-9_])" + pat + r"(?![a-z0-9_])"
+    return re.compile(pat, re.S)
+
+
+def text_rule_matches(rule, text):
+    """True when the message body `text` matches text rule `rule`."""
+    return isinstance(text, str) and text_rule_regex(rule).search(fold_text(text)) is not None
+
+
 # SQL twin of spam_rule_matches over e.sender. SQLite's lower() folds
 # ASCII only, like _fold().
 _SQL_NAME = "lower(trim(e.sender, ' '||char(9)||char(13)||char(10)))"
 
 
-def spam_sql(rules):
+def spam_sql(rules, text_rules=False):
     """(expression, args): true for chan events whose sender matches one
-    of `rules`, false otherwise (never NULL)."""
-    if not rules:
+    of `rules`, or (text_rules) whose rowid Store.spam_text_sync put in
+    temp.spam_hit; false otherwise (never NULL)."""
+    if not rules and not text_rules:
         return "0", []
     parts, args = [], []
+    if text_rules:
+        parts.append("e.rowid IN (SELECT ev FROM temp.spam_hit)")
     for r in rules:
         r = _fold(r)
         if r.endswith("#"):
@@ -252,6 +344,8 @@ class Config:
         # Channel messages from these sender names are hidden in the UI
         # (still stored). More rules can be added from the UI (DB table).
         self.spam_names = parse_spam_rules(s.get("spam_names", ""))
+        # Same for message-text rules (commas cannot appear in these).
+        self.spam_text = parse_spam_rules(s.get("spam_text", ""), validate_text_rule, "spam_text")
         self.nodes = {}
         for sec in cp.sections():
             if not sec.startswith("node:"):
@@ -483,6 +577,12 @@ CREATE TABLE IF NOT EXISTS node_day (
     day TEXT NOT NULL, key TEXT NOT NULL,   -- local date, YYYY-MM-DD
     PRIMARY KEY (day, key)
 );
+-- Message-text hide rules added from the UI (homehub.ini spam_text
+-- not stored here).
+CREATE TABLE IF NOT EXISTS spam_text (
+    rule TEXT PRIMARY KEY COLLATE NOCASE,
+    added INTEGER NOT NULL
+);
 -- Sender-name hide rules added from the UI (homehub.ini spam_names are
 -- not stored here). Created in place, no schema version bump needed.
 CREATE TABLE IF NOT EXISTS spam_names (
@@ -710,6 +810,10 @@ class Store:
             if has_data and old < 3:
                 self._backfill_stats()
             self.db.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
+            # Rowids of chan events a text rule matches; rebuilt after a
+            # restart or rule change (spam_text_sync). Connection-local.
+            self.db.execute("CREATE TEMP TABLE IF NOT EXISTS spam_hit (ev INTEGER PRIMARY KEY)")
+            self._hit_sig, self._hit_upto = None, 0
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -767,16 +871,63 @@ class Store:
         with self.lock:
             return [dict(r) for r in self.db.execute(sql, args).fetchall()]
 
-    def spam_rules(self, cfg):
-        """Effective hide rules: [{rule, source: config|ui, added}],
-        homehub.ini first, then UI rules not already covered."""
-        out = [{"rule": r, "source": "config", "added": None} for r in cfg.spam_names]
-        seen = {_fold(r) for r in cfg.spam_names}
-        for row in self.q("SELECT rule, added FROM spam_names ORDER BY added, rule"):
+    def spam_rules(self, cfg, kind="name"):
+        """Effective hide rules of `kind` (name | text):
+        [{rule, kind, source: config|ui, added}], homehub.ini first, then
+        UI rules not already covered."""
+        conf, table = (cfg.spam_names, "spam_names") if kind == "name" else (cfg.spam_text, "spam_text")
+        out = [{"rule": r, "kind": kind, "source": "config", "added": None} for r in conf]
+        seen = {_fold(r) for r in conf}
+        for row in self.q("SELECT rule, added FROM %s ORDER BY added, rule" % table):
             if _fold(row["rule"]) not in seen:
                 seen.add(_fold(row["rule"]))
-                out.append({"rule": row["rule"], "source": "ui", "added": row["added"]})
-        return out
+                out.append({"rule": row["rule"], "kind": kind, "source": "ui", "added": row["added"]})
+        return out[:SPAM_RULES_MAX]
+
+    def spam_text_sync(self, rules):
+        """Brings temp.spam_hit up to date for text `rules`: a full rescan
+        when the rules changed, otherwise only chan events newer than the
+        last scan (events are append-only; prune only deletes)."""
+        regs = [text_rule_regex(r) for r in rules]
+        sig = tuple(sorted(_fold(r) for r in rules))
+        with self.lock:
+            if sig != self._hit_sig:
+                self.db.execute("DELETE FROM temp.spam_hit")
+                self._hit_sig, self._hit_upto = sig, 0
+            if not regs:
+                return
+            cur = self.db.execute("SELECT rowid, text FROM events WHERE type='chan' AND rowid > ? ORDER BY rowid",
+                                  (self._hit_upto,))
+            hits, last = [], self._hit_upto
+            for rid, text in cur:
+                last = rid
+                f = fold_text(text)
+                if any(rg.search(f) for rg in regs):
+                    hits.append((rid,))
+            self.db.executemany("INSERT OR IGNORE INTO temp.spam_hit (ev) VALUES (?)", hits)
+            self._hit_upto = last
+
+    def spam_filter(self, cfg):
+        """(expression, args) hiding chan events by every active rule."""
+        texts = [r["rule"] for r in self.spam_rules(cfg, "text")]
+        self.spam_text_sync(texts)
+        return spam_sql([r["rule"] for r in self.spam_rules(cfg, "name")], bool(texts))
+
+    def spam_preview(self, kind, rule):
+        """Chan events one rule would hide: (count, up to 5 senders)."""
+        if kind == "name":
+            expr, args = spam_sql([rule])
+            rows = self.q("SELECT e.sender FROM events e WHERE " + expr, args)
+        else:
+            rg = text_rule_regex(rule)
+            rows = [r for r in self.q("SELECT sender, text FROM events WHERE type='chan'")
+                    if rg.search(fold_text(r["text"]))]
+        senders = []
+        for r in rows:
+            n = (r["sender"] or "").strip()
+            if n and n not in senders and len(senders) < 5:
+                senders.append(n)
+        return len(rows), senders
 
     def ingest(self, node, items, reported_name="", track=True, source="push"):
         """Stores one batch atomically. Returns (stored, dup, rejected).
@@ -1820,35 +1971,45 @@ def make_handler(hub):
                     return self.api_send(json.loads(raw or b"{}"))
                 except ValueError:
                     return self.send(400, {"error": "bad json"})
-            if p in ("/api/spam_names/add", "/api/spam_names/remove"):
+            if p in ("/api/spam_names/add", "/api/spam_names/remove", "/api/spam_names/preview"):
                 try:
                     j = json.loads(raw or b"{}")
                 except ValueError:
                     return self.send(400, {"error": "bad json"})
                 if not isinstance(j, dict):
                     return self.send(400, {"error": "bad json"})
+                kind = j.get("kind", "name")
+                if kind not in ("name", "text"):
+                    return self.send(400, {"error": "kind must be name or text"})
                 try:
-                    rule = validate_spam_rule(j.get("rule"))
+                    rule = (validate_spam_rule if kind == "name" else validate_text_rule)(j.get("rule"))
                 except ValueError as e:
                     return self.send(400, {"error": str(e)})
-                return self.spam_edit(p.endswith("/add"), rule)
+                if p.endswith("/preview"):
+                    n, senders = store.spam_preview(kind, rule)
+                    return self.send(200, {"count": n, "senders": senders})
+                return self.spam_edit(p.endswith("/add"), kind, rule)
             return self.send(404, {"error": "not found"})
 
-        def spam_edit(self, add, rule):
-            have = store.spam_rules(cfg)
+        def spam_list(self):
+            return {"rules": store.spam_rules(cfg, "name") + store.spam_rules(cfg, "text"), "max": SPAM_RULES_MAX}
+
+        def spam_edit(self, add, kind, rule):
+            table = "spam_names" if kind == "name" else "spam_text"
+            have = store.spam_rules(cfg, kind)
             hit = [r for r in have if _fold(r["rule"]) == _fold(rule)]
             if add:
                 if not hit:
                     if len(have) >= SPAM_RULES_MAX:
                         return self.send(400, {"error": "at most %d rules" % SPAM_RULES_MAX})
-                    store.q("INSERT OR IGNORE INTO spam_names (rule, added) VALUES (?, ?)", (rule, int(time.time())))
+                    store.q("INSERT OR IGNORE INTO " + table + " (rule, added) VALUES (?, ?)", (rule, int(time.time())))
             else:
                 if not hit:
                     return self.send(404, {"error": "no such rule"})
                 if hit[0]["source"] == "config":
                     return self.send(400, {"error": "rule is set in homehub.ini"})
-                store.q("DELETE FROM spam_names WHERE rule = ?", (rule,))
-            return self.send(200, {"rules": store.spam_rules(cfg), "max": SPAM_RULES_MAX})
+                store.q("DELETE FROM " + table + " WHERE rule = ?", (rule,))
+            return self.send(200, self.spam_list())
 
         # -- static
         def static(self, name):
@@ -1958,8 +2119,8 @@ def make_handler(hub):
                     qv = one("q")[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                     where.append("(e.text LIKE ? ESCAPE '\\' OR e.sender LIKE ? ESCAPE '\\')")
                     args += ["%" + qv + "%", "%" + qv + "%"]
-                rules = [r["rule"] for r in store.spam_rules(cfg)]
-                spam, spam_args = spam_sql(rules)
+                spam, spam_args = store.spam_filter(cfg)
+                rules = spam != "0"
                 show_hidden = one("hidden") == "1"
                 # Hidden rows matching this view (ignores `before`), for
                 # the UI's "Show hidden (N)" toggle.
@@ -1995,7 +2156,7 @@ def make_handler(hub):
                     return self.send(200, {"messages": rows, "hidden": n_hidden})
                 return self.send(200, rows)
             if p == "/api/spam_names":
-                return self.send(200, {"rules": store.spam_rules(cfg), "max": SPAM_RULES_MAX})
+                return self.send(200, self.spam_list())
             if p == "/api/nodes":
                 stats = {r["node"]: r for r in store.q("SELECT * FROM node_stats")}
                 res = (hub.poller.results if hub.poller else {})
