@@ -92,6 +92,10 @@ svg.chart { width: 100%; max-width: 960px; height: auto; display: block; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .legend .sw { display: inline-block; width: 10px; height: 10px; margin-right: 4px; }
 .hbar { display: inline-block; height: 10px; background: var(--accent); vertical-align: middle; }
+/* Region scope share: flat segments, no gaps or rounding. */
+.share { display: flex; height: 10px; width: 100%; max-width: 480px; background: var(--s2); margin: 4px 0; }
+.share span { display: block; height: 100%; }
+.share.narrow { width: 120px; margin: 3px 0; }
 .login { max-width: 420px; margin: 15vh auto; padding: 16px; }
 .login form { display: flex; flex-direction: column; gap: 8px; }
 .menu-btn { display: none; }

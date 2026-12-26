@@ -17,6 +17,10 @@ Examples:
   ezhome.py status --host 192.168.1.50
   ezhome.py cmd --host 192.168.1.50 txpower 17
   ezhome.py cmd --host 192.168.1.50 repeat off
+  ezhome.py cmd --host 192.168.1.50 region            (list; any admin)
+  ezhome.py cmd --host 192.168.1.50 region put be     (owner: put, remove,
+      allowf, denyf, default; `region watch <name>` recognises a region in
+      the log without forwarding it)
   ezhome.py collect --host 192.168.1.50 [--ack]
 
 Requires: pip install cryptography
@@ -278,7 +282,7 @@ def main():
     p.add_argument("--wait", type=float, default=120)
     s = sub.add_parser("status", help="show node status")
     s.add_argument("--host", required=True)
-    c = sub.add_parser("cmd", help="send any admin command line")
+    c = sub.add_parser("cmd", help="send any admin command line (e.g. status, region, region watch be)")
     c.add_argument("--host", required=True)
     c.add_argument("words", nargs="+")
     k = sub.add_parser("collect", help="list stored mailbox packets")

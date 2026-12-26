@@ -114,48 +114,38 @@ void loadRegions(const String& v) {
     }
 }
 
-void printRegions() {
+String regionsText() {
     const auto& t = g_mesh->regions();
-    Serial.printf("region * flood=%s\n", t.wildcardAllowsFlood() ? "allow" : "deny");
+    String s = String("* flood=") + (t.wildcardAllowsFlood() ? "allow" : "deny");
     for (size_t i = 0; i < t.count(); i++) {
-        Serial.printf("region %s flood=%s\n", t.at(i).name, t.at(i).allowFlood ? "allow" : "deny");
+        s += String("\n") + t.at(i).name + " flood=" + (t.at(i).allowFlood ? "allow" : "deny");
     }
     const char* def = g_mesh->getDefaultScope();
-    Serial.printf("region default %s\n", def[0] ? def : "<null>");
+    s += String("\ndefault ") + (def[0] ? def : "<null>");
+    return s;
 }
 
-// Upstream CommonCLI region subset: put, remove, allowf, denyf, default.
-void cmdRegion(const char* args) {
+void printRegions() {
     if (!g_mesh) return;
-    String sub, name;
-    const char* rest = nextToken(args, sub);
-    nextToken(rest, name);
-    auto& t = g_mesh->regions();
+    String s = regionsText();
+    int start = 0;
+    while (start <= (int)s.length()) {
+        int end = s.indexOf('\n', start);
+        if (end < 0) end = s.length();
+        Serial.printf("region %s\n", s.substring(start, end).c_str());
+        start = end + 1;
+    }
+}
+
+void cmdRegion(const char* args) {
+    String reply;
     bool ok = true;
-    if (sub.length() == 0 || sub == "list") {
+    regionCommand(args, true, reply, ok);
+    if (ok && reply.indexOf('\n') >= 0) {
         printRegions();
         return;
-    } else if (sub == "put") {
-        ok = t.put(ezcrypto::sha256, name.c_str(), true);
-    } else if (sub == "remove") {
-        ok = name != g_mesh->getDefaultScope() && t.remove(name.c_str());
-    } else if (sub == "allowf" || sub == "denyf") {
-        bool allow = sub == "allowf";
-        if (name == "*") t.setWildcardFlood(allow);
-        else ok = t.setFlood(name.c_str(), allow);
-    } else if (sub == "default") {
-        if (name.length() == 0) {
-            printRegions();
-            return;
-        }
-        String v = name == "<null>" ? "" : name;
-        ok = g_mesh->setDefaultScope(v.c_str()) && putString("scope", v.length() ? v : String("*"));
-    } else {
-        Serial.println("err usage: region [put|remove|allowf|denyf|default] <name>");
-        return;
     }
-    if (ok) ok = saveRegions();
-    Serial.println(ok ? "ok" : "err bad name, unknown region, full table or NVS failure");
+    Serial.printf("%s %s\n", ok ? "ok" : "err", reply.c_str());
 }
 
 void cmdPathHash(const char* args) {
@@ -326,6 +316,7 @@ void printHelp() {
     Serial.println("  region put|remove <name>   add / delete a region (saved)");
     Serial.println("  region allowf|denyf <name|*>  allow / deny flood forwarding (saved)");
     Serial.println("  region default <name|<null>>  scope for floods we originate (saved)");
+    Serial.println("  region watch [<name>|clear] / unwatch <name>  recognise a region in logs only");
     Serial.println("  oled [secs]          OLED off after secs idle, 0 = always on (saved)");
     Serial.println("  companion [on|off]   MeshCore companion server on TCP 5000 (saved, default off)");
     Serial.println("  pair                 open pairing window (or press PRG)");
@@ -633,6 +624,46 @@ void pollWifi() {
 }
 
 }  // namespace
+
+// Upstream CommonCLI region subset (put, remove, allowf, denyf, default)
+// plus the log-only watch list (lan_log.h). Shared by the UART and the
+// admin channel; listing is open, changes need the owner.
+bool regionCommand(const char* args, bool owner, String& reply, bool& ok) {
+    ok = true;
+    if (!g_mesh) { reply = "no mesh"; ok = false; return true; }
+    String sub, name;
+    const char* rest = nextToken(args ? args : "", sub);
+    nextToken(rest, name);
+    if (sub == "watch" || sub == "unwatch") {
+        lanlog::handleCommand("region", args, owner, reply, ok);
+        return true;
+    }
+    if (sub.length() == 0 || sub == "list" || (sub == "default" && name.length() == 0)) {
+        reply = regionsText();
+        return true;
+    }
+    if (!owner) { reply = "owner only"; ok = false; return true; }
+    auto& t = g_mesh->regions();
+    if (sub == "put") {
+        ok = t.put(ezcrypto::sha256, name.c_str(), true);
+    } else if (sub == "remove") {
+        ok = name != g_mesh->getDefaultScope() && t.remove(name.c_str());
+    } else if (sub == "allowf" || sub == "denyf") {
+        bool allow = sub == "allowf";
+        if (name == "*") t.setWildcardFlood(allow);
+        else ok = t.setFlood(name.c_str(), allow);
+    } else if (sub == "default") {
+        String v = name == "<null>" ? "" : name;
+        ok = g_mesh->setDefaultScope(v.c_str()) && putString("scope", v.length() ? v : String("*"));
+    } else {
+        reply = "usage: region [list|put|remove|allowf|denyf|default|watch|unwatch] <name>";
+        ok = false;
+        return true;
+    }
+    if (ok) ok = saveRegions();
+    reply = ok ? String("saved") : String("bad name, unknown region, full table or NVS failure");
+    return true;
+}
 
 void begin(MeshCore* mesh) {
     g_mesh = mesh;
