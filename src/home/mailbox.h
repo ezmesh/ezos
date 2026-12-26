@@ -22,6 +22,8 @@
 
 #include <Arduino.h>
 
+#include <vector>
+
 class MeshCore;
 class MeshPacket;
 
@@ -52,5 +54,12 @@ void printDetails();
 // LAN link payloads from an authenticated peer.
 void onPeerPut(const uint8_t* payload, size_t len);
 void onPeerDel(const uint8_t* payload, size_t len);
+
+// Reconciliation with peers (mesh_link.h).
+std::vector<uint32_t> sortedIds();
+// True when `id` was deleted here recently (RAM ring of 128 ids).
+bool deleted(uint32_t id);
+size_t readEntry(uint32_t id, uint8_t* raw, size_t cap, uint32_t* storedAt);
+bool ready();
 
 }  // namespace mailbox

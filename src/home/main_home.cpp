@@ -26,6 +26,7 @@
 #include "lan_api.h"
 #include "lan_log.h"
 #include "mailbox.h"
+#include "mesh_link.h"
 #include "spam_admin.h"
 
 namespace {
@@ -245,6 +246,7 @@ void setup() {
             lanlink::begin(mesh);
             homeadmin::begin(mesh);
             mailbox::begin(mesh);
+            meshlink::begin(mesh);
             homespam::begin();
             feeds::begin();
             idents::begin(mesh);
@@ -284,6 +286,7 @@ void loop() {
         lanlink::loop();
         homeadmin::loop();
         mailbox::loop();
+        meshlink::loop();
         homespam::loop();
         feeds::loop();
         idents::loop();

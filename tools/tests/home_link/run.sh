@@ -34,3 +34,8 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
 ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_path_return.cpp" -o "${out}_path"
 "${out}_path"
+# Mailbox sync over the mesh when the LAN link is down.
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_mesh_link.cpp" "$root/src/home/mesh_link_proto.cpp" \
+    "$root/src/home/link_proto.cpp" -lcrypto -o "${out}_mesh"
+"${out}_mesh"

@@ -19,6 +19,7 @@
 #include "lan_api.h"
 #include "lan_log.h"
 #include "mailbox.h"
+#include "mesh_link.h"
 #include "spam_admin.h"
 
 namespace homecfg {
@@ -309,6 +310,9 @@ void printHelp() {
     Serial.println("  name <name>          set node name");
     Serial.println("  link <secret>        set LAN-link secret (min 8 chars)");
     Serial.println("  link off             disable the LAN link");
+    Serial.println("  link                 LAN link and mesh fallback status");
+    Serial.println("  link mesh on|off     mailbox sync over the mesh when the LAN is down (saved)");
+    Serial.println("  link lanoff on|off   test: act as if the LAN were down (not saved)");
     Serial.println("  txpower <dBm>        set TX power -9..22 (saved)");
     Serial.println("  rfmute on|off        ignore RF receptions (bench test, saved)");
     Serial.println("  repeat on|off        enable / disable repeating (saved)");
@@ -401,7 +405,27 @@ void cmdLink(const char* args) {
     String secret = args;
     secret.trim();
     if (secret.length() == 0) {
-        Serial.println("err usage: link <secret> | link off");
+        lanlink::printDetails();
+        meshlink::printDetails();
+        return;
+    }
+    // Sub-commands are shorter than the minimum secret length (8), so
+    // they cannot be mistaken for a secret.
+    if (secret.startsWith("mesh ") || secret.startsWith("lanoff ")) {
+        bool mesh = secret.startsWith("mesh ");
+        String v = secret.substring(mesh ? 5 : 7);
+        v.trim();
+        secret = String();
+        if (v != "on" && v != "off") {
+            Serial.println(mesh ? "err usage: link mesh on|off" : "err usage: link lanoff on|off");
+            return;
+        }
+        if (mesh) {
+            if (!meshlink::setEnabled(v == "on")) { Serial.println("err NVS failed"); return; }
+        } else {
+            lanlink::setLanOff(v == "on");
+        }
+        Serial.println("ok " + meshlink::statusText());
         return;
     }
     if (secret == "off") secret = "";

@@ -44,6 +44,7 @@
 #include "lan_log.h"
 #include "home_config.h"
 #include "mailbox.h"
+#include "mesh_link.h"
 #include "path_return.h"
 
 namespace companion {
@@ -776,6 +777,9 @@ std::pair<bool, bool> onPacket(const ParsedPacket& in) {
                 writeFrame(push, sizeof(push));
             }
             return {false, false};
+        case PayloadType::RAW_CUSTOM:
+            // Mailbox sync frames between home nodes (mesh_link.h).
+            return {meshlink::onRawCustom(in), false};
         default:
             return {false, false};
     }
