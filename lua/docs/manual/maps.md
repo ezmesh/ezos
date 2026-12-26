@@ -75,6 +75,10 @@ classes, Railway). The renderer maps those to colors via the active
 ezui theme (Settings > Display > Dark mode). Switching themes
 repaints tiles in the same frame -- no archive reload required.
 
+Large text (Settings > Display) enlarges the map's bars, menus and
+messages. Place names and node names on the map stay at their normal
+size so they do not cover the map.
+
 ## Layers
 
 A `.tdmap` archive bakes one rasterization. To show a different layer

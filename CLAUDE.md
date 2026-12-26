@@ -1132,11 +1132,14 @@ custom views) need the `is_top` part of `blocked()`.
   `theme.font_height()` instead of constants; `theme.STATUS_H` follows
   `TOP_H`. `theme.force_text_size("xlarge")` applies a size for the session
   only (pref untouched) so every screen can be checked with `tools/remote`.
-  Screens that set `fixed_text = true` in their def (games, the map, the
+  Screens that set `fixed_text = true` in their def (games, the
   terminal) run at Normal: `screen.push`/`pop` call
   `theme.sync_text_size()`, which swaps to `normal` while one is on top
-  and back to `theme.user_text_size` after. Diagnostics charts and the
-  paint canvas also keep fixed geometry.
+  and back to `theme.user_text_size` after. The map follows Large text
+  for its chrome (hint bar, status strip, sheets, empty/loading states),
+  but `map_view` place names and the Map screen's peer names draw at
+  text step 0 (`theme.with_fixed_text(fn, ...)`). Diagnostics charts and
+  the paint canvas also keep fixed geometry.
 - Panel size and size classes: `theme.SCREEN_W` / `theme.SCREEN_H` are
   the panel size from the display driver (320x240 on the T-Deck; the
   simulator's `--size` changes it). Never write 320 / 240 in layout code.
