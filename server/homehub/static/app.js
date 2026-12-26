@@ -443,50 +443,259 @@ async function renderDiff(main, obs) {
     col("Both", d.both, both), col("Only " + d.b, d.only_b, one("b_side"))));
 }
 
-// Plain plot of the nodes with a location: equirectangular, scaled to the
-// bounding box, no map tiles. Square pixel markers, no antialiasing.
+// Map of the nodes with a usable position. OpenStreetMap raster tiles
+// (or the `map_tiles` template from homehub.ini) under a canvas with
+// square pixel markers. The first view fits the main cluster around the
+// home nodes; far-away nodes are listed below and can be included.
+// The widget is kept in S.map and reused across refreshes, so the
+// periodic refresh keeps the user's pan and zoom.
+const ML = window.MapLogic;
+const MAP_MIN_Z = 2, MAP_MAX_Z = 18;
+
 function renderMap(main, j) {
   $("title").textContent = "Map";
-  const pts = j.nodes.filter((n) => n.lat !== null && n.lon !== null);
-  if (!pts.length) { main.append(el("div", { class: "empty" }, "No heard node has sent a location.")); return; }
-  const css = getComputedStyle(document.documentElement);
-  const C = (v) => css.getPropertyValue(v).trim();
-  const [a, b] = j.observers;
-  const color = (n) => {
-    const o = n.seen.map((s) => s.observer);
-    return o.includes(a) && o.includes(b) ? C("--accent") : o.includes(a) ? C("--amber") : C("--text");
-  };
-  const W = 640, H = 420, pad = 24;
-  const cv = el("canvas", { width: W, height: H, class: "map", "aria-label": "Plot of node locations" });
-  const g = cv.getContext("2d"); g.imageSmoothingEnabled = false;
-  let x0 = Math.min(...pts.map((p) => p.lon)), x1 = Math.max(...pts.map((p) => p.lon));
-  let y0 = Math.min(...pts.map((p) => p.lat)), y1 = Math.max(...pts.map((p) => p.lat));
-  const k = Math.cos(((y0 + y1) / 2) * Math.PI / 180);
-  const span = Math.max((x1 - x0) * k, y1 - y0, 0.01);
-  const sc = Math.min(W - 2 * pad, H - 2 * pad) / span;
-  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-  const px = (p) => [Math.round(W / 2 + (p.lon - cx) * k * sc), Math.round(H / 2 - (p.lat - cy) * sc)];
-  g.fillStyle = C("--s1"); g.fillRect(0, 0, W, H);
-  g.fillStyle = C("--line");
-  for (let x = 0; x < W; x += 40) g.fillRect(x, 0, 1, H);
-  for (let y = 0; y < H; y += 40) g.fillRect(0, y, W, 1);
-  g.font = "12px 'Ark Pixel 12', monospace"; g.textBaseline = "top";
-  const hits = [];
-  for (const p of pts) {
-    const [x, y] = px(p);
-    g.fillStyle = color(p); g.fillRect(x - 3, y - 3, 6, 6);
-    g.fillStyle = C("--muted"); g.fillText(p.name || p.key.slice(0, 6), x + 6, y - 6);
-    hits.push([x, y, p]);
+  const m = S.map || (S.map = mapWidget());
+  const homes = (S.myNames || []).concat(j.observers || []);
+  const sp = ML.splitOutliers(j.nodes, homes);
+  if (!sp.valid.length) {
+    main.append(el("div", { class: "empty" }, "No heard node has sent a usable location."));
+    return;
   }
-  cv.addEventListener("click", (e) => {
-    const r = cv.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width, my = (e.clientY - r.top) * H / r.height;
-    const h = hits.find(([x, y]) => Math.abs(x - mx) < 8 && Math.abs(y - my) < 8);
-    if (h) { S.sel = { key: h[2].key }; markCurrent(); renderMain(); }
+  const [a, b] = j.observers;
+  const homeSet = new Set(homes.map((x) => String(x).toLowerCase()));
+  const now = Date.now() / 1000;
+  m.setData({
+    nodes: m.all ? sp.valid : sp.inView,
+    fitTo: m.all ? sp.valid : sp.inView,
+    color: (n) => {
+      const o = n.seen.map((s) => s.observer);
+      return o.includes(a) && o.includes(b) ? cssVar("--accent") : o.includes(a) ? cssVar("--amber") : cssVar("--text");
+    },
+    // Label priority: home nodes, then nodes heard in the last hour, then
+    // the rest by how recently they were heard.
+    prio: (n) => (homeSet.has(String(n.name || "").toLowerCase()) ? 3 : now - n.last_seen < 3600 ? 2 : 1)
+      + Math.max(0, Math.min(0.9, (n.last_seen - (now - 30 * 86400)) / (30 * 86400))),
   });
-  const km = (span * 111).toFixed(span * 111 < 10 ? 1 : 0);
-  main.append(el("div", { class: "toolbar meta" },
+  const out = sp.outliers;
+  const bar = el("div", { class: "toolbar meta" },
     el("span", { class: "amber" }, `# only ${a}`), el("span", {}, `# only ${b || "-"}`), el("span", { class: "acc" }, "# both"),
-    `${pts.length} nodes, view about ${km} km across. Click a marker.`), el("div", { class: "scroll" }, cv));
+    `${m.all ? sp.valid.length : sp.inView.length} nodes shown.`);
+  if (out.length) bar.append(el("button", { class: "btn ghost", onclick: () => { m.all = !m.all; m.fitted = false; renderMain(); } },
+    m.all ? `Hide ${out.length} far away` : `${out.length} node${out.length > 1 ? "s" : ""} outside the view: include`));
+  // Nodes that sent a position the filter rejects (0,0, out of range);
+  // nodes that never sent one are not counted.
+  const bad = sp.invalid.filter((n) => n.lat !== null && n.lat !== undefined).length;
+  if (bad) bar.append(el("span", {}, `${bad} with an unusable position (0,0 or out of range) not shown.`));
+  main.append(bar, m.root);
+  if (out.length && !m.all) {
+    main.append(el("div", { class: "section" }, "OUTSIDE THE VIEW"), el("div", { class: "outliers meta" },
+      out.sort((x, y) => ML.distKm(sp.center, x) - ML.distKm(sp.center, y)).map((n) =>
+        el("button", { class: "link", onclick: () => { S.sel = { key: n.key }; markCurrent(); renderMain(); } },
+          `${n.name || n.key.slice(0, 8)} (${Math.round(ML.distKm(sp.center, n))} km)`))));
+  }
+  requestAnimationFrame(() => m.layout());
+}
+
+function mapWidget() {
+  const tpl = S.mapTiles || "";
+  const root = el("div", { class: "mapwrap", tabindex: "0", "aria-label": "Map of node locations. Drag to pan, wheel or +/- to zoom." });
+  const tiles = el("div", { class: "tiles" });
+  const cv = el("canvas", { class: "map" });
+  const tipEl = el("div", { class: "maptip meta", hidden: true });
+  const btn = (label, title, fn) => el("button", { class: "btn ghost mapbtn", title, "aria-label": title, onclick: fn }, label);
+  const ctl = el("div", { class: "mapctl" },
+    btn("+", "Zoom in", () => zoomAt(1, w / 2, h / 2)), btn("-", "Zoom out", () => zoomAt(-1, w / 2, h / 2)),
+    btn("Fit", "Fit to nodes", () => fit()));
+  const attr = el("div", { class: "mapattr meta" });
+  if (tpl) attr.append(tpl.includes("openstreetmap.org")
+    ? el("a", { href: "https://www.openstreetmap.org/copyright", target: "_blank", rel: "noopener" }, "\u00a9 OpenStreetMap contributors")
+    : "Map tiles: " + new URL(tpl.replace(/\{s\}/, "a").replace(/[{}]/g, "")).host);
+  root.append(tiles, cv, ctl, attr, tipEl);
+  const g = cv.getContext("2d");
+  const imgs = new Map();
+  let w = 0, h = 0, data = null, marks = [], tilesOk = false, tileTimer = 0;
+  const W = { fitted: false, all: false, view: null, root, setData, layout, draw };
+
+  function setData(d) { data = d; }
+  function layout() {
+    const r = root.getBoundingClientRect();
+    const nw = Math.max(200, Math.round(r.width)), nh = Math.max(200, Math.round(r.height));
+    if (nw !== w || nh !== h) { w = nw; h = nh; cv.width = w; cv.height = h; }
+    if (!W.fitted || !W.view) fit(); else draw();
+  }
+  function fit() {
+    if (!data || !w) return;
+    W.view = ML.fitView(data.fitTo, w, h, 32, MAP_MIN_Z, 15);
+    W.fitted = true; draw();
+  }
+  // Top-left of the viewport in world pixels at the current zoom.
+  function origin() {
+    const c = ML.project(W.view.lat, W.view.lon, W.view.z);
+    return { x: c.x - w / 2, y: c.y - h / 2 };
+  }
+  function setCenterWorld(x, y) {
+    const c = ML.unproject(x, y, W.view.z);
+    W.view.lat = Math.max(-85, Math.min(85, c.lat)); W.view.lon = ((c.lon + 540) % 360) - 180;
+  }
+  function zoomAt(dz, sx, sy) {
+    const z0 = W.view.z, z1 = Math.max(MAP_MIN_Z, Math.min(MAP_MAX_Z, z0 + dz));
+    if (z1 === z0) return;
+    const o = origin(), k = Math.pow(2, z1 - z0);
+    const px = (o.x + sx) * k, py = (o.y + sy) * k;
+    W.view.z = z1; setCenterWorld(px - sx + w / 2, py - sy + h / 2); draw();
+  }
+  function panBy(dx, dy) {
+    const c = ML.project(W.view.lat, W.view.lon, W.view.z);
+    setCenterWorld(c.x - dx, c.y - dy); draw();
+  }
+
+  // Tiles: only the ones in view, at the nearest integer zoom, scaled for
+  // fractional zoom. Updates are throttled to one per 150 ms while the
+  // user pans or zooms; the browser cache serves revisited tiles.
+  function updateTiles() {
+    tileTimer = 0;
+    if (!tpl || !W.view) return;
+    const tz = Math.max(0, Math.min(MAP_MAX_Z, Math.round(W.view.z)));
+    const sc = Math.pow(2, W.view.z - tz), ts = ML.TILE * sc;
+    const c = ML.project(W.view.lat, W.view.lon, tz);
+    const ox = c.x * sc - w / 2, oy = c.y * sc - h / 2, n = Math.pow(2, tz);
+    const want = new Set();
+    for (let ty = Math.max(0, Math.floor(oy / ts)); ty <= Math.min(n - 1, Math.floor((oy + h) / ts)); ty++)
+      for (let tx = Math.floor(ox / ts); tx <= Math.floor((ox + w) / ts); tx++) {
+        const wx = ((tx % n) + n) % n, key = `${tz}/${wx}/${ty}`;
+        let im = imgs.get(key + "@" + tx);
+        if (!im) {
+          im = el("img", { alt: "", draggable: "false", referrerpolicy: "strict-origin-when-cross-origin", decoding: "async" });
+          im.onload = () => {
+            im.classList.add("ok");
+            // First tile in: redraw so the grid fallback gives way to the map.
+            if (!tilesOk) { tilesOk = true; draw(); }
+          };
+          im.onerror = () => im.classList.add("bad");
+          im.src = ML.tileUrl(tpl, tz, wx, ty);
+          imgs.set(key + "@" + tx, im); tiles.append(im);
+        }
+        want.add(key + "@" + tx);
+        im.style.transform = `translate(${Math.round(tx * ts - ox)}px, ${Math.round(ty * ts - oy)}px)`;
+        im.style.width = im.style.height = Math.ceil(ts) + "px";
+      }
+    for (const [k, im] of imgs) if (!want.has(k)) { im.remove(); imgs.delete(k); }
+  }
+  function scheduleTiles() { if (!tileTimer) tileTimer = setTimeout(updateTiles, imgs.size ? 150 : 0); }
+
+  function draw() {
+    if (!W.view || !data) return;
+    scheduleTiles();
+    const o = origin();
+    g.clearRect(0, 0, w, h);
+    if (!tilesOk) {
+      g.fillStyle = cssVar("--s1"); g.fillRect(0, 0, w, h);
+      g.fillStyle = cssVar("--line");
+      for (let x = 0; x < w; x += 40) g.fillRect(x, 0, 1, h);
+      for (let y = 0; y < h; y += 40) g.fillRect(0, y, w, 1);
+    }
+    const items = data.nodes.map((n) => {
+      const p = ML.project(n.lat, n.lon, W.view.z);
+      return { x: Math.round(p.x - o.x), y: Math.round(p.y - o.y), prio: data.prio(n), n };
+    }).filter((it) => it.x > -40 && it.y > -40 && it.x < w + 40 && it.y < h + 40);
+    // Below zoom 12 markers closer than 10 px merge into a count bubble.
+    const groups = W.view.z < 12 ? ML.cluster(items, 10) : items.map((it) => ({ x: it.x, y: it.y, members: [it] }));
+    g.font = "12px 'Ark Pixel 12', monospace"; g.textBaseline = "top";
+    marks = [];
+    const obstacles = [], labels = [];
+    for (const c of groups) {
+      if (c.members.length > 1) {
+        const t = String(c.members.length), tw = Math.ceil(g.measureText(t).width) + 8;
+        const box = { x: c.x - tw / 2, y: c.y - 8, w: tw, h: 16 };
+        marks.push({ box, c }); obstacles.push({ ...box, owner: c });
+      } else {
+        const it = c.members[0];
+        const box = { x: c.x - 3, y: c.y - 3, w: 6, h: 6 };
+        marks.push({ box, c }); obstacles.push({ ...box, owner: c });
+        const name = it.n.name || it.n.key.slice(0, 6);
+        labels.push({ x: c.x + 6, y: c.y - 7, w: Math.ceil(g.measureText(name).width) + 4, h: 14, prio: it.prio, owner: c, name });
+      }
+    }
+    for (const mk of marks) {
+      const { box, c } = mk;
+      if (c.members.length > 1) {
+        g.fillStyle = cssVar("--accent-deep"); g.fillRect(box.x, box.y, box.w, box.h);
+        g.fillStyle = cssVar("--ink"); g.fillRect(box.x, box.y, 1, 1); g.fillRect(box.x + box.w - 1, box.y, 1, 1);
+        g.fillRect(box.x, box.y + box.h - 1, 1, 1); g.fillRect(box.x + box.w - 1, box.y + box.h - 1, 1, 1);
+        g.fillStyle = cssVar("--text"); g.fillText(String(c.members.length), box.x + 4, box.y + 2);
+      } else {
+        g.fillStyle = cssVar("--ink"); g.fillRect(box.x - 1, box.y - 1, box.w + 2, box.h + 2);
+        g.fillStyle = data.color(c.members[0].n); g.fillRect(box.x, box.y, box.w, box.h);
+      }
+    }
+    for (const l of ML.declutter(labels, obstacles)) {
+      g.fillStyle = cssVar("--ink"); g.fillRect(l.x, l.y, l.w, l.h);
+      g.fillStyle = l.prio >= 3 ? cssVar("--accent") : cssVar("--text"); g.fillText(l.name, l.x + 2, l.y + 1);
+    }
+  }
+  function hitAt(x, y) {
+    let best = null, bd = 1e9;
+    for (const mk of marks) {
+      const b = mk.box, dx = Math.max(b.x - x, 0, x - (b.x + b.w)), dy = Math.max(b.y - y, 0, y - (b.y + b.h));
+      const d = Math.max(dx, dy);
+      if (d <= 5 && d < bd) { bd = d; best = mk.c; }
+    }
+    return best;
+  }
+  function local(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  function showTip(c, x, y) {
+    if (!c) { tipEl.hidden = true; return; }
+    const names = c.members.slice().sort((p, q) => q.prio - p.prio).map((it) => it.n.name || it.n.key.slice(0, 8));
+    tipEl.textContent = names.slice(0, 8).join("\n") + (names.length > 8 ? `\nand ${names.length - 8} more` : "")
+      + (c.members.length > 1 ? "\nclick to zoom in" : "");
+    tipEl.hidden = false;
+    tipEl.style.left = Math.min(x + 12, w - 160) + "px"; tipEl.style.top = Math.min(y + 12, h - 40) + "px";
+  }
+
+  // Pointer input: one pointer drags, two pinch. A press that moved less
+  // than 4 px is a click.
+  const ptrs = new Map();
+  let moved = 0, pinch = null;
+  cv.addEventListener("pointerdown", (e) => {
+    cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, local(e)); moved = 0;
+    if (ptrs.size === 2) { const [p, q] = [...ptrs.values()]; pinch = Math.hypot(p[0] - q[0], p[1] - q[1]); }
+  });
+  cv.addEventListener("pointermove", (e) => {
+    const cur = local(e);
+    if (!ptrs.has(e.pointerId)) { showTip(hitAt(...cur), ...cur); return; }
+    const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, cur);
+    if (ptrs.size === 1) {
+      moved += Math.abs(cur[0] - prev[0]) + Math.abs(cur[1] - prev[1]);
+      if (moved > 4) { tipEl.hidden = true; panBy(cur[0] - prev[0], cur[1] - prev[1]); }
+    } else if (ptrs.size === 2 && pinch) {
+      const [p, q] = [...ptrs.values()], d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+      moved = 99;
+      if (d > 0) { zoomAt(Math.log2(d / pinch), (p[0] + q[0]) / 2, (p[1] + q[1]) / 2); pinch = d; }
+    }
+  });
+  const up = (e) => {
+    const was = ptrs.has(e.pointerId); ptrs.delete(e.pointerId);
+    if (ptrs.size < 2) pinch = null;
+    if (!was || moved > 4 || e.type === "pointercancel") return;
+    const [x, y] = local(e), c = hitAt(x, y);
+    if (!c) return;
+    if (c.members.length > 1) zoomAt(2, c.x, c.y);
+    else { S.sel = { key: c.members[0].n.key }; markCurrent(); renderMain(); }
+  };
+  cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+  cv.addEventListener("pointerleave", () => { tipEl.hidden = true; });
+  cv.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const [x, y] = local(e);
+    zoomAt(Math.max(-1, Math.min(1, -e.deltaY / (e.deltaMode ? 3 : 120))) * 0.5, x, y);
+  }, { passive: false });
+  root.addEventListener("keydown", (e) => {
+    const k = { "+": () => zoomAt(1, w / 2, h / 2), "=": () => zoomAt(1, w / 2, h / 2), "-": () => zoomAt(-1, w / 2, h / 2),
+      ArrowLeft: () => panBy(60, 0), ArrowRight: () => panBy(-60, 0), ArrowUp: () => panBy(0, 60), ArrowDown: () => panBy(0, -60), f: fit }[e.key];
+    if (k && e.target === root) { e.preventDefault(); k(); }
+  });
+  new ResizeObserver(() => { if (root.isConnected) layout(); }).observe(root);
+  return W;
 }
 
 // ---------------------------------------------------------------- charts
@@ -861,7 +1070,7 @@ document.addEventListener("keydown", (e) => {
 async function boot() {
   S.icons = await fetch("/static/pixel_icons.json").then((r) => r.json()).catch(() => ({}));
   paintIcons(document);
-  const me = await api("/api/me"); S.csrf = me.csrf; S.myNames = me.my_names || [];
+  const me = await api("/api/me"); S.csrf = me.csrf; S.myNames = me.my_names || []; S.mapTiles = me.map_tiles || "";
   S.nodes = await api("/api/nodes");
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => setView(t.dataset.view)));
   $("logout").addEventListener("click", async () => { await api("/logout", { method: "POST", body: "{}" }); location.href = "/login"; });

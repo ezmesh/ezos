@@ -69,8 +69,20 @@ The Nodes tab (Alt+3) shows:
 - **A node**: each home node's view of it side by side, then the history.
 - **Compare homes**: nodes only one home node hears, nodes both hear,
   and for those the signal difference.
-- **Map**: nodes that sent a location, plotted on a plain grid (no map
-  tiles, nothing loaded from the internet). Click a marker for details.
+- **Map**: nodes that sent a location, on an OpenStreetMap basemap
+  (dimmed to match the dark theme). Drag to pan; zoom with the wheel,
+  pinch or the +/- buttons; Fit goes back to all shown nodes. The first
+  view fits the cluster around your home nodes: positions at 0,0 are
+  ignored, and nodes far from the rest are listed below the map with a
+  button to include them. Close markers merge into a count bubble below
+  zoom 12, and names are only drawn where they don't overlap (home nodes
+  first, then recently heard ones); hover a marker for its name, click
+  it for details. Tiles are loaded by your browser straight from the
+  tile server, only for the area in view, and cached by the browser.
+  `map_tiles` in homehub.ini picks the source: `osm` (default), `none`
+  (plain grid, nothing loaded from the internet) or your own
+  `https://.../{z}/{x}/{y}.png` template. If tiles fail to load, the
+  grid is shown instead.
 
 ![Compare homes](docs/mesh-diff.png)
 

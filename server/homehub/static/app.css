@@ -115,3 +115,22 @@ button.mention:hover, button.mention:focus-visible { text-decoration: underline;
 button.mention.me { color: var(--accent-ink); background: var(--accent); padding: 0 2px; }
 .msg.flash { outline: 2px solid var(--accent); outline-offset: 1px; }
 label.check { display: block; margin: 6px 0 2px; cursor: pointer; }
+
+/* Nodes > Map. Tiles are recoloured towards the dark palette (invert +
+   hue turn keeps water blue-ish, low brightness keeps markers on top
+   readable); nearest-neighbour scaling between zoom levels. */
+.mapwrap { position: relative; flex: 1 1 auto; min-height: 380px; overflow: hidden; background: var(--s1);
+  touch-action: none; user-select: none; border: 2px solid var(--line); }
+.mapwrap:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mapwrap .tiles { position: absolute; inset: 0; filter: invert(1) hue-rotate(180deg) brightness(0.62) contrast(1.15) saturate(0.45); }
+.mapwrap .tiles img { position: absolute; left: 0; top: 0; image-rendering: pixelated; opacity: 0; }
+.mapwrap .tiles img.ok { opacity: 1; }
+.mapwrap canvas.map { position: absolute; inset: 0; max-width: none; cursor: grab; }
+.mapwrap canvas.map:active { cursor: grabbing; }
+.mapctl { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; gap: 4px; }
+.mapbtn { min-width: 40px; }
+.mapattr { position: absolute; right: 0; bottom: 0; background: var(--ink); padding: 0 4px; }
+.mapattr a { color: var(--muted); }
+.maptip { position: absolute; pointer-events: none; background: var(--ink); color: var(--text);
+  border: 2px solid var(--accent); padding: 2px 6px; white-space: pre; max-width: 240px; overflow: hidden; }
+.outliers { display: flex; flex-wrap: wrap; gap: 4px 12px; }

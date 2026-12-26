@@ -311,6 +311,29 @@ class HubTest(unittest.TestCase):
         self.assertEqual(len(d["history"]), 4)
         self.assertEqual(self.ui("GET", "/api/mesh/node?key=00")[0], 404)
 
+    def test_zero_position_is_no_position(self):
+        e = homehub.validate_node_event(node_event("de" * 32, lat=0.0, lon=0.0))
+        self.assertEqual((e["lat"], e["lon"]), (None, None))
+        e = homehub.validate_node_event(node_event("de" * 32, lat=52.1, lon=5.2))
+        self.assertEqual((e["lat"], e["lon"]), (52.1, 5.2))
+
+    def test_map_tiles_setting(self):
+        t = homehub.map_tiles_template
+        self.assertEqual(t("osm"), homehub.OSM_TILES)
+        self.assertEqual(t(""), homehub.OSM_TILES)
+        self.assertEqual(t("none"), "")
+        self.assertEqual(t("https://{s}.tile.example.org/{z}/{x}/{y}.png"), "https://{s}.tile.example.org/{z}/{x}/{y}.png")
+        self.assertEqual(t("https://x.org/{z}/{x}.png"), "")          # no {y}
+        self.assertEqual(t("javascript:{z}{x}{y}"), "")
+        self.assertEqual(t("https://x.org/{z}/{x}/{y}.png; script-src *"), "")
+        self.assertEqual(homehub.tile_origin("https://{s}.tile.example.org/{z}/{x}/{y}.png"), "https://*.tile.example.org")
+        # Default config: /api/me hands the OSM template to the UI and the
+        # CSP allows images from the tile host only.
+        self.login()
+        code, b, h = self.req("GET", "/api/me", headers={"Cookie": self.cookie})
+        self.assertEqual(json.loads(b)["map_tiles"], homehub.OSM_TILES)
+        self.assertIn("img-src 'self' data: https://tile.openstreetmap.org;", h["Content-Security-Policy"])
+
     def test_unsigned_does_not_rename(self):
         k = "ee" * 32
         self.log("home-a", [node_event(k, name="real")])
