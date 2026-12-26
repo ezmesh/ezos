@@ -2973,18 +2973,35 @@ node: owner, admins and the mailbox contact bitmap, rebuilt every 10 s
 (`src/home/spam_admin.cpp`). T-Deck: contacts minus blocked ones
 (`services/spam_filter`, on `contacts/changed`). 32 list entries,
 `hours` expiry in unix seconds (needs a set clock; with the clock lost
-entries stay in force). Persisted blob `["SF" 1][mode][chan][flags]
+entries stay in force). Persisted blob `["SF" 1|2][mode][chan][flags]
 [advBurst][advRefillS:2][srcBurst][srcPerMin][n]` + n x
 `[keyLen|0x80 allow][expires:4][key]`: home node NVS `ezhome`/`spam`,
 T-Deck `/fs/spam.bin`. Home UART + admin (changes owner-only): `spam
 [status|list|mode|chan|advert|src|malformed|reset]`, `block|allow <hex>
 [hours]`, `unblock|disallow <hex>`. Lua `ez.mesh.spam_*`
 (`spam_bindings.cpp`, binding harness `tests/spam.lua`). T-Deck UI:
-Settings > Radio > Relay spam filter (`screens/settings/spam_settings`),
+Settings > Radio > Spam filter (`screens/settings/spam_settings`),
 Contacts Enter -> Relay filter, Alt+M on a contact / heard node.
-Not done: GRP_TXT content rules (the reference site's filter is a
-server-side ML score over decrypted text; nothing a repeater can run)
-and repeat-text detection (new timestamps give new ciphertext).
+Channel rules (`spam::RuleList`, any mode incl. off): sender-name rules
+(`Name` exact, `Prefix#` = prefix + 1+ digits; trimmed, ASCII case
+folded; 32 x 24 chars) and text rules (substring of the folded body:
+ASCII lowercase, UTF-8 Latin-1 letters -> base letter, other non-ASCII
+dropped; `*` any run, max 2; `"word"` whole word; 32 x 32 chars). The
+filter decrypts GRP_TXT with keys from `setChanKeys()` (home: companion
+ch0..ch7 via `syncSpamKeys()`; T-Deck: joined channels via
+`ez.mesh.spam_set_chan_keys`, on `channel/list_changed`) through an
+injected decryptor (MeshCore ctor) and drops matches as `Verdict::Name`.
+Home node also skips matches in `companion::onGroupText` (no app queue,
+no hub log, `hidden=` in `spam` status) and in the LAN link's RF->peer
+forward. T-Deck: `services.channels` calls `spam_filter.check_channel()`
+and drops (or, with pref `spam_show_blk`, stores with `blocked = true`,
+no unread/notification); bubble menu Block sender / Block messages
+containing. Blob ver 2 (written only when rules exist) appends
+`[nNames]{[len][rule]}[nTexts]{[len][rule]}`. Commands `spam name|text
+list|add|del <rule>`. Lua `ez.mesh.spam_rules/spam_rule_add/
+spam_rule_remove/spam_chan_match`. The hub mirrors the same semantics
+(`spam_names` / `spam_text` in homehub.ini, plus UI rules).
+Not done: repeat-text detection (new timestamps give new ciphertext).
 
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
 `wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).

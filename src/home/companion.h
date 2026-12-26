@@ -32,6 +32,10 @@ constexpr uint16_t kTcpPort = 5000;
 // once after mesh init.
 void begin(MeshCore* mesh);
 
+// Channel messages dropped since boot because they matched a spam name
+// or text rule (not queued for the app, not logged to the hub).
+uint32_t nameHiddenCount();
+
 // Start the TCP listener if it is enabled. Safe to call repeatedly; only
 // the first call after WiFi comes up does anything.
 void startServer();

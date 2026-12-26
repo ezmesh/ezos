@@ -199,7 +199,7 @@ local function save_history_now(name)
         list[#list + 1] = {
             text = m.text, sender_name = m.sender_name, sender_key = m.sender_key,
             timestamp = m.timestamp, is_self = m.is_self, count = m.count,
-            rssi = m.rssi, snr = m.snr, channel = m.channel,
+            rssi = m.rssi, snr = m.snr, channel = m.channel, blocked = m.blocked,
         }
     end
     local lists = { msgs = list }
@@ -791,8 +791,10 @@ function channels.init()
         -- Parse "sendername: messagetext" from content
         local sender_name, text
         local colon_pos = content:find(": ", 1, true)
+        local outer_sender
         if colon_pos then
             sender_name = content:sub(1, colon_pos - 1)
+            outer_sender = sender_name
             text = content:sub(colon_pos + 2)
         else
             sender_name = nil
@@ -856,6 +858,20 @@ function channels.init()
             hop_count = pkt.hop_count or 0,
             is_self = is_self,
         }
+
+        -- Channel spam rules (Settings > Radio > Spam filter): drop, or
+        -- keep marked while "show blocked" is on. Both the relay sender
+        -- and a room server's inner sender are checked.
+        local spam = require("services.spam_filter")
+        local senders = { outer_sender }
+        if sender_name ~= outer_sender then senders[#senders + 1] = sender_name end
+        if spam.check_channel(target_name, senders, text) then
+            if not spam.show_blocked() then return end
+            msg.blocked = true
+            store_message(target_name, msg)
+            ez.bus.post("channel/message", msg)
+            return
+        end
 
         if require("services.live_location").receive(text, { channel = target_name, name = sender_name }) then return end
 

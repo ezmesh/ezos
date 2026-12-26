@@ -36,6 +36,7 @@
 #include "../mesh/companion_proto.h"
 #include "../mesh/datagram.h"
 #include "../mesh/meshcore.h"
+#include "../mesh/spam_filter.h"
 #include "../util/ez_crypto.h"
 #include "admin.h"
 #include "dm_crypto.h"
@@ -248,6 +249,20 @@ void setChannelHash(Channel& c) {
     c.hash = digest[0];
 }
 
+// Hand every channel key to the spam filter, so the relay can read the
+// sender of a GRP_TXT and apply the sender-name rules (spam_filter.h).
+void syncSpamKeys() {
+    spam::ChanKey keys[kMaxChannels];
+    size_t n = 0;
+    for (uint8_t i = 0; i < kMaxChannels; i++) {
+        if (!g_channels[i].used) continue;
+        keys[n].hash = g_channels[i].hash;
+        memcpy(keys[n].key, g_channels[i].secret, 16);
+        n++;
+    }
+    spam::instance().setChanKeys(keys, n);
+}
+
 void loadChannels() {
     Preferences prefs;
     bool open = prefs.begin("ezhome", true);
@@ -270,6 +285,7 @@ void loadChannels() {
         if (c.used) setChannelHash(c);
     }
     if (open) prefs.end();
+    syncSpamKeys();
 }
 
 bool isPublicChannel(const Channel& c) { return memcmp(c.secret, kPublicPsk, 16) == 0; }
@@ -284,6 +300,7 @@ bool saveChannel(uint8_t idx) {
     memcpy(blob + 32, g_channels[idx].secret, 16);
     bool ok = prefs.putBytes(key, blob, sizeof(blob)) == sizeof(blob);
     prefs.end();
+    syncSpamKeys();
     return ok;
 }
 
@@ -707,6 +724,8 @@ bool onPath(const ParsedPacket& in) {
     return true;
 }
 
+uint32_t g_nameHidden = 0;
+
 void onGroupText(const ParsedPacket& in) {
     if (in.payloadLen < 1 + 2 + 16) return;
     for (uint8_t idx = 0; idx < kMaxChannels; idx++) {
@@ -719,6 +738,16 @@ void onGroupText(const ParsedPacket& in) {
         if (len <= 5) continue;
         plain[len] = 0;
         size_t textLen = strnlen((const char*)plain + 5, len - 5);
+        // Channel spam rules (sender name / text): not shown to the
+        // companion app, not logged to the hub. The relay drop happens in
+        // the spam filter itself.
+        const char *sender, *body;
+        size_t senderLen, bodyLen;
+        if (spam::channelParts(plain, len, sender, senderLen, body, bodyLen) &&
+            spam::instance().chanRuleHit(sender, senderLen, body, bodyLen)) {
+            g_nameHidden++;
+            return;
+        }
         bool flood = in.routeType == RouteType::FLOOD || in.routeType == RouteType::TRANSPORT_FLOOD;
         uint8_t f[kMaxFrame];
         size_t i = encodeChannelMsg((int8_t)(in.snr * 4), idx,
@@ -1082,6 +1111,8 @@ void feedByte(uint8_t b) {
 }
 
 }  // namespace
+
+uint32_t nameHiddenCount() { return g_nameHidden; }
 
 void begin(MeshCore* mesh) {
     g_mesh = mesh;

@@ -1,5 +1,7 @@
 #include "lan_link.h"
 
+#include "../mesh/spam_filter.h"
+
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -239,6 +241,9 @@ void onRfHeard(const uint8_t* raw, size_t len, const MeshPacket& pkt, const RxMe
         // and a full path can't take another hop.
         if (pkt.getPayloadType() == PayloadType::RAW_CUSTOM) return;
         if (pkt.pathLen + pkt.pathHashSize > MAX_PATH_SIZE) return;
+        // Channel messages whose sender matches a spam name rule are not
+        // repeated here, so peers need not repeat them either.
+        if (spam::instance().nameRuleHit(pkt) >= 0) return;
         for (auto& p : g_peers) {
             if (p.used && live(p, now)) sendPacketTo(p, raw, len, meta.rssi, meta.snr, 0);
         }

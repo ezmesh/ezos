@@ -6,6 +6,7 @@
 
 #include "../mesh/spam_filter.h"
 #include "admin.h"
+#include "companion.h"
 #include "mailbox.h"
 
 namespace homespam {
@@ -125,6 +126,7 @@ String statusText() {
     s += " src=" + String(c.srcBurst) + "/" + String(c.srcPerMin) + "m";
     s += " block=" + String((unsigned)f.count(false)) + " allow=" + String((unsigned)f.count(true));
     s += " trusted=" + String((unsigned)f.trustedCount());
+    s += " names=" + String((unsigned)f.names().count()) + " texts=" + String((unsigned)f.texts().count()) + " hidden=" + String(companion::nameHiddenCount());
     s += " checked=" + String(k.checked);
     for (size_t i = 1; i < (size_t)spam::Verdict::Count; i++) {
         s += ' ';
@@ -148,6 +150,45 @@ bool handleCommand(const String& cmd, const char* args, bool owner, String& repl
 
     if (cmd == "spam" && (sub.length() == 0 || sub == "status")) { reply = statusText(); return true; }
     if (cmd == "spam" && sub == "list") { reply = listText(); return true; }
+    if (cmd == "spam" && (sub == "name" || sub == "text")) {
+        const bool isName = sub == "name";
+        int sp4 = rest.indexOf(' ');
+        String op = sp4 < 0 ? rest : rest.substring(0, sp4);
+        String rule = sp4 < 0 ? String() : rest.substring(sp4 + 1);
+        rule.trim();
+        spam::RuleList& nr = isName ? f.names() : f.texts();
+        if (op == "list" || op.length() == 0) {
+            String r;
+            for (size_t i = 0; i < nr.count(); i++) {
+                if (r.length()) r += ", ";
+                r += nr.at(i);
+            }
+            reply = r.length() ? r : String(isName ? "no name rules" : "no text rules");
+            return true;
+        }
+        if (!owner) { reply = "owner only"; ok = false; return true; }
+        if (op == "add") {
+            if (!nr.valid(rule.c_str(), rule.length())) {
+                reply = isName ? "usage: spam name add <name | prefix#> (1-24 ASCII, # = digits)"
+                               : "usage: spam text add <phrase> (2-32 ASCII, * = any, \"word\" = whole word)";
+                ok = false;
+                return true;
+            }
+            if (!nr.add(rule.c_str(), rule.length())) { reply = sub + " list full (32)"; ok = false; return true; }
+            ok = save();
+            reply = ok ? sub + " rule added: " + rule : String("not saved (NVS)");
+            return true;
+        }
+        if (op == "del") {
+            if (!nr.remove(rule.c_str(), rule.length())) { reply = "no such " + sub + " rule"; ok = false; return true; }
+            ok = save();
+            reply = ok ? sub + " rule removed: " + rule : String("not saved (NVS)");
+            return true;
+        }
+        reply = "usage: spam " + sub + " list|add|del <rule>";
+        ok = false;
+        return true;
+    }
     if (!owner) { reply = "owner only"; ok = false; return true; }
 
     auto done = [&](const String& r) {
@@ -227,7 +268,7 @@ bool handleCommand(const String& cmd, const char* args, bool owner, String& repl
         return true;
     }
     if (sub == "reset") { f.resetCounters(); reply = "counters reset"; return true; }
-    reply = "usage: spam [status|list|mode|chan|advert|src|malformed|reset]";
+    reply = "usage: spam [status|list|name|text|mode|chan|advert|src|malformed|reset]";
     ok = false;
     return true;
 }

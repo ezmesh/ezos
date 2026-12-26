@@ -374,8 +374,8 @@ function Radio:build(state)
     end
 
     content[#content + 1] = ui.list_item({
-        title = "Relay spam filter...",
-        subtitle = "Block/allow lists and rate limits while repeating",
+        title = "Spam filter...",
+        subtitle = "Channel sender/text rules, relay lists and limits",
         on_press = function() require("screens.settings.spam_settings").open() end,
     })
 
