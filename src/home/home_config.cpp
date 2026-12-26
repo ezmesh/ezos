@@ -21,6 +21,7 @@
 #include "mailbox.h"
 #include "mesh_link.h"
 #include "spam_admin.h"
+#include "loc_proto.h"
 
 namespace homecfg {
 namespace {
@@ -312,6 +313,8 @@ void printHelp() {
     Serial.println("  floodmax [a u ad]    flood hop limits all/unscoped/advert (saved, 64 64 8)");
     Serial.println("  af [f]               airtime factor, duty = 1/(1+af) (saved, default 9 = 10%)");
     Serial.println("  loopdetect [mode]    off|minimal|moderate|strict (saved, default minimal)");
+    Serial.println("  loc                  advertised position (rounded to 2 decimals)");
+    Serial.println("  loc clear | loc <lat> <lon>  clear / set it, then one zero-hop advert");
     Serial.println("  region               list flood regions and the default scope");
     Serial.println("  region put|remove <name>   add / delete a region (saved)");
     Serial.println("  region allowf|denyf <name|*>  allow / deny flood forwarding (saved)");
@@ -540,6 +543,12 @@ void handleLine(char* line) {
     else if (cmd == "rfmute") cmdOnOff(args, "rfmute", setRfMute);
     else if (cmd == "repeat") cmdOnOff(args, "repeat", setRepeat);
     else if (cmd == "region") cmdRegion(args);
+    else if (cmd == "loc") {
+        String reply;
+        bool ok = true;
+        locCommand(args, true, reply, ok);  // the UART acts as the owner
+        Serial.printf("%s %s\n", ok ? "ok" : "err", reply.c_str());
+    }
     else if (cmd == "pathhash") cmdPathHash(args);
     else if (cmd == "txdelay") cmdDelay(args, false);
     else if (cmd == "dtxdelay") cmdDelay(args, true);
@@ -624,6 +633,68 @@ void pollWifi() {
 }
 
 }  // namespace
+
+// `loc` command: show, set or clear the position advertised in ADVERTs
+// (NVS "lua_storage" adv_home_lat / adv_home_lon, decimal-e6 strings,
+// read by readBroadcastHome() in meshcore.cpp). Shared by the UART and
+// the admin channel; reading is open, changes need the owner. Replies
+// show the position rounded to 2 decimals, never full precision. After
+// a change one zero-hop ADVERT goes out so neighbours update.
+bool locCommand(const char* args, bool owner, String& reply, bool& ok) {
+    ok = true;
+    String a1, a2, extra;
+    const char* rest = nextToken(args ? args : "", a1);
+    rest = nextToken(rest, a2);
+    nextToken(rest, extra);
+    if (a1.length() == 0) {
+        Preferences prefs;
+        String la, lo;
+        if (prefs.begin("lua_storage", true)) {
+            la = prefs.getString("adv_home_lat", "");
+            lo = prefs.getString("adv_home_lon", "");
+            prefs.end();
+        }
+        int32_t lat = 0, lon = 0;
+        if (!homeloc::parseStoredE6(la.c_str(), 90, lat) || !homeloc::parseStoredE6(lo.c_str(), 180, lon)) {
+            reply = "loc none";
+            return true;
+        }
+        char b1[16], b2[16];
+        homeloc::format2(lat, b1, sizeof b1);
+        homeloc::format2(lon, b2, sizeof b2);
+        reply = String("loc ") + b1 + " " + b2 + " (rounded)";
+        return true;
+    }
+    if (!owner) { reply = "owner only"; ok = false; return true; }
+    Preferences prefs;
+    if (a1 == "clear" && a2.length() == 0) {
+        if (!prefs.begin("lua_storage", false)) { reply = "NVS failure"; ok = false; return true; }
+        prefs.remove("adv_home_lat");
+        prefs.remove("adv_home_lon");
+        ok = !prefs.isKey("adv_home_lat") && !prefs.isKey("adv_home_lon");
+        prefs.end();
+        reply = ok ? "loc none" : "NVS failure";
+    } else {
+        int32_t lat = 0, lon = 0;
+        if (extra.length() || !homeloc::parseCoord(a1.c_str(), 90, lat) ||
+                !homeloc::parseCoord(a2.c_str(), 180, lon)) {
+            reply = "usage: loc | loc clear | loc <lat> <lon> (decimal degrees, max 6 decimals)";
+            ok = false;
+            return true;
+        }
+        if (!prefs.begin("lua_storage", false)) { reply = "NVS failure"; ok = false; return true; }
+        String ls(lat), ns(lon);
+        ok = prefs.putString("adv_home_lat", ls) == ls.length() &&
+             prefs.putString("adv_home_lon", ns) == ns.length();
+        prefs.end();
+        char b1[16], b2[16];
+        homeloc::format2(lat, b1, sizeof b1);
+        homeloc::format2(lon, b2, sizeof b2);
+        reply = ok ? String("loc ") + b1 + " " + b2 + " (rounded)" : String("NVS failure");
+    }
+    if (ok && g_mesh) g_mesh->sendAnnounce(false);  // zero-hop, not a flood
+    return true;
+}
 
 // Upstream CommonCLI region subset (put, remove, allowf, denyf, default)
 // plus the log-only watch list (lan_log.h). Shared by the UART and the

@@ -3134,6 +3134,11 @@ admin-only). Collected mailbox ids are remembered (128) so a packet
 shared by linked nodes is injected once but acked on each. Bus
 `home_node/changed`; `get_nodes()`, `get_node(pub_hex?)` and the
 `target` argument (record, pub hex or nil = first / all) select nodes.
+`loc` (UART and admin; owner for changes, `src/home/loc_proto.h`)
+shows the advertised position rounded to 2 decimals, `loc clear`
+removes NVS `lua_storage` `adv_home_lat` / `adv_home_lon` (the keys
+`readBroadcastHome()` reads), `loc <lat> <lon>` sets them (max 6
+decimals, range-checked); each change sends one zero-hop ADVERT.
 Companion SELF_INFO now reports adv_type 2 while repeating; radio_sf /
 radio_cr are the configured values (defaults SF7, CR 5 = 4/5, the
 MeshCore NL preset). `status` also prints the radio settings, path hash

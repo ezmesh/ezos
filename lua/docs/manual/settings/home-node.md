@@ -230,3 +230,21 @@ with `tools/home/ezhome.py cmd --host <ip> region`:
 Logged messages and heard nodes carry the route, the transport code
 and the region it matches: a name, `none` (unscoped) or `unknown`. The
 statistics count floods as unscoped, known region or unknown code.
+
+## Advertised position
+
+A home node can put a position in its adverts, so other nodes show it
+on their map. By default it sends none. The `loc` command works on the
+serial port and as an admin command, for example
+`tools/home/ezhome.py cmd --host <ip> loc`:
+
+- `loc` shows `loc none`, or the advertised position rounded to two
+  decimals. Any admin may read it.
+- `loc clear` stops advertising a position.
+- `loc <lat> <lon>` sets it in decimal degrees, up to 6 decimals. The
+  node advertises exactly the digits you type, so `loc 52.34 4.97`
+  shares a position to about 1 km.
+
+Changes need the owner. After a change the node sends one advert to
+its direct neighbours so they pick it up; nodes further away see it
+with the next regular advert.
