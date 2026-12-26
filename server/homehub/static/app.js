@@ -53,11 +53,38 @@ function when(t) {
   return d.toDateString() === now.toDateString() ? hm : d.toISOString().slice(0, 10) + " " + hm;
 }
 
+// Region scope tag of a packet (src/home/scope_tag.h): a region name,
+// "none" (unscoped flood / direct) or "unknown" (transport code that no
+// region the home node knows produces). null = not tagged (older
+// firmware or a node-table pull).
+const SCOPE_CLASS = (sc) => (sc === null || sc === undefined ? "untagged" : sc === "none" || sc === "unknown" ? sc : "scoped");
+function scopeText(sc, route, tcode) {
+  if (sc === null || sc === undefined) return "-";
+  const r = route === "direct" || route === "transport_direct" ? " direct" : "";
+  if (sc === "none") return "unscoped" + r;
+  if (sc === "unknown") return `? ${(tcode || 0).toString(16).padStart(4, "0")}${r}`;
+  return sc + r;
+}
+function scopeEl(tag, sc, route, tcode) {
+  const c = SCOPE_CLASS(sc);
+  return el(tag, { class: c === "scoped" ? "acc" : c === "unknown" ? "amber" : "meta",
+    title: sc === null || sc === undefined ? "not tagged" : `${route || "?"}, transport code ${tcode || 0}` }, scopeText(sc, route, tcode));
+}
+const SCOPE_FILTERS = [["all", "any scope"], ["scoped", "scoped (known region)"], ["unknown", "scoped (unknown)"],
+  ["none", "unscoped"], ["untagged", "not tagged"]];
+function scopeFilter(onchange) {
+  return el("select", { "aria-label": "Scope filter", onchange: (e) => { S.scopeF = e.target.value; onchange(); } },
+    SCOPE_FILTERS.map(([v, l]) => el("option", { value: v, selected: (S.scopeF || "all") === v }, l)));
+}
+// True when any observer's last scope of node n passes the filter.
+const scopeMatch = (sides) => (S.scopeF || "all") === "all" || sides.some((s) => s && SCOPE_CLASS(s.scope) === S.scopeF);
+
 // Which home nodes heard a message, each with its own signal.
 function seenText(m) {
   const seen = m.seen || [];
   return el("span", { class: "chips" }, seen.map((s) => el("span", { class: "chip" },
-    s.rssi === null || s.rssi === undefined ? s.node : `${s.node} ${s.rssi}dBm ${(+s.snr).toFixed(1)}dB ${s.hops}h`)));
+    (s.rssi === null || s.rssi === undefined ? s.node : `${s.node} ${s.rssi}dBm ${(+s.snr).toFixed(1)}dB ${s.hops}h`) +
+    (s.scope ? ` ${scopeText(s.scope, s.route, s.tcode)}` : ""))));
 }
 
 const ROLES = { 0: "?", 1: "client", 2: "repeater", 3: "room", 4: "sensor", 5: "gateway" };
@@ -371,16 +398,23 @@ async function renderMesh(main, sel) {
     [1, 7, 30, 365].map((d) => el("option", { value: d, selected: (S.days || 7) === d }, `${d} day${d > 1 ? "s" : ""}`)));
   const t = el("table", { class: "grid-t" },
     el("thead", {}, el("tr", {}, el("th", {}, "Node"), el("th", {}, "Role"), ...obs.map((o) => el("th", {}, o)),
-      el("th", {}, "Last heard"))));
+      el("th", {}, "Scope"), el("th", {}, "Last heard"))));
   const tb = el("tbody");
-  for (const n of j.nodes) {
+  const shown = j.nodes.filter((n) => scopeMatch(n.seen));
+  for (const n of shown) {
     const by = Object.fromEntries(n.seen.map((s) => [s.observer, s]));
+    // Last pushed scope per home node; one cell when they agree.
+    const tags = [...new Map(n.seen.filter((s) => s.scope).map((s) => [scopeText(s.scope, s.route, s.tcode), s])).values()];
     tb.append(el("tr", {}, el("td", {}, nodeLink(n)), el("td", { class: "meta" }, ROLES[n.role] || "?"),
-      ...obs.map((o) => sigCell(by[o])), el("td", { class: "meta" }, ago(n.last_seen))));
+      ...obs.map((o) => sigCell(by[o])),
+      tags.length ? el("td", {}, ...tags.map((s, i) => [i ? el("span", { class: "meta" }, " / ") : null, scopeEl("span", s.scope, s.route, s.tcode)]).flat())
+        : el("td", { class: "meta" }, "-"),
+      el("td", { class: "meta" }, ago(n.last_seen))));
   }
   t.append(tb);
-  main.append(el("div", { class: "toolbar" }, el("span", { class: "meta" }, `${j.nodes.length} nodes heard in`), days),
-    el("div", { class: "scroll" }, j.nodes.length ? t : el("div", { class: "empty" }, "No heard nodes in this window.")));
+  main.append(el("div", { class: "toolbar" }, el("span", { class: "meta" }, `${shown.length} of ${j.nodes.length} nodes heard in`), days,
+    scopeFilter(renderMain)),
+    el("div", { class: "scroll" }, shown.length ? t : el("div", { class: "empty" }, "No heard nodes in this window.")));
 }
 
 async function renderMeshNode(main, key) {
@@ -402,20 +436,34 @@ async function renderMeshNode(main, key) {
         el("dt", {}, "Best signal"), el("dd", { class: "acc" }, `${dbm(s.best_rssi)} ${db(s.best_snr)}`),
         el("dt", {}, "Hops"), el("dd", {}, String(s.hops ?? "-")),
         el("dt", {}, "Path"), el("dd", {}, pathText(s.path, s.path_hash_size)),
+        el("dt", {}, "Last scope"), scopeEl("dd", s.scope, s.route, s.tcode),
         el("dt", {}, "Source"), el("dd", { class: "meta" }, s.source === "pull" ? "node table (pull)" : "push"))));
   }
   const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
-    ["When", "Home", "RSSI", "SNR", "Noise", "Margin", "Hops", "Path", "Via"].map((h) => el("th", {}, h)))));
+    ["When", "Home", "RSSI", "SNR", "Noise", "Margin", "Hops", "Scope", "Path", "Via"].map((h) => el("th", {}, h)))));
   const tb = el("tbody");
   for (const h of n.history) {
     tb.append(el("tr", {}, el("td", { class: "meta" }, when(h.received)), el("td", {}, h.observer),
       el("td", {}, dbm(h.rssi)), el("td", {}, db(h.snr)), el("td", { class: "meta" }, dbm(h.noise)),
       el("td", { class: h.margin !== null && h.margin !== undefined && h.margin < 6 ? "amber" : "" }, db(h.margin)),
-      el("td", {}, String(h.hops ?? "-")),
+      el("td", {}, String(h.hops ?? "-")), scopeEl("td", h.scope, h.route, h.tcode),
       el("td", {}, pathText(h.path, 1)), el("td", { class: "meta" }, h.via_lan ? "LAN" : h.source)));
   }
   t.append(tb);
+  const sct = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
+    ["Home", "Scope", "Route", "ADVERTs", "Hops", "Last"].map((h) => el("th", {}, h)))));
+  const scb = el("tbody");
+  for (const r of n.scopes || []) {
+    const sc = r.scope === "untagged" ? null : r.scope;
+    scb.append(el("tr", {}, el("td", {}, r.observer), scopeEl("td", sc, r.route, 0),
+      el("td", { class: "meta" }, r.route || "-"), el("td", {}, String(r.n)),
+      el("td", { class: "meta" }, r.min_hops === r.max_hops ? String(r.min_hops ?? "-") : `${r.min_hops}..${r.max_hops}`),
+      el("td", { class: "meta" }, ago(r.last))));
+  }
+  sct.append(scb);
   main.append(el("div", { class: "scroll" }, el("div", { class: "card box" }, head), cards,
+    panel("REGION SCOPE", (n.scopes || []).length ? sct : el("div", { class: "empty small" }, "No pushed ADVERTs."),
+      el("div", { class: "meta" }, "Pushed ADVERTs per home node by region scope. \"? xxxx\" is a transport code no region on the home node matches (add it with `region watch <name>`).")),
     await signalPanel(key), el("div", { class: "section" }, "HISTORY"), t));
 }
 
@@ -428,19 +476,21 @@ async function renderDiff(main, obs) {
   const col = (title, rows, fn) => el("div", { class: "card box col" },
     el("div", { class: "section" }, `${title} (${rows.length})`),
     rows.length ? rows.map(fn) : el("div", { class: "empty small" }, "none"));
+  const sc = (s) => (s.scope ? ` ${scopeText(s.scope, s.route, s.tcode)}` : "");
   const one = (side) => (r) => el("div", { class: "drow" }, nodeLink(r),
-    el("span", { class: "meta" }, `${dbm(r[side].best_rssi)} ${r[side].hops ?? "-"}h ${ago(r[side].last_seen)}`));
+    el("span", { class: "meta" }, `${dbm(r[side].best_rssi)} ${r[side].hops ?? "-"}h ${ago(r[side].last_seen)}${sc(r[side])}`));
   const both = (r) => {
     const better = r.delta === null ? "" : r.delta > 0 ? d.a : r.delta < 0 ? d.b : "equal";
     return el("div", { class: "drow" }, nodeLink(r),
-      el("span", { class: "meta" }, `${d.a} ${dbm(r.a_side.best_rssi)} | ${d.b} ${dbm(r.b_side.best_rssi)}`),
+      el("span", { class: "meta" }, `${d.a} ${dbm(r.a_side.best_rssi)}${sc(r.a_side)} | ${d.b} ${dbm(r.b_side.best_rssi)}${sc(r.b_side)}`),
       r.delta === null ? null : el("span", { class: r.delta === 0 ? "meta" : "small acc" },
         r.delta === 0 ? " equal" : ` ${better} +${Math.abs(r.delta)}dB`));
   };
+  const f = (rows) => rows.filter((r) => scopeMatch([r.a_side, r.b_side]));
   main.append(el("div", { class: "toolbar" }, pick(S.diffA, (v) => { S.diffA = v; }), el("span", { class: "meta" }, "vs"),
-    pick(S.diffB, (v) => { S.diffB = v; })),
-  el("div", { class: "diff scroll" }, col("Only " + d.a, d.only_a, one("a_side")),
-    col("Both", d.both, both), col("Only " + d.b, d.only_b, one("b_side"))));
+    pick(S.diffB, (v) => { S.diffB = v; }), scopeFilter(renderMain)),
+  el("div", { class: "diff scroll" }, col("Only " + d.a, f(d.only_a), one("a_side")),
+    col("Both", f(d.both), both), col("Only " + d.b, f(d.only_b), one("b_side"))));
 }
 
 // Map of the nodes with a usable position. OpenStreetMap raster tiles
@@ -847,6 +897,7 @@ async function renderStatsList(list) {
   list.append(rowBtn({ stats: "overview" }, "Overview", "duty cycle, packet mix, nodes per day"));
   list.append(rowBtn({ stats: "traffic" }, "Traffic", "messages per channel, busy hours"));
   list.append(rowBtn({ stats: "talkers" }, "Chattiness", "top talkers, frequent ADVERTs"));
+  list.append(rowBtn({ stats: "scope" }, "Region scope", "scoped vs unscoped, far nodes"));
   list.append(el("div", { class: "section" }, "NOISE FLOOR"));
   for (const n of S.nodes) list.append(rowBtn({ stats: "home", node: n.name }, n.name, "noise, rx/tx, airtime"));
 }
@@ -863,6 +914,7 @@ async function renderStats(main, sel) {
   main.append(tb, body);
   if (sel.stats === "traffic") return statsTraffic(body, j);
   if (sel.stats === "talkers") return statsTalkers(body, j);
+  if (sel.stats === "scope") return statsScope(body, j);
   return statsOverview(body, j);
 }
 
@@ -963,6 +1015,72 @@ function statsTalkers(body, j) {
   for (const r of j.talkers) tbb.append(el("tr", {}, el("td", {}, r.sender), el("td", {}, String(r.n))));
   tt.append(tbb);
   body.append(panel(`TOP TALKERS (${j.days.length} DAYS)`, j.talkers.length ? tt : el("div", { class: "empty small" }, "No messages logged.")));
+}
+
+// Share bar: one segment per [label, count, colour], widths by share.
+function shareBar(parts) {
+  const tot = parts.reduce((a, p) => a + p[1], 0);
+  const bar = el("div", { class: "share" });
+  for (const [label, n, color] of parts) {
+    if (!n) continue;
+    const seg = el("span", { title: `${label} ${n}` });
+    seg.style.width = (100 * n / tot).toFixed(2) + "%";
+    seg.style.background = color;
+    bar.append(seg);
+  }
+  return tot ? bar : el("div", { class: "empty small" }, "no data");
+}
+const share = (n, tot) => (tot ? `${n} (${(100 * n / tot).toFixed(0)}%)` : String(n));
+
+function statsScope(body, j) {
+  $("title").textContent = "Region scope";
+  const s = j.scope, col = SERIES();
+  const parts = (b) => [["unscoped", b.none, cssVar("--muted")], ["known region", b.known, col[0]], ["unknown code", b.unknown, cssVar("--amber")]];
+  const cards = el("div", { class: "cards" });
+  for (const f of s.floods) {
+    const tot = f.none + f.known + f.unknown;
+    cards.append(el("div", { class: "card box" }, el("div", { class: "section" }, f.node.toUpperCase()),
+      shareBar(parts(f)),
+      el("dl", { class: "kv" },
+        el("dt", {}, "Unscoped"), el("dd", {}, share(f.none, tot)),
+        el("dt", {}, "Known region"), el("dd", { class: "acc" }, share(f.known, tot)),
+        el("dt", {}, "Unknown code"), el("dd", { class: "amber" }, share(f.unknown, tot)))));
+  }
+  body.append(panel("FLOODS HEARD BY SCOPE", legend(parts({}).map((p) => [p[0], p[2]])),
+    s.floods.some((f) => f.none + f.known + f.unknown) ? cards : el("div", { class: "empty small" }, "No tagged stats yet (needs `log stats on` and firmware with region tagging)."),
+    el("div", { class: "meta" }, "RF floods first heard per home node, from the 5-minute stats.")));
+
+  const g = s.groups;
+  const gt = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
+    ["ADVERTs from", "", "Unscoped", "Known", "Unknown", "Regions", "Not tagged"].map((h) => el("th", {}, h)))));
+  const gb = el("tbody");
+  for (const [k, label] of [["far_km", `> ${s.far_km_limit} km`], ["far_hops", `>= ${s.far_hops_limit} hops`], ["near", "near, fewer hops"], ["all", "all nodes"]]) {
+    const b = g[k], tot = b.none + b.known + b.unknown;
+    const bar = shareBar(parts(b)); bar.classList.add("narrow");
+    gb.append(el("tr", {}, el("td", {}, label), el("td", {}, bar), el("td", {}, share(b.none, tot)),
+      el("td", { class: "acc" }, share(b.known, tot)), el("td", { class: "amber" }, share(b.unknown, tot)),
+      el("td", { class: "meta" }, Object.entries(b.regions).map(([r, n]) => `${r} ${n}`).join(", ") || "-"),
+      el("td", { class: "meta" }, String(b.untagged))));
+  }
+  gt.append(gb);
+  const homes = Object.keys(s.homes);
+  body.append(panel("FAR AWAY OR MANY HOPS", gt,
+    el("div", { class: "meta" }, homes.length
+      ? `Distance from the nearest home node (${homes.join(", ")}). Counts pushed ADVERT observations, not nodes; LAN copies are left out.`
+      : "No home node position (set lat / lon in its homehub.ini section, or let it advertise one): only the hop rule applies.")));
+
+  const nt = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
+    ["Node", "Role", "Km", "Max hops", "Last scope", "Unscoped", "Known", "Unknown"].map((h) => el("th", {}, h)))));
+  const nb = el("tbody");
+  for (const n of s.nodes) {
+    nb.append(el("tr", {}, el("td", {}, nodeLink({ key: n.key, name: n.name })), el("td", { class: "meta" }, ROLES[n.role] || "?"),
+      el("td", {}, n.km === null ? "-" : String(Math.round(n.km))), el("td", {}, String(n.max_hops)),
+      scopeEl("td", n.last_scope, null, 0), el("td", {}, String(n.none)), el("td", { class: "acc" }, String(n.known)),
+      el("td", { class: "amber" }, String(n.unknown))));
+  }
+  nb.childElementCount || nb.append(el("tr", {}, el("td", { class: "meta", colspan: 8 }, "No far nodes in this window.")));
+  nt.append(nb);
+  body.append(panel(`FAR NODES (${s.nodes.length} of ${s.far_nodes})`, nt));
 }
 
 // Noise floor and traffic of one home node (Stats tab and the Homes view).
