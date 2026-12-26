@@ -1,6 +1,7 @@
 # Radio monitor
 
-Open Diagnostics > Radio monitor for passive LoRa diagnostics. It sends nothing
+Open Diagnostics > Radio monitor (shown with Settings > Developer mode on)
+for passive LoRa diagnostics. It sends nothing
 and does not change radio preferences. Backspace exits.
 
 The airtime graph covers 60 minute buckets, oldest on the left, with the

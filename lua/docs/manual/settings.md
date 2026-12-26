@@ -27,8 +27,17 @@ rows are grouped under four labels:
 - DEVICE: Display, Sound, Notification settings, Power, Time,
   Keyboard, Accessibility, Map settings, Storage.
 - PRIVACY AND SECURITY: Privacy, Screen lock, Identity passphrase.
-- SYSTEM: Apps, Firmware, What's new, Repeat onboarding, About and,
-  last, Power off.
+- SYSTEM: Apps, Firmware, Rollback firmware, Developer mode, What's
+  new, Repeat onboarding, About and, last, Power off.
+
+Developer mode (off by default) shows two extra menu tabs after
+Settings: DIAG (Diagnostics: radio, Wi-Fi, touch and log tools) and
+DEV (Dev OTA, widget kitchen sink, prefs editor). Select the row to
+switch it on or off; the row shows On or Off and the tabs appear or
+disappear at once.
+
+Rollback firmware marks the running firmware bad and restarts into
+the previous one. Use it if an update leaves the device unusable.
 
 Each section persists its values under `ez.storage.set_pref`, so
 changes survive reboots.

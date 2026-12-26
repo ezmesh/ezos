@@ -1,7 +1,8 @@
 # Diagnostics
 
-The Diagnostics tab of the menu holds tools for checking the radio,
-Wi-Fi, the touchscreen and the display. Most of them only listen.
+The Diagnostics tab of the menu (DIAG) holds tools for checking the
+radio, Wi-Fi and the touchscreen. Most of them only listen. The tab
+is hidden until you switch on Settings > Developer mode.
 Backspace leaves each tool.
 
 Radio monitor has its own page. Coverage walk is in the Maps page.
@@ -95,6 +96,8 @@ controller's ID. Use it to check that the touchscreen works and that
 taps land where your finger is.
 
 ## Pixel fix
+
+Pixel fix is in the Tools tab, so it is there without Developer mode.
 
 Warning: Pixel fix fills the screen with fast-changing colours and
 patterns. Do not use it if flashing images affect you.
