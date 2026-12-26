@@ -90,19 +90,21 @@ function Weather:build(state)
             local parts = {}
             if cur.wind then parts[#parts + 1] = "Wind " .. cur.wind .. " km/h" end
             if cur.precip then parts[#parts + 1] = string.format("Rain %.1f mm", cur.precip) end
-            if #parts > 0 then rows[#rows + 1] = ui.paragraph(table.concat(parts, "  "), { wrap = false }) end
+            if #parts > 0 then rows[#rows + 1] = ui.paragraph(table.concat(parts, "  "), { wrap = false, font = "mono" }) end
         else
             rows[#rows + 1] = ui.paragraph("Forecast has expired", { color = "AMBER", wrap = false })
         end
         rows[#rows + 1] = ui.paragraph(string.format("Area %.1f, %.1f | %s",
-            wx.lat, wx.lon, age_text(wx.fetched)), { color = "MUTED", wrap = false })
+            wx.lat, wx.lon, age_text(wx.fetched)), { color = "MUTED", wrap = false, font = "mono" })
         actions()
         for i = first + 1, #wx.hours do
             local h = wx.hours[i]
             local rain = (h.precip and h.precip > 0) and string.format("  %.1fmm", h.precip) or ""
+            -- Hourly rows are a table: mono keeps the time and temperature
+            -- columns aligned from row to row.
             rows[#rows + 1] = ui.paragraph(string.format("%s  %4s  %s%s",
                 hour_label(h.time), h.temp and temp_text(h.temp) or "", feeds.wmo_label(h.code), rain),
-                { wrap = false })
+                { wrap = false, font = "mono" })
         end
     end
     return ui.vbox({ gap = 0, bg = "BG" }, {

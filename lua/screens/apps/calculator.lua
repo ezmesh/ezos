@@ -59,9 +59,11 @@ end
 -- fonts already move one rung up under Large text, but ark16 stays ark16
 -- and ark12 only reaches ark16, so the digits barely grew (issue #585).
 -- Large and Extra large switch to the Spleen 12x24 / 16x32 faces
--- ("medium" / "large"), which ignore the text step, instead.
+-- ("medium" / "large"), which ignore the text step, instead. Every size
+-- uses Spleen mono faces so digits line up between the expression and
+-- the result (issue #513: numbers in mono, labels in the word font).
 local BIG_FONTS = {
-    normal = { main = { 'ark16', 'bold' }, key = { 'ark12', 'bold' } },
+    normal = { main = { 'medium' },        key = { 'small' } },
     large  = { main = { 'medium' },        key = { 'medium' } },
     xlarge = { main = { 'large' },         key = { 'medium' } },
 }
@@ -75,7 +77,7 @@ end
 -- entry or result large below it, both right-aligned.
 node.register('calculator_display', {
     measure = function(n, max_w)
-        theme.set_font('ark10')
+        theme.set_font('mono')
         local small = theme.font_height()
         set_big_font('main')
         return max_w, small + theme.font_height() + 14
@@ -83,7 +85,7 @@ node.register('calculator_display', {
     draw = function(n, d, x, y, w, h)
         dl.ring(d, x, y, w, h, 2, dl.c('LINE'), dl.c('S1'), 1)
         local pad = 6
-        theme.set_font('ark10')
+        theme.set_font('mono')
         local small_h = theme.font_height()
         local top = fit_left(n.top or '', w - 2 * pad)
         d.draw_text(x + w - pad - theme.text_width(top), y + 5, top,
@@ -212,7 +214,7 @@ end
 -- text size.
 local function pick_grid_cols()
     if theme.size_class() == 'normal' then return COLS end
-    theme.set_font('ark10')
+    theme.set_font('mono')
     local small = theme.font_height()
     set_big_font('main')
     local display_h = small + theme.font_height() + 14
