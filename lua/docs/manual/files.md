@@ -43,10 +43,12 @@ Press M on a file (or Alt+M, then File actions...) to see:
   other storage under the same name.
 - Transfer -- sends the file to a contact over the mesh. Greyed out
   when you have no contacts.
-- Delete -- removes the file at once. It does not ask first.
+- Delete -- asks first in a sheet at the bottom of the screen. Press
+  Delete to remove the file, or Back to keep it.
 
-Press M on a folder for Open, Rename and Delete. A folder must be empty
-before you can delete it.
+Press M on a folder for Open, Rename and Delete. Delete asks
+first, like it does for files. A folder must be empty before you can
+delete it; if it is not, a "Delete failed" message appears.
 
 ## Folder actions
 
