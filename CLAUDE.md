@@ -441,6 +441,15 @@ spawn(fn)                -- run function in coroutine
 ### Settings persistence
 
 `ez.storage.set_pref(key, value)` / `ez.storage.get_pref(key, default)`.
+
+### Developer mode
+
+Pref `dev_mode` (`"0"` default / `"1"`), toggled by the Developer mode
+row in the menu's Settings tab (SYSTEM section). While off,
+`lua/screens/menu.lua` hides the DIAG and DEV tabs (`DEV_TABS`); they
+sit after SETTINGS so hiding them never shifts a visible tab's index.
+Anything a normal user needs must not live only in those tabs (Pixel
+fix is under Tools, Rollback firmware under Settings).
 Restored in `lua/boot.lua` at startup. NVS keys have a **15-char limit**.
 
 ### Async loads (`ezui.load_state`)

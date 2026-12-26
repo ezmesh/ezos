@@ -35,7 +35,7 @@ local MENU_STATE_KEY = "menu"
 -- definitions data-only here so adding/moving an entry is one line.
 -- Each entry has a `mod` (Lua module path) or a `screen` (LittleFS
 -- path), the same shape _make_item already understood.
-local CATEGORIES = {
+local ALL_CATEGORIES = {
     {
         id    = "comm",
         short = "CHAT",
@@ -105,6 +105,8 @@ local CATEGORIES = {
                   local ss = require("ezui.screensaver")
                   ss.start()
               end },
+            { title = "Pixel fix", subtitle = "Clear screen ghosting",
+              icon = "monitor", mod = "screens.tools.pixel_fix" },
             { title = "Help", subtitle = "On-device manual + API",
               icon = "help", mod = "screens.tools.help" },
             { title = "Terminal", subtitle = "Shell: cd, ls, run",
@@ -136,31 +138,6 @@ local CATEGORIES = {
         },
     },
     {
-        id    = "diag",
-        short = "DIAG",
-        label = "Diagnostics",
-        title = "Diagnostics",
-        entries = {
-            { title = "Signal test", subtitle = "RSSI pingpong vs time",
-              icon = "signal", mod = "screens.tools.signal_test" },
-            { title = "Radio monitor", subtitle = "Airtime and listening noise", icon = "signal", mod = "screens.tools.radio_monitor" },
-            { title = "Wi-Fi test", subtitle = "SoftAP host + join UDP RTT",
-              icon = "wifi", mod = "screens.tools.wifi_test" },
-            { title = "HTTP test", subtitle = "Host a status page on :80",
-              icon = "globe", mod = "screens.tools.http_test" },
-            { title = "Channel sniffer", subtitle = "Live GRP_TXT channel hashes seen on the air",
-              icon = "radio", mod = "screens.tools.channel_sniffer" },
-            { title = "Packet sniffer", subtitle = "Every packet the radio decodes (ADVERT, DM, ACK, ...)",
-              icon = "signal", mod = "screens.tools.packet_sniffer" },
-            { title = "System log", subtitle = "Persistent log tail (boot history, crashes, ez.log)",
-              icon = "log", mod = "screens.tools.logs" },
-            { title = "Touch test", subtitle = "GT911 multi-touch coordinates + trails",
-              icon = "ball", mod = "screens.tools.touch_test" },
-            { title = "Pixel fix", subtitle = "Clear screen ghosting",
-              icon = "monitor", mod = "screens.tools.pixel_fix" },
-        },
-    },
-    {
         id    = "system",
         short = "SETTINGS",
         label = "Settings",
@@ -168,8 +145,8 @@ local CATEGORIES = {
         -- End-user settings, grouped under section labels (entries with
         -- `section` render as a non-focusable accent label). The id stays
         -- "system" so saved tab positions and package categories keep
-        -- working. Dev-flavoured operations (Dev OTA, Rollback) live on
-        -- the Dev tab.
+        -- working. Developer tools (Dev OTA, prefs editor, ...) live on
+        -- the Dev tab, shown only with Developer mode on.
         entries = {
             { section = "CONNECTIONS" },
             { title = "Wi-Fi", subtitle = "Scan, connect, save credentials",
@@ -219,36 +196,13 @@ local CATEGORIES = {
               icon = "package", mod = "screens.settings.apps" },
             { title = "Firmware", subtitle = "Check rolling-main update + install OTA",
               icon = "cloud_upload", mod = "screens.settings.firmware_update" },
-            { title = "What's new", subtitle = "Changelog for this firmware",
-              icon = "info", mod = "screens.settings.whats_new" },
-            { title = "Repeat onboarding", subtitle = "Walk through the first-run wizard again",
-              icon = "rotate_cw", action = function()
-                  require("screens.onboarding").start()
-              end },
-            { title = "About", subtitle = "Credits, attributions, version",
-              icon = "info", mod = "screens.about" },
-            { title = "Power off", subtitle = "Turn off; hold trackball click to wake",
-              icon = "power", action = function()
-                  require("services.power_off").confirm()
-              end },
-        },
-    },
-    {
-        id    = "dev",
-        short = "DEV",
-        label = "Dev",
-        title = "Developer",
-        entries = {
-            { title = "Dev OTA", subtitle = "Push firmware over Wi-Fi from a host",
-              icon = "cloud_upload", mod = "screens.settings.dev_ota" },
             { title = "Rollback firmware", subtitle = "Revert to the previous OTA slot and reboot",
               icon = "rotate_ccw", action = function()
-                  -- Pulled inline from the old system_settings.lua so
-                  -- removing that submenu didn't lose the confirm
-                  -- dialog. Same flow: push a small modal asking the
-                  -- user to confirm, run rollback_and_reboot on OK,
-                  -- and surface a "no other slot" failure if the API
-                  -- returns rather than rebooting.
+                  -- Lives under Settings (not the developer tabs) so a
+                  -- user stuck on a broken update can still go back.
+                  -- Pushes a confirm screen, runs rollback_and_reboot
+                  -- on OK, and shows a "no other slot" failure if the
+                  -- API returns instead of rebooting.
                   local screen_mod = require("ezui.screen")
                   local function confirm(title, body, ok_label, on_ok)
                       local Confirm = { title = title }
@@ -295,6 +249,58 @@ local CATEGORIES = {
                           end
                       end)
               end },
+            { title = "Developer mode", subtitle = "Show the Diagnostics and Dev tabs",
+              icon = "terminal", action = function()
+                  local on = ez.storage.get_pref("dev_mode", "0") == "1"
+                  ez.storage.set_pref("dev_mode", on and "0" or "1")
+                  local cur = require("ezui.screen").peek()
+                  if cur and cur._dev_mode_changed then cur:_dev_mode_changed() end
+              end },
+            { title = "What's new", subtitle = "Changelog for this firmware",
+              icon = "info", mod = "screens.settings.whats_new" },
+            { title = "Repeat onboarding", subtitle = "Walk through the first-run wizard again",
+              icon = "rotate_cw", action = function()
+                  require("screens.onboarding").start()
+              end },
+            { title = "About", subtitle = "Credits, attributions, version",
+              icon = "info", mod = "screens.about" },
+            { title = "Power off", subtitle = "Turn off; hold trackball click to wake",
+              icon = "power", action = function()
+                  require("services.power_off").confirm()
+              end },
+        },
+    },
+    {
+        id    = "diag",
+        short = "DIAG",
+        label = "Diagnostics",
+        title = "Diagnostics",
+        entries = {
+            { title = "Signal test", subtitle = "RSSI pingpong vs time",
+              icon = "signal", mod = "screens.tools.signal_test" },
+            { title = "Radio monitor", subtitle = "Airtime and listening noise", icon = "signal", mod = "screens.tools.radio_monitor" },
+            { title = "Wi-Fi test", subtitle = "SoftAP host + join UDP RTT",
+              icon = "wifi", mod = "screens.tools.wifi_test" },
+            { title = "HTTP test", subtitle = "Host a status page on :80",
+              icon = "globe", mod = "screens.tools.http_test" },
+            { title = "Channel sniffer", subtitle = "Live GRP_TXT channel hashes seen on the air",
+              icon = "radio", mod = "screens.tools.channel_sniffer" },
+            { title = "Packet sniffer", subtitle = "Every packet the radio decodes (ADVERT, DM, ACK, ...)",
+              icon = "signal", mod = "screens.tools.packet_sniffer" },
+            { title = "System log", subtitle = "Persistent log tail (boot history, crashes, ez.log)",
+              icon = "log", mod = "screens.tools.logs" },
+            { title = "Touch test", subtitle = "GT911 multi-touch coordinates + trails",
+              icon = "ball", mod = "screens.tools.touch_test" },
+        },
+    },
+    {
+        id    = "dev",
+        short = "DEV",
+        label = "Dev",
+        title = "Developer",
+        entries = {
+            { title = "Dev OTA", subtitle = "Push firmware over Wi-Fi from a host",
+              icon = "cloud_upload", mod = "screens.settings.dev_ota" },
             { title = "Widget kitchen sink", subtitle = "Every widget on one screen",
               icon = "grid", mod = "screens.dev.kitchen_sink" },
             { title = "Prefs editor", subtitle = "Browse, edit, reset, or add NVS prefs",
@@ -302,6 +308,30 @@ local CATEGORIES = {
         },
     },
 }
+
+-- Tabs shown only while Settings -> Developer mode (pref dev_mode) is
+-- on. They sit after Settings so hiding them never shifts the index
+-- of a visible tab, which keeps saved tab positions valid.
+local DEV_TABS = { diag = true, dev = true }
+
+local function dev_mode_on()
+    return ez.storage.get_pref("dev_mode", "0") == "1"
+end
+
+-- Visible tabs, recomputed on every build and tab switch so toggling
+-- Developer mode takes effect without reopening the menu.
+local CATEGORIES = ALL_CATEGORIES
+local function refresh_categories()
+    if dev_mode_on() then
+        CATEGORIES = ALL_CATEGORIES
+        return
+    end
+    local out = {}
+    for _, c in ipairs(ALL_CATEGORIES) do
+        if not DEV_TABS[c.id] then out[#out + 1] = c end
+    end
+    CATEGORIES = out
+end
 
 -- Entries with `moved_pkg` stand in for an app that moved out of the
 -- firmware into a package (issue #389). They are hidden once that
@@ -413,6 +443,9 @@ local VALUES = {
             return gps.is_enabled() and "On" or "Off"
         end
         return nil
+    end,
+    ["Developer mode"] = function()
+        return dev_mode_on() and "On" or "Off"
     end,
     Time = function()
         return ez.storage.get_pref("time_format", "24h") == "12h" and "12h" or "24h"
@@ -556,7 +589,8 @@ local HINTS_NEW = {
 
 function Menu:_build_new(state, active_idx)
     local active_cat = CATEGORIES[active_idx]
-    if not self._tab_strip_node or self._tab_strip_node.type ~= "dl_tab_strip" then
+    if not self._tab_strip_node or self._tab_strip_node.type ~= "dl_tab_strip"
+        or #self._tab_strip_node.tabs ~= #CATEGORIES then
         local labels = {}
         for i, c in ipairs(CATEGORIES) do labels[i] = c.short or c.label:upper() end
         self._tab_strip_node = { type = "dl_tab_strip", tabs = labels }
@@ -606,6 +640,7 @@ function Menu:_build_new(state, active_idx)
 end
 
 function Menu:build(state)
+    refresh_categories()
     local idx = state.tab_idx or 1
     if idx < 1 or idx > #CATEGORIES then idx = 1 end
     return self:_build_new(state, idx)
@@ -691,6 +726,7 @@ function Menu.save_state(inst)
 end
 
 function Menu.restore_state(inst, t)
+    refresh_categories()
     local idx = tonumber(t.tab_idx) or 1
     if idx < 1 or idx > #CATEGORIES then idx = 1 end
     transient.save(MENU_STATE_KEY, { tab_idx = idx, tabs = type(t.tabs) == "table" and t.tabs or {} })
@@ -875,7 +911,14 @@ function Menu:on_exit()
     end
 end
 
+-- Called by the Developer mode row after it flips the pref: rebuild
+-- so the tab strip and the row's On/Off value update in place.
+function Menu:_dev_mode_changed()
+    self:set_state({})
+end
+
 function Menu:_set_tab(idx)
+    refresh_categories()
     if idx < 1 then idx = #CATEGORIES end
     if idx > #CATEGORIES then idx = 1 end
     if idx == (self._state and self._state.tab_idx) then return end
