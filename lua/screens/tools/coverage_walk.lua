@@ -51,8 +51,14 @@ local function pick_peer(self)
     screen_mod.push(screen_mod.create(Picker, {}))
 end
 
+-- Counters and measurements go in mono so the digits align (issue #513);
+-- status sentences and errors use the word font via `sentence`.
 local function line(text, color)
     return ui.padding({ 1, 8, 1, 8 }, ui.text_widget(text, { color = color or "TEXT", font = "mono" }))
+end
+
+local function sentence(text, color)
+    return ui.padding({ 1, 8, 1, 8 }, ui.text_widget(text, { color = color or "TEXT", wrap = true }))
 end
 
 local function fmt_dbm(v) return v and string.format("%d", math.floor(v + 0.5)) or "--" end
@@ -93,9 +99,9 @@ function Screen:build(state)
             end,
         }))
 
-    if state.error then rows[#rows + 1] = line(state.error, "RED") end
+    if state.error then rows[#rows + 1] = sentence(state.error, "RED") end
 
-    rows[#rows + 1] = line(fix
+    rows[#rows + 1] = sentence(fix
         -- The receiver updates the position every second, so the age is
         -- only worth showing once updates have stopped coming in.
         and ((fix.age or 0) < 2000 and string.format("GPS fix, %s sats", tostring(fix.sats or "?"))
@@ -108,7 +114,7 @@ function Screen:build(state)
     rows[#rows + 1] = line(string.format("via mesh %d ok %d lost", st.dm_ok, st.dm_lost))
     rows[#rows + 1] = line("last " .. describe(walk.last()), "MUTED")
     if walk.path() then rows[#rows + 1] = line(walk.path(), "MUTED") end
-    if walk.write_error() then rows[#rows + 1] = line(walk.write_error(), "RED") end
+    if walk.write_error() then rows[#rows + 1] = sentence(walk.write_error(), "RED") end
 
     rows[#rows + 1] = ui.list_item({
         compact = true, title = "Open map",

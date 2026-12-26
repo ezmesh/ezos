@@ -26,8 +26,9 @@ local function board_section(label, key)
         }),
     }
     for _, line in ipairs(rows) do
+        -- Scores are a table: mono keeps the rank and score columns aligned.
         children[#children + 1] = ui.text_widget(line, {
-            font = "ark12", color = "TEXT",
+            font = "mono", color = "TEXT",
         })
     end
     return ui.padding({ 6, 12, 4, 12 },

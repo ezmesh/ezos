@@ -1165,6 +1165,11 @@ custom views) need the `is_top` part of `blocked()`.
   simulator at 320x240, 480x222 and 240x135 and fails on Lua errors or
   unclipped draws outside the panel (`bounds_probe.lua`); add new main
   screens to its list. `tools/sim/survey.sh` takes screenshots of more.
+- Font roles (issue #513): numbers, values, tables, coordinates,
+  scores and other machine data use `mono` (or the Spleen faces for big
+  digits) so digits line up; labels, headings and sentences use the word
+  font (`ark12`, `dl.font("body")`). Don't mix the two inside one line of
+  data, and don't put status sentences in mono.
 - Drawing kit `lua/ezui/dl.lua`: stepped-corner boxes (`dl.box`,
   `dl.ring`, `dl.focus_box` = S2 fill + 2 px accent ring), `dl.dim` backdrop,
   pixel icons, battery/bars/hops/node tile/badge/counter/keycap, and the
