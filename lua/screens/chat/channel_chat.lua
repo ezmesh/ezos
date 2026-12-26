@@ -253,7 +253,10 @@ function ChannelChat:build(state)
         ui.text_input({
             value = state.input or "",
             -- "Message #Public": the destination stays visible (#499).
-            placeholder = "Message " .. chat.ascii_title(channel),
+            -- Reach suffix ("| nl" or "| everywhere") keeps the flood
+            -- scope in view without taking a row (Alt+M -> Reach).
+            placeholder = "Message " .. chat.ascii_title(channel)
+                .. " | " .. chat.reach_tag(channels_svc.get_scope(channel)),
             on_change = function(val)
                 state.input = val
             end,
@@ -275,6 +278,17 @@ function ChannelChat:menu()
     local channel = self._state.channel or "#Public"
     return {
         chat.emoji_menu_item(self),
+        {
+            title = "Reach: " .. require("screens.chat.scope_picker").label(
+                channels_svc.get_scope(channel)),
+            subtitle = "Which repeaters carry this channel",
+            on_press = function()
+                require("screens.chat.scope_picker").open(
+                    channels_svc.get_scope(channel),
+                    function(v) return channels_svc.set_scope(channel, v) end,
+                    function() self:set_state({}) end)
+            end,
+        },
         {
             title = "Channel settings",
             subtitle = "History, notifications, hide / leave",

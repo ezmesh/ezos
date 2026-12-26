@@ -613,6 +613,41 @@ store_message = function(pub_key_hex, msg)
     return msg
 end
 
+-- Per-contact flood scope for DMs that go out as FLOOD (no known path),
+-- plus the PATH_RETURN / ACK floods sent back to that contact. Stored as
+-- pref dm_s_<first 8 hex of pubkey> (13 chars, under NVS's 15) in the
+-- util.flood_scope form: unset/"" = default region, "*" = unscoped,
+-- otherwise a region list whose first entry is used on air. DIRECT
+-- packets carry no scope.
+local function scope_pref_key(pub_key_hex)
+    return "dm_s_" .. tostring(pub_key_hex or ""):sub(1, 8):lower()
+end
+--- Return the contact's stored DM flood scope ("" = default region, "*" = unscoped, or region list).
+--- @function get_scope(pub_key_hex)
+function dm.get_scope(pub_key_hex)
+    if not pub_key_hex or #pub_key_hex < 8 then return "" end
+    local v = ez.storage.get_pref(scope_pref_key(pub_key_hex), "")
+    return type(v) == "string" and v or ""
+end
+--- Persist the contact's DM flood scope. Returns false for an invalid region name.
+--- @function set_scope(pub_key_hex, scope)
+function dm.set_scope(pub_key_hex, scope)
+    if not pub_key_hex or #pub_key_hex < 8 then return false end
+    local v = require("util.flood_scope").normalize(scope, ez.mesh.region_valid)
+    if not v then return false end
+    if v == "" and ez.storage.remove_pref then
+        ez.storage.remove_pref(scope_pref_key(pub_key_hex))
+    else
+        ez.storage.set_pref(scope_pref_key(pub_key_hex), v)
+    end
+    return true
+end
+-- build_packet scope argument for floods to this contact (nil = default).
+local function scope_arg(pub_key_hex)
+    return require("util.flood_scope").to_arg(dm.get_scope(pub_key_hex))
+end
+
+
 -- Send a MeshCore-protocol ACK packet to confirm receipt of a TXT_MSG
 -- that arrived via DIRECT (path already known). Payload is exactly the
 -- 4-byte ack hash the original sender is expecting; sender matches it
@@ -630,7 +665,8 @@ function send_ack(ack_hash, sender_pub_hex)
     -- An empty cached path means a direct neighbour: a zero-hop DIRECT,
     -- as upstream sends to a contact with out_path_len 0.
     local route = path and ROUTE_DIRECT or ROUTE_FLOOD
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path, rp and rp.hash_size)
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path, rp and rp.hash_size,
+        sender_pub_hex and scope_arg(sender_pub_hex) or nil)
     if pkt then
         ez.mesh.queue_send(pkt)
     end
@@ -675,7 +711,8 @@ local function send_path_return(sender_pub_hex, enc, inbound_path, hash_size, ac
     local dest_hash = sender_pub:byte(1)
     local payload = string.char(dest_hash) .. string.char(our_hash) .. encrypted
 
-    local pkt = ez.mesh.build_packet(ROUTE_FLOOD, PAYLOAD_PATH, payload)
+    local pkt = ez.mesh.build_packet(ROUTE_FLOOD, PAYLOAD_PATH, payload, nil, nil,
+        scope_arg(sender_pub_hex))
     if pkt then
         ez.mesh.queue_send(pkt)
     end
@@ -699,7 +736,8 @@ local function build_and_queue_txt_msg(pub_key_hex, encrypted, force_flood)
     -- An empty cached path means a direct neighbour: a zero-hop DIRECT,
     -- as upstream sends to a contact with out_path_len 0.
     local route = path and ROUTE_DIRECT or ROUTE_FLOOD
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_TXT_MSG, payload, path, rp and rp.hash_size)
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_TXT_MSG, payload, path, rp and rp.hash_size,
+        scope_arg(pub_key_hex))
     if not pkt then return false end
 
     local ok = ez.mesh.queue_send(pkt)

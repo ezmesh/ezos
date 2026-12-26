@@ -2208,6 +2208,16 @@ Source-of-truth split:
   channels (older firmware drops those entries). Channel invites put
   0x00 + key in the password slot for raw-key channels.
 - GRP_TXT plaintext: `[timestamp:4 LE][type:1][sendername: text]`.
+- Flood scope ("Reach"): pref `ch_s_<name>` per channel and
+  `dm_s_<first 8 pubkey hex>` per contact (DM TXT_MSG floods plus the
+  PATH_RETURN / ACK floods back to that contact; DIRECT carries none).
+  Format and parsing in `lua/util/flood_scope.lua`: `""`/unset = the
+  Settings > Radio region, `"*"` = unscoped, otherwise a comma-separated
+  region list of which only the first entry goes on air as
+  `transport_codes[0]`. The list form lets a second region be added
+  without migration; `transport_codes[1]` stays 0 on send and is ignored
+  on receive (upstream reserves it). UI: `screens/chat/scope_picker.lua`
+  from channel/DM Alt+M and channel settings.
 - Room server relays wrap an additional
   `[timestamp:4][type:1][sender: text]` inside the text.
 - The 1-byte channel hash can collide: the receive path tries the MAC of

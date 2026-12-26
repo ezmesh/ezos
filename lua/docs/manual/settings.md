@@ -184,8 +184,10 @@ isolates you from the rest of the network.
     sender chose.
   - Region: the scope your floods are tagged with. Repeaters only
     forward regions they carry, so pick the one your local repeaters
-    use. Leave it empty to send untagged floods. Each channel can use
-    another region, see "Channel scope" in Mesh basics.
+    use. Leave it empty to send untagged floods. Each channel and
+    contact can override it with Alt+M -> Reach, see "Reach" in Mesh
+    basics. Near a border, keep this a narrow home region and set
+    channels that cross the border to Everywhere.
   All of these are saved and applied again at boot.
 - Protocol: switches the radio between MeshCore (the default) and
   Meshtastic. The radio can only be on one mesh at a time: while

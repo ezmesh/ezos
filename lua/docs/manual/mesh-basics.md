@@ -38,22 +38,32 @@ A channel added with no password uses its own name, so `#hiking` on
 ezOS and the hashtag channel `#hiking` in the MeshCore app use the
 same key.
 
-## Channel scope
+## Reach (region scope)
 
 MeshCore repeaters can limit flooding to regions, such as "nl" for the
 Netherlands or "nl-zh" for Zuid-Holland. Your messages carry a region
 tag, and a repeater only passes on regions it is set up for.
 
-By default every channel uses the region from Settings > Radio. To use
-another region for one channel, open the channel, press Alt+M, choose
-the channel settings and set "Region scope":
+By default every channel uses the region from Settings > Radio. To
+change it for one channel, open the channel, press Alt+M and choose
+"Reach" (also in the channel settings). The choices are:
 
-- empty: use the default region
-- a name such as nl-zh: use that region (agree it with your local
-  community first)
-- `*`: send without a region tag
+- Default: the region from Settings > Radio (shown in brackets)
+- Everywhere (unscoped): no region tag. Every repeater that allows
+  untagged traffic passes it on, which uses more airtime.
+- Region...: type one region name, such as nl-zh. Agree it with your
+  local community first.
 
-Direct messages and adverts always use the default region.
+The compose box shows where a channel reaches, for example
+"Message #hiking | nl".
+
+Direct messages have the same Reach choice in the conversation's
+Alt+M menu. It only matters while no route to the contact is known:
+once a route is known, messages go hop by hop and carry no region.
+Adverts always use the default region.
+
+Near a border, keep the default a narrow home region and set channels
+that cross the border to Everywhere.
 
 ## Adding a contact
 

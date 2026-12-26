@@ -104,39 +104,23 @@ function ChannelSettings:build(state)
             .. "the message text.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
 
-    -- ---- Scope (MeshCore region) ----
-    local scope_label
-    if state.scope == "" then
-        local rp = require("services.radio_params").get()
-        scope_label = "Default (" .. (rp.region ~= "" and rp.region or "none") .. ")"
-    elseif state.scope == "*" then
-        scope_label = "None (unscoped)"
-    else
-        scope_label = state.scope
-    end
-    content[#content + 1] = ui.section_label("Scope")
+    -- ---- Reach (MeshCore flood scope) ----
+    local picker = require("screens.chat.scope_picker")
+    content[#content + 1] = ui.section_label("Reach")
     content[#content + 1] = ui.list_item({
-        title = "Region scope",
-        subtitle = scope_label,
+        title = "Region",
+        subtitle = picker.label(state.scope),
         on_press = function()
-            require("ezui.dialog").prompt({
-                title = "Region scope",
-                message = "Region for this channel, e.g. nl-zh. Empty = default "
-                    .. "region, * = unscoped.",
-                value = state.scope,
-            }, function(v)
-                v = (v or ""):gsub("^%s+", ""):gsub("%s+$", "")
-                if channels_svc.set_scope(channel, v) then
-                    state.scope = channels_svc.get_scope(channel)
-                    self:set_state({})
-                end
+            picker.open(state.scope, function(v)
+                return channels_svc.set_scope(channel, v)
+            end, function()
+                self:set_state({ scope = channels_svc.get_scope(channel) })
             end)
         end,
     })
     content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-        ui.text_widget(
-            "Repeaters only forward messages for regions they carry. "
-            .. "Agree the scope with your local community.",
+        ui.text_widget(require("util.flood_scope").HELP
+            .. " Pick Everywhere for channels that cross a border.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
 
     -- ---- Key ----
