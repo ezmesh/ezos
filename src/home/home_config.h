@@ -19,7 +19,8 @@
 //                        NVS "pathhash", default 2)
 //   region ...           flood regions (upstream CommonCLI subset: put,
 //                        remove, allowf, denyf, default; NVS "regions" and
-//                        "scope", default scope "nl")
+//                        "scope", default scope "nl"); `region watch` /
+//                        `unwatch` go to lan_log.h (log tagging only)
 //   txdelay [f]          FLOOD repeat delay factor 0..2 (NVS "txdelay", 0.5)
 //   dtxdelay [f]         DIRECT forward delay factor 0..2 (NVS "dtxdelay", 0.3)
 //   floodmax [a u ad]    flood hop limits (NVS "floodmax", "64,64,8")
@@ -50,6 +51,12 @@ void begin(MeshCore* mesh);
 
 // Read UART input and keep WiFi connected. Call from loop().
 void loop();
+
+// `region` command (list / put / remove / allowf / denyf / default /
+// watch / unwatch), shared by the UART and the admin channel. Listing is
+// open to any caller; changes need owner. Reply is text, the table one
+// line per region.
+bool regionCommand(const char* args, bool owner, String& reply, bool& ok);
 
 bool wifiConnected();
 // True when WiFi credentials are saved (the OTA health check waits for

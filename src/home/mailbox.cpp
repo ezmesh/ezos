@@ -14,6 +14,7 @@
 #include "admin.h"
 #include "admin_proto.h"
 #include "lan_link.h"
+#include "lan_log.h"
 #include "link_proto.h"
 #include "mailbox_store.h"
 
@@ -243,7 +244,7 @@ void loop() {
 }
 
 void onPacket(const uint8_t* raw, size_t len, const MeshPacket& pkt, bool fromLan) {
-    (void)fromLan;
+    lanlog::noteFirstSeen(pkt, fromLan);
     uint8_t type = pkt.getPayloadType();
     const uint8_t* o = homeadmin::ownerPub();
     if (!o) return;
