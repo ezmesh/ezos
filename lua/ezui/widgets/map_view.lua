@@ -167,9 +167,9 @@ local function recenter_on_screen_point(n, sx, sy)
     return true
 end
 
--- Pixel width of a label in its font, cached on the label table. The
--- cache key is theme.M, which theme.apply_text_size() replaces when
--- Large text switches the font table, so widths are re-measured then.
+-- Pixel width of a label in its font, cached on the label table. Labels
+-- are always measured and drawn at text step 0 (see the draw pass); the
+-- cache key is theme.M, so a text-size switch just re-measures them.
 local function label_width(lbl, font)
     if lbl._tw_key ~= theme.M then
         theme.set_font(font)
@@ -415,6 +415,11 @@ node.register("map_view", {
         -- and only recomputed after a zoom change, a text-size change,
         -- or a pan of LAYOUT_BUCKET px; a normal frame just draws it.
         if n.show_labels ~= false then
+            -- Place names keep the Normal font size under Large text: the
+            -- cull layout is tuned for those widths, and larger names
+            -- would hide most of the map. Only the chrome scales.
+            local text_step = ez.display.get_text_step and ez.display.get_text_step() or 0
+            if text_step ~= 0 then ez.display.set_text_step(0) end
             local layout = label_layout(arc, z, origin_tile_x, origin_tile_y, w, h)
             local label_halo  = map_style.label_halo
             local label_water = map_style.label_water
@@ -460,6 +465,7 @@ node.register("map_view", {
             end
             n._labels_drawn = drawn
             -- Restore medium font so the surrounding UI doesn't inherit ours.
+            if text_step ~= 0 then ez.display.set_text_step(text_step) end
             if cur_font then theme.set_font("medium") end
         end
 

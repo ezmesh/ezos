@@ -577,13 +577,30 @@ function theme.apply_text_size(size, transient)
     end
 end
 
---- Switch to Normal while a screen with a fixed layout (games, map,
+--- Switch to Normal while a screen with a fixed layout (games,
 --- terminal; `fixed_text = true` in the screen def) is on top, and back to
 --- the user's size otherwise. Called by the screen stack.
 --- @function sync_text_size(fixed)
 function theme.sync_text_size(fixed)
     local want = fixed and "normal" or theme.user_text_size
     if want ~= theme.text_size then theme.apply_text_size(want, true) end
+end
+
+--- Draw with the Normal font table regardless of Large text. Used for
+--- content that must keep a fixed pixel size while the surrounding chrome
+--- scales, e.g. map place names and peer names, whose layout depends on
+--- label widths and would collide far more at the larger sizes.
+--- Calls fn(...) and restores the active text step afterwards, also when
+--- fn raises.
+--- @function with_fixed_text(fn, ...)
+function theme.with_fixed_text(fn, ...)
+    local step = theme.TEXT_STEPS[theme.text_size] or 0
+    if step == 0 or not ez.display.set_text_step then return fn(...) end
+    ez.display.set_text_step(0)
+    local res = table.pack(pcall(fn, ...))
+    ez.display.set_text_step(step)
+    if not res[1] then error(res[2], 0) end
+    return table.unpack(res, 2, res.n)
 end
 
 --- Persist the text size (pref text_size) and apply it.

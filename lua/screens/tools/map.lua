@@ -50,7 +50,7 @@ local DEFAULT_VIEW = { lat = 52.1, lon = 5.3, zoom = 6 }
 -- ezui.theme (built-in: "dark", "light").
 local THEMES = { "dark", "light" }
 
-local Map = { title = "Map", fixed_text = true }
+local Map = { title = "Map" }
 
 -- Parse the last-view pref blob: "lat,lon,zoom". Returns nil on any failure so
 -- the caller falls back to DEFAULT_VIEW.
@@ -885,7 +885,9 @@ end
 -- `label_rects` holds the screen rects of the place names map_view drew
 -- this frame; peer names that would cover one are skipped.
 local function make_peers_overlay()
-    return function(d, x, y, w, h, project, label_rects)
+    -- Peer names and cluster counts keep the Normal font size under Large
+    -- text, like the map's place names (theme.with_fixed_text).
+    local function draw(d, x, y, w, h, project, label_rects)
         local peers = gather_peers()
         if #peers == 0 then return end
 
@@ -1002,6 +1004,7 @@ local function make_peers_overlay()
         end
         theme.set_font("medium")
     end
+    return function(...) return theme.with_fixed_text(draw, ...) end
 end
 
 -- Draw a stippled (dashed / dotted) circle outline. The display

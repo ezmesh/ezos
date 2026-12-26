@@ -407,6 +407,37 @@ local function prompt_name(title, default, callback)
     screen_mod.push(inst)
 end
 
+-- Ask before deleting: the action is irreversible and the menu row is
+-- one tap away from Rename/Send. The "Delete" label makes the sheet's
+-- OK button red. A full_path ending in "/" is a directory: those go
+-- through rmdir (remove() only unlinks files), which fails unless the
+-- directory is empty, so a failure is reported instead of silently
+-- leaving the entry in place.
+local function confirm_delete(mgr, path, full_path, label)
+    require("ezui.dialog").confirm({
+        title        = "Delete " .. label .. "?",
+        message      = "This cannot be undone.",
+        ok_label     = "Delete",
+        cancel_label = "Back",
+    }, function()
+        local is_dir = full_path:sub(-1) == "/"
+        local ok
+        if is_dir then
+            ok = ez.storage.rmdir(full_path:sub(1, -2))
+        else
+            ok = ez.storage.remove(full_path)
+        end
+        if not ok then
+            require("services.notifications").post({
+                title  = "Delete failed",
+                body   = is_dir and "Is the folder empty?" or nil,
+                source = "system",
+            })
+        end
+        mgr:set_state({ path = path })
+    end)
+end
+
 -- Context menu for a file entry
 local function show_file_menu(mgr, path, file)
     local full_path = path .. file.name
@@ -502,9 +533,8 @@ local function show_file_menu(mgr, path, file)
             title = "Delete",
             subtitle = "Remove this file",
             on_press = function()
-                ez.storage.remove(full_path)
                 screen_mod.pop()
-                mgr:set_state({ path = path })
+                confirm_delete(mgr, path, full_path, file.name)
             end,
         })
 
@@ -561,9 +591,8 @@ local function show_dir_menu(mgr, path, dir_name)
             title = "Delete",
             subtitle = "Directory must be empty",
             on_press = function()
-                ez.storage.remove(full_path)
                 screen_mod.pop()
-                mgr:set_state({ path = path })
+                confirm_delete(mgr, path, full_path, dir_name .. "/")
             end,
         })
 
