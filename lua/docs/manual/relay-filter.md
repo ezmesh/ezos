@@ -1,10 +1,41 @@
-# Relay spam filter
+# Spam filter
+
+Open it from Settings > Radio > Spam filter. It has two parts: channel
+rules, which hide unwanted channel messages, and the relay filter, which
+decides what this device passes on while it repeats.
+
+## Channel rules
+
+Channel messages carry no sender key, only a name typed by the sender, so
+these rules work on the name and the text. They apply to every channel you
+have joined, Public included. DMs are never filtered.
+
+- Sender rule: a name, matched exactly (case and spaces around it are
+  ignored). End it with # to match the name followed by digits: Robin#
+  matches Robin629 and Robin12, but not Robin or Robinson1. Up to 24
+  characters.
+- Text rule: a phrase found anywhere in the message, 2 to 32 characters.
+  Case, accents and emoji in the message are ignored. * stands for any run
+  of characters (at most two). Put the phrase in double quotes to match
+  whole words only: "spam" matches "this is spam" but not "spammer".
+
+Up to 32 rules of each kind. A matching message is dropped before it is
+stored or notified, and is not repeated when this device repeats. The
+screen shows how many were blocked since boot and the last few. Turn on
+Show blocked messages to keep them in the chat marked [blocked] instead
+(no notification).
+
+Add a rule from a channel message: press Enter on the bubble and pick Block
+sender (the exact name, or the name + digits when it ends in digits) or
+Block messages containing... (edit the phrase before saving). Or use Add
+sender rule / Add text rule in the settings screen. Select a rule there to
+remove it.
+
+## Relay filter
 
 When this device repeats (Settings > Power > Repeater) it can refuse to
-repeat some packets. The filter never hides a message sent to you and never
-stops your own messages; it only decides what the repeater passes on.
-
-Open it from Settings > Radio > Relay spam filter.
+repeat some packets. The relay filter never hides a message sent to you and
+never stops your own messages; it only decides what the repeater passes on.
 
 ## What a repeater can see
 
@@ -14,7 +45,8 @@ A repeater cannot read DMs or private channels. It sees:
 - DMs, requests and replies: one byte of the sender key and one byte of the
   receiver key (many nodes share each byte)
 - channel messages: only the channel; the sender is inside the encrypted part.
-  The path shows the first repeater, not the sender.
+  The path shows the first repeater, not the sender. For channels you have
+  joined the channel rules above still apply.
 
 The filter works with that and nothing else.
 
@@ -48,5 +80,6 @@ entries. Select an entry in the settings screen to remove it.
   repeater for channel messages.
 - Drop malformed packets (default on): packets too short to be valid.
 
-The counters show how many packets were checked and why any were dropped.
+The counters show how many packets were checked and why any were dropped
+(channel rules included).
 Settings are saved in /fs/spam.bin.

@@ -328,6 +328,8 @@ void printHelp() {
     Serial.println("  unpair               forget admins, contacts and mail");
     Serial.println("  mbox                 mailbox state");
     Serial.println("  spam [status|list]   relay spam filter state and counters");
+    Serial.println("  spam name list|add|del <Name|Prefix#>  channel sender-name rules (# = digits)");
+    Serial.println("  spam text list|add|del <phrase>  channel text rules (* = any, \"word\" = whole word)");
     Serial.println("  spam mode off|block|allow, spam chan all|none|firsthop (allow mode)");
     Serial.println("  spam advert <burst> <secs>, spam src <burst> <per_min>, spam malformed on|off, spam reset");
     Serial.println("  block|allow <hex> [hours]   list a pubkey (64 hex) or path hash (2-6 hex)");

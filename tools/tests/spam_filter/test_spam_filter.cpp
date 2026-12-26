@@ -240,7 +240,195 @@ static void testBlob() {
     CHECK(!g.deserialize(nullptr, 0));
 }
 
+static bool rm(const char* r, const char* n) { return spam::nameRuleMatches(r, strlen(r), n, strlen(n)); }
+
+static void testNameRules() {
+    CHECK(rm("VluggeJapie#", "VluggeJapie984"));
+    CHECK(rm("VluggeJapie#", "vluggejapie9  "));
+    CHECK(rm("DeBaron#", "DeBaron238 "));
+    CHECK(rm("Robin#", " Robin629\t"));
+    CHECK(!rm("Robin#", "Robin"));
+    CHECK(!rm("Robin#", "Robinson1"));
+    CHECK(!rm("Robin#", "Robin9x"));
+    CHECK(!rm("Robin#", "XRobin9"));
+    CHECK(rm("Robin", "robin "));
+    CHECK(!rm("Robin", "Robin1"));
+    CHECK(!rm("Robin", ""));
+    CHECK(spam::validNameRule("Robin#", 6));
+    CHECK(!spam::validNameRule("#", 1));
+    CHECK(!spam::validNameRule("Ro#bin", 6));
+    CHECK(!spam::validNameRule(" Robin", 6));
+    CHECK(!spam::validNameRule("Robin ", 6));
+    CHECK(!spam::validNameRule("Robin #", 7));
+    CHECK(!spam::validNameRule("abcdefghijklmnopqrstuvwxy", 25));
+    CHECK(!spam::validNameRule("a\x01", 2));
+    spam::NameRules r;
+    CHECK(r.add("Robin#", 6) && r.add("ROBIN#", 6) && r.count() == 1);
+    CHECK(strcmp(r.at(0), "ROBIN#") == 0);
+    CHECK(r.add("Adriaan#", 8) && r.match("Adriaan75", 9) == 1 && r.match("Adriaan", 7) == -1);
+    for (int i = 0; r.count() < spam::kMaxNames; i++) {
+        char b[8];
+        snprintf(b, sizeof(b), "n%d", i);
+        CHECK(r.add(b, strlen(b)));
+    }
+    CHECK(!r.add("extra", 5));
+    CHECK(r.remove("robin#", 6) && r.count() == spam::kMaxNames - 1 && r.match("Robin1", 6) == -1);
+    CHECK(!r.remove("robin#", 6));
+    const char* nm;
+    size_t nl;
+    const uint8_t plain[] = "\1\2\3\4\0DeBaron238 : hi\0\0\0";
+    CHECK(spam::channelSender(plain, sizeof(plain) - 1, nm, nl) && nl == 11 && memcmp(nm, "DeBaron238 ", 11) == 0);
+    const uint8_t nocolon[] = "\1\2\3\4\0just text\0";
+    CHECK(!spam::channelSender(nocolon, sizeof(nocolon) - 1, nm, nl));
+    CHECK(!spam::channelSender(plain, 5, nm, nl));
+}
+
+// Fake channel crypto: "MAC" byte 0 must equal key[0]; the plaintext is
+// the ciphertext XOR key[1].
+static size_t fakeDecrypt(const uint8_t key[16], const uint8_t* in, size_t len, uint8_t* out) {
+    if (len < 18 || in[0] != key[0]) return 0;
+    for (size_t i = 2; i < len; i++) out[i - 2] = in[i] ^ key[1];
+    return len - 2;
+}
+
+static MeshPacket chanMsg(uint8_t hash, uint8_t mac, uint8_t x, const char* sender) {
+    MeshPacket p = pkt(RouteType::FLOOD, PayloadType::GRP_TXT, 3 + 32, 0);
+    p.payload[0] = hash;
+    p.payload[1] = mac;
+    uint8_t plain[32] = {1, 2, 3, 4, 0};
+    snprintf((char*)plain + 5, sizeof(plain) - 5, "%s: spam", sender);
+    for (size_t i = 0; i < 32; i++) p.payload[3 + i] = plain[i] ^ x;
+    return p;
+}
+
+static void testNameVerdict() {
+    spam::Filter f;
+    f.config().advertBurst = 0;
+    spam::ChanKey keys[2] = {};
+    keys[0].hash = 0x11; keys[0].key[0] = 0xA0; keys[0].key[1] = 0x55;
+    keys[1].hash = 0x11; keys[1].key[0] = 0xB0; keys[1].key[1] = 0x66;  // same hash, other channel
+    f.setChanKeys(keys, 2);
+    f.setDecrypt(fakeDecrypt);
+    // No rules: never decrypted, passes.
+    CHECK(f.check(chanMsg(0x11, 0xA0, 0x55, "Robin629"), 0, 0) == Verdict::Pass);
+    CHECK(f.names().add("Robin#", 6));
+    // Off mode still applies name rules.
+    CHECK(f.config().mode == spam::Mode::Off);
+    CHECK(f.check(chanMsg(0x11, 0xA0, 0x55, "Robin629 "), 0, 0) == Verdict::Name);
+    CHECK(f.check(chanMsg(0x11, 0xB0, 0x66, "Robin1"), 0, 0) == Verdict::Name);  // second key with the same hash
+    CHECK(f.check(chanMsg(0x11, 0xA0, 0x55, "Robin"), 0, 0) == Verdict::Pass);
+    CHECK(f.check(chanMsg(0x12, 0xA0, 0x55, "Robin629"), 0, 0) == Verdict::Pass);  // unknown channel
+    CHECK(f.check(chanMsg(0x11, 0xC0, 0x55, "Robin629"), 0, 0) == Verdict::Pass);  // MAC fails for both keys
+    CHECK(f.counters().dropped[(size_t)Verdict::Name] == 2);
+    // DMs are never name-checked.
+    CHECK(f.check(dm(1, 2), 0, 0) == Verdict::Pass);
+    // Without a decryptor nothing is read.
+    f.setDecrypt(nullptr);
+    CHECK(f.check(chanMsg(0x11, 0xA0, 0x55, "Robin629"), 0, 0) == Verdict::Pass);
+}
+
+static void testBlobNames() {
+    spam::Filter f;
+    CHECK(f.names().add("VluggeJapie#", 12) && f.names().add("Exact Name", 10));
+    uint8_t buf[spam::Filter::kMaxBlob];
+    size_t n = f.serialize(buf, sizeof(buf));
+    CHECK(n == 12 + 1 + 13 + 11 + 1 && buf[2] == 2);
+    spam::Filter g;
+    CHECK(g.deserialize(buf, n) && g.names().count() == 2 && strcmp(g.names().at(1), "Exact Name") == 0);
+    // An invalid rule rejects the whole blob.
+    buf[12 + 1 + 1] = ' ';
+    spam::Filter h;
+    CHECK(h.names().add("keep", 4));
+    CHECK(!h.deserialize(buf, n) && h.names().count() == 1);
+    // A v1 blob clears the rules.
+    spam::Filter e;
+    n = e.serialize(buf, sizeof(buf));
+    CHECK(buf[2] == 1 && g.deserialize(buf, n) && g.names().count() == 0);
+    // Largest blob fits kMaxBlob.
+    spam::Filter m;
+    uint8_t key[32] = {};
+    for (size_t i = 0; i < spam::kMaxEntries; i++) { key[0] = (uint8_t)i; CHECK(m.add(key, 32, false, 0, 0)); }
+    for (size_t i = 0; i < spam::kMaxNames; i++) {
+        char b[25];
+        memset(b, 'x', 24);
+        b[24] = 0;
+        b[0] = (char)('A' + i / 10);
+        b[1] = (char)('0' + i % 10);
+        CHECK(m.names().add(b, 24));
+        char c[33];
+        memset(c, 'y', 32);
+        c[32] = 0;
+        c[0] = (char)('A' + i / 10);
+        c[1] = (char)('0' + i % 10);
+        CHECK(m.texts().add(c, 32));
+    }
+    CHECK(m.serialize(buf, sizeof(buf)) == spam::Filter::kMaxBlob);
+}
+
+static bool tm(const char* rule, const char* body) {
+    spam::RuleList r(spam::RuleKind::Text);
+    if (!r.add(rule, strlen(rule))) { printf("  invalid rule %s\n", rule); return false; }
+    return r.match(body, strlen(body)) == 0;
+}
+
+static void testTextRules() {
+    CHECK(tm("buy now", "Please BUY NOW cheap"));
+    CHECK(!tm("buy now", "buy later"));
+    CHECK(tm("cafe", "Caf\xc3\xa9 open"));                 // accent folded
+    CHECK(tm("buy", "b\xf0\x9f\x98\x80uy"));               // emoji removed
+    CHECK(tm("naive", "NA\xc3\x8fVE"));                     // upper Latin-1
+    CHECK(tm("free*coins", "get FREE 100 coins"));
+    CHECK(tm("free*coins", "freecoins"));
+    CHECK(!tm("free*coins", "coins free"));
+    CHECK(tm("\"spam\"", "this is spam!"));
+    CHECK(!tm("\"spam\"", "spammer here"));
+    CHECK(!tm("\"spam\"", "antispam"));
+    CHECK(tm("\"sp*m\"", "a spoom b"));
+    CHECK(tm("\"spam\"", "spam"));
+    CHECK(!spam::validTextRule("a", 1));
+    CHECK(!spam::validTextRule("**", 2));
+    CHECK(spam::validTextRule("a * b", 5));
+    CHECK(!spam::validTextRule("a *", 3));
+    CHECK(spam::validTextRule("ab", 2));
+    CHECK(!spam::validTextRule("a*b*c*d", 7));              // three stars
+    CHECK(!spam::validTextRule(" ab", 3));
+    CHECK(!spam::validTextRule("\"ab", 3));
+    CHECK(!spam::validTextRule("a\"b\"", 4));
+    CHECK(!spam::validTextRule("\" ab\"", 5));
+    CHECK(!spam::validTextRule("abcdefghijklmnopqrstuvwxyz0123456", 33));
+    CHECK(spam::validTextRule("abcdefghijklmnopqrstuvwxyz012345", 32));
+    char out[8];
+    CHECK(spam::foldText("ABCDEFGHIJ", 10, out, sizeof(out)) == 8);
+    // Worst case: two stars against a long body stays quick and false.
+    char body[180];
+    memset(body, 'a', sizeof(body) - 1);
+    body[sizeof(body) - 1] = 0;
+    CHECK(!tm("a*a*b", body));
+}
+
+static void testTextVerdict() {
+    spam::Filter f;
+    f.config().advertBurst = 0;
+    spam::ChanKey k = {};
+    k.hash = 0x11; k.key[0] = 0xA0; k.key[1] = 0x55;
+    f.setChanKeys(&k, 1);
+    f.setDecrypt(fakeDecrypt);
+    CHECK(f.texts().add("spam", 4));
+    CHECK(f.check(chanMsg(0x11, 0xA0, 0x55, "Alice"), 0, 0) == Verdict::Name);  // body "spam"
+    CHECK(f.texts().remove("SPAM", 4) && f.texts().add("eggs", 4));
+    CHECK(f.check(chanMsg(0x11, 0xA0, 0x55, "Alice"), 0, 0) == Verdict::Pass);
+    // The sender name is not searched by text rules.
+    CHECK(f.texts().add("alice", 5));
+    CHECK(f.check(chanMsg(0x11, 0xA0, 0x55, "Alice"), 0, 0) == Verdict::Pass);
+    CHECK(f.chanRuleHit("Bob", 3, "hi alice", 8));
+}
+
 int main() {
+    testTextRules();
+    testTextVerdict();
+    testNameRules();
+    testNameVerdict();
+    testBlobNames();
     testMalformed();
     testBlock();
     testShortEntryDoesNotShadowFullKey();

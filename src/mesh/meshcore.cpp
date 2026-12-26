@@ -24,7 +24,22 @@
 // Default announce interval removed - now configurable via setAnnounceInterval()
 // Default is 0 (disabled), can be set to: 1h, 4h, 8h, 12h, 24h via settings
 
+// Channel decryptor for the spam filter's sender-name rules (upstream
+// Utils::MACThenDecrypt): the 2-byte HMAC-SHA256 tag is keyed with the
+// 16-byte channel key zero padded to 32, then AES-128-ECB.
+static size_t spamChanDecrypt(const uint8_t key[16], const uint8_t* in, size_t len, uint8_t* out) {
+    if (len <= 2 || (len - 2) % 16 != 0) return 0;
+    uint8_t secret[32] = {};
+    memcpy(secret, key, 16);
+    uint8_t mac[32];
+    if (!ezcrypto::hmacSha256(secret, 32, in + 2, len - 2, mac)) return 0;
+    if (mac[0] != in[0] || mac[1] != in[1]) return 0;
+    if (!ezcrypto::aes128EcbDecrypt(key, in + 2, out, len - 2)) return 0;
+    return len - 2;
+}
+
 MeshCore::MeshCore(Radio& radio) : _radio(radio) {
+    spam::instance().setDecrypt(spamChanDecrypt);
 }
 
 // =============================================================================

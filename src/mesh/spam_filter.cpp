@@ -1,5 +1,6 @@
 // Relay spam filter, see spam_filter.h.
 #include "spam_filter.h"
+#include <initializer_list>
 
 namespace spam {
 
@@ -34,6 +35,7 @@ const char* verdictName(Verdict v) {
         case Verdict::NotAllowed: return "not_allowed";
         case Verdict::AdvertRate: return "advert_rate";
         case Verdict::SourceRate: return "source_rate";
+        case Verdict::Name: return "name";
         default: return "?";
     }
 }
@@ -89,6 +91,8 @@ bool Filter::blockHit(const uint8_t* key, size_t keyLen, bool fullKeyHits, bool 
 Verdict Filter::decide(const MeshPacket& p, uint32_t nowMs, uint32_t nowUnix) {
     const uint8_t t = p.getPayloadType();
     if (_cfg.dropMalformed && p.payloadLen < minPayload(t)) return Verdict::Malformed;
+
+    if (nameRuleHit(p) >= 0) return Verdict::Name;
 
     const bool advert = t == PayloadType::ADVERT && p.payloadLen >= PUB_KEY_SIZE;
     const bool sd = hasSrcDest(t) && p.payloadLen >= 2;
@@ -259,8 +263,14 @@ size_t Filter::trustedCount() const {
 size_t Filter::serialize(uint8_t* out, size_t cap) const {
     size_t need = 12;
     for (size_t i = 0; i < _n; i++) need += 5 + _e[i].keyLen;
+    const bool v2 = _names.count() || _texts.count();
+    if (v2) {
+        need += 2;
+        for (size_t i = 0; i < _names.count(); i++) need += 1 + strlen(_names.at(i));
+        for (size_t i = 0; i < _texts.count(); i++) need += 1 + strlen(_texts.at(i));
+    }
     if (!out || cap < need) return 0;
-    out[0] = 'S'; out[1] = 'F'; out[2] = 1;
+    out[0] = 'S'; out[1] = 'F'; out[2] = v2 ? 2 : 1;
     out[3] = (uint8_t)_cfg.mode;
     out[4] = (uint8_t)_cfg.chan;
     out[5] = _cfg.dropMalformed ? 1 : 0;
@@ -278,11 +288,22 @@ size_t Filter::serialize(uint8_t* out, size_t cap) const {
         memcpy(out + o, _e[i].key, _e[i].keyLen);
         o += _e[i].keyLen;
     }
+    if (v2) {
+        for (const RuleList* r : {&_names, &_texts}) {
+            out[o++] = (uint8_t)r->count();
+            for (size_t i = 0; i < r->count(); i++) {
+                size_t l = strlen(r->at(i));
+                out[o++] = (uint8_t)l;
+                memcpy(out + o, r->at(i), l);
+                o += l;
+            }
+        }
+    }
     return o;
 }
 
 bool Filter::deserialize(const uint8_t* in, size_t len) {
-    if (!in || len < 12 || in[0] != 'S' || in[1] != 'F' || in[2] != 1) return false;
+    if (!in || len < 12 || in[0] != 'S' || in[1] != 'F' || (in[2] != 1 && in[2] != 2)) return false;
     if (in[3] > (uint8_t)Mode::Allow || in[4] > (uint8_t)ChanPolicy::FirstHop) return false;
     size_t n = in[11];
     if (n > kMaxEntries) return false;
@@ -299,7 +320,22 @@ bool Filter::deserialize(const uint8_t* in, size_t len) {
         memcpy(tmp[i].key, in + o + 5, kl);
         o += 5 + kl;
     }
+    RuleList names(RuleKind::Name), texts(RuleKind::Text);
+    if (in[2] == 2) {
+        for (RuleList* r : {&names, &texts}) {
+            if (o >= len || in[o] > r->capacity()) return false;
+            size_t nn = in[o++];
+            for (size_t i = 0; i < nn; i++) {
+                if (o >= len) return false;
+                size_t l = in[o++];
+                if (o + l > len || !r->add((const char*)in + o, l)) return false;
+                o += l;
+            }
+        }
+    }
     if (o != len) return false;
+    _names = names;
+    _texts = texts;
     _cfg.mode = (Mode)in[3];
     _cfg.chan = (ChanPolicy)in[4];
     _cfg.dropMalformed = in[5] & 1;
@@ -310,6 +346,226 @@ bool Filter::deserialize(const uint8_t* in, size_t len) {
     memcpy(_e, tmp, sizeof(tmp));
     _n = n;
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Sender-name rules
+
+namespace {
+
+char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+bool sameFold(const char* a, const char* b, size_t n) {
+    for (size_t i = 0; i < n; i++) if (lower(a[i]) != lower(b[i])) return false;
+    return true;
+}
+
+}  // namespace
+
+bool validNameRule(const char* rule, size_t len) {
+    if (!rule || len == 0 || len > kMaxNameLen) return false;
+    for (size_t i = 0; i < len; i++) {
+        if (rule[i] < 0x20 || rule[i] > 0x7E) return false;
+        // '#' only as the final "digits follow" marker.
+        if (rule[i] == '#' && i != len - 1) return false;
+    }
+    if (rule[0] == ' ' || rule[len - 1] == ' ') return false;
+    if (rule[len - 1] == '#' && (len < 2 || rule[len - 2] == ' ')) return false;
+    return true;
+}
+
+bool nameRuleMatches(const char* rule, size_t ruleLen, const char* name, size_t nameLen) {
+    if (!rule || !name || !ruleLen) return false;
+    while (nameLen && isSpace(name[0])) { name++; nameLen--; }
+    while (nameLen && isSpace(name[nameLen - 1])) nameLen--;
+    if (rule[ruleLen - 1] != '#') return nameLen == ruleLen && sameFold(rule, name, ruleLen);
+    size_t pre = ruleLen - 1;
+    if (nameLen <= pre || !sameFold(rule, name, pre)) return false;
+    for (size_t i = pre; i < nameLen; i++) if (name[i] < '0' || name[i] > '9') return false;
+    return true;
+}
+
+bool validTextRule(const char* rule, size_t len) {
+    if (!rule || len == 0 || len > kMaxTextLen) return false;
+    size_t stars = 0, solid = 0, quotes = 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = rule[i];
+        if (c < 0x20 || c > 0x7E) return false;
+        if (c == '*') stars++;
+        else if (c == '"') quotes++;
+        else if (c != ' ') solid++;
+    }
+    if (rule[0] == ' ' || rule[len - 1] == ' ') return false;
+    if (stars > 2 || solid < 2) return false;
+    if (quotes) {
+        if (quotes != 2 || rule[0] != '"' || rule[len - 1] != '"') return false;
+        if (rule[1] == ' ' || rule[len - 2] == ' ') return false;
+    }
+    return true;
+}
+
+size_t foldText(const char* in, size_t len, char* out, size_t cap) {
+    // U+00C0..U+00FF base letters; '\0' = drop (multiply, divide, thorn).
+    static const char kLatin1[] =
+        "aaaaaaaceeeeiiii" "dnooooo\0ouuuuy\0s"   // C0..DF
+        "aaaaaaaceeeeiiii" "dnooooo\0ouuuuy\0y";  // E0..FF
+    size_t o = 0;
+    const uint8_t* s = (const uint8_t*)in;
+    for (size_t i = 0; i < len && o < cap;) {
+        uint8_t c = s[i];
+        if (c < 0x80) {
+            out[o++] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
+            i++;
+            continue;
+        }
+        if ((c == 0xC3) && i + 1 < len && (s[i + 1] & 0xC0) == 0x80) {
+            char b = kLatin1[(s[i + 1] & 0x3F)];
+            if (b) out[o++] = b;
+            i += 2;
+            continue;
+        }
+        // Any other non-ASCII byte (other code points, emoji, stray
+        // continuation bytes) is dropped.
+        i++;
+    }
+    return o;
+}
+
+namespace {
+
+bool wordChar(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// Pattern p (lowercase ASCII, '*' = any run) anchored at t[i]. With
+// `word`, the match must end on a word boundary. Recursion depth is the
+// pattern length; '*' branches are bounded by the two-star limit.
+bool globAt(const char* p, size_t pl, const char* t, size_t tl, size_t i, bool word) {
+    while (pl) {
+        if (*p == '*') {
+            while (pl && *p == '*') { p++; pl--; }
+            for (size_t j = i; j <= tl; j++) {
+                if (globAt(p, pl, t, tl, j, word)) return true;
+            }
+            return false;
+        }
+        if (i >= tl || lower(*p) != t[i]) return false;
+        p++; pl--; i++;
+    }
+    return !word || i == tl || !wordChar(t[i]);
+}
+
+}  // namespace
+
+bool textRuleMatches(const char* rule, size_t ruleLen, const char* t, size_t tl) {
+    if (!rule || !ruleLen || !t) return false;
+    bool word = rule[0] == '"';
+    const char* p = rule;
+    size_t pl = ruleLen;
+    if (word) { p++; pl -= 2; }
+    for (size_t i = 0; i <= tl; i++) {
+        if (word && i > 0 && wordChar(t[i - 1])) continue;
+        if (globAt(p, pl, t, tl, i, word)) return true;
+    }
+    return false;
+}
+
+bool RuleList::valid(const char* rule, size_t len) const {
+    return _kind == RuleKind::Name ? validNameRule(rule, len) : validTextRule(rule, len);
+}
+
+int RuleList::find(const char* rule, size_t len) const {
+    for (size_t i = 0; i < _n; i++) {
+        if (strlen(_r[i]) == len && sameFold(_r[i], rule, len)) return (int)i;
+    }
+    return -1;
+}
+
+bool RuleList::add(const char* rule, size_t len) {
+    if (!valid(rule, len)) return false;
+    int i = find(rule, len);
+    if (i < 0) {
+        if (_n >= capacity()) return false;
+        i = (int)_n++;
+    }
+    memcpy(_r[i], rule, len);
+    _r[i][len] = 0;
+    return true;
+}
+
+bool RuleList::remove(const char* rule, size_t len) {
+    int i = find(rule, len);
+    if (i < 0) return false;
+    if ((size_t)i != _n - 1) memcpy(_r[i], _r[_n - 1], sizeof(_r[i]));
+    _n--;
+    return true;
+}
+
+int RuleList::match(const char* s, size_t len) const {
+    if (!_n) return -1;
+    if (_kind == RuleKind::Name) {
+        for (size_t i = 0; i < _n; i++) {
+            if (nameRuleMatches(_r[i], strlen(_r[i]), s, len)) return (int)i;
+        }
+        return -1;
+    }
+    char folded[MAX_PACKET_PAYLOAD];
+    size_t fl = foldText(s, len, folded, sizeof(folded));
+    for (size_t i = 0; i < _n; i++) {
+        if (textRuleMatches(_r[i], strlen(_r[i]), folded, fl)) return (int)i;
+    }
+    return -1;
+}
+
+bool channelParts(const uint8_t* plain, size_t len, const char*& name, size_t& nameLen,
+                  const char*& body, size_t& bodyLen) {
+    if (!plain || len <= 5) return false;
+    const char* s = (const char*)plain + 5;
+    size_t n = strnlen(s, len - 5);
+    for (size_t i = 0; i + 1 < n; i++) {
+        if (s[i] == ':' && s[i + 1] == ' ') {
+            name = s;
+            nameLen = i;
+            body = s + i + 2;
+            bodyLen = n - i - 2;
+            return i > 0;
+        }
+    }
+    return false;
+}
+
+bool channelSender(const uint8_t* plain, size_t len, const char*& name, size_t& nameLen) {
+    const char* body;
+    size_t bl;
+    return channelParts(plain, len, name, nameLen, body, bl);
+}
+
+bool Filter::chanRuleHit(const char* name, size_t nameLen, const char* body, size_t bodyLen) const {
+    return _names.match(name, nameLen) >= 0 || _texts.match(body, bodyLen) >= 0;
+}
+
+void Filter::setChanKeys(const ChanKey* keys, size_t n) {
+    if (n > kMaxChanKeys) n = kMaxChanKeys;
+    if (n) memcpy(_keys, keys, n * sizeof(ChanKey));
+    _nKeys = n;
+}
+
+int Filter::nameRuleHit(const MeshPacket& p) const {
+    if (p.getPayloadType() != PayloadType::GRP_TXT || !(_names.count() || _texts.count()) || !_decrypt)
+        return -1;
+    if (p.payloadLen < 1 + 2 + 16) return -1;
+    for (size_t k = 0; k < _nKeys; k++) {
+        if (_keys[k].hash != p.payload[0]) continue;
+        uint8_t plain[MAX_PACKET_PAYLOAD];
+        size_t n = _decrypt(_keys[k].key, p.payload + 1, p.payloadLen - 1, plain);
+        if (!n) continue;  // hash collision: another channel's key
+        const char *name, *body;
+        size_t nl, bl;
+        if (!channelParts(plain, n, name, nl, body, bl)) return -1;
+        return chanRuleHit(name, nl, body, bl) ? 0 : -1;
+    }
+    return -1;
 }
 
 Filter& instance() {

@@ -26,6 +26,13 @@
 //                 attributable to an allowed or trusted node
 //   3. advert rate  token bucket per ADVERT pubkey (on by default)
 //   4. source rate  token bucket per src_hash / first path hop (off)
+//
+// Channel rules (sender name and text, RuleList) are separate from the
+// mode: whenever one exists, a GRP_TXT this node can decrypt (a channel
+// key was registered with setChanKeys) whose sender or body matches is not
+// relayed (Verdict::Name), in every mode including Off. GRP_TXT carries
+// no sender key; the name is the plain text before ": " in the payload,
+// so these rules are the only way to single out one channel sender.
 // See the "Relay spam filter" section in CLAUDE.md for the reasoning.
 #pragma once
 
@@ -48,6 +55,7 @@ enum class Verdict : uint8_t {
     NotAllowed,
     AdvertRate,
     SourceRate,
+    Name,
     Count
 };
 const char* verdictName(Verdict v);
@@ -55,6 +63,78 @@ const char* verdictName(Verdict v);
 constexpr size_t kMaxEntries = 32;
 constexpr size_t kBuckets = 32;
 constexpr size_t kBucketKey = 4;
+
+// Channel message rules (GRP_TXT only, never DMs). A message matches when
+// any name rule matches its sender or any text rule matches its body.
+//
+// Name rule: 1..kMaxNameLen printable ASCII bytes, no leading or trailing
+// space. "Name" matches a sender whose name, with surrounding whitespace
+// removed, equals it (ASCII case ignored). "Name#" matches "Name"
+// followed by one or more digits ("Robin#" matches "Robin629 " but not
+// "Robin" or "Robinson1").
+//
+// Text rule: 1..kMaxTextLen printable ASCII bytes, no leading or trailing
+// space, at least two characters other than '*' and space, at most two
+// '*' (any run of characters). Matches anywhere in the folded body; a rule
+// in double quotes ("word") must start and end on word boundaries. The
+// body is folded first (foldText): ASCII lowercased, Latin-1 letters
+// written as UTF-8 reduced to their base letter, every other non-ASCII
+// character removed, so accents and emoji do not slip a phrase past a rule.
+constexpr size_t kMaxNames = 32;
+constexpr size_t kMaxNameLen = 24;
+constexpr size_t kMaxTexts = 32;
+constexpr size_t kMaxTextLen = 32;
+enum class RuleKind : uint8_t { Name = 0, Text = 1 };
+bool validNameRule(const char* rule, size_t len);
+bool validTextRule(const char* rule, size_t len);
+bool nameRuleMatches(const char* rule, size_t ruleLen, const char* name, size_t nameLen);
+// `folded` must come from foldText.
+bool textRuleMatches(const char* rule, size_t ruleLen, const char* folded, size_t foldedLen);
+// Writes the folded form of UTF-8 `in` to out (at most cap bytes, never
+// longer than the input); returns its length.
+size_t foldText(const char* in, size_t len, char* out, size_t cap);
+
+class RuleList {
+public:
+    explicit RuleList(RuleKind kind = RuleKind::Name) : _kind(kind) {}
+    RuleKind kind() const { return _kind; }
+    size_t capacity() const { return _kind == RuleKind::Name ? kMaxNames : kMaxTexts; }
+    bool valid(const char* rule, size_t len) const;
+    // Re-adding a rule (any case) keeps one copy. False when invalid or full.
+    bool add(const char* rule, size_t len);
+    bool remove(const char* rule, size_t len);
+    void clear() { _n = 0; }
+    size_t count() const { return _n; }
+    const char* at(size_t i) const { return _r[i]; }
+    // Index of the first rule matching `s` (a sender name for name rules,
+    // a raw message body for text rules), or -1.
+    int match(const char* s, size_t len) const;
+
+private:
+    int find(const char* rule, size_t len) const;
+    RuleKind _kind;
+    char _r[kMaxTexts][kMaxTextLen + 1] = {};
+    size_t _n = 0;
+};
+using NameRules = RuleList;
+
+// Sender name and body of a decrypted GRP_TXT plaintext
+// ([ts:4][type:1][name: text], zero padded): both point into `plain`.
+// False when there is no "name: " part.
+bool channelSender(const uint8_t* plain, size_t len, const char*& name, size_t& nameLen);
+bool channelParts(const uint8_t* plain, size_t len, const char*& name, size_t& nameLen,
+                  const char*& body, size_t& bodyLen);
+
+// A channel key the filter may use to read GRP_TXT senders while relaying.
+struct ChanKey {
+    uint8_t hash;        // first byte of SHA-256(key)
+    uint8_t key[16];
+};
+constexpr size_t kMaxChanKeys = 16;
+// Verifies the 2-byte MAC and decrypts [mac:2][ciphertext] with a 16-byte
+// channel key; returns the plaintext length, 0 on failure. Injected so the
+// filter stays free of crypto headers (MeshCore installs the real one).
+using ChanDecryptFn = size_t (*)(const uint8_t key[16], const uint8_t* in, size_t len, uint8_t* out);
 
 struct Entry {
     uint8_t key[PUB_KEY_SIZE];  // pubkey or pubkey prefix (path hash)
@@ -114,12 +194,30 @@ public:
     bool isTrusted(uint8_t h) const { return _trusted[h >> 3] & (1u << (h & 7)); }
     size_t trustedCount() const;
 
+    RuleList& names() { return _names; }
+    const RuleList& names() const { return _names; }
+    RuleList& texts() { return _texts; }
+    const RuleList& texts() const { return _texts; }
+    // True when a name rule matches `name` or a text rule matches `body`.
+    bool chanRuleHit(const char* name, size_t nameLen, const char* body, size_t bodyLen) const;
+    // Channel keys used to read GRP_TXT sender names; replaces the set.
+    void setChanKeys(const ChanKey* keys, size_t n);
+    size_t chanKeyCount() const { return _nKeys; }
+    void setDecrypt(ChanDecryptFn fn) { _decrypt = fn; }
+    // 0 when a GRP_TXT this node can decrypt matches a name or text rule,
+    // -1 otherwise (not GRP_TXT, no key, no rules, no match).
+    int nameRuleHit(const MeshPacket& p) const;
+
     // Persisted form: config + list. Counters, buckets and the trusted set
     // are runtime state. Returns bytes written, 0 if cap is too small.
     // Format: ["SF" ver=1][mode][chan][flags bit0=malformed][advBurst]
     // [advRefillS:2 LE][srcBurst][srcPerMin][n] then n x
     // [keyLen | 0x80 if allow][expires:4 LE][key:keyLen].
-    static constexpr size_t kMaxBlob = 12 + kMaxEntries * (1 + 4 + PUB_KEY_SIZE);
+    // ver=2 (written only when there are channel rules, so older firmware
+    // still reads a blob without them) appends [names] then names x
+    // [len][rule bytes], then [texts] and texts x [len][rule bytes].
+    static constexpr size_t kMaxBlob = 12 + kMaxEntries * (1 + 4 + PUB_KEY_SIZE) + 1 +
+                                       kMaxNames * (1 + kMaxNameLen) + 1 + kMaxTexts * (1 + kMaxTextLen);
     size_t serialize(uint8_t* out, size_t cap) const;
     // Replaces config and list; leaves both untouched on a bad blob.
     bool deserialize(const uint8_t* in, size_t len);
@@ -150,6 +248,11 @@ private:
     size_t _n = 0;
     uint8_t _trusted[32] = {};
     Bucket _b[kBuckets] = {};
+    RuleList _names{RuleKind::Name};
+    RuleList _texts{RuleKind::Text};
+    ChanKey _keys[kMaxChanKeys] = {};
+    size_t _nKeys = 0;
+    ChanDecryptFn _decrypt = nullptr;
 };
 
 // Minimum payload length for a packet type, 0 when there is no fixed part.

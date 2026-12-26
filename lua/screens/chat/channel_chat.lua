@@ -90,6 +90,51 @@ local function add_sender_actions(actions, chat_inst, sender_name)
     end
 end
 
+-- Spam rule actions for a received channel message: block the sender's
+-- name (exactly, or as "<prefix> + digits" for rotating names) or a
+-- phrase from the text. Rules live in services.spam_filter and apply to
+-- every channel; matching messages are dropped from then on.
+local function add_spam_actions(actions, msg)
+    local spam = require("services.spam_filter")
+    local notifications = require("services.notifications")
+    local function added(ok, err, what)
+        notifications.post({ title = ok and ("Blocking " .. what) or ("Not added: " .. tostring(err)),
+            source = "system" })
+    end
+    if msg.blocked then
+        actions[#actions + 1] = ui.list_item({ title = "Blocked by a spam rule",
+            subtitle = "Shown because Show blocked is on", disabled = true })
+    end
+    for _, sug in ipairs(spam.name_suggestions(msg.sender_name)) do
+        actions[#actions + 1] = ui.list_item({
+            title = "Block sender: " .. sug.label,
+            subtitle = "Hide their channel messages (rule " .. sug.rule .. ")",
+            on_press = function()
+                screen_mod.pop()
+                local ok, err = spam.add_rule("name", sug.rule)
+                added(ok, err, sug.rule)
+            end,
+        })
+    end
+    actions[#actions + 1] = ui.list_item({
+        title = "Block messages containing...",
+        subtitle = "Edit the phrase first; * = any, \"word\" = whole word",
+        on_press = function()
+            screen_mod.pop()
+            require("ezui.dialog").prompt({
+                title = "Block messages containing",
+                message = "Phrase (2-32 chars):",
+                value = spam.text_suggestion(msg.text),
+            }, function(phrase)
+                phrase = (phrase or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                if phrase == "" then return end
+                local ok, err = spam.add_rule("text", phrase)
+                added(ok, err, '"' .. phrase .. '"')
+            end)
+        end,
+    })
+end
+
 -- Context menu for a channel message bubble
 local function show_context_menu(self, channel, msg, msgs, msg_index)
     local self_chat = self
@@ -163,6 +208,7 @@ local function show_context_menu(self, channel, msg, msgs, msg_index)
                 })
             end
             add_sender_actions(actions, self_chat, sender_name)
+            add_spam_actions(actions, msg)
         end
 
         if msg.is_self then
@@ -229,7 +275,10 @@ function ChannelChat:build(state)
         local nodes = chat.message_nodes(msgs, function(msg, i)
             return {
                 type = "chat_bubble",
-                msg = msg,
+                -- Kept by "Show blocked": marked in the text, the stored
+                -- message is left as received.
+                msg = msg.blocked and setmetatable({ text = "[blocked] " .. (msg.text or "") },
+                    { __index = msg }) or msg,
                 share = time_share.card_for_message(msg)
                     or gps_share.card_for_message(msg, nil)
                     or cal_share.card_for_message(msg),

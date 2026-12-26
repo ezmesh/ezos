@@ -558,7 +558,7 @@ local function boot_sequence()
     local channels_svc = require("services.channels")
     local mentions = require("util.mentions")
     ez.bus.subscribe("channel/message", function(_topic, msg)
-        if type(msg) ~= "table" or msg.is_self or msg.is_repeat then return end
+        if type(msg) ~= "table" or msg.is_self or msg.is_repeat or msg.blocked then return end
         local name = msg.channel
         if not name then return end
         local mode = channels_svc.get_notify_mode(name)

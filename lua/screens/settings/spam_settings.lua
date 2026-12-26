@@ -1,12 +1,13 @@
--- Settings > Radio > Relay spam filter. Settings, list and counters of
--- the filter the charging repeater applies before repeating a packet
--- (services.spam_filter, ez.mesh.spam_*). Messages addressed to this
--- device are never filtered.
+-- Settings > Radio > Spam filter. Settings, list and counters of the
+-- filter the charging repeater applies before repeating a packet
+-- (services.spam_filter, ez.mesh.spam_*), plus the channel rules (sender
+-- name / text) that also hide received channel messages. DMs are never
+-- filtered.
 
 local ui = require("ezui")
 local svc = require("services.spam_filter")
 
-local Spam = { title = "Relay spam filter" }
+local Spam = { title = "Spam filter" }
 
 local MODES = { "off", "block", "allow" }
 local MODE_LABELS = { "Off", "Block list", "Allow list" }
@@ -51,6 +52,63 @@ function Spam:build(state)
         }))
     end
 
+    label("Channel rules")
+    note("Channel messages whose sender name or text matches a rule are " ..
+        "dropped (and not repeated). DMs are never filtered. Add rules " ..
+        "from a channel message (Enter on the bubble).")
+    note(string.format("%d channel messages blocked since boot", svc.blocked))
+    content[#content + 1] = ui.setting_row(ui.toggle("Show blocked messages", svc.show_blocked(), {
+        on_change = function(v) svc.set_show_blocked(v); self:set_state({}) end,
+    }))
+    for _, kind in ipairs({ "name", "text" }) do
+        for _, r in ipairs(svc.rules(kind)) do
+            content[#content + 1] = ui.list_item({
+                title = (kind == "name" and "Sender: " or "Text: ") .. r,
+                subtitle = (kind == "name" and r:sub(-1) == "#" and "Name + digits" or
+                    (kind == "name" and "Exact name" or "Contains")) .. " - Enter to remove",
+                compact = true,
+                on_press = function()
+                    svc.remove_rule(kind, r)
+                    state.msg = "Removed " .. r
+                    self:set_state({})
+                end,
+            })
+        end
+    end
+    for _, kind in ipairs({ "name", "text" }) do
+        content[#content + 1] = ui.list_item({
+            title = kind == "name" and "Add sender rule..." or "Add text rule...",
+            subtitle = kind == "name" and "Name, or Prefix# for name + digits"
+                or "Phrase; * = any, \"word\" = whole word",
+            compact = true,
+            on_press = function()
+                require("ezui.dialog").prompt({
+                    title = kind == "name" and "Block sender" or "Block text",
+                    message = kind == "name" and "Name or Prefix#:" or "Phrase:",
+                }, function(v)
+                    v = (v or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                    if v == "" then return end
+                    local ok, err = svc.add_rule(kind, v)
+                    state.msg = ok and ("Added " .. v) or ("Not added: " .. tostring(err))
+                    self:set_state({})
+                end)
+            end,
+        })
+    end
+    if #svc.recent > 0 then
+        label("Recently blocked")
+        for i = #svc.recent, 1, -1 do
+            local r = svc.recent[i]
+            local ascii = function(x) return (tostring(x or "")):gsub("[^\32-\126]", "?") end
+            content[#content + 1] = ui.list_item({
+                title = ascii(r.sender) .. ": " .. ascii(r.text):sub(1, 40),
+                subtitle = ascii(r.channel) .. " - rule " .. ascii(r.rule),
+                compact = true, disabled = true,
+            })
+        end
+    end
+
+    label("Relay filter")
     note("Applies only while this device repeats (Settings > Power > Repeater). " ..
         "Messages to you are never filtered.")
 
@@ -129,7 +187,7 @@ function Spam:build(state)
     if state.msg then note(state.msg) end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Relay spam filter", { back = true }),
+        ui.title_bar("Spam filter", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })

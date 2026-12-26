@@ -2,9 +2,9 @@
 // NVS persistence, the trusted set and the commands shared by the UART
 // and the admin channel.
 //
-// Settings and lists live in NVS namespace "ezhome", blob "spam" (format
-// in spam_filter.h, at most 32 entries). The trusted set is rebuilt every
-// 10 s from the owner, the admins and the mailbox contact bitmap, so
+// Settings, lists and name rules live in NVS namespace "ezhome", blob
+// "spam" (format in spam_filter.h, at most 32 entries and 32 name
+// rules). The trusted set is rebuilt every 10 s from the owner, the admins and the mailbox contact bitmap, so
 // those are always relayed in allow mode and never blocked by hash.
 //
 // Commands (UART and admin; changes are owner-only over admin):
@@ -16,6 +16,12 @@
 //   spam malformed on|off
 //   spam reset                 zero the counters
 //   spam list                  list entries
+//   spam name list|add|del <rule>  channel sender-name rules: "Name" (exact)
+//                              or "Prefix#" (prefix + digits); case and
+//                              surrounding spaces ignored, max 32 x 24 chars
+//   spam text list|add|del <phrase>  channel text rules: substring of the
+//                              folded body, * = any run, "word" = whole
+//                              word; max 32 x 32 chars
 //   block <hex> [hours]        block a pubkey (64 hex) or path hash (2-6 hex)
 //   unblock <hex>
 //   allow <hex> [hours]        allow-list a pubkey or path hash

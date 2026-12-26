@@ -104,7 +104,7 @@ LUA_FUNCTION(l_mesh_spam_config) {
 // @lua ez.mesh.spam_stats(reset?) -> table
 // @brief Relay spam filter counters since boot (or the last reset)
 // @param reset When true, zero the counters after reading
-// @return { checked, malformed, blocked, not_allowed, advert_rate, source_rate, dropped, allowed, blocked_entries, trusted }
+// @return { checked, malformed, blocked, not_allowed, advert_rate, source_rate, name, dropped, allowed, blocked_entries, trusted }
 LUA_FUNCTION(l_mesh_spam_stats) {
     spam::Filter& f = spam::instance();
     const spam::Counters& c = f.counters();
@@ -247,7 +247,148 @@ LUA_FUNCTION(l_mesh_spam_import) {
     return 1;
 }
 
+namespace {
+const char* const kRuleKinds[] = {"name", "text", nullptr};
+
+spam::RuleList& ruleList(lua_State* L, int idx) {
+    int k = luaL_checkoption(L, idx, nullptr, kRuleKinds);
+    return k == 0 ? spam::instance().names() : spam::instance().texts();
+}
+}  // namespace
+
+// @lua ez.mesh.spam_rules(kind) -> table
+// @brief Channel message rules of one kind, in list order
+// @description kind "name": "Name" matches a channel sender named exactly
+// that, "Prefix#" matches Prefix followed by one or more digits (case and
+// surrounding spaces ignored). kind "text": a phrase matched anywhere in
+// the message body after folding (ASCII case, accents and emoji ignored);
+// "*" matches any run of characters, a phrase in double quotes matches
+// whole words only. While any rule exists, the repeater does not relay
+// matching channel messages it can decrypt (see spam_set_chan_keys), in
+// every filter mode. DMs are never matched.
+// @param kind "name" or "text"
+// @return Array of rule strings
+// @end
+LUA_FUNCTION(l_mesh_spam_rules) {
+    const spam::RuleList& r = ruleList(L, 1);
+    lua_createtable(L, (int)r.count(), 0);
+    for (size_t i = 0; i < r.count(); i++) {
+        lua_pushstring(L, r.at(i));
+        lua_rawseti(L, -2, (int)i + 1);
+    }
+    return 1;
+}
+
+// @lua ez.mesh.spam_rule_add(kind, rule) -> boolean, string|nil
+// @brief Add a channel name or text rule (not saved; persist with spam_export)
+// @description Name rules: 1..24 printable ASCII, no leading or trailing
+// space, a final # means "followed by digits". Text rules: 1..32 printable
+// ASCII, no leading or trailing space, at least two characters other than
+// * and space, at most two *, quotes only around the whole phrase.
+// At most 32 rules of each kind; re-adding a rule (any case) keeps one.
+// @param kind "name" or "text"
+// @param rule Rule string
+// @return true, or false and "invalid rule" / "list full"
+// @end
+LUA_FUNCTION(l_mesh_spam_rule_add) {
+    spam::RuleList& r = ruleList(L, 1);
+    size_t len;
+    const char* s = luaL_checklstring(L, 2, &len);
+    if (!r.valid(s, len)) {
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, "invalid rule");
+        return 2;
+    }
+    if (!r.add(s, len)) {
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, "list full");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// @lua ez.mesh.spam_rule_remove(kind, rule) -> boolean
+// @brief Remove a channel name or text rule (case ignored)
+// @param kind "name" or "text"
+// @param rule Rule as listed by spam_rules
+// @return true when a rule was removed
+// @end
+LUA_FUNCTION(l_mesh_spam_rule_remove) {
+    spam::RuleList& r = ruleList(L, 1);
+    size_t len;
+    const char* s = luaL_checklstring(L, 2, &len);
+    lua_pushboolean(L, r.remove(s, len));
+    return 1;
+}
+
+// @lua ez.mesh.spam_chan_match(sender, body) -> string|nil, string|nil
+// @brief The first channel rule matching a channel message
+// @param sender Sender name as found before ": " (nil or "" to skip name rules)
+// @param body Message text after ": " (nil to skip text rules)
+// @return The matching rule and its kind ("name" / "text"), or nil
+// @end
+LUA_FUNCTION(l_mesh_spam_chan_match) {
+    size_t nl = 0, bl = 0;
+    const char* n = luaL_optlstring(L, 1, "", &nl);
+    const char* b = luaL_optlstring(L, 2, nullptr, &bl);
+    const spam::Filter& f = spam::instance();
+    int i = nl ? f.names().match(n, nl) : -1;
+    if (i >= 0) {
+        lua_pushstring(L, f.names().at((size_t)i));
+        lua_pushliteral(L, "name");
+        return 2;
+    }
+    i = b ? f.texts().match(b, bl) : -1;
+    if (i >= 0) {
+        lua_pushstring(L, f.texts().at((size_t)i));
+        lua_pushliteral(L, "text");
+        return 2;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+// @lua ez.mesh.spam_set_chan_keys(channels) -> integer
+// @brief Channel keys the relay may use to read sender names
+// @description Replaces the set. Only used to apply channel name
+// and text rules to channel messages this node repeats. At most 16 keys
+// are kept.
+// @param channels Array of { hash = integer, key = 16-byte string }
+// @return Number of keys stored
+// @end
+LUA_FUNCTION(l_mesh_spam_set_chan_keys) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    spam::ChanKey keys[spam::kMaxChanKeys];
+    size_t n = 0;
+    lua_Integer len = (lua_Integer)lua_rawlen(L, 1);
+    for (lua_Integer i = 1; i <= len && n < spam::kMaxChanKeys; i++) {
+        lua_rawgeti(L, 1, i);
+        if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "hash");
+            lua_getfield(L, -2, "key");
+            size_t kl = 0;
+            const char* k = lua_isstring(L, -1) ? lua_tolstring(L, -1, &kl) : nullptr;
+            if (lua_isinteger(L, -2) && k && kl == 16) {
+                keys[n].hash = (uint8_t)lua_tointeger(L, -2);
+                memcpy(keys[n].key, k, 16);
+                n++;
+            }
+            lua_pop(L, 2);
+        }
+        lua_pop(L, 1);
+    }
+    spam::instance().setChanKeys(keys, n);
+    lua_pushinteger(L, (lua_Integer)n);
+    return 1;
+}
+
 static const luaL_Reg spam_funcs[] = {
+    {"spam_rules",         l_mesh_spam_rules},
+    {"spam_rule_add",      l_mesh_spam_rule_add},
+    {"spam_rule_remove",   l_mesh_spam_rule_remove},
+    {"spam_chan_match",    l_mesh_spam_chan_match},
+    {"spam_set_chan_keys", l_mesh_spam_set_chan_keys},
     {"spam_config",      l_mesh_spam_config},
     {"spam_stats",       l_mesh_spam_stats},
     {"spam_add",         l_mesh_spam_add},
