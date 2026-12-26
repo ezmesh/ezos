@@ -144,6 +144,8 @@ async function buildList(list) {
     list.append(el("div", { class: "section" }, "CHANNELS"));
     if (!rows.length) list.append(el("div", { class: "empty small" }, "No channel messages yet."));
     for (const r of rows) list.append(rowBtn({ channel: r.channel }, r.channel, `${r.n} msg ${when(r.last)}`));
+    list.append(el("div", { class: "section" }, "FILTER"));
+    list.append(rowBtn({ spam: "rules" }, "Hidden senders", "sender-name rules"));
   } else if (S.view === "dm") {
     const rows = await api("/api/dms");
     list.append(el("div", { class: "section" }, "DIRECT MESSAGES"));
@@ -266,6 +268,7 @@ async function buildMain(main) {
   if (S.view === "nodes") return renderNodes(main, sel);
   if (S.view === "mesh") return renderMesh(main, sel || { mesh: "all" });
   if (S.view === "stats") return renderStats(main, sel || { stats: "overview" });
+  if (sel && sel.spam) return renderSpamRules(main);
   if (!sel) {
     main.append(el("div", { class: "empty" }, S.view === "search" ? "Type a search on the left." : "Pick a conversation."));
     $("title").textContent = "Home hub";
@@ -279,20 +282,80 @@ async function buildMain(main) {
     title = (sel.mine ? "Mentions of me" + (sel.q ? ": " : "") : "Search: ") + (sel.q || "");
   }
   $("title").textContent = title;
-  const msgs = (await api("/api/messages?limit=200&" + qs)).reverse();
+  const res = await api("/api/messages?limit=200&meta=1&" + qs + (S.showHidden ? "&hidden=1" : ""));
+  const msgs = res.messages.reverse();
+  if (res.hidden || S.showHidden) {
+    main.append(el("div", { class: "toolbar meta" },
+      el("button", { class: "ghost btn", "aria-pressed": !!S.showHidden,
+        onclick: () => { S.showHidden = !S.showHidden; renderMain(); } },
+      (S.showHidden ? "Hide hidden" : "Show hidden") + ` (${res.hidden})`)));
+  }
   const tl = el("div", { class: "timeline", tabindex: "0", "aria-label": "Messages", role: "log" });
   if (!msgs.length) tl.append(el("div", { class: "empty" }, "Nothing here yet."));
   for (const m of msgs) {
     const where = sel.q ? (m.channel || `${m.ident} <-> ${m.peer_key}`) + " | " : "";
     const who = m.type === "out" ? `${m.sender} (sent from hub)` : (m.sender || "?");
-    const row = el("div", { class: "msg box" + (m.type === "out" ? " out" : ""), "data-sender": m.sender || "" },
-      el("div", { class: "meta" }, el("span", { class: "who" }, who), "  ", where, when(m.ts || m.received)),
+    const row = el("div", { class: "msg box" + (m.type === "out" ? " out" : "") + (m.hidden ? " hidden" : ""), "data-sender": m.sender || "" },
+      el("div", { class: "meta" }, el("span", { class: "who" }, who), "  ", where, when(m.ts || m.received),
+        m.hidden ? el("span", { class: "chip tag" }, "hidden") : null,
+        m.type === "chan" && m.sender && !m.hidden ? hideSender(m.sender) : null),
       mentionText(m.text || "", (name) => jumpToSender(name, row)),
       seenText(m));
     tl.append(row);
   }
   main.append(tl);
   if (!sel.q) main.append(composer(sel));
+}
+
+// ---------------------------------------------------------------- hidden senders
+
+// Rule semantics (homehub.spam_rule_matches, same as the T-Deck): exact
+// trimmed name, or "Prefix#" = the prefix plus one or more digits.
+async function addSpamRule(rule) {
+  if (!confirm(`Hide channel messages from "${rule}"${rule.endsWith("#") ? " (# = any digits)" : ""}?\nMessages are kept and can be shown again.`)) return;
+  try { await api("/api/spam_names/add", { method: "POST", body: JSON.stringify({ rule }) }); }
+  catch (e) { alert(e.message); return; }
+  renderMain();
+}
+
+function hideSender(sender) {
+  const name = sender.trim();
+  const m = /^(.*?[^0-9])[0-9]+$/.exec(name);
+  const opts = el("span", { class: "hide-opts" });
+  opts.hidden = true;
+  opts.append(el("button", { class: "link small", onclick: () => addSpamRule(name) }, "exact name"));
+  if (m && !m[1].includes("#") && m[1] === m[1].trim())
+    opts.append(el("button", { class: "link small", onclick: () => addSpamRule(m[1] + "#") }, `${m[1]} + digits`));
+  return el("span", {}, " ",
+    el("button", { class: "link small", title: "Hide messages from this sender",
+      onclick: () => { opts.hidden = !opts.hidden; } }, "hide sender"), opts);
+}
+
+async function renderSpamRules(main) {
+  $("title").textContent = "Hidden senders";
+  const j = await api("/api/spam_names");
+  const t = el("table", { class: "grid-t" }, el("tr", {}, el("th", {}, "Rule"), el("th", {}, "From"), el("th", {}, "")));
+  for (const r of j.rules) {
+    t.append(el("tr", {}, el("td", {}, r.rule),
+      el("td", { class: "meta" }, r.source === "config" ? "homehub.ini" : "UI " + when(r.added)),
+      el("td", {}, r.source === "config" ? "" : el("button", { class: "ghost btn", onclick: async () => {
+        await api("/api/spam_names/remove", { method: "POST", body: JSON.stringify({ rule: r.rule }) });
+        renderMain();
+      } }, "Remove"))));
+  }
+  const inp = el("input", { maxlength: "24", placeholder: "Name or Name#", "aria-label": "New rule" });
+  const err = el("div", { class: "err small", role: "alert" });
+  const add = el("form", { class: "toolbar", onsubmit: async (e) => {
+    e.preventDefault();
+    try { await api("/api/spam_names/add", { method: "POST", body: JSON.stringify({ rule: inp.value.trim() }) }); renderMain(); }
+    catch (x) { err.textContent = x.message; }
+  } }, inp, el("button", { class: "btn", type: "submit" }, "Add"));
+  main.append(el("div", { class: "scroll" },
+    el("div", { class: "meta" }, "Channel messages from matching senders are hidden (never deleted). "
+      + "A rule is an exact name, or a name ending in # for that name plus one or more digits "
+      + `(e.g. Name# hides Name1, Name42). Case-insensitive, at most ${j.max} rules. `
+      + "DMs are never hidden. Rules from homehub.ini can only be removed there."),
+    j.rules.length ? t : el("div", { class: "empty" }, "No rules."), add, err));
 }
 
 function composer(sel) {

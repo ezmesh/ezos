@@ -42,6 +42,30 @@ Memory use is about 30 MB.
   `[server]`), any node's `identities`, or a node section name.
   Names are matched without regard to case; an `@[` with no `]` is
   plain text.
+- Hidden senders: channel messages whose sender name matches a rule are
+  hidden from the message views and search (they stay in the database).
+  A rule is an exact name (`Adriaan75`) or a name ending in `#`, which
+  matches that name followed by one or more digits (`VluggeJapie#`
+  matches `VluggeJapie984` but not `VluggeJapie` or `VluggeJapie9x`).
+  Sender names are trimmed and compared without regard to case; rules
+  are 1-24 printable ASCII characters, at most 32, the same rules the
+  T-Deck uses. DMs and messages sent from the hub are never hidden.
+  Rules come from `spam_names` in `[server]` plus rules added in the UI
+  (a channel message's "hide sender" link, or Chan > Hidden senders,
+  where UI rules can be removed again). A "Show hidden (N)" button
+  shows hidden messages dimmed and tagged. API:
+  - `GET /api/spam_names` -> `{rules: [{rule, source: "config"|"ui", added}], max}`
+  - `POST /api/spam_names/add` and `POST /api/spam_names/remove` with
+    `{"rule": "Name#"}` (session + `X-CSRF` like `/api/send`); 400 on an
+    invalid rule or when removing a `homehub.ini` rule, 404 when
+    removing a rule that does not exist.
+  - `GET /api/messages` leaves matching channel messages out; `hidden=1`
+    includes them with `hidden: true`. `meta=1` returns
+    `{messages, hidden}` instead of a bare list, where `hidden` counts
+    the matching messages in the view.
+
+  The hourly sender and message counts on the Stats pages still include
+  hidden messages.
 - Messages older than `retention_days` are deleted every hour.
 - With `log nodes on`, home nodes also push the nodes they hear (see
   [Heard nodes](#heard-nodes)).
@@ -271,6 +295,7 @@ See `homehub.example.ini`. The `[server]` keys:
 | `stats_raw_days` | `30` | Keep 5-minute statistics this long |
 | `radio_mhz` | `869.618` | Frequency used to pick the EU duty-cycle limit |
 | `chatty_per_hour` | `2` | Flag mesh nodes with this many ADVERTs per hour or more |
+| `spam_names` | (none) | Comma-separated sender-name rules whose channel messages are hidden |
 | `allow` | private ranges | Client networks; others get 403 |
 
 Relative paths are relative to the config file.

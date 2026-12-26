@@ -138,3 +138,8 @@ label.check { display: block; margin: 6px 0 2px; cursor: pointer; }
 .maptip { position: absolute; pointer-events: none; background: var(--ink); color: var(--text);
   border: 2px solid var(--accent); padding: 2px 6px; white-space: pre; max-width: 240px; overflow: hidden; }
 .outliers { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+
+/* Hidden channel messages (sender-name rules), shown on request. */
+.msg.hidden { opacity: 0.5; }
+.chip.tag { margin-left: 6px; color: var(--amber); }
+.hide-opts button.link { margin-left: 4px; }
