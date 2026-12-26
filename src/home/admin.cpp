@@ -18,7 +18,9 @@
 #include "idents.h"
 #include "lan_api.h"
 #include "lan_log.h"
+#include "lan_link.h"
 #include "mailbox.h"
+#include "mesh_link.h"
 #include "spam_admin.h"
 
 namespace homeadmin {
@@ -327,7 +329,19 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
     }
     if (cmd == "link") {
         if (!owner) { text("owner only"); return ezadmin::kStDenied; }
-        if (a.length() == 0) { text("usage: link <secret>|off"); return ezadmin::kStErr; }
+        if (a.length() == 0) { text(meshlink::statusText()); return ezadmin::kStOk; }
+        // Sub-commands are shorter than the minimum secret length (8).
+        if (a.startsWith("mesh ") || a.startsWith("lanoff ")) {
+            bool mesh = a.startsWith("mesh ");
+            String v = a.substring(mesh ? 5 : 7);
+            v.trim();
+            if (v != "on" && v != "off") { text("usage: link mesh|lanoff on|off"); return ezadmin::kStErr; }
+            bool ok = true;
+            if (mesh) ok = meshlink::setEnabled(v == "on");
+            else lanlink::setLanOff(v == "on");
+            text(ok ? meshlink::statusText() : String("could not save"));
+            return ok ? ezadmin::kStOk : ezadmin::kStErr;
+        }
         bool ok = homecfg::setLinkSecret(a == "off" ? String() : a);
         a = String();
         text(ok ? "link updated" : "secret must be at least 8 chars");

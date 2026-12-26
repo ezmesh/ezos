@@ -130,6 +130,11 @@ nodes where you are an admin they are skipped. It only ever sees the encrypted m
 - Home nodes linked on the same LAN share stored messages. The T-Deck
   collects from every node it owns, shows each message once, and tells
   each node to delete it.
+- If the LAN between two linked nodes is down for 5 minutes or more,
+  they keep sharing stored messages and deletions over the mesh
+  instead, a few packets a minute. When the LAN comes back they compare
+  lists, so nothing is lost or stored twice. The node's `link mesh off`
+  command turns this off.
 
 Senders using stock MeshCore may show the message as failed, because
 their app stopped waiting before you collected it.

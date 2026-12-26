@@ -5,6 +5,7 @@
 #include <Preferences.h>
 #include <time.h>
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -17,6 +18,8 @@
 #include "lan_log.h"
 #include "link_proto.h"
 #include "mailbox_store.h"
+#include "mesh_link.h"
+#include "mesh_link_proto.h"
 
 namespace mailbox {
 namespace {
@@ -83,6 +86,9 @@ uint32_t g_lastOwnerSeen = 0;  // millis; 0 = not since boot
 uint32_t g_lastExpire = 0;
 uint32_t g_stored = 0;
 uint32_t g_delivered = 0;
+// Ids deleted here (ack or a peer's delete), so a peer that missed the
+// delete cannot put the entry back during reconciliation.
+ezmlink::Tombstones g_tombstones;
 
 bool sha256(const uint8_t* d, size_t n, uint8_t out[32]) { return ezcrypto::sha256(d, n, out); }
 
@@ -144,6 +150,14 @@ void sharePut(uint32_t storedAt, const uint8_t* raw, size_t len) {
     lanlink::shareMailbox(ezlink::kTypeMboxPut, buf, 12 + len);
 }
 
+// Queues a new entry for peers that are not live on the LAN.
+void notePutById(const uint8_t* raw, size_t len) {
+    const uint8_t* payload;
+    size_t plen;
+    uint8_t type;
+    if (payloadOf(raw, len, payload, plen, type)) meshlink::notePut(ezmbox::entryId(sha256, payload, plen));
+}
+
 void shareDel(const uint32_t* ids, size_t n) {
     const uint8_t* o = homeadmin::ownerPub();
     if (!o || n == 0) return;
@@ -154,6 +168,7 @@ void shareDel(const uint32_t* ids, size_t n) {
         for (int k = 0; k < 4; k++) buf[8 + 4 * used + k] = (uint8_t)(ids[i] >> (8 * k));
     }
     lanlink::shareMailbox(ezlink::kTypeMboxDel, buf, 8 + 4 * used);
+    meshlink::noteDel(ids, n);
 }
 
 uint32_t g_ownerAdvertTs = 0;  // newest signed owner ADVERT timestamp
@@ -186,7 +201,10 @@ bool storeRaw(const uint8_t* raw, size_t len, uint32_t storedAt, bool share) {
     if (!g_store.put(id, storedAt, raw, len, group)) return false;
     g_stored++;
     Serial.printf("mbox stored %08lx (%u held)\n", (unsigned long)id, (unsigned)g_store.count());
-    if (share) sharePut(storedAt, raw, len);
+    if (share) {
+        sharePut(storedAt, raw, len);
+        notePutById(raw, len);
+    }
     return true;
 }
 
@@ -245,6 +263,7 @@ void loop() {
 
 void onPacket(const uint8_t* raw, size_t len, const MeshPacket& pkt, bool fromLan) {
     lanlog::noteFirstSeen(pkt, fromLan);
+    if (!fromLan) meshlink::onFirstSeen(pkt);
     uint8_t type = pkt.getPayloadType();
     const uint8_t* o = homeadmin::ownerPub();
     if (!o) return;
@@ -357,6 +376,7 @@ bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t c
         uint32_t id;
         while (n < 64 && *p && parseHexU32(p, id)) {
             if (g_store.remove(id)) {
+                g_tombstones.add(id);
                 ids[n++] = id;
                 g_delivered++;
             }
@@ -410,6 +430,11 @@ void onPeerPut(const uint8_t* payload, size_t len) {
     uint8_t type;
     if (!payloadOf(payload + 12, len - 12, pl, plen, type)) return;
     if (!ezmbox::wantsPacket(o[0], g_contacts, type, pl, plen)) return;
+    // Deleted here already (the peer missed the delete), or past the
+    // expiry age (the copy would be dropped at the next sweep anyway).
+    if (g_tombstones.has(ezmbox::entryId(sha256, pl, plen))) return;
+    uint32_t now = nowUnix();
+    if (now && at && now > at && now - at > kMaxAgeSec) return;
     storeRaw(payload + 12, len - 12, at, false);
 }
 
@@ -421,8 +446,25 @@ void onPeerDel(const uint8_t* payload, size_t len) {
         uint32_t id = (uint32_t)payload[i] | ((uint32_t)payload[i + 1] << 8) |
                       ((uint32_t)payload[i + 2] << 16) | ((uint32_t)payload[i + 3] << 24);
         g_store.remove(id);
+        g_tombstones.add(id);
     }
 }
+
+std::vector<uint32_t> sortedIds() {
+    std::vector<uint32_t> ids;
+    for (const auto& e : g_store.list()) ids.push_back(e.id);
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+bool deleted(uint32_t id) { return g_tombstones.has(id); }
+
+size_t readEntry(uint32_t id, uint8_t* raw, size_t cap, uint32_t* storedAt) {
+    if (!g_ready) return 0;
+    return g_store.read(id, raw, cap, storedAt);
+}
+
+bool ready() { return g_ready; }
 
 bool isContactHash(uint8_t h) { return (g_contacts[h >> 3] >> (h & 7)) & 1; }
 

@@ -7,7 +7,8 @@
 //   off  size  field
 //   0    4     magic "EZHL"
 //   4    1     version (2)
-//   5    1     type: 1 = HELLO, 2 = PACKET, 3 = MBOX_PUT, 4 = MBOX_DEL
+//   5    1     type: 1 = HELLO, 2 = PACKET, 3 = MBOX_PUT, 4 = MBOX_DEL,
+//              7 = MBOX_IDS
 //   6    8     sender id (first 8 bytes of the sender's Ed25519 pubkey)
 //   14   8     receiver id (same form; all zero in a bootstrap HELLO)
 //   22   8     sender session (random, new on every boot of the sender)
@@ -62,8 +63,11 @@ constexpr uint8_t kTypePacket = 2;
 // Mailbox sharing (mailbox.h). Payloads:
 //   MBOX_PUT: [owner pubkey prefix:8][stored at unix:4][raw MeshCore packet]
 //   MBOX_DEL: [owner pubkey prefix:8][id:4] x n
+//   MBOX_IDS: id list for reconciliation when a peer comes back; same
+//             payload as the mesh MBOX_IDS frame (mesh_link_proto.h)
 constexpr uint8_t kTypeMboxPut = 3;
 constexpr uint8_t kTypeMboxDel = 4;
+constexpr uint8_t kTypeMboxIds = 7;
 
 constexpr uint8_t kPacketFlagLocal = 0x01;
 constexpr size_t kPacketMetaLen = 4;

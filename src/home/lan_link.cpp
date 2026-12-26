@@ -12,6 +12,8 @@
 #include "../util/ez_crypto.h"
 #include "link_proto.h"
 #include "mailbox.h"
+#include "mesh_link.h"
+#include "mesh_link_proto.h"
 
 namespace lanlink {
 namespace {
@@ -71,6 +73,12 @@ WiFiUDP g_udp;
 bool g_started = false;
 bool g_haveKey = false;
 uint8_t g_key[32];
+// Key for mailbox frames over the mesh (mesh_link_proto.h), derived from
+// the same secret with another label.
+uint8_t g_meshKey[32];
+// Test switch `link lanoff on`: behave as if the LAN were down (no frames
+// sent, every received frame ignored). RAM only, so a reboot clears it.
+bool g_lanOff = false;
 uint8_t g_selfId[ezlink::kIdLen];
 // This boot's session; generated in start(), once WiFi is up, because the
 // hardware RNG is only fully seeded after the radio started.
@@ -112,7 +120,8 @@ void loadKey() {
         prefs.end();
     }
     g_haveKey = secret.length() >= kMinSecretLen &&
-                ezlink::deriveKey(hmac, (const uint8_t*)secret.c_str(), secret.length(), g_key);
+                ezlink::deriveKey(hmac, (const uint8_t*)secret.c_str(), secret.length(), g_key) &&
+                ezmlink::deriveKey(hmac, (const uint8_t*)secret.c_str(), secret.length(), g_meshKey);
     secret = String();  // drop our copy of the secret
 }
 
@@ -167,6 +176,7 @@ Peer* addPeer(const IPAddress& ip, uint16_t port) {
 // Sends one frame to ip:port. receiver / receiverSession null = bootstrap.
 void sendRaw(const IPAddress& ip, uint16_t port, uint8_t type, const uint8_t* receiver,
              const uint8_t* receiverSession, const uint8_t* payload, size_t len) {
+    if (g_lanOff) return;
     ezlink::Header h{type, g_selfId, receiver, g_session, receiverSession, ++g_seq};
     uint8_t buf[ezlink::kMaxFrame];
     size_t n = ezlink::encode(hmac, g_key, h, payload, len, buf, sizeof(buf));
@@ -266,6 +276,7 @@ void onLocalTx(const uint8_t* raw, size_t len) {
 }
 
 void handleDatagram(const uint8_t* buf, size_t len, const IPAddress& from, uint16_t fromPort) {
+    if (g_lanOff) return;
     ezlink::Frame f;
     if (ezlink::decode(hmac, g_key, buf, len, f) != ezlink::Decode::Ok) {
         g_badFrames++;
@@ -322,11 +333,14 @@ void handleDatagram(const uint8_t* buf, size_t len, const IPAddress& from, uint1
             p->name[i] = (c >= 0x20 && c <= 0x7E) ? c : '?';
         }
         p->name[nl] = '\0';
-        if (!p->helloSeen || !wasLive) {
+        bool up = !p->helloSeen || !wasLive;
+        p->helloSeen = true;
+        meshlink::onLanHello(p->pub);
+        if (up) {
             Serial.printf("link peer up %s %s\n", p->ip.toString().c_str(), p->name);
             sendHello(*p);  // answer at once so the other side goes live too
+            meshlink::onLanPeerUp(p->pub);
         }
-        p->helloSeen = true;
         return;
     }
     if (f.type == ezlink::kTypeMboxPut || f.type == ezlink::kTypeMboxDel) {
@@ -336,6 +350,15 @@ void handleDatagram(const uint8_t* buf, size_t len, const IPAddress& from, uint1
         }
         if (f.type == ezlink::kTypeMboxPut) mailbox::onPeerPut(f.payload, f.payloadLen);
         else mailbox::onPeerDel(f.payload, f.payloadLen);
+        return;
+    }
+    if (f.type == ezlink::kTypeMboxIds) {
+        if (!p->helloSeen) return;
+        if (!p->inBucket.take(now)) {
+            p->dropped++;
+            return;
+        }
+        meshlink::onLanIds(p->pub, f.payload, f.payloadLen);
         return;
     }
     if (f.type != ezlink::kTypePacket || f.payloadLen <= ezlink::kPacketMetaLen) return;
@@ -498,6 +521,50 @@ void shareMailbox(uint8_t type, const uint8_t* payload, size_t len) {
     for (auto& p : g_peers) {
         if (p.used && live(p, now)) sendFrame(p, type, payload, len);
     }
+}
+
+bool sendToPeer(const uint8_t pub[32], uint8_t type, const uint8_t* payload, size_t len) {
+    if (!g_started || !g_haveKey || g_lanOff) return false;
+    uint32_t now = millis();
+    for (auto& p : g_peers) {
+        if (p.used && p.helloSeen && live(p, now) && memcmp(p.pub, pub, 32) == 0) {
+            if (!p.idKnown || !p.session.adopted()) return false;
+            sendFrame(p, type, payload, len);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool peerInfo(const uint8_t pub[32], PeerInfo& out) {
+    uint32_t now = millis();
+    for (const auto& p : g_peers) {
+        if (p.used && p.helloSeen && memcmp(p.pub, pub, 32) == 0) {
+            out.lastRx = p.lastRx;
+            out.lastListed = p.lastListed;
+            out.live = live(p, now) && !g_lanOff;
+            out.name = p.name;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool usable() { return g_haveKey && !g_lanOff && WiFi.status() == WL_CONNECTED; }
+
+void setLanOff(bool on) {
+    g_lanOff = on;
+    if (!on) g_lastHello = 0;  // say hello at once so peers go live again
+}
+
+bool lanOff() { return g_lanOff; }
+
+uint32_t bootCounter() { return g_boot; }
+
+bool meshKey(uint8_t out[32]) {
+    if (!g_haveKey) return false;
+    memcpy(out, g_meshKey, 32);
+    return true;
 }
 
 bool enabled() { return g_haveKey; }

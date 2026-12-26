@@ -45,6 +45,30 @@ String summary();
 // live peer.
 void shareMailbox(uint8_t type, const uint8_t* payload, size_t len);
 
+// Sends one frame to the peer with this pubkey if it is live. False when
+// it is not, or the LAN is off.
+bool sendToPeer(const uint8_t pub[32], uint8_t type, const uint8_t* payload, size_t len);
+
+// LAN state of the peer with this pubkey (mesh_link.h fallback decision).
+struct PeerInfo {
+    uint32_t lastRx;      // millis of the last authenticated frame, 0 = never
+    uint32_t lastListed;  // millis of the last mDNS sighting, 0 = never
+    bool live;
+    const char* name;
+};
+bool peerInfo(const uint8_t pub[32], PeerInfo& out);
+
+// Secret set, WiFi connected and the test switch off.
+bool usable();
+// Test switch (`link lanoff on|off`, not persisted): act as if the LAN
+// were down so the mesh fallback can be exercised.
+void setLanOff(bool on);
+bool lanOff();
+// This boot's link boot counter (also used by the mesh fallback).
+uint32_t bootCounter();
+// Key for mesh fallback frames; false when no secret is set.
+bool meshKey(uint8_t out[32]);
+
 // Packet frames sent to peers since boot (all peers together).
 uint32_t packetsSent();
 

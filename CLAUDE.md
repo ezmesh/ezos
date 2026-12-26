@@ -3055,8 +3055,30 @@ waits 0.8-1.6 s in a `relay::DelayedTxQueue` that drops it if the packet
 is heard over RF first (`src/mesh/relay_logic.h`). Per-peer token-bucket
 rate caps both ways. Only a HELLO moves a peer to a new address; each
 v1 NVS keys `link_seq` / `link_rp` are deleted at boot. Link frame types 3/4 (`MBOX_PUT` / `MBOX_DEL`)
-share mailbox entries. Not yet: owner-signed peer keys (trust is still
-the shared secret).
+share mailbox entries; type 7 (`MBOX_IDS`) carries id lists, exchanged
+whenever a peer comes back so entries stored or deleted meanwhile are
+reconciled. Not yet: owner-signed peer keys (trust is still the shared
+secret).
+
+Mesh fallback for the mailbox (`src/home/mesh_link.{h,cpp}`, wire format
+in `src/home/mesh_link_proto.h`): when a LAN peer has been quiet for 5 min
+and the LAN looks down (WiFi down, `link lanoff on`, or the peer missing
+from mDNS), or quiet for 10 min regardless, mailbox puts and deletes for it
+go over the mesh as RAW_CUSTOM frames with magic `EM` (admin is `EA`):
+`[EM][ver 1][type][sender id:8][receiver id:8][boot:4][seq:4][payload <=140]
+[HMAC tag:16]`, key `HMAC(secret, "ezhome-mesh-v1")`. Types 3 PUT, 4 DEL
+(<= 33 ids), 5 SUM (count + 8-byte digest of the sorted ids), 6 PART (a PUT
+split in 2 for packets over 128 raw bytes, 120 s reassembly), 7 IDS
+(`[owner:8][flags][lo:4][hi:4][id:4]...`, flag 1 = answer with yours).
+Replay: per peer the highest `link_boot` accepted (NVS `lm_peers`, which
+also holds up to 4 peer pubkeys learned from LAN HELLOs) plus a 64-entry
+window. DIRECT along the reversed path of the peer's signed ADVERT or last
+frame, else FLOOD (not re-flooded by repeaters, so neighbours only). Rate:
+6 frames/min, burst 3, all peers; deletes first; SUM every 30 min in
+fallback. Deleted ids are kept in a 128-entry RAM tombstone ring so a
+stale copy is not put back. UART/admin: `link` (status, counters),
+`link mesh on|off` (NVS `lm_mesh`, default on), `link lanoff on|off`
+(test switch, RAM only). Packets are never bridged over the mesh.
 
 Admin (phase 3, `src/home/admin.{h,cpp}`, wire format and
 `AdminList` in `src/home/admin_proto.h`): frames on UDP 5002 and over
