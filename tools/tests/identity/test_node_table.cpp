@@ -82,6 +82,19 @@ int main() {
     CHECK(apply(u, adv(k1, "signed", 1, true, 3), 4).result == Result::Updated);
     CHECK(u[0].sigValid && strcmp(u[0].name, "signed") == 0);
 
+    // A newer signed ADVERT without a position clears the stored one; an
+    // unsigned one for a signed node changes nothing.
+    std::vector<NodeInfo> g;
+    uint8_t kg[32];
+    key(kg, 0x77, 9);
+    Advert withLoc = adv(kg, "geo", 10, true, 1);
+    withLoc.hasLocation = true; withLoc.latitude = 1.5f; withLoc.longitude = 2.5f;
+    CHECK(apply(g, withLoc, 4).result == Result::Added && g[0].hasLocation);
+    CHECK(apply(g, adv(kg, "geo", 11, false, 2), 4).result == Result::Ignored && g[0].hasLocation);
+    Outcome cl = apply(g, adv(kg, "geo", 12, true, 3), 4);
+    CHECK(cl.result == Result::Updated && cl.changed && !g[0].hasLocation);
+    CHECK(g[0].latitude == 0 && g[0].longitude == 0);
+
     if (failures) { fprintf(stderr, "node_table: %d failure(s)\n", failures); return 1; }
     printf("node_table: ok\n");
     return 0;
