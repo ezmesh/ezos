@@ -2643,6 +2643,9 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   after the first unsaved change (`kNodesSaveDebounceMs`); that stamp
   is not re-armed, so a steady ADVERT stream still gets saved. No
   timer: a save waits for the next loop pass.
+- Location: a newer signed ADVERT without a position clears the stored
+  one (`nodetable::apply`), so a node that stops sharing its position
+  drops off maps after its next ADVERT.
 - What is NOT persisted: `lastRssi`, `lastSnr`, `hopCount` describe
   the last *packet*, not the node, and would be stale and misleading
   after a reboot. They are zeroed on restore and refilled by the next

@@ -114,6 +114,14 @@ inline Outcome apply(std::vector<NodeInfo>& nodes, const Advert& a, size_t cap) 
             n->latitude = a.latitude;
             n->longitude = a.longitude;
             out.changed = true;
+        } else if (!a.hasLocation && n->hasLocation && a.sigValid) {
+            // A newer signed ADVERT without a position means the node
+            // stopped sharing it: drop the stored one instead of keeping
+            // (and persisting) the old position.
+            n->hasLocation = false;
+            n->latitude = 0;
+            n->longitude = 0;
+            out.changed = true;
         }
         n->lastSeen = a.nowMs;
         n->restoredSeenUnix = 0;
