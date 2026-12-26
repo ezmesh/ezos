@@ -38,6 +38,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 import secrets
 import sqlite3
@@ -125,6 +126,10 @@ class NodeCfg:
         self.api_token = api_token
         self.identities = identities
         self.channels = channels
+        # Position for the far-node scope statistics (lat / lon in the
+        # node section); None = take it from the node's own ADVERT.
+        self.lat = None
+        self.lon = None
 
 
 class Config:
@@ -145,6 +150,10 @@ class Config:
         self.stats_raw_days = int(s.get("stats_raw_days", "30"))
         self.radio_mhz = float(s.get("radio_mhz", "869.618"))
         self.chatty_per_hour = float(s.get("chatty_per_hour", "2"))
+        # Region-scope statistics: a mesh node counts as far away beyond
+        # far_km from the nearest home node, or at far_hops hops or more.
+        self.far_km = float(s.get("far_km", "50"))
+        self.far_hops = int(s.get("far_hops", "3"))
         self.allow = [ipaddress.ip_network(n.strip(), strict=False)
                       for n in s.get("allow", DEFAULT_ALLOW).split(",") if n.strip()]
         self.ui_password_file = os.path.join(self.secrets, "ui_password")
@@ -164,6 +173,12 @@ class Config:
                 name, n.get("api_url", ""), lt, at,
                 [x.strip() for x in n.get("identities", "").split(",") if x.strip()],
                 [x.strip() for x in n.get("channels", "").split(",") if x.strip()])
+            try:
+                lat, lon = float(n.get("lat", "")), float(n.get("lon", ""))
+                if -90 <= lat <= 90 and -180 <= lon <= 180:
+                    self.nodes[name].lat, self.nodes[name].lon = lat, lon
+            except ValueError:
+                pass
 
     def me_names(self):
         """Names whose `@[Name]` mentions count as mentions of the user:
@@ -274,6 +289,7 @@ CREATE TABLE IF NOT EXISTS sightings (
     node TEXT NOT NULL,
     rssi INTEGER, snr REAL, hops INTEGER,
     received INTEGER NOT NULL,
+    route TEXT, tcode INTEGER, scope TEXT,   -- schema 4, see SCOPE_COLUMNS
     PRIMARY KEY (ev, node)
 );
 CREATE TABLE IF NOT EXISTS node_stats (
@@ -300,6 +316,7 @@ CREATE TABLE IF NOT EXISTS node_seen (
     last_rssi INTEGER, last_snr REAL, best_rssi INTEGER, best_snr REAL,
     hops INTEGER, path TEXT, path_hash_size INTEGER, via_lan INTEGER, adv_ts INTEGER,
     source TEXT,                  -- push | pull (snapshot)
+    route TEXT, tcode INTEGER, scope TEXT,   -- of the last pushed ADVERT
     PRIMARY KEY (key, observer)
 );
 CREATE INDEX IF NOT EXISTS seen_obs ON node_seen (observer, last_seen);
@@ -308,6 +325,7 @@ CREATE TABLE IF NOT EXISTS node_obs (
     key TEXT NOT NULL, observer TEXT NOT NULL, eid TEXT, name TEXT,
     adv_ts INTEGER, rssi INTEGER, snr REAL, hops INTEGER, path TEXT, via_lan INTEGER,
     source TEXT NOT NULL, received INTEGER NOT NULL,
+    route TEXT, tcode INTEGER, scope TEXT,
     UNIQUE (observer, key, adv_ts)
 );
 CREATE INDEX IF NOT EXISTS obs_key ON node_obs (key, id);
@@ -336,6 +354,7 @@ CREATE TABLE IF NOT EXISTS home_stats (
     types TEXT, heap INTEGER, heap_min INTEGER,
     noise_n INTEGER, noise_min REAL, noise_avg REAL, noise_max REAL,
     received INTEGER NOT NULL,
+    fl_none INTEGER, fl_known INTEGER, fl_unknown INTEGER,
     UNIQUE (node, boot, up)
 );
 CREATE INDEX IF NOT EXISTS hs_node_t ON home_stats (node, t);
@@ -349,6 +368,7 @@ CREATE TABLE IF NOT EXISTS home_hourly (
     rx_air_ms INTEGER DEFAULT 0, tx_air_ms INTEGER DEFAULT 0, types TEXT,
     noise_n INTEGER DEFAULT 0, noise_sum REAL DEFAULT 0, noise_min REAL, noise_max REAL,
     heap_min INTEGER,
+    fl_none INTEGER DEFAULT 0, fl_known INTEGER DEFAULT 0, fl_unknown INTEGER DEFAULT 0,
     PRIMARY KEY (node, hour)
 );
 CREATE INDEX IF NOT EXISTS hh_hour ON home_hourly (hour);
@@ -374,13 +394,25 @@ CREATE TABLE IF NOT EXISTS node_day (
 );
 CREATE INDEX IF NOT EXISTS mn_first ON mesh_nodes (first_seen);
 """
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+# Region scope (schema 4): columns added to tables of an older database.
+# route / tcode / scope come from node, chan and dm events of home nodes
+# that tag them (src/home/scope_tag.h); fl_* from stats events.
+SCOPE_COLUMNS = {
+    "sightings": ("route TEXT", "tcode INTEGER", "scope TEXT"),
+    "node_seen": ("route TEXT", "tcode INTEGER", "scope TEXT"),
+    "node_obs": ("route TEXT", "tcode INTEGER", "scope TEXT"),
+    "home_stats": ("fl_none INTEGER", "fl_known INTEGER", "fl_unknown INTEGER"),
+    "home_hourly": ("fl_none INTEGER DEFAULT 0", "fl_known INTEGER DEFAULT 0", "fl_unknown INTEGER DEFAULT 0"),
+}
+ROUTES = ("transport_flood", "flood", "direct", "transport_direct")
 
 # MeshCore payload types (src/mesh/packet.h), index = type number.
 PAYLOAD_TYPES = ["REQ", "RESPONSE", "TXT_MSG", "ACK", "ADVERT", "GRP_TXT", "GRP_DATA", "ANON_REQ",
                  "PATH", "TRACE", "MULTIPART", "CONTROL", "T12", "T13", "T14", "RAW_CUSTOM"]
 STAT_COUNTS = ("rx", "tx", "relay", "lan_rx", "lan_tx", "dup", "lan_supp", "malformed", "crc",
-               "rx_air_ms", "tx_air_ms")
+               "rx_air_ms", "tx_air_ms", "fl_none", "fl_known", "fl_unknown")
 CLOCK_SET = 1577836800     # 2020-01-01; a node clock below this is unset
 
 # EU 863-870 MHz sub-bands (ERC REC 70-03 annex 1, the EN 300 220 "g"
@@ -437,6 +469,25 @@ def seq_of(e):
     return (b, q) if b and q else None
 
 
+def validate_scope(e):
+    """route / tcode / scope of a tagged event; all None when the node
+    did not tag it (firmware before region tagging) or sent nonsense."""
+    route = e.get("route")
+    tcode = _int(e.get("tcode"), 0, 0xFFFF)
+    scope = _str(e.get("scope"), 30)
+    if route not in ROUTES or tcode is None or not scope \
+            or any(not (c.isascii() and (c.isalnum() or c in "-_")) for c in scope):
+        return {"route": None, "tcode": None, "scope": None}
+    return {"route": route, "tcode": tcode, "scope": scope}
+
+
+def scope_class(scope):
+    """none | known | unknown for a stored scope tag (None = untagged)."""
+    if scope is None:
+        return None
+    return scope if scope in ("none", "unknown") else "known"
+
+
 def validate_node_event(e):
     """Normalised heard-node event ("type":"node"), or None."""
     key = _hex(e.get("key"), 64)
@@ -464,6 +515,7 @@ def validate_node_event(e):
         "path": path, "path_hash_size": _int(e.get("path_hash_size"), 1, 4) or 1,
         "lat": lat, "lon": lon, "rssi": rssi, "snr": snr, "hops": _int(e.get("hops"), 0, 255),
         "eid": eid if eid and len(eid) == 8 else None,
+        **validate_scope(e),
     }
 
 
@@ -522,6 +574,7 @@ def validate_event(e):
         "hops": _int(e.get("hops"), 0, 255),
         "node": _str(e.get("node"), 64) or "",
         "channel": None, "ident": None, "peer_key": None,
+        **validate_scope(e),
     }
     if t == "chan":
         out["channel"] = _str(e.get("channel"), 64)
@@ -556,6 +609,7 @@ class Store:
             # Every table is CREATE IF NOT EXISTS, so an older database
             # gains the new tables in place and keeps its rows.
             self.db.executescript(SCHEMA)
+            self._add_columns()
             if has_data and old < 3:
                 self._backfill_stats()
             self.db.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
@@ -578,6 +632,15 @@ class Store:
         os.chmod(dest, 0o600)
         sys.stderr.write("homehub: backed up schema %d database to %s\n" % (old, dest))
         return dest
+
+    def _add_columns(self):
+        """Adds the SCOPE_COLUMNS a table created by an older schema lacks.
+        Existing rows get NULL (untagged)."""
+        for table, cols in SCOPE_COLUMNS.items():
+            have = {r[1] for r in self.db.execute("PRAGMA table_info(%s)" % table)}
+            for col in cols:
+                if col.split()[0] not in have:
+                    self.db.execute("ALTER TABLE %s ADD COLUMN %s" % (table, col))
 
     def _backfill_stats(self):
         """Fills the schema-3 rollups from rows an older database already
@@ -655,8 +718,9 @@ class Store:
                         dup += 1
                         ev = c.execute("SELECT rowid FROM events WHERE type=? AND eid=?",
                                        (e["type"], e["eid"])).fetchone()[0]
-                    c.execute("INSERT OR IGNORE INTO sightings (ev,node,rssi,snr,hops,received)"
-                              " VALUES (?,?,?,?,?,?)", (ev, node, e["rssi"], e["snr"], e["hops"], now))
+                    c.execute("INSERT OR IGNORE INTO sightings (ev,node,rssi,snr,hops,received,route,tcode,scope)"
+                              " VALUES (?,?,?,?,?,?,?,?,?)", (ev, node, e["rssi"], e["snr"], e["hops"], now,
+                                                             e["route"], e["tcode"], e["scope"]))
                 c.execute(
                     "INSERT INTO node_stats (node,reported_name,last_post,posts,events,dups,rejected)"
                     " VALUES (?,?,?,1,?,?,?) ON CONFLICT(node) DO UPDATE SET"
@@ -707,9 +771,9 @@ class Store:
         duplicate (same node, boot and uptime: a retry or a catch-up)."""
         t = e["ts"] if e["ts"] >= CLOCK_SET else now
         cur = c.execute(
-            "INSERT OR IGNORE INTO home_stats (node,boot,up,t,dur,rx,tx,relay,lan_rx,lan_tx,dup,lan_supp,"
-            " malformed,crc,rx_air_ms,tx_air_ms,types,heap,heap_min,noise_n,noise_min,noise_avg,noise_max,received)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO home_stats (node,boot,up,t,dur," + ",".join(STAT_COUNTS) +
+            ",types,heap,heap_min,noise_n,noise_min,noise_avg,noise_max,received) VALUES (" +
+            ",".join("?" * (5 + len(STAT_COUNTS) + 8)) + ")",
             (node, e["boot"], e["up"], t, e["dur"]) + tuple(e[k] for k in STAT_COUNTS) +
             (json.dumps(e["types"]), e["heap"], e["heap_min"], e["noise_n"], e["noise_min"],
              e["noise_avg"], e["noise_max"], now))
@@ -774,10 +838,10 @@ class Store:
         observer, node and ADVERT timestamp)."""
         seen_at = seen_at or now
         cur = c.execute(
-            "INSERT OR IGNORE INTO node_obs (key,observer,eid,name,adv_ts,rssi,snr,hops,path,via_lan,source,received)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO node_obs (key,observer,eid,name,adv_ts,rssi,snr,hops,path,via_lan,source,received,"
+            "route,tcode,scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (e["key"], observer, e.get("eid"), e["name"], e["adv_ts"], e["rssi"], e["snr"], e["hops"],
-             e.get("path"), e.get("via_lan", 0), source, seen_at))
+             e.get("path"), e.get("via_lan", 0), source, seen_at, e.get("route"), e.get("tcode"), e.get("scope")))
         if not cur.rowcount:
             return False
         Store._agg_node(c, observer, e, seen_at)
@@ -799,7 +863,8 @@ class Store:
                 c.execute("UPDATE mesh_nodes SET last_seen=MAX(last_seen, ?) WHERE key=?", (seen_at, e["key"]))
         c.execute(
             "INSERT INTO node_seen (key,observer,first_seen,last_seen,count,last_rssi,last_snr,best_rssi,best_snr,"
-            " hops,path,path_hash_size,via_lan,adv_ts,source) VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?)"
+            " hops,path,path_hash_size,via_lan,adv_ts,source,route,tcode,scope)"
+            " VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(key, observer) DO UPDATE SET count=count+1,"
             " first_seen=MIN(first_seen, excluded.first_seen),"
             " last_rssi=CASE WHEN excluded.last_seen>=last_seen THEN excluded.last_rssi ELSE last_rssi END,"
@@ -810,13 +875,21 @@ class Store:
             " via_lan=CASE WHEN excluded.last_seen>=last_seen THEN excluded.via_lan ELSE via_lan END,"
             " adv_ts=MAX(COALESCE(adv_ts,0), COALESCE(excluded.adv_ts,0)),"
             " source=CASE WHEN excluded.last_seen>=last_seen THEN excluded.source ELSE source END,"
+            # A pull (snapshot) carries no scope: keep the last pushed one.
+            " route=CASE WHEN excluded.scope IS NOT NULL AND excluded.last_seen>=last_seen"
+            "  THEN excluded.route ELSE route END,"
+            " tcode=CASE WHEN excluded.scope IS NOT NULL AND excluded.last_seen>=last_seen"
+            "  THEN excluded.tcode ELSE tcode END,"
+            " scope=CASE WHEN excluded.scope IS NOT NULL AND excluded.last_seen>=last_seen"
+            "  THEN excluded.scope ELSE scope END,"
             " best_snr=CASE WHEN excluded.best_rssi IS NOT NULL AND (best_rssi IS NULL OR excluded.best_rssi>best_rssi)"
             "  THEN excluded.best_snr ELSE best_snr END,"
             " best_rssi=CASE WHEN best_rssi IS NULL OR excluded.best_rssi>best_rssi THEN COALESCE(excluded.best_rssi, best_rssi)"
             "  ELSE best_rssi END,"
             " last_seen=MAX(last_seen, excluded.last_seen)",
             (e["key"], observer, seen_at, seen_at, e["rssi"], e["snr"], e["rssi"], e["snr"], e["hops"],
-             e.get("path"), e.get("path_hash_size"), e.get("via_lan", 0), e["adv_ts"], source))
+             e.get("path"), e.get("path_hash_size"), e.get("via_lan", 0), e["adv_ts"], source,
+             e.get("route"), e.get("tcode"), e.get("scope")))
         return True
 
     def ingest_snapshot(self, observer, nodes):
@@ -832,7 +905,7 @@ class Store:
                 for n in nodes:
                     if not isinstance(n, dict) or n.get("has_key") is not True:
                         continue
-                    e = validate_node_event(dict(n, path=""))
+                    e = validate_node_event(dict(n, path="", route=None))
                     age = _int(n.get("age_s"), 0, 0xFFFFFFFF)
                     if not e or age is None:
                         continue
@@ -877,7 +950,8 @@ class Store:
         cutoff = int(time.time()) - days * 86400
         nodes = self.q("SELECT * FROM mesh_nodes WHERE last_seen >= ? ORDER BY last_seen DESC", (cutoff,))
         seen = self.q("SELECT key, observer, first_seen, last_seen, count, last_rssi, last_snr, best_rssi,"
-                      " best_snr, hops, path, path_hash_size, via_lan, source FROM node_seen WHERE last_seen >= ?",
+                      " best_snr, hops, path, path_hash_size, via_lan, source, route, tcode, scope"
+                      " FROM node_seen WHERE last_seen >= ?",
                       (cutoff,))
         by = {}
         for s in seen:
@@ -1120,6 +1194,7 @@ def stats_overview(store, cfg, days, now=None):
         h = homes.setdefault(r["node"], {
             "node": r["node"], "days": [dict(day=d, rx=0, tx=0, relay=0, lan_rx=0, lan_tx=0, dup=0, crc=0,
                                              malformed=0, rx_air_ms=0, tx_air_ms=0, dur=0, noise_n=0,
+                                             fl_none=0, fl_known=0, fl_unknown=0,
                                              noise_sum=0.0, noise_min=None, noise_max=None)
                                         for d in day_keys],
             "duty_24h": None, "tx_ms_24h": 0, "dur_24h": 0, "worst_hour": None})
@@ -1186,7 +1261,104 @@ def stats_overview(store, cfg, days, now=None):
         "nodes": [{"day": d, "active": active.get(d, 0), "new": new.get(d, 0)} for d in day_keys],
         "talkers": talkers,
         "adverts": chattiness(store, cfg, min(days, 7), now),
+        "scope": scope_stats(store, cfg, days, now),
     }
+
+
+def _km(lat1, lon1, lat2, lon2):
+    """Great-circle distance in km (haversine)."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def home_positions(store, cfg):
+    """{home node: (lat, lon)}: lat / lon from its homehub.ini section,
+    else the position in its own ADVERT (a mesh node with the same name
+    as the section or as the name the node reports)."""
+    out = {}
+    reported = {r["node"]: r["reported_name"] for r in store.q("SELECT node, reported_name FROM node_stats")}
+    for name, n in cfg.nodes.items():
+        if n.lat is not None:
+            out[name] = (n.lat, n.lon)
+            continue
+        names = {name, reported.get(name) or name}
+        marks = ",".join("?" * len(names))
+        rows = store.q("SELECT lat, lon FROM mesh_nodes WHERE name IN (%s) AND lat IS NOT NULL"
+                       " ORDER BY last_seen DESC LIMIT 1" % marks, tuple(names))
+        if rows:
+            out[name] = (rows[0]["lat"], rows[0]["lon"])
+    return out
+
+
+def scope_stats(store, cfg, days, now=None):
+    """Region scope of what the home nodes hear (scope_tag.h tags).
+
+    floods: per home node, the RF floods first heard in the window by
+    scope (stats events: unscoped / known region / unknown code).
+    far: ADVERT observations of mesh nodes farther than cfg.far_km from
+    the nearest home node with a position, or heard at cfg.far_hops hops
+    or more, by scope tag; nodes lists those mesh nodes with their own
+    breakdown. Untagged observations (older firmware, node-table pulls)
+    are counted apart."""
+    now = int(now or time.time())
+    since = (now - days * 86400) // 3600 * 3600
+    floods = store.q("SELECT node, SUM(fl_none) none, SUM(fl_known) known, SUM(fl_unknown) unknown"
+                     " FROM home_hourly WHERE hour >= ? GROUP BY node ORDER BY node", (since,))
+    homes = home_positions(store, cfg)
+    rows = store.q(
+        "SELECT o.key, o.observer, o.hops, o.scope, o.route, o.via_lan, m.name, m.role, m.lat, m.lon"
+        " FROM node_obs o LEFT JOIN mesh_nodes m ON m.key = o.key"
+        " WHERE o.received >= ? AND o.source = 'push'", (now - days * 86400,))
+    dist_cache = {}
+
+    def dist(r):
+        if r["key"] not in dist_cache:
+            d = None
+            if r["lat"] is not None and homes:
+                d = min(_km(r["lat"], r["lon"], la, lo) for la, lo in homes.values())
+            dist_cache[r["key"]] = d
+        return dist_cache[r["key"]]
+
+    def empty():
+        return {"none": 0, "known": 0, "unknown": 0, "untagged": 0, "regions": {}}
+
+    def add(b, r):
+        c = scope_class(r["scope"])
+        if c is None:
+            b["untagged"] += 1
+            return
+        b[c] += 1
+        if c == "known":
+            b["regions"][r["scope"]] = b["regions"].get(r["scope"], 0) + 1
+
+    groups = {"far_km": empty(), "far_hops": empty(), "near": empty(), "all": empty()}
+    nodes = {}
+    for r in rows:
+        if r["via_lan"]:
+            continue              # a LAN copy says nothing about our RF
+        d = dist(r)
+        far_d = d is not None and d > cfg.far_km
+        far_h = r["hops"] is not None and r["hops"] >= cfg.far_hops
+        add(groups["all"], r)
+        if far_d:
+            add(groups["far_km"], r)
+        if far_h:
+            add(groups["far_hops"], r)
+        if not far_d and not far_h:
+            add(groups["near"], r)
+        if far_d or far_h:
+            n = nodes.setdefault(r["key"], dict(empty(), key=r["key"], name=r["name"], role=r["role"],
+                                                km=round(d, 1) if d is not None else None,
+                                                max_hops=0, last_scope=None))
+            add(n, r)
+            n["max_hops"] = max(n["max_hops"], r["hops"] or 0)
+            if r["scope"] is not None:
+                n["last_scope"] = r["scope"]
+    far = sorted(nodes.values(), key=lambda n: (-(n["km"] or 0), -n["max_hops"]))
+    return {"far_km_limit": cfg.far_km, "far_hops_limit": cfg.far_hops,
+            "homes": {k: {"lat": v[0], "lon": v[1]} for k, v in homes.items()},
+            "floods": floods, "groups": groups, "nodes": far[:50], "far_nodes": len(far)}
 
 
 MIN_RATE_SPAN = 3600   # below this much observed time a rate is "not enough data"
@@ -1663,7 +1835,7 @@ def make_handler(hub):
                     rows = [r for r in rows if mentions_any(r["text"], names)][:limit]
                 if rows:
                     ids = [r["id"] for r in rows]
-                    sg = store.q("SELECT ev, node, rssi, snr, hops FROM sightings WHERE ev IN (%s)"
+                    sg = store.q("SELECT ev, node, rssi, snr, hops, route, tcode, scope FROM sightings WHERE ev IN (%s)"
                                  % ",".join("?" * len(ids)), ids)
                     by = {}
                     for x in sg:
@@ -1693,7 +1865,13 @@ def make_handler(hub):
                 n = rows[0]
                 n["seen"] = store.q("SELECT * FROM node_seen WHERE key=? ORDER BY observer", (key,))
                 n["history"] = store.q("SELECT observer, name, adv_ts, rssi, snr, hops, path, via_lan, source,"
-                                       " received FROM node_obs WHERE key=? ORDER BY received DESC LIMIT 200", (key,))
+                                       " received, route, tcode, scope FROM node_obs WHERE key=?"
+                                       " ORDER BY received DESC LIMIT 200", (key,))
+                # Scope breakdown over the whole retained history.
+                n["scopes"] = store.q("SELECT observer, COALESCE(scope,'untagged') scope, route, COUNT(*) n,"
+                                      " MIN(hops) min_hops, MAX(hops) max_hops, MAX(received) last"
+                                      " FROM node_obs WHERE key=? AND source='push' AND via_lan=0"
+                                      " GROUP BY 1,2,3 ORDER BY n DESC", (key,))
                 # Noise floor of the observing home node at the time, and
                 # how far the ADVERT's RSSI was above it.
                 if n["history"]:

@@ -638,7 +638,7 @@ class HubTest(unittest.TestCase):
         self.assertEqual(bk.execute("SELECT text FROM events").fetchone()[0], "kept")
         self.assertEqual(bk.execute("PRAGMA user_version").fetchone()[0], 2)
         bk.close()
-        self.assertEqual(st.q("PRAGMA user_version")[0]["user_version"], 3)
+        self.assertEqual(st.q("PRAGMA user_version")[0]["user_version"], homehub.SCHEMA_VERSION)
         self.assertEqual(st.q("SELECT n FROM msg_hourly WHERE channel='#old'")[0]["n"], 1)
         self.assertEqual(st.q("SELECT n FROM sender_hourly WHERE sender='amy'")[0]["n"], 1)
         mh = st.q("SELECT * FROM mesh_hourly")[0]
@@ -648,6 +648,66 @@ class HubTest(unittest.TestCase):
         st2 = homehub.Store(path)
         self.assertIsNone(st2.backup_path)
         self.assertEqual(st2.q("SELECT n FROM msg_hourly WHERE channel='#old'")[0]["n"], 1)
+
+    def test_scope_tags_stored(self):
+        st = homehub.Store(os.path.join(self.tmp.name, "scope.db"))
+        st.ingest("home-a", [node_event(KEY_A, route="transport_flood", tcode=11270, scope="nl", hops=1),
+                             event(id="5c0be001", route="flood", tcode=0, scope="none"),
+                             node_event(KEY_B, route="weird", tcode=1, scope="x"),       # bad tag -> untagged
+                             node_event(KEY_C, route="transport_flood", tcode=5, scope="a b"),
+                             stats_event(fl_none=7, fl_known=2, fl_unknown=1)])
+        o = st.q("SELECT key, route, tcode, scope FROM node_obs ORDER BY key")
+        self.assertEqual((o[0]["route"], o[0]["tcode"], o[0]["scope"]), ("transport_flood", 11270, "nl"))
+        self.assertIsNone(o[1]["scope"])
+        self.assertIsNone(o[2]["scope"])
+        self.assertEqual(st.q("SELECT scope FROM node_seen WHERE key=?", (KEY_A,))[0]["scope"], "nl")
+        self.assertEqual(st.q("SELECT scope FROM sightings")[0]["scope"], "none")
+        h = st.q("SELECT fl_none, fl_known, fl_unknown FROM home_hourly")[0]
+        self.assertEqual((h["fl_none"], h["fl_known"], h["fl_unknown"]), (7, 2, 1))
+        # A snapshot pull has no scope and keeps the last pushed one.
+        st.ingest_snapshot("home-a", [{"key": KEY_A, "has_key": True, "name": "rpt-1", "role": 2,
+                                       "adv_ts": 1700000999, "age_s": 0, "rssi": -90, "snr": 1.0, "hops": 1}])
+        self.assertEqual(st.q("SELECT scope FROM node_seen WHERE key=?", (KEY_A,))[0]["scope"], "nl")
+
+    def test_scope_stats_far(self):
+        st = homehub.Store(os.path.join(self.tmp.name, "far.db"))
+        now = int(time.time())
+        # home-a advertises its own position; KEY_B is ~100 km away, KEY_C near but 4 hops.
+        st.ingest("home-a", [node_event("ab" * 32, name="home-a", lat=52.0, lon=4.0, adv_ts=now - 10),
+                             node_event(KEY_B, lat=52.9, lon=4.0, adv_ts=now - 9, scope="none", route="flood", tcode=0),
+                             node_event(KEY_B, lat=52.9, lon=4.0, adv_ts=now - 8, scope="nl", route="transport_flood", tcode=3),
+                             node_event(KEY_C, lat=52.01, lon=4.0, hops=4, adv_ts=now - 7, scope="unknown",
+                                        route="transport_flood", tcode=9)])
+        s = homehub.scope_stats(st, self.cfg, 7, now)
+        self.assertIn("home-a", s["homes"])
+        g = s["groups"]
+        self.assertEqual((g["far_km"]["none"], g["far_km"]["known"]), (1, 1))
+        self.assertEqual(g["far_km"]["regions"], {"nl": 1})
+        self.assertEqual(g["far_hops"]["unknown"], 1)
+        self.assertEqual(g["near"]["untagged"], 1)              # home-a's own advert
+        keys = [n["key"] for n in s["nodes"]]
+        self.assertEqual(keys, [KEY_B, KEY_C])
+        self.assertEqual(s["nodes"][0]["last_scope"], "nl")
+        self.assertEqual(homehub.validate_scope({"route": "flood", "tcode": 0, "scope": "none"})["scope"], "none")
+
+    def test_migrate_v3_adds_scope_columns(self):
+        import sqlite3
+        path = os.path.join(self.tmp.name, "v3.db")
+        db = sqlite3.connect(path)
+        db.executescript(homehub.SCHEMA)
+        for table, cols in homehub.SCOPE_COLUMNS.items():
+            for col in cols:
+                db.execute("ALTER TABLE %s DROP COLUMN %s" % (table, col.split()[0]))
+        db.execute("INSERT INTO events (eid,type,text,received) VALUES ('c0ffee00','chan','kept',1)")
+        db.execute("PRAGMA user_version=3")
+        db.commit()
+        db.close()
+        st = homehub.Store(path)
+        self.assertTrue(st.backup_path and os.path.exists(st.backup_path))
+        self.assertEqual(st.q("PRAGMA user_version")[0]["user_version"], homehub.SCHEMA_VERSION)
+        st.ingest("home-a", [node_event(route="flood", tcode=0, scope="none")])
+        self.assertEqual(st.q("SELECT scope FROM node_obs")[0]["scope"], "none")
+        self.assertEqual(st.q("SELECT text FROM events")[0]["text"], "kept")
 
 
 if __name__ == "__main__":
