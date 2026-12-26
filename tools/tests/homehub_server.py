@@ -111,6 +111,8 @@ class HubTest(unittest.TestCase):
         ini = os.path.join(d, "hub.ini")
         with open(ini, "w") as f:
             f.write("[server]\nbind=127.0.0.1\nport=0\ndb=hub.db\nsecrets_dir=sec\nmy_names=Base Camp, me2\n"
+                    "spam_names=VluggeJapie#, DeBaron#, bad#name#, \n"
+                    "spam_text=\"cheap pills\", a*b*c*d\n"
                     "[node:home-a]\napi_url=http://127.0.0.1:%d\nidentities=bot\nchannels=#t\n"
                     "[node:home-b]\n" % cls.node_srv.server_address[1])
         homehub.cmd_init(ini, type("A", (), {"rotate_ui": False})())
@@ -708,6 +710,139 @@ class HubTest(unittest.TestCase):
         st.ingest("home-a", [node_event(route="flood", tcode=0, scope="none")])
         self.assertEqual(st.q("SELECT scope FROM node_obs")[0]["scope"], "none")
         self.assertEqual(st.q("SELECT text FROM events")[0]["text"], "kept")
+
+    def test_spam_rule_parse_and_match(self):
+        v, m = homehub.validate_spam_rule, homehub.spam_rule_matches
+        for bad in ["", " x", "x ", "#", "a#b#", "x" * 25, "caf\u00e9", "a\tb", None]:
+            self.assertRaises(ValueError, v, bad)
+        self.assertEqual(v("VluggeJapie#"), "VluggeJapie#")
+        self.assertEqual(self.cfg.spam_names, ["VluggeJapie#", "DeBaron#"])
+        self.assertEqual(homehub.parse_spam_rules("A#, a#, b"), ["A#", "b"])
+        self.assertTrue(m("VluggeJapie#", "VluggeJapie984"))
+        self.assertTrue(m("VluggeJapie#", "vluggejapie9  "))
+        self.assertTrue(m("DeBaron#", "DeBaron238 "))
+        self.assertFalse(m("VluggeJapie#", "VluggeJapie"))
+        self.assertFalse(m("VluggeJapie#", "VluggeJapie9x"))
+        self.assertFalse(m("Robin#", "Robin"))
+        self.assertFalse(m("Robin#", "Robinson1"))
+        self.assertTrue(m("Robin#", "ROBIN629"))
+        self.assertTrue(m("Adriaan75", " adriaan75\t"))
+        self.assertFalse(m("Adriaan75", "Adriaan750"))
+        # SQL twin agrees with the Python matcher.
+        import sqlite3
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE events (type TEXT, sender TEXT)")
+        names = ["VluggeJapie984", "vluggejapie9  ", "VluggeJapie", "VluggeJapie9x", "Robin", "Robinson1",
+                 "ROBIN629", " adriaan75\t", "Adriaan750", "DeBaron238 ", None, "Robin%1", "Robin_"]
+        for rules in (["VluggeJapie#"], ["Robin#", "Adriaan75"], ["DeBaron#"], ["Robin_"]):
+            expr, args = homehub.spam_sql(rules)
+            for n in names:
+                got = db.execute("SELECT %s FROM (SELECT 'chan' type, ? sender) e" % expr, args + [n]).fetchone()[0]
+                self.assertEqual(bool(got), any(m(r, n) for r in rules), (rules, n))
+
+    def test_spam_hide_and_api(self):
+        self.log("home-a", [event(id="0000a001", channel="#spam", text="buy", **{"from": "VluggeJapie984"}),
+                            event(id="0000a002", channel="#spam", text="ok", **{"from": "VluggeJapie"}),
+                            event(id="0000a003", channel="#spam", text="hi", **{"from": "Robin629"}),
+                            event(id="0000a004", channel="#spam", text="ok2", **{"from": "Robinson1"}),
+                            event(type="dm", id="0000a005", to="bot", from_key="0a0b0c0d0e0f",
+                                  text="dm-kept", **{"from": "VluggeJapie7"})])
+        self.login()
+        _, r = self.ui("GET", "/api/messages?channel=%23spam&meta=1")
+        self.assertEqual(sorted(x["eid"] for x in r["messages"]), ["0000a002", "0000a003", "0000a004"])
+        self.assertEqual(r["hidden"], 1)
+        code, r = self.ui("POST", "/api/spam_names/add", {"rule": "robin#"})
+        self.assertEqual(code, 200)
+        self.assertEqual([(x["rule"], x["source"]) for x in r["rules"] if x["kind"] == "name"],
+                         [("VluggeJapie#", "config"), ("DeBaron#", "config"), ("robin#", "ui")])
+        self.assertEqual(self.ui("POST", "/api/spam_names/add", {"rule": "ROBIN#"})[1]["rules"], r["rules"])
+        self.assertEqual(self.ui("POST", "/api/spam_names/add", {"rule": "x#y#"})[0], 400)
+        self.assertEqual(self.ui("POST", "/api/spam_names/add", {"rule": "ok"}, csrf=False)[0], 403)
+        _, r = self.ui("GET", "/api/messages?channel=%23spam&meta=1&limit=2")
+        self.assertEqual([x["eid"] for x in r["messages"]], ["0000a004", "0000a002"])   # no short page
+        self.assertEqual(r["hidden"], 2)
+        _, rows = self.ui("GET", "/api/messages?channel=%23spam&hidden=1")
+        self.assertEqual({x["eid"]: x["hidden"] for x in rows},
+                         {"0000a001": True, "0000a002": False, "0000a003": True, "0000a004": False})
+        _, hits = self.ui("GET", "/api/messages?q=buy")
+        self.assertEqual(hits, [])
+        _, hits = self.ui("GET", "/api/messages?q=dm-kept")          # DMs are never hidden
+        self.assertEqual([h["eid"] for h in hits], ["0000a005"])
+        self.assertEqual(self.ui("POST", "/api/spam_names/remove", {"rule": "vluggejapie#"})[0], 400)
+        self.assertEqual(self.ui("POST", "/api/spam_names/remove", {"rule": "Robin#"})[0], 200)
+        self.assertEqual(self.ui("POST", "/api/spam_names/remove", {"rule": "Robin#"})[0], 404)
+        _, r = self.ui("GET", "/api/spam_names")
+        self.assertEqual(len([x for x in r["rules"] if x["kind"] == "name"]), 2)
+        # Outgoing messages are never hidden.
+        self.store.add_outgoing("home-a", "0000a0ff", "VluggeJapie1", "#spam", None, "mine")
+        _, rows = self.ui("GET", "/api/messages?channel=%23spam")
+        self.assertIn("0000a0ff", [x["eid"] for x in rows])
+
+    def test_text_rule_fold_and_match(self):
+        f, v, m = homehub.fold_text, homehub.validate_text_rule, homehub.text_rule_matches
+        self.assertEqual(f("b\U0001F600uy"), "buy")
+        self.assertEqual(f("\u00c0\u00e7\u00c9\u00ef\u00d1\u00f8\u00dc\u00fd\u00ff\u00df\u00e6"), "aceinouyysa")
+        self.assertEqual(f("A\u00d7B\u00f7\u20acC"), "abc")
+        for bad in ["", " ab", "ab ", "x" * 33, "a*b*c*d", "*a*", "* *", '""', '"a"b"', 'a"b', '"ab', "\u00e9t\u00e9", None]:
+            self.assertRaises(ValueError, v, bad)
+        for ok in ["ab", "a*b*c", '"buy now"', "x" * 32, "a b"]:
+            self.assertEqual(v(ok), ok)
+        self.assertEqual(self.cfg.spam_text, ['"cheap pills"'])
+        self.assertTrue(m("BUY", "please b\U0001F600uy this"))
+        self.assertTrue(m("cafe", "Caf\u00e9 open"))
+        self.assertTrue(m("free*coins", "get FREE shiny coins"))
+        self.assertTrue(m("free*coins", "freecoins"))
+        self.assertFalse(m("free*coins", "coins free"))
+        self.assertTrue(m("a*b*c", "xaxbxc"))
+        self.assertTrue(m('"buy"', "Buy now!"))
+        self.assertTrue(m('"buy"', "now, buy"))
+        self.assertFalse(m('"buy"', "buyer"))
+        self.assertFalse(m('"buy"', "rebuy"))
+        self.assertTrue(m('"buy"', "rebuy and buy_x or buy"))
+        self.assertTrue(m('"buy"', "b\U0001F600uy!"))
+        self.assertTrue(m('"bu*now"', "buy it now."))
+        self.assertFalse(m('"bu*now"', "buy it nowhere"))
+        self.assertTrue(m("buy", "rebuyer"))
+
+    def test_text_rules_api_and_preview(self):
+        self.log("home-a", [event(id="0000b001", channel="#txt", text="Cheap  pills", **{"from": "x1"}),
+                            event(id="0000b002", channel="#txt", text="CHEAP PILLS here", **{"from": "x2"}),
+                            event(id="0000b003", channel="#txt", text="g\u00e9t fr\U0001F600ee coins", **{"from": "x3"}),
+                            event(id="0000b004", channel="#txt", text="nothing", **{"from": "x4"}),
+                            event(type="dm", id="0000b005", to="bot", from_key="0a0b0c0d0e0f",
+                                  text="free coins dm", **{"from": "x5"})])
+        self.login()
+        _, r = self.ui("GET", "/api/messages?channel=%23txt&meta=1")
+        self.assertEqual(sorted(x["eid"] for x in r["messages"]), ["0000b001", "0000b003", "0000b004"])
+        self.assertEqual(r["hidden"], 1)
+        code, pv = self.ui("POST", "/api/spam_names/preview", {"kind": "text", "rule": "get free"})
+        self.assertEqual((code, pv), (200, {"count": 1, "senders": ["x3"]}))
+        _, pv = self.ui("POST", "/api/spam_names/preview", {"kind": "name", "rule": "x#"})
+        self.assertEqual(pv["count"], 4)
+        self.assertEqual(len(pv["senders"]), 4)
+        self.assertEqual(self.ui("POST", "/api/spam_names/preview", {"kind": "text", "rule": "*"})[0], 400)
+        self.assertEqual(self.ui("POST", "/api/spam_names/preview", {"kind": "bad", "rule": "ab"})[0], 400)
+        _, rows = self.ui("GET", "/api/messages?channel=%23txt")
+        self.assertEqual(len(rows), 3)                                   # preview saved nothing
+        code, r = self.ui("POST", "/api/spam_names/add", {"kind": "text", "rule": "fr*coins"})
+        self.assertEqual(code, 200)
+        self.assertIn(("fr*coins", "text", "ui"), [(x["rule"], x["kind"], x["source"]) for x in r["rules"]])
+        _, r = self.ui("GET", "/api/messages?channel=%23txt&meta=1&limit=1")
+        self.assertEqual([x["eid"] for x in r["messages"]], ["0000b004"])
+        self.assertEqual(r["hidden"], 2)                # "Cheap  pills" (two spaces) does not match
+        _, rows = self.ui("GET", "/api/messages?channel=%23txt&hidden=1")
+        self.assertEqual({x["eid"]: x["hidden"] for x in rows},
+                         {"0000b001": False, "0000b002": True, "0000b003": True, "0000b004": False})
+        # New events after the rule are matched too (incremental scan).
+        self.log("home-a", [event(id="0000b006", channel="#txt", text="FREE COINS", **{"from": "x6"})])
+        _, rows = self.ui("GET", "/api/messages?channel=%23txt")
+        self.assertNotIn("0000b006", [x["eid"] for x in rows])
+        _, hits = self.ui("GET", "/api/messages?q=dm")
+        self.assertIn("0000b005", [h["eid"] for h in hits])               # DMs never hidden
+        self.assertEqual(self.ui("POST", "/api/spam_names/remove", {"kind": "text", "rule": '"cheap pills"'})[0], 400)
+        self.assertEqual(self.ui("POST", "/api/spam_names/remove", {"kind": "text", "rule": "FR*COINS"})[0], 200)
+        _, rows = self.ui("GET", "/api/messages?channel=%23txt")
+        self.assertIn("0000b006", [x["eid"] for x in rows])
 
 
 if __name__ == "__main__":

@@ -144,6 +144,8 @@ async function buildList(list) {
     list.append(el("div", { class: "section" }, "CHANNELS"));
     if (!rows.length) list.append(el("div", { class: "empty small" }, "No channel messages yet."));
     for (const r of rows) list.append(rowBtn({ channel: r.channel }, r.channel, `${r.n} msg ${when(r.last)}`));
+    list.append(el("div", { class: "section" }, "FILTER"));
+    list.append(rowBtn({ spam: "rules" }, "Hidden messages", "sender and text rules"));
   } else if (S.view === "dm") {
     const rows = await api("/api/dms");
     list.append(el("div", { class: "section" }, "DIRECT MESSAGES"));
@@ -266,6 +268,7 @@ async function buildMain(main) {
   if (S.view === "nodes") return renderNodes(main, sel);
   if (S.view === "mesh") return renderMesh(main, sel || { mesh: "all" });
   if (S.view === "stats") return renderStats(main, sel || { stats: "overview" });
+  if (sel && sel.spam) return renderSpamRules(main);
   if (!sel) {
     main.append(el("div", { class: "empty" }, S.view === "search" ? "Type a search on the left." : "Pick a conversation."));
     $("title").textContent = "Home hub";
@@ -279,20 +282,98 @@ async function buildMain(main) {
     title = (sel.mine ? "Mentions of me" + (sel.q ? ": " : "") : "Search: ") + (sel.q || "");
   }
   $("title").textContent = title;
-  const msgs = (await api("/api/messages?limit=200&" + qs)).reverse();
+  const res = await api("/api/messages?limit=200&meta=1&" + qs + (S.showHidden ? "&hidden=1" : ""));
+  const msgs = res.messages.reverse();
+  if (res.hidden || S.showHidden) {
+    main.append(el("div", { class: "toolbar meta" },
+      el("button", { class: "ghost btn", "aria-pressed": !!S.showHidden,
+        onclick: () => { S.showHidden = !S.showHidden; renderMain(); } },
+      (S.showHidden ? "Hide hidden" : "Show hidden") + ` (${res.hidden})`)));
+  }
   const tl = el("div", { class: "timeline", tabindex: "0", "aria-label": "Messages", role: "log" });
   if (!msgs.length) tl.append(el("div", { class: "empty" }, "Nothing here yet."));
   for (const m of msgs) {
     const where = sel.q ? (m.channel || `${m.ident} <-> ${m.peer_key}`) + " | " : "";
     const who = m.type === "out" ? `${m.sender} (sent from hub)` : (m.sender || "?");
-    const row = el("div", { class: "msg box" + (m.type === "out" ? " out" : ""), "data-sender": m.sender || "" },
-      el("div", { class: "meta" }, el("span", { class: "who" }, who), "  ", where, when(m.ts || m.received)),
+    const row = el("div", { class: "msg box" + (m.type === "out" ? " out" : "") + (m.hidden ? " hidden" : ""), "data-sender": m.sender || "" },
+      el("div", { class: "meta" }, el("span", { class: "who" }, who), "  ", where, when(m.ts || m.received),
+        m.hidden ? el("span", { class: "chip tag" }, "hidden") : null,
+        m.type === "chan" && m.sender && !m.hidden ? hideActions(m) : null),
       mentionText(m.text || "", (name) => jumpToSender(name, row)),
       seenText(m));
     tl.append(row);
   }
   main.append(tl);
   if (!sel.q) main.append(composer(sel));
+}
+
+// ---------------------------------------------------------------- hide rules
+
+// Rule semantics (homehub.spam_rule_matches / text_rule_matches, same as
+// the T-Deck). Name: exact trimmed sender, or "Prefix#" = prefix plus
+// one or more digits. Text: substring of the folded body, up to two *
+// wildcards, "word" for whole words.
+async function addSpamRule(kind, rule) {
+  rule = (rule || "").trim();
+  if (!rule) return false;
+  const body = JSON.stringify({ kind, rule });
+  let pv;
+  try { pv = await api("/api/spam_names/preview", { method: "POST", body }); }
+  catch (e) { alert(e.message); return false; }
+  const who = pv.senders.length ? `\nSenders: ${pv.senders.join(", ")}` : "";
+  if (!confirm(`Hide channel messages ${kind === "name" ? "from sender" : "containing"} ${rule}?\n`
+    + `Would hide ${pv.count} stored message${pv.count === 1 ? "" : "s"}.${who}\nMessages are kept and can be shown again.`)) return false;
+  try { await api("/api/spam_names/add", { method: "POST", body }); }
+  catch (e) { alert(e.message); return false; }
+  renderMain();
+  return true;
+}
+
+function hideActions(m) {
+  const name = m.sender.trim();
+  const d = /^(.*?[^0-9])[0-9]+$/.exec(name);
+  const opts = el("span", { class: "hide-opts" });
+  opts.hidden = true;
+  opts.append(el("button", { class: "link small", onclick: () => addSpamRule("name", name) }, "exact name"));
+  if (d && !d[1].includes("#") && d[1] === d[1].trim())
+    opts.append(el("button", { class: "link small", onclick: () => addSpamRule("name", d[1] + "#") }, `${d[1]} + digits`));
+  opts.append(el("button", { class: "link small", onclick: () => {
+    // Prefill from the selected text, else the message; the user edits it.
+    const sel = String(window.getSelection() || "").trim();
+    const guess = (sel || m.text || "").replace(/[^\x20-\x7e]/g, "").replace(/["*]/g, "").trim().slice(0, 32).trim();
+    const rule = prompt("Hide channel messages containing (max 32 characters, * = anything, \"word\" = whole word):", guess);
+    if (rule !== null) addSpamRule("text", rule);
+  } }, "containing..."));
+  return el("span", {}, " ",
+    el("button", { class: "link small", title: "Hide messages like this",
+      onclick: () => { opts.hidden = !opts.hidden; } }, "hide"), opts);
+}
+
+async function renderSpamRules(main) {
+  $("title").textContent = "Hidden messages";
+  const j = await api("/api/spam_names");
+  const t = el("table", { class: "grid-t" },
+    el("tr", {}, el("th", {}, "Rule"), el("th", {}, "Kind"), el("th", {}, "From"), el("th", {}, "")));
+  for (const r of j.rules) {
+    t.append(el("tr", {}, el("td", {}, r.rule), el("td", { class: "meta" }, r.kind === "name" ? "sender" : "text"),
+      el("td", { class: "meta" }, r.source === "config" ? "homehub.ini" : "UI " + when(r.added)),
+      el("td", {}, r.source === "config" ? "" : el("button", { class: "ghost btn", onclick: async () => {
+        await api("/api/spam_names/remove", { method: "POST", body: JSON.stringify({ kind: r.kind, rule: r.rule }) });
+        renderMain();
+      } }, "Remove"))));
+  }
+  const kind = el("select", { "aria-label": "Rule kind" },
+    el("option", { value: "name" }, "Sender"), el("option", { value: "text" }, "Text"));
+  const inp = el("input", { maxlength: "32", placeholder: "Name, Name# or text", "aria-label": "New rule" });
+  const add = el("form", { class: "toolbar", onsubmit: (e) => { e.preventDefault(); addSpamRule(kind.value, inp.value); } },
+    kind, inp, el("button", { class: "btn", type: "submit" }, "Add"));
+  main.append(el("div", { class: "scroll" },
+    el("div", { class: "meta" }, "Matching channel messages are hidden, never deleted; DMs are never hidden. "
+      + "Sender rules: an exact name, or a name ending in # for that name plus one or more digits (Name# hides Name1, Name42). "
+      + "Text rules: a phrase anywhere in the message, up to two * wildcards, \"word\" for whole words only; "
+      + "accents are ignored and emoji skipped. Case-insensitive, at most "
+      + `${j.max} rules of each kind. Rules from homehub.ini can only be removed there.`),
+    j.rules.length ? t : el("div", { class: "empty" }, "No rules."), add));
 }
 
 function composer(sel) {
