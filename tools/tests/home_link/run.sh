@@ -39,3 +39,7 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_mesh_link.cpp" "$root/src/home/mesh_link_proto.cpp" \
     "$root/src/home/link_proto.cpp" -lcrypto -o "${out}_mesh"
 "${out}_mesh"
+# `loc` command: coordinate parsing and the rounded reply.
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_home_loc.cpp" -o "${out}_loc"
+"${out}_loc"

@@ -26,6 +26,10 @@
 //   floodmax [a u ad]    flood hop limits (NVS "floodmax", "64,64,8")
 //   af [f]               airtime factor, duty = 1/(1+af) (NVS "af", 9)
 //   loopdetect [mode]    off|minimal|moderate|strict (NVS "loopdet", minimal)
+//   loc                  advertised position, rounded to 2 decimals
+//   loc clear | loc <lat> <lon>
+//                        clear / set it (NVS "lua_storage" adv_home_lat,
+//                        adv_home_lon); sends one zero-hop ADVERT
 //   pair                 open the 2-minute pairing window (also: PRG button)
 //   pair ok | pair no    accept / reject the pending pairing request
 //   admins               list paired admin keys
@@ -57,6 +61,10 @@ void loop();
 // open to any caller; changes need owner. Reply is text, the table one
 // line per region.
 bool regionCommand(const char* args, bool owner, String& reply, bool& ok);
+
+// `loc` command (show / clear / set the advertised position), shared by
+// the UART and the admin channel. Reading is open; changes need owner.
+bool locCommand(const char* args, bool owner, String& reply, bool& ok);
 
 bool wifiConnected();
 // True when WiFi credentials are saved (the OTA health check waits for
