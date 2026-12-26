@@ -1,5 +1,7 @@
 #include "lan_api_proto.h"
 
+#include "scope_tag.h"
+
 #include <cstdio>
 #include <cstring>
 
@@ -198,6 +200,9 @@ void encodeEvent(const Event& e, const char* node, std::string& out, uint32_t bo
                      (unsigned long)t.noiseN, (double)t.noiseMin, (double)t.noiseAvg, (double)t.noiseMax);
             out += num;
         }
+        snprintf(num, sizeof(num), ",\"fl_none\":%u,\"fl_known\":%u,\"fl_unknown\":%u",
+                 (unsigned)e.floods[0], (unsigned)e.floods[1], (unsigned)e.floods[2]);
+        out += num;
     } else {
         if (e.type == EventType::kChannel) {
             out += "\"chan\",\"channel\":";
@@ -219,6 +224,12 @@ void encodeEvent(const Event& e, const char* node, std::string& out, uint32_t bo
     out += num;
     out += ",\"node\":";
     jsonString(out, node ? node : "");
+    if (e.route <= 3) {
+        snprintf(num, sizeof(num), ",\"route\":\"%s\",\"tcode\":%u,\"scope\":", scopetag::routeName(e.route),
+                 (unsigned)e.tcode);
+        out += num;
+        jsonString(out, e.scope);
+    }
     if (boot != 0) {
         snprintf(num, sizeof(num), ",\"seq\":%lu,\"boot\":%lu", (unsigned long)e.seq, (unsigned long)boot);
         out += num;

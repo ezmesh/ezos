@@ -206,3 +206,22 @@ Send API (HTTP port 5003):
 - Only the extra identities can send, never the node itself. Three
   messages go out at once, then one every 10 seconds; more get "rate
   limited". Text is cut at 160 bytes.
+
+## Region scope
+
+The home node forwards floods by region (`region` commands). The same
+commands work on the serial port and as admin commands, for example
+with `tools/home/ezhome.py cmd --host <ip> region`:
+
+- `region` lists the table: `*` (unscoped floods), each region with
+  flood allow or deny, and the default scope for packets the node
+  sends. Any admin may list; changes need the owner.
+- `region put <name>`, `region remove <name>`, `region allowf <name|*>`,
+  `region denyf <name|*>`, `region default <name|<null>>` change it.
+- `region watch <name>` adds a region the node only recognises in its
+  logs (up to 16), without forwarding it. `region watch` lists them,
+  `region unwatch <name>` and `region watch clear` remove them.
+
+Logged messages and heard nodes carry the route, the transport code
+and the region it matches: a name, `none` (unscoped) or `unknown`. The
+statistics count floods as unscoped, known region or unknown code.

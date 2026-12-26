@@ -43,7 +43,9 @@
 // received packets of MeshCore payload type i. duty is tx airtime as a
 // percentage of the interval. The noise_* members (dBm, RSSI of the
 // empty channel, sampled once a second) are left out when no sample was
-// taken. rssi / snr / hops / id are 0.
+// taken. fl_none / fl_known / fl_unknown count the floods first heard
+// over RF in the interval by scope (see scope above). rssi / snr / hops
+// / id are 0.
 //
 // Every pushed event also carries "seq" (per boot, starting at 1, no
 // gaps in what the node produced) and "boot" (a counter in NVS, bumped
@@ -132,6 +134,14 @@ struct Event {
     uint8_t hops = 0;
     uint32_t id = 0;                      // mailbox id
     uint32_t seq = 0;                     // set by EventRing::push
+    // Route type and region scope of the packet (scope_tag.h). route
+    // 0xFF (unset) leaves all three out of the JSON.
+    uint8_t route = 0xFF;
+    uint16_t tcode = 0;                   // transport_codes[0], 0 when absent
+    char scope[31] = {};                  // region name, "none" or "unknown"
+    // kStats: RF floods first heard in the interval, by scope: unscoped,
+    // known region (forwarding table or watch list), unknown code.
+    uint16_t floods[3] = {};
     // kNode uses obs, kStats uses stats. A union, so the stats fields
     // cost no ring RAM.
     union {

@@ -44,6 +44,16 @@
 // queued like messages (not deferred like node events), at most 12 an
 // hour, so they stay in the ring for GET /events?since= catch-up.
 //
+// Region scope (scope_tag.h): node, channel and DM events carry the
+// packet's route, transport code and the region it matches; stats events
+// count the RF floods first heard in the interval as unscoped / known
+// region / unknown code. Regions are recognised from the forwarding
+// table plus a watch list that never affects forwarding:
+//   region watch               list watched regions
+//   region watch <name>|clear  add (max 16) / empty; NVS rg_watch
+//   region unwatch <name>
+// Listing is open to admins, changes are owner-only.
+//
 // NVS log_boot counts starts; it is the "boot" member of every event.
 #pragma once
 
@@ -71,6 +81,10 @@ void logChannel(const char* name, bool isPublic, const uint8_t* plain, size_t le
 // Decrypted DM to identity `to` from a known node.
 void logDm(const char* to, const NodeInfo& from, const uint8_t* text, size_t len, uint32_t ts,
            const ParsedPacket& in);
+
+// Every valid packet on its first sighting (MeshCore FirstSeenHook, via
+// mailbox.cpp): counts RF floods by scope for the stats event.
+void noteFirstSeen(const MeshPacket& packet, bool fromLan);
 
 // ADVERT accepted by the node table (MeshCore::setAdvertHook).
 void logNode(const NodeInfo& node, const MeshPacket& packet, const RxMetadata& meta, bool fromLan);

@@ -3241,6 +3241,15 @@ the duty-cycle limit shown; `chatty_per_hour` (default 2) flags nodes.
 UI: Stats tab (Alt+5; search moved to Alt+6), SVG charts in `app.js`
 (no libraries), noise panel on a selected home node, signal panel on a
 mesh node.
+Region tagging (`src/home/scope_tag.h`): logged node / channel / DM
+events carry `route`, `tcode` (transport code) and `scope` (matching
+region from the forwarding table or the log-only watch list, NVS
+`rg_watch`, else `none` / `unknown`); stats events add `fl_none`,
+`fl_known`, `fl_unknown` flood counts. The `region` command family
+(list / put / remove / allowf / denyf / default / watch / unwatch) is
+`homecfg::regionCommand`, shared by the UART and the admin channel
+(listing open to admins, changes owner-only). The watch list never
+reaches `MeshCore::regions()`, so it cannot change forwarding.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames and sessions, admin frames, `AdminList`, mailbox store and
 filter, OTA manifest parsing, version ordering and the downgrade floor).

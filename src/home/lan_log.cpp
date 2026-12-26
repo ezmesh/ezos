@@ -14,6 +14,7 @@
 #include "lan_api_proto.h"
 #include "lan_link.h"
 #include "mailbox_store.h"
+#include "scope_tag.h"
 #include "stats_proto.h"
 
 namespace lanlog {
@@ -44,6 +45,15 @@ String g_token;
 String g_chans;
 
 lanapi::EventRing<kRing> g_ring;
+
+// Regions recognised when tagging but never used for forwarding
+// (`region watch`, NVS rg_watch, comma-separated). MeshCore never sees
+// this table.
+constexpr size_t kMaxWatch = 16;
+scope::RegionTable<kMaxWatch> g_watch;
+String g_watchCsv;
+// RF floods first heard in the current stats interval, by scopetag::Kind.
+uint32_t g_floods[3] = {};
 
 // Worker hand-off. The loop task fills Job and starts the task; the task
 // only touches its Job and sets g_done / g_okNew / g_errNew last.
@@ -76,7 +86,23 @@ void load() {
     g_dms = getStr(p, "log_dms") == "1";
     g_nodes = getStr(p, "log_nodes") == "1";
     g_stats = getStr(p, "log_stats") == "1";
+    g_watchCsv = getStr(p, "rg_watch");
     p.end();
+    scopetag::loadWatch(sha256Fn, g_watch, g_watchCsv.c_str());
+}
+
+// Tags e with the packet's route, transport code and scope.
+scopetag::Kind tag(lanapi::Event& e, uint8_t route, uint16_t code, uint8_t payloadType,
+                   const uint8_t* payload, size_t len) {
+    if (!scopetag::isTransport(route)) code = 0;
+    e.route = route;
+    e.tcode = code;
+    if (!g_mesh) {
+        snprintf(e.scope, sizeof(e.scope), code ? "unknown" : "none");
+        return code ? scopetag::Kind::kUnknown : scopetag::Kind::kNone;
+    }
+    return scopetag::classify(ezcrypto::hmacSha256, g_mesh->regions(), g_watch, route, code, payloadType,
+                              payload, len, e.scope);
 }
 
 // Counts starts in NVS. Read-modify-write once per boot; if NVS fails
@@ -191,6 +217,7 @@ void push(lanapi::Event& e, const ParsedPacket& in) {
     e.snr = in.snr;
     e.hops = hopsOf(in);
     e.id = packetId(in.payload, in.payloadLen);
+    tag(e, in.routeType, in.transportCode, in.payloadType, in.payload, in.payloadLen);
     g_ring.push(e);
 }
 
@@ -244,6 +271,10 @@ void statsTick() {
     lanapi::Event e;
     e.type = lanapi::EventType::kStats;
     e.stats = o;
+    for (int i = 0; i < 3; i++) {
+        e.floods[i] = g_floods[i] > 0xFFFF ? 0xFFFF : (uint16_t)g_floods[i];
+        g_floods[i] = 0;
+    }
     time_t t = time(nullptr);
     e.ts = t > 1577836800 ? (uint32_t)t : 0;  // 0 until NTP has set the clock
     g_ring.push(e);
@@ -306,6 +337,8 @@ void logNode(const NodeInfo& n, const MeshPacket& packet, const RxMetadata& meta
     e.snr = fromLan ? 0 : meta.snr;
     e.hops = packet.hopCount();
     e.id = packetId(packet.payload, packet.payloadLen);
+    tag(e, packet.getRouteType(), packet.transportCodes[0], packet.getPayloadType(), packet.payload,
+        packet.payloadLen);
     g_ring.push(e);
     g_nodeEvents++;
 }
@@ -368,7 +401,24 @@ void logDm(const char* to, const NodeInfo& from, const uint8_t* text, size_t len
     push(e, in);
 }
 
+void noteFirstSeen(const MeshPacket& packet, bool fromLan) {
+    if (fromLan || !active() || !g_stats) return;
+    uint8_t route = packet.getRouteType();
+    if (!scopetag::isFlood(route)) return;
+    lanapi::Event e;
+    scopetag::Kind k = tag(e, route, packet.transportCodes[0], packet.getPayloadType(), packet.payload,
+                           packet.payloadLen);
+    g_floods[(int)k]++;
+}
+
 size_t queued() { return g_ring.pending(); }
+
+String watchText() {
+    String s = "region watch";
+    if (g_watch.count() == 0) return s + " none";
+    for (size_t i = 0; i < g_watch.count(); i++) s += String(" ") + g_watch.at(i).name;
+    return s;
+}
 
 String statusText() {
     String s = String("log ") + (g_on ? "on" : "off") + " url=" + urlSummary() +
@@ -377,13 +427,62 @@ String statusText() {
                " dms=" + (g_dms ? "on" : "off") + " nodes=" + (g_nodes ? "on" : "off") +
                " stats=" + (g_stats ? "on" : "off") +
                " q=" + g_ring.pending() + " kept=" + g_ring.size() + " seq=" + g_ring.lastSeq() +
-               " boot=" + g_boot + " sent=" + g_sent + " drop=" + g_ring.dropped() +
+               " watch=" + (g_watchCsv.length() ? g_watchCsv : String("none")) + " boot=" + g_boot + " sent=" + g_sent + " drop=" + g_ring.dropped() +
                " nodeev=" + g_nodeEvents + " statsev=" + g_statsEvents + " deferred=" + g_nodeDeferred + " fail=" + g_failures;
     if (g_err.length()) s += " err=" + g_err;
     return s;
 }
 
+namespace {
+
+bool saveWatch() {
+    String v;
+    for (size_t i = 0; i < g_watch.count(); i++) {
+        if (i) v += ",";
+        v += g_watch.at(i).name;
+    }
+    if (!putStr("rg_watch", v)) return false;
+    g_watchCsv = v;
+    return true;
+}
+
+// region watch [<name>|clear] | region unwatch <name>. Only these two
+// subcommands; the rest of `region` (forwarding) is homecfg's.
+bool watchCommand(const char* args, bool owner, String& reply, bool& ok) {
+    String a = args ? String(args) : String();
+    a.trim();
+    int sp = a.indexOf(' ');
+    String sub = sp < 0 ? a : a.substring(0, sp);
+    String val = sp < 0 ? String() : a.substring(sp + 1);
+    val.trim();
+    if (sub != "watch" && sub != "unwatch") return false;
+    ok = true;
+    if (sub == "watch" && val.length() == 0) { reply = watchText(); return true; }
+    if (!owner) { reply = "owner only"; ok = false; return true; }
+    if (sub == "watch" && val == "clear") {
+        g_watch.clear();
+    } else if (sub == "watch") {
+        if (!scope::validName(val.c_str())) { reply = "bad region name"; ok = false; return true; }
+        if (g_watch.find(val.c_str()) < 0 && g_watch.count() >= kMaxWatch) {
+            reply = "watch list full (16)";
+            ok = false;
+            return true;
+        }
+        g_watch.put(sha256Fn, val.c_str(), false);
+    } else if (!g_watch.remove(val.c_str())) {
+        reply = "not watched";
+        ok = false;
+        return true;
+    }
+    if (!saveWatch()) { reply = "nvs write failed"; ok = false; return true; }
+    reply = watchText();
+    return true;
+}
+
+}  // namespace
+
 bool handleCommand(const String& cmd, const char* args, bool owner, String& reply, bool& ok) {
+    if (cmd == "region") return watchCommand(args, owner, reply, ok);
     if (cmd != "log") return false;
     ok = true;
     if (!owner) { reply = "owner only"; ok = false; return true; }

@@ -298,6 +298,13 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
     if (cmd == "version") { text(String("fw=") + homecfg::firmwareVersion()); return ezadmin::kStOk; }
     if (cmd == "pair") { text("already paired"); return ezadmin::kStOk; }
     if (cmd == "admins") { text(adminsText()); return ezadmin::kStOk; }
+    if (cmd == "region") {
+        String reply;
+        bool ok = true;
+        homecfg::regionCommand(args, owner, reply, ok);
+        text(reply);
+        return ok ? ezadmin::kStOk : (reply == "owner only" ? ezadmin::kStDenied : ezadmin::kStErr);
+    }
     if (cmd == "name") {
         if (!owner) { text("owner only"); return ezadmin::kStDenied; }
         if (!homecfg::setNodeName(a)) { text("name must be 1..16 ASCII chars"); return ezadmin::kStErr; }
