@@ -1,9 +1,10 @@
--- Text / Lua editor.
+-- Text / Lua editor. The only text editor on the device: the Apps menu
+-- entry and the file manager ("Open with" Text Editor) both open it.
 --
--- Plain UTF-8 line editor with optional line numbers, soft scroll,
--- and Save / Open via the existing dialog.prompt path. Designed for
--- editing Lua scripts on /sd/scripts/ but happily edits any text
--- file. We deliberately keep the model dead simple:
+-- Plain line editor with line numbers, soft scroll, undo, touch-to-place
+-- cursor, and Save / Open via dialog.prompt. .lua files additionally get
+-- line-local syntax highlighting, Lua keyword completion and a Run action.
+-- The model is deliberately simple:
 --
 --   * lines : array of strings (one per row, no trailing newline).
 --   * row   : 1-based cursor row index into `lines`.
@@ -15,28 +16,32 @@
 --   * scroll_row : the topmost visible row.
 --
 -- Keys:
---   ↑/↓/←/→    move cursor (with horizontal clamping at line ends)
+--   arrows      move cursor (with horizontal clamping at line ends)
+--   HOME / END  start / end of the current line (remote tool only)
 --   ENTER       split line at cursor
 --   BACKSPACE   delete left of cursor / merge with previous line
 --   DEL         delete right of cursor / pull next line in
 --   character   insert byte at cursor
---   Alt+S       save (prompts for path on first save)
+--   SPACE       accept the highlighted keyword completion (.lua) if one
+--               is shown, else insert a space
+--   Alt+Space   insert a literal space (bypass completion)
+--   Alt+Left/Right  move through the keyword completions
+--   Alt+S       save (prompts for path, prefilled with the current one)
 --   Alt+O       open file (prompts for path)
 --   Alt+N       new (clears, drops the current path)
---   Alt+Q       quit (asks first when there are unsaved edits)
 --   Alt+Z       undo last edit (up to 100 steps; consecutive
 --               character inserts coalesce into one step)
---   Back        close screen ONLY when there's nothing to delete and
---               the buffer is unmodified (otherwise the back key
---               doubles as the BACKSPACE delete-left)
+--   Alt+Q       quit (asks first when there are unsaved edits)
+--   Alt+M       actions menu: Save, Open, New, Undo, Run (.lua), Quit
+--   Back        close screen ONLY when there's nothing to delete
+--               (otherwise the back key doubles as delete-left); a
+--               dirty buffer asks before discarding
 --
 -- The T-Deck has no Ctrl key (see CLAUDE.md "Keyboard layout"), so the
--- traditional Ctrl+S/O/N shortcuts are wired to Alt instead. Alt+letter
--- normally maps to a punctuation/number on this keyboard, so we accept
--- both the bare letter and the alt-mapped character (S/O/N) when alt is
--- held; whichever the layer emits, the screen reacts.
+-- traditional Ctrl+S/O/N shortcuts are wired to Alt instead.
 --
--- Pass `{ path = "/sd/foo.lua" }` as initial state to open a file.
+-- Open with Editor.open(path), or push with initial state
+-- `{ path = "/sd/foo.lua" }` (a bare path string is accepted too).
 
 local ui     = require("ezui")
 local node   = require("ezui.node")
@@ -65,6 +70,95 @@ local PAD_Y         = 2
 -- A 100-row buffer with 100 snapshots is ~80 KB of Lua table
 -- overhead; well within budget on a buffer this size.
 local UNDO_DEPTH    = 100
+
+-- ---------------------------------------------------------------------------
+-- Lua syntax highlighting and keyword completion (only for .lua paths)
+-- ---------------------------------------------------------------------------
+
+local KEYWORDS = {
+    "and", "break", "do", "else", "elseif", "end", "false", "for",
+    "function", "goto", "if", "in", "local", "nil", "not", "or",
+    "repeat", "return", "then", "true", "until", "while",
+}
+local KEYWORD_SET = {}
+for _, k in ipairs(KEYWORDS) do KEYWORD_SET[k] = true end
+
+-- Line-local tokeniser (no multi-line strings / block comments). Each
+-- returned token is { kind, value }; kinds match the colour map below.
+local function tokenise(line)
+    local tokens = {}
+    local i, n = 1, #line
+    while i <= n do
+        local c = line:sub(i, i)
+        if c == "-" and line:sub(i + 1, i + 1) == "-" then
+            tokens[#tokens + 1] = { kind = "comment", value = line:sub(i) }
+            return tokens
+        end
+        if c == '"' or c == "'" then
+            local quote = c
+            local j = i + 1
+            while j <= n and line:sub(j, j) ~= quote do
+                if line:sub(j, j) == "\\" then j = j + 1 end
+                j = j + 1
+            end
+            tokens[#tokens + 1] = { kind = "string", value = line:sub(i, j) }
+            i = j + 1
+        elseif c:match("%d") then
+            local j = i
+            while j <= n and line:sub(j, j):match("[%w%.]") do j = j + 1 end
+            tokens[#tokens + 1] = { kind = "number", value = line:sub(i, j - 1) }
+            i = j
+        elseif c:match("[%a_]") then
+            local j = i
+            while j <= n and line:sub(j, j):match("[%w_]") do j = j + 1 end
+            local word = line:sub(i, j - 1)
+            tokens[#tokens + 1] = {
+                kind = KEYWORD_SET[word] and "keyword" or "ident",
+                value = word,
+            }
+            i = j
+        else
+            tokens[#tokens + 1] = { kind = "default", value = c }
+            i = i + 1
+        end
+    end
+    return tokens
+end
+
+local function token_color(kind)
+    if kind == "keyword" then return theme.color("ACCENT")     end
+    if kind == "string"  then return theme.color("SUCCESS")    end
+    if kind == "comment" then return theme.color("TEXT_MUTED") end
+    if kind == "number"  then return theme.color("INFO")       end
+    if kind == "ident"   then return theme.color("TEXT")       end
+    return theme.color("TEXT_SEC")
+end
+
+local function is_lua_path(path)
+    return ((path or ""):match("%.([%w]+)$") or ""):lower() == "lua"
+end
+
+-- Identifier characters directly left of the cursor on the current line.
+local function identifier_prefix(n)
+    local line = n._lines[n._row] or ""
+    return line:sub(1, n._col - 1):match("[%w_]*$") or ""
+end
+
+-- Refresh the completion list for the cursor position. Cleared for
+-- non-Lua buffers and when no identifier prefix is being typed.
+local function update_completions(n)
+    n._completions, n._comp_idx, n._prefix = {}, 0, ""
+    if not n._highlight then return end
+    local prefix = identifier_prefix(n)
+    if #prefix == 0 then return end
+    for _, kw in ipairs(KEYWORDS) do
+        if kw ~= prefix and kw:sub(1, #prefix) == prefix then
+            n._completions[#n._completions + 1] = kw
+        end
+    end
+    n._prefix = prefix
+    if #n._completions > 0 then n._comp_idx = 1 end
+end
 
 local function ensure_state(n)
     if not n._lines then
@@ -212,7 +306,15 @@ if not node.handler("text_editor") then
                         end
                         visible = visible:sub(1, lo)
                     end
-                    d.draw_text(code_x, ly, visible, txt_color)
+                    if n._highlight then
+                        local cx = code_x
+                        for _, tok in ipairs(tokenise(visible)) do
+                            d.draw_text(cx, ly, tok.value, token_color(tok.kind))
+                            cx = cx + theme.text_width(tok.value)
+                        end
+                    else
+                        d.draw_text(code_x, ly, visible, txt_color)
+                    end
                 end
 
                 -- Cursor caret: a 2-pixel-wide vertical bar at the
@@ -232,6 +334,23 @@ if not node.handler("text_editor") then
 
         on_key = function(n, key)
             ensure_state(n)
+            local r = node.handler("text_editor")._edit_key(n, key)
+            -- Any key may have moved the cursor or changed the prefix
+            -- being typed; recompute the completion strip and tell the
+            -- screen so it can rebuild (the strip is a separate node).
+            local had = n._completions and #n._completions or 0
+            if n._keep_comp then
+                n._keep_comp = nil
+            else
+                update_completions(n)
+            end
+            if n._on_change and (had > 0 or #n._completions > 0 or r) then
+                n._on_change()
+            end
+            return r
+        end,
+
+        _edit_key = function(n, key)
             local s   = key.special
             local c   = key.character
             local lines = n._lines
@@ -244,6 +363,44 @@ if not node.handler("text_editor") then
             if s == "UP" or s == "DOWN" or s == "LEFT" or s == "RIGHT" then
                 n._undo_last_kind = nil
             end
+            -- Keyword completion (.lua buffers) ----------------------
+            local comps = n._completions or {}
+            if key.alt and #comps > 0 and (s == "LEFT" or s == "RIGHT") then
+                local d = (s == "LEFT") and -1 or 1
+                n._comp_idx = math.max(1, math.min(#comps, n._comp_idx + d))
+                n._keep_comp = true
+                return "handled"
+            end
+            if c == " " and not key.alt and #comps > 0 and n._comp_idx > 0 then
+                push_undo(n, "complete")
+                local kw  = comps[n._comp_idx]
+                local cur = lines[n._row]
+                local start = n._col - #(n._prefix or "")
+                lines[n._row] = cur:sub(1, start - 1) .. kw .. " " .. cur:sub(n._col)
+                n._col = start + #kw + 1
+                n._dirty = true
+                return "handled"
+            end
+            if c == " " and key.alt then
+                -- Literal space even while a completion is offered.
+                push_undo(n, "insert")
+                local cur = lines[n._row]
+                lines[n._row] = cur:sub(1, n._col - 1) .. " " .. cur:sub(n._col)
+                n._col = n._col + 1
+                n._dirty = true
+                return "handled"
+            end
+
+            if s == "HOME" then
+                n._undo_last_kind = nil
+                n._col = 1
+                return "handled"
+            elseif s == "END" then
+                n._undo_last_kind = nil
+                n._col = #lines[n._row] + 1
+                return "handled"
+            end
+
             -- Navigation -----------------------------------------------
             if s == "UP" then
                 if n._row > 1 then
@@ -377,66 +534,188 @@ if not node.handler("text_editor") then
 end
 
 -- ---------------------------------------------------------------------------
+-- completion_strip node — horizontally-scrolling pill list centred on
+-- the selection. Drawn only when a .lua buffer has active completions.
+-- ---------------------------------------------------------------------------
+
+if not node.handler("completion_strip") then
+    node.register("completion_strip", {
+        measure = function(n, max_w, max_h)
+            theme.set_font("small")
+            return max_w, theme.font_height() + 8
+        end,
+
+        draw = function(n, d, x, y, w, h)
+            theme.set_font("small")
+            local fh = theme.font_height()
+
+            d.fill_rect(x, y, w, 1, theme.color("BORDER"))
+
+            local items = n.items or {}
+            local sel = n.selected or 1
+            local pad, gap = 4, 4
+            local cx = x + 4
+
+            -- Keep the selected pill roughly centred; walk backwards
+            -- from it while we have budget, then draw forward.
+            local budget_left = math.floor(w / 2) - 4
+            local start, used = sel, 0
+            while start > 1 do
+                local tw = theme.text_width(items[start - 1]) + pad * 2 + gap
+                if used + tw > budget_left then break end
+                used = used + tw
+                start = start - 1
+            end
+
+            local py = y + 4
+            for i = start, #items do
+                local label = items[i]
+                local tw = theme.text_width(label)
+                local pw = tw + pad * 2
+                if cx + pw > x + w then break end
+
+                if i == sel then
+                    require("ezui.dl").box(d, cx, py, pw, fh + 2, 1, theme.color("ACCENT"))
+                    d.draw_text(cx + pad, py + 1, label, theme.color("ACCENT_INK"))
+                else
+                    d.draw_text(cx + pad, py + 1, label, theme.color("TEXT_SEC"))
+                end
+                cx = cx + pw + gap
+            end
+        end,
+    })
+end
+
+-- ---------------------------------------------------------------------------
 -- Screen
 -- ---------------------------------------------------------------------------
 
 function Editor.initial_state(opts)
+    if type(opts) == "string" then opts = { path = opts } end
     opts = opts or {}
     return {
         path     = opts.path or nil,
         boot_buf = opts.text or nil,
+        status   = nil,
     }
+end
+
+--- Push the editor for `path` (nil = empty, unnamed buffer).
+function Editor.open(path)
+    local screen_mod = require("ezui.screen")
+    screen_mod.push(screen_mod.create(Editor, Editor.initial_state(path)))
+end
+
+local function basename(path)
+    return (path or ""):match("([^/]+)$") or path or "untitled"
 end
 
 function Editor:_status()
     local n = self._editor_node
     if not n then return "" end
     local mark = n._dirty and "*" or " "
-    local p    = self._state.path or "(unsaved)"
+    local p    = self._state.path and basename(self._state.path) or "(unsaved)"
     return string.format("%s %s  L%d C%d", mark, p, n._row or 1, n._col or 1)
 end
 
-function Editor:_load(path)
-    local data = ez.storage.read_file(path)
-    if not data then
-        dialog.prompt({
-            title   = "Open failed",
-            message = "Couldn't read " .. path,
-        }, function() end)
-        return
-    end
-    -- Tolerate \r\n + \r line endings -- normalise to \n before
-    -- splitting.
+local function split_lines(data)
+    -- Tolerate \r\n + \r line endings -- normalise to \n first.
     data = data:gsub("\r\n", "\n"):gsub("\r", "\n")
     local lines = {}
     for line in (data .. "\n"):gmatch("([^\n]*)\n") do
         lines[#lines + 1] = line
     end
     if #lines == 0 then lines = { "" } end
+    return lines
+end
 
+-- Replace the buffer with `lines`. A new buffer is a hard cut: undo
+-- must not step back into the previous file's history.
+local function reset_buffer(n, lines, path)
+    n._lines = lines
+    n._row, n._col = 1, 1
+    n._scroll_row = 0
+    n._dirty = false
+    n._undo = {}
+    n._undo_last_kind = nil
+    n._highlight = is_lua_path(path)
+    n._completions, n._comp_idx, n._prefix = {}, 0, ""
+end
+
+function Editor:_load(path)
     self._state.path = path
+    local data
+    if ez.storage.exists(path) then
+        data = ez.storage.read_file(path)
+        if not data then
+            self._state.status = "Could not read " .. basename(path)
+        else
+            self._state.status = nil
+        end
+    else
+        -- Opening a path that does not exist yet starts an empty
+        -- buffer; Save creates the file.
+        self._state.status = "New file (created on save)"
+    end
     if self._editor_node then
-        self._editor_node._lines = lines
-        self._editor_node._row, self._editor_node._col = 1, 1
-        self._editor_node._scroll_row = 0
-        self._editor_node._dirty = false
-        -- Loading a new file is a hard cut: an undo from the freshly
-        -- loaded state shouldn't pop back into the previously open
-        -- file's history. Drop everything.
-        self._editor_node._undo = {}
-        self._editor_node._undo_last_kind = nil
+        reset_buffer(self._editor_node, split_lines(data or ""), path)
     end
     self:set_state({})
 end
 
 function Editor:_save(path)
-    if not self._editor_node then return end
-    local body = table.concat(self._editor_node._lines, "\n")
-    local ok = ez.storage.write_file(path, body)
+    local n = self._editor_node
+    if not n then return end
+    local dir = path:match("^(.-)/[^/]+$")
+    if dir and #dir > 0 and not ez.storage.exists(dir) then
+        ez.storage.mkdir(dir)
+    end
+    local ok = ez.storage.write_file(path, table.concat(n._lines, "\n"))
     if ok then
         self._state.path = path
-        self._editor_node._dirty = false
+        n._dirty = false
+        n._highlight = is_lua_path(path)
+        self._state.status = "Saved " .. basename(path)
+    else
+        self._state.status = "Save failed: " .. path
     end
+    self:set_state({})
+end
+
+-- Compile and run the buffer as Lua in the main state (no sandbox: the
+-- script has the same API as any built-in module, so only run code you
+-- trust). print() output, the return value or the error goes to the
+-- status line.
+function Editor:_run()
+    local n = self._editor_node
+    if not n then return end
+    local chunk, err = load(table.concat(n._lines, "\n"),
+        "@" .. (self._state.path or "editor"), "t")
+    local status
+    if not chunk then
+        status = "Parse: " .. tostring(err)
+    else
+        local captured = {}
+        local orig_print = _G.print
+        _G.print = function(...)
+            local parts = {}
+            for i = 1, select("#", ...) do parts[i] = tostring(select(i, ...)) end
+            captured[#captured + 1] = table.concat(parts, " ")
+        end
+        local ok, result = pcall(chunk)
+        _G.print = orig_print
+        if not ok then
+            status = "Error: " .. tostring(result)
+        elseif #captured > 0 then
+            status = "Out: " .. table.concat(captured, "; ")
+        elseif result ~= nil then
+            status = "-> " .. tostring(result)
+        else
+            status = "ok"
+        end
+    end
+    -- Printable ASCII only: the bitmap fonts draw nothing else.
+    self._state.status = status:gsub("[^\32-\126]", "?"):sub(1, 120)
     self:set_state({})
 end
 
@@ -505,6 +784,8 @@ function Editor:on_enter()
             grow = 1,
         }
         ensure_state(self._editor_node)
+        local scr = self
+        self._editor_node._on_change = function() scr:set_state({}) end
         -- Hook the editor's Alt+S / Alt+O / Alt+N dispatch back to
         -- the screen. Done here so the prompt callbacks see the
         -- screen instance via upvalue capture.
@@ -531,12 +812,8 @@ function Editor:on_enter()
                 end)
             elseif letter == "n" then
                 me._state.path = nil
-                me._editor_node._lines = { "" }
-                me._editor_node._row, me._editor_node._col = 1, 1
-                me._editor_node._scroll_row = 0
-                me._editor_node._dirty = false
-                me._editor_node._undo = {}
-                me._editor_node._undo_last_kind = nil
+                me._state.status = nil
+                reset_buffer(me._editor_node, { "" }, nil)
                 me:set_state({})
             end
         end
@@ -567,36 +844,73 @@ function Editor:on_enter()
                 me:set_state({})
             end))
     end
-    if self._state.boot_buf and not self._state.path then
-        local lines = {}
-        local data = self._state.boot_buf:gsub("\r\n", "\n"):gsub("\r", "\n")
-        for line in (data .. "\n"):gmatch("([^\n]*)\n") do
-            lines[#lines + 1] = line
+    -- Load the initial buffer once; on_enter also runs when a dialog
+    -- (Save as, Alt+M menu) is popped and must not reload the file.
+    if not self._loaded then
+        self._loaded = true
+        if self._state.boot_buf and not self._state.path then
+            reset_buffer(self._editor_node, split_lines(self._state.boot_buf), nil)
+            self._state.boot_buf = nil
+        elseif self._state.path then
+            self:_load(self._state.path)
         end
-        self._editor_node._lines = #lines > 0 and lines or { "" }
-        self._state.boot_buf = nil
-    elseif self._state.path then
-        self:_load(self._state.path)
     end
 end
 
 function Editor:build(state)
-    return ui.vbox({ gap = 0, bg = "BG" }, {
+    local n = self._editor_node
+    local items = {
         ui.title_bar(self:_status(), { back = true }),
-        self._editor_node,
-        -- Hints that do not fit move into the Alt+M menu.
-        ui.hint_bar({ { "Alt+S", "save" }, { "Alt+O", "open" }, { "Alt+N", "new" },
-            { "Alt+Z", "undo" }, { "Alt+Q", "quit" } }),
-    })
+        n,
+    }
+    if n and n._completions and #n._completions > 0 then
+        items[#items + 1] = {
+            type     = "completion_strip",
+            items    = n._completions,
+            selected = n._comp_idx,
+        }
+    end
+    if state.status then
+        items[#items + 1] = ui.padding({ 2, 6, 3, 6 }, ui.text_widget(
+            state.status, { font = "small", color = "TEXT_SEC", wrap = true }))
+    end
+    -- Hints that do not fit move into the Alt+M menu.
+    items[#items + 1] = ui.hint_bar({ { "Alt+S", "save" }, { "Alt+O", "open" },
+        { "Alt+N", "new" }, { "Alt+Z", "undo" }, { "Alt+Q", "quit" } })
+    return ui.vbox({ gap = 0, bg = "BG" }, items)
+end
+
+-- Alt+M actions. Run is offered for .lua buffers only so a text file is
+-- never compiled as code.
+function Editor:menu()
+    local n = self._editor_node
+    local function act(letter)
+        return function() if n and n._on_shortcut then n._on_shortcut(letter) end end
+    end
+    local items = {
+        { title = "Save", key = "Alt+S",
+          subtitle = (n and n._dirty) and "Unsaved changes" or "No changes",
+          on_press = act("s") },
+        { title = "Open", key = "Alt+O", on_press = act("o") },
+        { title = "New", key = "Alt+N", on_press = act("n") },
+        { title = "Undo", key = "Alt+Z", on_press = function()
+            if n then pop_undo(n); self:set_state({}) end
+        end },
+    }
+    if n and n._highlight then
+        items[#items + 1] = { title = "Run", subtitle = "Run the buffer as Lua",
+            on_press = function() self:_run() end }
+    end
+    items[#items + 1] = { title = "Quit", key = "Alt+Q", on_press = function()
+        if n and close_editor(n) == "pop" then require("ezui.screen").pop() end
+    end }
+    return items
 end
 
 function Editor:handle_key(key)
-    -- Note: in editing mode focus.handle_key swallows non-arrow keys
-    -- before they reach this method. The Alt+S/O/N + plain typing path
-    -- runs inside the text_editor node (see _on_shortcut and on_key in
-    -- the node handler). This screen-level handler only fires when the
-    -- focused widget releases input -- e.g. when the buffer is empty
-    -- and the user pressed BACKSPACE so the node returned "pop".
+    -- In editing mode focus.handle_key routes every key to the
+    -- text_editor node; this only sees keys the node released, e.g.
+    -- BACKSPACE at the start of a clean buffer ("pop" from the node).
     return nil
 end
 

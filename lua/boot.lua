@@ -620,7 +620,7 @@ local function boot_sequence()
         label = "Text Editor",
         exts  = { "md", "txt", "log", "csv", "lua", "json", "ini", "conf" },
         open  = function(path)
-            local ed = require("screens.tools.text_editor")
+            local ed = require("screens.apps.editor")
             ed.open(path)
         end,
     })

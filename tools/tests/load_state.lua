@@ -37,7 +37,7 @@ ez = setmetatable({
     log = function() end,
 }, { __index = function() return any end })
 
-local focus = { index = 0 }
+local focus = { index = 0, enter_edit = function() end, exit_edit = function() end }
 package.loaded['ezui.focus'] = focus
 package.loaded['ezui.async'] = { task = function(fn) fn() end, begin = function() end, done = function() end }
 for _, m in ipairs({ 'ezui', 'ezui.theme', 'ezui.screen', 'ezui.dl', 'ezui.node',
@@ -89,10 +89,10 @@ check(m._state.error ~= nil and m._state.no_archive == true, 'map without archiv
 check(m._state.loading == false, 'map is not loading any more')
 
 -- Text editor without a path
-local Editor = require('screens.tools.text_editor')
+local Editor = require('screens.apps.editor')
 local e = inst_of(Editor, Editor.initial_state(nil))
 e:on_enter()
-check(e._state.loaded == true, 'editor with no path is loaded immediately')
+check(e._loaded == true and e._editor_node._lines[1] == '', 'editor with no path opens an empty buffer immediately')
 
 -- Confirm dialog focus
 local C = require('screens.dialog.confirm')

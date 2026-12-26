@@ -29,7 +29,8 @@ Enter opens a file in the app that handles its type:
 - Other files -- the file's actions.
 
 Text files (`.md`, `.txt`, `.log`, `.csv`, `.lua`, `.json`, `.ini`,
-`.conf`) can also be opened in the Text Editor from the file's actions.
+`.conf`) can also be opened in the Text Editor (the same editor as Apps >
+Editor) from the file's actions.
 
 ## File actions
 

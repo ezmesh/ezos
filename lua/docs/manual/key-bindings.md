@@ -109,6 +109,17 @@ again (or leave the screen) to hide it.
 - Alt+M: switch storage, switch between the list and the icon grid,
   new folder, receive a file
 
+## Text Editor
+
+Letters always type text here, so every command uses Alt.
+
+- Alt+S: save (asks for the path), Alt+O: open, Alt+N: new file
+- Alt+Z: undo, Alt+Q: quit (asks first if there are unsaved changes)
+- Alt+M: the same actions, plus Run for Lua files
+- Backspace: delete left; at the start of the file it goes back
+- Lua files: Space accepts the highlighted keyword, Alt+Left /
+  Alt+Right picks another, Alt+Space types a plain space
+
 ## System Log
 
 - F: follow new lines, R: reload, C: clear the log

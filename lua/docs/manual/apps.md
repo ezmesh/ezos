@@ -7,9 +7,23 @@ this guide's web edition show real T-Deck screens with demonstration text.
 
 ## Text Editor
 
-Open a text file from Files with Open in -> Text Editor. Lua files receive
-syntax highlighting. Alt+M opens Save, Run and Quit actions. Backspace
-edits text; on an empty buffer it exits. Use Quit to leave a nonempty file.
+Apps > Editor opens an empty file. To edit an existing file, open it
+from Files with Open in -> Text Editor, or press Alt+O in the editor and
+type its path.
+
+- Alt+S saves. It asks for the path, filled in with the current one,
+  and creates missing folders. Alt+N starts a new file.
+- Alt+Z undoes the last change, up to 100 steps.
+- Tap a line to move the cursor there.
+- Lua files get syntax highlighting and keyword suggestions: while a
+  suggestion strip is shown, Space accepts it, Alt+Left and Alt+Right
+  pick another, and Alt+Space types a plain space. Alt+M > Run runs the
+  file and shows its output or error at the bottom. Only run code you
+  trust.
+- Alt+M lists Save, Open, New, Undo, Run and Quit.
+- Backspace deletes text. At the start of the file it leaves the
+  editor; Alt+Q quits from anywhere. Both ask first if there are
+  unsaved changes.
 
 ## Terminal
 

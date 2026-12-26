@@ -3521,7 +3521,7 @@ callbacks and allocates no timers.
 
 ### Reader (issue #269)
 
-Files opens TXT/MD in `screens.tools.reader`; Text Editor remains in Open in.
+Files opens TXT/MD in `screens.tools.reader`; Text Editor (`screens.apps.editor`, the only editor) remains in Open in.
 Pure logic in `util.reader_text`: sections of at most 4096 bytes
 (`read_bytes`), cut after the last line break (else space, else before a
 partial UTF-8 character); the previous section starts after the first line
