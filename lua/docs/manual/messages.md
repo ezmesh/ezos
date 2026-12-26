@@ -51,4 +51,9 @@ trackball; Up from the top row reaches the tabs, where Left and Right
 switch tab. Enter adds the emoji to your message, Backspace closes the
 picker.
 
-See also: Chat: mentions, Contacts, Sharing.
+Alt+M -> Reach chooses which repeaters carry the conversation: the
+default region from Settings > Radio, Everywhere (unscoped) or one
+named region. For a channel the compose box shows it after a bar, for
+example "Message #hiking | nl". See Reach in Mesh basics.
+
+See also: Chat: mentions, Contacts, Sharing, Mesh basics.

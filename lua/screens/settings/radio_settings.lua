@@ -235,7 +235,10 @@ function Radio:build(state)
     content[#content + 1] = ui.setting_help(
         "Path hash: bytes per hop in paths this node starts. " ..
         "Region: floods are tagged with this scope; repeaters only " ..
-        "forward regions they carry. Channels can override it.")
+        "forward regions they carry. Each channel and contact can " ..
+        "override it (Alt+M -> Reach). Near a border, keep this a " ..
+        "narrow home region and set channels that cross the border " ..
+        "to Everywhere.")
 
     -- Section: Air protocol. The SX1262 is single-tuner, so this is a
     -- hard switch -- while Meshtastic is selected the device cannot see

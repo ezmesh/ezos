@@ -748,4 +748,12 @@ function chat.ascii_title(s)
     return dl.ascii(s or "")
 end
 
+--- Short reach tag for a stored flood scope: the region used on air
+--- ("nl") or "everywhere" when the flood goes out unscoped.
+function chat.reach_tag(scope_value)
+    local rp_ok, rp = pcall(function() return require("services.radio_params").get() end)
+    local dr = rp_ok and rp and rp.region or ""
+    return require("util.flood_scope").effective(scope_value, dr) or "everywhere"
+end
+
 return chat

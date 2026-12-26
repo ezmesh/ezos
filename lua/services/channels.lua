@@ -694,32 +694,28 @@ function channels.set_notify_mode(name, mode)
     ez.storage.set_pref(pref_key("ch_n", name), mode)
 end
 
--- Per-channel flood scope (MeshCore region), stored under ch_s_<name>.
--- "" (or unset) = use the default region from Settings > Radio,
--- "*" = send unscoped, anything else = that region (e.g. "nl-zh").
---- Return the channel's scope setting: "" for the default region, "*" for unscoped, or a region name.
+-- Per-channel flood scope (MeshCore region), stored under ch_s_<name>
+-- in the util.flood_scope form: "" (or unset) = the default region from
+-- Settings > Radio, "*" = unscoped, otherwise a comma-separated region
+-- list of which only the first entry is used on air.
+--- Return the channel's stored scope: "" for the default region, "*" for unscoped, or a region list.
 --- @function get_scope(name)
 function channels.get_scope(name)
     local v = get_channel_pref("ch_s", name, nil)
     if type(v) ~= "string" then return "" end
     return v
 end
---- Persist the channel's scope: "" = default region, "*" = unscoped, or a region name. Returns false for an invalid name.
+--- Persist the channel's scope: "" = default region, "*" = unscoped, or region name(s). Returns false for an invalid name.
 --- @function set_scope(name, scope)
 function channels.set_scope(name, scope)
-    scope = tostring(scope or ""):gsub("^#", "")
-    if scope ~= "" and scope ~= "*" and not (ez.mesh.region_valid and ez.mesh.region_valid(scope)) then
-        return false
-    end
-    ez.storage.set_pref(pref_key("ch_s", name), scope)
+    local v = require("util.flood_scope").normalize(scope, ez.mesh.region_valid)
+    if not v then return false end
+    ez.storage.set_pref(pref_key("ch_s", name), v)
     return true
 end
 -- Scope argument for ez.mesh.send_group_packet: nil = default region.
 scope_arg = function(name)
-    local s = channels.get_scope(name)
-    if s == "" then return nil end
-    if s == "*" then return "" end
-    return s
+    return require("util.flood_scope").to_arg(channels.get_scope(name))
 end
 
 --- Initialize: set up group packet handler and join public channel

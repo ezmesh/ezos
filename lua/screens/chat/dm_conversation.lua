@@ -513,7 +513,11 @@ function DMConversation:build(state)
         ui.text_input({
             value = state.input or "",
             -- Name the recipient so the destination is explicit (#499).
-            placeholder = "Message " .. chat.ascii_title(name),
+            -- A non-default reach is shown so a pinned region or
+            -- Everywhere is not forgotten (Alt+M -> Reach).
+            placeholder = "Message " .. chat.ascii_title(name)
+                .. ((dm_svc.get_scope(key) ~= "")
+                    and (" | " .. chat.reach_tag(dm_svc.get_scope(key))) or ""),
             on_change = function(val)
                 state.input = val
             end,
@@ -567,6 +571,16 @@ end
 function DMConversation:menu()
     local key = self._state.contact_key or ""
     local items = { chat.emoji_menu_item(self) }
+
+    items[#items + 1] = {
+        title = "Reach: " .. require("screens.chat.scope_picker").label(dm_svc.get_scope(key)),
+        subtitle = "Region for messages sent without a known route",
+        on_press = function()
+            require("screens.chat.scope_picker").open(dm_svc.get_scope(key),
+                function(v) return dm_svc.set_scope(key, v) end,
+                function() self:set_state({}) end)
+        end,
+    }
 
     items[#items + 1] = {
         title = "Share a contact...",
