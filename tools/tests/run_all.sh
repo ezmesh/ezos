@@ -7,6 +7,7 @@
 #   tools/tests/*.lua      run with every interpreter in LUAS
 #   tools/tests/*/run.sh   run with sh (LUA= set to the first of LUAS)
 #   tools/tests/*.py       run with python3
+#   tools/tests/*.cjs      run with node
 #   tools/tests/*.cpp      compiled with $CXX and run
 # Anything that cannot run here goes in the SKIP list below with a reason.
 # A file or directory that matches none of these patterns and is not
@@ -96,6 +97,12 @@ for path in "$here"/*; do
         fi ;;
     *.py)
         run "$rel" python3 "tools/tests/$rel" ;;
+    *.cjs)
+        if command -v node >/dev/null 2>&1; then
+            run "$rel" node "tools/tests/$rel"
+        else
+            missing "$rel" "install node"
+        fi ;;
     *.cpp)
         run "$rel" sh -c "${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -o '$log.bin' 'tools/tests/$rel' && '$log.bin'" ;;
     *)

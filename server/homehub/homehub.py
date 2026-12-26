@@ -151,6 +151,7 @@ class Config:
         # Extra names that count as "me" for the Mentions of me filter,
         # on top of the home nodes' identities and section names.
         self.my_names = [x.strip() for x in s.get("my_names", "").split(",") if x.strip()]
+        self.map_tiles = map_tiles_template(s.get("map_tiles", "osm"))
         self.nodes = {}
         for sec in cp.sections():
             if not sec.startswith("node:"):
@@ -193,6 +194,36 @@ class Config:
         if getattr(a, "ipv4_mapped", None):
             a = a.ipv4_mapped
         return any(a in net for net in self.allow)
+
+
+OSM_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+
+
+def map_tiles_template(v):
+    """Basemap tile URL template for the Map view from the `map_tiles`
+    setting: "osm" (default), "none" (grid only) or an http(s) URL with
+    {z}, {x} and {y}. Anything else falls back to "none" so a typo never
+    loads tiles from an unexpected place."""
+    v = (v or "").strip()
+    if v.lower() in ("", "osm"):
+        return OSM_TILES
+    if v.lower() == "none":
+        return ""
+    u = urllib.parse.urlsplit(v)
+    if u.scheme in ("http", "https") and u.netloc and all(k in v for k in ("{z}", "{x}", "{y}")) \
+            and not any(c in v for c in " ;'\"\\"):
+        return v
+    sys.stderr.write("homehub: map_tiles: ignoring invalid template %r, using none\n" % v)
+    return ""
+
+
+def tile_origin(tpl):
+    """CSP source for a tile template: scheme://host[:port], with {s}
+    subdomains widened to a wildcard."""
+    if not tpl:
+        return ""
+    u = urllib.parse.urlsplit(tpl)
+    return "%s://%s" % (u.scheme, u.netloc.replace("{s}", "*"))
 
 
 def read_secret(path):
@@ -415,7 +446,10 @@ def validate_node_event(e):
     if path is None:
         return None
     lat, lon = _num(e.get("lat")), _num(e.get("lon"))
-    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+    # 0,0 (and the rounding noise around it) is what nodes without a GPS
+    # fix advertise; storing it would put them in the Gulf of Guinea.
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) \
+            or (abs(lat) < 0.5 and abs(lon) < 0.5):
         lat = lon = None
     via_lan = e.get("via_lan") is True
     rssi = _int(e.get("rssi"), -200, 50)
@@ -1414,7 +1448,8 @@ def make_handler(hub):
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy",
-                             "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+                             "default-src 'self'; img-src 'self' data:%s; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
+                             % ((" " + tile_origin(cfg.map_tiles)) if cfg.map_tiles else ""))
             for k, v in (headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()
@@ -1582,7 +1617,8 @@ def make_handler(hub):
             def one(k, d=None):
                 return qs.get(k, [d])[0]
             if p == "/api/me":
-                return self.send(200, {"csrf": s["csrf"], "version": VERSION, "my_names": cfg.me_names()})
+                return self.send(200, {"csrf": s["csrf"], "version": VERSION, "my_names": cfg.me_names(),
+                                       "map_tiles": cfg.map_tiles})
             if p == "/api/channels":
                 rows = store.q("SELECT channel, COUNT(*) n, MAX(rowid) last_row, MAX(received) last"
                                " FROM events WHERE channel IS NOT NULL GROUP BY channel ORDER BY last DESC")
