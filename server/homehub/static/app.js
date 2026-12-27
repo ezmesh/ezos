@@ -647,7 +647,9 @@ async function renderHomes(main) {
   body.append(sec("hs-status", "STATUS", ov.length
     ? el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("Home", "State", "Battery", "Est. empty", "Firmware", "Last start", "Link 1 h", "Mailbox", "Alerts")), st))
     : none("No nodes in homehub.ini.")));
-  body.append(sec("hs-changes", "CHANGES (ANTENNA, PLACEMENT)", changesPanel(chg, ov.map((h) => h.name))));
+  const cp = changesPanel(chg, ov.map((h) => h.name));
+  body.append(sec("hs-changes", "CHANGES (ANTENNA, PLACEMENT)", cp));
+  await cp._ready;
 
   if (!has("rx") && !has("noise_avg")) body.append(el("div", { class: "empty" }, "No stats in this window. On a home node: log stats on (sent every 5 minutes)."));
 
@@ -796,7 +798,10 @@ function changesPanel(chg, homes) {
   wrap.append(el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, ...["When", "Home", "Change", ""].map((x) => el("th", {}, x)))), tb)));
   const slot = el("div", {}, el("div", { class: "meta" }, "Loading report..."));
   wrap.append(slot);
-  changeReport(slot, S.changeSel);
+  // renderHomes awaits this, so a refresh swaps in the page with the
+  // report already filled; a "Loading" slot swapped in first made the
+  // page 500 px shorter for a moment and the scroll position jumped.
+  wrap._ready = changeReport(slot, S.changeSel);
   return wrap;
 }
 
