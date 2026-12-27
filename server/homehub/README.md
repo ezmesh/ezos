@@ -391,6 +391,50 @@ or the URLs stop working when an address changes.
 Typing the token on the console means it appears in that terminal. The
 node never echoes it back in `log` or `api` output.
 
+## Coverage logs
+
+A T-Deck coverage walk writes one CSV per walk to
+`/sd/coverage/`. On the T-Deck's coverage list, "Upload to hub" sends a
+log to the hub. It needs two prefs on the T-Deck: `hub_url` (for example
+`http://pi3.local:8080`) and `hub_cov_tok`, the contents of
+`secrets_dir/coverage.token`. `homehub.py init` creates that file (mode
+0600) when it is missing and prints its path, never the value.
+
+The upload is
+
+```
+POST /api/coverage/upload?name=<file name>
+Authorization: Bearer <coverage token>
+Content-Type: text/csv
+
+<CSV text, at most 1 MiB>
+```
+
+The name must match `[A-Za-z0-9_-]{1,64}.csv`. Uploading the same name
+again replaces that log. The answer is
+`{"ok": true, "rows": <rows stored>, "stripped": <rows without position>}`;
+401 means a bad or missing token, 413 a body over 1 MiB, 400 a bad name
+or a file that is not a coverage CSV. Like `/log`, the endpoint needs no
+session but only answers clients in `allow`.
+
+Columns are matched by header name. Both the current header
+(`time,target,target_name,mode,ok,lat,lon,fix_age,sats,rssi,snr,hops,path,up_rssi,up_snr,up_hops,up_path,rtt_ms`)
+and the older one without target and path columns are accepted.
+
+Privacy: a row within `coverage_home_radius_m` (default 200 m) of a home
+node is stored without its position. Home positions are the `lat` / `lon`
+of the `[node:...]` sections, else the position in the node's own
+ADVERT, the same ones Stats uses for far nodes. Such rows still count as
+ok or lost, they are just not drawn. This happens at upload, so precise
+home coordinates never reach the database. Logs uploaded before a home
+position was configured are not stripped again: upload them once more.
+
+The Coverage tab lists the logs (target, rows, ok and lost) and draws one
+log, or all of them, on the map: green for a reply without repeaters,
+amber for a reply through repeaters, red for lost, with better results on
+top. Hover a dot for time, mode, signal both ways, hops and path. Home
+nodes are not drawn there. Logs are kept until deleted from that page.
+
 ## Configuration
 
 See `homehub.example.ini`. The `[server]` keys:
@@ -411,6 +455,7 @@ See `homehub.example.ini`. The `[server]` keys:
 | `chatty_per_hour` | `2` | Flag mesh nodes with this many ADVERTs per hour or more |
 | `spam_names` | (none) | Comma-separated sender-name rules whose channel messages are hidden |
 | `spam_text` | (none) | Comma-separated message-text rules (no commas inside a rule) |
+| `coverage_home_radius_m` | `200` | Coverage-log rows this close to a home node are stored without a position (0 = off) |
 | `allow` | private ranges | Client networks; others get 403 |
 
 Relative paths are relative to the config file.
@@ -436,7 +481,7 @@ by `/box.svg` as 9-slice images, no rounded corners or shadows), the 2 px
 accent focus ring, the pixel icons from `tools/icons/pixel_icons.json`,
 and the Ark Pixel 12 font (SIL OFL 1.1, license in `static/`; subset to
 Latin). Charts are plain SVG drawn by `app.js`, without antialiasing; nothing
-is loaded from the internet. Keys: Alt+1 to Alt+6 switch views, `/` search, `j`/`k` move in
+is loaded from the internet. Keys: Alt+1 to Alt+8 switch views, `/` search, `j`/`k` move in
 the list, `c` compose, Enter send.
 
 ## Tests
