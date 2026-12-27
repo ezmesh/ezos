@@ -588,22 +588,63 @@ class HubTest(unittest.TestCase):
         r = st.q("SELECT t FROM home_stats WHERE up=10")[0]
         self.assertLess(abs(r["t"] - time.time()), 60)
 
+    def test_battery_estimate_ignores_load_sags(self):
+        # Readings as home-b sent them on 2026-12-27: resting voltage
+        # falling 3890 -> 3770 mV over 5 h, every third reading taken
+        # during a transmit and 60 mV low, the last one among them.
+        st = homehub.Store(os.path.join(self.tmp.name, "sag.db"))
+        now = int(time.time()) // 300 * 300
+        evs = []
+        for i in range(60):
+            mv = 3890 - i * 2 - (60 if i % 3 == 2 else 0)
+            evs.append(stats_event(up=300 * (i + 1), ts=now - 300 * (59 - i), seq=i + 1, boot=3,
+                                   batt_mv=mv, batt_pct=10, batt_chg="discharging"))
+        st.ingest("home-b", evs)
+        b = homehub.battery_status(st, "home-b", 20, now=now)
+        self.assertEqual(b["mv"], 3712)
+        self.assertLess(abs(b["est_mv"] - 3772), 6)
+        self.assertGreater(b["est_pct"], 25)
+        self.assertFalse(b["low"])
+        # About 30 % left at roughly 7 %/h.
+        self.assertGreater(b["tte_h"], 3)
+        self.assertLess(b["tte_h"], 6)
+
+    def test_battery_estimate_flat_is_none(self):
+        # A charger-fed node that reports "unknown": flat within ADC noise.
+        st = homehub.Store(os.path.join(self.tmp.name, "flat.db"))
+        now = int(time.time()) // 300 * 300
+        st.ingest("home-a", [stats_event(up=300 * (i + 1), ts=now - 300 * (39 - i), seq=i + 1, boot=4,
+                                         batt_mv=4027 - (5 if i % 7 == 0 else 0), batt_pct=81, batt_chg="unknown")
+                             for i in range(40)])
+        b = homehub.battery_status(st, "home-a", 20, now=now)
+        self.assertIsNone(b["tte_h"])
+        self.assertIsNone(b["empty_at"])
+        self.assertEqual(b["est_pct"], 81)
+
+    def test_battery_pct_curve_matches_firmware(self):
+        for mv, pct in ((3300, 0), (3690, 10), (3770, 30), (3910, 65), (4200, 100), (3000, 0), (4300, 100)):
+            self.assertEqual(homehub.batt_pct_from_mv(mv), pct)
+        self.assertAlmostEqual(homehub.batt_pct_from_mv(3760), 27.5)
+
     def test_battery_ingest_and_status(self):
         st = homehub.Store(os.path.join(self.tmp.name, "batt.db"))
         now = int(time.time()) // 3600 * 3600
-        # Two hours discharging, 1 % per 30 minutes: 2 %/h.
+        # Two hours discharging at 6 mV/h around 3895 mV, where the curve
+        # has 5 % per 40 mV: about 0.75 %/h, so roughly 80 h to empty.
         evs = [stats_event(up=300 * (i + 1), ts=now - 7200 + 300 * i, seq=i + 1, boot=2,
-                           batt_mv=3900 - i * 3, batt_pct=70 - i // 6, batt_chg="discharging")
+                           batt_mv=3900 - i // 2, batt_pct=64, batt_chg="discharging")
                for i in range(24)]
         self.assertEqual(st.ingest("home-a", evs), (24, 0, 0))
         b = homehub.battery_status(st, "home-a", 20, now=now)
-        self.assertEqual((b["mv"], b["pct"], b["charge"], b["low"]), (3831, 67, "discharging", False))
-        self.assertLess(b["slope_pct_h"], -1.5)
-        self.assertGreater(b["tte_h"], 25)
-        self.assertLess(b["tte_h"], 45)
+        self.assertEqual((b["mv"], b["pct"], b["charge"], b["low"]), (3889, 64, "discharging", False))
+        self.assertLess(b["slope_mv_h"], -5)
+        self.assertLess(b["slope_pct_h"], -0.5)
+        self.assertGreater(b["tte_h"], 50)
+        self.assertLess(b["tte_h"], 120)
+        self.assertAlmostEqual(b["empty_at"], evs[-1]["ts"] + b["tte_h"] * 3600, delta=400)
         h = st.q("SELECT batt_n, batt_sum, batt_min FROM home_hourly ORDER BY hour")
         self.assertEqual(sum(r["batt_n"] for r in h), 24)
-        self.assertEqual(min(r["batt_min"] for r in h), 3831)
+        self.assertEqual(min(r["batt_min"] for r in h), 3889)
         # Low threshold, and no time to empty while charging.
         st.ingest("home-a", [stats_event(up=99999, ts=now + 300, batt_mv=3700, batt_pct=12, batt_chg="charging")])
         b = homehub.battery_status(st, "home-a", 20, now=now + 300)

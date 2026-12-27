@@ -339,11 +339,21 @@ function jumpToSender(name, msgEl) {
 
 // ---------------------------------------------------------------- main
 
+// Every table scrolls sideways inside its own .tscroll box, so a wide
+// one never makes the page (or the whole .scroll column) scroll.
+function wrapTables(root) {
+  for (const t of root.querySelectorAll("table.grid-t")) {
+    if (t.parentElement && t.parentElement.classList.contains("tscroll")) continue;
+    const w = el("div", { class: "tscroll" });
+    t.replaceWith(w); w.append(t);
+  }
+}
+
 async function renderMain() {
   const live = $("main"), main = document.createElement("div");
   // A view change starts at the top; a periodic refresh keeps the scroll.
   if (S._mainView !== S.view + JSON.stringify(S.sel || null)) { live.replaceChildren(); S._mainView = S.view + JSON.stringify(S.sel || null); }
-  try { await buildMain(main); } finally { swapIn(live, main); }
+  try { await buildMain(main); } finally { wrapTables(main); swapIn(live, main); }
 }
 
 async function buildMain(main) {
@@ -565,16 +575,17 @@ async function renderHomes(main) {
       el("td", {}, swatch(col(h.name)), " ", h.name),
       el("td", { class: h.online ? "acc" : "red", title: h.last_seen ? when(h.last_seen) : "never" },
         h.online ? "online" : "offline" + (h.last_seen ? ` ${ago(h.last_seen)}` : "")),
+      el("td", { class: b && b.low ? "red" : "", title: b ? battText(b) : "" }, b ? battShort(b) : "-"),
+      el("td", { class: b && b.tte_h != null && b.tte_h < 24 ? "amber" : "", title: b ? battText(b) : "" }, emptyText(b)),
       el("td", { class: h.ota === "failed" || h.ota === "rolled_back" ? "red" : "" }, fw),
       el("td", { class: /panic|wdt|brownout/.test(h.reset || "") ? "amber" : "" }, reset),
-      el("td", { class: b && b.low ? "red" : "", title: b ? battText(b) : "" }, b ? battShort(b) : "-"),
       el("td", { title: "LAN link packets, last hour" }, link),
       el("td", {}, mb),
       el("td", { class: h.alerts.length ? "amber" : "meta" }, h.alerts.length ? h.alerts.map((a) => a.type).join(", ") : "none")));
   }
   const th = (...c) => el("tr", {}, ...c.map((x) => el("th", {}, x)));
   body.append(sec("hs-status", "STATUS", ov.length
-    ? el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("Home", "State", "Firmware", "Last start", "Battery", "Link 1 h", "Mailbox", "Alerts")), st))
+    ? el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("Home", "State", "Battery", "Est. empty", "Firmware", "Last start", "Link 1 h", "Mailbox", "Alerts")), st))
     : none("No nodes in homehub.ini.")));
   body.append(sec("hs-changes", "CHANGES (ANTENNA, PLACEMENT)", changesPanel(chg, ov.map((h) => h.name))));
 
@@ -628,9 +639,23 @@ async function renderHomes(main) {
         pts: j.x.map((x, i) => [x, j.per_home[n].lan_rx[i] === null ? null : j.per_home[n].lan_rx[i] + (j.per_home[n].lan_tx[i] || 0)]) })) })
       : none("No stats.")));
 
-  // Battery.
+  // Battery: one estimate line per home, and a dashed projection of each
+  // discharging home's fitted level down to 0 % at its empty_at.
+  const bat = ov.filter((h) => names.includes(h.name) && h.battery);
+  const est = bat.map((h) => el("div", {}, swatch(col(h.name)), " ", h.name, ": ", battEstLine(h.battery)));
+  const xEnd = j.x[j.x.length - 1], xSpan = Math.max(xEnd - j.x[0], j.step);
+  const proj = bat.filter((h) => h.battery.empty_at && h.battery.est_pct != null).map((h) => ({
+    name: `${h.name} projection`, color: col(h.name), kind: "dash", legend: h.name,
+    pts: [[h.battery.t, h.battery.est_pct], [h.battery.empty_at, 0]] }));
+  // Widen the time axis for the projection, by at most half the window;
+  // a later empty time runs off the right edge.
+  const pEnd = Math.min(Math.max(xEnd, ...proj.map((p) => p.pts[1][0])), xEnd + xSpan / 2);
   body.append(sec("hs-battery", "BATTERY (%)", leg(),
-    has("batt_pct") ? ch({ label: "Battery percent", ymin: 0, ymax: 100, vlines: marks, series: per("batt_pct") }) : none("No battery readings in this window.")));
+    bat.length ? el("div", { class: "batt-est" }, est) : null,
+    has("batt_pct") ? ch({ label: "Battery percent", ymin: 0, ymax: 100, x1: pEnd, vlines: marks,
+      xfmt: pEnd > xEnd ? (t) => `${mmdd(t)} ${hhmm(t)}` : xf, series: per("batt_pct").concat(proj) })
+      : none("No battery readings in this window."),
+    el("div", { class: "meta" }, "Dashed: projection to 0 %. Estimate: a line through the last 12 h of voltage readings since the last charge, ignoring readings that sag during a transmit, turned into percent with the firmware's LiPo table. It assumes the load stays the same.")));
   body.append(panel("BATTERY (mV)", leg(),
     has("batt_mv") ? ch({ label: "Battery voltage", vlines: marks, series: per("batt_mv") }) : none("No battery readings in this window.")));
 
@@ -768,17 +793,41 @@ async function changeReport(slot, id) {
 const nodeName = (n) => n.name || n.key.slice(0, 8);
 
 // "76%, discharging, about 1d 4h left".
+// Battery level: the fitted resting level when there is one (a single
+// reading taken during a transmit can be 20 points low), else the raw
+// reading. "28%, discharging".
 function battShort(b) {
-  let t = `${b.pct}%, ${b.charge}`;
-  if (b.tte_h != null) t += `, about ${b.tte_h >= 48 ? Math.round(b.tte_h / 24) + " days" : Math.round(b.tte_h) + " h"} left`;
-  return t;
+  return `${b.est_pct != null ? b.est_pct : b.pct}%, ${b.charge}`;
 }
 
-// "3987 mV, 76%, discharging, about 1d 4h left (updated 5 min ago)".
+// "in 4 h", "in 2 days".
+function inHours(h) {
+  return h < 1 ? `in ${Math.max(1, Math.round(h * 60))} min` : h >= 48 ? `in ${Math.round(h / 24)} days` : `in ${Math.round(h)} h`;
+}
+
+// Status table "Est. empty" cell: "~00:12 (in 4 h)", with the date when
+// it is not today; "steady" / "charging" when there is no estimate.
+function emptyText(b) {
+  if (!b) return "-";
+  if (b.empty_at == null) return b.charge === "charging" || b.charge === "full" ? b.charge : "steady";
+  const today = new Date().toDateString() === new Date(b.empty_at * 1000).toDateString();
+  return `~${today ? "" : mmdd(b.empty_at) + " "}${hhmm(b.empty_at)} (${inHours((b.empty_at * 1000 - Date.now()) / 3600000)})`;
+}
+
+// Battery section line: "about 28% (3763 mV), -6.8%/h, empty ~00:12 (in 4 h)".
+function battEstLine(b) {
+  const lvl = b.est_pct != null ? `about ${b.est_pct}% (${b.est_mv} mV)` : `${b.pct}% (${b.mv} mV)`;
+  const rate = b.slope_pct_h != null ? `, ${b.slope_pct_h > 0 ? "+" : ""}${b.slope_pct_h}%/h` : "";
+  if (b.empty_at != null) return `${lvl}${rate}, empty ${emptyText(b)}`;
+  return `${lvl}${rate}, ${b.charge === "charging" || b.charge === "full" ? b.charge : "no drop to project (steady or too few readings)"}`;
+}
+
+// Tooltip: "last reading 3689 mV, 10%, discharging; fitted 3763 mV, 28%; empty ~00:12 (in 4 h) (5 min ago)".
 function battText(b) {
   if (!b) return "no reading (needs firmware with battery support and log stats on)";
-  let t = `${b.mv} mV, ${b.pct}%, ${b.charge}`;
-  if (b.tte_h != null) t += `, about ${b.tte_h >= 48 ? Math.round(b.tte_h / 24) + " days" : Math.round(b.tte_h) + " h"} left`;
+  let t = `last reading ${b.mv} mV, ${b.pct}%, ${b.charge}`;
+  if (b.est_pct != null) t += `; fitted ${b.est_mv} mV, ${b.est_pct}%`;
+  if (b.empty_at != null) t += `; empty ${emptyText(b)}`;
   else if (b.slope_pct_h != null) t += `, ${b.slope_pct_h > 0 ? "+" : ""}${b.slope_pct_h}%/h`;
   return t + ` (${when(b.t)})`;
 }
@@ -1241,16 +1290,18 @@ function mix(a, b, k) {
 // Narrow screens get a narrower viewBox, so 12 px labels stay 12 px.
 const chartW = () => (window.innerWidth < 700 ? 360 : 640);
 
-function chart(opts) {
+function chartSvg(opts) {
   const W = chartW(), H = opts.h || 180, L = 44, R = 8, T = 8, B = 20;
   const all = [];
-  for (const s of opts.series) for (const p of s.pts) for (const v of p.slice(1)) if (v !== null && v !== undefined) all.push(v);
+  // Only points inside the shown window (opts.yx) set the y range.
+  const inX = (x) => !opts.yx || (x >= opts.yx[0] && x <= opts.yx[1]);
+  for (const s of opts.series) for (const p of s.pts) if (inX(p[0])) for (const v of p.slice(1)) if (v !== null && v !== undefined) all.push(v);
   for (const h of opts.hlines || []) all.push(h.y);
   let ymin = opts.ymin ?? Math.min(...all), ymax = opts.ymax ?? Math.max(...all);
-  if (!all.length) { ymin = 0; ymax = 1; }
+  if (!all.length) { ymin = opts.ymin ?? 0; ymax = opts.ymax ?? 1; }
   if (opts.stacked) {
     const sums = {};
-    for (const s of opts.series) for (const [x, y] of s.pts) sums[x] = (sums[x] || 0) + (y || 0);
+    for (const s of opts.series) for (const [x, y] of s.pts) if (inX(x)) sums[x] = (sums[x] || 0) + (y || 0);
     ymax = Math.max(ymax, ...Object.values(sums), 1);
   }
   if (ymax === ymin) { ymax += 1; ymin -= opts.ymin === 0 ? 0 : 1; }
@@ -1274,6 +1325,13 @@ function chart(opts) {
   for (const [x, anchor] of [[x0, "start"], [(x0 + x1) / 2, "middle"], [x1, "end"]]) {
     root.append(svg("text", { x: X(x), y: H - 4, "text-anchor": anchor, class: "ctext", fill: muted }, xf(x)));
   }
+  // Series are clipped to the plot area, so a zoomed window can draw
+  // every point and let the edges cut them.
+  const clip = `cc${++chartSvg.n}`;
+  root.append(svg("clipPath", { id: clip }, svg("rect", { x: L, y: 0, width: W - L - R, height: H - B })));
+  const plot = svg("g", { "clip-path": `url(#${clip})` });
+  root.append(plot);
+  if (!opts.series.length) root.append(svg("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "ctext", fill: muted }, "All series hidden"));
   const step = opts.step || (xs.length > 1 ? (x1 - x0) / Math.max(1, new Set(xs).size - 1) : 1);
   const bw = Math.max(1, Math.floor((W - L - R) * step / (x1 - x0 || 1)) - 1);
   const base = {};
@@ -1285,15 +1343,20 @@ function chart(opts) {
         const top = b0 + y;
         if (opts.stacked) base[x] = top;
         const yt = Y(top), yb = Y(b0);
-        root.append(svg("rect", { x: X(x) - Math.floor(bw / 2), y: yt, width: bw, height: Math.max(1, yb - yt), fill: s.color },
+        plot.append(svg("rect", { x: X(x) - Math.floor(bw / 2), y: yt, width: bw, height: Math.max(1, yb - yt), fill: s.color },
           tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
       }
     } else if (s.kind === "band") {
       for (const [x, lo, hi] of s.pts) {
         if (lo === null || hi === null) continue;
-        root.append(svg("rect", { x: X(x) - Math.floor(bw / 2), y: Y(hi), width: bw, height: Math.max(1, Y(lo) - Y(hi)), fill: s.color },
+        plot.append(svg("rect", { x: X(x) - Math.floor(bw / 2), y: Y(hi), width: bw, height: Math.max(1, Y(lo) - Y(hi)), fill: s.color },
           tip(`${s.name} ${xf(x)}: ${fmtN(lo)}..${fmtN(hi)}`)));
       }
+    } else if (s.kind === "dash") {
+      // Straight dashed segment from pts[0] to pts[1] (a projection).
+      const [[ax, ay], [bx, by]] = s.pts;
+      plot.append(svg("path", { d: `M${X(ax)} ${Y(ay)}L${X(bx)} ${Y(by)}`, fill: "none", stroke: s.color,
+        "stroke-width": 2, "stroke-dasharray": "6 4" }, tip(`${s.name}: 0 % at ${xf(bx)}`)));
     } else {
       // Step line; a gap (null or a jump of more than 3 steps) starts a new run.
       let d = "", prev = null;
@@ -1304,9 +1367,9 @@ function chart(opts) {
         else d += `M${px} ${py}`;
         prev = [x, y];
       }
-      root.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 2 }));
+      plot.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 2 }));
       for (const [x, y] of s.pts) if (y !== null && y !== undefined)
-        root.append(svg("rect", { x: X(x) - 2, y: Y(y) - 2, width: 4, height: 4, fill: "transparent" }, tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
+        plot.append(svg("rect", { x: X(x) - 2, y: Y(y) - 2, width: 4, height: 4, fill: "transparent" }, tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
     }
   }
   for (const h of opts.hlines || []) {
@@ -1321,13 +1384,220 @@ function chart(opts) {
     for (let y = T; y < H - B; y += 8) root.append(svg("rect", { x, y, width: 2, height: 4, fill: v.color }));
     root.append(svg("rect", { x: x - 3, y: T, width: 8, height: H - B - T, fill: "transparent" }, tip(v.label)));
   }
+  root._geo = { W, L, R, x0, x1 };
   return root;
+}
+chartSvg.n = 0;
+
+
+// Interactive chart: chartSvg() redrawn for the shown time window and
+// the series the legend leaves visible.
+//
+// Zoom and pan act on the time axis only and stay inside the loaded
+// window (nothing is fetched). One window (CH.zoom, unix seconds) is
+// shared by every chart of the page, so zooming one zooms them all;
+// each chart clips it to its own range. A view change resets it.
+// Mouse: wheel / trackpad pinch zooms around the cursor, drag pans,
+// double-click resets. Touch: pinch zooms, a clearly horizontal
+// one-finger drag pans (touch-action: pan-y leaves vertical scrolling
+// to the page). Keyboard on a focused chart: + / - zoom, arrows pan,
+// 0 resets.
+//
+// Hidden series: a legend item toggles the series it names (by name, or
+// by colour when no series has that name, e.g. "total (sum)") in every
+// chart of its panel. Kept per chart label in localStorage.
+// CH.follow: the window touches the newest data, so after a refresh it
+// slides along with new data; a window in the past stays put.
+// CH.busy: a drag or pinch is in progress; the periodic refresh waits.
+const CH = { zoom: null, page: null, follow: false, busy: false };
+const HIDDEN_KEY = "homehub.hidden";
+function hiddenMap() { try { return JSON.parse(localStorage.getItem(HIDDEN_KEY)) || {}; } catch (e) { return {}; } }
+function hiddenFor(label) { return new Set(hiddenMap()[label] || []); }
+function setHidden(label, set) {
+  const m = hiddenMap();
+  if (set.size) m[label] = [...set]; else delete m[label];
+  try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(m)); } catch (e) { /* private mode */ }
+}
+
+function chart(opts) {
+  const wrap = el("div", { class: "chartwrap", tabindex: 0, title: "Wheel or pinch to zoom, drag to pan, double-click to reset" });
+  wrap._opts = opts;
+  wrap._key = opts.label || "chart";
+  chartInput(wrap);
+  drawChart(wrap);
+  requestAnimationFrame(() => syncLegend(wrap.closest(".panel")));
+  return wrap;
+}
+
+// Full time range of a chart's data (or its x0 / x1 options).
+function chartRange(o) {
+  const xs = o.series.flatMap((s) => s.pts.map((p) => p[0]));
+  const x0 = o.x0 ?? Math.min(...xs);
+  return [x0, o.x1 ?? Math.max(...xs, x0 + 1)];
+}
+
+function drawChart(wrap) {
+  const o = wrap._opts, page = S._mainView;
+  if (CH.page !== page) { CH.page = page; CH.zoom = null; }
+  const [f0, f1] = chartRange(o);
+  let v0 = f0, v1 = f1;
+  if (CH.zoom && CH.follow) { const w = CH.zoom[1] - CH.zoom[0]; CH.zoom = [Math.max(f0, f1 - w), f1]; }
+  if (CH.zoom) {
+    const a = Math.max(f0, CH.zoom[0]), b = Math.min(f1, CH.zoom[1]);
+    if (b - a > 0 && (a > f0 || b < f1)) { v0 = a; v1 = b; }
+  }
+  const hidden = hiddenFor(wrap._key);
+  const root = chartSvg(Object.assign({}, o, { series: o.series.filter((s) => !hidden.has(s.name)),
+    x0: v0, x1: v1, yx: v0 > f0 || v1 < f1 ? [v0, v1] : null, step: o.step || (f1 - f0) / 100 }));
+  wrap._geo = Object.assign(root._geo, { f0, f1 });
+  const kids = [root];
+  if (v0 > f0 || v1 < f1) kids.push(el("button", { class: "btn ghost zreset", onclick: (e) => { e.stopPropagation(); setZoom(null); } }, "Reset zoom"));
+  wrap.replaceChildren(...kids);
+}
+
+function redrawCharts() { document.querySelectorAll(".chartwrap").forEach(drawChart); }
+
+// Sets the shared window; null, or one covering the whole range, resets.
+function setZoom(z, wrap) {
+  if (z && wrap) {
+    const g = wrap._geo, full = g.f1 - g.f0, min = Math.max((wrap._opts.step || full / 100) * 4, full / 500);
+    let [a, b] = z;
+    if (b - a < min) { const c = (a + b) / 2; a = c - min / 2; b = c + min / 2; }
+    if (b - a >= full) z = null;
+    else {
+      if (a < g.f0) { b += g.f0 - a; a = g.f0; }
+      if (b > g.f1) { a -= b - g.f1; b = g.f1; }
+      z = [a, b];
+      CH.follow = b >= g.f1;
+    }
+  }
+  CH.zoom = z;
+  redrawCharts();
+}
+
+// Data x under a client x coordinate.
+function chartX(wrap, clientX) {
+  const g = wrap._geo, r = wrap.firstChild.getBoundingClientRect();
+  const px = (clientX - r.left) * g.W / r.width;
+  return g.x0 + (px - g.L) / (g.W - g.L - g.R) * (g.x1 - g.x0);
+}
+
+function zoomAt(wrap, c, f) {
+  const g = wrap._geo;
+  setZoom([c - (c - g.x0) * f, c + (g.x1 - c) * f], wrap);
+}
+
+function panBy(wrap, dx) {
+  const g = wrap._geo;
+  if (g.x0 <= g.f0 && g.x1 >= g.f1) return;
+  setZoom([g.x0 + dx, g.x1 + dx], wrap);
+}
+
+function chartInput(wrap) {
+  wrap.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    zoomAt(wrap, chartX(wrap, e.clientX), Math.exp(Math.max(-100, Math.min(100, e.deltaY)) * (e.ctrlKey ? 0.01 : 0.002)));
+  }, { passive: false });
+  wrap.addEventListener("dblclick", () => setZoom(null));
+  wrap.addEventListener("keydown", (e) => {
+    const g = wrap._geo, span = g.x1 - g.x0, c = (g.x0 + g.x1) / 2;
+    if (e.key === "+" || e.key === "=") zoomAt(wrap, c, 0.7);
+    else if (e.key === "-" || e.key === "_") zoomAt(wrap, c, 1 / 0.7);
+    else if (e.key === "ArrowLeft") panBy(wrap, -span * 0.2);
+    else if (e.key === "ArrowRight") panBy(wrap, span * 0.2);
+    else if (e.key === "0") setZoom(null);
+    else return;
+    e.preventDefault();
+    // The redraw replaced the svg, not the wrapper, so focus stays.
+  });
+  // Pointers: one drags (a touch only once it moves clearly sideways),
+  // two pinch.
+  const pts = new Map();
+  let drag = null, pinch = null;
+  const end = (e) => {
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    if (!pts.size) { drag = null; CH.busy = false; wrap.classList.remove("panning"); }
+  };
+  wrap.addEventListener("pointerdown", (e) => {
+    if (e.button || e.target.closest("button")) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    CH.busy = true;
+    if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, z: [wrap._geo.x0, wrap._geo.x1], on: e.pointerType === "mouse", id: e.pointerId };
+    else if (pts.size === 2) {
+      const [p, q] = [...pts.values()];
+      pinch = { d: Math.abs(p.x - q.x) || 1, c: chartX(wrap, (p.x + q.x) / 2), z: [wrap._geo.x0, wrap._geo.x1] };
+      drag = null;
+    }
+  });
+  wrap.addEventListener("pointermove", (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pts.size === 2) {
+      const [p, q] = [...pts.values()], f = pinch.d / (Math.abs(p.x - q.x) || 1), [a, b] = pinch.z;
+      setZoom([pinch.c - (pinch.c - a) * f, pinch.c + (b - pinch.c) * f], wrap);
+      e.preventDefault();
+      return;
+    }
+    if (!drag || drag.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.on) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.5) { drag = null; return; }   // vertical: page scroll
+      drag.on = true;
+    }
+    if (!drag.cap) { drag.cap = true; try { wrap.setPointerCapture(e.pointerId); } catch (x) { /* gone */ } wrap.classList.add("panning"); }
+    const r = wrap.firstChild.getBoundingClientRect(), g = wrap._geo;
+    const per = (drag.z[1] - drag.z[0]) / ((g.W - g.L - g.R) * r.width / g.W);
+    const [a, b] = drag.z;
+    if (a > g.f0 || b < g.f1) setZoom([a - dx * per, b - dx * per], wrap);
+  });
+  for (const t of ["pointerup", "pointercancel", "pointerleave"]) wrap.addEventListener(t, end);
+}
+
+// Marks the legend items of a panel whose series are hidden in every
+// chart of the panel that has them.
+function legendTargets(item, charts) {
+  const name = item.dataset.name, color = item.dataset.color;
+  return charts.map((w) => {
+    let ss = w._opts.series.filter((s) => s.name === name || s.legend === name);
+    if (!ss.length) ss = w._opts.series.filter((s) => s.color === color);
+    return [w, ss.map((s) => s.name)];
+  }).filter(([, n]) => n.length);
+}
+
+function syncLegend(panelEl) {
+  if (!panelEl) return;
+  const charts = [...panelEl.querySelectorAll(".chartwrap")];
+  for (const it of panelEl.querySelectorAll(".legend .lg")) {
+    const t = legendTargets(it, charts);
+    it.disabled = !t.length;
+    const off = t.length > 0 && t.every(([w, n]) => { const h = hiddenFor(w._key); return n.every((x) => h.has(x)); });
+    it.classList.toggle("off", off);
+    it.setAttribute("aria-pressed", String(!off));
+  }
+}
+
+function toggleLegend(item) {
+  const panelEl = item.closest(".panel");
+  if (!panelEl) return;
+  const t = legendTargets(item, [...panelEl.querySelectorAll(".chartwrap")]);
+  const show = item.classList.contains("off");
+  for (const [w, n] of t) {
+    const h = hiddenFor(w._key);
+    for (const x of n) if (show) h.delete(x); else h.add(x);
+    setHidden(w._key, h);
+    drawChart(w);
+  }
+  syncLegend(panelEl);
 }
 
 function legend(items) {
   return el("div", { class: "legend meta" }, items.map(([name, color]) => {
     const sw = el("span", { class: "sw" }); sw.style.background = color;
-    return el("span", {}, sw, name);
+    const b = el("button", { class: "lg", type: "button", "aria-pressed": "true", title: "Show / hide", onclick: (e) => toggleLegend(e.currentTarget) }, sw, name);
+    b.dataset.name = name; b.dataset.color = color;
+    return b;
   }));
 }
 
@@ -1811,6 +2081,7 @@ async function boot() {
     $("clock").textContent = new Date().toTimeString().slice(0, 5);
     const a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    if (CH.busy) return;   // a chart drag / pinch is in progress
     // Stats change every 5 minutes; redraw the charts once a minute only.
     S.tick = (S.tick || 0) + 1;
     if ((S.view === "stats" || S.view === "nodes") && S.tick % 4) return;

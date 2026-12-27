@@ -115,8 +115,9 @@ filter: All shows every home node, one chip shows just that one. At the
 top a status table has one row per home node: online or offline (heard
 from in the last 15 minutes), firmware version and last OTA result, why
 it last started (OTA update, power on, crash, brownout, watchdog; needs
-firmware that reports `fw`, `ota` and `reset` in `GET /status`), battery
-with time to empty, LAN link traffic in the last hour, mailbox and open
+firmware that reports `fw`, `ota` and `reset` in `GET /status`), battery,
+an "Est. empty" column (the local time the battery should run out, and
+how long until then), LAN link traffic in the last hour, mailbox and open
 alerts. Below it, graphs over the chosen window (24 hours to a year)
 draw one line per home node, in its colour, on the same chart: noise
 floor, duty cycle against the EU limit, receive airtime, packets
@@ -124,7 +125,12 @@ received (with the sum) and sent, unique packets heard by the selection
 (a packet heard by several home nodes counts once), packets per type,
 relayed packets, duplicates, LAN link traffic, battery percent and
 voltage, alerts fired and mailbox events. The sidebar links jump to the
-sections. Windows up to 3 days use the 5-minute entries, up to 30 days
+sections. Clicking a legend item (or Enter on it) hides or shows that
+series; the choice is remembered per chart. Charts zoom and pan on the
+time axis inside the loaded window: wheel or pinch zooms, drag pans
+(a sideways drag on touch), double-click or "Reset zoom" resets, and on
+a focused chart + / - zoom, the arrow keys pan and 0 resets. All charts
+of the page share one window. Windows up to 3 days use the 5-minute entries, up to 30 days
 hourly sums, longer ones daily sums.
 
 ### Homes or Stats
@@ -310,8 +316,18 @@ A home node with `log stats on` pushes one entry every 5 minutes with:
   state), from firmware with battery support.
 
 The Homes tab (Alt+4) shows each node's battery with the time of the
-reading and, while it discharges, an estimate of the time left from the
-slope of the last 12 hours. A node at or below `batt_low_pct` (default
+reading and, while it discharges, when it should be empty: in the
+status table, as a line per home in the Battery section, and as a dashed
+line from the current level to 0 % on the battery chart. The estimate
+fits a line to the voltage readings of the last 12 hours since the last
+charge, drops readings that sag more than 20 mV below it (taken while
+the radio transmits) and fits again. The fitted voltage is the level
+shown ("about 28 %"); both ends of the line are turned into percent with
+the firmware's LiPo table, and the drain in percent per hour gives the
+time left, assuming the load stays the same. No estimate is shown while
+charging, when the voltage falls less than 1 mV an hour, or when it
+would be more than 30 days out. The fitted level, not a single
+reading, decides whether the battery counts as low. A node at or below `batt_low_pct` (default
 20 %) is shown in red in the status table and marks the Homes tab. The
 battery graphs there plot percent and voltage per home node.
 
