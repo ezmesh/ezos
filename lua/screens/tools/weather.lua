@@ -31,12 +31,13 @@ local function temp_text(t) return t and (t .. "C") or "?C" end
 -- AMBER when something needs the user's attention (a failed request).
 function Weather:refresh(force)
     self:set_state({ msg = "Asking home node...", msg_tone = "MUTED" })
-    feeds.refresh_wx(function(ok, msg)
+    feeds.refresh_wx(function(ok, msg, via)
         local text
         if not ok then text = msg
         elseif msg == "updated" then text = "Updated"
         elseif msg == "unchanged" then text = "Up to date"
         else text = "" end
+        if text ~= "" and via then text = text .. (via == "lan" and " (via LAN)" or " (via mesh)") end
         self:set_state({ msg = text, msg_tone = ok and "MUTED" or "AMBER" })
     end, { force = force })
 end

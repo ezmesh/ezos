@@ -38,14 +38,15 @@ void begin(MeshCore* mesh);
 void loop();
 
 
-// Sends an admin reply frame back as the RESPONSE to the ezOS REQ that
-// carried the request. Returns false when it cannot (too large), and the
-// reply then goes out as a RAW_CUSTOM flood like onMeshFrame's.
+// Sends an admin reply frame back as the RESPONSE(s) to the ezOS REQ that
+// carried the request. Returns false when it cannot (too large).
 typedef bool (*ReqReplyFn)(const uint8_t* frame, size_t len, void* ctx);
 
 // Admin frame that arrived inside an ezOS REQ (type 0xE2, already
-// MAC-verified by companion.cpp). Returns true if it was for this node.
-bool onReqFrame(const uint8_t* frame, size_t len, ReqReplyFn send, void* ctx);
+// MAC-verified by companion.cpp). multi: the REQ asked for multi-part
+// replies (datagram::kReqExtMulti), so replies may be up to kMaxPlain
+// and `send` splits them. Returns true if it was for this node.
+bool onReqFrame(const uint8_t* frame, size_t len, ReqReplyFn send, void* ctx, bool multi = false);
 
 bool paired();
 size_t adminCount();

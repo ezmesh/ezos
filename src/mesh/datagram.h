@@ -21,6 +21,22 @@
 // ezOS response plaintext:  [tag:4 LE][len:1][data:len]
 // The explicit length survives AES-ECB zero padding, which upstream
 // leaves on the plaintext.
+//
+// Multi-part replies (dual request transport, lua/services/dual_req.lua):
+// an optional trailer follows the data, after `len`. Older parsers stop at
+// `len` and treat the trailer as padding, and the padding itself is zeros,
+// so a trailer byte of 0 means "no trailer".
+//   REQ trailer   [ext:1][mask:2 LE if ext & kReqExtMask]
+//                 ext bit0 (kReqExtMulti): the requester reassembles a
+//                 reply split over several RESPONSEs. Without it the
+//                 responder must answer with one RESPONSE.
+//                 ext bit1 (kReqExtMask): re-request of the parts set in
+//                 mask (bit i = part i) of the reply to the same data.
+//   RESPONSE trailer  [kRespExtPart:1][idx:1][total:1]
+//                 one part of a reply split into `total` (<= kMaxParts)
+//                 RESPONSEs of the same request. Sent only to requesters
+//                 that set kReqExtMulti; then every reply carries it, even
+//                 a single part.
 
 #include <cstddef>
 #include <cstdint>
@@ -45,6 +61,15 @@ constexpr size_t kReqHdr = 6;   // tag + type + len
 constexpr size_t kRespHdr = 5;  // tag + len
 constexpr size_t kMaxReqData = kMaxPlain - kReqHdr;    // 170
 constexpr size_t kMaxRespData = kMaxPlain - kRespHdr;  // 171
+
+constexpr uint8_t kReqExtMulti = 0x01;
+constexpr uint8_t kReqExtMask = 0x02;
+constexpr uint8_t kRespExtPart = 0x01;
+constexpr size_t kRespPartTrailer = 3;
+constexpr size_t kMaxParts = 16;
+// Reply bytes per part: one RESPONSE minus the part trailer.
+constexpr size_t kMaxPartData = kMaxRespData - kRespPartTrailer;  // 168
+constexpr size_t kMaxMultiReply = kMaxParts * kMaxPartData;        // 2688
 
 // Capability record (response to kReqCaps):
 //   [proto:1][features:4 LE][version_len:1][version ASCII]
@@ -93,6 +118,31 @@ size_t buildEzReq(uint32_t tag, uint8_t type, const uint8_t* data, size_t len, u
 bool parseEzReq(const uint8_t* plain, size_t n, EzReq& out);
 size_t buildEzResp(uint32_t tag, const uint8_t* data, size_t len, uint8_t* out, size_t cap);
 bool parseEzResp(const uint8_t* plain, size_t n, EzResp& out);
+
+// REQ trailer (see above). multi / mask are false / 0 when absent;
+// mask 0 with multi means "every part".
+struct ReqExt {
+    bool multi;
+    uint16_t mask;
+};
+ReqExt parseReqExt(const uint8_t* plain, size_t n, const EzReq& rq);
+// Builds a REQ with a trailer. mask != 0 adds kReqExtMask. 0 on overflow.
+size_t buildEzReqExt(uint32_t tag, uint8_t type, const uint8_t* data, size_t len, bool multi,
+                     uint16_t mask, uint8_t* out, size_t cap);
+
+// Number of parts for a reply of len bytes (at least 1), 0 when it needs
+// more than kMaxParts.
+size_t partCount(size_t len);
+// RESPONSE plaintext carrying part idx of total: the reply bytes
+// [idx * kMaxPartData, +kMaxPartData) of `reply` (replyLen bytes in all).
+size_t buildEzRespPart(uint32_t tag, const uint8_t* reply, size_t replyLen, size_t idx,
+                       uint8_t* out, size_t cap);
+struct RespPart {
+    bool present;  // false: a plain single RESPONSE
+    uint8_t idx;
+    uint8_t total;
+};
+RespPart parseRespPart(const uint8_t* plain, size_t n, const EzResp& r);
 
 // version is truncated to kMaxVersion and must be printable ASCII.
 size_t buildCaps(uint32_t features, const char* version, uint8_t* out, size_t cap);

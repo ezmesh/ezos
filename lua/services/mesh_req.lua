@@ -23,6 +23,19 @@
 -- one that arrived DIRECT is answered with a RESPONSE datagram, DIRECT
 -- when we have a route back, FLOOD otherwise.
 --
+-- Multi-part replies (src/mesh/datagram.h has the byte layout): a
+-- requester that passes opts.multipart appends a trailer byte to the REQ
+-- after the data, which older responders read as padding. A responder
+-- that understands it answers with RESPONSEs that each carry
+-- [0x01][idx][total] after their data, up to MAX_PARTS parts of
+-- PART_DATA bytes. The requester reassembles them in any order; when parts
+-- stay missing for PART_GAP_MS it asks again with the same data and a
+-- mask of the missing parts (new tag, same pending request), at most
+-- MAX_REREQ times. A responder without a cached copy runs the handler
+-- again, so handlers that answer multi-part requests must give the same
+-- bytes for the same data within a minute (the T-Deck side caches its
+-- last replies; the home node caches sealed admin replies).
+--
 -- Trust: every frame is MAC-verified with the X25519 shared secret of a
 -- candidate sender before any handler runs. Duplicates (the same flood
 -- heard over two paths, or a replay within this boot) are dropped by
@@ -47,9 +60,20 @@ local DEFAULT_TIMEOUT_MS = 20000
 M.TYPE = ez.mesh.EZ_REQ or { CUSTOM = 0xE0, CAPS = 0xE1, ADMIN = 0xE2, META = 0xE3 }
 M.MAX_DATA = 170
 M.MAX_REPLY = 171
+M.PART_DATA = 168          -- reply bytes per part (171 - 3 trailer bytes)
+M.MAX_PARTS = 16
+M.MAX_MULTI_REPLY = M.PART_DATA * M.MAX_PARTS
+local PART_GAP_MS = 4000
+local MAX_REREQ = 2
+local REPLY_CACHE_MS = 60000
+local REPLY_CACHE_MAX = 4
 
 local handlers = {}      -- [type] = function(from_hex, data, meta) -> reply|nil
-local pending = {}       -- [tag] = { peer, on_response, deadline, on_timeout }
+-- [tag] = { peer, on_response, deadline, on_timeout, multi, parts, total,
+--           tags, ... }; the tags of a multi-part request's re-requests
+-- point to the same table.
+local pending = {}
+local reply_cache = {}   -- { key, at, reply } of recent multi-part replies
 local seen = {}          -- [peer_hex] = { tags = {tag=true}, order = {tag,...} }
 local last_tag = 0
 local initialized = false
@@ -107,10 +131,25 @@ local function seal_and_queue(peer_hex, ptype, plain, route, path, hash_size, sc
     return pkt ~= nil and ez.mesh.queue_send(pkt) == true
 end
 
+--- RESPONSE plaintext for part idx (0-based) of `reply`, or nil when the
+--- reply needs more than MAX_PARTS parts.
+--- @function _part_plain(tag, reply, idx)
+function M._part_plain(tag, reply, idx)
+    return ez.mesh.resp_part_pack(tag, reply, idx)
+end
+
+--- REQ plaintext with the multi-part trailer (mask: parts asked again, 0
+--- = all), or without it when it does not fit.
+--- @function _req_plain(tag, req_type, data, multi, mask)
+function M._req_plain(tag, req_type, data, multi, mask)
+    return ez.mesh.req_pack(tag, req_type, data, multi and true or false, mask or 0)
+end
+
 -- Answers a request. Flooded requests get a PATH return with the
 -- response embedded (upstream createPathReturn); others a RESPONSE.
-local function send_reply(peer_hex, tag, reply, in_pkt)
-    local plain = ez.mesh.resp_pack(tag, reply)
+-- `plain` is a prebuilt RESPONSE plaintext (one part of a multi-part reply).
+local function send_reply(peer_hex, tag, reply, in_pkt, plain)
+    plain = plain or ez.mesh.resp_pack(tag, reply)
     if not plain then
         ez.log("[mesh_req] reply too long for " .. peer_hex:sub(1, 8))
         return false
@@ -130,15 +169,48 @@ local function send_reply(peer_hex, tag, reply, in_pkt)
     return seal_and_queue(peer_hex, PAYLOAD_RESPONSE, plain, route, path, hs)
 end
 
+local function finish(p)
+    for _, t in ipairs(p.tags or {}) do pending[t] = nil end
+    if p.tag then pending[p.tag] = nil end
+end
+
+--- Splits a RESPONSE plaintext into (tag, data, idx, total); idx / total
+--- are nil for a plain single response. nil when malformed.
+--- @function _parse_resp(plain)
+function M._parse_resp(plain)
+    local r = type(plain) == "string" and ez.mesh.resp_unpack(plain)
+    if not r then return nil end
+    return r.tag, r.data, r.part, r.total
+end
+
 local function deliver_response(peer_hex, plain, meta)
-    local r = ez.mesh.resp_unpack(plain)
-    if not r then return false end
-    local p = pending[r.tag]
+    local tag, data, idx, total = M._parse_resp(plain)
+    if not tag then return false end
+    local p = pending[tag]
     -- Keys arrive in either hex case (contacts vs. node list); compare lowered.
     if not p or p.peer ~= peer_hex:lower() then return false end
-    pending[r.tag] = nil
+    if p.multi and idx then
+        if p.total and p.total ~= total then return true end  -- inconsistent: ignore
+        p.total = total
+        if not p.parts[idx] then
+            p.parts[idx] = data
+            p.got = p.got + 1
+        end
+        p.meta = p.meta or meta
+        if p.got < total then
+            -- Keep waiting while parts trickle in.
+            local now = ez.system.millis()
+            p.gap_at = now + PART_GAP_MS
+            if p.deadline - p.gap_at < 0 then p.deadline = p.gap_at + PART_GAP_MS end
+            return true
+        end
+        local buf = {}
+        for i = 0, total - 1 do buf[#buf + 1] = p.parts[i] end
+        data, meta = table.concat(buf), p.meta
+    end
+    finish(p)
     if p.on_response then
-        local ok, err = pcall(p.on_response, r.data, meta)
+        local ok, err = pcall(p.on_response, data, meta)
         if not ok then ez.log("[mesh_req] response handler: " .. tostring(err)) end
     end
     return true
@@ -166,6 +238,8 @@ local function on_request(pkt)
     if not peer then return end
     local req = ez.mesh.req_unpack(plain)
     if not req then return end  -- upstream request type, not ours
+    -- Multi-part trailer right after the data (see the header comment).
+    local multi, mask = req.multi == true, req.mask or 0
     if check_seen(peer, req.tag) then return end
     local h = handlers[req.type]
     if not h then return end
@@ -174,12 +248,45 @@ local function on_request(pkt)
         name = name, tag = req.tag, route_type = pkt.route_type,
         path = pkt.path, path_hash_size = pkt.path_hash_size,
     }
-    local ok, reply = pcall(h, peer, req.data, meta)
-    if not ok then
-        ez.log("[mesh_req] handler 0x" .. string.format("%02X", req.type) .. ": " .. tostring(reply))
+    meta.multipart = multi
+    local key = peer:lower() .. string.char(req.type) .. req.data
+    local now = ez.system.millis()
+    local reply
+    for _, c in ipairs(reply_cache) do
+        if c.key == key and now - c.at < REPLY_CACHE_MS then reply = c.reply end
+    end
+    if not reply then
+        local ok, r = pcall(h, peer, req.data, meta)
+        if not ok then
+            ez.log("[mesh_req] handler 0x" .. string.format("%02X", req.type) .. ": " .. tostring(r))
+            return
+        end
+        reply = r
+    end
+    if type(reply) ~= "string" then return end
+    if not multi then send_reply(peer, req.tag, reply, pkt); return end
+    local _, total = M._part_plain(req.tag, reply, 0)
+    if not total then
+        ez.log("[mesh_req] reply too long for " .. peer:sub(1, 8))
         return
     end
-    if type(reply) == "string" then send_reply(peer, req.tag, reply, pkt) end
+    if total > 1 then
+        table.insert(reply_cache, 1, { key = key, at = now, reply = reply })
+        reply_cache[REPLY_CACHE_MAX + 1] = nil
+    end
+    local first = true
+    for i = 0, total - 1 do
+        if mask == 0 or mask & (1 << i) ~= 0 then
+            local part = M._part_plain(req.tag, reply, i)
+            if first then
+                send_reply(peer, req.tag, reply, pkt, part)
+                first = false
+            else
+                local route, path, hs = route_for(peer, false)
+                seal_and_queue(peer, PAYLOAD_RESPONSE, part, route, path, hs)
+            end
+        end
+    end
 end
 
 --- Register the handler for an ezOS request type (0xE0..0xEF, see M.TYPE).
@@ -200,21 +307,30 @@ end
 --- sends DIRECT with an empty path so only nodes in radio range hear it;
 --- flood = true sends FLOOD even when a route is known (no route is
 --- read or stored), scoped by opts.scope (build_packet scope argument).
+--- multipart = true accepts a reply split over several RESPONSEs (up to
+--- MAX_MULTI_REPLY bytes), reassembled before on_response runs; missing
+--- parts are asked for again. Responders without multi-part support
+--- answer with one RESPONSE as before.
 --- Returns (queued, tag).
 --- @function request(pub_key_hex, req_type, data, opts)
 function M.request(pub_key_hex, req_type, data, opts)
     opts = opts or {}
     data = data or ""
     local tag = next_tag()
-    local plain = ez.mesh.req_pack(tag, req_type, data)
+    local plain = M._req_plain(tag, req_type, data, opts.multipart, 0)
     if not plain then return false end
+    local p
     if opts.on_response or opts.on_timeout then
-        pending[tag] = {
+        p = {
             peer = pub_key_hex:lower(),
             on_response = opts.on_response,
             on_timeout = opts.on_timeout,
             deadline = ez.system.millis() + (opts.timeout_ms or DEFAULT_TIMEOUT_MS),
+            multi = opts.multipart and true or false,
+            parts = {}, got = 0, tags = { tag }, rereq = 0,
+            req_type = req_type, data = data, opts = opts,
         }
+        pending[tag] = p
     end
     local route, path, hs = route_for(pub_key_hex, opts.zero_hop, opts.flood)
     local ok = seal_and_queue(pub_key_hex, PAYLOAD_REQ, plain, route, path, hs, opts.scope)
@@ -222,10 +338,46 @@ function M.request(pub_key_hex, req_type, data, opts)
     return ok, tag
 end
 
---- Forget a pending request so a late RESPONSE is ignored.
+-- Asks again for the parts of `p` that have not arrived. Runs in a coroutine.
+local function rerequest(p)
+    local mask = 0
+    for i = 0, p.total - 1 do
+        if not p.parts[i] then mask = mask | (1 << i) end
+    end
+    p.rereq = p.rereq + 1
+    local tag = next_tag()
+    p.tags[#p.tags + 1] = tag
+    pending[tag] = p
+    local now = ez.system.millis()
+    p.gap_at = now + PART_GAP_MS * 2
+    p.deadline = p.gap_at + PART_GAP_MS
+    local route, path, hs = route_for(p.peer, p.opts.zero_hop, p.opts.flood)
+    seal_and_queue(p.peer, PAYLOAD_REQ, M._req_plain(tag, p.req_type, p.data, true, mask),
+        route, path, hs, p.opts.scope)
+end
+
+--- Forget a pending request (and its re-requests) so a late RESPONSE is ignored.
 --- @function cancel(tag)
 function M.cancel(tag)
-    pending[tag] = nil
+    local p = pending[tag]
+    if p then finish(p) else pending[tag] = nil end
+end
+
+--- Timeout sweep, run every 2 s by init(); exposed for host tests.
+--- @function _sweep(now)
+function M._sweep(now)
+    local seen_p = {}
+    for _, p in pairs(pending) do seen_p[p] = true end
+    for p in pairs(seen_p) do
+        if p.multi and p.total and p.got < p.total and p.gap_at and now - p.gap_at >= 0
+            and p.rereq < MAX_REREQ then
+            p.gap_at = now + PART_GAP_MS * 2  -- not again before rerequest() runs
+            spawn(function() rerequest(p) end)
+        elseif now - p.deadline >= 0 then
+            finish(p)
+            if p.on_timeout then pcall(p.on_timeout) end
+        end
+    end
 end
 
 --- Called by direct_messages for a verified PATH return whose extra is a
@@ -255,15 +407,7 @@ function M.init()
             end)
         end
     end)
-    ez.system.set_interval(2000, function()
-        local now = ez.system.millis()
-        for tag, p in pairs(pending) do
-            if now >= p.deadline then
-                pending[tag] = nil
-                if p.on_timeout then pcall(p.on_timeout) end
-            end
-        end
-    end)
+    ez.system.set_interval(2000, function() M._sweep(ez.system.millis()) end)
 end
 
 return M
