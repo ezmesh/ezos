@@ -503,6 +503,7 @@ local DB_SAVE_EVERY_MS = 10 * 60 * 1000
 -- collect it for most satellites. An earlier dump holds mostly almanac.
 local DB_FIRST_SAVE_MS = 15 * 60 * 1000
 local _ttff_logged = false
+local _fix_logged = nil   -- last fix state written to ttff.log
 
 -- One line per event in /sd/gps/ttff.log, to measure cold vs warm
 -- starts in the field: "<uptime s> <unix> <event>".
@@ -539,6 +540,17 @@ local function db_tick()
         db_log("first_fix_ms " .. ez.gps.time_to_first_fix())
     end
     local loc = gps.get_location()
+    -- Log fix gains and losses (30 s resolution) so a field test can be
+    -- read back: TinyGPS keeps valid=true after the sky is lost, so a
+    -- fix counts as held only while it is at most 10 s old.
+    local fresh = gps.is_powered() and loc ~= nil and loc.valid and (loc.age or -1) >= 0
+        and loc.age <= 10000
+    if fresh ~= _fix_logged and (fresh or _fix_logged ~= nil) then
+        local s = ez.gps.get_satellites and ez.gps.get_satellites()
+        db_log(string.format("fix %s sats=%s", fresh and "on" or "lost",
+            tostring(s and s.count or "?")))
+    end
+    _fix_logged = fresh
     if not (gps.is_powered() and loc and loc.valid) then _db_fix_since = nil return end
     local now = ez.system.millis()
     _db_fix_since = _db_fix_since or now

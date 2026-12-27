@@ -116,6 +116,7 @@ eq(s.stats.sent, 3, "sent")
 eq(s.stats.ok, 1, "ok")
 eq(s.stats.lost, 2, "lost")
 eq(#rows, 3, "on_row per row")
+eq(s.stats.no_fix, 1, "probe without fix counted")
 eq(#s.points, 2, "points only with a position")
 eq(#cl.live_points(), 2, "live points")
 eq(cl.live_running(), false, "closed")
@@ -136,6 +137,22 @@ eq(pts[1].ok, true, "load ok")
 eq(pts[1].hops, 2, "load hops")
 eq(hp.join(pts[1].path), "3F.07", "load path")
 eq(pts[2].ok, false, "load lost")
+
+-- Freshness: the receiver keeps valid=true after losing the sky; the age
+-- decides. Coordinates are never part of the status line.
+fix = { valid = true, lat = 52.5, lon = 4.25, age = 10001 }
+eq(cl.fix(), nil, "stale fix rejected")
+eq(cl.gps_status().state, "stale", "stale status")
+eq(cl.gps_line(), "GPS no fresh fix (last 10 s ago, 7 sats)", "stale line")
+fix = { valid = true, lat = 52.5, lon = 4.25, age = 22 * 60000 }
+eq(cl.gps_line(), "GPS no fresh fix (last 22 min ago, 7 sats)", "stale line minutes")
+fix = { valid = true, lat = 52.5, lon = 4.25, age = -1 }
+eq(cl.fix(), nil, "negative age rejected")
+fix = { valid = false, age = -1 }
+eq(cl.gps_status().state, "searching", "searching")
+fix = { valid = true, lat = 52.5, lon = 4.25, age = 1500 }
+eq(cl.gps_line(), "GPS fix 1 s old, 7 sats", "fresh line")
+eq(cl.gps_line({ state = "off" }), "GPS receiver off", "off line")
 
 -- Older walk files (first header) still load.
 files["/sd/coverage/20261224-101010.csv"] =
