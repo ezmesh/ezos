@@ -200,6 +200,12 @@ void encodeEvent(const Event& e, const char* node, std::string& out, uint32_t bo
                      (unsigned long)t.noiseN, (double)t.noiseMin, (double)t.noiseAvg, (double)t.noiseMax);
             out += num;
         }
+        if (t.battMv > 0) {
+            static const char* const kChg[] = {"unknown", "charging", "discharging", "full"};
+            snprintf(num, sizeof(num), ",\"batt_mv\":%u,\"batt_pct\":%u,\"batt_chg\":\"%s\"",
+                     (unsigned)t.battMv, (unsigned)t.battPct, kChg[t.battChg < 4 ? t.battChg : 0]);
+            out += num;
+        }
         snprintf(num, sizeof(num), ",\"fl_none\":%u,\"fl_known\":%u,\"fl_unknown\":%u",
                  (unsigned)e.floods[0], (unsigned)e.floods[1], (unsigned)e.floods[2]);
         out += num;

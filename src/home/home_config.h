@@ -40,6 +40,8 @@
 //   update [...]         firmware update over WiFi (home_ota.h): update,
 //                        update check|now [main|test] [force],
 //                        update channel main|test, update auto on|off
+//   batt [ctrl auto|high|low]  battery reading / ADC_CTRL polarity
+//                        (battery.h, NVS "batt_ctrl")
 //   status               print the status line plus WiFi / companion state
 //   help                 list commands
 // Secrets are never echoed or logged.

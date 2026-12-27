@@ -1,4 +1,5 @@
 #include "lan_log.h"
+#include "battery.h"
 
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
@@ -356,6 +357,11 @@ void statsTick() {
     n.sum = na.sum;
     n.n = na.n;
     lanapi::StatsObs o = g_agg.close(now, counters(), n, ESP.getFreeHeap(), ESP.getMinFreeHeap(), now / 1000);
+    if (battery::valid()) {
+        o.battMv = (uint16_t)battery::millivolts();
+        o.battPct = (uint8_t)battery::percent();
+        o.battChg = (uint8_t)battery::charge();
+    }
     if (!active() || !g_stats) { g_traffic.clear(); g_anon.clear(); return; }
     lanapi::Event e;
     e.type = lanapi::EventType::kStats;
