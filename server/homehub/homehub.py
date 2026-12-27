@@ -2423,13 +2423,65 @@ def _slope_per_h(pts):
 BATT_SLOPE_HOURS = 12
 BATT_MIN_SPAN = 3600
 BATT_MIN_POINTS = 6
+# A reading taken while the radio transmits sags 40-70 mV below the
+# resting voltage (home-b on 2026-12-27: 3768 mV between 3709 and 3689
+# mV readings five minutes apart). Readings more than this far below the
+# first fit are treated as load sags and dropped before the second fit.
+BATT_SAG_MV = 20
+# Below this voltage drop rate the battery is treated as steady (a
+# charger, a solar panel, or a reading too coarse to tell), and no
+# estimate is given; an estimate further out than BATT_MAX_TTE_H is
+# dropped for the same reason.
+BATT_MIN_DROP_MV_H = 1.0
+BATT_MAX_TTE_H = 30 * 24
+
+# Resting LiPo voltage -> percent, the table the home node firmware uses
+# (src/home/battery_proto.h percentFromMv). 0 % is 3300 mV.
+BATT_CURVE = ((3300, 0), (3500, 3), (3600, 5), (3690, 10), (3710, 15), (3730, 20), (3750, 25),
+              (3770, 30), (3790, 35), (3800, 40), (3820, 45), (3840, 50), (3850, 55), (3870, 60),
+              (3910, 65), (3950, 70), (3980, 75), (4020, 80), (4080, 85), (4110, 90), (4150, 95),
+              (4200, 100))
+
+
+def batt_pct_from_mv(mv):
+    """Percent (float) for a resting voltage, interpolated in BATT_CURVE."""
+    if mv <= BATT_CURVE[0][0]:
+        return 0.0
+    for (v0, p0), (v1, p1) in zip(BATT_CURVE, BATT_CURVE[1:]):
+        if mv <= v1:
+            return p0 + (mv - v0) * (p1 - p0) / (v1 - v0)
+    return 100.0
+
+
+def _fit(pts):
+    """Least-squares line through [(t, v), ...] as (slope per hour,
+    value at the last t), or None."""
+    sl = _slope_per_h(pts)
+    if sl is None:
+        return None
+    n = len(pts)
+    mt = sum(t for t, _ in pts) / n
+    mv = sum(v for _, v in pts) / n
+    return sl, mv + sl * (pts[-1][0] - mt) / 3600.0
 
 
 def battery_status(store, node, low_pct, now=None):
     """Latest battery reading of a home node from its stats events, with a
-    low flag and a time-to-empty estimate (hours) from the percent slope
-    of the recent readings while the node is discharging. None when the
-    node never sent a battery reading."""
+    low flag and a time-to-empty estimate.
+
+    The estimate fits a line to the voltage readings of the last
+    BATT_SLOPE_HOURS since the last charging / full sample, drops the
+    readings that sag more than BATT_SAG_MV below it (taken during a
+    transmit) and fits again. The fitted voltage at the last reading is
+    the resting level (est_mv, est_pct). Both ends of the fitted line are
+    turned into percent with BATT_CURVE; the difference over the fitted
+    span is the drain rate (slope_pct_h), and tte_h = est_pct / drain,
+    empty_at the unix time that gives. Percent stands for charge, so a
+    constant load drains it at a constant rate, while the voltage falls
+    faster near empty: following the voltage line down to 3300 mV would
+    overestimate the time several-fold at low charge. Fitting in mV
+    first keeps one sagged reading (or the firmware's integer percent)
+    from moving the estimate. None when the node never sent a battery reading."""
     now = int(now or time.time())
     rows = store.q("SELECT t, batt_mv, batt_pct, batt_chg FROM home_stats WHERE node=? AND batt_mv IS NOT NULL"
                    " AND t >= ? ORDER BY t", (node, now - BATT_SLOPE_HOURS * 3600))
@@ -2442,7 +2494,8 @@ def battery_status(store, node, low_pct, now=None):
     cur = rows[-1]
     out = {"mv": cur["batt_mv"], "pct": cur["batt_pct"], "charge": cur["batt_chg"] or "unknown",
            "t": cur["t"], "low": cur["batt_pct"] is not None and cur["batt_pct"] <= low_pct,
-           "low_pct": low_pct, "slope_pct_h": None, "tte_h": None}
+           "low_pct": low_pct, "slope_pct_h": None, "slope_mv_h": None,
+           "est_mv": None, "est_pct": None, "tte_h": None, "empty_at": None}
     # Readings since the last charging / full sample only: the slope of a
     # window that spans a charge would be meaningless.
     seg = []
@@ -2450,13 +2503,34 @@ def battery_status(store, node, low_pct, now=None):
         if r["batt_chg"] in ("charging", "full"):
             seg = []
         else:
-            seg.append((r["t"], r["batt_pct"]))
-    if len(seg) >= BATT_MIN_POINTS and seg[-1][0] - seg[0][0] >= BATT_MIN_SPAN:
-        sl = _slope_per_h(seg)
-        if sl is not None:
-            out["slope_pct_h"] = round(sl, 2)
-            if sl < -0.05 and out["charge"] not in ("charging", "full") and cur["batt_pct"] is not None:
-                out["tte_h"] = round(cur["batt_pct"] / -sl, 1)
+            seg.append((r["t"], r["batt_mv"]))
+    if len(seg) < BATT_MIN_POINTS or seg[-1][0] - seg[0][0] < BATT_MIN_SPAN:
+        return out
+    f = _fit(seg)
+    if f is None:
+        return out
+    sl, end = f
+    t_end = seg[-1][0]
+    kept = [(t, v) for t, v in seg if v >= end - sl * (t_end - t) / 3600.0 - BATT_SAG_MV]
+    if len(kept) >= BATT_MIN_POINTS and kept != seg:
+        f = _fit(kept)
+        if f is not None:
+            sl, end = f
+            end += sl * (t_end - kept[-1][0]) / 3600.0
+    est_pct = batt_pct_from_mv(end)
+    span_h = (t_end - seg[0][0]) / 3600.0
+    drain = (batt_pct_from_mv(end - sl * span_h) - est_pct) / span_h
+    out["slope_mv_h"] = round(sl, 1)
+    out["est_mv"] = int(round(end))
+    out["est_pct"] = int(round(est_pct))
+    out["slope_pct_h"] = round(-drain, 2)
+    # The fitted level, not a single sagged reading, decides "low".
+    out["low"] = out["est_pct"] <= low_pct
+    if sl <= -BATT_MIN_DROP_MV_H and drain > 0 and out["charge"] not in ("charging", "full"):
+        tte = est_pct / drain
+        if tte <= BATT_MAX_TTE_H:
+            out["tte_h"] = round(tte, 1)
+            out["empty_at"] = int(t_end + tte * 3600)
     return out
 
 
