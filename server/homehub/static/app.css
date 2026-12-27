@@ -172,3 +172,6 @@ button.link.acc { color: var(--accent); }
   .homefilter .meta { display: none; }
   header.top:has(.homefilter:not([hidden])) .title, header.top:has(.homefilter:not([hidden])) > .ico { display: none; }
 }
+/* Transmissions of a folded re-send (app.js copiesList). */
+.copies { margin-top: 4px; }
+.copies > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
