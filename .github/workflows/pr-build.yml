@@ -46,7 +46,7 @@ jobs:
             ~/.platformio
             ~/.cache/pip
             managed_components
-          key: ${{ runner.os }}-pio-idf-${{ hashFiles('platformio.ini', 'sdkconfig.defaults', 'dependencies.lock') }}
+          key: ${{ runner.os }}-pio-idf-${{ hashFiles('platformio.ini', 'sdkconfig.defaults', 'sdkconfig.home', 'dependencies.lock') }}
           restore-keys: |
             ${{ runner.os }}-pio-idf-
 

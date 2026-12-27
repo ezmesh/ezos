@@ -11,6 +11,7 @@
 #include "companion.h"
 #include "idents.h"
 #include "keepalive.h"
+#include "power.h"
 #include "lan_api_proto.h"
 #include "lan_log.h"
 #include "home_config.h"
@@ -233,6 +234,10 @@ void handleRequest(const lanapi::Request& rq) {
         // Powerbank keep-alive mode and external power losses since boot.
         body += ",\"ka\":\"" + std::string(keepalive::modeText().c_str()) + "\",\"pwrloss\":" +
                 std::to_string((unsigned long)battery::powerLossCount());
+        // Automatic light sleep (power.h) and the share of the last 10 s
+        // spent asleep.
+        body += std::string(",\"sleep\":") + (homepower::sleepEnabled() ? "true" : "false") +
+                ",\"slept\":" + std::to_string(homepower::sleptPercent());
         body += '}';
         respond(200, body);
         return;

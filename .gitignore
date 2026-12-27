@@ -83,6 +83,7 @@ build/packages/
 # dependencies.lock are the checked-in sources.
 sdkconfig.t-deck-plus
 sdkconfig.t-deck-plus-sdcard
+sdkconfig.heltec_v3_home
 managed_components/
 
 # Local flash usage report (tools/size/size_report.py); CI keeps the

@@ -1,4 +1,5 @@
 #include "home_ota.h"
+#include "power.h"
 
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
@@ -350,11 +351,10 @@ void worker(void* arg) {
             g_result = homestatus::OtaResult::kDownloading;
             setState(State::kDownloading);
             // Faster TLS and flash copy while downloading; back to the
-            // power-saving clock afterwards (main_home.cpp sets 80 MHz).
-            uint32_t mhz = getCpuFrequencyMhz();
-            setCpuFrequencyMhz(160);
+            // power-saving clock afterwards (power.h).
+            homepower::setBoost(true);
             bool ok = download(m, err);
-            setCpuFrequencyMhz(mhz);
+            homepower::setBoost(false);
             if (ok) {
                 g_rebootAt = millis() + kRebootDelayMs;
                 if (g_rebootAt == 0) g_rebootAt = 1;
