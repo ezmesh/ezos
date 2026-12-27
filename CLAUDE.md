@@ -3122,7 +3122,7 @@ Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
 X25519(admin, node))[0..16]` -- the MeshCore DM ECDH, so a valid tag
 proves the admin key; no Ed25519 signatures on the wire. Random 12-byte
 nonces; replay protection is a per-admin counter persisted in the NVS
-blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 4). The T-Deck keeps its
+blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 8). The T-Deck keeps its
 counter per node in pref `hc_<8 hex>` as 16 hex digits (`util.u64`;
 older builds wrote a wrapped decimal, read as its low 32 bits) and
 floors it at unix ms. A stale counter
@@ -3136,21 +3136,35 @@ pubs and both nonces) shown on the OLED and accepted on the node (PRG /
 `pair ok`). A bare "pair" from a listed key still answers its role.
 Unauthenticated requests share a token bucket before any X25519, and
 admin session keys are cached. First key = owner
-(unpair, `admin add|del`, mailbox, `name`, `link`, `rfmute`, `txpower`,
+(unpair, `admin ...`, mailbox, `name`, `link`, `rfmute`, `txpower`,
 `reboot`, `companion`), later keys = admins. A request runs only after
 its counter is saved. Settings shared
 with the UART live in `homecfg::set*()` (NVS `txpower`, `repeat`,
 `rfmute`). Host CLI: `tools/home/ezhome.py` (own key file
 `~/.config/ezhome/key.json`, pair / status / cmd / collect / discover).
+Several owners (blob `admins` cap 8; a cap-4 blob loads unchanged, but
+older firmware rejects a blob with more than 4 keys and comes up
+unpaired): owner-only `admin add <64 hex> [owner|admin]`,
+`admin role <16 hex id> owner|admin`, `admin del <id>`,
+`admin primary <id>`. The last owner can't be removed or demoted. The
+first owner in list order is the primary owner: `ownerPub()`, the
+mailbox filter, presence (`noteOwnerSeen`, owner ADVERTs) and
+`contacts`/`away`/`back`/`ack` are the primary's only (other owners get
+`kStDenied` "primary owner only"); any owner may `collect`. A change of
+primary calls `mailbox::ownerChanged()`. `admins` replies
+`primary:<id> owner:<id> admin:<id>`; the re-confirm `pair` replies
+"paired owner" (primary), "paired owner (not primary)" or "paired admin".
 T-Deck client: `lua/services/home_node.lua` and
 `lua/screens/settings/home_node.lua`. A T-Deck can pair with several
 nodes (max 8): pref `hn_nodes` holds `;`-separated
-`<pub hex>|<ip>|<name>|<role o/a>` records, and each node gets its own
+`<pub hex>|<ip>|<name>|<role o/s/a>` records (o primary owner, s other owner), and each node gets its own
 request counter in `hc_<first 8 pub hex>` (nodes track counters per
 admin). The single-node prefs `hn_node` / `hn_ctr` of older builds are
 migrated on first load and removed. Check-ins, contact sync and collect
-run per node and only on owned nodes (a `kStDenied` reply marks the node
-admin-only). Collected mailbox ids are remembered (128) so a packet
+run per node and only where this T-Deck is (or may be) the primary
+owner (a `kStDenied` reply marks the node "s" when it says "primary owner
+only", else "a"). The screen's Admins section reads `admins` and lets an
+owner promote, demote, make primary or remove keys. Collected mailbox ids are remembered (128) so a packet
 shared by linked nodes is injected once but acked on each. Bus
 `home_node/changed`; `get_nodes()`, `get_node(pub_hex?)` and the
 `target` argument (record, pub hex or nil = first / all) select nodes.

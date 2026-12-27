@@ -37,12 +37,17 @@ void onPacket(const uint8_t* raw, size_t len, const MeshPacket& pkt, bool fromLa
 
 // Admin command dispatch. Returns false if `cmd` is not a mailbox
 // command. `body` receives up to `cap` bytes; `bodyLen` its length.
-bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t cap,
+// fromPrimary: the caller is the primary owner, whose DMs are stored.
+// `contacts`, `away`, `back` and `ack` describe or consume that owner's
+// mail, so only the primary may send them; any owner may `collect`.
+bool handleCommand(const String& cmd, const char* args, bool fromOwner, bool fromPrimary,
+                   size_t cap,
                    uint8_t& status, uint8_t* body, size_t& bodyLen);
 
-// Owner contact: admin command or ADVERT from the owner.
+// Primary-owner contact: admin command or ADVERT from the primary owner.
 void noteOwnerSeen();
-// The owner key changed (paired / unpaired): drop stored mail and contacts.
+// The primary owner changed (paired, unpaired, role or primary change):
+// drop stored mail and contacts.
 void ownerChanged();
 
 size_t count();

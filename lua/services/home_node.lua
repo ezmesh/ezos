@@ -13,14 +13,16 @@
 --
 -- Prefs (all <= 15 chars):
 --   hn_nodes     paired nodes, ";"-separated "<pubkey hex>|<lan ip>|<name>|<role>"
---                records (role "o" owner, "a" admin, "" unknown)
+--                records (role "o" primary owner, "s" other owner,
+--                "a" admin, "" unknown)
 --   hc_<8 hex>   last request counter used with the node whose pubkey
 --                starts with those 8 hex digits (16 hex digits; older
 --                builds wrote a decimal that load_counter still reads)
 --   hn_node / hn_ctr  single-node prefs of older builds; migrated into
 --                hn_nodes / hc_<id> on first load, then cleared
 --
--- Mailbox (owner only, the node refuses it for admins): the service
+-- Mailbox (primary owner only; the node refuses `contacts`, `away`,
+-- `back` and `ack` from other owners and from admins): the service
 -- pushes the contact bitmap (`contacts`) on pair and on every
 -- contacts/changed, sends `back` every 5 minutes to each node reachable
 -- over the LAN (and `away` over the mesh when WiFi drops), and collects
@@ -108,7 +110,7 @@ end
 local function ctr_key(pub_hex) return "hc_" .. pub_hex:sub(1, 8) end
 
 local function parse_record(rec)
-    local pub_hex, ip, name, role = rec:match("^(%x+)|([^|]*)|([^|]*)|?([oa]?)$")
+    local pub_hex, ip, name, role = rec:match("^(%x+)|([^|]*)|([^|]*)|?([oas]?)$")
     local pub = unhex(pub_hex)
     if not pub or #pub ~= 32 then return nil end
     return { pub = pub, pub_hex = pub_hex:lower(), ip = ip ~= "" and ip or nil, name = name,
@@ -390,6 +392,73 @@ function M.request(text, cb, target)
 end
 
 -- ---------------------------------------------------------------------------
+-- Admin list (owners only for changes)
+
+--- Parses the node's `admins` reply ("primary:<id> owner:<id> admin:<id>",
+--- or "none") into { { id = 16 hex, role = "primary"|"owner"|"admin",
+--- mine = bool }, ... } in node order.
+--- @function parse_admins(body)
+function M.parse_admins(body)
+    local my = hex(ez.mesh.get_public_key() or ""):sub(1, 16):lower()
+    local out = {}
+    for role, id in tostring(body or ""):gmatch("(%a+):(%x+)") do
+        out[#out + 1] = { id = id:lower(), role = role, mine = id:lower() == my }
+    end
+    return out
+end
+
+--- Fetches the admin list of `target`. cb(list or nil, err). Also
+--- updates our own cached role on that node from the list.
+--- @function admins(cb, target)
+function M.admins(cb, target)
+    local n = resolve(target)
+    if not n then cb(nil, "not paired"); return end
+    send_request("admins", function(status, body)
+        if status ~= M.ST_OK then cb(nil, ascii(body or "no reply")); return end
+        local list = M.parse_admins(ascii(body))
+        for _, e in ipairs(list) do
+            if e.mine then
+                local r = e.role == "primary" and "o" or e.role == "owner" and "s" or "a"
+                if r ~= n.role then n.role = r; save_nodes(); changed() end
+            end
+        end
+        cb(list)
+    end, n, false)
+end
+
+-- Runs one `admin ...` change and answers cb(list or nil, err) with the
+-- node's updated admin list.
+local function admin_change(line, cb, target)
+    local n = resolve(target)
+    if not n then cb(nil, "not paired"); return end
+    send_request(line, function(status, body)
+        if status ~= M.ST_OK then cb(nil, ascii(body or "no reply")); return end
+        cb(M.parse_admins(ascii(body)))
+    end, n, false)
+end
+
+--- Owner only: set the role ("owner" or "admin") of the key with the
+--- 16-hex id. The node refuses to demote its last owner.
+--- @function set_admin_role(id, role, cb, target)
+function M.set_admin_role(id, role, cb, target)
+    admin_change("admin role " .. id .. " " .. role, cb, target)
+end
+
+--- Owner only: make the owner with this id the primary owner (the one
+--- whose DMs the node's mailbox stores). Resets the node's mailbox.
+--- @function set_primary(id, cb, target)
+function M.set_primary(id, cb, target)
+    admin_change("admin primary " .. id, cb, target)
+end
+
+--- Owner only: remove the key with this id from the node. The node
+--- refuses to remove its last owner.
+--- @function remove_admin(id, cb, target)
+function M.remove_admin(id, cb, target)
+    admin_change("admin del " .. id, cb, target)
+end
+
+-- ---------------------------------------------------------------------------
 -- Discovery and pairing
 
 --- Asks every home node in reach (LAN broadcast and the mesh) to identify
@@ -461,7 +530,10 @@ function M.confirm_code(info)
     return string.format("%06d", v)
 end
 
+-- "paired owner" = primary owner, "paired owner (not primary)" = any
+-- other owner, "paired admin" = admin.
 local function role_from(body)
+    if body:find("not primary", 1, true) then return "s" end
     if body:find("owner", 1, true) then return "o" end
     if body:find("admin", 1, true) then return "a" end
     return nil
@@ -588,14 +660,13 @@ local function copy_nodes()
 end
 
 local function refresh_one(n, cb)
-    if not n.role then
-        -- Nodes migrated from the single-node prefs have no role yet; a
-        -- pairing request from a known key answers "paired owner/admin".
-        send_request("pair", function(status, body)
-            local r = status == M.ST_OK and role_from(ascii(body)) or nil
-            if r then n.role = r; save_nodes(); changed() end
-        end, n, true)
-    end
+    -- A pairing request from a known key answers with our role ("paired
+    -- owner", "paired owner (not primary)", "paired admin"). Asked on
+    -- every refresh: another owner may have promoted or demoted us.
+    send_request("pair", function(status, body)
+        local r = status == M.ST_OK and role_from(ascii(body)) or nil
+        if r and r ~= n.role then n.role = r; save_nodes(); changed() end
+    end, n, true)
     send_request("status", function(status, body)
         if status == M.ST_OK then
             n.status = M.parse_kv(ascii(body))
@@ -700,14 +771,23 @@ local function contact_bitmap()
     return table.concat(out)
 end
 
--- Mailbox commands are owner-only on the node; a "denied" reply marks
--- the node as one we administer but do not own.
-local function note_denied(n, status)
-    if status == M.ST_DENIED and n.role ~= "a" then
-        n.role = "a"
+-- Mailbox commands are for the primary owner only; a "denied" reply
+-- tells us we are another owner ("primary owner only") or an admin.
+local function note_denied(n, status, body)
+    if status ~= M.ST_DENIED then return end
+    local r = ascii(body or ""):find("primary", 1, true) and "s" or "a"
+    if n.role ~= r then
+        n.role = r
         save_nodes()
         changed()
     end
+end
+
+-- True when this device may be the node's primary owner (or the role is
+-- not known yet): only then does it run the mailbox (contacts, away /
+-- back, collect).
+local function mailbox_role(n)
+    return n.role ~= "a" and n.role ~= "s"
 end
 
 --- Send the saved-contact bitmap to `target` (default: every node we
@@ -717,9 +797,9 @@ function M.sync_contacts(cb, target)
     local list = target ~= nil and { resolve(target) } or copy_nodes()
     local bitmap = contact_bitmap()
     for _, n in ipairs(list) do
-        if target ~= nil or n.role ~= "a" then
+        if target ~= nil or mailbox_role(n) then
             send_request("contacts " .. bitmap, function(status, body)
-                note_denied(n, status)
+                note_denied(n, status, body)
                 if status ~= M.ST_OK and status ~= M.ST_DENIED then
                     M.last_error = "contact sync: " .. ascii(body)
                     ez.log("[home] " .. M.last_error)
@@ -792,7 +872,7 @@ local function collect_one(n, cb)
     local function step()
         local count = (lan_ok() and n.ip) and COLLECT_LAN or 1
         send_request("collect " .. count, function(status, body)
-            note_denied(n, status)
+            note_denied(n, status, body)
             if status ~= M.ST_OK then finish(ascii(body)); return end
             local remaining, entries = parse_collect(body)
             if #entries == 0 then finish(nil); return end
@@ -824,7 +904,7 @@ function M.collect(cb, target)
         list = { resolve(target) }
     else
         list = {}
-        for _, n in ipairs(nodes) do if n.role ~= "a" then list[#list + 1] = n end end
+        for _, n in ipairs(nodes) do if mailbox_role(n) then list[#list + 1] = n end end
     end
     if #list == 0 then if cb then cb(0, "no owned home node") end return end
     local total, err = 0, nil
@@ -842,7 +922,7 @@ end
 
 local function set_away_one(n, away, cb)
     send_request(away and "away" or "back", function(status, body)
-        note_denied(n, status)
+        note_denied(n, status, body)
         if status == M.ST_OK then
             local kv = M.parse_kv(ascii(body))
             n.status = n.status or {}
@@ -867,7 +947,7 @@ function M.set_away(away, cb, target)
         return
     end
     for _, n in ipairs(copy_nodes()) do
-        if n.role ~= "a" then set_away_one(n, away, cb) end
+        if mailbox_role(n) then set_away_one(n, away, cb) end
     end
 end
 
@@ -883,7 +963,7 @@ local function heartbeat()
     if #nodes == 0 then return end
     local wifi = lan_ok()
     for _, n in ipairs(copy_nodes()) do
-        if n.role ~= "a" then
+        if mailbox_role(n) then
             if wifi and n.ip then
                 set_away_one(n, false)
             elseif was_wifi and not wifi and not wifi_idled() then

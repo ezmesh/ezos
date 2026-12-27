@@ -261,8 +261,78 @@ function HomeNode:_build_add(state, c)
     end
 end
 
+-- Role cache in services.home_node: "o" primary owner, "s" other owner,
+-- "a" admin, nil unknown.
 local function role_text(node)
-    return node.role == "o" and "owner" or node.role == "a" and "admin" or "role ?"
+    return node.role == "o" and "owner (primary)" or node.role == "s" and "owner"
+        or node.role == "a" and "admin" or "role ?"
+end
+
+local ADMIN_ROLE_TEXT = { primary = "owner (primary)", owner = "owner", admin = "admin" }
+
+-- Shows a node's admin-list reply, or the error, and keeps the list.
+function HomeNode:_admins_done(target, list, err)
+    local admins = self._state.admins or {}
+    if list then admins[target] = list end
+    self:_set({ busy = false, admins = admins,
+                message = err and ("Admins: " .. err) or nil })
+end
+
+-- Owner actions for one entry of the node's admin list.
+function HomeNode:_admin_menu(target, e)
+    local function run(label, fn)
+        self:_set({ busy = label })
+        fn(function(list, err) self:_admins_done(target, list, err) end)
+    end
+    local items = {}
+    if e.role == "admin" then
+        items[#items + 1] = { title = "Make owner", on_press = function()
+            run("Promoting...", function(cb) hn.set_admin_role(e.id, "owner", cb, target) end)
+        end }
+    else
+        items[#items + 1] = { title = "Make admin", subtitle = "Not allowed for the last owner",
+            on_press = function()
+                run("Demoting...", function(cb) hn.set_admin_role(e.id, "admin", cb, target) end)
+            end }
+        if e.role ~= "primary" then
+            items[#items + 1] = { title = "Make primary owner",
+                subtitle = "Mailbox keeps this owner's DMs (clears it)", on_press = function()
+                    run("Saving...", function(cb) hn.set_primary(e.id, cb, target) end)
+                end }
+        end
+    end
+    items[#items + 1] = { title = "Remove", subtitle = "Node forgets this key", on_press = function()
+        dialog.confirm({ title = "Remove key?", message = "Key " .. e.id ..
+            " can no longer manage this node." }, function()
+            run("Removing...", function(cb) hn.remove_admin(e.id, cb, target) end)
+        end)
+    end }
+    local screen_mod = require("ezui.screen")
+    local MenuDef = require("screens.dialog.menu")
+    screen_mod.push(screen_mod.create(MenuDef, MenuDef.initial_state(items, "Admin " .. e.id)))
+end
+
+function HomeNode:_build_admins(state, c, node)
+    local target = node.pub_hex
+    c[#c + 1] = heading("Admins")
+    local list = state.admins and state.admins[target]
+    local is_owner = node.role == "o" or node.role == "s"
+    if list then
+        for _, e in ipairs(list) do
+            local item = { title = e.id .. (e.mine and " (you)" or ""),
+                           subtitle = ADMIN_ROLE_TEXT[e.role] or e.role }
+            if is_owner then
+                item.on_press = function() self:_admin_menu(target, e) end
+            end
+            c[#c + 1] = ui.list_item(item)
+        end
+        if not is_owner then c[#c + 1] = note("Only an owner can change this list.") end
+    end
+    c[#c + 1] = ui.list_item({ title = list and "Reload admin list" or "Show admin list",
+        on_press = function()
+            self:_set({ busy = "Loading..." })
+            hn.admins(function(l, err) self:_admins_done(target, l, err) end, target)
+        end })
 end
 
 function HomeNode:_build_list(state, c)
@@ -334,6 +404,9 @@ function HomeNode:_build_node(state, c, node)
     c[#c + 1] = heading("Mailbox")
     c[#c + 1] = note(string.format("Stored messages: %s | away: %s",
         st.mbox or "?", st.away or "?"))
+    if node.role == "s" or node.role == "a" then
+        c[#c + 1] = note("The mailbox stores the primary owner's DMs.")
+    end
     c[#c + 1] = ui.list_item({ title = "Collect now", subtitle = "Fetch stored DMs",
         on_press = function()
             self:_set({ busy = "Collecting..." })
@@ -365,6 +438,8 @@ function HomeNode:_build_node(state, c, node)
                 if n then self:_command(target, "txpower " .. math.floor(n)) end
             end)
         end })
+
+    self:_build_admins(state, c, node)
 
     c[#c + 1] = heading("Node")
     c[#c + 1] = ui.list_item({ title = "Refresh status", on_press = function() self:_refresh(target) end })

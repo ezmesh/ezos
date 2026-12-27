@@ -6,8 +6,15 @@ The tool has its own Ed25519 key (a "PC admin" key). Pair it with a node
 like a T-Deck: run `pair`, compare the 6-digit code with the node's
 OLED / serial, and press PRG on the node (or type `pair ok` on its UART).
 An unpaired node makes the first key it accepts its owner; later keys
-become admins. An owner can also add a key directly:
-`ezhome.py cmd --host <ip> admin add <pubkey hex>`.
+become admins. A node may have several owners. Owner-only commands:
+  admin add <64 hex pubkey> [owner|admin]   add a key (default admin)
+  admin role <16 hex id> owner|admin        promote or demote a key
+  admin del <16 hex id>                     remove a key
+  admin primary <16 hex id>                 choose the primary owner, whose
+                                            DMs the mailbox stores (clears it)
+The last owner can't be removed or demoted. `admins` (any admin) lists
+the keys as primary:<id> owner:<id> admin:<id>. Only the primary owner
+may send contacts / away / back / ack; any owner may collect.
 
 Examples:
   ezhome.py keygen
@@ -21,6 +28,8 @@ Examples:
   ezhome.py cmd --host 192.168.1.50 region put be     (owner: put, remove,
       allowf, denyf, default; `region watch <name>` recognises a region in
       the log without forwarding it)
+  ezhome.py cmd --host 192.168.1.50 admins
+  ezhome.py cmd --host 192.168.1.50 admin role 374d624ec4c0edf2 owner
   ezhome.py collect --host 192.168.1.50 [--ack]
 
 Requires: pip install cryptography
@@ -282,7 +291,7 @@ def main():
     p.add_argument("--wait", type=float, default=120)
     s = sub.add_parser("status", help="show node status")
     s.add_argument("--host", required=True)
-    c = sub.add_parser("cmd", help="send any admin command line (e.g. status, region, loc, loc clear, loc 52.34 4.97)")
+    c = sub.add_parser("cmd", help="send any admin command line (e.g. status, region, loc, loc clear, loc 52.34 4.97, admins, admin role <id> owner|admin)")
     c.add_argument("--host", required=True)
     c.add_argument("words", nargs="+")
     k = sub.add_parser("collect", help="list stored mailbox packets")

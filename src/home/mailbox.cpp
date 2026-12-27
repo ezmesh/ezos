@@ -279,7 +279,8 @@ void onPacket(const uint8_t* raw, size_t len, const MeshPacket& pkt, bool fromLa
     storeRaw(raw, len, nowUnix(), true);
 }
 
-bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t cap,
+bool handleCommand(const String& cmd, const char* args, bool fromOwner, bool fromPrimary,
+                   size_t cap,
                    uint8_t& status, uint8_t* body, size_t& bodyLen) {
     bodyLen = 0;
     auto text = [&](const String& t) {
@@ -305,6 +306,7 @@ bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t c
             p = q;
         }
         if (!fromOwner) { text("owner only"); status = ezadmin::kStDenied; return true; }
+        if (!fromPrimary) { text("primary owner only"); status = ezadmin::kStDenied; return true; }
         memcpy(g_contacts, bits, sizeof(bits));
         bool ok = saveContacts();
         text("contacts=" + String((unsigned)contactCount()));
@@ -313,6 +315,7 @@ bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t c
     }
     if (cmd == "away" || cmd == "back") {
         if (!fromOwner) { text("owner only"); status = ezadmin::kStDenied; return true; }
+        if (!fromPrimary) { text("primary owner only"); status = ezadmin::kStDenied; return true; }
         g_explicitAway = cmd == "away";
         text("away=" + String(g_explicitAway ? "yes" : "no") + " mbox=" +
              String((unsigned)g_store.count()));
@@ -370,6 +373,7 @@ bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t c
     }
     if (cmd == "ack") {
         if (!fromOwner) { text("owner only"); status = ezadmin::kStDenied; return true; }
+        if (!fromPrimary) { text("primary owner only"); status = ezadmin::kStDenied; return true; }
         const char* p = args;
         uint32_t ids[64];
         size_t n = 0;
@@ -401,6 +405,7 @@ void ownerChanged() {
     g_store.clear();
     g_explicitAway = false;
     g_lastOwnerSeen = 0;
+    g_ownerAdvertTs = 0;
 }
 
 size_t count() { return g_store.count(); }
