@@ -73,14 +73,16 @@ inline const char* chargeName(Charge c) {
 // Voltage trend over the last readings (one per minute). The slope is a
 // least-squares fit in mV per hour over up to kN samples; at least
 // kMinSamples spanning kMinSpanS are needed before a state is reported.
-// A charger lifts the cell by hundreds of mV/h until it nears 4.2 V,
-// while a repeater drains a few mV/h, so the thresholds sit well clear
-// of the ADC noise left after averaging.
+// One ADC step is ~5 mV at the battery (x4.9 divider), and readings wander
+// by a step or two, so a short window turns that noise into slopes of
+// tens of mV/h. Over 20-30 minutes the noise drops below ~10 mV/h, while
+// a charger lifts the cell by 100+ mV/h until it nears 4.2 V and a
+// repeater drains roughly 10-30 mV/h.
 class Trend {
 public:
-    static constexpr size_t kN = 20;
-    static constexpr size_t kMinSamples = 5;
-    static constexpr uint32_t kMinSpanS = 4 * 60;
+    static constexpr size_t kN = 30;
+    static constexpr size_t kMinSamples = 15;
+    static constexpr uint32_t kMinSpanS = 20 * 60;
 
     void add(uint32_t tS, uint32_t mv) {
         _t[_next] = tS;
@@ -114,8 +116,8 @@ public:
         float s;
         if (!slope(s)) return Charge::kUnknown;
         if (mv >= 4150 && s > -5.0f) return Charge::kFull;   // held up by the charger
-        if (s >= 30.0f) return Charge::kCharging;
-        if (s <= -2.0f) return Charge::kDischarging;
+        if (s >= 60.0f) return Charge::kCharging;
+        if (s <= -8.0f) return Charge::kDischarging;
         return Charge::kUnknown;
     }
 

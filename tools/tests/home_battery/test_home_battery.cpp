@@ -48,32 +48,37 @@ static void testCtrl() {
 static void testTrend() {
     Trend t;
     assert(t.state(3900) == Charge::kUnknown);
-    // Discharging: -10 mV/h, one sample a minute for 10 minutes. The
-    // millivolts are integers, so use a slope the samples can show.
-    Trend d;
-    for (uint32_t i = 0; i <= 10; i++) d.add(1000 + i * 60, 3900 - i);   // -60 mV/h
     float s = 0;
-    assert(d.slope(s) && s < -55 && s > -65);
+    // Discharging at 20 mV/h, one sample a minute for 30 minutes.
+    Trend d;
+    for (uint32_t i = 0; i <= 30; i++) d.add(1000 + i * 60, 3900 - i / 3);
+    assert(d.slope(s) && s < -15 && s > -25);
     assert(d.state(3890) == Charge::kDischarging);
     // Charging: +300 mV/h.
     Trend c;
-    for (uint32_t i = 0; i <= 6; i++) c.add(i * 60, 3800 + i * 5);
-    assert(c.state(3830) == Charge::kCharging);
+    for (uint32_t i = 0; i <= 20; i++) c.add(i * 60, 3800 + i * 5);
+    assert(c.state(3900) == Charge::kCharging);
     // Held at 4.2 V by the charger: full.
     Trend f;
-    for (uint32_t i = 0; i <= 6; i++) f.add(i * 60, 4190 + (i % 2));
+    for (uint32_t i = 0; i <= 20; i++) f.add(i * 60, 4190 + (i % 2) * 5);
     assert(f.state(4190) == Charge::kFull);
-    // Too short a span: unknown.
+    // Too short a span: unknown, however steep.
     Trend shortSpan;
-    for (uint32_t i = 0; i < 6; i++) shortSpan.add(i * 10, 3900 - i * 10);
-    assert(shortSpan.state(3850) == Charge::kUnknown);
-    // Flat mid-range: unknown, not discharging.
+    for (uint32_t i = 0; i < 16; i++) shortSpan.add(i * 30, 3900 - i * 10);
+    assert(shortSpan.state(3750) == Charge::kUnknown);
+    // ADC noise of one or two steps on a flat cell, with one low outlier
+    // at the start (as seen on hardware): not charging, not discharging.
+    Trend noisy;
+    static const int kNoise[] = {-55, 0, 5, 0, -5, 0, 5, 5, 0, -5, 0, 0, 5, -5, 0, 5, 0, -5, 0, 5, 0};
+    for (uint32_t i = 0; i < 21; i++) noisy.add(i * 60, (uint32_t)(3900 + kNoise[i]));
+    assert(noisy.state(3900) == Charge::kUnknown);
+    // Flat mid-range: unknown.
     Trend flat;
-    for (uint32_t i = 0; i <= 10; i++) flat.add(i * 60, 3900);
+    for (uint32_t i = 0; i <= 30; i++) flat.add(i * 60, 3900);
     assert(flat.state(3900) == Charge::kUnknown);
-    // Ring keeps working past kN samples, and across a uptime wrap.
+    // Ring keeps working past kN samples, and across an uptime wrap.
     Trend w;
-    for (uint32_t i = 0; i < 40; i++) w.add(0xFFFFF000u + i * 60, 4000 - i);
+    for (uint32_t i = 0; i < 60; i++) w.add(0xFFFFF000u + i * 60, 4000 - i);
     assert(w.count() == Trend::kN);
     assert(w.slope(s) && s < -55 && s > -65);
 }
