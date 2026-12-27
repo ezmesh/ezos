@@ -599,6 +599,7 @@ CREATE INDEX IF NOT EXISTS mn_first ON mesh_nodes (first_seen);
 CREATE TABLE IF NOT EXISTS traffic_parts (
     node TEXT NOT NULL, boot INTEGER NOT NULL, up INTEGER NOT NULL, part INTEGER NOT NULL,
     t INTEGER NOT NULL, overflow INTEGER NOT NULL DEFAULT 0,
+    dur INTEGER,                  -- interval length, for the rate denominator
     PRIMARY KEY (node, boot, up, part)
 );
 CREATE INDEX IF NOT EXISTS tp_t ON traffic_parts (t);
@@ -628,6 +629,7 @@ SCOPE_COLUMNS = {
     "node_obs": ("route TEXT", "tcode INTEGER", "scope TEXT"),
     "home_stats": ("fl_none INTEGER", "fl_known INTEGER", "fl_unknown INTEGER"),
     "home_hourly": ("fl_none INTEGER DEFAULT 0", "fl_known INTEGER DEFAULT 0", "fl_unknown INTEGER DEFAULT 0"),
+    "traffic_parts": ("dur INTEGER",),
 }
 ROUTES = ("transport_flood", "flood", "direct", "transport_direct")
 
@@ -1130,8 +1132,8 @@ class Store:
     def _traffic(c, node, e, now):
         """Adds one traffic part to traffic_hourly. False for a duplicate."""
         t = e["ts"] if e["ts"] >= CLOCK_SET else now
-        cur = c.execute("INSERT OR IGNORE INTO traffic_parts (node,boot,up,part,t,overflow) VALUES (?,?,?,?,?,?)",
-                        (node, e["boot"], e["up"], e["part"], t, e["overflow"]))
+        cur = c.execute("INSERT OR IGNORE INTO traffic_parts (node,boot,up,part,t,overflow,dur)"
+                        " VALUES (?,?,?,?,?,?,?)", (node, e["boot"], e["up"], e["part"], t, e["overflow"], e["dur"]))
         if not cur.rowcount:
             return False
         hour = (t - e["dur"] // 2) // 3600 * 3600      # same hour as the stats interval
@@ -1809,15 +1811,18 @@ def traffic_stats(store, cfg, hours, now=None):
     A packet heard by two home nodes is in both nodes' counts; per hour
     the higher of the observers' counts is used (like advert_rates), and
     rates divide by the hours the home nodes were reporting stats (the
-    longest observer per hour). spark is one value per hour, oldest
-    first."""
+    longest observer per hour, counting only intervals that carried
+    traffic counts, so the time before a node sent them does not dilute
+    the rate). spark is one value per hour, oldest first."""
     now = int(now or time.time())
     h0 = (now - hours * 3600) // 3600 * 3600 + 3600
     hours_l = list(range(h0, now // 3600 * 3600 + 3600, 3600))
     hidx = {h: i for i, h in enumerate(hours_l)}
     cover = {}
-    for r in store.q("SELECT hour, MAX(MIN(3600, dur)) d FROM home_hourly WHERE hour >= ? GROUP BY hour", (h0,)):
-        cover[r["hour"]] = r["d"] or 0
+    for r in store.q("SELECT node, (t - COALESCE(dur, 300) / 2) / 3600 * 3600 hour, SUM(COALESCE(dur, 300)) d"
+                     " FROM traffic_parts WHERE part = 0 AND t >= ? GROUP BY 1, 2", (h0,)):
+        if r["hour"] >= h0:
+            cover[r["hour"]] = max(cover.get(r["hour"], 0), min(3600, r["d"]))
     span = sum(cover.values())
     # (kind, ptype, hash) -> {hour: max over observers}, plus per observer totals.
     agg, by_node = {}, {}
@@ -1909,8 +1914,9 @@ def traffic_stats(store, cfg, hours, now=None):
     tx.sort(key=lambda r: -r["n"])
 
     # Other packet types: per home node, from the stats histogram.
-    other = {}
-    for r in store.q("SELECT node, hour, types FROM home_hourly WHERE hour >= ?", (h0,)):
+    other, stats_cover = {}, {}
+    for r in store.q("SELECT node, hour, types, dur FROM home_hourly WHERE hour >= ?", (h0,)):
+        stats_cover[(r["node"], r["hour"])] = min(3600, r["dur"] or 0)
         try:
             ts = json.loads(r["types"] or "[]")[:16]
         except (ValueError, TypeError):
@@ -1922,8 +1928,9 @@ def traffic_stats(store, cfg, hours, now=None):
             j = hidx.get(r["hour"])
             if j is not None:
                 o[j] += int(v)
-    other_rows = sorted(({"node": nd, "type": PAYLOAD_TYPES[i], "n": sum(sp), "per_hour": _rate(sum(sp), span),
-                          "spark": sp} for (nd, i), sp in other.items()), key=lambda r: (r["node"], -r["n"]))
+    other_rows = sorted(({"node": nd, "type": PAYLOAD_TYPES[i], "n": sum(sp), "spark": sp,
+                          "per_hour": _rate(sum(sp), sum(v for (n2, _), v in stats_cover.items() if n2 == nd))}
+                         for (nd, i), sp in other.items()), key=lambda r: (r["node"], -r["n"]))
     overflow = store.q("SELECT COALESCE(SUM(overflow),0) n FROM traffic_parts WHERE t >= ? AND part = 0", (h0,))[0]["n"]
     return {"hours": hours, "hour0": h0, "span_s": span, "min_span_s": MIN_RATE_SPAN, "overflow": overflow,
             "dms": by_src(2), "reqs": by_src(0), "resps": by_src(1), "channels": chans,
