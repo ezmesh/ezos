@@ -3071,11 +3071,17 @@ has no `+` metadata, plus `-dirty`: the home node on the OLED for 15 s
 after boot, in `status`, the UART and admin `version` command; the
 T-Deck Home node screen compares it with its own.
 
-Signal-test responder (`companion.cpp`): the node answers
-`services/signal_test` pings (DM `sigt/v1` link and zero-hop REQ CUSTOM
-`SIGT` frame) from admins and contacts in the mailbox bitmap, once per 3 s per
-peer, adding how it heard the ping: `&r=<rssi>&s=<snr x10>&h=<hops>` on
-the DM link, `;<rssi>;<snr x10>;<hops>` after the nonce in the frame.
+Signal-test responder (`companion.cpp`, policy and body in
+`src/home/sigt_proto.h`, host test `test_sigt_proto.cpp`): the node
+answers `services/signal_test` pings (DM `sigt/v1` link and REQ CUSTOM
+`SIGT` frame) adding how it heard the ping: `&r=<rssi>&s=<snr x10>&h=<hops>`
+on the DM link, `;<rssi>;<snr x10>;<hops>` after the nonce in the frame.
+DM and zero-hop pings: admins and contacts in the mailbox bitmap, once per
+3 s per peer, frame reply zero-hop. A frame ping that arrives FLOOD (flood
+mode): admin keys only, once per 10 s per peer, reply sent FLOOD (node
+default scope, never along a learned route, no PATH return) after 2.5 s,
+with `;<path>` appended (hop hashes the ping took, `util/hop_path` text
+form, cut to whole hops).
 
 LAN link (phase 5, `src/home/lan_link.cpp`): home nodes sharing a secret
 (`link <secret>` on the UART) bridge packets over UDP 5001, found via
