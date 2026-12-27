@@ -185,3 +185,7 @@ button.link.acc { color: var(--accent); }
 #hs-changes { contain: inline-size; }
 .chg-report details summary { cursor: pointer; }
 button.link.red { color: var(--red); }
+@media (max-width: 760px) {
+  /* Four report columns fit a phone at the small size. */
+  #hs-changes .grid-t, #hs-changes .kv { font-size: var(--fs-s); line-height: 16px; }
+}
