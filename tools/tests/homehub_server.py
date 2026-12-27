@@ -507,6 +507,52 @@ class HubTest(unittest.TestCase):
         r = st.q("SELECT t FROM home_stats WHERE up=10")[0]
         self.assertLess(abs(r["t"] - time.time()), 60)
 
+    def test_battery_ingest_and_status(self):
+        st = homehub.Store(os.path.join(self.tmp.name, "batt.db"))
+        now = int(time.time()) // 3600 * 3600
+        # Two hours discharging, 1 % per 30 minutes: 2 %/h.
+        evs = [stats_event(up=300 * (i + 1), ts=now - 7200 + 300 * i, seq=i + 1, boot=2,
+                           batt_mv=3900 - i * 3, batt_pct=70 - i // 6, batt_chg="discharging")
+               for i in range(24)]
+        self.assertEqual(st.ingest("home-a", evs), (24, 0, 0))
+        b = homehub.battery_status(st, "home-a", 20, now=now)
+        self.assertEqual((b["mv"], b["pct"], b["charge"], b["low"]), (3831, 67, "discharging", False))
+        self.assertLess(b["slope_pct_h"], -1.5)
+        self.assertGreater(b["tte_h"], 25)
+        self.assertLess(b["tte_h"], 45)
+        h = st.q("SELECT batt_n, batt_sum, batt_min FROM home_hourly ORDER BY hour")
+        self.assertEqual(sum(r["batt_n"] for r in h), 24)
+        self.assertEqual(min(r["batt_min"] for r in h), 3831)
+        # Low threshold, and no time to empty while charging.
+        st.ingest("home-a", [stats_event(up=99999, ts=now + 300, batt_mv=3700, batt_pct=12, batt_chg="charging")])
+        b = homehub.battery_status(st, "home-a", 20, now=now + 300)
+        self.assertTrue(b["low"])
+        self.assertIsNone(b["tte_h"])
+        # Out-of-range readings are dropped, the interval kept.
+        st.ingest("home-a", [stats_event(up=100000, batt_mv=9000, batt_pct=50)])
+        self.assertIsNone(st.q("SELECT batt_mv FROM home_stats WHERE up=100000")[0]["batt_mv"])
+        # A node without readings has no battery.
+        self.assertIsNone(homehub.battery_status(st, "home-b", 20))
+        # stats_home carries the series.
+        rows = homehub.stats_home(st, "home-a", 6, now=now + 300)["rows"]
+        self.assertTrue(any(r["batt_mv"] for r in rows))
+
+    def test_migrate_v5_adds_battery_columns(self):
+        import sqlite3
+        path = os.path.join(self.tmp.name, "v5.db")
+        db = sqlite3.connect(path)
+        db.executescript(homehub.SCHEMA)
+        db.execute("INSERT INTO events (eid,type,text,received) VALUES ('c0ffee01','chan','kept',1)")
+        db.execute("PRAGMA user_version=5")
+        db.commit()
+        db.close()
+        st = homehub.Store(path)
+        self.assertTrue(st.backup_path and os.path.exists(st.backup_path))
+        cols = {r["name"] for r in st.q("PRAGMA table_info(home_stats)")}
+        self.assertTrue({"batt_mv", "batt_pct", "batt_chg"} <= cols)
+        st.ingest("home-a", [stats_event(up=1, batt_mv=4000, batt_pct=80, batt_chg="full")])
+        self.assertEqual(st.q("SELECT batt_chg FROM home_stats")[0]["batt_chg"], "full")
+
     def test_stats_catchup(self):
         # A stats event the push missed comes back through GET /events.
         import sqlite3  # noqa: F401

@@ -41,6 +41,8 @@ main { display: flex; flex-direction: column; min-height: 0; padding: 8px; }
 .tabs { display: flex; gap: 4px; margin-bottom: 8px; flex-wrap: wrap; }
 .tab { background: none; color: var(--muted); border: 5px solid transparent; padding: 0 6px; cursor: pointer; display: flex; gap: 6px; align-items: center; }
 .tab[aria-selected=true] { color: var(--accent-ink); border-image: url(/box.svg?f=ACCENT&r=2) 5 fill / 5px stretch; }
+.tab.warn { color: var(--red); }
+.tab.warn::after { content: "!"; font-weight: bold; }
 .section { color: var(--accent); margin: 10px 4px 4px; }
 .row { display: block; width: 100%; text-align: left; background: none; color: var(--text);
   border: 5px solid transparent; padding: 2px 6px; cursor: pointer; }
