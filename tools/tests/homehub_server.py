@@ -6,7 +6,8 @@ message queries, relaying node send API errors, and heard-node tracking
 diff query, migrating a schema-1 database), and statistics (stats event
 ingest, dedupe and hourly rollup, catch-up of missed intervals, node
 chattiness, signal margin over the noise floor, the Stats API,
-retention and backfill when migrating a schema-2 database).
+retention and backfill when migrating a schema-2 database), and Discord
+alerts against a mock webhook (cooldown, resolve, rate limit, 429).
 
 Run: python3 tools/tests/homehub_server.py
 """
@@ -983,6 +984,195 @@ class HubTest(unittest.TestCase):
         self.assertEqual(self.ui("POST", "/api/spam_names/remove", {"kind": "text", "rule": "FR*COINS"})[0], 200)
         _, rows = self.ui("GET", "/api/messages?channel=%23txt")
         self.assertIn("0000b006", [x["eid"] for x in rows])
+
+
+class FakeDiscord(BaseHTTPRequestHandler):
+    """Stands in for a Discord webhook: records bodies, can answer 429."""
+    posts = []
+    replies = []          # queued (code, body) answers; empty = 204
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        FakeDiscord.posts.append(json.loads(self.rfile.read(n)))
+        code, body = FakeDiscord.replies.pop(0) if FakeDiscord.replies else (204, None)
+        data = json.dumps(body).encode() if body is not None else b""
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+class AlertTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.dsrv = ThreadingHTTPServer(("127.0.0.1", 0), FakeDiscord)
+        threading.Thread(target=self.dsrv.serve_forever, daemon=True).start()
+        FakeDiscord.posts, FakeDiscord.replies = [], []
+        ini = os.path.join(d, "hub.ini")
+        with open(ini, "w") as f:
+            f.write("[server]\ndb=hub.db\nsecrets_dir=sec\nbase_url=http://hub.lan:8080/\nmy_names=Base Camp\n"
+                    "spam_names=Spammer#\n[alerts]\nmax_posts=5\nwindow_minutes=10\n"
+                    "[node:home-a]\nidentities=bot\n")
+        homehub.cmd_init(ini, type("A", (), {"rotate_ui": False})())
+        self.cfg = homehub.Config(ini)
+        self.store = homehub.Store(self.cfg.db)
+        self.al = homehub.Alerter(self.cfg, self.store)
+        self.al.disk_usage = lambda p: type("U", (), {"total": 100, "free": 90})()
+        self.url = "http://127.0.0.1:%d/api/webhooks/1/x" % self.dsrv.server_address[1]
+        self.now = int(time.time())
+
+    def tearDown(self):
+        self.dsrv.shutdown()
+        self.tmp.cleanup()
+
+    def hook(self):
+        homehub.write_secret(os.path.join(self.cfg.secrets, "discord_webhook"), self.url)
+
+    def titles(self):
+        return [p["embeds"][0]["title"] for p in FakeDiscord.posts]
+
+    def test_no_webhook_and_secret_not_exposed(self):
+        self.assertEqual(self.al.send_test()[0], "no_webhook")
+        self.hook()
+        self.assertEqual(self.al.send_test()[0], "sent")
+        ov = json.dumps(self.al.overview())
+        self.assertTrue(self.al.overview()["webhook"])
+        self.assertNotIn("/api/webhooks/", ov)
+        p = FakeDiscord.posts[0]
+        self.assertEqual(p["allowed_mentions"], {"parse": []})
+        self.assertEqual(p["embeds"][0]["color"], 0x7FE3C4)
+        self.assertEqual(p["embeds"][0]["url"], "http://hub.lan:8080/")
+
+    def test_condition_fire_resolve_cooldown(self):
+        self.hook()
+        now = self.now
+        self.al.cond("offline", "home-a", True, "home-a offline", resolved_title="back", now=now)
+        self.al.cond("offline", "home-a", True, "home-a offline", resolved_title="back", now=now + 60)
+        self.assertEqual(self.titles(), ["home-a offline"])          # no repeat while active
+        self.al.cond("offline", "home-a", False, "", resolved_title="home-a back online", now=now + 120)
+        self.assertEqual(self.titles()[-1], "Resolved: home-a back online")
+        # Comes back within the 30 min cooldown: held back, not sent.
+        self.al.cond("offline", "home-a", True, "home-a offline", resolved_title="back", now=now + 180)
+        self.assertEqual(len(FakeDiscord.posts), 2)
+        # Clears again while held back: no resolve for an unsent alert.
+        self.al.cond("offline", "home-a", False, "", resolved_title="back", now=now + 240)
+        self.assertEqual(len(FakeDiscord.posts), 2)
+        # After the cooldown it fires again.
+        self.al.cond("offline", "home-a", True, "home-a offline", resolved_title="back", now=now + 240 + 1900)
+        self.assertEqual(len(FakeDiscord.posts), 3)
+
+    def test_offline_from_node_stats(self):
+        self.hook()
+        self.store.q("INSERT INTO node_stats (node, last_post) VALUES ('home-a', ?)", (self.now - 3600,))
+        self.al.evaluate(self.now)
+        self.assertIn("home-a offline", self.titles())
+        self.store.q("UPDATE node_stats SET last_post=?", (self.now + 50,))
+        self.al.evaluate(self.now + 60)
+        self.assertIn("Resolved: home-a back online", self.titles())
+
+    def test_rate_limit_and_429(self):
+        self.hook()
+        for i in range(7):
+            self.al.event("reboot", "n%d" % i, "reboot %d" % i, now=self.now)
+        self.assertEqual(len(FakeDiscord.posts), 5)                  # max_posts=5
+        log = self.store.q("SELECT status FROM alert_log ORDER BY id")
+        self.assertEqual([r["status"] for r in log][-2:], ["ratelimited", "ratelimited"])
+        # Discord 429 with a short retry_after: retried once and sent.
+        al = homehub.Alerter(self.cfg, self.store)
+        FakeDiscord.replies = [(429, {"retry_after": 0.2})]
+        self.assertEqual(al.event("reboot", "x", "x", now=self.now), "sent")
+        # A long retry_after blocks further sends until it passes.
+        FakeDiscord.replies = [(429, {"retry_after": 120})]
+        self.assertEqual(al.event("reboot", "y", "y", now=self.now), "ratelimited")
+        n = len(FakeDiscord.posts)
+        self.assertEqual(al.event("reboot", "z", "z", now=self.now), "ratelimited")
+        self.assertEqual(len(FakeDiscord.posts), n)
+
+    def test_quiet_hours_defer_condition(self):
+        self.hook()
+        lt = time.localtime(self.now)
+        start = "%02d:%02d" % (lt.tm_hour, lt.tm_min)
+        end = time.strftime("%H:%M", time.localtime(self.now + 600))
+        self.al.update_settings({"global": {"quiet_start": start, "quiet_end": end}})
+        self.al.cond("disk", "hub", True, "disk low", now=self.now)
+        self.assertEqual(FakeDiscord.posts, [])
+        self.al.cond("disk", "hub", True, "disk low", now=self.now + 700)   # still true after quiet hours
+        self.assertEqual(self.titles(), ["disk low"])
+
+    def test_settings_validation(self):
+        with self.assertRaises(ValueError):
+            self.al.update_settings({"types": {"busy": {"params": {"pct": 500}}}})
+        with self.assertRaises(ValueError):
+            self.al.update_settings({"types": {"nope": {}}})
+        with self.assertRaises(ValueError):
+            self.al.update_settings({"global": {"quiet_start": "25:00"}})
+        s = self.al.update_settings({"types": {"busy": {"enabled": False, "params": {"pct": 40}}}})
+        self.assertEqual((s["types"]["busy"]["enabled"], s["types"]["busy"]["params"]["pct"]), (False, 40))
+        self.assertFalse(s["types"]["spam"]["enabled"])
+        self.assertEqual(s["types"]["spam"]["params"]["count"], 30)
+
+    def test_spam_wave_calm(self):
+        self.hook()
+        self.al.update_settings({"types": {"spam": {"enabled": True}}})
+        rows = [event(id="%08x" % (0x5000 + i), text="buy", **{"from": "Spammer%d" % i}) for i in range(31)]
+        self.store.ingest("home-a", rows)
+        self.al.evaluate(self.now)
+        self.assertEqual(len([t for t in self.titles() if t.startswith("Spam wave")]), 1)
+        self.assertIn("Spammer#", FakeDiscord.posts[-1]["embeds"][0]["fields"][0]["value"])
+        # Clears: no resolved message for this type; a new wave the same
+        # day is not sent again.
+        self.al.evaluate(self.now + 700)
+        self.store.ingest("home-a", [event(id="%08x" % (0x6000 + i), text="buy", **{"from": "Spammer%d" % i})
+                                     for i in range(31)])
+        self.store.q("UPDATE events SET received=? WHERE eid LIKE '00006%'", (self.now + 7 * 3600,))
+        self.al.evaluate(self.now + 7 * 3600 + 60)
+        self.assertEqual(len([t for t in self.titles() if "Spam" in t]), 1)
+        self.assertEqual(self.store.q("SELECT status FROM alert_log WHERE type='spam' ORDER BY id DESC")[0]["status"],
+                         "cooldown")
+
+    def test_mention_and_dm_without_text(self):
+        self.hook()
+        self.al.update_settings({"types": {"mention": {"enabled": True}}})
+        self.al.evaluate(self.now)                                   # sets the high-water mark
+        self.store.ingest("home-a", [event(id="0000c001", text="hi @[Base Camp] secret"),
+                                     event(id="0000c002", text="nothing"),
+                                     event(id="0000c003", type="dm", to="bot", from_key="ab" * 32, text="psst")])
+        self.al.evaluate(self.now + 1)
+        self.assertEqual(self.titles(), ["Mention in #t by bob", "DM to bot from bob"])
+        body = json.dumps(FakeDiscord.posts)
+        self.assertNotIn("secret", body)
+        self.assertNotIn("psst", body)
+        self.assertNotIn("ab" * 32, body)
+
+    def test_reboot_and_firmware(self):
+        self.hook()
+        poll = type("P", (), {"results": {"home-a": {"code": 200, "at": self.now, "body": {"boot": 5, "fw": "v1"}}}})()
+        self.al.poller = poll
+        self.al.evaluate(self.now)
+        self.assertEqual(FakeDiscord.posts, [])                      # first sight: nothing
+        poll.results["home-a"]["body"] = {"boot": 6, "fw": "v1"}
+        self.al.evaluate(self.now + 60)
+        self.assertEqual(self.titles(), ["home-a rebooted"])
+        poll.results["home-a"]["body"] = {"boot": 7, "fw": "v2"}
+        self.al.evaluate(self.now + 120)
+        self.assertEqual(self.titles()[-1], "home-a updated to v2")
+
+    def test_battery_and_disk(self):
+        self.hook()
+        self.store.ingest("home-a", [stats_event(up=300, ts=self.now - 600, batt_mv=3700, batt_pct=50, batt_chg="charging"),
+                                     stats_event(up=600, ts=self.now - 300, batt_mv=3500, batt_pct=8, batt_chg="discharging")])
+        self.al.disk_usage = lambda p: type("U", (), {"total": 100, "free": 5})()
+        self.al.evaluate(self.now)
+        t = self.titles()
+        self.assertIn("home-a battery low: 8%", t)
+        self.assertIn("home-a battery critical: 8%", t)
+        self.assertIn("home-a is on battery (external power lost)", t)
+        self.assertIn("Hub disk space low: 5% free", t)
 
 
 if __name__ == "__main__":
