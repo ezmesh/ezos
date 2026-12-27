@@ -347,6 +347,8 @@ function HomeNode:_build_list(state, c)
             local sub = (n.ip or "mesh only") .. " | " .. role_text(n)
             if st and st.rx then
                 sub = sub .. " | mbox " .. (st.mbox or "?") .. " | link " .. (st.link or "?")
+                local b = hn.battery(n)
+                if b then sub = sub .. " | batt " .. b.pct .. "%" end
             elseif n.status_error then
                 sub = sub .. " | " .. n.status_error
             end
@@ -385,6 +387,14 @@ function HomeNode:_build_node(state, c, node)
     if st.rx then
         c[#c + 1] = note(string.format("rx %s  tx %s  nodes %s  rssi %s  link %s  wifi %s",
             st.rx, st.tx or "?", st.nodes or "?", st.rssi or "?", st.link or "?", st.wifi or "?"))
+    end
+    local b = hn.battery(node)
+    if b then
+        local chg = b.charge == "unknown" and "" or (" | " .. b.charge)
+        c[#c + 1] = ui.setting_status(string.format("Battery %d%% (%s mV)%s", b.pct,
+            b.mv and tostring(b.mv) or "?", chg), b.pct <= (tonumber(ez.storage.get_pref("hn_batt_low", 20)) or 20) and "RED" or "TEXT")
+    elseif st.batt == "none" then
+        c[#c + 1] = note("Battery: no reading")
     end
     if st.fw then
         local own = hn.own_version()

@@ -682,7 +682,17 @@ local function refresh_one(n, cb)
                     end
                     changed()
                 end
-                M.update_status(function() if cb then cb(status, body) end end, n)
+                -- Battery: its own request, since the status text is cut
+                -- short over the mesh. Older firmware answers with an error.
+                send_request("batt", function(bst, bbody)
+                    if n.status and bst == M.ST_OK then
+                        local b = M.parse_kv(ascii(bbody))
+                        n.status.batt, n.status.bpct, n.status.bchg = b.batt, b.bpct, b.bchg
+                        M.check_battery(n)
+                        changed()
+                    end
+                    M.update_status(function() if cb then cb(status, body) end end, n)
+                end, n, false)
             end, n, false)
             return
         end
@@ -690,6 +700,40 @@ local function refresh_one(n, cb)
         changed()
         if cb then cb(status, body) end
     end, n, false)
+end
+
+-- Low-battery notification: once per node when its battery falls to the
+-- threshold (pref hn_batt_low, default 20 %), again only after it rose
+-- 5 points above it. In memory only, so a reboot may repeat it once.
+local batt_warned = {}
+
+--- Battery of a node's last status as { mv, pct, charge } or nil.
+--- @function battery(n)
+function M.battery(n)
+    local st = n and n.status
+    local pct = st and tonumber(st.bpct)
+    if not pct then return nil end
+    return { mv = tonumber((st.batt or ""):match("^(%d+)")), pct = pct, charge = st.bchg or "unknown" }
+end
+
+--- Posts a notification when `n`'s battery is at or below the threshold.
+--- @function check_battery(n)
+function M.check_battery(n)
+    local b = M.battery(n)
+    if not b then return end
+    local low = tonumber(ez.storage.get_pref("hn_batt_low", 20)) or 20
+    local key = n.pub_hex or "?"
+    if b.pct <= low and b.charge ~= "charging" and b.charge ~= "full" then
+        if batt_warned[key] then return end
+        batt_warned[key] = true
+        local ok, notif = pcall(require, "services.notifications")
+        if ok and notif and notif.post then
+            notif.post({ source = "system", title = "Home node battery low",
+                body = string.format("%s: %d%%", n.name ~= "" and n.name or key:sub(1, 8), b.pct) })
+        end
+    elseif b.pct >= low + 5 then
+        batt_warned[key] = nil
+    end
 end
 
 --- Ask `target` for its firmware update state (`update` admin command)
