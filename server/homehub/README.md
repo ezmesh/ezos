@@ -133,6 +133,17 @@ a focused chart + / - zoom, the arrow keys pan and 0 resets. All charts
 of the page share one window. Windows up to 3 days use the 5-minute entries, up to 30 days
 hourly sums, longer ones daily sums.
 
+The Radio section also has three received-signal charts, built from the
+packets each home node heard directly (0 hops, not bridged over the
+LAN): ADVERT observations and message sightings. **Received SNR** and
+**Received RSSI** draw the median per home node with the 10th to 90th
+percentile as a lighter band; **Margin over noise** is the median of
+RSSI minus the noise floor the same home node reported for the same
+bucket. Buckets are 5 minutes for a 24-hour window, hourly up to 30
+days and daily beyond. Hovering a point shows the sample count; a
+bucket with fewer than 3 samples is drawn dotted and has no band. These
+charts use a linear axis only.
+
 ### Homes or Stats
 
 - **Homes**: the health of your own home nodes: are they up, what
