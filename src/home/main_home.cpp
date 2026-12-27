@@ -17,6 +17,7 @@
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
 #include "admin.h"
+#include "battery.h"
 #include "companion.h"
 #include "home_config.h"
 #include "home_ota.h"
@@ -181,11 +182,20 @@ void drawStatus() {
     }
 
     const char* pairTag = homeadmin::pairWindowOpen() ? " PAIR" : homeadmin::paired() ? "" : " new";
+    // Battery: percent, "+" while charging, "B--" without a reading.
+    char batt[12];
+    if (battery::valid()) {
+        homebatt::Charge ch = battery::charge();
+        snprintf(batt, sizeof(batt), "B%d%%%s", battery::percent(),
+                 ch == homebatt::Charge::kCharging ? "+" : ch == homebatt::Charge::kFull ? "=" : "");
+    } else {
+        snprintf(batt, sizeof(batt), "B--");
+    }
     if (lanlink::enabled()) {
         size_t peers = lanlink::livePeers();
-        snprintf(line, sizeof(line), "L%u M%u%s", (unsigned)peers, (unsigned)mailbox::count(), pairTag);
+        snprintf(line, sizeof(line), "L%u M%u %s%s", (unsigned)peers, (unsigned)mailbox::count(), batt, pairTag);
     } else {
-        snprintf(line, sizeof(line), "Link off M%u%s", (unsigned)mailbox::count(), pairTag);
+        snprintf(line, sizeof(line), "Link off M%u %s%s", (unsigned)mailbox::count(), batt, pairTag);
     }
     oled.drawStr(0, 64, line);
 
@@ -228,6 +238,7 @@ void setup() {
     delay(50);
     oled.begin();
     drawStatus();
+    battery::begin();
 
     // The SX1262 has its own SPI bus on the Heltec V3; Radio uses the
     // default SPI instance, so route it to the LoRa pins first.
@@ -281,6 +292,7 @@ void loop() {
 
     homecfg::loop();
     homeota::loop();
+    battery::loop();
     if (mesh) {
         companion::loop();
         lanlink::loop();
