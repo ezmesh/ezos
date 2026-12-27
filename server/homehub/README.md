@@ -147,6 +147,46 @@ Both follow the header filter.
 
 ![Homes tab, one home node selected](docs/homes-noise.png)
 
+### Antenna and placement changes
+
+The **Changes** section of the Homes tab is for judging an antenna or
+placement change on one home node. Record what changed ("home-b: new
+868 MHz dipole, moved out of corner"), for which home node and when
+(now, or a time you pick); edit or delete it later. Each change shows
+as a dashed vertical line in that home node's colour on the noise
+floor, packets received and battery charts, and on the signal charts of
+a heard node (Heard nodes, pick a node).
+
+Pick a change to see its report: a window before the change against the
+same span after it (6 hours, 24 hours, 3 days or 7 days; 24 hours by
+default). Until the after window is full the report says "collecting: X
+h of 24 h" and compares what there is. It lists, for the changed home
+node:
+
+- the noise floor, median of the 5-minute averages before and after;
+- signal: for every mesh node it heard directly (0 hops, not over the
+  LAN link) in both windows, the median RSSI and SNR before and after.
+  The summary is the median of these per-node changes, so a different
+  mix of traffic in the two windows does not skew it. The per-node rows
+  are under "Per node";
+- a control: the same per-node comparison at the other home nodes over
+  the same windows. If the whole mesh got louder or quieter (weather,
+  a repeater changed), the control moves too; "Relative" is the change
+  minus the control;
+- nodes heard directly before and after, with the ones gained and lost;
+- packets received per hour and unique packets per hour (from traffic
+  events).
+
+It says "low confidence" with fewer than 5 nodes heard directly in both
+windows or fewer than 20 direct observations in a window. The data it
+reads is pruned: heard-node observations after `node_history_days` (30),
+5-minute stats after `stats_raw_days` (30, then hourly noise figures are
+used) and traffic after `traffic_days` (14), so a report for an older
+change loses its signal and unique-packet lines. Changes are stored in the
+`changes` table (schema 8).
+
+![Changes report](docs/homes-changes.png)
+
 ## Heard nodes
 
 ![Heard nodes](docs/mesh-nodes.png)
