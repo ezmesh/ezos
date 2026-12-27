@@ -512,6 +512,7 @@ function composer(sel) {
 // a total line where adding up makes sense. Mesh-wide traffic, nodes
 // and chattiness stay on the Stats tab.
 const HOME_SECTIONS = [["hs-status", "Status", "online, firmware, battery, link"],
+  ["hs-changes", "Changes", "antenna changes, before / after"],
   ["hs-radio", "Radio", "noise floor, duty cycle, rx airtime"],
   ["hs-traffic", "Traffic", "rx / tx, unique packets, packet types"],
   ["hs-relay", "Relays", "relayed, duplicates, LAN link"],
@@ -530,7 +531,8 @@ function homesRedirect(node) {
 async function renderHomes(main) {
   $("title").textContent = "Home nodes";
   const days = S.homeDays || 3;
-  const [ov, j] = await Promise.all([api("/api/homes"), api("/api/homes/stats?days=" + days)]);
+  const [ov, j, chg] = await Promise.all([api("/api/homes"), api("/api/homes/stats?days=" + days),
+    api("/api/changes").catch(() => ({ changes: [], windows: [] }))]);
   const pick = el("select", { "aria-label": "Window", onchange: (e) => { S.homeDays = +e.target.value; renderMain(); } },
     HOME_WINDOWS.map(([d, l]) => el("option", { value: d, selected: days === d }, l)));
   const lim = j.limit && j.limit.duty_pct;
@@ -548,6 +550,8 @@ async function renderHomes(main) {
   const has = (key) => names.some((n) => j.per_home[n][key].some((v) => v !== null));
   const none = (t) => el("div", { class: "empty small" }, t);
   const ch = (o) => chart(Object.assign({ xfmt: xf, step: j.step, x0: j.x[0], x1: j.x[j.x.length - 1] }, o));
+  // Recorded changes as vertical lines on the noise, packet and battery charts.
+  const marks = changeLines(chg.changes.filter((c) => names.includes(c.home)));
 
   // Status: the only per-home element, one table row each.
   const st = el("tbody");
@@ -572,13 +576,14 @@ async function renderHomes(main) {
   body.append(sec("hs-status", "STATUS", ov.length
     ? el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("Home", "State", "Firmware", "Last start", "Battery", "Link 1 h", "Mailbox", "Alerts")), st))
     : none("No nodes in homehub.ini.")));
+  body.append(sec("hs-changes", "CHANGES (ANTENNA, PLACEMENT)", changesPanel(chg, ov.map((h) => h.name))));
 
   if (!has("rx") && !has("noise_avg")) body.append(el("div", { class: "empty" }, "No stats in this window. On a home node: log stats on (sent every 5 minutes)."));
 
   // Radio.
   const maxDuty = Math.max(0, ...names.flatMap((n) => j.per_home[n].duty.map((v) => v || 0)));
   body.append(sec("hs-radio", "NOISE FLOOR (dBm, AVERAGE)", leg(),
-    has("noise_avg") ? ch({ label: "Noise floor per home node", series: per("noise_avg") }) : none("No noise samples in this window."),
+    has("noise_avg") ? ch({ label: "Noise floor per home node", vlines: marks, series: per("noise_avg") }) : none("No noise samples in this window."),
     el("div", { class: "meta" }, "RSSI of the empty channel, sampled once a second while the radio listens. Hover a point for the value.")));
   body.append(panel("DUTY CYCLE (TX AIRTIME)", leg(lim && lim <= maxDuty * 3 ? [[`EU limit ${lim}%`, cssVar("--red")]] : []),
     has("duty") ? ch({ label: "Duty cycle per home node", ymin: 0, yfmt: (v) => v.toFixed(2) + "%",
@@ -589,7 +594,7 @@ async function renderHomes(main) {
 
   // Traffic.
   body.append(sec("hs-traffic", "PACKETS RECEIVED", leg(many ? [["total (sum)", cssVar("--text")]] : []),
-    has("rx") ? ch({ label: "Packets received", ymin: 0, series: per("rx").concat(many ? [tot("rx", "total")] : []) }) : none("No stats."),
+    has("rx") ? ch({ label: "Packets received", ymin: 0, vlines: marks, series: per("rx").concat(many ? [tot("rx", "total")] : []) }) : none("No stats."),
     el("div", { class: "meta" }, "The total adds the homes up, so a packet two homes heard counts twice; see unique packets below.")));
   body.append(panel("PACKETS SENT", leg(),
     has("tx") ? ch({ label: "Packets sent", ymin: 0, series: per("tx") }) : none("No stats.")));
@@ -625,9 +630,9 @@ async function renderHomes(main) {
 
   // Battery.
   body.append(sec("hs-battery", "BATTERY (%)", leg(),
-    has("batt_pct") ? ch({ label: "Battery percent", ymin: 0, ymax: 100, series: per("batt_pct") }) : none("No battery readings in this window.")));
+    has("batt_pct") ? ch({ label: "Battery percent", ymin: 0, ymax: 100, vlines: marks, series: per("batt_pct") }) : none("No battery readings in this window.")));
   body.append(panel("BATTERY (mV)", leg(),
-    has("batt_mv") ? ch({ label: "Battery voltage", series: per("batt_mv") }) : none("No battery readings in this window.")));
+    has("batt_mv") ? ch({ label: "Battery voltage", vlines: marks, series: per("batt_mv") }) : none("No battery readings in this window.")));
 
   // Alerts and mailbox.
   const cnt = (o) => names.map((n) => ({ name: n, color: col(n), kind: "bar", pts: j.x.map((x, i) => [x, o[n][i]]) }));
@@ -644,6 +649,123 @@ async function renderHomes(main) {
   const want = S.homeScroll; S.homeScroll = null;
   if (want) requestAnimationFrame(() => { const t = document.getElementById(want); if (t) t.scrollIntoView(); });
 }
+
+// ------------------------------------------------- antenna / placement changes
+// A change the user recorded for one home node; the report compares a
+// window before it with the same span after (change_report in homehub.py).
+const CHANGE_WINDOWS = [[6, "6 hours"], [24, "24 hours"], [72, "3 days"], [168, "7 days"]];
+
+function changeLines(list) {
+  return list.map((c) => ({ x: c.t, color: homeColor(c.home), label: `${c.home} ${when(c.t)}: ${c.text}` }));
+}
+
+// "2026-12-27T14:05" in local time, for <input type=datetime-local>.
+function localInput(t) {
+  const d = new Date(t * 1000), p = (v) => String(v).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const signed = (v, unit, nd = 1) => (v === null || v === undefined ? "-" : `${v > 0 ? "+" : ""}${(+v).toFixed(nd)}${unit ? " " + unit : ""}`);
+const num1 = (v, unit) => (v === null || v === undefined ? "-" : `${(+v).toFixed(1)}${unit ? " " + unit : ""}`);
+
+function changesPanel(chg, homes) {
+  const wrap = el("div", { class: "stack" });
+  const edit = S.changeEdit || null;
+  const home = el("select", { "aria-label": "Home node" }, homes.map((h) => el("option", { value: h, selected: edit ? edit.home === h : false }, h)));
+  const at = el("input", { type: "datetime-local", "aria-label": "When", value: localInput(edit ? edit.t : Date.now() / 1000) });
+  const text = el("input", { type: "text", maxlength: 200, class: "chg-text", "aria-label": "What changed",
+    placeholder: "new 868 MHz dipole, moved out of corner", value: edit ? edit.text : "" });
+  const err = el("div", { class: "err small" });
+  async function save() {
+    const t = Math.floor(new Date(at.value).getTime() / 1000);
+    if (!at.value || !isFinite(t)) { err.textContent = "Pick a time."; return; }
+    const body = { home: home.value, t, text: text.value };
+    if (edit) body.id = edit.id;
+    try { const r = await api("/api/changes/save", { method: "POST", body: JSON.stringify(body) }); S.changeSel = r.id; }
+    catch (e) { err.textContent = e.message; return; }
+    S.changeEdit = null; S.homeScroll = "hs-changes"; renderMain();
+  }
+  wrap.append(el("div", { class: "toolbar chg-form" }, home, at, text,
+    el("button", { class: "btn", onclick: save }, edit ? "Save" : "Add"),
+    edit ? el("button", { class: "ghost", onclick: () => { S.changeEdit = null; S.homeScroll = "hs-changes"; renderMain(); } }, "Cancel") : null,
+    el("button", { class: "ghost", title: "Set the time to now", onclick: () => { at.value = localInput(Date.now() / 1000); } }, "Now")), err,
+  el("div", { class: "meta" }, "Record an antenna or placement change on a home node. The report compares the data before and after it."));
+
+  const list = chg.changes;
+  if (!list.length) { wrap.append(el("div", { class: "empty small" }, "No changes recorded for these homes.")); return wrap; }
+  if (!list.some((c) => c.id === S.changeSel)) S.changeSel = list[0].id;
+  const tb = el("tbody");
+  for (const c of list) {
+    const cur = c.id === S.changeSel;
+    tb.append(el("tr", { class: cur ? "chg-cur" : "" },
+      el("td", {}, when(c.t)), el("td", {}, swatch(homeColor(c.home)), " ", c.home), el("td", { class: "chg-desc" }, c.text),
+      el("td", { class: "chg-act" },
+        el("button", { class: "link acc", onclick: () => { S.changeSel = c.id; S.homeScroll = "hs-changes"; renderMain(); } }, cur ? "shown" : "report"), " ",
+        el("button", { class: "link", onclick: () => { S.changeEdit = c; S.homeScroll = "hs-changes"; renderMain(); } }, "edit"), " ",
+        el("button", { class: "link red", onclick: async () => {
+          if (!confirm(`Delete the change "${c.text}"?`)) return;
+          try { await api("/api/changes/delete", { method: "POST", body: JSON.stringify({ id: c.id }) }); } catch (e) { err.textContent = e.message; return; }
+          S.homeScroll = "hs-changes"; renderMain();
+        } }, "delete"))));
+  }
+  wrap.append(el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, ...["When", "Home", "Change", ""].map((x) => el("th", {}, x)))), tb)));
+  const slot = el("div", {}, el("div", { class: "meta" }, "Loading report..."));
+  wrap.append(slot);
+  changeReport(slot, S.changeSel);
+  return wrap;
+}
+
+async function changeReport(slot, id) {
+  const hours = S.changeHours || 24;
+  let r;
+  try { r = await api(`/api/changes/report?id=${id}&hours=${hours}`); }
+  catch (e) { slot.replaceChildren(el("div", { class: "err small" }, e.message)); return; }
+  const pick = el("select", { "aria-label": "Window", onchange: (e) => { S.changeHours = +e.target.value; changeReport(slot, id); } },
+    CHANGE_WINDOWS.map(([h, l]) => el("option", { value: h, selected: hours === h }, l)));
+  const c = r.change, s = r.signal, ctl = r.control, low = r.confidence === "low";
+  const row = (label, b, a, d, cls) => el("tr", {}, el("td", {}, label), el("td", {}, b), el("td", {}, a), el("td", { class: cls || "" }, d));
+  // Signal and noise: up is better for RSSI / SNR, worse for the noise floor.
+  const good = (v, up) => (v === null || v === undefined || Math.abs(v) < 1 ? "" : (v > 0) === up ? "acc" : "amber");
+  const nz = r.noise, pb = r.packets.before, pa = r.packets.after;
+  const ratio = (b, a) => (b && a ? signed((a / b - 1) * 100, "", 0) + "%" : "-");
+  const t = el("tbody",  {},
+    row(el("span", { title: `median of ${nz.samples_before} / ${nz.samples_after} samples` }, "Noise dBm"), num1(nz.before), num1(nz.after), signed(nz.delta), good(nz.delta, false)),
+    row(`RSSI dB (${s.pairs} pairs)`, "", "", signed(s.rssi_delta), good(s.rssi_delta, true)),
+    row(`SNR dB (${s.pairs} pairs)`, "", "", signed(s.snr_delta), good(s.snr_delta, true)),
+    row("Direct nodes", String(r.direct.before), String(r.direct.after), signed(r.direct.after - r.direct.before, "", 0)),
+    row("Packets / h", num1(pb.rx_per_h), num1(pa.rx_per_h), ratio(pb.rx_per_h, pa.rx_per_h)),
+    row("Unique / h", num1(pb.unique_per_h), num1(pa.unique_per_h), ratio(pb.unique_per_h, pa.unique_per_h)));
+  const card = el("div", { class: "card box2 stack chg-report" },
+    el("div", { class: "hc-head" }, swatch(homeColor(c.home)), el("span", {}, `${c.home}: ${c.text}`),
+      el("span", { class: low ? "badge off" : "badge" }, low ? "low confidence" : "ok")),
+    el("div", { class: "toolbar" }, el("span", { class: "meta" }, "Compare"), pick, el("span", { class: "meta" }, "before and after"),
+      el("span", { class: r.complete ? "meta" : "amber small" }, r.complete ? `complete (${when(c.t)})` : `collecting: ${Math.floor(r.collected_h)} h of ${hours} h`)),
+    el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, ...["", "Before", "After", "Change"].map((x) => el("th", {}, x)))), t)),
+    el("dl", { class: "kv" },
+      el("dt", {}, "Control"), el("dd", {}, ctl.pairs
+        ? `${signed(ctl.rssi_delta, "dB")} RSSI, ${signed(ctl.snr_delta, "dB")} SNR on ${ctl.pairs} pairs at ${ctl.homes.filter((h) => h.pairs).map((h) => h.home).join(", ")}`
+        : "none (no other home heard the same nodes in both windows)"),
+      el("dt", {}, "Relative"), el("dd", { class: good(r.relative.rssi_delta, true) }, r.relative.rssi_delta === null ? "-"
+        : `${signed(r.relative.rssi_delta, "dB")} RSSI, ${signed(r.relative.snr_delta, "dB", 1)} SNR beyond the control`),
+      el("dt", {}, "Gained"), el("dd", {}, r.direct.gained.length ? r.direct.gained.map(nodeName).join(", ") : "-"),
+      el("dt", {}, "Lost"), el("dd", {}, r.direct.lost.length ? r.direct.lost.map(nodeName).join(", ") : "-")),
+    r.notes.length ? el("div", { class: low ? "amber small" : "meta" }, r.notes.join("; ") + ".") : null);
+  if (s.nodes.length) {
+    const nb = el("tbody");
+    for (const n of s.nodes.slice().sort((a, b) => b.rssi_delta - a.rssi_delta))
+      nb.append(el("tr", {}, el("td", {}, nodeName(n)), el("td", {}, `${num1(n.rssi_before)} / ${num1(n.rssi_after)}`),
+        el("td", { class: good(n.rssi_delta, true) }, signed(n.rssi_delta)), el("td", {}, signed(n.snr_delta)),
+        el("td", { class: "meta" }, `${n.n_before}/${n.n_after}`)));
+    card.append(el("details", {}, el("summary", { class: "meta" }, `Per node (${s.nodes.length})`),
+      el("div", { class: "tscroll" }, el("table", { class: "grid-t" },
+        el("thead", {}, el("tr", {}, ...["Node", "RSSI before / after", "dRSSI", "dSNR", "obs"].map((x) => el("th", {}, x)))), nb))));
+  }
+  card.append(el("div", { class: "meta" }, "Signal compares each mesh node the home heard directly (0 hops, not over LAN) in both windows: "
+    + "the median of the per-node changes, so a different traffic mix does not skew it. The control is the same measurement at the other homes; "
+    + "if the whole mesh got louder or quieter it shows there."));
+  slot.replaceChildren(card);
+}
+const nodeName = (n) => n.name || n.key.slice(0, 8);
 
 // "76%, discharging, about 1d 4h left".
 function battShort(b) {
@@ -1115,7 +1237,7 @@ function mix(a, b, k) {
 
 // Plain SVG at a fixed viewBox width (chartW), scaled to the panel.
 // opts: { series: [{ name, color, kind: "line"|"bar"|"band", pts: [[x, y]] | [[x, lo, hi]] }],
-//   x0, x1, xfmt, yfmt, ymin, ymax, hlines: [{ y, label, color }], h, stacked }
+//   x0, x1, xfmt, yfmt, ymin, ymax, hlines: [{ y, label, color }], vlines: [{ x, label, color }], h, stacked }
 // Narrow screens get a narrower viewBox, so 12 px labels stay 12 px.
 const chartW = () => (window.innerWidth < 700 ? 360 : 640);
 
@@ -1191,6 +1313,13 @@ function chart(opts) {
     const y = Y(h.y);
     for (let x = L; x < W - R; x += 8) root.append(svg("rect", { x, y, width: 4, height: 2, fill: h.color }));
     root.append(svg("text", { x: W - R - 2, y: y - 4, "text-anchor": "end", class: "ctext", fill: h.color }, h.label));
+  }
+  // Dashed vertical markers (recorded changes); outside the x range = skipped.
+  for (const v of opts.vlines || []) {
+    if (v.x < x0 || v.x > x1) continue;
+    const x = X(v.x);
+    for (let y = T; y < H - B; y += 8) root.append(svg("rect", { x, y, width: 2, height: 4, fill: v.color }));
+    root.append(svg("rect", { x: x - 3, y: T, width: 8, height: H - B - T, fill: "transparent" }, tip(v.label)));
   }
   return root;
 }
@@ -1496,7 +1625,8 @@ function statsScope(body, j) {
 // over that home node's noise floor.
 async function signalPanel(key) {
   const days = S.sigDays || 7;
-  const j = await api(`/api/stats/node?key=${encodeURIComponent(key)}&days=${days}`);
+  const [j, chg] = await Promise.all([api(`/api/stats/node?key=${encodeURIComponent(key)}&days=${days}`),
+    api("/api/changes").catch(() => ({ changes: [] }))]);
   const pick = el("select", { "aria-label": "Window", onchange: (e) => { S.sigDays = +e.target.value; renderMain(); } },
     [1, 7, 30, 365].map((d) => el("option", { value: d, selected: days === d }, `${d} day${d > 1 ? "s" : ""}`)));
   const obs = Object.keys(j.observers).sort(), col = SERIES();
@@ -1514,9 +1644,9 @@ async function signalPanel(key) {
   });
   out.append(panel("RSSI AND NOISE FLOOR (dBm, HOURLY)",
     legend(obs.flatMap((o, i) => [[`${o} rssi`, homeColor(o)], [`${o} noise floor`, mix(homeColor(o), cssVar("--s1"), 0.55)]])),
-    chart({ label: "RSSI per home node", xfmt: xf, step: 3600, series: ser })));
+    chart({ label: "RSSI per home node", xfmt: xf, step: 3600, vlines: changeLines(chg.changes.filter((c) => obs.includes(c.home))), series: ser })));
   out.append(panel("SNR AND MARGIN OVER NOISE FLOOR (dB)", legend(obs.flatMap((o, i) => [[`${o} snr`, homeColor(o)], [`${o} margin`, mix(homeColor(o), cssVar("--text"), 0.5)]])),
-    chart({ label: "SNR and margin", xfmt: xf, step: 3600,
+    chart({ label: "SNR and margin", xfmt: xf, step: 3600, vlines: changeLines(chg.changes.filter((c) => obs.includes(c.home))),
       series: obs.flatMap((o, i) => [
         { name: `${o} snr`, color: homeColor(o), kind: "line", pts: j.observers[o].map((r) => [r.hour, r.snr]) },
         { name: `${o} margin`, color: mix(homeColor(o), cssVar("--text"), 0.5), kind: "line", pts: j.observers[o].map((r) => [r.hour, r.margin]) }]) }),

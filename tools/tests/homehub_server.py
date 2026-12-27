@@ -180,6 +180,31 @@ class HubTest(unittest.TestCase):
 
     # ------------------------------------------------------------------
 
+    def test_changes_crud(self):
+        self.login()
+        t = int(time.time()) - 3600
+        code, j = self.ui("POST", "/api/changes/save", {"home": "home-a", "t": t, "text": " new dipole\n moved "})
+        self.assertEqual(code, 200)
+        cid = j["id"]
+        self.assertEqual(j["text"], "new dipole moved")
+        self.assertEqual(self.ui("POST", "/api/changes/save", {"home": "nope", "t": t, "text": "x"})[0], 400)
+        self.assertEqual(self.ui("POST", "/api/changes/save", {"home": "home-a", "t": 5, "text": "x"})[0], 400)
+        self.assertEqual(self.ui("POST", "/api/changes/save", {"home": "home-a", "t": t, "text": " "})[0], 400)
+        self.assertEqual(self.ui("POST", "/api/changes/save", {"home": "home-a", "t": t, "text": "x"}, csrf=False)[0], 403)
+        code, j = self.ui("POST", "/api/changes/save", {"id": cid, "home": "home-b", "t": t, "text": "edited"})
+        self.assertEqual(code, 200)
+        code, j = self.ui("GET", "/api/changes")
+        row = [c for c in j["changes"] if c["id"] == cid][0]
+        self.assertEqual((row["home"], row["text"]), ("home-b", "edited"))
+        self.assertEqual(self.ui("GET", "/api/changes?homes=home-a")[1]["changes"], [])
+        code, r = self.ui("GET", "/api/changes/report?id=%d&hours=6" % cid)
+        self.assertEqual(code, 200)
+        self.assertEqual(r["hours"], 6)
+        self.assertEqual(r["confidence"], "low")
+        self.assertEqual(self.ui("POST", "/api/changes/delete", {"id": cid})[0], 200)
+        self.assertEqual(self.ui("POST", "/api/changes/delete", {"id": cid})[0], 404)
+        self.assertEqual(self.ui("GET", "/api/changes/report?id=%d" % cid)[0], 404)
+
     def test_log_auth(self):
         self.assertEqual(self.req("POST", "/log", [event()])[0], 401)
         self.assertEqual(self.req("POST", "/log", [event()], {"Authorization": "Bearer nope"})[0], 401)
@@ -1472,6 +1497,119 @@ class ThreeHomesTest(unittest.TestCase):
         self.assertIsNone(ov["home-b"]["fw"])          # older firmware: field absent
         self.assertEqual(homehub.alert_subject_home("home-a:fallback", ov), "home-a")
         self.assertIsNone(homehub.alert_subject_home("disk", ov))
+
+
+class ChangeReportTest(unittest.TestCase):
+    """Before / after report of an antenna change on home-a, with home-b
+    and home-c as the control, on synthetic node_obs and home_stats."""
+
+    T = 1760000000
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        ini = os.path.join(self.tmp.name, "hub.ini")
+        with open(ini, "w") as f:
+            f.write("[server]\nbind=127.0.0.1\nport=0\ndb=hub.db\nsecrets_dir=sec\n"
+                    "[node:home-a]\n[node:home-b]\n[node:home-c]\n")
+        homehub.cmd_init(ini, type("A", (), {"rotate_ui": False})())
+        self.cfg = homehub.Config(ini)
+        self.st = homehub.Store(self.cfg.db)
+        self.n = 0
+
+    def tearDown(self):
+        self.st.db.close()
+        self.tmp.cleanup()
+
+    def obs(self, observer, key, t, rssi, snr=None, hops=0, via_lan=0):
+        self.n += 1
+        self.st.db.execute("INSERT INTO node_obs (key, observer, adv_ts, rssi, snr, hops, via_lan, source, received)"
+                           " VALUES (?,?,?,?,?,?,?,?,?)",
+                           (key, observer, self.n, rssi, rssi / 10.0 if snr is None else snr, hops, via_lan,
+                            "push", t))
+
+    def heard(self, observer, key, base, shift, samples=6, hours=24):
+        """`samples` observations per window, before at `base` dBm and
+        after at base + shift."""
+        for i in range(samples):
+            off = (i + 1) * hours * 3600 // (samples + 1)
+            self.obs(observer, key, self.T - off, base + (i % 3) - 1)
+            self.obs(observer, key, self.T + off, base + shift + (i % 3) - 1)
+
+    def stats(self, node, t0, t1, noise, rx=60):
+        for t in range(t0 + 300, t1 + 1, 300):
+            self.st.db.execute("INSERT INTO home_stats (node, boot, up, t, dur, rx, noise_n, noise_avg, received)"
+                               " VALUES (?,?,?,?,?,?,?,?,?)", (node, 1, t, t, 300, rx, 100, noise, t))
+
+    def report(self, hours=24, now=None):
+        ch = {"id": 1, "home": "home-a", "t": self.T, "text": "dipole"}
+        return homehub.change_report(self.st, self.cfg, ch, hours, now=now or self.T + 2 * 86400)
+
+    def test_paired_deltas_and_control(self):
+        k = lambda i: ("%02x" % i) * 32
+        # Eight nodes home-a hears directly in both windows, each 6 dB
+        # stronger after; their levels differ so only pairing gives 6.
+        for i in range(8):
+            self.heard("home-a", k(i), -110 + 5 * i, 6)
+        # The mesh got 2 dB louder overall: the control homes see +2.
+        for i in range(4):
+            self.heard("home-b", k(i), -100, 2)
+            self.heard("home-c", k(i + 4), -95, 2)
+        # Lost / gained, and copies that must not count (relayed, LAN).
+        self.heard("home-a", k(40), -112, 0)
+        self.obs("home-a", k(41), self.T - 600, -100)
+        self.obs("home-a", k(42), self.T + 600, -101)
+        self.obs("home-a", k(43), self.T + 700, -50, hops=2)
+        self.obs("home-a", k(44), self.T + 800, -50, via_lan=1)
+        # A loud stranger only after the change: a pooled median would
+        # move, the paired one does not.
+        for i in range(30):
+            self.obs("home-a", k(45), self.T + 100 + i, -40)
+        self.stats("home-a", self.T - 86400, self.T, -117.0, rx=60)
+        self.stats("home-a", self.T, self.T + 86400, -114.5, rx=90)
+        r = self.report()
+        self.assertTrue(r["complete"])
+        s = r["signal"]
+        self.assertEqual(s["pairs"], 9)
+        self.assertEqual(s["rssi_delta"], 6)
+        self.assertEqual(r["control"]["pairs"], 8)
+        self.assertEqual(r["control"]["rssi_delta"], 2)
+        self.assertEqual(r["relative"]["rssi_delta"], 4)
+        self.assertEqual({h["home"]: h["pairs"] for h in r["control"]["homes"]}, {"home-b": 4, "home-c": 4})
+        self.assertEqual([g["key"] for g in r["direct"]["gained"]], [k(42), k(45)])
+        self.assertEqual([g["key"] for g in r["direct"]["lost"]], [k(41)])
+        self.assertEqual((r["direct"]["before"], r["direct"]["after"]), (10, 11))
+        self.assertEqual((r["noise"]["before"], r["noise"]["after"], r["noise"]["delta"]), (-117.0, -114.5, 2.5))
+        p = r["packets"]
+        self.assertEqual((p["before"]["rx_per_h"], p["after"]["rx_per_h"]), (720.0, 1080.0))
+        self.assertEqual(r["confidence"], "ok")
+
+    def test_insufficient_data(self):
+        k = lambda i: ("%02x" % i) * 32
+        self.heard("home-a", k(1), -100, 3, samples=2)
+        # Six hours after the change of a 24-hour window.
+        r = self.report(now=self.T + 6 * 3600)
+        self.assertFalse(r["complete"])
+        self.assertEqual(r["collected_h"], 6)
+        self.assertEqual(r["confidence"], "low")
+        self.assertIsNone(r["control"]["rssi_delta"])
+        self.assertIsNone(r["relative"]["rssi_delta"])
+        self.assertIsNone(r["noise"]["delta"])
+        self.assertTrue(any("collecting: 6 h of 24 h" in n for n in r["notes"]))
+        self.assertTrue(any("no control" in n for n in r["notes"]))
+        empty = homehub.change_report(self.st, self.cfg, {"id": 2, "home": "home-b", "t": self.T, "text": "x"},
+                                      6, now=self.T - 10)
+        self.assertEqual((empty["signal"]["pairs"], empty["collected_h"]), (0, 0))
+        self.assertIsNone(empty["packets"]["after"]["rx_per_h"])
+
+    def test_schema_upgrade_adds_changes(self):
+        self.st.db.execute("DROP TABLE changes")
+        self.st.db.execute("PRAGMA user_version=7")
+        self.st.db.close()
+        st = homehub.Store(self.cfg.db)
+        self.assertIsNotNone(st.backup_path)
+        self.assertTrue(os.path.exists(st.backup_path))
+        self.assertEqual(st.q("SELECT COUNT(*) n FROM changes")[0]["n"], 0)
+        self.st = st
 
 
 if __name__ == "__main__":
