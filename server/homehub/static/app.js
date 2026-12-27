@@ -234,13 +234,13 @@ async function buildList(list) {
     for (const n of j.nodes) list.append(rowBtn({ key: n.key }, n.name || n.key.slice(0, 12),
       `${ROLES[n.role] || "?"} | ${heardBy(n)} | best ${dbm(n.best_rssi)} | ${ago(n.last_seen)}`));
   } else if (S.view === "nodes") {
+    // Section links of the one combined page; the homes come from the
+    // header filter, not from this list.
     list.append(el("div", { class: "section" }, "HOME NODES"));
-    list.append(rowBtn({ homes: "overview" }, "Overview", "status of every home node"));
-    for (const n of S.nodes.filter((x) => homeShown(x.name))) {
-      const b = n.battery;
-      list.append(rowBtn({ node: n.name }, n.name,
-        (n.api ? "log + send API" : "log only") + (b ? ` | ${b.low ? "LOW " : ""}${b.pct}%` : "")));
-    }
+    for (const [id, label, meta] of HOME_SECTIONS) list.append(el("button", { class: "row",
+      onclick: () => { document.body.classList.remove("nav-open"); const t = document.getElementById(id);
+        if (t) t.scrollIntoView({ behavior: "smooth" }); else S.homeScroll = id; } },
+    label, el("span", { class: "meta" }, meta)));
   } else if (S.view === "stats") {
     await renderStatsList(list);
   } else if (S.view === "cov") {
@@ -348,7 +348,9 @@ async function renderMain() {
 
 async function buildMain(main) {
   const sel = S.sel;
-  if (S.view === "nodes") return sel && sel.node ? renderNodes(main, sel) : renderHomes(main);
+  if (S.view === "nodes" && sel && sel.node) homesRedirect(sel.node);
+  if (S.view === "stats" && sel && sel.stats === "home") homesRedirect(sel.node);
+  if (S.view === "nodes") return renderHomes(main);
   if (S.view === "mesh") return renderMesh(main, sel || { mesh: "all" });
   if (S.view === "stats") return renderStats(main, sel || { stats: "overview" });
   if (S.view === "settings") return renderAlerts(main);
@@ -504,36 +506,143 @@ function composer(sel) {
   return wrap;
 }
 
-// Homes tab: one status card per home node (filtered by the header chips),
-// each opening that node's detail page (renderNodes + its stats).
+// Homes tab: one combined page for the home nodes picked in the header
+// filter. A status table has one row per home; every chart draws one
+// series per home in its fixed colour (homeColor) on the same axes, plus
+// a total line where adding up makes sense. Mesh-wide traffic, nodes
+// and chattiness stay on the Stats tab.
+const HOME_SECTIONS = [["hs-status", "Status", "online, firmware, battery, link"],
+  ["hs-radio", "Radio", "noise floor, duty cycle, rx airtime"],
+  ["hs-traffic", "Traffic", "rx / tx, unique packets, packet types"],
+  ["hs-relay", "Relays", "relayed, duplicates, LAN link"],
+  ["hs-battery", "Battery", "percent and voltage"],
+  ["hs-alerts", "Alerts", "alerts and mailbox events"]];
+const HOME_WINDOWS = [[1, "24 hours"], [3, "3 days"], [7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"]];
+
+// Old per-home selections (Homes detail page, Stats > Noise floor) open
+// the combined page with that home picked in the filter.
+function homesRedirect(node) {
+  setHomes([node]); renderHomeFilter();
+  S.view = "nodes"; S.sel = null;
+  renderList();
+}
+
 async function renderHomes(main) {
   $("title").textContent = "Home nodes";
-  const homes = (await api("/api/homes")).filter((h) => homeShown(h.name));
-  const cards = el("div", { class: "cards" });
-  if (!homes.length) cards.append(el("div", { class: "empty" }, "No nodes in homehub.ini."));
-  for (const h of homes) {
+  const days = S.homeDays || 3;
+  const [ov, j] = await Promise.all([api("/api/homes"), api("/api/homes/stats?days=" + days)]);
+  const pick = el("select", { "aria-label": "Window", onchange: (e) => { S.homeDays = +e.target.value; renderMain(); } },
+    HOME_WINDOWS.map(([d, l]) => el("option", { value: d, selected: days === d }, l)));
+  const lim = j.limit && j.limit.duty_pct;
+  main.append(el("div", { class: "toolbar" }, el("span", { class: "meta" }, "Window"), pick,
+    el("span", { class: "meta" }, `${j.step === 300 ? "5-minute" : j.step === 3600 ? "hourly" : "daily"} intervals | ${j.homes.join(", ")}`)));
+  const body = el("div", { class: "scroll" });
+  main.append(body);
+  const sec = (id, title, ...kids) => { const p = panel(title, ...kids); p.id = id; return p; };
+  const names = j.homes, col = (n) => homeColor(n);
+  const xf = days > 3 ? mmdd : days > 1 ? (t) => `${mmdd(t)} ${hhmm(t)}` : hhmm;
+  const per = (key, kind) => names.map((n) => ({ name: n, color: col(n), kind: kind || "line", pts: j.x.map((x, i) => [x, j.per_home[n][key][i]]) }));
+  const tot = (key, label) => ({ name: label || "total", color: cssVar("--text"), kind: "line", pts: j.x.map((x, i) => [x, j.total[key][i]]) });
+  const leg = (extra) => legend(names.map((n) => [n, col(n)]).concat(extra || []));
+  const many = names.length > 1;
+  const has = (key) => names.some((n) => j.per_home[n][key].some((v) => v !== null));
+  const none = (t) => el("div", { class: "empty small" }, t);
+  const ch = (o) => chart(Object.assign({ xfmt: xf, step: j.step, x0: j.x[0], x1: j.x[j.x.length - 1] }, o));
+
+  // Status: the only per-home element, one table row each.
+  const st = el("tbody");
+  for (const h of ov) {
     const b = h.battery;
-    const fw = h.fw ? h.fw + (h.ota && h.ota !== "idle" ? `, OTA ${h.ota.replace("_", " ")}` : "") : "unknown (older firmware)";
+    const fw = h.fw ? h.fw + (h.ota && h.ota !== "idle" ? ` (OTA ${h.ota.replace("_", " ")})` : "") : "unknown";
     const reset = h.reset ? `${h.reset}${h.boot ? `, boot ${h.boot}` : ""}` : (h.boot ? `boot ${h.boot}` : "-");
-    const link = h.link ? (h.link.rx || h.link.tx ? `LAN rx ${h.link.rx} tx ${h.link.tx} (1 h)` : "no LAN traffic (1 h)") : "no stats";
-    const mb = h.mbox ? `${h.mbox.n} stored${h.mbox.away ? ", owner away" : ""}${h.mbox.fallback ? ", mesh fallback" : ""}` : "-";
-    const open = () => { S.sel = { node: h.name }; markCurrent(); renderMain(); };
-    cards.append(el("div", { class: "card box home-card" },
-      el("div", { class: "hc-head" }, swatch(homeColor(h.name)), el("span", { class: "section" }, h.name.toUpperCase()),
-        el("span", { class: h.online ? "badge" : "badge off" }, h.online ? "online" : "offline")),
-      el("dl", { class: "kv" },
-        el("dt", {}, "Last heard"), el("dd", { class: h.online ? "" : "red" }, h.last_seen ? `${ago(h.last_seen)} (${when(h.last_seen)})` : "never"),
-        el("dt", {}, "Firmware"), el("dd", { class: h.ota === "failed" || h.ota === "rolled_back" ? "red" : "" }, fw),
-        el("dt", {}, "Last start"), el("dd", { class: /panic|wdt|brownout/.test(h.reset || "") ? "amber" : "" }, reset),
-        el("dt", {}, "Battery"), el("dd", { class: b && b.low ? "red" : "" }, b ? battShort(b) : "no reading"),
-        el("dt", {}, "Link"), el("dd", {}, link),
-        el("dt", {}, "Region"), el("dd", {}, h.region || "-"),
-        el("dt", {}, "Mailbox"), el("dd", {}, mb),
-        el("dt", {}, "Alerts"), el("dd", { class: h.alerts.length ? "amber" : "" },
-          h.alerts.length ? h.alerts.map((a) => `${a.type} since ${when(a.since)}`).join(", ") : "none")),
-      el("button", { class: "btn ghost", onclick: open }, "Details")));
+    const link = h.link ? (h.link.rx || h.link.tx ? `rx ${h.link.rx} tx ${h.link.tx}` : "idle") : "-";
+    const mb = h.mbox ? `${h.mbox.n}${h.mbox.away ? " away" : ""}${h.mbox.fallback ? " fallback" : ""}` : "-";
+    st.append(el("tr", {},
+      el("td", {}, swatch(col(h.name)), " ", h.name),
+      el("td", { class: h.online ? "acc" : "red", title: h.last_seen ? when(h.last_seen) : "never" },
+        h.online ? "online" : "offline" + (h.last_seen ? ` ${ago(h.last_seen)}` : "")),
+      el("td", { class: h.ota === "failed" || h.ota === "rolled_back" ? "red" : "" }, fw),
+      el("td", { class: /panic|wdt|brownout/.test(h.reset || "") ? "amber" : "" }, reset),
+      el("td", { class: b && b.low ? "red" : "", title: b ? battText(b) : "" }, b ? battShort(b) : "-"),
+      el("td", { title: "LAN link packets, last hour" }, link),
+      el("td", {}, mb),
+      el("td", { class: h.alerts.length ? "amber" : "meta" }, h.alerts.length ? h.alerts.map((a) => a.type).join(", ") : "none")));
   }
-  main.append(el("div", { class: "scroll" }, cards));
+  const th = (...c) => el("tr", {}, ...c.map((x) => el("th", {}, x)));
+  body.append(sec("hs-status", "STATUS", ov.length
+    ? el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("Home", "State", "Firmware", "Last start", "Battery", "Link 1 h", "Mailbox", "Alerts")), st))
+    : none("No nodes in homehub.ini.")));
+
+  if (!has("rx") && !has("noise_avg")) body.append(el("div", { class: "empty" }, "No stats in this window. On a home node: log stats on (sent every 5 minutes)."));
+
+  // Radio.
+  const maxDuty = Math.max(0, ...names.flatMap((n) => j.per_home[n].duty.map((v) => v || 0)));
+  body.append(sec("hs-radio", "NOISE FLOOR (dBm, AVERAGE)", leg(),
+    has("noise_avg") ? ch({ label: "Noise floor per home node", series: per("noise_avg") }) : none("No noise samples in this window."),
+    el("div", { class: "meta" }, "RSSI of the empty channel, sampled once a second while the radio listens. Hover a point for the value.")));
+  body.append(panel("DUTY CYCLE (TX AIRTIME)", leg(lim && lim <= maxDuty * 3 ? [[`EU limit ${lim}%`, cssVar("--red")]] : []),
+    has("duty") ? ch({ label: "Duty cycle per home node", ymin: 0, yfmt: (v) => v.toFixed(2) + "%",
+      hlines: lim && lim <= maxDuty * 3 ? [{ y: lim, label: `EU ${lim}%`, color: cssVar("--red") }] : [], series: per("duty") }) : none("No stats."),
+    el("div", { class: "meta" }, `Per home node: transmit airtime over reporting time. Peak ${pct(maxDuty)}${lim ? `; limit ${lim}% (${j.limit.band}, ${j.limit.mhz} MHz)` : ""}.`)));
+  body.append(panel("RX AIRTIME (CHANNEL BUSY)", leg(),
+    has("rx_air") ? ch({ label: "Receive airtime per home node", ymin: 0, yfmt: (v) => v.toFixed(1) + "%", series: per("rx_air") }) : none("No stats.")));
+
+  // Traffic.
+  body.append(sec("hs-traffic", "PACKETS RECEIVED", leg(many ? [["total (sum)", cssVar("--text")]] : []),
+    has("rx") ? ch({ label: "Packets received", ymin: 0, series: per("rx").concat(many ? [tot("rx", "total")] : []) }) : none("No stats."),
+    el("div", { class: "meta" }, "The total adds the homes up, so a packet two homes heard counts twice; see unique packets below.")));
+  body.append(panel("PACKETS SENT", leg(),
+    has("tx") ? ch({ label: "Packets sent", ymin: 0, series: per("tx") }) : none("No stats.")));
+  const u = j.unique, uAny = u.total.some((v) => v) || names.some((n) => u.per_home[n].some((v) => v));
+  body.append(panel("UNIQUE PACKETS HEARD", leg([["selection, deduplicated", cssVar("--text")]]),
+    uAny ? chart({ label: "Unique packets heard", xfmt: xf, step: u.step, ymin: 0,
+      series: names.map((n) => ({ name: n, color: col(n), kind: "line", pts: u.x.map((x, i) => [x, u.per_home[n][i]]) }))
+        .concat([{ name: "unique", color: cssVar("--text"), kind: "line", pts: u.x.map((x, i) => [x, u.total[i]]) }]) })
+      : none("No traffic attribution in this window (needs firmware that sends traffic events)."),
+    el("div", { class: "meta" }, `${u.step === 3600 ? "Hourly" : "Daily"}. A packet heard by several selected homes counts once, at the highest count, as in Stats > Chattiness.`)));
+  const types = j.types.slice(0, 6), tcol = SERIES();
+  const tb = el("tbody");
+  for (const t of j.types) tb.append(el("tr", {}, el("td", {}, t.type), ...names.map((n) => el("td", {}, String(t.per_home[n] || 0))),
+    ...(many ? [el("td", {}, String(t.n))] : [])));
+  body.append(panel("PACKETS PER TYPE (RECEIVED)",
+    types.length ? [legend(types.map((t, k) => [t.type, tcol[k % tcol.length]])),
+      ch({ label: "Received packets per type", ymin: 0, stacked: true,
+        series: types.map((t, k) => ({ name: t.type, color: tcol[k % tcol.length], kind: "bar", pts: j.x.map((x, i) => [x, t.series[i]]) })) }),
+      el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("Type", ...names, ...(many ? ["Sum"] : []))), tb)),
+      el("div", { class: "meta" }, "Summed over the selected homes, not deduplicated. The chart shows the six most common types.")]
+      : none("No stats.")));
+
+  // Relays.
+  body.append(sec("hs-relay", "RELAYED (REPEATS)", leg(many ? [["total", cssVar("--text")]] : []),
+    has("relay") ? ch({ label: "Packets relayed", ymin: 0, series: per("relay").concat(many ? [tot("relay")] : []) }) : none("No stats.")));
+  body.append(panel("DUPLICATES DROPPED", leg(),
+    has("dup") ? ch({ label: "Duplicate packets dropped", ymin: 0, series: per("dup") }) : none("No stats.")));
+  body.append(panel("LAN LINK (RX + TX)", leg(),
+    has("lan_rx") ? ch({ label: "LAN link packets", ymin: 0,
+      series: names.map((n) => ({ name: n, color: col(n), kind: "line",
+        pts: j.x.map((x, i) => [x, j.per_home[n].lan_rx[i] === null ? null : j.per_home[n].lan_rx[i] + (j.per_home[n].lan_tx[i] || 0)]) })) })
+      : none("No stats.")));
+
+  // Battery.
+  body.append(sec("hs-battery", "BATTERY (%)", leg(),
+    has("batt_pct") ? ch({ label: "Battery percent", ymin: 0, ymax: 100, series: per("batt_pct") }) : none("No battery readings in this window.")));
+  body.append(panel("BATTERY (mV)", leg(),
+    has("batt_mv") ? ch({ label: "Battery voltage", series: per("batt_mv") }) : none("No battery readings in this window.")));
+
+  // Alerts and mailbox.
+  const cnt = (o) => names.map((n) => ({ name: n, color: col(n), kind: "bar", pts: j.x.map((x, i) => [x, o[n][i]]) }));
+  const any = (o) => names.some((n) => o[n].some((v) => v));
+  const lb = el("tbody");
+  for (const r of j.alert_log) lb.append(el("tr", {}, el("td", {}, when(r.t)), el("td", {}, swatch(col(r.home)), " ", r.home),
+    el("td", {}, r.type), el("td", {}, r.title)));
+  body.append(sec("hs-alerts", "ALERTS FIRED", leg(),
+    any(j.alerts) ? ch({ label: "Alerts fired", ymin: 0, stacked: true, series: cnt(j.alerts) }) : none("No alerts about these homes in this window."),
+    j.alert_log.length ? el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("When", "Home", "Type", "Alert")), lb)) : null));
+  body.append(panel("MAILBOX: DMS STORED WHILE AWAY", leg(),
+    any(j.mailbox) ? ch({ label: "Mailbox events", ymin: 0, stacked: true, series: cnt(j.mailbox) }) : none("No mailbox events in this window."),
+    el("div", { class: "meta" }, "From the mailbox alert (needs it enabled in Settings). The current count is in the status table.")));
+  const want = S.homeScroll; S.homeScroll = null;
+  if (want) requestAnimationFrame(() => { const t = document.getElementById(want); if (t) t.scrollIntoView(); });
 }
 
 // "76%, discharging, about 1d 4h left".
@@ -541,39 +650,6 @@ function battShort(b) {
   let t = `${b.pct}%, ${b.charge}`;
   if (b.tte_h != null) t += `, about ${b.tte_h >= 48 ? Math.round(b.tte_h / 24) + " days" : Math.round(b.tte_h) + " h"} left`;
   return t;
-}
-
-async function renderNodes(main, sel) {
-  $("title").textContent = sel.node;
-  const nodes = await api("/api/nodes"); S.nodes = nodes; battWarn();
-  const cards = el("div", { class: "cards" });
-  if (!nodes.length) cards.append(el("div", { class: "empty" }, "No nodes in homehub.ini."));
-  for (const n of nodes) {
-    if (sel && sel.node && sel.node !== n.name) continue;
-    const st = n.stats || {}, ps = n.status;
-    let poll = "no api_url";
-    let cls = "meta";
-    if (ps) {
-      if (ps.code === 200) { const b = ps.body; poll = `ok: send queue ${b.queue}, log queue ${b.log_queue}, ${b.idents} identities, ${b.sent} sent`; cls = "acc"; }
-      else { poll = `${ps.code || "no answer"}: ${ps.body && ps.body.error || ""}`; cls = "red"; }
-      poll += ` (${when(ps.at)})`;
-    }
-    const dl = el("dl", { class: "kv" },
-      el("dt", {}, "Name on air"), el("dd", {}, st.reported_name || "-"),
-      el("dt", {}, "Last log POST"), el("dd", {}, st.last_post ? when(st.last_post) : "never"),
-      el("dt", {}, "Posts"), el("dd", {}, `${st.posts || 0} (${st.events || 0} new, ${st.dups || 0} dup, ${st.rejected || 0} rejected)`),
-      el("dt", {}, "GET /status"), el("dd", { class: cls }, poll),
-      el("dt", {}, "Battery"), el("dd", { class: n.battery && n.battery.low ? "red" : "" }, battText(n.battery)),
-      el("dt", {}, "Push feed"), el("dd", { class: n.feed && n.feed.last_error ? "amber" : "" }, feedText(n.feed)),
-      el("dt", {}, "Identities"), el("dd", {}, n.identities.join(", ") || "-"),
-      el("dt", {}, "Channels"), el("dd", {}, n.channels.join(", ") || "-"));
-    const warn = n.battery && n.battery.low
-      ? el("div", { class: "red", role: "alert" }, `Low battery: ${n.battery.pct}% (warning at ${n.battery.low_pct}%)`) : null;
-    cards.append(el("div", { class: "card box" }, el("div", { class: "section" }, n.name.toUpperCase()), warn, dl));
-  }
-  // One home node picked: its noise floor and traffic below the card.
-  if (sel && sel.node) main.append(el("div", { class: "scroll" }, cards, await homePanel(sel.node)));
-  else main.append(cards);
 }
 
 // "3987 mV, 76%, discharging, about 1d 4h left (updated 5 min ago)".
@@ -1154,26 +1230,23 @@ function panel(title, ...kids) {
 }
 const SERIES = () => [cssVar("--accent"), cssVar("--amber"), cssVar("--text"), cssVar("--red"), cssVar("--muted"), cssVar("--accent-deep")];
 const dayX = (days) => days.map((d) => Date.parse(d + "T12:00:00") / 1000);
-const dutyCls = (d, lim) => (d === null || d === undefined || !lim ? "" : d >= lim ? "red" : d >= lim / 2 ? "amber" : "acc");
 const pct = (v) => (v === null || v === undefined ? "-" : `${(+v).toFixed(v < 1 ? 2 : 1)}%`);
 
 // ---------------------------------------------------------------- stats views
 
 async function renderStatsList(list) {
   list.append(el("div", { class: "section" }, "STATISTICS"));
-  list.append(rowBtn({ stats: "overview" }, "Overview", "duty cycle, packet mix, nodes per day"));
+  list.append(rowBtn({ stats: "overview" }, "Overview", "mesh nodes per day"));
   list.append(rowBtn({ stats: "traffic" }, "Traffic", "messages per channel, busy hours"));
   list.append(rowBtn({ stats: "talkers" }, "Chattiness", "top talkers, frequent ADVERTs"));
   list.append(rowBtn({ stats: "scope" }, "Region scope", "scoped vs unscoped, far nodes"));
-  list.append(el("div", { class: "section" }, "NOISE FLOOR"));
-  for (const n of S.nodes.filter((x) => homeShown(x.name))) list.append(rowBtn({ stats: "home", node: n.name }, n.name, "noise, rx/tx, airtime"));
+  list.append(el("div", { class: "meta" }, "Noise floor, duty cycle and battery of the home nodes are on the Homes tab."));
 }
 
 async function renderStats(main, sel) {
   const days = S.statDays || 30;
   const pick = el("select", { "aria-label": "Window", onchange: (e) => { S.statDays = +e.target.value; renderMain(); } },
     [7, 30, 90, 365].map((d) => el("option", { value: d, selected: days === d }, `${d} days`)));
-  if (sel.stats === "home") return renderHomeStats(main, sel.node);
   const j = await api("/api/stats?days=" + days);
   const tb = el("div", { class: "toolbar" }, el("span", { class: "meta" }, "Window"), pick,
     el("span", { class: "meta" }, j.limit.duty_pct ? `${j.limit.mhz} MHz: EU ${j.limit.band}, ${j.limit.duty_pct}% duty cycle` : j.limit.band));
@@ -1185,48 +1258,11 @@ async function renderStats(main, sel) {
   return statsOverview(body, j);
 }
 
+// Stats > Overview: mesh-wide counts. Home node health (duty cycle,
+// noise, packet mix per home) is on the Homes tab.
 function statsOverview(body, j) {
   $("title").textContent = "Statistics";
-  const lim = j.limit.duty_pct;
-  const cards = el("div", { class: "cards" });
-  if (!j.homes.length) cards.append(el("div", { class: "empty" }, "No stats yet. Turn on `log stats on` on a home node (sent every 5 minutes)."));
-  for (const h of j.homes) {
-    const tot = h.days.reduce((a, d) => { for (const k of ["rx", "tx", "relay", "lan_rx", "lan_tx", "dup", "crc", "malformed"]) a[k] = (a[k] || 0) + d[k]; return a; }, {});
-    const nz = h.days.filter((d) => d.noise_avg !== null);
-    const last = nz.length ? nz[nz.length - 1] : null;
-    cards.append(el("div", { class: "card box" }, el("div", { class: "section" }, h.node.toUpperCase()),
-      el("dl", { class: "kv" },
-        el("dt", {}, "Duty 24h"), el("dd", { class: dutyCls(h.duty_24h, lim) }, `${pct(h.duty_24h)}${lim ? ` of ${lim}%` : ""}`),
-        el("dt", {}, "Worst hour"), el("dd", { class: dutyCls(h.worst_hour && h.worst_hour.duty, lim) },
-          h.worst_hour ? `${pct(h.worst_hour.duty)} at ${when(h.worst_hour.hour)}` : "-"),
-        el("dt", {}, "Noise floor"), el("dd", {}, last ? `${last.noise_avg} dBm avg (${last.noise_min}..${last.noise_max}), ${last.day}` : "-"),
-        el("dt", {}, "Packets"), el("dd", {}, `rx ${tot.rx} tx ${tot.tx} relay ${tot.relay}`),
-        el("dt", {}, "LAN"), el("dd", {}, `rx ${tot.lan_rx} tx ${tot.lan_tx}`),
-        el("dt", {}, "Dropped"), el("dd", {}, `dup ${tot.dup}, crc ${tot.crc}, malformed ${tot.malformed}`))));
-  }
-  body.append(cards);
   const xs = dayX(j.days), col = SERIES();
-  if (j.homes.length) {
-    body.append(panel("DUTY CYCLE PER DAY",
-      legend(j.homes.map((h) => [h.node, homeColor(h.node)]).concat(lim ? [[`EU limit ${lim}%`, cssVar("--red")]] : [])),
-      chart({ label: "Duty cycle per day", xfmt: mmdd, step: 86400, ymin: 0, yfmt: (v) => v.toFixed(1) + "%",
-        hlines: lim && lim <= 3 * Math.max(0.1, ...j.homes.flatMap((h) => h.days.map((d) => d.duty || 0))) ? [{ y: lim, label: `${lim}%`, color: cssVar("--red") }] : [],
-        series: j.homes.map((h) => ({ name: h.node, color: homeColor(h.node), kind: "line", pts: h.days.map((d, k) => [xs[k], d.duty]) })) }),
-      el("div", { class: "meta" }, lim ? `Limit shown only when it is in range of the data. ${j.limit.band}: ${lim}% (1% applies in g1/g4, 0.1% in g2).` : "")));
-    body.append(panel("PACKETS PER DAY (RX)",
-      legend(j.homes.map((h) => [h.node, homeColor(h.node)])),
-      chart({ label: "Packets received per day", xfmt: mmdd, step: 86400, ymin: 0,
-        series: j.homes.map((h) => ({ name: h.node, color: homeColor(h.node), kind: "line", pts: h.days.map((d, k) => [xs[k], d.dur ? d.rx : null]) })) })));
-  }
-  const tot = j.types.reduce((a, t) => a + t.n, 0) || 1;
-  const mixT = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, el("th", {}, "Type"), el("th", {}, "Packets"), el("th", {}, "Share"))));
-  const mb = el("tbody");
-  for (const t of j.types.sort((a, b) => b.n - a.n)) {
-    const bar = el("span", { class: "hbar" }); bar.style.width = Math.max(2, Math.round(160 * t.n / tot)) + "px";
-    mb.append(el("tr", {}, el("td", {}, t.type), el("td", {}, String(t.n)), el("td", {}, bar, ` ${(100 * t.n / tot).toFixed(1)}%`)));
-  }
-  mixT.append(mb);
-  body.append(panel("PACKET TYPE MIX (RECEIVED)", j.types.length ? mixT : el("div", { class: "empty small" }, "No stats yet.")));
   body.append(panel("MESH NODES PER DAY", legend([["active", col[0]], ["new", col[1]]]),
     chart({ label: "Active and new nodes per day", xfmt: mmdd, step: 86400, ymin: 0,
       series: [{ name: "active", color: col[0], kind: "bar", pts: j.nodes.map((d, k) => [xs[k], d.active]) },
@@ -1456,65 +1492,6 @@ function statsScope(body, j) {
   body.append(panel(`FAR NODES (${s.nodes.length} of ${s.far_nodes})`, nt));
 }
 
-// Noise floor and traffic of one home node (Stats tab and the Homes view).
-async function homePanel(node) {
-  const hours = S.homeHours || 48;
-  const wrap = el("div", { class: "stack" });
-  const pick = el("select", { "aria-label": "Span", onchange: (e) => { S.homeHours = +e.target.value; renderMain(); } },
-    [[6, "6 hours"], [48, "48 hours"], [168, "7 days"], [720, "30 days"], [8760, "1 year"]].map(([h, l]) => el("option", { value: h, selected: hours === h }, l)));
-  const j = await api(`/api/stats/home?node=${encodeURIComponent(node)}&hours=${hours}`);
-  wrap.append(el("div", { class: "toolbar" }, el("span", { class: "meta" }, "Span"), pick,
-    el("span", { class: "meta" }, j.step === 300 ? "5-minute intervals" : "hourly averages")));
-  if (!j.rows.length) {
-    wrap.append(el("div", { class: "empty" }, `No stats from ${node} in this span. On the node: log stats on.`));
-    return wrap;
-  }
-  const xf = hours > 48 ? mmdd : hours > 12 ? (t) => `${mmdd(t)} ${hhmm(t)}` : hhmm;
-  const nz = j.rows.filter((r) => r.noise_avg !== null);
-  const col = SERIES();
-  wrap.append(panel("NOISE FLOOR (dBm)", legend([["min..max", cssVar("--accent-deep")], ["average", col[0]]]),
-    nz.length ? chart({ label: "Noise floor", xfmt: xf, step: j.step,
-      series: [{ name: "range", color: cssVar("--accent-deep"), kind: "band", pts: nz.map((r) => [r.t, r.noise_min, r.noise_max]) },
-        { name: "avg", color: col[0], kind: "line", pts: nz.map((r) => [r.t, r.noise_avg]) }] })
-      : el("div", { class: "empty small" }, "No noise samples (radio busy or firmware without sampling)."),
-    el("div", { class: "meta" }, "RSSI of the empty channel, sampled once a second while the radio is listening.")));
-  wrap.append(panel("PACKETS", legend([["rx", col[0]], ["tx", col[1]], ["relayed", col[2]]]),
-    chart({ label: "Packets per interval", xfmt: xf, step: j.step, ymin: 0,
-      series: [{ name: "rx", color: col[0], kind: "line", pts: j.rows.map((r) => [r.t, r.rx]) },
-        { name: "tx", color: col[1], kind: "line", pts: j.rows.map((r) => [r.t, r.tx]) },
-        { name: "relay", color: col[2], kind: "line", pts: j.rows.map((r) => [r.t, r.relay]) }] })));
-  const lim = j.limit && j.limit.duty_pct;
-  const maxDuty = Math.max(0, ...j.rows.map((r) => r.duty || 0));
-  wrap.append(panel("DUTY CYCLE (TX AIRTIME)",
-    chart({ label: "Duty cycle", xfmt: xf, step: j.step, ymin: 0, yfmt: (v) => v.toFixed(2) + "%",
-      hlines: lim && lim <= maxDuty * 3 ? [{ y: lim, label: `EU ${lim}%`, color: cssVar("--red") }] : [],
-      series: [{ name: "duty", color: col[1], kind: "bar", pts: j.rows.map((r) => [r.t, r.duty]) }] }),
-    el("div", { class: "meta" }, lim ? `Peak ${pct(maxDuty)} per ${j.step === 300 ? "5 minutes" : "hour"}; limit ${lim}% (${j.limit.band}, ${j.limit.mhz} MHz).` : "")));
-  const bt = j.rows.filter((r) => r.batt_mv != null);
-  const b = j.battery;
-  wrap.append(panel("BATTERY (mV)", legend([["voltage", col[0]]].concat(j.step === 3600 ? [["hourly minimum", col[1]]] : [])),
-    bt.length ? chart({ label: "Battery voltage", xfmt: xf, step: j.step,
-      series: [{ name: "mV", color: col[0], kind: "line", pts: bt.map((r) => [r.t, r.batt_mv]) }]
-        .concat(j.step === 3600 ? [{ name: "min", color: col[1], kind: "line", pts: bt.map((r) => [r.t, r.batt_min]) }] : []) })
-      : el("div", { class: "empty small" }, "No battery readings in this span."),
-    el("div", { class: b && b.low ? "red" : "meta" }, b ? "Now: " + battText(b) : "")));
-  const sum = (k) => j.rows.reduce((a, r) => a + (r[k] || 0), 0);
-  const heap = j.rows.map((r) => r.heap_min).filter((v) => v !== null && v !== undefined);
-  wrap.append(panel("TOTALS IN SPAN", el("dl", { class: "kv" },
-    el("dt", {}, "rx / tx / relay"), el("dd", {}, `${sum("rx")} / ${sum("tx")} / ${sum("relay")}`),
-    el("dt", {}, "LAN rx / tx"), el("dd", {}, `${sum("lan_rx")} / ${sum("lan_tx")}`),
-    el("dt", {}, "Duplicates"), el("dd", {}, String(sum("dup"))),
-    el("dt", {}, "Bad CRC / malformed"), el("dd", { class: sum("crc") + sum("malformed") ? "amber" : "" }, `${sum("crc")} / ${sum("malformed")}`),
-    el("dt", {}, "Airtime rx / tx"), el("dd", {}, `${(sum("rx_air_ms") / 1000).toFixed(0)} s / ${(sum("tx_air_ms") / 1000).toFixed(0)} s`),
-    el("dt", {}, "Lowest free heap"), el("dd", {}, heap.length ? `${Math.min(...heap)} bytes` : "-"))));
-  return wrap;
-}
-
-async function renderHomeStats(main, node) {
-  $("title").textContent = "Noise: " + node;
-  main.append(el("div", { class: "scroll" }, await homePanel(node)));
-}
-
 // RSSI / SNR of one mesh node over time per home node, with the margin
 // over that home node's noise floor.
 async function signalPanel(key) {
@@ -1706,7 +1683,7 @@ async function boot() {
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
     // Stats change every 5 minutes; redraw the charts once a minute only.
     S.tick = (S.tick || 0) + 1;
-    if (S.view === "stats" && S.tick % 4) return;
+    if ((S.view === "stats" || S.view === "nodes") && S.tick % 4) return;
     if (S.view === "settings") return;   // keep unsaved alert settings
     renderList().then(renderMain).catch(() => {});
   }, 15000);

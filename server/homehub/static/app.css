@@ -159,13 +159,12 @@ svg.spark { display: block; }
   font-size: var(--fs-s); line-height: 16px; color: var(--muted); background: none; padding: 0 6px;
   border: 5px solid transparent; border-image: url(/box.svg?f=S1&r=2) 5 fill / 5px stretch; }
 .hchip.on { color: var(--text); border-image: url(/box.svg?f=S2&r=2&ring=ACCENT) 5 fill / 5px stretch; }
-.hchip .sw, .hc-head .sw { display: inline-block; width: 10px; height: 10px; }
+.hchip .sw, .hc-head .sw, .grid-t .sw { display: inline-block; width: 10px; height: 10px; }
 .hc-head { display: flex; align-items: center; gap: 6px; }
 .hc-head .section { margin: 4px 0; }
 .hc-head .badge { margin-left: auto; }
 .badge.off { background: var(--red); color: var(--ink); }
-.home-card { display: flex; flex-direction: column; gap: 6px; }
-.home-card .btn { align-self: flex-start; }
+.tscroll { overflow-x: auto; }
 button.link.acc { color: var(--accent); }
 @media (max-width: 760px) {
   header.top { gap: 6px; }

@@ -3381,6 +3381,140 @@ def home_overview(store, cfg, alerter, results, now=None):
     return out
 
 
+# Windows of the Homes tab (days) and the bucket size each one is drawn
+# at: 5-minute rows for up to 3 days, hourly rollups up to 30, days beyond.
+HOMES_WINDOWS = (1, 3, 7, 30, 90, 365)
+
+
+def homes_bucket(days):
+    return 300 if days <= 3 else 3600 if days <= 30 else 86400
+
+
+def homes_combined(store, cfg, days, now=None, homes=None):
+    """Combined series for the Homes tab over the last `days` days: one
+    series per selected home node (all when `homes` is None) on a shared
+    time axis, plus totals across the selection.
+
+    `x` holds bucket end times; every per-home list is aligned to it, with
+    None where the node sent no stats. Counts (rx, tx, relay, dup, LAN)
+    are sums per bucket; duty and rx airtime are percent of the reporting
+    time; noise and battery are averages. `unique` counts the packets the
+    selection heard once each: per hour a packet hash heard by several
+    home nodes counts at the highest of their counts, as in Stats >
+    Chattiness. `types` are received packets per payload type summed over
+    the selection (not deduplicated). `alerts` / `mailbox` count fired
+    alerts and "DM stored while away" events per bucket; the hub keeps no
+    mailbox fill history, only those events and the current count in the
+    status rows."""
+    now = int(now or time.time())
+    names = list(homes) if homes is not None else list(cfg.nodes)
+    step = homes_bucket(days)
+    since = now - days * 86400
+    b0 = since // step * step
+    x = [b + step for b in range(b0, now // step * step + step, step)]
+    bi = {b: i for i, b in enumerate(range(b0, now // step * step + step, step))}
+    nb = len(x)
+    w, wa = homes_sql("node", names)
+    if step == 300:
+        rows = store.q("SELECT node, t - 1 t, dur, rx, tx, relay, dup, lan_rx, lan_tx, rx_air_ms, tx_air_ms,"
+                       " noise_n, noise_avg * noise_n noise_sum, noise_min, noise_max, types,"
+                       " CASE WHEN batt_mv IS NOT NULL THEN 1 ELSE 0 END batt_n, batt_mv batt_sum,"
+                       " batt_pct batt_pct_sum FROM home_stats WHERE t > ?" + w, (b0,) + wa)
+    else:
+        rows = store.q("SELECT node, hour t, dur, rx, tx, relay, dup, lan_rx, lan_tx, rx_air_ms, tx_air_ms,"
+                       " noise_n, noise_sum, noise_min, noise_max, types, batt_n, batt_sum, batt_pct_sum"
+                       " FROM home_hourly WHERE hour >= ?" + w, (b0,) + wa)
+    sums = ("dur", "rx", "tx", "relay", "dup", "lan_rx", "lan_tx", "rx_air_ms", "tx_air_ms",
+            "noise_n", "noise_sum", "batt_n", "batt_sum", "batt_pct_sum")
+    acc = {n: [None] * nb for n in names}
+    types = {}
+    type_home = {n: [0] * 16 for n in names}
+    for r in rows:
+        i = bi.get(r["t"] // step * step)
+        if i is None or r["node"] not in acc:
+            continue
+        a = acc[r["node"]][i]
+        if a is None:
+            a = acc[r["node"]][i] = dict.fromkeys(sums, 0)
+            a["noise_min"] = a["noise_max"] = None
+        for k in sums:
+            a[k] += r[k] or 0
+        for k, f in (("noise_min", min), ("noise_max", max)):
+            if r[k] is not None:
+                a[k] = r[k] if a[k] is None else f(a[k], r[k])
+        try:
+            for ti, v in enumerate(json.loads(r["types"] or "[]")[:16]):
+                v = int(v)
+                if v:
+                    types.setdefault(ti, [0] * nb)[i] += v
+                    type_home[r["node"]][ti] += v
+        except (ValueError, TypeError):
+            pass
+
+    def series(n):
+        out = {k: [None] * nb for k in ("rx", "tx", "relay", "dup", "lan_rx", "lan_tx", "duty", "rx_air",
+                                         "noise_avg", "noise_min", "noise_max", "batt_mv", "batt_pct")}
+        for i, a in enumerate(acc[n]):
+            if a is None:
+                continue
+            for k in ("rx", "tx", "relay", "dup", "lan_rx", "lan_tx"):
+                out[k][i] = a[k]
+            out["duty"][i] = _duty(a["tx_air_ms"], a["dur"])
+            out["rx_air"][i] = _duty(a["rx_air_ms"], a["dur"])
+            if a["noise_n"]:
+                out["noise_avg"][i] = round(a["noise_sum"] / a["noise_n"], 1)
+                out["noise_min"][i], out["noise_max"][i] = a["noise_min"], a["noise_max"]
+            if a["batt_n"]:
+                out["batt_mv"][i] = round(a["batt_sum"] / a["batt_n"])
+                out["batt_pct"][i] = round(a["batt_pct_sum"] / a["batt_n"])
+        return out
+
+    per = {n: series(n) for n in names}
+    total = {}
+    for k in ("rx", "tx", "relay", "dup", "lan_rx", "lan_tx"):
+        total[k] = [None if all(per[n][k][i] is None for n in names) else sum(per[n][k][i] or 0 for n in names)
+                    for i in range(nb)]
+
+    # Unique packets: hourly hash rollups, so buckets are at least an hour.
+    ustep = max(step, 3600)
+    u0 = since // ustep * ustep
+    ux = list(range(u0 + ustep, now // ustep * ustep + 2 * ustep, ustep))
+    ui = {b - ustep: i for i, b in enumerate(ux)}
+    uniq, u_home, best = [0] * len(ux), {n: [0] * len(ux) for n in names}, {}
+    for r in store.q("SELECT node, hour, kind, ptype, hash, n FROM traffic_hourly WHERE hour >= ?" + w, (u0,) + wa):
+        i = ui.get(r["hour"] // ustep * ustep)
+        if i is None or r["node"] not in u_home:
+            continue
+        u_home[r["node"]][i] += r["n"]
+        k = (r["hour"], r["kind"], r["ptype"], r["hash"])
+        best[k] = max(best.get(k, 0), r["n"])
+    for (h, _, _, _), v in best.items():
+        uniq[ui[h // ustep * ustep]] += v
+
+    alerts = {n: [0] * nb for n in names}
+    mailbox = {n: [0] * nb for n in names}
+    log = []
+    for r in store.q("SELECT t, type, subject, kind, title, status FROM alert_log WHERE t >= ? AND kind = 'fire'"
+                     " ORDER BY t", (b0,)):
+        n = alert_subject_home(r["subject"], names)
+        i = bi.get(r["t"] // step * step)
+        if n is None or i is None:
+            continue
+        (mailbox if r["type"] == "mailbox" else alerts)[n][i] += 1
+        log.append(dict(r, home=n))
+
+    return {
+        "days": days, "step": step, "now": now, "homes": names, "x": x,
+        "limit": eu_band(cfg.radio_mhz),
+        "per_home": per, "total": total,
+        "unique": {"step": ustep, "x": ux, "total": uniq, "per_home": u_home},
+        "types": [{"type": PAYLOAD_TYPES[t], "n": sum(v), "series": v,
+                   "per_home": {n: type_home[n][t] for n in names}}
+                  for t, v in sorted(types.items(), key=lambda kv: -sum(kv[1]))],
+        "alerts": alerts, "mailbox": mailbox, "alert_log": log[-30:][::-1],
+    }
+
+
 # A home node counts as online when the hub heard from it (log POST,
 # stats event or a successful status poll) within this many seconds.
 ONLINE_SECS = 15 * 60
@@ -3786,7 +3920,13 @@ def make_handler(hub):
                     ov["active"] = [r for r in ov["active"] if keep(r["key"].split(":", 1)[-1])]
                 return self.send(200, ov)
             if p == "/api/homes":
-                return self.send(200, home_overview(store, cfg, hub.alerter, hub.poller.results if hub.poller else {}))
+                ov = home_overview(store, cfg, hub.alerter, hub.poller.results if hub.poller else {})
+                return self.send(200, [h for h in ov if H is None or h["name"] in H])
+            if p == "/api/homes/stats":
+                days = int(one("days", "3"))
+                if days not in HOMES_WINDOWS:
+                    days = 3
+                return self.send(200, homes_combined(store, cfg, days, homes=H))
             if p == "/api/nodes":
                 stats = {r["node"]: r for r in store.q("SELECT * FROM node_stats")}
                 res = (hub.poller.results if hub.poller else {})
