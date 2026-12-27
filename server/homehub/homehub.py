@@ -609,6 +609,15 @@ CREATE TABLE IF NOT EXISTS traffic_hourly (
     PRIMARY KEY (node, hour, kind, ptype, hash)
 );
 CREATE INDEX IF NOT EXISTS th_hour ON traffic_hourly (hour, kind);
+-- ANON_REQ (logins) per sender key prefix (16 hex) and dest hash,
+-- from "anon" events; their parts are deduplicated in traffic_parts as
+-- part 100 + n.
+CREATE TABLE IF NOT EXISTS anon_hourly (
+    node TEXT NOT NULL, hour INTEGER NOT NULL, pub TEXT NOT NULL, dest INTEGER NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (node, hour, pub, dest)
+);
+CREATE INDEX IF NOT EXISTS ah_hour ON anon_hourly (hour);
 -- Channel names a home node reported for a channel hash.
 CREATE TABLE IF NOT EXISTS chan_hashes (
     hash INTEGER NOT NULL, name TEXT NOT NULL, last_seen INTEGER NOT NULL,
@@ -802,6 +811,32 @@ def validate_traffic_event(e):
                 chans[int(hh, 16)] = name
     return {"dur": dur, "up": up, "part": part, "parts": parts, "rows": out_rows, "chans": chans,
             "overflow": _int(e.get("overflow"), 0, 0xFFFF) or 0,
+            "ts": _int(e.get("ts"), 0, 0xFFFFFFFF) or 0, "boot": _int(e.get("boot"), 0, 0xFFFFFFFF) or 0}
+
+
+ANON_PART = 100     # traffic_parts.part offset for anon events
+RETRY_PER_HOUR = 10  # ANON_REQ from one sender to one target above this: likely retrying
+
+
+def validate_anon_event(e):
+    """Normalised anonymous-request event ("type":"anon"), or None."""
+    dur = _int(e.get("dur"), 1, 86400)
+    up = _int(e.get("up"), 0, 0xFFFFFFFF)
+    part = _int(e.get("part"), 0, 100)
+    parts = _int(e.get("parts"), 1, 100)
+    rows = e.get("rows")
+    if dur is None or up is None or part is None or parts is None or part >= parts \
+            or not isinstance(rows, list) or len(rows) > 32:
+        return None
+    out = []
+    for r in rows:
+        if not isinstance(r, list) or len(r) != 3:
+            return None
+        pub, dest, n = _hex(r[0], 64), _hex(r[1], 2), _int(r[2], 0, 0xFFFF)
+        if not pub or len(pub) < 16 or not dest or len(dest) != 2 or n is None:
+            return None
+        out.append((pub[:16], int(dest, 16), n))
+    return {"dur": dur, "up": up, "part": part, "rows": out, "overflow": _int(e.get("overflow"), 0, 0xFFFF) or 0,
             "ts": _int(e.get("ts"), 0, 0xFFFFFFFF) or 0, "boot": _int(e.get("boot"), 0, 0xFFFFFFFF) or 0}
 
 
@@ -1000,6 +1035,15 @@ class Store:
                 if track:
                     self._track(c, node, [seq_of(x) for x in items], now)
                 for raw in items:
+                    if isinstance(raw, dict) and raw.get("type") == "anon":
+                        ae = validate_anon_event(raw)
+                        if not ae:
+                            rejected += 1
+                        elif self._anon(c, node, ae, now):
+                            stored += 1
+                        else:
+                            dup += 1
+                        continue
                     if isinstance(raw, dict) and raw.get("type") == "traffic":
                         te = validate_traffic_event(raw)
                         if not te:
@@ -1144,6 +1188,21 @@ class Store:
         for h, name in e["chans"].items():
             c.execute("INSERT INTO chan_hashes (hash,name,last_seen) VALUES (?,?,?)"
                       " ON CONFLICT(hash,name) DO UPDATE SET last_seen=excluded.last_seen", (h, name, now))
+        return True
+
+    @staticmethod
+    def _anon(c, node, e, now):
+        """Adds one anon part to anon_hourly. False for a duplicate."""
+        t = e["ts"] if e["ts"] >= CLOCK_SET else now
+        cur = c.execute("INSERT OR IGNORE INTO traffic_parts (node,boot,up,part,t,overflow,dur)"
+                        " VALUES (?,?,?,?,?,?,?)",
+                        (node, e["boot"], e["up"], ANON_PART + e["part"], t, e["overflow"], e["dur"]))
+        if not cur.rowcount:
+            return False
+        hour = (t - e["dur"] // 2) // 3600 * 3600
+        for pub, dest, n in e["rows"]:
+            c.execute("INSERT INTO anon_hourly (node,hour,pub,dest,n) VALUES (?,?,?,?,?)"
+                      " ON CONFLICT(node,hour,pub,dest) DO UPDATE SET n=n+excluded.n", (node, hour, pub, dest, n))
         return True
 
     # -- heard nodes
@@ -1323,6 +1382,7 @@ class Store:
             tcut = now - traffic_days * 86400
             self.db.execute("DELETE FROM traffic_hourly WHERE hour < ?", (tcut,))
             self.db.execute("DELETE FROM traffic_parts WHERE t < ?", (tcut,))
+            self.db.execute("DELETE FROM anon_hourly WHERE hour < ?", (tcut,))
             self.db.execute("DELETE FROM chan_hashes WHERE last_seen < ?", (tcut,))
             # Raw 5-minute intervals are downsampled: home_hourly keeps
             # their sums for stats_days.
@@ -1931,10 +1991,60 @@ def traffic_stats(store, cfg, hours, now=None):
     other_rows = sorted(({"node": nd, "type": PAYLOAD_TYPES[i], "n": sum(sp), "spark": sp,
                           "per_hour": _rate(sum(sp), sum(v for (n2, _), v in stats_cover.items() if n2 == nd))}
                          for (nd, i), sp in other.items()), key=lambda r: (r["node"], -r["n"]))
+    anon = anon_stats(store, idx, h0, hours_l, hidx, span, spark)
     overflow = store.q("SELECT COALESCE(SUM(overflow),0) n FROM traffic_parts WHERE t >= ? AND part = 0", (h0,))[0]["n"]
     return {"hours": hours, "hour0": h0, "span_s": span, "min_span_s": MIN_RATE_SPAN, "overflow": overflow,
-            "dms": by_src(2), "reqs": by_src(0), "resps": by_src(1), "channels": chans,
+            "dms": by_src(2), "reqs": by_src(0), "anon": anon, "resps": by_src(1), "channels": chans,
             "other": other_rows, "entry": entry, "relays": relays, "tx": tx[:100]}
+
+
+def anon_stats(store, idx, h0, hours_l, hidx, span, spark):
+    """ANON_REQ (logins) per sender key and per target dest hash. The
+    sender key is exact (8-byte prefix sent in clear); the target is a
+    1-byte hash resolved like the others, preferring repeaters and room
+    servers. Per (hour, sender, target) the higher observer count is used.
+    A sender at RETRY_PER_HOUR or more to one target is flagged."""
+    per = {}      # (pub, dest) -> {hour: max n}
+    heard = {}    # pub -> {node: n}
+    for r in store.q("SELECT node, hour, pub, dest, n FROM anon_hourly WHERE hour >= ?", (h0,)):
+        hs = per.setdefault((r["pub"], r["dest"]), {})
+        hs[r["hour"]] = max(hs.get(r["hour"], 0), r["n"])
+        hb = heard.setdefault(r["pub"], {})
+        hb[r["node"]] = hb.get(r["node"], 0) + r["n"]
+    names = {}
+    for r in store.q("SELECT key, name, role FROM mesh_nodes"):
+        names.setdefault((r["key"] or "")[:16], r)
+    senders, targets = {}, {}
+    for (pub, dest), hs in per.items():
+        sp = spark(hs)
+        n = sum(sp)
+        rate = _rate(n, span)
+        s = senders.setdefault(pub, {"pub": pub, "spark": [0] * len(hours_l), "n": 0, "targets": {},
+                                     "retrying": []})
+        s["n"] += n
+        s["spark"] = [a + b for a, b in zip(s["spark"], sp)]
+        s["targets"]["%02x" % dest] = n
+        if rate is not None and rate >= RETRY_PER_HOUR:
+            s["retrying"].append("%02x" % dest)
+        t = targets.setdefault(dest, {"spark": [0] * len(hours_l), "n": 0, "senders": set()})
+        t["n"] += n
+        t["spark"] = [a + b for a, b in zip(t["spark"], sp)]
+        t["senders"].add(pub)
+    out_s = []
+    for pub, s in senders.items():
+        m = names.get(pub)
+        s.update({"name": m["name"] if m else None, "key": m["key"] if m else None, "per_hour": _rate(s["n"], span),
+                  "by_node": heard.get(pub, {}), "n_targets": len(s["targets"])})
+        out_s.append(s)
+    out_t = []
+    for dest, t in targets.items():
+        cands = [r for r in idx.get(dest, []) if r["role"] in (2, 3)]
+        r = resolve_hash({dest: cands} if cands else idx, dest, repeater=True)
+        r.update({"hash": "%02x" % dest, "n": t["n"], "per_hour": _rate(t["n"], span), "spark": t["spark"],
+                  "n_senders": len(t["senders"])})
+        out_t.append(r)
+    return {"senders": sorted(out_s, key=lambda x: -x["n"])[:100], "targets": sorted(out_t, key=lambda x: -x["n"])[:100],
+            "retry_per_hour": RETRY_PER_HOUR}
 
 
 def stats_home(store, node, hours, now=None):

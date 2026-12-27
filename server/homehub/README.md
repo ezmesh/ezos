@@ -269,6 +269,10 @@ interval, header fields only):
 - **DMs**, **Requests**, **Responses**: packets per 1-byte source hash.
   The likely node is named when exactly one known node's public key
   starts with that byte; otherwise "one of N" lists the candidates.
+- **Requests** also lists anonymous requests (ANON_REQ, logins to
+  repeaters and room servers) per sender (exact, the packet carries the
+  sender's public key) and per target hash, and flags a sender with 10
+  or more per hour to one target as "likely retrying".
 - **Channels**: messages per channel, no senders. Channels none of the
   home nodes has are listed by their channel hash.
 - **Other types**: PATH, ACK, TRACE, CONTROL and the rest, per home node.
