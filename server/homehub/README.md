@@ -297,6 +297,66 @@ average. A packet heard by two home nodes counts once (the higher of
 their counts per hour), and rates divide by the time the home nodes
 were reporting stats, like the ADVERT rates. Kept `traffic_days` (14).
 
+## Discord alerts
+
+The hub can post short alerts to a Discord channel through a webhook.
+Open Settings (the bell tab, Alt+7) > Discord alerts to switch alert
+types on or off, set thresholds, cooldown and quiet hours, send a test
+alert and see the recent alert log.
+
+Set the webhook (Discord: channel settings > Integrations > Webhooks >
+Copy webhook URL). On the Pi:
+
+```sh
+sudo install -m 0600 -o homehub -g homehub /dev/null /var/lib/homehub/secrets/discord_webhook
+sudo nano /var/lib/homehub/secrets/discord_webhook   # paste the URL, save
+```
+
+The hub reads the file on every send, so no restart is needed. The URL
+is never written to homehub.ini, logged or shown in the UI (only
+"Webhook configured"). To send one alert type somewhere else, put
+another URL in `discord_webhook.<type>` (for example
+`discord_webhook.summary`).
+
+| Type | Default | Fires when |
+|------|---------|------------|
+| `offline` | on, 15 min | no log push, stats or GET /status from a home node for N minutes; "back online" follow-up |
+| `reboot` | on | the node's boot counter went up and its firmware version did not change |
+| `batt_low` / `batt_crit` | on, 20 % / 10 % | battery at or below the threshold (3 points of hysteresis) |
+| `on_batt` | on | charge state went from charging/full to discharging (external power lost) |
+| `firmware` | on | firmware version changed with a reboot, or the node reports an OTA failed / rolled back |
+| `mailbox` | off | the node stored a new DM for the owner while away |
+| `mention` | off | a DM to a home node identity, or a channel message with `@[name]` for a my_names / identity / node name (hidden spam excluded) |
+| `spam` | off, 30 | more than N hidden channel messages in 10 minutes, with the top matching rule; at most one a day, 6 h cooldown, no "resolved" message |
+| `busy` | on, 25 % | a home node's channel busy (rx + tx airtime) averaged over 15 minutes at or above X % |
+| `noise` | on, 10 dB | the noise floor of the last 15 minutes is more than N dB above the 24 h median |
+| `rpt_new` | on, 1 hop | first ADVERT of a repeater heard at <= N hops |
+| `rpt_lost` | off, 24 h | a repeater known for at least 7 days has not been heard for N hours |
+| `anon` | off, 10/h | one sender sent N or more anonymous requests (logins) to one target in an hour |
+| `lan_link` | on, 15 min | a home node that received LAN link traffic in the past day received none for N minutes, or reports the mailbox mesh fallback |
+| `disk` | on, 15 % | free space on the database disk below X % (message includes database size) |
+| `summary` | off, 08:00 | daily summary: messages, nodes heard, alerts sent, home node state |
+
+Firmware version, OTA result and mailbox state come from optional
+fields in GET /status (`fw`, `ota` = `failed` / `rolled_back`, `mbox` =
+`{"n": stored, "away": bool, "fallback": bool}`). Current home node
+firmware does not report them yet, so `firmware`, `mailbox` and the
+fallback half of `lan_link` stay silent until it does; `reboot` then
+cannot tell an OTA restart from a crash.
+
+Conditions (offline, battery, busy, ...) post once when they start and a
+"Resolved" message when they end. One that returns within the cooldown
+(default 30 minutes) is held back until the cooldown ends. In quiet
+hours nothing is posted: a condition still true afterwards is posted
+then, one-shot alerts are dropped and logged. The hub posts at most
+`max_posts` messages per `window_minutes` and waits as long as Discord's
+429 `retry_after` asks.
+
+Alerts carry names, short key prefixes (8 hex digits) and numbers. They
+never carry message text, coordinates, tokens or full keys; message text
+is added to `mention` alerts only with `discord_include_text = yes`.
+Discord mentions in names (`@everyone`) are disabled.
+
 ## Connect a home node
 
 For a node named `home-a` in `homehub.ini`, on the node's USB console

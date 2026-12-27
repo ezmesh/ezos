@@ -33,6 +33,7 @@ See README.md for configuration and deployment.
 
 import argparse
 import bisect
+import collections
 import configparser
 import hashlib
 import hmac
@@ -42,6 +43,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import sys
 import threading
@@ -350,6 +352,13 @@ class Config:
         self.spam_names = parse_spam_rules(s.get("spam_names", ""))
         # Same for message-text rules (commas cannot appear in these).
         self.spam_text = parse_spam_rules(s.get("spam_text", ""), validate_text_rule, "spam_text")
+        # Hub address for links in alert messages, e.g. http://pi3.local:8080/
+        bu = s.get("base_url", "").strip()
+        self.base_url = bu if urllib.parse.urlsplit(bu).scheme in ("http", "https") else ""
+        a = cp["alerts"] if cp.has_section("alerts") else {}
+        self.alert_include_text = a.get("discord_include_text", "no").strip().lower() in ("yes", "true", "on", "1")
+        self.alert_max_posts = max(1, int(a.get("max_posts", "20")))
+        self.alert_window_min = max(1, int(a.get("window_minutes", "10")))
         self.nodes = {}
         for sec in cp.sections():
             if not sec.startswith("node:"):
@@ -592,6 +601,20 @@ CREATE TABLE IF NOT EXISTS spam_text (
 CREATE TABLE IF NOT EXISTS spam_names (
     rule TEXT PRIMARY KEY COLLATE NOCASE,
     added INTEGER NOT NULL
+);
+-- Discord alerts: per-type settings from the UI, open conditions and
+-- small bookkeeping values (type '_kv'), and the send log.
+CREATE TABLE IF NOT EXISTS alert_settings (
+    type TEXT PRIMARY KEY, enabled INTEGER, params TEXT
+);
+CREATE TABLE IF NOT EXISTS alert_state (
+    key TEXT PRIMARY KEY, type TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0,
+    since INTEGER, cleared INTEGER, last_sent INTEGER, deferred TEXT, info TEXT
+);
+CREATE TABLE IF NOT EXISTS alert_log (
+    id INTEGER PRIMARY KEY, t INTEGER NOT NULL, type TEXT NOT NULL, subject TEXT,
+    kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, detail TEXT
 );
 CREATE INDEX IF NOT EXISTS mn_first ON mesh_nodes (first_seen);
 -- Traffic attribution (schema 5): per-key packet counts the home nodes
@@ -2245,6 +2268,690 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
         ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}
 
 
+# ---------------------------------------------------------------------------
+# Discord alerts
+#
+# Alerter checks a fixed set of conditions once a minute and right after
+# each /log batch, and posts a Discord embed through a webhook when one
+# starts (and, for most types, a "resolved" follow-up when it ends).
+#
+# Two kinds of alert:
+#   condition  level-triggered (node offline, battery low, ...). Fires once
+#              when it becomes true; nothing more until it clears. A
+#              condition that comes back within cooldown_min of clearing
+#              is held back until the cooldown ends, so a flapping node
+#              cannot flood the channel. A condition held back by quiet
+#              hours or the rate limit is sent later if still true.
+#   event      one-shot (reboot, new repeater, mention, ...). Repeats of
+#              the same subject within cooldown_min are dropped; events in
+#              quiet hours or over the rate limit are dropped and logged.
+#
+# The webhook URL is a secret file (secrets_dir/discord_webhook, optional
+# per-type override secrets_dir/discord_webhook.<type>), read at send
+# time, never logged and never returned by the API. Messages carry names,
+# short key prefixes (8 hex) and numbers; message text only with
+# [alerts] discord_include_text = yes. No coordinates, tokens or full keys.
+
+ALERT_COLOR = int(PALETTE["ACCENT"][1:], 16)
+WEBHOOK_FILE = "discord_webhook"
+
+# id -> (label, default on, {param: (default, lo, hi)}, sends "resolved")
+# A param whose default is a str is an HH:MM time.
+ALERT_TYPES = {
+    "offline":   ("Home node offline", True, {"minutes": (15, 2, 1440)}, True),
+    "reboot":    ("Home node rebooted", True, {}, False),
+    "batt_low":  ("Battery low", True, {"pct": (20, 1, 99)}, True),
+    "batt_crit": ("Battery critical", True, {"pct": (10, 1, 99)}, True),
+    "on_batt":   ("On battery (power lost)", True, {}, True),
+    "firmware":  ("Firmware updated / OTA failed", True, {}, False),
+    "mailbox":   ("Mailbox: DM stored while away", False, {}, False),
+    "mention":   ("DM to a home identity / mention", False, {}, False),
+    "spam":      ("Spam wave (hidden msgs / 10 min)", False, {"count": (30, 1, 1000)}, False),
+    "busy":      ("Channel busy (15 min average)", True, {"pct": (25, 1, 100)}, True),
+    "noise":     ("Noise floor jump vs 24 h median", True, {"db": (10, 3, 60)}, True),
+    "rpt_new":   ("New repeater nearby", True, {"hops": (1, 0, 8)}, False),
+    "rpt_lost":  ("Known repeater silent", False, {"hours": (24, 1, 720)}, True),
+    "anon":      ("Retrying anonymous logins", False, {"per_hour": (10, 1, 10000)}, True),
+    "lan_link":  ("LAN link down / mailbox fallback", True, {"minutes": (15, 5, 1440)}, True),
+    "disk":      ("Hub disk space low", True, {"free_pct": (15, 1, 90)}, True),
+    "summary":   ("Daily summary", False, {"at": ("08:00", None, None)}, False),
+}
+ALERT_GLOBAL = {"cooldown_min": (30, 0, 1440), "quiet_start": ("", None, None), "quiet_end": ("", None, None)}
+# Per-type overrides, seconds: COOLDOWN replaces cooldown_min after a
+# condition clears; MIN_GAP is the least time between two sends (spam
+# waves come and go all day; one message a day is enough).
+ALERT_COOLDOWN = {"spam": 6 * 3600}
+ALERT_MIN_GAP = {"spam": 86400}
+ALERT_LOG_KEEP = 1000
+EVENTS_PER_TICK = 5        # mention / new-repeater alerts sent per evaluation
+REPEATER_KNOWN_DAYS = 7    # rpt_lost: only repeaters heard for at least this long
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _hhmm_min(s):
+    return int(s[:2]) * 60 + int(s[3:]) if s and _HHMM.match(s) else None
+
+
+def in_quiet(now, start, end):
+    """True when local time `now` is in [start, end) (HH:MM, wraps
+    midnight when end <= start). Empty start or end = no quiet hours."""
+    a, b = _hhmm_min(start), _hhmm_min(end)
+    if a is None or b is None or a == b:
+        return False
+    lt = time.localtime(now)
+    m = lt.tm_hour * 60 + lt.tm_min
+    return a <= m < b if a < b else (m >= a or m < b)
+
+
+def _clean_param(spec, v):
+    d, lo, hi = spec
+    if isinstance(d, str):
+        v = (v or "").strip() if isinstance(v, str) else ""
+        if v and not _HHMM.match(v):
+            raise ValueError("time must be HH:MM")
+        return v
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("number expected")
+    v = int(v)
+    if not lo <= v <= hi:
+        raise ValueError("must be %d..%d" % (lo, hi))
+    return v
+
+
+def _ago(sec):
+    sec = int(max(0, sec))
+    if sec < 3600:
+        return "%d min" % (sec // 60)
+    if sec < 172800:
+        return "%d h %d min" % (sec // 3600, sec % 3600 // 60)
+    return "%d days" % (sec // 86400)
+
+
+def _median(vals):
+    v = sorted(vals)
+    n = len(v)
+    return None if not n else (v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2)
+
+
+class Alerter:
+    def __init__(self, cfg, store, poller=None):
+        self.cfg, self.store, self.poller = cfg, store, poller
+        self.sent = collections.deque()      # post times, for the local rate limit
+        self.blocked_until = 0.0             # Discord 429 retry_after
+        self.lock = threading.RLock()
+        self.wake = threading.Event()
+        self.disk_usage = shutil.disk_usage
+        self.timeout = 10
+
+    # -- settings
+    def settings(self):
+        rows = {r["type"]: r for r in self.store.q("SELECT * FROM alert_settings")}
+
+        def load(t):
+            try:
+                return json.loads(rows[t]["params"] or "{}") if t in rows else {}
+            except ValueError:
+                return {}
+        g = load("_global")
+        out = {"global": {k: g.get(k, spec[0]) for k, spec in ALERT_GLOBAL.items()}, "types": {}}
+        for t, (label, on, params, resolves) in ALERT_TYPES.items():
+            p = load(t)
+            out["types"][t] = {
+                "label": label, "resolves": resolves,
+                "enabled": bool(rows[t]["enabled"]) if t in rows and rows[t]["enabled"] is not None else on,
+                "params": {k: p.get(k, spec[0]) for k, spec in params.items()},
+                "limits": {k: [spec[1], spec[2]] for k, spec in params.items()},
+            }
+        return out
+
+    def update_settings(self, j):
+        """Validates and stores a partial settings update
+        {global: {...}, types: {id: {enabled, params}}}. Raises ValueError."""
+        if not isinstance(j, dict):
+            raise ValueError("bad json")
+        cur = self.settings()
+        writes = []
+        g = j.get("global")
+        if g is not None:
+            if not isinstance(g, dict):
+                raise ValueError("global must be an object")
+            new = dict(cur["global"])
+            for k, v in g.items():
+                if k not in ALERT_GLOBAL:
+                    raise ValueError("unknown setting %s" % k)
+                try:
+                    new[k] = _clean_param(ALERT_GLOBAL[k], v)
+                except ValueError as e:
+                    raise ValueError("%s: %s" % (k, e))
+            writes.append(("_global", None, json.dumps(new)))
+        ts = j.get("types") or {}
+        if not isinstance(ts, dict):
+            raise ValueError("types must be an object")
+        disabled = []
+        for t, v in ts.items():
+            if t not in ALERT_TYPES or not isinstance(v, dict):
+                raise ValueError("unknown alert type %s" % t)
+            c = cur["types"][t]
+            en = c["enabled"]
+            if "enabled" in v:
+                if not isinstance(v["enabled"], bool):
+                    raise ValueError("enabled must be true or false")
+                en = v["enabled"]
+            params = dict(c["params"])
+            for k, pv in (v.get("params") or {}).items():
+                spec = ALERT_TYPES[t][2].get(k)
+                if not spec:
+                    raise ValueError("unknown parameter %s.%s" % (t, k))
+                try:
+                    params[k] = _clean_param(spec, pv)
+                except ValueError as e:
+                    raise ValueError("%s.%s: %s" % (t, k, e))
+            if t == "summary" and not params["at"]:
+                raise ValueError("summary.at: time must be HH:MM")
+            writes.append((t, 1 if en else 0, json.dumps(params)))
+            if not en:
+                disabled.append(t)
+        for t, en, p in writes:
+            self.store.q("INSERT INTO alert_settings (type, enabled, params) VALUES (?,?,?)"
+                         " ON CONFLICT(type) DO UPDATE SET enabled=excluded.enabled, params=excluded.params",
+                         (t, en, p))
+        # A disabled type forgets its open conditions: no stale "resolved"
+        # when it is switched on again.
+        for t in disabled:
+            self.store.q("DELETE FROM alert_state WHERE type=?", (t,))
+        return self.settings()
+
+    def webhook(self, typ=None):
+        """Webhook URL for `typ` (per-type override, else the default), or
+        "". Read on every send so a new secret works without a restart."""
+        for name in ([WEBHOOK_FILE + "." + typ] if typ else []) + [WEBHOOK_FILE]:
+            u = read_secret(os.path.join(self.cfg.secrets, name))
+            if u:
+                p = urllib.parse.urlsplit(u)
+                if p.scheme in ("https", "http") and p.netloc:
+                    return u
+        return ""
+
+    def overview(self):
+        s = self.settings()
+        for t in s["types"]:
+            s["types"][t]["override"] = bool(read_secret(os.path.join(self.cfg.secrets, WEBHOOK_FILE + "." + t)))
+        s["webhook"] = bool(self.webhook())
+        s["include_text"] = self.cfg.alert_include_text
+        s["base_url"] = self.cfg.base_url
+        s["rate"] = {"max": self.cfg.alert_max_posts, "minutes": self.cfg.alert_window_min}
+        s["log"] = self.store.q("SELECT t, type, subject, kind, title, status, detail FROM alert_log"
+                                " ORDER BY id DESC LIMIT 50")
+        s["active"] = self.store.q("SELECT type, key, since, notified FROM alert_state"
+                                   " WHERE active=1 AND type != '_kv' ORDER BY since DESC")
+        return s
+
+    # -- small persistent key/value (high-water marks, last boot ids)
+    def kv(self, k, default=None):
+        r = self.store.q("SELECT info FROM alert_state WHERE key=?", ("kv:" + k,))
+        if not r:
+            return default
+        try:
+            return json.loads(r[0]["info"])
+        except (TypeError, ValueError):
+            return default
+
+    def set_kv(self, k, v):
+        self.store.q("INSERT INTO alert_state (key, type, info) VALUES (?, '_kv', ?)"
+                     " ON CONFLICT(key) DO UPDATE SET info=excluded.info", ("kv:" + k, json.dumps(v)))
+
+    # -- sending
+    def log(self, now, typ, subject, kind, title, status, detail=""):
+        self.store.q("INSERT INTO alert_log (t, type, subject, kind, title, status, detail) VALUES (?,?,?,?,?,?,?)",
+                     (int(now), typ, subject, kind, title[:200], status, (detail or "")[:200]))
+
+    def payload(self, typ, title, fields=(), text=None, resolved=False, now=None):
+        e = {"title": ("Resolved: " if resolved else "") + title[:240], "color": ALERT_COLOR,
+             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
+             "footer": {"text": "home hub | " + ALERT_TYPES.get(typ, (typ,))[0]}}
+        f = [{"name": str(k)[:256], "value": (str(v) or "-")[:1024], "inline": True} for k, v in fields if v is not None]
+        if f:
+            e["fields"] = f[:10]
+        if self.cfg.base_url:
+            e["url"] = self.cfg.base_url
+        if text and self.cfg.alert_include_text:
+            e["description"] = text[:1000]
+        # allowed_mentions: names from the mesh could contain @everyone.
+        return {"username": "Home hub", "embeds": [e], "allowed_mentions": {"parse": []}}
+
+    def _http(self, url, body):
+        """(status, retry_after seconds). Never raises; never logs the URL."""
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": "homehub/" + VERSION})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return r.status, 0
+        except urllib.error.HTTPError as e:
+            retry = 0.0
+            if e.code == 429:
+                try:
+                    retry = float(json.loads(e.read(4096) or b"{}").get("retry_after", 0))
+                except (ValueError, AttributeError, OSError):
+                    retry = 0.0
+                if not retry:
+                    try:
+                        retry = float(e.headers.get("Retry-After", "") or 0)
+                    except ValueError:
+                        retry = 0.0
+                retry = max(1.0, min(retry or 5.0, 3600.0))
+            return e.code, retry
+        except (OSError, ValueError) as e:
+            return 0, type(e).__name__
+
+    def post(self, typ, body):
+        """Sends one message. Returns (status, detail); status is sent,
+        failed, ratelimited or no_webhook."""
+        url = self.webhook(typ)
+        if not url:
+            return "no_webhook", "no webhook configured"
+        now = time.time()
+        if now < self.blocked_until:
+            return "ratelimited", "Discord asked to wait %ds" % (self.blocked_until - now)
+        window = self.cfg.alert_window_min * 60
+        while self.sent and self.sent[0] <= now - window:
+            self.sent.popleft()
+        if len(self.sent) >= self.cfg.alert_max_posts:
+            return "ratelimited", "over %d posts in %d min" % (self.cfg.alert_max_posts, self.cfg.alert_window_min)
+        self.sent.append(now)
+        for attempt in (0, 1):
+            code, retry = self._http(url, body)
+            if 200 <= code < 300:
+                return "sent", ""
+            if code == 429:
+                if attempt == 0 and retry <= 5:
+                    time.sleep(retry)
+                    continue
+                self.blocked_until = time.time() + retry
+                return "ratelimited", "Discord 429, retry after %ds" % retry
+            return "failed", ("HTTP %d" % code) if code else ("no answer (%s)" % retry)
+        return "failed", "Discord 429"
+
+    def send_test(self, typ=None):
+        if typ is not None and typ not in ALERT_TYPES:
+            raise ValueError("unknown alert type")
+        now = time.time()
+        title = "Test alert from the home hub"
+        st, detail = self.post(typ, self.payload(typ or "test", title, [("Nodes", len(self.cfg.nodes))], now=now))
+        self.log(now, typ or "test", "", "test", title, st, detail)
+        return st, detail
+
+    # -- alert primitives
+    def _state(self, key):
+        r = self.store.q("SELECT * FROM alert_state WHERE key=?", (key,))
+        return r[0] if r else None
+
+    def _blocked(self, now, g):
+        return in_quiet(now, g["quiet_start"], g["quiet_end"])
+
+    def cond(self, typ, subject, active, title, fields=(), resolved_title=None, now=None, g=None):
+        """Level-triggered alert `typ` for `subject`."""
+        now = int(now if now is not None else time.time())
+        g = g or self.settings()["global"]
+        key = "%s:%s" % (typ, subject)
+        st = self._state(key)
+        if active:
+            if not st or not st["active"]:
+                self.store.q("INSERT INTO alert_state (key, type, active, notified, since, deferred) VALUES (?,?,1,0,?,'')"
+                             " ON CONFLICT(key) DO UPDATE SET active=1, notified=0, since=excluded.since, deferred=''",
+                             (key, typ, now))
+                st = self._state(key)
+            if st["notified"]:
+                return
+            why = None
+            if st["cleared"] and now - st["cleared"] < ALERT_COOLDOWN.get(typ, g["cooldown_min"] * 60):
+                why = "cooldown"
+            elif st["last_sent"] and now - st["last_sent"] < ALERT_MIN_GAP.get(typ, 0):
+                why = "cooldown"
+            elif self._blocked(now, g):
+                why = "quiet"
+            if why:
+                status, detail = why, ""
+            else:
+                status, detail = self.post(typ, self.payload(typ, title, fields, now=now))
+            if status == "sent":
+                self.store.q("UPDATE alert_state SET notified=1, last_sent=? WHERE key=?", (now, key))
+                self.log(now, typ, subject, "fire", title, status)
+            elif st["deferred"] != status:
+                # Logged once per state, not every minute while it waits.
+                self.store.q("UPDATE alert_state SET deferred=? WHERE key=?", (status, key))
+                self.log(now, typ, subject, "fire", title, status, detail)
+        elif st and st["active"]:
+            self.store.q("UPDATE alert_state SET active=0, cleared=? WHERE key=?", (now, key))
+            if st["notified"] and ALERT_TYPES[typ][3] and resolved_title:
+                if self._blocked(now, g):
+                    self.log(now, typ, subject, "resolve", resolved_title, "quiet")
+                else:
+                    status, detail = self.post(typ, self.payload(typ, resolved_title, fields, resolved=True, now=now))
+                    self.log(now, typ, subject, "resolve", resolved_title, status, detail)
+
+    def event(self, typ, subject, title, fields=(), text=None, now=None, g=None):
+        """One-shot alert; repeats of `subject` within the cooldown are dropped."""
+        now = int(now if now is not None else time.time())
+        g = g or self.settings()["global"]
+        key = "%s:%s" % (typ, subject)
+        st = self._state(key)
+        if st and st["last_sent"] and now - st["last_sent"] < g["cooldown_min"] * 60:
+            return "cooldown"
+        if self._blocked(now, g):
+            status, detail = "quiet", ""
+        else:
+            status, detail = self.post(typ, self.payload(typ, title, fields, text=text, now=now))
+        self.log(now, typ, subject, "event", title, status, detail)
+        if status == "sent":
+            self.store.q("INSERT INTO alert_state (key, type, last_sent) VALUES (?,?,?)"
+                         " ON CONFLICT(key) DO UPDATE SET last_sent=excluded.last_sent", (key, typ, now))
+        return status
+
+    def _resolve_missing(self, typ, current, now, g, title_of):
+        """Clears every active `typ` condition whose subject is not in `current`."""
+        for r in self.store.q("SELECT key FROM alert_state WHERE type=? AND active=1", (typ,)):
+            subj = r["key"][len(typ) + 1:]
+            if subj not in current:
+                self.cond(typ, subj, False, "", resolved_title=title_of(subj), now=now, g=g)
+
+    # -- evaluation
+    def kick(self):
+        self.wake.set()
+
+    def run(self):
+        while True:
+            try:
+                self.evaluate()
+            except Exception as e:     # one bad check must not stop the others
+                sys.stderr.write("alerts: %s: %s\n" % (type(e).__name__, e))
+            self.wake.wait(60)
+            self.wake.clear()
+
+    def start(self):
+        threading.Thread(target=self.run, name="alerts", daemon=True).start()
+
+    def evaluate(self, now=None):
+        now = int(now if now is not None else time.time())
+        with self.lock:
+            s = self.settings()
+            g, T = s["global"], s["types"]
+            for name, fn in (("offline", self._offline), ("boots", self._boots), ("battery", self._battery),
+                             ("mailbox", self._mailbox), ("messages", self._messages), ("spam", self._spam),
+                             ("radio", self._radio), ("repeaters", self._repeaters), ("anon", self._anon),
+                             ("lan_link", self._lan_link), ("disk", self._disk), ("summary", self._summary)):
+                try:
+                    fn(now, g, T)
+                except Exception as e:
+                    sys.stderr.write("alerts: %s: %s: %s\n" % (name, type(e).__name__, e))
+            self.store.q("DELETE FROM alert_log WHERE id <= (SELECT MAX(id) FROM alert_log) - ?", (ALERT_LOG_KEEP,))
+
+    def _status(self, node):
+        res = (self.poller.results if self.poller else {}).get(node)
+        return res["body"] if res and res.get("code") == 200 and isinstance(res.get("body"), dict) else {}
+
+    def _offline(self, now, g, T):
+        t = T["offline"]
+        stats = {r["node"]: r["last_post"] for r in self.store.q("SELECT node, last_post FROM node_stats")}
+        last_stat = {r["node"]: r["t"] for r in self.store.q("SELECT node, MAX(received) t FROM home_stats GROUP BY node")}
+        for n in self.cfg.nodes:
+            res = (self.poller.results if self.poller else {}).get(n)
+            seen = [x for x in (stats.get(n), last_stat.get(n), res and res.get("code") == 200 and res.get("at")) if x]
+            if not seen:
+                continue           # never heard from: not configured yet, not "offline"
+            last = max(seen)
+            if not t["enabled"]:
+                continue
+            self.cond("offline", n, now - last > t["params"]["minutes"] * 60, "%s offline" % n,
+                      [("Last heard", _ago(now - last) + " ago")], "%s back online" % n, now, g)
+
+    def _boots(self, now, g, T):
+        for n in self.cfg.nodes:
+            st = self._status(n)
+            boots = [x for x in (st.get("boot"), (self.store.feed(n) or {}).get("boot")) if isinstance(x, int) and x > 0]
+            if not boots:
+                continue
+            boot = max(boots)
+            fw = str(st["fw"])[:40] if isinstance(st.get("fw"), str) else None
+            prev = self.kv("boot:" + n)
+            self.set_kv("boot:" + n, {"boot": boot, "fw": fw or (prev or {}).get("fw")})
+            ota = st.get("ota") if st.get("ota") in ("failed", "rolled_back") else None
+            if ota and T["firmware"]["enabled"]:
+                self.event("firmware", "%s:ota:%s:%d" % (n, ota, boot), "%s: OTA %s" % (n, ota.replace("_", " ")),
+                           [("Firmware", fw or "?")], now=now, g=g)
+            if not prev or boot <= prev.get("boot", 0):
+                continue
+            if fw and prev.get("fw") and fw != prev["fw"]:
+                if T["firmware"]["enabled"]:
+                    self.event("firmware", "%s:%s" % (n, fw), "%s updated to %s" % (n, fw),
+                               [("Was", prev["fw"]), ("Boot", boot)], now=now, g=g)
+            elif T["reboot"]["enabled"]:
+                self.event("reboot", "%s:%d" % (n, boot), "%s rebooted" % n,
+                           [("Boot count", boot), ("Starts since last check", boot - prev["boot"])], now=now, g=g)
+
+    def _battery(self, now, g, T):
+        for n in self.cfg.nodes:
+            rows = self.store.q("SELECT batt_pct, batt_chg FROM home_stats WHERE node=? AND batt_pct IS NOT NULL"
+                                " AND received >= ? ORDER BY t DESC LIMIT 1", (n, now - 3600))
+            if not rows:
+                continue
+            pct, chg = rows[0]["batt_pct"], rows[0]["batt_chg"]
+            for typ, word in (("batt_low", "low"), ("batt_crit", "critical")):
+                t = T[typ]
+                if not t["enabled"]:
+                    continue
+                lim = t["params"]["pct"]
+                st = self._state("%s:%s" % (typ, n))
+                # 3 points of hysteresis so a reading wobbling around the
+                # threshold does not resolve and re-fire.
+                active = pct <= lim or bool(st and st["active"] and pct < lim + 3)
+                self.cond(typ, n, active, "%s battery %s: %d%%" % (n, word, pct),
+                          [("Battery", "%d%%" % pct), ("Threshold", "%d%%" % lim), ("Charge", chg)],
+                          "%s battery back to %d%%" % (n, pct), now, g)
+            if T["on_batt"]["enabled"]:
+                was_powered = self.store.q("SELECT 1 FROM home_stats WHERE node=? AND batt_chg IN ('charging','full')"
+                                           " AND received >= ? LIMIT 1", (n, now - 7 * 86400))
+                self.cond("on_batt", n, chg == "discharging" and bool(was_powered),
+                          "%s is on battery (external power lost)" % n, [("Battery", "%d%%" % pct)],
+                          "%s has external power again" % n, now, g)
+
+    def _mailbox(self, now, g, T):
+        # Needs firmware that reports "mbox": {"n": stored, "away": bool} in
+        # GET /status; nothing happens with older firmware.
+        for n in self.cfg.nodes:
+            mb = self._status(n).get("mbox")
+            if not isinstance(mb, dict) or not isinstance(mb.get("n"), int):
+                continue
+            prev = self.kv("mbox:" + n)
+            self.set_kv("mbox:" + n, mb["n"])
+            if T["mailbox"]["enabled"] and prev is not None and mb["n"] > prev and mb.get("away") is True:
+                self.event("mailbox", "%s:%d" % (n, mb["n"]), "%s: new DM stored for you" % n,
+                           [("Waiting", mb["n"])], now=now, g=g)
+            fb = mb.get("fallback")
+            if T["lan_link"]["enabled"] and isinstance(fb, bool):
+                self.cond("lan_link", n + ":fallback", fb, "%s: mailbox using the mesh fallback" % n, [],
+                          "%s: mailbox back on the LAN link" % n, now, g)
+
+    def _messages(self, now, g, T):
+        hwm = self.kv("msg_hwm")
+        top = self.store.q("SELECT COALESCE(MAX(rowid), 0) m FROM events")[0]["m"]
+        if hwm is None or not T["mention"]["enabled"]:
+            self.set_kv("msg_hwm", top)
+            return
+        rows = self.store.q("SELECT rowid id, eid, type, channel, ident, peer_key, sender, text FROM events"
+                            " WHERE rowid > ? AND type IN ('chan', 'dm') ORDER BY rowid LIMIT 200", (hwm,))
+        names = self.cfg.me_names()
+        spam_n = [r["rule"] for r in self.store.spam_rules(self.cfg, "name")]
+        spam_t = [r["rule"] for r in self.store.spam_rules(self.cfg, "text")]
+        sent = 0
+        for r in rows:
+            hwm = r["id"]
+            if r["type"] == "dm":
+                title = "DM to %s from %s" % (r["ident"], r["sender"] or "?")
+                fields = [("From key", (r["peer_key"] or "")[:8] or "?")]
+            elif mentions_any(r["text"], names) and not any(spam_rule_matches(x, r["sender"]) for x in spam_n) \
+                    and not any(text_rule_matches(x, r["text"]) for x in spam_t):
+                title = "Mention in %s by %s" % (r["channel"], r["sender"] or "?")
+                fields = []
+            else:
+                continue
+            self.event("mention", r["eid"], title, fields, text=r["text"], now=now, g=g)
+            sent += 1
+            if sent >= EVENTS_PER_TICK:
+                break
+        self.set_kv("msg_hwm", hwm)
+
+    def _spam(self, now, g, T):
+        t = T["spam"]
+        if not t["enabled"]:
+            return
+        rows = self.store.q("SELECT sender, text FROM events WHERE type='chan' AND received >= ?", (now - 600,))
+        rules = [(r["rule"], r["kind"]) for r in self.store.spam_rules(self.cfg, "name") + self.store.spam_rules(self.cfg, "text")]
+        hits, n = {}, 0
+        for r in rows:
+            m = [rule for rule, kind in rules if (spam_rule_matches(rule, r["sender"]) if kind == "name"
+                                                  else text_rule_matches(rule, r["text"]))]
+            if m:
+                n += 1
+                for x in m:
+                    hits[x] = hits.get(x, 0) + 1
+        topr = max(hits, key=hits.get) if hits else None
+        self.cond("spam", "all", n > t["params"]["count"], "Spam wave: %d hidden messages in 10 min" % n,
+                  [("Top rule", "%s (%d)" % (topr, hits[topr]) if topr else "-")], "Spam wave over", now, g)
+
+    def _radio(self, now, g, T):
+        for n in self.cfg.nodes:
+            if T["busy"]["enabled"]:
+                r = self.store.q("SELECT SUM(dur) d, SUM(rx_air_ms + tx_air_ms) a, COUNT(*) c FROM home_stats"
+                                 " WHERE node=? AND received >= ?", (n, now - 900 - 60))[0]
+                if r["d"] and r["d"] >= 600:
+                    busy = r["a"] / (r["d"] * 10.0)
+                    lim = T["busy"]["params"]["pct"]
+                    self.cond("busy", n, busy >= lim, "%s: channel busy %.0f%% for 15 min" % (n, busy),
+                              [("Busy", "%.1f%%" % busy), ("Threshold", "%d%%" % lim)],
+                              "%s: channel busy back to %.0f%%" % (n, busy), now, g)
+            if T["noise"]["enabled"]:
+                cur = self.store.q("SELECT AVG(noise_avg) v FROM home_stats WHERE node=? AND noise_n > 0"
+                                   " AND received >= ?", (n, now - 900))[0]["v"]
+                base = [r["noise_avg"] for r in self.store.q(
+                    "SELECT noise_avg FROM home_stats WHERE node=? AND noise_n > 0 AND received >= ? AND received < ?",
+                    (n, now - 86400, now - 900))]
+                med = _median(base)
+                if cur is None or med is None or len(base) < 24:
+                    continue
+                d = T["noise"]["params"]["db"]
+                self.cond("noise", n, cur - med > d, "%s: noise floor up %.0f dB" % (n, cur - med),
+                          [("Now", "%.1f dBm" % cur), ("24 h median", "%.1f dBm" % med)],
+                          "%s: noise floor back to %.0f dBm" % (n, cur), now, g)
+
+    def _repeaters(self, now, g, T):
+        hwm = self.kv("rpt_hwm")
+        if hwm is None or not T["rpt_new"]["enabled"]:
+            self.set_kv("rpt_hwm", now)
+        else:
+            rows = self.store.q(
+                "SELECT m.key, m.name, m.first_seen, (SELECT MIN(hops) FROM node_seen s WHERE s.key=m.key AND s.via_lan=0) hops"
+                " FROM mesh_nodes m WHERE m.role=2 AND m.first_seen > ? ORDER BY m.first_seen LIMIT 50", (hwm,))
+            sent = 0
+            for r in rows:
+                hwm = max(hwm, r["first_seen"])
+                if r["hops"] is None or r["hops"] > T["rpt_new"]["params"]["hops"] or sent >= EVENTS_PER_TICK:
+                    continue
+                self.event("rpt_new", r["key"][:8], "New repeater nearby: %s" % (r["name"] or r["key"][:8]),
+                           [("Key", r["key"][:8]), ("Hops", r["hops"])], now=now, g=g)
+                sent += 1
+            self.set_kv("rpt_hwm", hwm)
+        t = T["rpt_lost"]
+        if not t["enabled"]:
+            return
+        silent = now - t["params"]["hours"] * 3600
+        cur = {}
+        for r in self.store.q("SELECT key, name, last_seen FROM mesh_nodes WHERE role=2 AND first_seen <= ?"
+                              " AND last_seen < ? AND last_seen >= ?",
+                              (now - REPEATER_KNOWN_DAYS * 86400, silent, silent - 3 * 86400)):
+            cur[r["key"][:8]] = r
+            self.cond("rpt_lost", r["key"][:8], True, "Repeater %s not heard for %s" % (r["name"] or r["key"][:8],
+                      _ago(now - r["last_seen"])), [("Key", r["key"][:8])], None, now, g)
+        for r in self.store.q("SELECT key FROM alert_state WHERE type='rpt_lost' AND active=1"):
+            k = r["key"][len("rpt_lost:"):]
+            if k in cur:
+                continue
+            m = self.store.q("SELECT name, last_seen FROM mesh_nodes WHERE substr(key,1,8)=? AND role=2", (k,))
+            if m and m[0]["last_seen"] >= silent:
+                self.cond("rpt_lost", k, False, "", resolved_title="Repeater %s heard again" % (m[0]["name"] or k),
+                          now=now, g=g)
+
+    def _anon(self, now, g, T):
+        t = T["anon"]
+        if not t["enabled"]:
+            return
+        lim = t["params"]["per_hour"]
+        cur = {}
+        for r in self.store.q("SELECT pub, dest, MAX(n) n FROM (SELECT pub, dest, hour, SUM(n) n FROM anon_hourly"
+                              " WHERE hour >= ? GROUP BY pub, dest, hour) GROUP BY pub, dest HAVING MAX(n) >= ?",
+                              (now // 3600 * 3600 - 3600, lim)):
+            subj = "%s>%02x" % (r["pub"][:8], r["dest"])
+            cur[subj] = r
+            self.cond("anon", subj, True, "Repeated anonymous logins: %s to %02x" % (r["pub"][:8], r["dest"]),
+                      [("Sender", r["pub"][:8]), ("Target hash", "%02x" % r["dest"]), ("Per hour", r["n"])], None, now, g)
+        self._resolve_missing("anon", cur, now, g, lambda s: "Anonymous logins %s stopped" % s)
+
+    def _lan_link(self, now, g, T):
+        t = T["lan_link"]
+        if not t["enabled"]:
+            return
+        win = t["params"]["minutes"] * 60
+        for n in self.cfg.nodes:
+            had = self.store.q("SELECT SUM(lan_rx) x FROM home_stats WHERE node=? AND received >= ? AND received < ?",
+                               (n, now - 86400, now - win))[0]["x"]
+            r = self.store.q("SELECT SUM(dur) d, SUM(lan_rx) x FROM home_stats WHERE node=? AND received >= ?",
+                             (n, now - win))[0]
+            if not had or not r["d"] or r["d"] < win * 0.6:
+                continue
+            self.cond("lan_link", n, r["x"] == 0, "%s: no LAN link traffic for %s" % (n, _ago(win)),
+                      [("Received over LAN (24 h before)", had)], "%s: LAN link traffic again" % n, now, g)
+
+    def _disk(self, now, g, T):
+        t = T["disk"]
+        if not t["enabled"]:
+            return
+        d = os.path.dirname(os.path.abspath(self.cfg.db))
+        u = self.disk_usage(d)
+        free = 100.0 * u.free / u.total if u.total else 100.0
+        size = sum(os.path.getsize(self.cfg.db + x) for x in ("", "-wal") if os.path.exists(self.cfg.db + x))
+        self.cond("disk", "hub", free < t["params"]["free_pct"], "Hub disk space low: %.0f%% free" % free,
+                  [("Free", "%.1f GB (%.0f%%)" % (u.free / 1e9, free)), ("Database", "%.1f MB" % (size / 1e6))],
+                  "Hub disk space back to %.0f%% free" % free, now, g)
+
+    def _summary(self, now, g, T):
+        t = T["summary"]
+        if not t["enabled"]:
+            return
+        at = _hhmm_min(t["params"]["at"])
+        lt = time.localtime(now)
+        m = lt.tm_hour * 60 + lt.tm_min
+        day = time.strftime("%Y-%m-%d", lt)
+        # Sent once per day, within 2 hours of the set time (a hub that
+        # was down all morning does not send yesterday's summary at night).
+        if at is None or not at <= m < at + 120 or self.kv("summary_day") == day:
+            return
+        self.set_kv("summary_day", day)
+        since = now - 86400
+        msgs = self.store.q("SELECT type, COUNT(*) n FROM events WHERE received >= ? GROUP BY type", (since,))
+        cnt = {r["type"]: r["n"] for r in msgs}
+        heard = self.store.q("SELECT COUNT(*) n, SUM(first_seen >= ?) new FROM mesh_nodes WHERE last_seen >= ?",
+                             (since, since))[0]
+        alerts = self.store.q("SELECT COUNT(*) n FROM alert_log WHERE t >= ? AND status='sent' AND kind != 'test'",
+                              (since,))[0]["n"]
+        fields = [("Channel msgs", cnt.get("chan", 0)), ("DMs", cnt.get("dm", 0)),
+                  ("Nodes heard", "%d (%d new)" % (heard["n"] or 0, heard["new"] or 0)), ("Alerts sent", alerts)]
+        for n in list(self.cfg.nodes)[:5]:
+            b = battery_status(self.store, n, self.cfg.batt_low_pct, now)
+            off = self._state("offline:" + n)
+            fields.append((n, ("offline" if off and off["active"] else "online") +
+                           (", %d%% %s" % (b["pct"], b["charge"]) if b and b["pct"] is not None else "")))
+        self.event("summary", day, "Daily summary " + day, fields, now=now, g=g)
+
+
 class Hub:
     def __init__(self, cfg, store, poller=None):
         self.cfg = cfg
@@ -2256,6 +2963,7 @@ class Hub:
         if not pw:
             raise SystemExit("UI password file missing: %s (run: homehub.py init)" % cfg.ui_password_file)
         self.pw_salt, self.pw_hash = hash_password(pw)
+        self.alerter = Alerter(cfg, store, poller)
 
     def check_password(self, pw):
         return hmac.compare_digest(hash_password(pw, self.pw_salt)[1], self.pw_hash)
@@ -2414,6 +3122,17 @@ def make_handler(hub):
                     return self.api_send(json.loads(raw or b"{}"))
                 except ValueError:
                     return self.send(400, {"error": "bad json"})
+            if p in ("/api/alerts/settings", "/api/alerts/test"):
+                try:
+                    j = json.loads(raw or b"{}")
+                    if p.endswith("/test"):
+                        st, detail = hub.alerter.send_test(j.get("type") if isinstance(j, dict) else None)
+                        return self.send(200 if st == "sent" else 502 if st == "failed" else 400,
+                                         {"status": st, "detail": detail})
+                    hub.alerter.update_settings(j)
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
+                return self.send(200, hub.alerter.overview())
             if p in ("/api/spam_names/add", "/api/spam_names/remove", "/api/spam_names/preview"):
                 try:
                     j = json.loads(raw or b"{}")
@@ -2500,6 +3219,8 @@ def make_handler(hub):
                     reported = it["node"][:64]
             stored, dup, rej = store.ingest(node.name, items, reported)
             self.send(200, {"ok": True, "stored": stored, "dup": dup, "rejected": rej})
+            if stored:
+                hub.alerter.kick()
             st = store.feed(node.name)
             if hub.poller and st and st["want_since"] is not None:
                 hub.poller.wake.set()      # gap: catch up now, not in a minute
@@ -2600,6 +3321,8 @@ def make_handler(hub):
                 return self.send(200, rows)
             if p == "/api/spam_names":
                 return self.send(200, self.spam_list())
+            if p == "/api/alerts":
+                return self.send(200, hub.alerter.overview())
             if p == "/api/nodes":
                 stats = {r["node"]: r for r in store.q("SELECT * FROM node_stats")}
                 res = (hub.poller.results if hub.poller else {})
@@ -2739,6 +3462,7 @@ def main(argv=None):
     poller = StatusPoller(cfg, store)
     poller.start()
     hub = Hub(cfg, store, poller)
+    hub.alerter.start()
 
     def janitor():
         while True:

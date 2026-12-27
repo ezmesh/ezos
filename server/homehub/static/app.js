@@ -174,6 +174,9 @@ async function buildList(list) {
     }
   } else if (S.view === "stats") {
     await renderStatsList(list);
+  } else if (S.view === "settings") {
+    list.append(el("div", { class: "section" }, "SETTINGS"));
+    list.append(rowBtn({ settings: "alerts" }, "Discord alerts", "alert types, test, recent alerts"));
   } else {
     list.append(el("div", { class: "section" }, "SEARCH"));
     const inp = el("input", { id: "q", type: "search", placeholder: "text or sender", "aria-label": "Search", style: null });
@@ -272,6 +275,7 @@ async function buildMain(main) {
   if (S.view === "nodes") return renderNodes(main, sel);
   if (S.view === "mesh") return renderMesh(main, sel || { mesh: "all" });
   if (S.view === "stats") return renderStats(main, sel || { stats: "overview" });
+  if (S.view === "settings") return renderAlerts(main);
   if (sel && sel.spam) return renderSpamRules(main);
   if (!sel) {
     main.append(el("div", { class: "empty" }, S.view === "search" ? "Type a search on the left." : "Pick a conversation."));
@@ -1388,11 +1392,83 @@ async function signalPanel(key) {
 
 // ---------------------------------------------------------------- keys
 
+// ------------------------------------------------------------- alert settings
+
+const ALERT_UNITS = { minutes: "min", pct: "%", count: "msgs", db: "dB", hops: "hops", hours: "h", per_hour: "/h", free_pct: "% free", at: "" };
+
+async function renderAlerts(main) {
+  $("title").textContent = "Discord alerts";
+  const j = await api("/api/alerts");
+  const msg = el("div", { class: "small", role: "status" });
+  const inputs = {};
+  const tbl = el("table", { class: "grid-t" },
+    el("tr", {}, el("th", {}, "On"), el("th", {}, "Alert"), el("th", {}, "Setting"), el("th", {}, "")));
+  for (const [id, t] of Object.entries(j.types)) {
+    const on = el("input", { type: "checkbox", "aria-label": t.label });
+    on.checked = t.enabled;
+    const ps = {};
+    const cell = el("td", {});
+    for (const [k, v] of Object.entries(t.params)) {
+      const [lo, hi] = t.limits[k];
+      const inp = k === "at" ? el("input", { value: v, size: "5", pattern: "[0-2][0-9]:[0-5][0-9]", "aria-label": t.label + " time" })
+        : el("input", { type: "number", min: lo, max: hi, value: v, style: null, "aria-label": `${t.label} ${k}` });
+      if (k !== "at") inp.style.width = "5em";
+      ps[k] = inp; cell.append(inp, " ", ALERT_UNITS[k] || k, " ");
+    }
+    inputs[id] = { on, ps };
+    tbl.append(el("tr", {}, el("td", {}, on), el("td", {}, t.label, t.override ? el("span", { class: "meta" }, " (own webhook)") : null),
+      cell, el("td", {}, el("button", { class: "ghost btn", title: "Send a test through this type's webhook",
+        onclick: () => test(id) }, "Test"))));
+  }
+  const g = j.global;
+  const cd = el("input", { type: "number", min: 0, max: 1440, value: g.cooldown_min, "aria-label": "Cooldown minutes" });
+  const qs = el("input", { value: g.quiet_start, size: "5", placeholder: "22:00", "aria-label": "Quiet hours start" });
+  const qe = el("input", { value: g.quiet_end, size: "5", placeholder: "07:00", "aria-label": "Quiet hours end" });
+  async function save() {
+    const types = {};
+    for (const [id, x] of Object.entries(inputs)) {
+      const params = {};
+      for (const [k, inp] of Object.entries(x.ps)) params[k] = k === "at" ? inp.value : +inp.value;
+      types[id] = { enabled: x.on.checked, params };
+    }
+    try {
+      await api("/api/alerts/settings", { method: "POST", body: JSON.stringify({
+        global: { cooldown_min: +cd.value, quiet_start: qs.value.trim(), quiet_end: qe.value.trim() }, types }) });
+      msg.className = "small acc"; msg.textContent = "Saved.";
+    } catch (e) { msg.className = "small red"; msg.textContent = e.message; }
+  }
+  async function test(type) {
+    msg.className = "small meta"; msg.textContent = "Sending...";
+    try { await api("/api/alerts/test", { method: "POST", body: JSON.stringify(type ? { type } : {}) });
+      msg.className = "small acc"; msg.textContent = "Test alert sent."; }
+    catch (e) { msg.className = "small red"; msg.textContent = (e.body && e.body.detail) || e.message; }
+  }
+  const log = el("table", { class: "grid-t" },
+    el("tr", {}, el("th", {}, "When"), el("th", {}, "Alert"), el("th", {}, "Kind"), el("th", {}, "Result")));
+  for (const r of j.log) log.append(el("tr", {}, el("td", { class: "meta" }, when(r.t)), el("td", {}, r.title),
+    el("td", { class: "meta" }, r.kind), el("td", { class: r.status === "sent" ? "acc" : r.status === "failed" ? "red" : "amber" },
+      r.status + (r.detail ? ": " + r.detail : ""))));
+  main.append(el("div", { class: "scroll" },
+    panel("WEBHOOK",
+      el("div", { class: j.webhook ? "acc" : "amber" }, j.webhook ? "Webhook configured." : "No webhook configured."),
+      el("div", { class: "meta" }, "The URL lives in the secret file discord_webhook in secrets_dir (one per type: discord_webhook.<type>). "
+        + `It is never shown here. Message text in alerts: ${j.include_text ? "on" : "off"} ([alerts] discord_include_text). `
+        + `Rate limit: ${j.rate.max} posts per ${j.rate.minutes} min.`),
+      el("div", { class: "toolbar" }, el("button", { class: "btn", onclick: () => test(null) }, "Send test alert"))),
+    panel("ALERT TYPES", tbl,
+      el("div", { class: "toolbar" }, el("span", { class: "meta" }, "Cooldown"), cd, el("span", { class: "meta" }, "min | Quiet hours"),
+        qs, el("span", { class: "meta" }, "to"), qe, el("button", { class: "btn", onclick: save }, "Save")), msg),
+    panel(`OPEN CONDITIONS (${j.active.length})`, j.active.length
+      ? el("ul", {}, j.active.map((a) => el("li", {}, `${a.key} since ${when(a.since)}${a.notified ? "" : " (not sent yet)"}`)))
+      : el("div", { class: "meta" }, "None.")),
+    panel("RECENT ALERTS", j.log.length ? log : el("div", { class: "meta" }, "No alerts yet."))));
+}
+
 function setView(v) { S.view = v; S.sel = null; S.mesh = null; renderList().then(renderMain); }
 
 document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
-  if (e.altKey && /^[1-6]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "mesh", "nodes", "stats", "search"][+e.key - 1]); return; }
+  if (e.altKey && /^[1-7]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "mesh", "nodes", "stats", "search", "settings"][+e.key - 1]); return; }
   if (typing) { if (e.key === "Escape") document.activeElement.blur(); return; }
   if (e.key === "/") { e.preventDefault(); setView("search"); setTimeout(() => $("q") && $("q").focus(), 0); }
   else if (e.key === "c") { const c = $("compose"); if (c) { e.preventDefault(); c.focus(); } }
@@ -1423,6 +1499,7 @@ async function boot() {
     // Stats change every 5 minutes; redraw the charts once a minute only.
     S.tick = (S.tick || 0) + 1;
     if (S.view === "stats" && S.tick % 4) return;
+    if (S.view === "settings") return;   // keep unsaved alert settings
     renderList().then(renderMain).catch(() => {});
   }, 15000);
 }
