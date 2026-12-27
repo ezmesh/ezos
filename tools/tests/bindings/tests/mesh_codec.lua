@@ -19,14 +19,15 @@ end)
 
 t.test("req_unpack reverses req_pack", function()
     for _, c in ipairs({ { 0x11223344, REQ.CUSTOM, "abc" }, { 0, REQ.META, "" }, { -1, 0xEF, "\0bin\0" } }) do
-        t.eq(mesh.req_unpack(mesh.req_pack(c[1], c[2], c[3])), { tag = c[1], type = c[2], data = c[3] })
+        t.eq(mesh.req_unpack(mesh.req_pack(c[1], c[2], c[3])),
+            { tag = c[1], type = c[2], data = c[3], multi = false, mask = 0 })
     end
 end)
 
 t.test("req_unpack accepts AES zero padding and ignores it", function()
     local padded = mesh.req_pack(5, REQ.ADMIN, "xy") .. string.rep("\0", 8)
     t.eq(#padded, 16)
-    t.eq(mesh.req_unpack(padded), { tag = 5, type = REQ.ADMIN, data = "xy" })
+    t.eq(mesh.req_unpack(padded), { tag = 5, type = REQ.ADMIN, data = "xy", multi = false, mask = 0 })
 end)
 
 t.test("req_pack accepts only the ezOS type range 0xE0..0xEF", function()
@@ -98,4 +99,40 @@ t.test("caps_unpack sanitises the version and rejects malformed records", functi
     t.eq(mesh.caps_unpack(t.unhex("00" .. "01000000" .. "00")), nil, "proto 0")
     t.eq(mesh.caps_unpack(t.unhex("01" .. "01000000" .. "05" .. "4142")), nil, "length past the buffer")
     t.eq(mesh.caps_unpack(t.unhex("01" .. "01000000" .. "21") .. string.rep("A", 33)), nil, "version above 32")
+end)
+
+t.test("req_pack multi-part trailer: [ext:1][mask:2 LE]", function()
+    t.eq(t.hex(mesh.req_pack(1, REQ.ADMIN, "ab", true)), "01000000" .. "e2" .. "02" .. "6162" .. "01")
+    t.eq(t.hex(mesh.req_pack(1, REQ.ADMIN, "ab", true, 0x0105)),
+        "01000000" .. "e2" .. "02" .. "6162" .. "03" .. "0501")
+    local padded = mesh.req_pack(7, REQ.ADMIN, "x", true, 6) .. string.rep("\0", 5)
+    t.eq(mesh.req_unpack(padded), { tag = 7, type = REQ.ADMIN, data = "x", multi = true, mask = 6 })
+    t.eq(mesh.req_unpack(mesh.req_pack(7, REQ.ADMIN, "x", true)).mask, 0, "no mask = every part")
+    -- No room after 170 data bytes: sent without the trailer.
+    t.eq(#mesh.req_pack(1, REQ.ADMIN, string.rep("d", 170), true), 176)
+    t.eq(mesh.req_unpack(mesh.req_pack(1, REQ.ADMIN, string.rep("d", 170), true)).multi, false)
+    t.eq(mesh.req_pack(1, REQ.ADMIN, "x", true, 0x10000), nil, "mask above 16 bits")
+end)
+
+t.test("resp_part_pack splits a reply into 168-byte parts", function()
+    local reply = string.rep("a", 168) .. string.rep("b", 168) .. "c"
+    local p0, total = mesh.resp_part_pack(9, reply, 0)
+    t.eq(total, 3)
+    t.eq(t.hex(p0:sub(1, 5)), "09000000" .. "a8")
+    t.eq(t.hex(p0:sub(-3)), "010003")
+    local p2 = mesh.resp_part_pack(9, reply, 2)
+    t.eq(t.hex(p2), "09000000" .. "01" .. "63" .. "010203")
+    t.eq(mesh.resp_unpack(p2 .. string.rep("\0", 7)), { tag = 9, data = "c", part = 2, total = 3 })
+    t.eq(mesh.resp_unpack(p0).data, string.rep("a", 168))
+    t.eq(mesh.resp_part_pack(9, reply, 3), nil, "past the last part")
+    t.eq(mesh.resp_part_pack(9, reply, -1), nil)
+    t.eq(mesh.resp_part_pack(9, string.rep("z", 16 * 168 + 1), 0), nil, "more than 16 parts")
+    local one, n = mesh.resp_part_pack(1, "", 0)
+    t.eq(n, 1); t.eq(t.hex(one), "01000000" .. "00" .. "010001")
+end)
+
+t.test("resp_unpack ignores a malformed part trailer", function()
+    t.eq(mesh.resp_unpack(t.unhex("01000000" .. "01" .. "41" .. "01" .. "02" .. "02")), { tag = 1, data = "A" })
+    t.eq(mesh.resp_unpack(t.unhex("01000000" .. "01" .. "41" .. "01" .. "00" .. "00")), { tag = 1, data = "A" })
+    t.eq(mesh.resp_unpack(t.unhex("01000000" .. "01" .. "41" .. "01" .. "00" .. "11")), { tag = 1, data = "A" })
 end)

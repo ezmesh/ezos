@@ -27,9 +27,40 @@ ez = {
             if #data > 171 then return nil end
             return string.pack('<I4B', tag, #data) .. data
         end,
+        -- Lua copies of the src/mesh/datagram.cpp codec (the C++ side is
+        -- covered by tools/tests/bindings/tests/mesh_codec.lua).
+        req_pack = function(tag, typ, data, multi, mask)
+            if #data > 170 then return nil end
+            local plain = string.pack('<I4BB', tag, typ, #data) .. data
+            if not multi then return plain end
+            local ext = mask ~= 0 and string.char(3, mask & 0xFF, mask >> 8) or string.char(1)
+            if #plain + #ext > 176 then return plain end
+            return plain .. ext
+        end,
         req_unpack = function(plain)
             local tag, typ, len = string.unpack('<I4BB', plain)
-            return { tag = tag, type = typ, data = plain:sub(7, 6 + len) }
+            local ext = plain:byte(7 + len) or 0
+            local mask = 0
+            if ext & 2 ~= 0 then mask = plain:byte(8 + len) | (plain:byte(9 + len) << 8) end
+            return { tag = tag, type = typ, data = plain:sub(7, 6 + len), multi = ext & 1 ~= 0, mask = mask }
+        end,
+        resp_part_pack = function(tag, reply, idx)
+            local total = math.max(1, (#reply + 167) // 168)
+            if total > 16 or idx >= total then return nil end
+            local chunk = reply:sub(idx * 168 + 1, (idx + 1) * 168)
+            return string.pack('<I4B', tag, #chunk) .. chunk .. string.char(1, idx, total), total
+        end,
+        resp_unpack = function(plain)
+            if #plain < 5 then return nil end
+            local tag, len = string.unpack('<I4B', plain)
+            if len > 171 or 5 + len > #plain then return nil end
+            local r = { tag = tag, data = plain:sub(6, 5 + len) }
+            local o = 6 + len
+            if #plain >= o + 2 and plain:byte(o) == 1 and plain:byte(o + 2) >= 1
+                    and plain:byte(o + 2) <= 16 and plain:byte(o + 1) < plain:byte(o + 2) then
+                r.part, r.total = plain:byte(o + 1), plain:byte(o + 2)
+            end
+            return r
         end,
     },
     bus = { subscribe = function() end },

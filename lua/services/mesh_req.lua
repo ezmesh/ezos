@@ -63,8 +63,6 @@ M.MAX_REPLY = 171
 M.PART_DATA = 168          -- reply bytes per part (171 - 3 trailer bytes)
 M.MAX_PARTS = 16
 M.MAX_MULTI_REPLY = M.PART_DATA * M.MAX_PARTS
-local MAX_PLAIN = 176
-local EXT_MULTI, EXT_MASK, RESP_PART = 0x01, 0x02, 0x01
 local PART_GAP_MS = 4000
 local MAX_REREQ = 2
 local REPLY_CACHE_MS = 60000
@@ -137,22 +135,14 @@ end
 --- reply needs more than MAX_PARTS parts.
 --- @function _part_plain(tag, reply, idx)
 function M._part_plain(tag, reply, idx)
-    local total = math.max(1, (#reply + M.PART_DATA - 1) // M.PART_DATA)
-    if total > M.MAX_PARTS or idx >= total then return nil end
-    local chunk = reply:sub(idx * M.PART_DATA + 1, (idx + 1) * M.PART_DATA)
-    return string.pack("<I4B", tag, #chunk) .. chunk .. string.char(RESP_PART, idx, total), total
+    return ez.mesh.resp_part_pack(tag, reply, idx)
 end
 
 --- REQ plaintext with the multi-part trailer (mask: parts asked again, 0
 --- = all), or without it when it does not fit.
 --- @function _req_plain(tag, req_type, data, multi, mask)
 function M._req_plain(tag, req_type, data, multi, mask)
-    local plain = string.pack("<I4BB", tag, req_type, #data) .. data
-    if not multi then return plain end
-    local ext = (mask and mask ~= 0) and string.char(EXT_MULTI | EXT_MASK, mask & 0xFF, mask >> 8)
-        or string.char(EXT_MULTI)
-    if #plain + #ext > MAX_PLAIN then return plain end
-    return plain .. ext
+    return ez.mesh.req_pack(tag, req_type, data, multi and true or false, mask or 0)
 end
 
 -- Answers a request. Flooded requests get a PATH return with the
@@ -188,18 +178,9 @@ end
 --- are nil for a plain single response. nil when malformed.
 --- @function _parse_resp(plain)
 function M._parse_resp(plain)
-    if type(plain) ~= "string" or #plain < 5 then return nil end
-    local tag, len = string.unpack("<I4B", plain)
-    if len > M.MAX_REPLY or 5 + len > #plain then return nil end
-    local data = plain:sub(6, 5 + len)
-    local o = 6 + len
-    if #plain >= o + 2 and plain:byte(o) == RESP_PART then
-        local idx, total = plain:byte(o + 1), plain:byte(o + 2)
-        if total >= 1 and total <= M.MAX_PARTS and idx < total then
-            return tag, data, idx, total
-        end
-    end
-    return tag, data
+    local r = type(plain) == "string" and ez.mesh.resp_unpack(plain)
+    if not r then return nil end
+    return r.tag, r.data, r.part, r.total
 end
 
 local function deliver_response(peer_hex, plain, meta)
@@ -258,11 +239,7 @@ local function on_request(pkt)
     local req = ez.mesh.req_unpack(plain)
     if not req then return end  -- upstream request type, not ours
     -- Multi-part trailer right after the data (see the header comment).
-    local ext, mask = plain:byte(7 + #req.data) or 0, 0
-    if ext & EXT_MASK ~= 0 and #plain >= 9 + #req.data then
-        mask = plain:byte(8 + #req.data) | (plain:byte(9 + #req.data) << 8)
-    end
-    local multi = ext & EXT_MULTI ~= 0
+    local multi, mask = req.multi == true, req.mask or 0
     if check_seen(peer, req.tag) then return end
     local h = handlers[req.type]
     if not h then return end
@@ -339,9 +316,9 @@ end
 function M.request(pub_key_hex, req_type, data, opts)
     opts = opts or {}
     data = data or ""
-    if #data > M.MAX_DATA then return false end
     local tag = next_tag()
     local plain = M._req_plain(tag, req_type, data, opts.multipart, 0)
+    if not plain then return false end
     local p
     if opts.on_response or opts.on_timeout then
         p = {
