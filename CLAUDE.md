@@ -1384,6 +1384,19 @@ call to the last `read()`. Key-repeat events carry `repeat = true` in
 Lua; Back pops and Desktop hotkeys throttle only those, never separate
 taps.
 
+Trackball: interrupt mode is the default (`kb_tb_intr`, default "1",
+applied in `boot.lua`). Polling mode, the fallback, samples the four
+direction pins from a 1 ms `esp_timer` (`tb_poll`) into the same edge
+counters the ISRs use; that timer only runs in polling mode. The click
+is sampled by `kb_scan` (`Keyboard::sampleClick()`, 30 ms hold) in both
+modes, or once per `read()` if the task is not running.
+
+Opening the main menu from the Desktop goes through
+`ui.push_cached(path)`: a synchronous `require()` of the embedded
+screen, compiled once per boot, instead of `ui.push_screen()`, which
+recompiles and runs two full GCs on every open. Only use it for screens
+that keep no per-open state at file level.
+
 ## Remote control (`tools/remote/`)
 
 Primary tool for automated testing and debugging.

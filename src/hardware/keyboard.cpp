@@ -5,6 +5,8 @@
 #include "../util/log.h"
 #include <Arduino.h>
 #include <cstring>
+#include <esp_timer.h>
+#include <driver/gpio.h>
 
 // Set to 1 to enable verbose keyboard debug logging
 #define KB_DEBUG 0
@@ -45,6 +47,61 @@ static void IRAM_ATTR ISR_trackball_click() {
     tb_int_click_time = millis();
 }
 
+// Trackball polling mode: a periodic esp_timer samples the four
+// direction pins every kTbPollUs and counts HIGH->LOW edges into the same
+// tb_int_* counters the ISRs use. The pulses of a quick flick are only a
+// few ms apart, so sampling once per loop() pass (tens of ms) missed most
+// of them. The timer only runs in polling mode; it wakes the CPU every
+// kTbPollUs, which is the price of the fallback on boards whose pins
+// misbehave with GPIO interrupts.
+static constexpr uint64_t kTbPollUs = 1000;
+static esp_timer_handle_t tb_poll_timer = nullptr;
+static uint8_t tb_poll_last = 0;  // bit set = pin was LOW at the last sample
+
+static void tb_poll_cb(void*) {
+    uint8_t cur = 0;
+    if (gpio_get_level((gpio_num_t)TRACKBALL_UP) == 0)    cur |= 1;
+    if (gpio_get_level((gpio_num_t)TRACKBALL_DOWN) == 0)  cur |= 2;
+    if (gpio_get_level((gpio_num_t)TRACKBALL_LEFT) == 0)  cur |= 4;
+    if (gpio_get_level((gpio_num_t)TRACKBALL_RIGHT) == 0) cur |= 8;
+    uint8_t fell = cur & ~tb_poll_last;
+    tb_poll_last = cur;
+    if (!fell) return;
+    noInterrupts();
+    if (fell & 1) tb_int_up++;
+    if (fell & 2) tb_int_down++;
+    if (fell & 4) tb_int_left++;
+    if (fell & 8) tb_int_right++;
+    interrupts();
+}
+
+static void tb_poll_start() {
+    if (!tb_poll_timer) {
+        esp_timer_create_args_t args = {};
+        args.callback = tb_poll_cb;
+        args.name = "tb_poll";
+        if (esp_timer_create(&args, &tb_poll_timer) != ESP_OK) {
+            tb_poll_timer = nullptr;
+            return;
+        }
+    }
+    // Seed the previous state so pins already LOW don't count as edges.
+    tb_poll_last = 0xFF;
+    tb_poll_cb(nullptr);
+    esp_timer_start_periodic(tb_poll_timer, kTbPollUs);
+}
+
+static void tb_poll_stop() {
+    if (tb_poll_timer) esp_timer_stop(tb_poll_timer);
+}
+
+// Trackball click, sampled by Keyboard::sampleClick(): a press counts once
+// it has stayed LOW for kClickHoldMs. Sampling it from the kb_scan task
+// (every 10 ms) instead of once per loop() pass means a short click is not
+// missed when a frame takes longer than the click.
+static constexpr uint32_t kClickHoldMs = 30;
+static volatile bool tb_click_pending = false;
+
 // Keyboard commands (from T-Deck keyboard firmware)
 namespace KBCommands {
     constexpr uint8_t CMD_BRIGHTNESS = 0x01;
@@ -82,12 +139,12 @@ void Keyboard::scanTaskEntry(void* arg) {
         if (period < kScanPeriodMs) period = kScanPeriodMs;
         if (period > kScanPeriodIdleMs) period = kScanPeriodIdleMs;
         vTaskDelay(pdMS_TO_TICKS(period));
-        bool queued;
+        bool queued = kb->sampleClick();
         {
             StateLock lock(kb->_stateMtx);
             uint8_t before = kb->_eventHead;
             kb->scanMatrix();
-            queued = kb->_eventHead != before;
+            queued = queued || kb->_eventHead != before;
         }
         // End the loop task's idle wait so the key is handled now rather
         // than at its next timed pass.
@@ -175,6 +232,10 @@ bool Keyboard::init() {
     _trackballFound = true;
 
     _initialized = true;
+
+    // The driver starts in polling mode; boot.lua switches to interrupt
+    // mode unless the kb_tb_intr pref says otherwise.
+    if (_trackballMode == TrackballMode::POLLING) tb_poll_start();
 
     // Raw-matrix mode is engaged from boot.lua after services come up —
     // the C3 tends to NAK the mode-switch command this early after cold
@@ -276,30 +337,10 @@ KeyEvent Keyboard::read() {
         return KeyEvent::invalid();
     }
 
-    // Click is debounced via direct GPIO polling in BOTH modes. On some T-Decks
-    // the click pin gets stuck LOW or bounces, and the raw ISR flag fires ENTER
-    // multiple times (opens+closes menus). Holding for >=30ms and re-asserting
-    // INPUT_PULLUP while held matches the original polling-only fix.
-    static bool clickHeld = false;
-    static uint32_t clickStartTime = 0;
-    static bool clickFired = false;
-
-    bool click = (digitalRead(TRACKBALL_CLICK) == LOW);
-    bool clickEvent = false;
-    if (click) {
-        pinMode(TRACKBALL_CLICK, INPUT_PULLUP);
-        if (!clickHeld) {
-            clickHeld = true;
-            clickStartTime = now;
-            clickFired = false;
-        } else if (!clickFired && (now - clickStartTime) >= 30) {
-            clickFired = true;
-            clickEvent = true;
-        }
-    } else {
-        clickHeld = false;
-        clickFired = false;
-    }
+    // Click: sampled by the kb_scan task when it runs, inline otherwise.
+    if (!_scanTask) sampleClick();
+    bool clickEvent = tb_click_pending;
+    tb_click_pending = false;
 
     if (_trackballMode == TrackballMode::INTERRUPT_DRIVEN) {
         // Interrupt mode: read from volatile counters set by ISRs
@@ -326,49 +367,20 @@ KeyEvent Keyboard::read() {
         _trackballX -= intLeft;
         _trackballX += intRight;
     } else {
-        // Polling mode: read GPIO pins directly
-        // Initialize last* from actual GPIO state on first call to avoid spurious edges at boot
-        static bool firstPoll = true;
-        static bool lastUp = false, lastDown = false, lastLeft = false, lastRight = false;
-
-        bool up = (digitalRead(TRACKBALL_UP) == LOW);
-        bool down = (digitalRead(TRACKBALL_DOWN) == LOW);
-        bool left = (digitalRead(TRACKBALL_LEFT) == LOW);
-        bool right = (digitalRead(TRACKBALL_RIGHT) == LOW);
-
-        // On first poll, just record state without detecting edges
-        if (firstPoll) {
-            firstPoll = false;
-            lastUp = up;
-            lastDown = down;
-            lastLeft = left;
-            lastRight = right;
-            // Don't generate any events on first poll
-            return KeyEvent::invalid();
-        }
-
-        // Detect edges for scroll (transitions from HIGH to LOW)
-        bool upEdge = up && !lastUp;
-        bool downEdge = down && !lastDown;
-        bool leftEdge = left && !lastLeft;
-        bool rightEdge = right && !lastRight;
-
-        // Save current state for next edge detection
-        lastUp = up;
-        lastDown = down;
-        lastLeft = left;
-        lastRight = right;
+        // Polling mode: tb_poll_cb counts edges into the same counters.
+        noInterrupts();
+        int16_t pUp = tb_int_up, pDown = tb_int_down;
+        int16_t pLeft = tb_int_left, pRight = tb_int_right;
+        tb_int_up = tb_int_down = tb_int_left = tb_int_right = 0;
+        interrupts();
 
         if (clickEvent) {
             _lastTrackballMs = now;
             return KeyEvent::fromSpecial(SpecialKey::ENTER, _shiftHeld, _ctrlHeld, _altHeld, _fnHeld);
         }
 
-        // Accumulate trackball movement (only on edges)
-        if (upEdge) _trackballY--;
-        if (downEdge) _trackballY++;
-        if (leftEdge) _trackballX--;
-        if (rightEdge) _trackballX++;
+        _trackballY += pDown - pUp;
+        _trackballX += pRight - pLeft;
     }
 
     // Generate directional keys when threshold reached
@@ -720,6 +732,28 @@ void Keyboard::setStickyModifiers(bool enabled) {
     _latched = 0;
 }
 
+bool Keyboard::sampleClick() {
+    static bool held = false;
+    static bool fired = false;
+    static uint32_t since = 0;
+    if (!_trackballFound) return false;
+    uint32_t now = millis();
+    if (digitalRead(TRACKBALL_CLICK) == LOW) {
+        // Re-assert the pull-up while held: on some T-Decks the click pin
+        // sticks LOW or bounces without it.
+        pinMode(TRACKBALL_CLICK, INPUT_PULLUP);
+        if (!held) { held = true; fired = false; since = now; }
+        else if (!fired && now - since >= kClickHoldMs) {
+            fired = true;
+            if (_trackballEnabled) { tb_click_pending = true; return true; }
+        }
+    } else {
+        held = false;
+        fired = false;
+    }
+    return false;
+}
+
 void Keyboard::setTrackballMode(TrackballMode mode) {
     if (!_initialized || !_trackballFound) return;
     if (mode == _trackballMode) return;
@@ -729,6 +763,7 @@ void Keyboard::setTrackballMode(TrackballMode mode) {
     detachInterrupt(TRACKBALL_DOWN);
     detachInterrupt(TRACKBALL_LEFT);
     detachInterrupt(TRACKBALL_RIGHT);
+    tb_poll_stop();
 
     if (mode == TrackballMode::INTERRUPT_DRIVEN) {
         // Reset interrupt counters
@@ -748,7 +783,12 @@ void Keyboard::setTrackballMode(TrackballMode mode) {
 
         Serial.println("[Keyboard] Trackball mode: INTERRUPT");
     } else {
-        // Polling mode - interrupts already detached above
+        // Polling mode: interrupts detached above, edges counted by the
+        // tb_poll timer.
+        noInterrupts();
+        tb_int_up = tb_int_down = tb_int_left = tb_int_right = 0;
+        interrupts();
+        tb_poll_start();
         Serial.println("[Keyboard] Trackball mode: POLLING");
     }
 

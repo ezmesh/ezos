@@ -127,9 +127,11 @@ local function boot_sequence()
     ez.keyboard.set_repeat_enabled(pref_bool("kb_rep_enable", false))
     ez.keyboard.set_repeat_delay(tonumber(ez.storage.get_pref("kb_rep_delay", 400)) or 400)
     ez.keyboard.set_repeat_rate(tonumber(ez.storage.get_pref("kb_rep_rate", 50)) or 50)
-    if pref_bool("kb_tb_intr", false) then
-        ez.keyboard.set_trackball_mode("interrupt")
-    end
+    -- Trackball: interrupt mode unless the user turned it off. This must
+    -- match the "1" default in services/prefs_registry.lua and the
+    -- flasher schema; the C++ driver starts in polling mode.
+    ez.keyboard.set_trackball_mode(
+        pref_bool("kb_tb_intr", true) and "interrupt" or "polling")
 
     -- Apply saved timezone. Without this the clock runs in UTC, which
     -- makes status-bar readings confusing for users outside GMT.
