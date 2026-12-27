@@ -3006,6 +3006,21 @@ spam_rule_remove/spam_chan_match`. The hub mirrors the same semantics
 (`spam_names` / `spam_text` in homehub.ini, plus UI rules).
 Not done: repeat-text detection (new timestamps give new ciphertext).
 
+Battery (`src/home/battery.{h,cpp}`, pure logic in `battery_proto.h`,
+host test `tools/tests/home_battery/`): VBAT on GPIO1 through the
+390k/100k divider (x4.9), switched by GPIO37 only during a reading (once
+a minute, 16 calibrated `analogReadMilliVolts` samples at 2.5 dB). The
+active ADC_CTRL level differs per board revision: auto mode takes the
+opposite of the pin's pull level, keeps it if the reading is within
+2.8-4.5 V, else tries the other level; `batt ctrl high|low|auto` (NVS
+`batt_ctrl`) overrides. Percent uses a LiPo curve; charge state
+(charging / discharging / full / unknown) comes from the voltage slope,
+there is no VBUS pin. Reported as `batt=<mV>mV bpct=<n> bchg=<state>` in
+`status`, by the `batt` command (UART and admin, any admin), in
+GET_BATT_AND_STORAGE, on the OLED bottom line and in stats events
+(`batt_mv`, `batt_pct`, `batt_chg`). The hub stores them in `home_stats`
+(schema 6) and warns at `batt_low_pct`.
+
 Gateway (phase 2): the UART takes line commands (`wifi <ssid> <pass>`,
 `wifi clear`, `name <name>`, `status`, `help`; `src/home/home_config.cpp`).
 WiFi credentials live in NVS namespace `ezhome` and are never echoed.

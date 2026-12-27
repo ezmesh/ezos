@@ -11,6 +11,7 @@
 #include "../mesh/meshcore.h"
 #include "../util/ez_crypto.h"
 #include "admin.h"
+#include "battery.h"
 #include "companion.h"
 #include "lan_link.h"
 #include "home_ota.h"
@@ -307,6 +308,8 @@ void printHelp() {
     Serial.println("  txpower <dBm>        set TX power -9..22 (saved)");
     Serial.println("  rfmute on|off        ignore RF receptions (bench test, saved)");
     Serial.println("  repeat on|off        enable / disable repeating (saved)");
+    Serial.println("  batt                 battery reading and ADC_CTRL mode");
+    Serial.println("  batt ctrl auto|high|low  divider switch polarity (saved)");
     Serial.println("  pathhash [1-3]       path hash bytes for packets we originate (saved)");
     Serial.println("  txdelay [f]          flood repeat delay factor, 0..2 (saved, default 0.5)");
     Serial.println("  dtxdelay [f]         direct forward delay factor, 0..2 (saved, default 0.3)");
@@ -565,6 +568,11 @@ void handleLine(char* line) {
     else if (cmd == "mbox") mailbox::printDetails();
     else if (cmd == "update") homeota::uartCommand(args);
     else if (cmd == "wx") feeds::uartCommand(args);
+    else if (cmd == "batt") {
+        String reply;
+        bool ok = battery::handleCommand(args, true, reply);
+        Serial.println(ok ? reply : "err " + reply);
+    }
     else if (cmd == "help") printHelp();
     else if (cmd == "spam" || cmd == "block" || cmd == "unblock" || cmd == "allow" || cmd == "disallow") {
         // The UART is physical access: it acts as the owner.
@@ -870,17 +878,18 @@ const char* firmwareVersion() {
 
 String statusText() {
     if (!g_mesh) return "radio=fail";
-    char buf[240];
+    char buf[320];
     const Radio* r = g_mesh->getRadio();
     snprintf(buf, sizeof(buf),
              "name=%s rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu repeat=%s rfmute=%s "
-             "txpower=%d wifi=%s link=%s mbox=%u away=%s admins=%u",
+             "txpower=%d wifi=%s link=%s mbox=%u away=%s admins=%u %s",
              g_mesh->getIdentity().getNodeName(), (unsigned long)g_mesh->getRxCount(),
              (unsigned long)g_mesh->getTxCount(), (unsigned)g_mesh->getNodes().size(),
              r->getLastRSSI(), r->getLastSNR(), (unsigned long)(millis() / 1000),
              g_mesh->isRepeaterMode() ? "on" : "off", g_mesh->rfMute() ? "on" : "off", txPower(),
              wifiSummary().c_str(), lanlink::summary().c_str(), (unsigned)mailbox::count(),
-             mailbox::ownerAway() ? "yes" : "no", (unsigned)homeadmin::adminCount());
+             mailbox::ownerAway() ? "yes" : "no", (unsigned)homeadmin::adminCount(),
+             battery::statusFragment().c_str());
     return String(buf);
 }
 
@@ -916,11 +925,12 @@ void printStatusLine() {
     }
     lastUs = nowUs;
     Serial.printf("status rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu link=%s fw=%s"
-                  " cpu=%luMHz busy=%.0f/%.0f%%\n",
+                  " cpu=%luMHz busy=%.0f/%.0f%% %s\n",
                   (unsigned long)g_mesh->getRxCount(), (unsigned long)g_mesh->getTxCount(),
                   (unsigned)g_mesh->getNodes().size(), r->getLastRSSI(), r->getLastSNR(),
                   (unsigned long)(millis() / 1000), lanlink::summary().c_str(), firmwareVersion(),
-                  (unsigned long)getCpuFrequencyMhz(), busy[0], busy[1]);
+                  (unsigned long)getCpuFrequencyMhz(), busy[0], busy[1],
+                  battery::statusFragment().c_str());
 }
 
 }  // namespace homecfg

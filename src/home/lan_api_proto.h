@@ -141,6 +141,10 @@ struct StatsObs {
     uint32_t noiseN;
     float noiseMin, noiseAvg, noiseMax;
     uint32_t heap, heapMin;
+    // Battery at the end of the interval (battery.h); battMv 0 = no
+    // reading. battChg is homebatt::Charge.
+    uint16_t battMv;
+    uint8_t battPct, battChg;
 };
 
 // Fields of a traffic attribution event (kTraffic, traffic_proto.h):

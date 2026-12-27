@@ -12,7 +12,8 @@
 //   8  SET_ADVERT_NAME
 //   10 SYNC_NEXT_MESSAGE
 //   13 RESET_PATH
-//   20 GET_BATT_AND_STORAGE (zeros; the Heltec battery ADC is not wired up)
+//   20 GET_BATT_AND_STORAGE (battery mV from battery.h, 0 without a reading;
+//      storage is reported as 0)
 //   22 DEVICE_QUERY
 //   30 GET_CONTACT_BY_KEY
 //   31 GET_CHANNEL / 32 SET_CHANNEL (128-bit secrets only)
@@ -20,6 +21,7 @@
 // MSG_WAITING (0x83).
 
 #include "companion.h"
+#include "battery.h"
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -1081,7 +1083,7 @@ void handleCommand(uint8_t* cmd, size_t len) {
             break;
         case CMD_GET_BATT_AND_STORAGE: {
             uint8_t f[11];
-            writeFrame(f, encodeBattAndStorage(0, 0, 0, f));
+            writeFrame(f, encodeBattAndStorage((uint16_t)battery::millivolts(), 0, 0, f));
             return;
         }
         case CMD_GET_CHANNEL:
