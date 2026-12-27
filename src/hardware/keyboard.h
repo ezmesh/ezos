@@ -1,5 +1,9 @@
 #pragma once
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+
 #include <cstdint>
 #include <Wire.h>
 #include "../config.h"
@@ -57,9 +61,11 @@ struct KeyEvent {
     bool alt;               // Alt modifier held
     bool fn;                // Fn modifier held
     bool valid;             // Whether this is a valid key event
+    bool repeat;            // Synthesised by key repeat while a key is held
 
     KeyEvent() : character(0), special(SpecialKey::NONE),
-                 shift(false), ctrl(false), alt(false), fn(false), valid(false) {}
+                 shift(false), ctrl(false), alt(false), fn(false), valid(false),
+                 repeat(false) {}
 
     // Check if this is a printable character
     bool isPrintable() const {
@@ -347,13 +353,31 @@ private:
     // FIFO of press events produced by a single matrix scan. One scan
     // can produce multiple presses (e.g. chord of Backspace + 'a'), but
     // read() returns one event per call; the rest wait here.
-    static constexpr size_t MATRIX_EVENT_QUEUE = 8;
+    // Sized for a burst of taps that arrive while the loop task is busy
+    // with a long frame; the scan task fills it, read() drains it.
+    static constexpr size_t MATRIX_EVENT_QUEUE = 32;
     KeyEvent _eventQueue[MATRIX_EVENT_QUEUE];
     uint8_t _eventHead = 0;
     uint8_t _eventTail = 0;
 
     // Read and process trackball.
     KeyEvent readTrackball();
+
+    // Background matrix scanning. A press shorter than one loop() pass
+    // (a long frame can take 50+ ms) used to be missed entirely, and two
+    // quick taps of the same key merged into one, because the matrix was
+    // only sampled once per pass. The scan task samples it every
+    // kScanPeriodMs instead (longer inside a light-sleep window, see
+    // scanTaskEntry) and queues the edges for read().
+    // _stateMtx guards the scan state (_prevMatrix, modifiers, latch,
+    // guard cells, remaps, repeat tracking) and _eventQueue between the
+    // scan task and the loop task.
+    static constexpr uint32_t kScanPeriodMs = 10;
+    static constexpr uint32_t kScanPeriodIdleMs = 50;
+    SemaphoreHandle_t _stateMtx = nullptr;
+    TaskHandle_t _scanTask = nullptr;
+    void startScanTask();
+    static void scanTaskEntry(void* arg);
 
     // Scan the matrix, update modifier state, and queue rising-edge
     // events into _eventQueue. Called from read() whenever the queue

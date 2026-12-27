@@ -272,6 +272,7 @@ local function copy_key(key)
     return {
         valid = true, character = key.character, special = key.special,
         shift = key.shift, ctrl = key.ctrl, alt = key.alt, fn = key.fn,
+        ["repeat"] = key["repeat"],
     }
 end
 

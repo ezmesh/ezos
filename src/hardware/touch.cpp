@@ -16,9 +16,12 @@ namespace {
     constexpr size_t   POINT_STRIDE     = 8;
 }
 
+#include "i2c_bus.h"
+
 Touch* touch = nullptr;
 
 bool Touch::readReg16(uint16_t reg, uint8_t* buf, size_t len) {
+    i2c_bus::Guard bus;
     Wire.beginTransmission(_addr);
     Wire.write((uint8_t)(reg >> 8));
     Wire.write((uint8_t)(reg & 0xFF));
@@ -34,6 +37,7 @@ bool Touch::readReg16(uint16_t reg, uint8_t* buf, size_t len) {
 }
 
 bool Touch::writeReg16(uint16_t reg, const uint8_t* buf, size_t len) {
+    i2c_bus::Guard bus;
     Wire.beginTransmission(_addr);
     Wire.write((uint8_t)(reg >> 8));
     Wire.write((uint8_t)(reg & 0xFF));

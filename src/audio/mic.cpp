@@ -28,6 +28,7 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include "../hardware/i2c_bus.h"
 #include <SD.h>
 #include "../hardware/sd_manager.h"
 #include <driver/i2s_std.h>
@@ -81,6 +82,7 @@ constexpr uint8_t REG_MIC12_POWER     = 0x4B;  // MIC1/2 PGA + ADC power (0 = on
 constexpr uint8_t REG_MIC34_POWER     = 0x4C;
 
 bool i2c_write(uint8_t reg, uint8_t val) {
+    i2c_bus::Guard bus;
     Wire.beginTransmission(ES7210_I2C_ADDR);
     Wire.write(reg);
     Wire.write(val);
@@ -88,6 +90,7 @@ bool i2c_write(uint8_t reg, uint8_t val) {
 }
 
 bool i2c_read(uint8_t reg, uint8_t* out) {
+    i2c_bus::Guard bus;
     Wire.beginTransmission(ES7210_I2C_ADDR);
     Wire.write(reg);
     if (Wire.endTransmission(false) != 0) return false;

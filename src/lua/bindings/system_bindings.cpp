@@ -1129,8 +1129,8 @@ LUA_FUNCTION(l_system_set_cpu_scaling) {
 // window the chip light-sleeps whenever both cores idle, except while USB
 // is connected to a host, WiFi is on, the radio is transmitting or audio
 // is playing. Wake sources: timer, SX1262 DIO1, touch INT, trackball. The
-// keyboard has no interrupt line and is polled after each timed wake, so
-// max_wait_ms bounds the added key latency.
+// keyboard has no interrupt line; its scan task samples the matrix every
+// max_wait_ms (10..50 ms) and wakes the loop when a key is queued.
 // @param allowed  true inside an allowed window, false to stop sleeping
 // @param max_wait_ms  Longest single wait (10..100, default 20)
 // @example
