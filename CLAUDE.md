@@ -2403,6 +2403,16 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   start by wall clock or by accumulated active time. `stop()` removes
   the pref and the notification. Host test: `tools/tests/sos.lua`.
 
+- Re-send folding (`store_message` in `services/channels.lua`): a
+  received message with the same sender (names are stripped of trailing
+  whitespace on receive) and text (trailing whitespace ignored) whose
+  timestamp is within 30 min of one of the last 32 messages joins it:
+  `sent` = transmissions, `copies` = up to 8 `{ts, rx, rssi, snr, hops}`
+  (first + newest), saved with the history. Same timestamp = relay copy
+  (`count`). The copy is posted on `channel/message` with
+  `is_repeat = true`, so it is not unread and does not notify. The home
+  hub folds the same way in `GET /api/messages` (`fold_messages`).
+
 ### Untrusted packet data (`mesh/packet`)
 - `mesh/packet` (and `ez.mesh.on_packet`) is a raw copy of every received
   packet, posted **before** any signature or MAC check. Its payload table

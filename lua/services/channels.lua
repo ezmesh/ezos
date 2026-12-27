@@ -134,7 +134,66 @@ local function fold_signal(target, src)
     end
 end
 
+-- Re-send folding. Some MeshCore clients repeat a channel message by
+-- adding one more trailing space to the sender name, with a new
+-- timestamp, so repeaters do not drop the copy as a duplicate. A copy
+-- with the same sender and text (trailing whitespace ignored, sender
+-- names are stripped on receive) whose timestamp is within FOLD_WINDOW
+-- seconds of an earlier message joins that message: `sent` counts the
+-- transmissions and `copies` keeps up to COPY_CAP records of them
+-- ({ ts, rx, rssi, snr, hops }, first transmission first). The home hub
+-- applies the same rule (server/homehub fold_messages).
+local FOLD_WINDOW = 1800
+local FOLD_SCAN = 32     -- how many recent messages a re-send may join
+local COPY_CAP = 8
+
+local function rstrip(s) return ((s or ""):gsub("%s+$", "")) end
+
+-- Our wall clock (unix seconds), nil when unavailable.
+local function now_unix()
+    return ez.system and ez.system.get_time_unix and ez.system.get_time_unix() or nil
+end
+
+local function copy_record(m)
+    return { ts = m.timestamp, rx = now_unix(), rssi = m.rssi, snr = m.snr, hops = m.hop_count }
+end
+
+-- The earlier message `msg` re-sends, or nil.
+local function find_resend_group(h, msg)
+    if not msg.timestamp or msg.is_self then return nil end
+    local text = rstrip(msg.text)
+    for i = #h, math.max(1, #h - FOLD_SCAN + 1), -1 do
+        local g = h[i]
+        if g.timestamp and math.abs(msg.timestamp - g.timestamp) <= FOLD_WINDOW
+                and g.sender_name == msg.sender_name and (g.is_self or false) == (msg.is_self or false)
+                and rstrip(g.text) == text then
+            return g
+        end
+    end
+    return nil
+end
+
+-- Folds `msg` into group `g` (see FOLD_WINDOW). A relay copy of a
+-- transmission already recorded only extends the signal range.
+local function fold_resend(g, msg)
+    if not g.copies then
+        g.copies = { { ts = g.timestamp, rx = g.rx, rssi = g.rssi, snr = g.snr, hops = g.hop_count } }
+    end
+    for _, c in ipairs(g.copies) do
+        if c.ts == msg.timestamp then
+            fold_signal(g, msg)
+            return
+        end
+    end
+    g.sent = (g.sent or 1) + 1
+    g.copies[#g.copies + 1] = copy_record(msg)
+    -- Keep the first transmission and the newest ones.
+    while #g.copies > COPY_CAP do table.remove(g.copies, 2) end
+    fold_signal(g, msg)
+end
+
 -- Store a decoded message into history, grouping consecutive duplicates
+-- and folding re-sends. Returns true when msg joined an earlier message.
 -- scope_arg is assigned near set_scope; declared here so send() sees it.
 local scope_arg
 local schedule_history_save   -- defined with the persistence helpers below
@@ -146,16 +205,23 @@ local function store_message(channel_name, msg)
     end
     local h = history[channel_name]
 
-    -- Group consecutive messages from the same sender with the same text
+    -- Another relayed copy of the previous packet (same timestamp).
     local last = h[#h]
-    if last and last.sender_name == msg.sender_name and last.text == msg.text then
+    if last and last.sender_name == msg.sender_name and last.text == msg.text
+            and last.timestamp == msg.timestamp then
         last.count = (last.count or 1) + 1
         last.rssi = msg.rssi
-        last.timestamp = msg.timestamp
         fold_signal(last, msg)
         return true
     end
 
+    local g = find_resend_group(h, msg)
+    if g then
+        fold_resend(g, msg)
+        return true
+    end
+
+    msg.rx = msg.rx or now_unix()
     msg.count = 1
     fold_signal(msg, msg)
     h[#h + 1] = msg
@@ -200,6 +266,7 @@ local function save_history_now(name)
             text = m.text, sender_name = m.sender_name, sender_key = m.sender_key,
             timestamp = m.timestamp, is_self = m.is_self, count = m.count,
             rssi = m.rssi, snr = m.snr, channel = m.channel, blocked = m.blocked,
+            hop_count = m.hop_count, rx = m.rx, sent = m.sent, copies = m.copies,
         }
     end
     local lists = { msgs = list }
@@ -841,6 +908,9 @@ function channels.init()
         -- zero-hop packet), so it is neither used to detect our own
         -- messages nor to name the sender.
         local is_self = false
+        -- Trailing spaces are how some clients mark a re-send; the name
+        -- is shown and compared without them (see FOLD_WINDOW).
+        sender_name = sender_name and rstrip(sender_name)
         if not sender_name or sender_name == "" then
             sender_name = "Unknown"
         end
@@ -876,10 +946,10 @@ function channels.init()
         if require("services.live_location").receive(text, { channel = target_name, name = sender_name }) then return end
 
         -- A repeat of the previous message (another copy relayed by a
-        -- different repeater) folds into its bubble. It is still posted
-        -- on the bus, flagged is_repeat, so open chat screens refresh
-        -- the "(xN)" count, but it is not a new unread message and does
-        -- not notify again.
+        -- different repeater) or a re-send (FOLD_WINDOW) folds into its
+        -- bubble. It is still posted on the bus, flagged is_repeat, so
+        -- open chat screens refresh the "(xN)" / "sent Nx" badge, but it
+        -- is not a new unread message and does not notify again.
         if store_message(target_name, msg) then
             msg.is_repeat = true
         else
@@ -912,7 +982,7 @@ end
 
 --- @bus channel/message
 --- A sent or received visible channel message was stored.
---- @payload Message record: channel, sender_name, text, timestamp, is_self, plus receive metadata when present; is_repeat = true when it was another copy of the previous message (folded into its bubble)
+--- @payload Message record: channel, sender_name, text, timestamp, is_self, plus receive metadata when present; is_repeat = true when it was another copy of the previous message or a re-send of a recent one (folded into its bubble, not counted as unread)
 
 
 --- @field HISTORY_OPTIONS
@@ -938,5 +1008,7 @@ end
 
 -- Test hook: the pref key a channel setting is stored under.
 channels._pref_key = pref_key
+-- Test hook: store a received message as the packet handler does.
+channels._store_message = store_message
 
 return channels
