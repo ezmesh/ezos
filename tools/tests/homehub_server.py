@@ -792,6 +792,15 @@ class HubTest(unittest.TestCase):
         tg = {x["hash"]: x for x in a["targets"]}
         self.assertEqual((tg["aa"]["name"], tg["aa"]["n_senders"], tg["aa"]["n"]), ("rpt-a", 2, 16))
 
+    def test_homes_stats_api(self):
+        code, j = self.ui("GET", "/api/homes/stats?days=7")
+        self.assertEqual(code, 200)
+        self.assertEqual((j["days"], j["step"], j["homes"]), (7, 3600, ["home-a", "home-b"]))
+        code, j = self.ui("GET", "/api/homes/stats?days=5&homes=home-b")
+        self.assertEqual((j["days"], j["homes"], list(j["per_home"])), (3, ["home-b"], ["home-b"]))
+        code, j = self.ui("GET", "/api/homes?homes=home-b")
+        self.assertEqual([h["name"] for h in j], ["home-b"])
+
     def test_traffic_api(self):
         self.login()
         now = int(time.time())
@@ -1414,6 +1423,43 @@ class ThreeHomesTest(unittest.TestCase):
         self.assertEqual(adv, {"01", "03"})
         tr = homehub.traffic_stats(self.st, self.cfg, 24, now=self.now, homes=["home-b"])
         self.assertEqual(tr["other"], [])
+
+    def test_homes_combined(self):
+        st, now = self.st, self.now
+        # The same packet hash heard by a (3x) and c (5x): unique counts 5.
+        for h, n in (("a", 3), ("c", 5)):
+            st.ingest("home-" + h, [traffic_event(up=600, ts=now - 300, rows=[[0x12, 0x5e, n]],
+                                                  node="home-" + h, boot=9)])
+        st.q("INSERT INTO alert_log (t, type, subject, kind, title, status) VALUES"
+             " (?, 'mailbox', 'home-c:2', 'fire', 'x', 'sent'), (?, 'offline', 'home-a', 'fire', 'y', 'sent'),"
+             " (?, 'disk', 'disk', 'fire', 'z', 'sent')", (now - 60, now - 60, now - 60))
+        rx = {"home-a": 10, "home-b": 20, "home-c": 40}
+        for sel, want in ((None, ["home-a", "home-b", "home-c"]), (["home-a", "home-c"], ["home-a", "home-c"]),
+                          (["home-b"], ["home-b"])):
+            j = homehub.homes_combined(st, self.cfg, 1, now=now, homes=sel)
+            self.assertEqual(j["homes"], want)
+            self.assertEqual(sorted(j["per_home"]), want)
+            self.assertEqual(j["step"], 300)
+            for n in want:
+                self.assertEqual(len(j["per_home"][n]["rx"]), len(j["x"]))
+                self.assertEqual(sum(v or 0 for v in j["per_home"][n]["rx"]), rx[n])
+                self.assertEqual([v for v in j["per_home"][n]["noise_avg"] if v is not None], [-117.0])
+            self.assertEqual(sum(v or 0 for v in j["total"]["rx"]), sum(rx[n] for n in want))
+            adv = {t["type"]: t for t in j["types"]}["ADVERT"]
+            self.assertEqual(adv["n"], 6 * len(want))
+            self.assertEqual(set(adv["per_home"]), set(want))
+            uniq = sum(j["unique"]["total"])
+            self.assertEqual(uniq, {3: 5, 2: 5, 1: 0}[len(want)])
+            self.assertEqual(sum(sum(v) for v in j["unique"]["per_home"].values()),
+                             {3: 8, 2: 8, 1: 0}[len(want)])
+            self.assertEqual(sum(j["mailbox"].get("home-c", [0])), 1 if "home-c" in want else 0)
+            self.assertEqual(sum(j["alerts"].get("home-a", [0])), 1 if "home-a" in want else 0)
+            self.assertTrue(all(r["home"] in want for r in j["alert_log"]))
+        self.assertEqual(homehub.homes_combined(st, self.cfg, 30, now=now)["step"], 3600)
+        self.assertEqual(homehub.homes_combined(st, self.cfg, 90, now=now)["step"], 86400)
+        d = homehub.homes_combined(st, self.cfg, 30, now=now, homes=["home-c"])
+        self.assertEqual(sum(v or 0 for v in d["per_home"]["home-c"]["rx"]), 40)
+        st.q("DELETE FROM alert_log")
 
     def test_home_overview(self):
         res = {"home-a": {"code": 200, "at": self.now, "body": {

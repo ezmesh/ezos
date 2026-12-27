@@ -110,16 +110,36 @@ nodes are merged as before (per hour the highest count). With a filter,
 Stats message and active-node counts come from the stored messages and
 per-home rollups, so they reach back as far as `retention_days`.
 
-The Homes tab (Alt+4) opens on one status card per home node: online or
-offline (heard from in the last 15 minutes), firmware version and last
-OTA result, why it last started (OTA update, power on, crash, brownout,
-watchdog; needs firmware that reports `fw`, `ota` and `reset` in
-`GET /status`), battery with time to empty, LAN link traffic in the last
-hour, the region scope it hears most, mailbox and its open alerts.
-Details opens that node's page with the poll status, push feed and
-noise / traffic / battery graphs.
+The Homes tab (Alt+4) is one page for the home nodes picked in the
+filter: All shows every home node, one chip shows just that one. At the
+top a status table has one row per home node: online or offline (heard
+from in the last 15 minutes), firmware version and last OTA result, why
+it last started (OTA update, power on, crash, brownout, watchdog; needs
+firmware that reports `fw`, `ota` and `reset` in `GET /status`), battery
+with time to empty, LAN link traffic in the last hour, mailbox and open
+alerts. Below it, graphs over the chosen window (24 hours to a year)
+draw one line per home node, in its colour, on the same chart: noise
+floor, duty cycle against the EU limit, receive airtime, packets
+received (with the sum) and sent, unique packets heard by the selection
+(a packet heard by several home nodes counts once), packets per type,
+relayed packets, duplicates, LAN link traffic, battery percent and
+voltage, alerts fired and mailbox events. The sidebar links jump to the
+sections. Windows up to 3 days use the 5-minute entries, up to 30 days
+hourly sums, longer ones daily sums.
 
-![Homes overview](docs/homes-overview.png)
+### Homes or Stats
+
+- **Homes**: the health of your own home nodes: are they up, what
+  firmware, battery, their radio (noise, duty cycle, airtime), what they
+  received, sent and relayed, alerts.
+- **Stats**: the mesh around them: active and new nodes, messages per
+  channel, busy hours, chattiness (who sends what), region scope.
+
+Both follow the header filter.
+
+![Homes tab](docs/homes-overview.png)
+
+![Homes tab, one home node selected](docs/homes-noise.png)
 
 ## Heard nodes
 
@@ -252,9 +272,8 @@ A home node with `log stats on` pushes one entry every 5 minutes with:
 The Homes tab (Alt+4) shows each node's battery with the time of the
 reading and, while it discharges, an estimate of the time left from the
 slope of the last 12 hours. A node at or below `batt_low_pct` (default
-20 %) gets a red warning on its card and marks the Homes tab. Selecting
-a node shows its battery voltage over the chosen span next to the noise
-floor and traffic graphs.
+20 %) is shown in red in the status table and marks the Homes tab. The
+battery graphs there plot percent and voltage per home node.
 
 These entries have sequence numbers like the others, so intervals the
 hub missed come back with the catch-up described under
@@ -263,10 +282,8 @@ its 32-entry queue (about 2.5 hours of stats alone).
 
 The Stats tab (Alt+5) shows:
 
-- **Overview**: per home node the duty cycle of the last 24 hours and
-  of the worst hour against the EU limit, noise floor, packet totals,
-  the duty cycle and packets per day, the packet type mix, and active
-  and new mesh nodes per day.
+- **Overview**: active and new mesh nodes per day. Duty cycle, noise
+  floor and packet mix per home node moved to the Homes tab.
 - **Traffic**: messages per day per channel (DMs as one series), and
   the busiest hours of the week for messages and for received packets.
 - **Chattiness**: ADVERTs per hour per mesh node, with the nodes at or
@@ -277,12 +294,6 @@ The Stats tab (Alt+5) shows:
   observing home nodes were sending stats (`log stats on`; a node
   without stats counts from its first report in the window), shown as
   "Over"; under 1 h observed shows "not enough data".
-- **Noise floor** per home node: noise (range and average), packets,
-  duty cycle against the limit and totals, over 6 hours to a year.
-  The same panel appears under the home node in the Homes tab.
-
-![Noise floor of a home node](docs/stats-noise.png)
-
 A heard node's page (Nodes tab) also plots its RSSI per home node with
 that home node's noise floor, and its SNR with the **margin**: the
 RSSI minus the noise floor in the same hour. The history table has the
