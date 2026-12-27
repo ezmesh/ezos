@@ -36,8 +36,60 @@ function paintIcons(root) {
   root.querySelectorAll("span[data-icon]").forEach((s) => s.replaceWith(icon(s.dataset.icon)));
 }
 
+// Global home node filter (header chips). S.homes is null for every home
+// node, else the names of the selected ones. It is remembered in
+// localStorage and sent as ?homes= on every API read; the server keeps
+// only what those home nodes heard (see parse_homes in homehub.py).
+const HOMES_KEY = "homehub.homes";
+function loadHomes() {
+  try { const v = JSON.parse(localStorage.getItem(HOMES_KEY) || "null"); return Array.isArray(v) && v.length ? v : null; }
+  catch (e) { return null; }
+}
+S.homes = loadHomes();
+const allHomes = () => (S.nodes || []).map((n) => n.name);
+const homeShown = (name) => !S.homes || S.homes.includes(name);
+// Drops names no longer configured; a selection of none or all is "all".
+function setHomes(list) {
+  const names = allHomes();
+  const sel = list ? names.filter((n) => list.includes(n)) : null;
+  S.homes = sel && sel.length && sel.length < names.length ? sel : null;
+  try { localStorage.setItem(HOMES_KEY, JSON.stringify(S.homes)); } catch (e) { /* private mode */ }
+}
+// Colour of a home node, fixed by its position in homehub.ini so it is
+// the same on every page and under every filter. Accent presets of
+// lua/ezui/theme.lua minus Mint, which stays "heard by every home node".
+const HOME_COLORS = ["#FFB454", "#82C8FF", "#E7A3F7", "#C2E870", "#ABA6FF", "#FF7A6B", "#D3E1E8"];
+function homeColor(name) {
+  const i = allHomes().indexOf(name);
+  return HOME_COLORS[(i < 0 ? 0 : i) % HOME_COLORS.length];
+}
+function swatch(color) { const sw = el("span", { class: "sw" }); sw.style.background = color; return sw; }
+
+function renderHomeFilter() {
+  const bar = $("homes");
+  if (!bar) return;
+  const names = allHomes();
+  bar.hidden = names.length < 2;
+  const chip = (label, on, click, color) => el("button", { class: "hchip" + (on ? " on" : ""), "aria-pressed": on ? "true" : "false",
+    onclick: click }, color ? swatch(color) : null, label);
+  bar.replaceChildren(el("span", { class: "meta" }, "Homes"),
+    chip("All", !S.homes, () => applyHomes(null)),
+    ...names.map((n) => chip(n, homeShown(n), () => {
+      const cur = S.homes || names;
+      applyHomes(cur.includes(n) ? cur.filter((x) => x !== n) : cur.concat([n]));
+    }, homeColor(n))));
+}
+function applyHomes(list) {
+  setHomes(list);
+  S.mesh = null;
+  renderHomeFilter();
+  renderList().then(renderMain);
+}
+
 async function api(path, opts) {
   const o = Object.assign({ headers: {} }, opts || {});
+  if (o.method !== "POST" && S.homes && path.startsWith("/api/"))
+    path += (path.includes("?") ? "&" : "?") + "homes=" + encodeURIComponent(S.homes.join(","));
   if (o.method === "POST") { o.headers["X-CSRF"] = S.csrf; o.headers["Content-Type"] = "application/json"; }
   const r = await fetch(path, o);
   if (r.status === 401 && path.startsWith("/api/")) { location.href = "/login"; throw new Error("login"); }
@@ -159,7 +211,7 @@ async function buildList(list) {
     const j = await api("/api/mesh?days=" + (S.days || 7)); S.mesh = j;
     list.append(el("div", { class: "section" }, "HEARD NODES"));
     list.append(rowBtn({ mesh: "all" }, "All nodes", `${j.nodes.length} in ${S.days || 7} days`));
-    list.append(rowBtn({ mesh: "diff" }, "Compare homes", "only A / only B / both"));
+    list.append(rowBtn({ mesh: "overlap" }, "Overlap", `heard by k of ${j.observers.length} homes, only heard here`));
     list.append(rowBtn({ mesh: "map" }, "Map", `${j.nodes.filter((n) => n.lat !== null).length} with a location`));
     list.append(el("div", { class: "section" }, "BY LAST HEARD"));
     if (!j.nodes.length) list.append(el("div", { class: "empty small" }, "No nodes yet. Turn on `log nodes on` on a home node."));
@@ -167,7 +219,8 @@ async function buildList(list) {
       `${ROLES[n.role] || "?"} | ${heardBy(n)} | best ${dbm(n.best_rssi)} | ${ago(n.last_seen)}`));
   } else if (S.view === "nodes") {
     list.append(el("div", { class: "section" }, "HOME NODES"));
-    for (const n of S.nodes) {
+    list.append(rowBtn({ homes: "overview" }, "Overview", "status of every home node"));
+    for (const n of S.nodes.filter((x) => homeShown(x.name))) {
       const b = n.battery;
       list.append(rowBtn({ node: n.name }, n.name,
         (n.api ? "log + send API" : "log only") + (b ? ` | ${b.low ? "LOW " : ""}${b.pct}%` : "")));
@@ -272,7 +325,7 @@ async function renderMain() {
 
 async function buildMain(main) {
   const sel = S.sel;
-  if (S.view === "nodes") return renderNodes(main, sel);
+  if (S.view === "nodes") return sel && sel.node ? renderNodes(main, sel) : renderHomes(main);
   if (S.view === "mesh") return renderMesh(main, sel || { mesh: "all" });
   if (S.view === "stats") return renderStats(main, sel || { stats: "overview" });
   if (S.view === "settings") return renderAlerts(main);
@@ -424,8 +477,47 @@ function composer(sel) {
   return wrap;
 }
 
+// Homes tab: one status card per home node (filtered by the header chips),
+// each opening that node's detail page (renderNodes + its stats).
+async function renderHomes(main) {
+  $("title").textContent = "Home nodes";
+  const homes = (await api("/api/homes")).filter((h) => homeShown(h.name));
+  const cards = el("div", { class: "cards" });
+  if (!homes.length) cards.append(el("div", { class: "empty" }, "No nodes in homehub.ini."));
+  for (const h of homes) {
+    const b = h.battery;
+    const fw = h.fw ? h.fw + (h.ota && h.ota !== "idle" ? `, OTA ${h.ota.replace("_", " ")}` : "") : "unknown (older firmware)";
+    const reset = h.reset ? `${h.reset}${h.boot ? `, boot ${h.boot}` : ""}` : (h.boot ? `boot ${h.boot}` : "-");
+    const link = h.link ? (h.link.rx || h.link.tx ? `LAN rx ${h.link.rx} tx ${h.link.tx} (1 h)` : "no LAN traffic (1 h)") : "no stats";
+    const mb = h.mbox ? `${h.mbox.n} stored${h.mbox.away ? ", owner away" : ""}${h.mbox.fallback ? ", mesh fallback" : ""}` : "-";
+    const open = () => { S.sel = { node: h.name }; markCurrent(); renderMain(); };
+    cards.append(el("div", { class: "card box home-card" },
+      el("div", { class: "hc-head" }, swatch(homeColor(h.name)), el("span", { class: "section" }, h.name.toUpperCase()),
+        el("span", { class: h.online ? "badge" : "badge off" }, h.online ? "online" : "offline")),
+      el("dl", { class: "kv" },
+        el("dt", {}, "Last heard"), el("dd", { class: h.online ? "" : "red" }, h.last_seen ? `${ago(h.last_seen)} (${when(h.last_seen)})` : "never"),
+        el("dt", {}, "Firmware"), el("dd", { class: h.ota === "failed" || h.ota === "rolled_back" ? "red" : "" }, fw),
+        el("dt", {}, "Last start"), el("dd", { class: /panic|wdt|brownout/.test(h.reset || "") ? "amber" : "" }, reset),
+        el("dt", {}, "Battery"), el("dd", { class: b && b.low ? "red" : "" }, b ? battShort(b) : "no reading"),
+        el("dt", {}, "Link"), el("dd", {}, link),
+        el("dt", {}, "Region"), el("dd", {}, h.region || "-"),
+        el("dt", {}, "Mailbox"), el("dd", {}, mb),
+        el("dt", {}, "Alerts"), el("dd", { class: h.alerts.length ? "amber" : "meta" },
+          h.alerts.length ? h.alerts.map((a) => `${a.type} since ${when(a.since)}`).join(", ") : "none")),
+      el("button", { class: "btn ghost", onclick: open }, "Details")));
+  }
+  main.append(el("div", { class: "scroll" }, cards));
+}
+
+// "76%, discharging, about 1d 4h left".
+function battShort(b) {
+  let t = `${b.pct}%, ${b.charge}`;
+  if (b.tte_h != null) t += `, about ${b.tte_h >= 48 ? Math.round(b.tte_h / 24) + " days" : Math.round(b.tte_h) + " h"} left`;
+  return t;
+}
+
 async function renderNodes(main, sel) {
-  $("title").textContent = "Nodes";
+  $("title").textContent = sel.node;
   const nodes = await api("/api/nodes"); S.nodes = nodes; battWarn();
   const cards = el("div", { class: "cards" });
   if (!nodes.length) cards.append(el("div", { class: "empty" }, "No nodes in homehub.ini."));
@@ -501,7 +593,7 @@ async function renderMesh(main, sel) {
   const j = S.mesh || await api("/api/mesh?days=" + (S.days || 7));
   const obs = j.observers;
   if (sel.key) return renderMeshNode(main, sel.key);
-  if (sel.mesh === "diff") return renderDiff(main, obs);
+  if (sel.mesh === "overlap" || sel.mesh === "diff") return renderOverlap(main);
   if (sel.mesh === "map") return renderMap(main, j);
   $("title").textContent = "Heard nodes";
   const days = el("select", { "aria-label": "Window", onchange: (e) => { S.days = +e.target.value; S.mesh = null; renderList().then(renderMain); } },
@@ -577,30 +669,51 @@ async function renderMeshNode(main, key) {
     await signalPanel(key), el("div", { class: "section" }, "HISTORY"), t));
 }
 
-async function renderDiff(main, obs) {
-  $("title").textContent = "Compare homes";
-  S.diffA = S.diffA || obs[0]; S.diffB = S.diffB || obs[1] || obs[0];
-  const pick = (v, set) => el("select", { "aria-label": "Home node", onchange: (e) => { set(e.target.value); renderMain(); } },
-    obs.map((o) => el("option", { value: o, selected: o === v }, o)));
-  const d = await api(`/api/mesh/diff?days=${S.days || 7}&a=${encodeURIComponent(S.diffA)}&b=${encodeURIComponent(S.diffB)}`);
-  const col = (title, rows, fn) => el("div", { class: "card box col" },
-    el("div", { class: "section" }, `${title} (${rows.length})`),
-    rows.length ? rows.map(fn) : el("div", { class: "empty small" }, "none"));
-  const sc = (s) => (s.scope ? ` ${scopeText(s.scope, s.route, s.tcode)}` : "");
-  const one = (side) => (r) => el("div", { class: "drow" }, nodeLink(r),
-    el("span", { class: "meta" }, `${dbm(r[side].best_rssi)} ${r[side].hops ?? "-"}h ${ago(r[side].last_seen)}${sc(r[side])}`));
-  const both = (r) => {
-    const better = r.delta === null ? "" : r.delta > 0 ? d.a : r.delta < 0 ? d.b : "equal";
-    return el("div", { class: "drow" }, nodeLink(r),
-      el("span", { class: "meta" }, `${d.a} ${dbm(r.a_side.best_rssi)}${sc(r.a_side)} | ${d.b} ${dbm(r.b_side.best_rssi)}${sc(r.b_side)}`),
-      r.delta === null ? null : el("span", { class: r.delta === 0 ? "meta" : "small acc" },
-        r.delta === 0 ? " equal" : ` ${better} +${Math.abs(r.delta)}dB`));
-  };
-  const f = (rows) => rows.filter((r) => scopeMatch([r.a_side, r.b_side]));
-  main.append(el("div", { class: "toolbar" }, pick(S.diffA, (v) => { S.diffA = v; }), el("span", { class: "meta" }, "vs"),
-    pick(S.diffB, (v) => { S.diffB = v; }), scopeFilter(renderMain)),
-  el("div", { class: "diff scroll" }, col("Only " + d.a, f(d.only_a), one("a_side")),
-    col("Both", f(d.both), both), col("Only " + d.b, f(d.only_b), one("b_side"))));
+// Overlap of the selected home nodes: per home node what it hears and
+// what only it hears, how many nodes k of the N homes hear, and the node
+// list filtered by either.
+async function renderOverlap(main) {
+  $("title").textContent = "Overlap";
+  const o = await api(`/api/mesh/overlap?days=${S.days || 7}`);
+  const f = S.ovF = S.ovF && (!S.ovF.only || o.observers.includes(S.ovF.only)) && S.ovF.k <= o.n ? S.ovF : { k: 0, only: null };
+  const set = (k, only) => { S.ovF = { k, only }; renderMain(); };
+  const cards = el("div", { class: "cards" });
+  for (const h of o.homes) {
+    cards.append(el("div", { class: "card box" },
+      el("div", { class: "hc-head" }, swatch(homeColor(h.name)), el("span", { class: "section" }, h.name.toUpperCase())),
+      el("dl", { class: "kv" }, el("dt", {}, "Hears"), el("dd", {}, `${h.heard} node${h.heard === 1 ? "" : "s"}`),
+        el("dt", {}, "Only heard here"),
+        el("dd", {}, el("button", { class: "link" + (f.only === h.name ? " acc" : ""), "aria-pressed": f.only === h.name ? "true" : "false",
+          onclick: () => set(0, f.only === h.name ? null : h.name) }, String(h.only))))));
+  }
+  const max = Math.max(1, ...o.buckets.map((b) => b.n));
+  const bt = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, el("th", {}, "Heard by"), el("th", {}, "Nodes"), el("th", {}, ""))));
+  const bb = el("tbody");
+  for (const b of o.buckets) {
+    const bar = el("span", { class: "hbar" }); bar.style.width = Math.max(2, Math.round(160 * b.n / max)) + "px";
+    bb.append(el("tr", {}, el("td", {}, el("button", { class: "link" + (f.k === b.k ? " acc" : ""), "aria-pressed": f.k === b.k ? "true" : "false",
+      onclick: () => set(f.k === b.k ? 0 : b.k, null) }, b.k === o.n && o.n > 1 ? `all ${o.n}` : `${b.k} of ${o.n}`)),
+    el("td", {}, String(b.n)), el("td", {}, bar)));
+  }
+  bt.append(bb);
+  const rows = o.nodes.filter((r) => (!f.k || r.k === f.k) && (!f.only || (r.k === 1 && r.by[0] === f.only))
+    && scopeMatch(Object.values(r.sides)));
+  const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, el("th", {}, "Node"), el("th", {}, "Role"),
+    ...o.observers.map((x) => el("th", {}, x)), el("th", {}, "k"), el("th", {}, "Best"), el("th", {}, "Last heard"))));
+  const tb = el("tbody");
+  for (const r of rows.slice(0, 500)) {
+    tb.append(el("tr", {}, el("td", {}, nodeLink(r)), el("td", { class: "meta" }, ROLES[r.role] || "?"),
+      ...o.observers.map((x) => sigCell(r.sides[x])), el("td", {}, `${r.k}/${o.n}`),
+      el("td", { class: "meta" }, r.best || "-"), el("td", { class: "meta" }, ago(r.last_seen))));
+  }
+  t.append(tb);
+  const what = f.only ? `only heard by ${f.only}` : f.k ? `heard by ${f.k} of ${o.n}` : "all";
+  main.append(el("div", { class: "toolbar" }, el("span", { class: "meta" }, `${o.total} nodes in ${S.days || 7} days | showing ${what} (${rows.length})`),
+    f.k || f.only ? el("button", { class: "btn ghost", onclick: () => set(0, null) }, "Show all") : null, scopeFilter(renderMain)),
+  el("div", { class: "scroll" }, cards, panel("HEARD BY K OF N HOME NODES", bt,
+    el("div", { class: "meta" }, "Pick a row or an \"only heard here\" count to filter the list below.")),
+  rows.length ? t : el("div", { class: "empty" }, "No nodes match."),
+  rows.length > 500 ? el("div", { class: "meta" }, `First 500 of ${rows.length}.`) : null));
 }
 
 // Map of the nodes with a usable position. OpenStreetMap raster tiles
@@ -621,15 +734,17 @@ function renderMap(main, j) {
     main.append(el("div", { class: "empty" }, "No heard node has sent a usable location."));
     return;
   }
-  const [a, b] = j.observers;
+  const obs = j.observers, N = obs.length;
   const homeSet = new Set(homes.map((x) => String(x).toLowerCase()));
   const now = Date.now() / 1000;
   m.setData({
     nodes: m.all ? sp.valid : sp.inView,
     fitTo: m.all ? sp.valid : sp.inView,
+    // Heard by one home node: its colour; by all of them: accent; by
+    // some (3 or more homes): text.
     color: (n) => {
-      const o = n.seen.map((s) => s.observer);
-      return o.includes(a) && o.includes(b) ? cssVar("--accent") : o.includes(a) ? cssVar("--amber") : cssVar("--text");
+      const o = n.seen.map((s) => s.observer).filter((x) => obs.includes(x));
+      return o.length === 1 ? homeColor(o[0]) : o.length >= N ? cssVar("--accent") : cssVar("--text");
     },
     // Label priority: home nodes, then nodes heard in the last hour, then
     // the rest by how recently they were heard.
@@ -637,8 +752,9 @@ function renderMap(main, j) {
       + Math.max(0, Math.min(0.9, (n.last_seen - (now - 30 * 86400)) / (30 * 86400))),
   });
   const out = sp.outliers;
-  const bar = el("div", { class: "toolbar meta" },
-    el("span", { class: "amber" }, `# only ${a}`), el("span", {}, `# only ${b || "-"}`), el("span", { class: "acc" }, "# both"),
+  const only = (x) => { const e = el("span", {}, `# only ${x}`); e.style.color = homeColor(x); return e; };
+  const bar = el("div", { class: "toolbar meta" }, ...obs.map(only),
+    N > 2 ? el("span", {}, "# some") : null, N > 1 ? el("span", { class: "acc" }, N > 2 ? `# all ${N}` : "# both") : null,
     `${m.all ? sp.valid.length : sp.inView.length} nodes shown.`);
   if (out.length) bar.append(el("button", { class: "btn ghost", onclick: () => { m.all = !m.all; m.fitted = false; renderMain(); } },
     m.all ? `Hide ${out.length} far away` : `${out.length} node${out.length > 1 ? "s" : ""} outside the view: include`));
@@ -1009,7 +1125,7 @@ async function renderStatsList(list) {
   list.append(rowBtn({ stats: "talkers" }, "Chattiness", "top talkers, frequent ADVERTs"));
   list.append(rowBtn({ stats: "scope" }, "Region scope", "scoped vs unscoped, far nodes"));
   list.append(el("div", { class: "section" }, "NOISE FLOOR"));
-  for (const n of S.nodes) list.append(rowBtn({ stats: "home", node: n.name }, n.name, "noise, rx/tx, airtime"));
+  for (const n of S.nodes.filter((x) => homeShown(x.name))) list.append(rowBtn({ stats: "home", node: n.name }, n.name, "noise, rx/tx, airtime"));
 }
 
 async function renderStats(main, sel) {
@@ -1051,15 +1167,15 @@ function statsOverview(body, j) {
   const xs = dayX(j.days), col = SERIES();
   if (j.homes.length) {
     body.append(panel("DUTY CYCLE PER DAY",
-      legend(j.homes.map((h, i) => [h.node, col[i % col.length]]).concat(lim ? [[`EU limit ${lim}%`, cssVar("--red")]] : [])),
+      legend(j.homes.map((h) => [h.node, homeColor(h.node)]).concat(lim ? [[`EU limit ${lim}%`, cssVar("--red")]] : [])),
       chart({ label: "Duty cycle per day", xfmt: mmdd, step: 86400, ymin: 0, yfmt: (v) => v.toFixed(1) + "%",
         hlines: lim && lim <= 3 * Math.max(0.1, ...j.homes.flatMap((h) => h.days.map((d) => d.duty || 0))) ? [{ y: lim, label: `${lim}%`, color: cssVar("--red") }] : [],
-        series: j.homes.map((h, i) => ({ name: h.node, color: col[i % col.length], kind: "line", pts: h.days.map((d, k) => [xs[k], d.duty]) })) }),
+        series: j.homes.map((h) => ({ name: h.node, color: homeColor(h.node), kind: "line", pts: h.days.map((d, k) => [xs[k], d.duty]) })) }),
       el("div", { class: "meta" }, lim ? `Limit shown only when it is in range of the data. ${j.limit.band}: ${lim}% (1% applies in g1/g4, 0.1% in g2).` : "")));
     body.append(panel("PACKETS PER DAY (RX)",
-      legend(j.homes.map((h, i) => [h.node, col[i % col.length]])),
+      legend(j.homes.map((h) => [h.node, homeColor(h.node)])),
       chart({ label: "Packets received per day", xfmt: mmdd, step: 86400, ymin: 0,
-        series: j.homes.map((h, i) => ({ name: h.node, color: col[i % col.length], kind: "line", pts: h.days.map((d, k) => [xs[k], d.dur ? d.rx : null]) })) })));
+        series: j.homes.map((h) => ({ name: h.node, color: homeColor(h.node), kind: "line", pts: h.days.map((d, k) => [xs[k], d.dur ? d.rx : null]) })) })));
   }
   const tot = j.types.reduce((a, t) => a + t.n, 0) || 1;
   const mixT = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, el("th", {}, "Type"), el("th", {}, "Packets"), el("th", {}, "Share"))));
@@ -1374,18 +1490,18 @@ async function signalPanel(key) {
   const xf = days > 1 ? mmdd : hhmm;
   const ser = [];
   obs.forEach((o, i) => {
-    ser.push({ name: `${o} rssi`, color: col[i % col.length], kind: "line", pts: j.observers[o].map((r) => [r.hour, r.rssi]) });
+    ser.push({ name: `${o} rssi`, color: homeColor(o), kind: "line", pts: j.observers[o].map((r) => [r.hour, r.rssi]) });
     if (j.observers[o].some((r) => r.noise !== null))
-      ser.push({ name: `${o} noise`, color: mix(col[i % col.length], cssVar("--s1"), 0.55), kind: "line", pts: j.observers[o].map((r) => [r.hour, r.noise]) });
+      ser.push({ name: `${o} noise`, color: mix(homeColor(o), cssVar("--s1"), 0.55), kind: "line", pts: j.observers[o].map((r) => [r.hour, r.noise]) });
   });
   out.append(panel("RSSI AND NOISE FLOOR (dBm, HOURLY)",
-    legend(obs.flatMap((o, i) => [[`${o} rssi`, col[i % col.length]], [`${o} noise floor`, mix(col[i % col.length], cssVar("--s1"), 0.55)]])),
+    legend(obs.flatMap((o, i) => [[`${o} rssi`, homeColor(o)], [`${o} noise floor`, mix(homeColor(o), cssVar("--s1"), 0.55)]])),
     chart({ label: "RSSI per home node", xfmt: xf, step: 3600, series: ser })));
-  out.append(panel("SNR AND MARGIN OVER NOISE FLOOR (dB)", legend(obs.flatMap((o, i) => [[`${o} snr`, col[i % col.length]], [`${o} margin`, col[(i + 2) % col.length]]])),
+  out.append(panel("SNR AND MARGIN OVER NOISE FLOOR (dB)", legend(obs.flatMap((o, i) => [[`${o} snr`, homeColor(o)], [`${o} margin`, mix(homeColor(o), cssVar("--text"), 0.5)]])),
     chart({ label: "SNR and margin", xfmt: xf, step: 3600,
       series: obs.flatMap((o, i) => [
-        { name: `${o} snr`, color: col[i % col.length], kind: "line", pts: j.observers[o].map((r) => [r.hour, r.snr]) },
-        { name: `${o} margin`, color: col[(i + 2) % col.length], kind: "line", pts: j.observers[o].map((r) => [r.hour, r.margin]) }]) }),
+        { name: `${o} snr`, color: homeColor(o), kind: "line", pts: j.observers[o].map((r) => [r.hour, r.snr]) },
+        { name: `${o} margin`, color: mix(homeColor(o), cssVar("--text"), 0.5), kind: "line", pts: j.observers[o].map((r) => [r.hour, r.margin]) }]) }),
     el("div", { class: "meta" }, "Margin = average RSSI minus the home node's average noise floor in the same hour.")));
   return out;
 }
@@ -1486,6 +1602,7 @@ async function boot() {
   paintIcons(document);
   const me = await api("/api/me"); S.csrf = me.csrf; S.myNames = me.my_names || []; S.mapTiles = me.map_tiles || "";
   S.nodes = await api("/api/nodes"); battWarn();
+  setHomes(S.homes); renderHomeFilter();
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => setView(t.dataset.view)));
   $("logout").addEventListener("click", async () => { await api("/logout", { method: "POST", body: "{}" }); location.href = "/login"; });
   $("menu").addEventListener("click", () => document.body.classList.toggle("nav-open"));
