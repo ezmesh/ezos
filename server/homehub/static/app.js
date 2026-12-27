@@ -502,7 +502,7 @@ async function renderHomes(main) {
         el("dt", {}, "Link"), el("dd", {}, link),
         el("dt", {}, "Region"), el("dd", {}, h.region || "-"),
         el("dt", {}, "Mailbox"), el("dd", {}, mb),
-        el("dt", {}, "Alerts"), el("dd", { class: h.alerts.length ? "amber" : "meta" },
+        el("dt", {}, "Alerts"), el("dd", { class: h.alerts.length ? "amber" : "" },
           h.alerts.length ? h.alerts.map((a) => `${a.type} since ${when(a.since)}`).join(", ") : "none")),
       el("button", { class: "btn ghost", onclick: open }, "Details")));
   }

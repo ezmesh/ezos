@@ -170,4 +170,5 @@ button.link.acc { color: var(--accent); }
 @media (max-width: 760px) {
   header.top { gap: 6px; }
   .homefilter .meta { display: none; }
+  header.top:has(.homefilter:not([hidden])) .title, header.top:has(.homefilter:not([hidden])) > .ico { display: none; }
 }
