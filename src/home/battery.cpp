@@ -10,7 +10,9 @@ constexpr int kPinCtrl = 37;         // ADC_CTRL, switches the divider
 // Heltec V3 schematic: VBAT - 390k - ADC - 100k - (ADC_CTRL switch) - GND.
 constexpr uint32_t kRatioNum = 490, kRatioDen = 100;
 constexpr uint32_t kReadIntervalMs = 60UL * 1000;
-constexpr uint32_t kSettleMs = 10;
+// The divider's source impedance (~80k) and the ADC input need time to
+// settle after ADC_CTRL switches; 10 ms read ~60 mV low on one board.
+constexpr uint32_t kSettleMs = 50;
 constexpr int kSamples = 16;
 constexpr const char* kNs = "ezhome";
 constexpr const char* kKey = "batt_ctrl";   // 9 chars, NVS limit is 15
