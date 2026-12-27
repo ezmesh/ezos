@@ -541,9 +541,17 @@ Relative paths are relative to the config file.
 The UI uses the ezOS design language: the dark palette and Mint accent
 from `lua/ezui/theme.lua`, stepped corners from `lua/ezui/dl.lua` (drawn
 by `/box.svg` as 9-slice images, no rounded corners or shadows), the 2 px
-accent focus ring, the pixel icons from `tools/icons/pixel_icons.json`,
-and the Ark Pixel 12 font (SIL OFL 1.1, license in `static/`; subset to
-Latin). Charts are plain SVG drawn by `app.js`, without antialiasing; nothing
+accent focus ring and the pixel icons from `tools/icons/pixel_icons.json`
+(drawn at their native 16 px). Text uses the system UI font for prose
+and the system monospace font for numbers, ids, times and keys, like the
+device's word and mono fonts; no web font is downloaded. Charts are SVG
+drawn by `app.js` at their real pixel width (redrawn on resize), with
+crisp 1 px axes and smooth data lines. Each chart has a lin / log switch
+above it (or press `l` on a focused chart); counts that span decades
+(packets, relays, duplicates, LAN traffic, nodes and messages per day)
+start on log, percentages, voltages and dBm on linear. The log axis is
+log10(1 + n), so zero stays on the axis. The choice is remembered per
+chart, like hidden legend series; nothing
 is loaded from the internet. Keys: Alt+1 to Alt+8 switch views, `/` search, `j`/`k` move in
 the list, `c` compose, Enter send.
 

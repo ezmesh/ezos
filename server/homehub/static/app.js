@@ -600,13 +600,13 @@ async function renderHomes(main) {
 
   // Traffic.
   body.append(sec("hs-traffic", "PACKETS RECEIVED", leg(many ? [["total (sum)", cssVar("--text")]] : []),
-    has("rx") ? ch({ label: "Packets received", ymin: 0, series: per("rx").concat(many ? [tot("rx", "total")] : []) }) : none("No stats."),
+    has("rx") ? ch({ label: "Packets received", log: true, ymin: 0, series: per("rx").concat(many ? [tot("rx", "total")] : []) }) : none("No stats."),
     el("div", { class: "meta" }, "The total adds the homes up, so a packet two homes heard counts twice; see unique packets below.")));
   body.append(panel("PACKETS SENT", leg(),
-    has("tx") ? ch({ label: "Packets sent", ymin: 0, series: per("tx") }) : none("No stats.")));
+    has("tx") ? ch({ label: "Packets sent", log: true, ymin: 0, series: per("tx") }) : none("No stats.")));
   const u = j.unique, uAny = u.total.some((v) => v) || names.some((n) => u.per_home[n].some((v) => v));
   body.append(panel("UNIQUE PACKETS HEARD", leg([["selection, deduplicated", cssVar("--text")]]),
-    uAny ? chart({ label: "Unique packets heard", xfmt: xf, step: u.step, ymin: 0,
+    uAny ? chart({ label: "Unique packets heard", log: true, xfmt: xf, step: u.step, ymin: 0,
       series: names.map((n) => ({ name: n, color: col(n), kind: "line", pts: u.x.map((x, i) => [x, u.per_home[n][i]]) }))
         .concat([{ name: "unique", color: cssVar("--text"), kind: "line", pts: u.x.map((x, i) => [x, u.total[i]]) }]) })
       : none("No traffic attribution in this window (needs firmware that sends traffic events)."),
@@ -617,7 +617,7 @@ async function renderHomes(main) {
     ...(many ? [el("td", {}, String(t.n))] : [])));
   body.append(panel("PACKETS PER TYPE (RECEIVED)",
     types.length ? [legend(types.map((t, k) => [t.type, tcol[k % tcol.length]])),
-      ch({ label: "Received packets per type", ymin: 0, stacked: true,
+      ch({ label: "Received packets per type", log: true, ymin: 0, stacked: true,
         series: types.map((t, k) => ({ name: t.type, color: tcol[k % tcol.length], kind: "bar", pts: j.x.map((x, i) => [x, t.series[i]]) })) }),
       el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("Type", ...names, ...(many ? ["Sum"] : []))), tb)),
       el("div", { class: "meta" }, "Summed over the selected homes, not deduplicated. The chart shows the six most common types.")]
@@ -625,11 +625,11 @@ async function renderHomes(main) {
 
   // Relays.
   body.append(sec("hs-relay", "RELAYED (REPEATS)", leg(many ? [["total", cssVar("--text")]] : []),
-    has("relay") ? ch({ label: "Packets relayed", ymin: 0, series: per("relay").concat(many ? [tot("relay")] : []) }) : none("No stats.")));
+    has("relay") ? ch({ label: "Packets relayed", log: true, ymin: 0, series: per("relay").concat(many ? [tot("relay")] : []) }) : none("No stats.")));
   body.append(panel("DUPLICATES DROPPED", leg(),
-    has("dup") ? ch({ label: "Duplicate packets dropped", ymin: 0, series: per("dup") }) : none("No stats.")));
+    has("dup") ? ch({ label: "Duplicate packets dropped", log: true, ymin: 0, series: per("dup") }) : none("No stats.")));
   body.append(panel("LAN LINK (RX + TX)", leg(),
-    has("lan_rx") ? ch({ label: "LAN link packets", ymin: 0,
+    has("lan_rx") ? ch({ label: "LAN link packets", log: true, ymin: 0,
       series: names.map((n) => ({ name: n, color: col(n), kind: "line",
         pts: j.x.map((x, i) => [x, j.per_home[n].lan_rx[i] === null ? null : j.per_home[n].lan_rx[i] + (j.per_home[n].lan_tx[i] || 0)]) })) })
       : none("No stats.")));
@@ -947,7 +947,14 @@ function mapWidget() {
   function layout() {
     const r = root.getBoundingClientRect();
     const nw = Math.max(200, Math.round(r.width)), nh = Math.max(200, Math.round(r.height));
-    if (nw !== w || nh !== h) { w = nw; h = nh; cv.width = w; cv.height = h; }
+    // Backing store at device pixels, drawn in CSS pixels, so markers
+    // and labels are sharp on high-DPI screens.
+    const dpr = window.devicePixelRatio || 1;
+    if (nw !== w || nh !== h || cv.width !== Math.round(nw * dpr)) {
+      w = nw; h = nh; cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+      cv.style.width = w + "px"; cv.style.height = h + "px";
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
     if (!W.fitted || !W.view) fit(); else draw();
   }
   function fit() {
@@ -1031,7 +1038,7 @@ function mapWidget() {
     // (unless the view turns clustering off with cluster: false).
     const groups = data.cluster !== false && W.view.z < 12 ? ML.cluster(items, 10)
       : items.map((it) => ({ x: it.x, y: it.y, members: [it] }));
-    g.font = "12px 'Ark Pixel 12', monospace"; g.textBaseline = "top";
+    g.font = "11px " + MONO_FONT; g.textBaseline = "top";
     marks = [];
     const obstacles = [], labels = [];
     for (const c of groups) {
@@ -1140,10 +1147,14 @@ function mapWidget() {
 }
 
 // ---------------------------------------------------------------- charts
-// Plain SVG, no library. Lines are drawn as steps (horizontal and vertical
-// runs only) with crispEdges, so nothing is antialiased, like the device.
+// Plain SVG, no library. The SVG is drawn at the chart's real width in
+// CSS pixels (viewBox = width), so nothing is scaled: axes, grid and bars
+// sit on whole pixels with crispEdges, labels are real text in the mono
+// stack, and data lines are smooth vector strokes.
 
 const NS = "http://www.w3.org/2000/svg";
+// Same stack as --mono in app.css, for canvas text.
+const MONO_FONT = 'ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace';
 const cssVar = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 function svg(tag, attrs, ...kids) {
   const e = document.createElementNS(NS, tag);
@@ -1152,7 +1163,10 @@ function svg(tag, attrs, ...kids) {
   return e;
 }
 const tip = (t) => svg("title", {}, t);
-const fmtN = (v) => (v === null || v === undefined ? "-" : Math.abs(v) >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + "k" : String(Math.round(v * 10) / 10));
+// Short number: 12.3, 4012, 15.2k. Four-digit values stay whole, so
+// close ticks such as 3950 and 4000 (battery mV) don't both read "4.0k".
+const fmtN = (v) => (v === null || v === undefined ? "-" : Math.abs(v) >= 10000 ? (v / 1000).toFixed(Math.abs(v) >= 100000 ? 0 : 1) + "k"
+  : Math.abs(v) >= 100 ? String(Math.round(v)) : String(Math.round(v * 10) / 10));
 function hhmm(t) { return new Date(t * 1000).toTimeString().slice(0, 5); }
 function mmdd(t) { const d = new Date(t * 1000); return `${d.getMonth() + 1}-${d.getDate()}`; }
 // Mixes two #rrggbb colours (k = 0..1), for the heatmap steps.
@@ -1161,14 +1175,47 @@ function mix(a, b, k) {
   return "#" + [0, 1, 2].map((i) => Math.round(p(a, i) + (p(b, i) - p(a, i)) * k).toString(16).padStart(2, "0")).join("");
 }
 
-// Plain SVG at a fixed viewBox width (chartW), scaled to the panel.
-// opts: { series: [{ name, color, kind: "line"|"bar"|"band", pts: [[x, y]] | [[x, lo, hi]] }],
-//   x0, x1, xfmt, yfmt, ymin, ymax, hlines: [{ y, label, color }], h, stacked }
-// Narrow screens get a narrower viewBox, so 12 px labels stay 12 px.
-const chartW = () => (window.innerWidth < 700 ? 360 : 640);
+// Width in CSS pixels to draw a chart at: the wrapper's own width once it
+// is on the page, else an estimate from the main column (the first draw
+// happens before the wrapper is attached; a ResizeObserver redraws it at
+// the real width right after).
+function chartW(wrap) {
+  let w = wrap && wrap.clientWidth;
+  if (!w) { const m = $("main"); w = m ? m.clientWidth - 48 : 640; }
+  return Math.max(240, Math.min(960, Math.floor(w)));
+}
 
+// "Nice" linear ticks: about n steps of 1, 2 or 5 x 10^k covering [a, b].
+function niceTicks(a, b, n) {
+  const raw = (b - a) / Math.max(1, n), mag = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+  const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw) || raw;
+  const out = [];
+  for (let v = Math.ceil(a / step - 1e-9) * step; v <= b + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  return out;
+}
+
+// Log scale for counts: t(v) = log10(1 + v), so 0 stays on the axis
+// (as the bottom "0" tick) and values >= 10 read like a plain log axis.
+const LOG = { t: (v) => Math.log10(1 + Math.max(0, v)), inv: (t) => Math.pow(10, t) - 1 };
+// Decade ticks 0, 1, 10, 100, ... up to vmax; with fewer than three
+// decades also 2 and 5 times each decade, so short ranges get labels.
+function logTicks(vmax) {
+  const out = [0];
+  const few = vmax < 100;
+  for (let d = 1; d <= vmax * 1.0001; d *= 10) {
+    out.push(d);
+    if (few) for (const m of [2, 5]) if (d * m <= vmax * 1.0001) out.push(d * m);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+// opts: { series: [{ name, color, kind: "line"|"bar"|"band"|"dash", pts: [[x, y]] | [[x, lo, hi]] }],
+//   x0, x1, xfmt, yfmt, ymin, ymax, hlines: [{ y, label, color }],
+//   vlines: [{ x, label, color }], h, stacked, log, W }
 function chartSvg(opts) {
-  const W = chartW(), H = opts.h || 180, L = 44, R = 8, T = 8, B = 20;
+  const W = opts.W || chartW(), H = opts.h || 200, L = 52, R = 10, T = 10, B = 22;
+  const log = !!opts.log;
+  const tf = log ? LOG.t : (v) => v;
   const all = [];
   // Only points inside the shown window (opts.yx) set the y range.
   const inX = (x) => !opts.yx || (x >= opts.yx[0] && x <= opts.yx[1]);
@@ -1181,37 +1228,60 @@ function chartSvg(opts) {
     for (const s of opts.series) for (const [x, y] of s.pts) if (inX(x)) sums[x] = (sums[x] || 0) + (y || 0);
     ymax = Math.max(ymax, ...Object.values(sums), 1);
   }
-  if (ymax === ymin) { ymax += 1; ymin -= opts.ymin === 0 ? 0 : 1; }
-  const pad = (ymax - ymin) * 0.06;
-  if (opts.ymin === undefined) ymin -= pad;
-  if (opts.ymax === undefined) ymax += pad;
+  let ticks;
+  if (log) {
+    ymin = 0; ymax = Math.max(1, ymax);
+    ticks = logTicks(ymax);
+  } else {
+    if (ymax === ymin) { ymax += 1; ymin -= opts.ymin === 0 ? 0 : 1; }
+    const pad = (ymax - ymin) * 0.06;
+    if (opts.ymin === undefined) ymin -= pad;
+    if (opts.ymax === undefined) ymax += pad;
+    ticks = niceTicks(ymin, ymax, Math.max(2, Math.floor((H - T - B) / 40)));
+  }
+  const t0 = tf(ymin), t1 = log ? tf(ymax) * 1.04 : tf(ymax);
   const xs = opts.series.flatMap((s) => s.pts.map((p) => p[0]));
   const x0 = opts.x0 ?? Math.min(...xs), x1 = opts.x1 ?? Math.max(...xs, x0 + 1);
-  const X = (x) => Math.round(L + (x - x0) / (x1 - x0 || 1) * (W - L - R));
-  const Y = (y) => Math.round(T + (ymax - y) / (ymax - ymin) * (H - T - B));
-  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", "shape-rendering": "crispEdges", role: "img",
-    "aria-label": opts.label || "chart" });
+  const PW = W - L - R, PH = H - T - B;
+  const X = (x) => L + (x - x0) / (x1 - x0 || 1) * PW;
+  const Y = (y) => T + (t1 - tf(y)) / (t1 - t0 || 1) * PH;
+  const px = (v) => Math.round(v) + 0.5;   // centre of a pixel, for 1 px crisp strokes
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "chart", role: "img",
+    "aria-label": (opts.label || "chart") + (log ? " (log scale)" : "") });
   const muted = cssVar("--muted"), line = cssVar("--line");
-  root.append(svg("rect", { x: 0, y: 0, width: W, height: H, fill: cssVar("--s1") }));
-  for (let i = 0; i <= 3; i++) {
-    const v = ymin + (ymax - ymin) * i / 3, y = Y(v);
-    root.append(svg("rect", { x: L, y, width: W - L - R, height: 1, fill: line }),
-      svg("text", { x: L - 4, y: y + 4, "text-anchor": "end", class: "ctext", fill: muted }, (opts.yfmt || fmtN)(v)));
+  const axes = svg("g", { "shape-rendering": "crispEdges" });
+  root.append(svg("rect", { x: 0, y: 0, width: W, height: H, fill: cssVar("--s1") }), axes);
+  const yf = opts.yfmt || fmtN;
+  let lastTick = Infinity;
+  for (const v of ticks) {
+    const y = px(Y(v));
+    if (y < T - 1 || y > H - B + 1) continue;
+    // Skip a tick crowding the one below it (log1p squeezes 0, 1 and 2).
+    if (lastTick - y < 14) continue;
+    lastTick = y;
+    axes.append(svg("path", { d: `M${L} ${y}H${W - R}`, stroke: line, "stroke-width": 1, fill: "none" }));
+    root.append(svg("text", { x: L - 6, y: y + 4, "text-anchor": "end", class: "ctext", fill: muted }, yf(v)));
   }
-  const xf = opts.xfmt || hhmm;
-  for (const [x, anchor] of [[x0, "start"], [(x0 + x1) / 2, "middle"], [x1, "end"]]) {
-    root.append(svg("text", { x: X(x), y: H - 4, "text-anchor": anchor, class: "ctext", fill: muted }, xf(x)));
+  // Time ticks: one label per ~120 px, first and last pinned to the edges.
+  const xf = opts.xfmt || hhmm, nx = Math.max(2, Math.floor(PW / 120));
+  for (let i = 0; i <= nx; i++) {
+    const x = x0 + (x1 - x0) * i / nx, sx = px(X(x));
+    axes.append(svg("path", { d: `M${sx} ${H - B}v4`, stroke: line, "stroke-width": 1 }));
+    root.append(svg("text", { x: sx, y: H - 5, "text-anchor": i === 0 ? "start" : i === nx ? "end" : "middle", class: "ctext", fill: muted }, xf(x)));
   }
+  axes.append(svg("path", { d: `M${L} ${px(H - B)}H${W - R}`, stroke: muted, "stroke-width": 1, "stroke-opacity": 0.6 }));
   // Series are clipped to the plot area, so a zoomed window can draw
   // every point and let the edges cut them.
   const clip = `cc${++chartSvg.n}`;
-  root.append(svg("clipPath", { id: clip }, svg("rect", { x: L, y: 0, width: W - L - R, height: H - B })));
+  root.append(svg("clipPath", { id: clip }, svg("rect", { x: L, y: 0, width: PW, height: H - B })));
   const plot = svg("g", { "clip-path": `url(#${clip})` });
   root.append(plot);
   if (!opts.series.length) root.append(svg("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "ctext", fill: muted }, "All series hidden"));
   const step = opts.step || (xs.length > 1 ? (x1 - x0) / Math.max(1, new Set(xs).size - 1) : 1);
-  const bw = Math.max(1, Math.floor((W - L - R) * step / (x1 - x0 || 1)) - 1);
+  const bw = Math.max(1, Math.floor(PW * step / (x1 - x0 || 1)) - (PW * step / (x1 - x0 || 1) > 3 ? 1 : 0));
   const base = {};
+  const bars = svg("g", { "shape-rendering": "crispEdges" });
+  plot.append(bars);
   for (const s of opts.series) {
     if (s.kind === "bar") {
       for (const [x, y] of s.pts) {
@@ -1219,40 +1289,55 @@ function chartSvg(opts) {
         const b0 = opts.stacked ? (base[x] || 0) : Math.max(0, ymin);
         const top = b0 + y;
         if (opts.stacked) base[x] = top;
-        const yt = Y(top), yb = Y(b0);
-        plot.append(svg("rect", { x: X(x) - Math.floor(bw / 2), y: yt, width: bw, height: Math.max(1, yb - yt), fill: s.color },
+        const yt = Math.round(Y(top)), yb = Math.round(Y(b0));
+        bars.append(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, yb - yt), fill: s.color },
           tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
       }
     } else if (s.kind === "band") {
       for (const [x, lo, hi] of s.pts) {
         if (lo === null || hi === null) continue;
-        plot.append(svg("rect", { x: X(x) - Math.floor(bw / 2), y: Y(hi), width: bw, height: Math.max(1, Y(lo) - Y(hi)), fill: s.color },
+        const yt = Math.round(Y(hi));
+        bars.append(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, Math.round(Y(lo)) - yt), fill: s.color },
           tip(`${s.name} ${xf(x)}: ${fmtN(lo)}..${fmtN(hi)}`)));
       }
     } else if (s.kind === "dash") {
       // Straight dashed segment from pts[0] to pts[1] (a projection).
       const [[ax, ay], [bx, by]] = s.pts;
-      plot.append(svg("path", { d: `M${X(ax)} ${Y(ay)}L${X(bx)} ${Y(by)}`, fill: "none", stroke: s.color,
-        "stroke-width": 2, "stroke-dasharray": "6 4" }, tip(`${s.name}: 0 % at ${xf(bx)}`)));
+      plot.append(svg("path", { d: `M${X(ax).toFixed(1)} ${Y(ay).toFixed(1)}L${X(bx).toFixed(1)} ${Y(by).toFixed(1)}`, fill: "none", stroke: s.color,
+        "stroke-width": 1.5, "stroke-dasharray": "6 4", "vector-effect": "non-scaling-stroke" }, tip(`${s.name}: 0 % at ${xf(bx)}`)));
     } else {
-      // Step line; a gap (null or a jump of more than 3 steps) starts a new run.
+      // Polyline; a gap (null or a jump of more than 3 steps) starts a new run.
       let d = "", prev = null;
       for (const [x, y] of s.pts) {
         if (y === null || y === undefined) { prev = null; continue; }
-        const px = X(x), py = Y(y);
-        if (prev && x - prev[0] <= step * 3.5) d += `H${px}V${py}`;
-        else d += `M${px} ${py}`;
+        const p = `${X(x).toFixed(1)} ${Y(y).toFixed(1)}`;
+        d += prev && x - prev[0] <= step * 3.5 ? `L${p}` : `M${p}`;
         prev = [x, y];
       }
-      plot.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 2 }));
-      for (const [x, y] of s.pts) if (y !== null && y !== undefined)
-        plot.append(svg("rect", { x: X(x) - 2, y: Y(y) - 2, width: 4, height: 4, fill: "transparent" }, tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
+      plot.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 1.5, "stroke-linejoin": "round",
+        "stroke-linecap": "round", "vector-effect": "non-scaling-stroke" }));
+      // Hover targets, at most one per 3 px so long windows stay light.
+      let lastX = -9;
+      for (const [x, y] of s.pts) {
+        if (y === null || y === undefined) continue;
+        const cx = X(x);
+        if (cx - lastX < 3) continue;
+        lastX = cx;
+        plot.append(svg("circle", { cx: cx.toFixed(1), cy: Y(y).toFixed(1), r: 4, fill: "transparent" }, tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
+      }
     }
   }
   for (const h of opts.hlines || []) {
-    const y = Y(h.y);
-    for (let x = L; x < W - R; x += 8) root.append(svg("rect", { x, y, width: 4, height: 2, fill: h.color }));
+    const y = px(Y(h.y));
+    axes.append(svg("path", { d: `M${L} ${y}H${W - R}`, stroke: h.color, "stroke-width": 1, "stroke-dasharray": "4 4" }));
     root.append(svg("text", { x: W - R - 2, y: y - 4, "text-anchor": "end", class: "ctext", fill: h.color }, h.label));
+  }
+  // Dashed vertical markers (recorded changes); outside the x range = skipped.
+  for (const v of opts.vlines || []) {
+    if (v.x < x0 || v.x > x1) continue;
+    const x = px(X(v.x));
+    axes.append(svg("path", { d: `M${x} ${T}V${H - B}`, stroke: v.color, "stroke-width": 1, "stroke-dasharray": "4 4" }));
+    root.append(svg("rect", { x: x - 4, y: T, width: 8, height: PH, fill: "transparent" }, tip(v.label)));
   }
   root._geo = { W, L, R, x0, x1 };
   return root;
@@ -1271,11 +1356,16 @@ chartSvg.n = 0;
 // double-click resets. Touch: pinch zooms, a clearly horizontal
 // one-finger drag pans (touch-action: pan-y leaves vertical scrolling
 // to the page). Keyboard on a focused chart: + / - zoom, arrows pan,
-// 0 resets.
+// 0 resets, l switches lin / log.
 //
 // Hidden series: a legend item toggles the series it names (by name, or
 // by colour when no series has that name, e.g. "total (sum)") in every
 // chart of its panel. Kept per chart label in localStorage.
+//
+// Scale: each chart has a lin / log toggle above it. opts.log is the
+// default (log for counts that span decades, linear for percentages,
+// voltages and dBm); a choice the user made is kept per chart label in
+// localStorage, like the hidden series.
 // CH.follow: the window touches the newest data, so after a refresh it
 // slides along with new data; a window in the past stays put.
 // CH.busy: a drag or pinch is in progress; the periodic refresh waits.
@@ -1289,12 +1379,31 @@ function setHidden(label, set) {
   try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(m)); } catch (e) { /* private mode */ }
 }
 
+const SCALE_KEY = "homehub.scale";
+function scaleMap() { try { return JSON.parse(localStorage.getItem(SCALE_KEY)) || {}; } catch (e) { return {}; } }
+function isLog(wrap) { const v = scaleMap()[wrap._key]; return v ? v === "log" : !!wrap._opts.log; }
+function setLog(wrap, on) {
+  const m = scaleMap();
+  if (on === !!wrap._opts.log) delete m[wrap._key]; else m[wrap._key] = on ? "log" : "lin";
+  try { localStorage.setItem(SCALE_KEY, JSON.stringify(m)); } catch (e) { /* private mode */ }
+}
+
+// Redraws a chart when its width changes (window resize, sidebar, first
+// attach), since the SVG is drawn at its pixel width.
+const chartRO = typeof ResizeObserver === "function" ? new ResizeObserver((es) => {
+  for (const e of es) {
+    const w = e.target;
+    if (w._geo && w.isConnected && chartW(w) !== w._geo.W) drawChart(w);
+  }
+}) : null;
+
 function chart(opts) {
   const wrap = el("div", { class: "chartwrap", tabindex: 0, title: "Wheel or pinch to zoom, drag to pan, double-click to reset" });
   wrap._opts = opts;
   wrap._key = opts.label || "chart";
   chartInput(wrap);
   drawChart(wrap);
+  if (chartRO) chartRO.observe(wrap);
   requestAnimationFrame(() => syncLegend(wrap.closest(".panel")));
   return wrap;
 }
@@ -1317,12 +1426,16 @@ function drawChart(wrap) {
     if (b - a > 0 && (a > f0 || b < f1)) { v0 = a; v1 = b; }
   }
   const hidden = hiddenFor(wrap._key);
-  const root = chartSvg(Object.assign({}, o, { series: o.series.filter((s) => !hidden.has(s.name)),
+  const log = isLog(wrap);
+  const root = chartSvg(Object.assign({}, o, { series: o.series.filter((s) => !hidden.has(s.name)), log, W: chartW(wrap),
     x0: v0, x1: v1, yx: v0 > f0 || v1 < f1 ? [v0, v1] : null, step: o.step || (f1 - f0) / 100 }));
   wrap._geo = Object.assign(root._geo, { f0, f1 });
-  const kids = [root];
-  if (v0 > f0 || v1 < f1) kids.push(el("button", { class: "btn ghost zreset", onclick: (e) => { e.stopPropagation(); setZoom(null); } }, "Reset zoom"));
-  wrap.replaceChildren(...kids);
+  const sc = (on, t) => el("button", { type: "button", class: "seg" + (log === on ? " on" : ""), "aria-pressed": String(log === on),
+    title: on ? "Logarithmic y axis" : "Linear y axis",
+    onclick: (e) => { e.stopPropagation(); if (log !== on) { setLog(wrap, on); drawChart(wrap); } } }, t);
+  const bar = el("div", { class: "cbar" }, el("span", { class: "segs", role: "group", "aria-label": "Y axis scale" }, sc(false, "lin"), sc(true, "log")));
+  if (v0 > f0 || v1 < f1) bar.append(el("button", { type: "button", class: "btn ghost zreset", onclick: (e) => { e.stopPropagation(); setZoom(null); } }, "Reset zoom"));
+  wrap.replaceChildren(bar, root);
 }
 
 function redrawCharts() { document.querySelectorAll(".chartwrap").forEach(drawChart); }
@@ -1347,7 +1460,7 @@ function setZoom(z, wrap) {
 
 // Data x under a client x coordinate.
 function chartX(wrap, clientX) {
-  const g = wrap._geo, r = wrap.firstChild.getBoundingClientRect();
+  const g = wrap._geo, r = wrap.querySelector("svg.chart").getBoundingClientRect();
   const px = (clientX - r.left) * g.W / r.width;
   return g.x0 + (px - g.L) / (g.W - g.L - g.R) * (g.x1 - g.x0);
 }
@@ -1376,6 +1489,7 @@ function chartInput(wrap) {
     else if (e.key === "ArrowLeft") panBy(wrap, -span * 0.2);
     else if (e.key === "ArrowRight") panBy(wrap, span * 0.2);
     else if (e.key === "0") setZoom(null);
+    else if (e.key === "l" || e.key === "L") { setLog(wrap, !isLog(wrap)); drawChart(wrap); }
     else return;
     e.preventDefault();
     // The redraw replaced the svg, not the wrapper, so focus stays.
@@ -1417,7 +1531,7 @@ function chartInput(wrap) {
       drag.on = true;
     }
     if (!drag.cap) { drag.cap = true; try { wrap.setPointerCapture(e.pointerId); } catch (x) { /* gone */ } wrap.classList.add("panning"); }
-    const r = wrap.firstChild.getBoundingClientRect(), g = wrap._geo;
+    const r = wrap.querySelector("svg.chart").getBoundingClientRect(), g = wrap._geo;
     const per = (drag.z[1] - drag.z[0]) / ((g.W - g.L - g.R) * r.width / g.W);
     const [a, b] = drag.z;
     if (a > g.f0 || b < g.f1) setZoom([a - dx * per, b - dx * per], wrap);
@@ -1477,7 +1591,7 @@ function heatmap(grid, label) {
   const max = Math.max(1, ...grid.flat());
   const s2 = cssVar("--s2"), deep = cssVar("--accent-deep"), acc = cssVar("--accent");
   const steps = [s2, mix(s2, deep, 0.5), deep, mix(deep, acc, 0.5), acc];
-  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", "shape-rendering": "crispEdges", role: "img", "aria-label": label });
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "chart", "shape-rendering": "crispEdges", role: "img", "aria-label": label });
   root.append(svg("rect", { x: 0, y: 0, width: W, height: H, fill: cssVar("--s1") }));
   const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   const cw = Math.floor((W - L - 4) / 24);
@@ -1533,7 +1647,7 @@ function statsOverview(body, j) {
   $("title").textContent = "Statistics";
   const xs = dayX(j.days), col = SERIES();
   body.append(panel("MESH NODES PER DAY", legend([["active", col[0]], ["new", col[1]]]),
-    chart({ label: "Active and new nodes per day", xfmt: mmdd, step: 86400, ymin: 0,
+    chart({ label: "Active and new nodes per day", log: true, xfmt: mmdd, step: 86400, ymin: 0,
       series: [{ name: "active", color: col[0], kind: "bar", pts: j.nodes.map((d, k) => [xs[k], d.active]) },
         { name: "new", color: col[1], kind: "line", pts: j.nodes.map((d, k) => [xs[k], d.new]) }] })));
 }
@@ -1544,7 +1658,7 @@ function statsTraffic(body, j) {
   const top = j.channels.slice(0, 6);
   body.append(panel("MESSAGES PER DAY",
     top.length ? [legend(top.map((c, i) => [c.channel, col[i % col.length]])),
-      chart({ label: "Messages per day per channel", xfmt: mmdd, step: 86400, ymin: 0, stacked: true,
+      chart({ label: "Messages per day per channel", log: true, xfmt: mmdd, step: 86400, ymin: 0, stacked: true,
         series: top.map((c, i) => ({ name: c.channel, color: col[i % col.length], kind: "bar", pts: c.days.map((v, k) => [xs[k], v]) })) })]
       : el("div", { class: "empty small" }, "No messages in this window.")));
   const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, el("th", {}, "Channel"), el("th", {}, "Messages"), el("th", {}, "Per day"))));
@@ -1574,7 +1688,7 @@ function sparkline(vals, hour0) {
   const max = Math.max(1, ...vals);
   const nz = vals.filter((v) => v), avg = nz.reduce((x, y) => x + y, 0) / (nz.length || 1);
   const burst = max > 2 && max >= 2 * avg;
-  const root = svg("svg", { viewBox: `0 0 ${bw * n} ${H}`, width: W, height: H, class: "spark", "shape-rendering": "crispEdges",
+  const root = svg("svg", { viewBox: `0 0 ${bw * n} ${H}`, width: bw * n, height: H, class: "spark", "shape-rendering": "crispEdges",
     role: "img", "aria-label": `per hour, peak ${max}` });
   root.append(svg("rect", { x: 0, y: H - 1, width: bw * n, height: 1, fill: cssVar("--line") }));
   const acc = cssVar("--accent"), amber = cssVar("--amber");
