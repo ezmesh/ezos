@@ -1,10 +1,14 @@
 -- Home node client (issue #185): pairing, authenticated admin commands
 -- and mailbox collection for one or more ezOS home nodes (Heltec V3).
 --
--- Wire format: src/home/admin_proto.h. Frames go to UDP port 5002 when
--- WiFi is up and the node's LAN address is known, otherwise as the data
--- of an ezOS REQ (type 0xE2, services/mesh_req) with the reply in the
--- RESPONSE. Every request is sealed
+-- Wire format: src/home/admin_proto.h. Frames travel through
+-- services/dual_req: UDP port 5002 first when WiFi is up and the node's
+-- LAN address is known, the same frame as the data of an ezOS REQ (type
+-- 0xE2, services/mesh_req) when the LAN does not answer or is not
+-- available, with the reply in the RESPONSE (several parts for long
+-- replies). The node answers a repeated frame with its cached reply, so
+-- the fallback never runs a command twice. Callbacks get the path used
+-- ("lan" / "mesh") as their third argument. Every request is sealed
 -- with AES-128-GCM under a key derived from the MeshCore ECDH shared
 -- secret between this device and the node, so only this identity can
 -- produce it, and carries a counter the node requires to increase.
@@ -38,16 +42,16 @@
 
 local M = {}
 local u64 = require("util.u64")
+local dual = require("services.dual_req")
 
 local PORT = 5002
 local MAGIC = "EA\1"
 local T_INFO_REQ, T_INFO_RESP, T_REQ, T_RESP, T_PAIR_REQ = 1, 2, 3, 4, 5
 M.ST_OK, M.ST_ERR, M.ST_REPLAY, M.ST_PENDING, M.ST_DENIED = 0, 1, 2, 3, 4
-local MESH_MAX_REQ = 170      -- mesh_req.MAX_DATA
 local DISCOVER_MESH_MAX = 8  -- repeaters asked per mesh discovery
 local PAYLOAD_TXT_MSG = 0x02
-local LAN_TIMEOUT_MS = 1500
 local MESH_TIMEOUT_MS = 10000
+local SVC = "home_admin"
 local HEARTBEAT_MS = 5 * 60 * 1000
 -- Entries per LAN collect: ez.net.udp_recv reads at most 1024 bytes and
 -- an entry can be 264 bytes.
@@ -62,16 +66,16 @@ local SEEN_IDS_MAX = 128
 -- { pub, pub_hex, ip, name, role ("o"/"a"/nil), status (parsed table or nil),
 --   collecting (bool) }
 local nodes = {}
-local udp = nil
-local pending = {}      -- "<node pub prefix 4>" .. counter -> request
 local discover_cb = nil
 local discovered = {}
 local key_cache = {}
-local poll_timer = nil
+local initialized = false
 local was_wifi = false
 local seen_ids, seen_order = {}, {}
 
 M.last_error = nil
+-- Path the last answered request used: "lan" or "mesh" (nil before any).
+M.last_via = nil
 
 local function hex(s)
     return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end))
@@ -190,20 +194,12 @@ local function lan_ok()
     return ez.wifi and ez.wifi.is_connected() and ez.net ~= nil
 end
 
-local function ensure_udp()
-    if udp or not lan_ok() then return udp end
-    udp = ez.net.udp_open(0)
-    return udp
-end
+local on_frame  -- defined below; unsolicited frames (INFO_RESP) arrive through it
 
-local on_frame  -- defined below; replies arrive through it
-
--- Sends an admin frame to the node `node_hex` as an ezOS REQ (type 0xE2,
--- services/mesh_req); the node's reply frame comes back as the RESPONSE.
+-- Sends an INFO_REQ (discovery) to `node_hex` over the mesh; INFO_RESP
+-- comes back as the RESPONSE. Admin requests go through dual_req instead.
 local function send_mesh(frame, node_hex)
-    if not ez.mesh.is_initialized() or #frame > MESH_MAX_REQ or not node_hex then
-        return false
-    end
+    if not ez.mesh.is_initialized() or not node_hex then return false end
     local mesh_req = require("services.mesh_req")
     spawn(function()
         mesh_req.request(node_hex, mesh_req.TYPE.ADMIN, frame, {
@@ -212,13 +208,6 @@ local function send_mesh(frame, node_hex)
         })
     end)
     return true
-end
-
-local function send_frame(frame, ip, node_hex)
-    if ip and ensure_udp() then
-        return ez.net.udp_send(udp, ip, PORT, frame) ~= nil, "lan"
-    end
-    return send_mesh(frame, node_hex), "mesh"
 end
 
 -- Accepts a node record, a pubkey hex string or nil (first paired node).
@@ -265,16 +254,16 @@ local function pending_key(node_pub, counter)
     return node_pub:sub(1, 4) .. u64.pack_le(counter)
 end
 
-local function handle_resp(buf, ip)
-    if #buf < 52 then return end
+-- Reply frame `buf` for request `p` (sent with counter p.counter).
+-- Returns false when it is not a valid answer to it.
+local function handle_resp(buf, ip, p, via)
+    if #buf < 52 or buf:sub(1, 4) ~= MAGIC .. string.char(T_RESP) then return false end
     local my = ez.mesh.get_public_key()
-    if not my or buf:sub(5, 12) ~= my:sub(1, 8) then return end
-    local pk = buf:sub(13, 16) .. buf:sub(17, 24)
-    local p = pending[pk]
-    if not p then return end
+    if not my or buf:sub(5, 12) ~= my:sub(1, 8) then return false end
+    if buf:sub(13, 16) .. buf:sub(17, 24) ~= pending_key(p.node_pub, p.counter) then return false end
     local plain = ez.crypto.aes_gcm_decrypt(p.key, buf:sub(25, 36), buf:sub(37), buf:sub(1, 24))
-    if not plain or #plain < 1 then return end
-    pending[pk] = nil
+    if not plain or #plain < 1 then return false end
+    M.last_via = via
     -- An authenticated answer: adopt the address it came from.
     if ip then
         local n = find(hex(p.node_pub))
@@ -289,55 +278,31 @@ local function handle_resp(buf, ip)
         local last = u64.unpack_le(body)
         p.resynced = true
         M._send(p, u64.add_small(last, 1))
-        return
+        return true
     end
-    p.cb(status, body)
+    local n = find(hex(p.node_pub))
+    if n then n.last_via = via end
+    local ok, err = pcall(p.cb, status, body, via)
+    if not ok then print("[home_node] callback: " .. tostring(err)) end
+    return true
 end
 
 on_frame = function(buf, ip)
     if #buf < 4 or buf:sub(1, 3) ~= MAGIC then return end
-    local t = buf:byte(4)
-    if t == T_INFO_RESP then handle_info(buf, ip)
-    elseif t == T_RESP then handle_resp(buf, ip) end
+    if buf:byte(4) == T_INFO_RESP then handle_info(buf, ip) end
 end
 
-local function poll()
-    if udp then
-        for _ = 1, 8 do
-            local data, ip = ez.net.udp_recv(udp)
-            if not data then break end
-            -- One bad frame must not stop the expiry pass below.
-            local ok, err = pcall(on_frame, data, ip)
-            if not ok then print("[home_node] frame: " .. tostring(err)) end
+dual.register(SVC, {
+    port = PORT,
+    mesh_type = 0xE2,  -- mesh_req.TYPE.ADMIN
+    -- RESP frames are matched on node id + counter (bytes 13..24).
+    lan_key = function(buf)
+        if #buf >= 52 and buf:sub(1, 4) == MAGIC .. string.char(T_RESP) then
+            return buf:sub(13, 24)
         end
-    end
-    local now = ez.system.millis()
-    local expired = {}
-    for k, p in pairs(pending) do
-        -- Signed difference so the test survives millis() wrapping past
-        -- 2^31 (about 24.8 days of uptime) on 32-bit Lua.
-        if now - p.deadline >= 0 then expired[#expired + 1] = k end
-    end
-    for _, k in ipairs(expired) do
-        local p = pending[k]
-        pending[k] = nil
-        if p.tries > 0 then
-            p.tries = p.tries - 1
-            M._send(p)
-        elseif p.ip and not p.fallback then
-            -- The stored address stopped answering: try the address the
-            -- node last announced (if any), then the mesh.
-            p.fallback = true
-            local n = find(hex(p.node_pub))
-            p.ip = n and n.alt_ip ~= p.ip and n.alt_ip or nil
-            p.tries = p.ip and 1 or 0
-            M._send(p)
-        else
-            local ok, err = pcall(p.cb, nil, "no answer from the home node")
-            if not ok then print("[home_node] callback: " .. tostring(err)) end
-        end
-    end
-end
+    end,
+    on_datagram = function(buf, ip) on_frame(buf, ip) end,
+})
 
 -- ---------------------------------------------------------------------------
 -- Requests
@@ -355,35 +320,50 @@ function M._send(p, at_least)
         aad = MAGIC .. string.char(T_REQ) .. p.node_pub:sub(1, 4) .. my:sub(1, 8) .. u64.pack_le(counter)
     end
     local ct = ez.crypto.aes_gcm_encrypt(p.key, nonce, p.text, aad)
-    local ok, via = send_frame(aad .. nonce .. ct, p.ip,
-        ez.crypto.bytes_to_hex(p.node_pub):lower())
-    if not ok then
-        p.cb(nil, "could not send (no Wi-Fi and mesh unavailable)")
+    p.counter = counter
+    local pub_hex = ez.crypto.bytes_to_hex(p.node_pub):lower()
+    local n = find(pub_hex)
+    local h, err = dual.request(SVC, {
+        id = pub_hex, ip = p.ip,
+        alt_ip = n and n.alt_ip or nil,
+        mesh = pub_hex,
+    }, aad .. nonce .. ct, {
+        key = pending_key(p.node_pub, counter),
+        no_mesh = p.lan_only,
+        mesh_timeout_ms = MESH_TIMEOUT_MS,
+        on_reply = function(buf, via, ip) return handle_resp(buf, ip, p, via) end,
+        on_fail = function(reason)
+            local ok, e = pcall(p.cb, nil, reason == "no answer" and "no answer from the home node" or reason)
+            if not ok then print("[home_node] callback: " .. tostring(e)) end
+        end,
+    })
+    if not h then
+        local ok, e = pcall(p.cb, nil, err)
+        if not ok then print("[home_node] callback: " .. tostring(e)) end
         return
     end
-    p.via = via
-    p.deadline = ez.system.millis() + (via == "lan" and LAN_TIMEOUT_MS or MESH_TIMEOUT_MS)
-    pending[pending_key(p.node_pub, counter)] = p
+    p.via = h.via
 end
 
 -- Sends one sealed frame; `pair` selects the PAIR_REQ frame type.
-local function send_request(text, cb, target, pair)
+-- opts.lan_only: no mesh fallback (LAN check-ins, see heartbeat()).
+local function send_request(text, cb, target, pair, opts)
     if not target then cb(nil, "not paired"); return end
     if ez.identity and ez.identity.is_locked and ez.identity.is_locked() then
         cb(nil, "identity locked"); return
     end
     local key = key_for(target.pub)
     if not key then cb(nil, "key exchange failed"); return end
-    local ip = lan_ok() and target.ip or nil
     M._send({
-        cb = cb, key = key, text = text, node_pub = target.pub, ip = ip,
-        pair = pair, tries = ip and 2 or 0,
+        cb = cb, key = key, text = text, node_pub = target.pub, ip = target.ip, pair = pair,
+        lan_only = opts and opts.lan_only,
     })
 end
 
 --- Sends one admin command line to `target`: a node record from
 --- get_nodes(), a pubkey hex string, or nil for the first paired node.
---- cb(status, body): status nil on timeout / send error (body = reason).
+--- cb(status, body, via): status nil on timeout / send error (body =
+--- reason); via is "lan" or "mesh", the path the answer came over.
 --- @function request(text, cb, target)
 function M.request(text, cb, target)
     local n = resolve(target)
@@ -469,10 +449,9 @@ function M.discover(cb, ms)
     discovered = {}
     discover_cb = cb
     local req = MAGIC .. string.char(T_INFO_REQ)
-    if ensure_udp() then
-        ez.net.udp_send(udp, "255.255.255.255", PORT, req)
+    if dual.udp_send(SVC, "255.255.255.255", req) then
         for _, n in ipairs(nodes) do
-            if n.ip then ez.net.udp_send(udp, n.ip, PORT, req) end
+            if n.ip then dual.udp_send(SVC, n.ip, req) end
         end
     end
     -- Over the mesh INFO_REQ needs a destination: ask the most recently
@@ -501,7 +480,7 @@ end
 function M.probe(ip, cb)
     discovered = {}
     discover_cb = cb
-    if ensure_udp() then ez.net.udp_send(udp, ip, PORT, MAGIC .. string.char(T_INFO_REQ)) end
+    dual.udp_send(SVC, ip, MAGIC .. string.char(T_INFO_REQ))
     ez.system.set_timer(1500, function()
         local list = {}
         for _, n in pairs(discovered) do
@@ -914,7 +893,8 @@ local function collect_one(n, cb)
         cb(total, err)
     end
     local function step()
-        local count = (lan_ok() and n.ip) and COLLECT_LAN or 1
+        local count = dual.predict({ id = n.pub_hex, ip = n.ip, mesh = n.pub_hex }) == "lan"
+            and COLLECT_LAN or 1
         send_request("collect " .. count, function(status, body)
             note_denied(n, status, body)
             if status ~= M.ST_OK then finish(ascii(body)); return end
@@ -964,7 +944,7 @@ function M.collect(cb, target)
     end, function() if cb then cb(total, err) end end)
 end
 
-local function set_away_one(n, away, cb)
+local function set_away_one(n, away, cb, opts)
     send_request(away and "away" or "back", function(status, body)
         note_denied(n, status, body)
         if status == M.ST_OK then
@@ -976,7 +956,7 @@ local function set_away_one(n, away, cb)
             if not away and (tonumber(kv.mbox or "0") or 0) > 0 then M.collect(nil, n) end
         end
         if cb then cb(status, body, n) end
-    end, n, false)
+    end, n, false, opts)
 end
 
 --- Tell `target` (default: every node we own or whose role is unknown)
@@ -1009,7 +989,10 @@ local function heartbeat()
     for _, n in ipairs(copy_nodes()) do
         if mailbox_role(n) then
             if wifi and n.ip then
-                set_away_one(n, false)
+                -- "back" means "on the home LAN": never send it over the
+                -- mesh fallback (a different WiFi, e.g. a phone hotspot,
+                -- would otherwise stop the node from keeping DMs).
+                set_away_one(n, false, nil, { lan_only = true })
             elseif was_wifi and not wifi and not wifi_idled() then
                 -- Leaving home: say so over the mesh while still in range.
                 -- The node's 15-minute timeout covers the case where this
@@ -1024,24 +1007,9 @@ end
 --- Load pairings, install transport handlers and start periodic check-in/mailbox work. Called once at boot.
 --- @function init()
 function M.init()
-    if poll_timer then return end
+    if initialized then return end
+    initialized = true
     load_nodes()
-    -- Poll every 100 ms while a UDP socket is open or a request waits
-    -- for its answer, otherwise once a second: each timer firing wakes
-    -- the main loop, which matters with the panel off.
-    local function schedule()
-        local fast = udp ~= nil or next(pending) ~= nil
-        poll_timer = ez.system.set_timer(fast and 100 or 1000, function()
-            -- Re-arm even when poll() raises (a malformed reply, a
-            -- failing callback): this timer is the only thing that
-            -- reads replies and expires requests, so losing it would
-            -- leave every later request without a callback.
-            local ok, err = pcall(poll)
-            schedule()
-            if not ok then print("[home_node] poll: " .. tostring(err)) end
-        end)
-    end
-    schedule()
     -- Debounced: an import can fire contacts/changed many times.
     local sync_timer = nil
     ez.bus.subscribe("contacts/changed", function()

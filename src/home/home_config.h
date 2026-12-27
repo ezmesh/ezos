@@ -45,6 +45,10 @@
 //   power [keepalive off|on|<period_s> [<burst_ms>]]
 //                        powerbank keep-alive / power-loss count
 //                        (keepalive.h, NVS "keepalive", default off)
+//   power stats | power sleep on|off | power wifips min|max
+//                        CPU load and sleep share; automatic light sleep
+//                        and WiFi modem sleep (power.h, NVS "pm_sleep",
+//                        "wifi_ps"; defaults off / min)
 //   status               print the status line plus WiFi / companion state
 //   help                 list commands
 // Secrets are never echoed or logged.

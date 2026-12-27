@@ -11,6 +11,7 @@ alerts against a mock webhook (cooldown, resolve, rate limit, 429).
 
 Run: python3 tools/tests/homehub_server.py
 """
+import gzip
 import json
 import os
 import sys
@@ -1216,6 +1217,95 @@ class HubTest(unittest.TestCase):
             nb.lat = nb.lon = None
 
 
+    # -- transfer: gzip, ETag / 304, response cache, indexes
+
+    def get_raw(self, path, **headers):
+        h = {"Cookie": self.cookie}
+        h.update(headers)
+        return self.req("GET", path, headers=h)
+
+    def test_api_gzip_and_etag(self):
+        self.login()
+        for i in range(30):
+            self.assertEqual(self.log("home-a", [event(id="%08x" % (0xa0000 + i), text="gzip test message %d" % i)])[0], 200)
+        path = "/api/messages?limit=200&meta=1&channel=%23t"
+        code, plain, h = self.get_raw(path)
+        self.assertEqual(code, 200)
+        self.assertIsNone(h.get("Content-Encoding"))
+        etag = h["ETag"]
+        self.assertEqual(h["Cache-Control"], "no-store")   # API bodies never go to the browser cache
+        code, packed, h = self.get_raw(path, **{"Accept-Encoding": "gzip"})
+        self.assertEqual((code, h["Content-Encoding"], h["ETag"]), (200, "gzip", etag))
+        self.assertLess(len(packed), len(plain))
+        self.assertEqual(int(h["Content-Length"]), len(packed))
+        self.assertEqual(gzip.decompress(packed), plain)
+        # Unchanged: 304 without a body.
+        code, body, h = self.get_raw(path, **{"If-None-Match": etag})
+        self.assertEqual((code, body, h["ETag"]), (304, b"", etag))
+        # A new message changes the body, so the old ETag gets a 200.
+        self.assertEqual(self.log("home-a", [event(id="0b0b0b0b", text="after the etag")])[0], 200)
+        code, body, h = self.get_raw(path, **{"If-None-Match": etag})
+        self.assertEqual(code, 200)
+        self.assertNotEqual(h["ETag"], etag)
+        self.assertIn("after the etag", [m["text"] for m in json.loads(body)["messages"]])
+
+    def test_response_cache_follows_writes(self):
+        self.login()
+        hub = type(self).hub
+        hub.rcache.clear()
+        path = "/api/messages?limit=5&channel=%23t"
+        self.get_raw(path)
+        self.assertEqual(len(hub.rcache.items), 1)
+        code, b1, h1 = self.get_raw(path)
+        self.assertEqual(code, 200)
+        # A write invalidates the entry even before max age.
+        self.assertEqual(self.log("home-a", [event(id="0c0c0c0c", text="cache buster")])[0], 200)
+        code, b2, h2 = self.get_raw(path)
+        self.assertNotEqual(h1["ETag"], h2["ETag"])
+        self.assertEqual(json.loads(b2)[0]["text"], "cache buster")
+        # Another session's csrf token is never served from the cache.
+        self.assertNotIn("/api/me", homehub.CACHED_GETS)
+        # A UI action clears even the ttl entries.
+        self.get_raw("/api/stats?days=7")
+        self.assertTrue(any(k.startswith("/api/stats?") for k in hub.rcache.items))
+        self.ui("POST", "/api/changes/save", {"home": "home-a", "t": int(time.time()) - 60, "text": "rc"})
+        self.assertFalse(any(k.startswith("/api/stats?") for k in hub.rcache.items))
+
+    def test_response_cache_rules(self):
+        c = homehub.ResponseCache(size=2)
+        c.put("a", 1, b"x")
+        self.assertIsNotNone(c.get("a", 1, 60))
+        self.assertIsNone(c.get("a", 2, 60))          # written since
+        c.put("b", 1, b"y")
+        self.assertIsNotNone(c.get("b", 2, 60, ttl=30))   # ttl entry ignores writes
+        c.items["b"]["t"] -= 31
+        self.assertIsNone(c.get("b", 2, 60, ttl=30))
+        c.put("c", 1, b"1")
+        c.put("d", 1, b"2")
+        c.put("e", 1, b"3")
+        self.assertEqual(list(c.items), ["d", "e"])   # bounded, oldest out
+        c.items["e"]["t"] -= 61
+        self.assertIsNone(c.get("e", 1, 60))          # max age
+
+    def test_static_cached_and_compressed(self):
+        code, body, h = self.req("GET", "/static/app.js", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual((code, h["Content-Encoding"], h["Cache-Control"]), (200, "gzip", "no-cache"))
+        with open(os.path.join(homehub.STATIC, "app.js"), "rb") as f:
+            self.assertEqual(gzip.decompress(body), f.read())
+        code, body, _ = self.req("GET", "/static/app.js", headers={"If-None-Match": h["ETag"]})
+        self.assertEqual((code, body), (304, b""))
+        # Small files and binary images go out as they are.
+        code, body, h = self.req("GET", "/ezos-icon-32.png", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(code, 200)
+        self.assertIsNone(h.get("Content-Encoding"))
+
+    def test_message_fold_index(self):
+        plan = " ".join(r[-1] for r in self.store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT rowid FROM events WHERE channel=? AND type='chan'"
+            " AND received BETWEEN ? AND ? ORDER BY rowid", ("#t", 0, 1)))
+        self.assertIn("ev_chan_recv", plan)
+
+
 class FakeDiscord(BaseHTTPRequestHandler):
     """Stands in for a Discord webhook: records bodies, can answer 429."""
     posts = []
@@ -1584,6 +1674,47 @@ class ChangeReportTest(unittest.TestCase):
     def report(self, hours=24, now=None):
         ch = {"id": 1, "home": "home-a", "t": self.T, "text": "dipole"}
         return homehub.change_report(self.st, self.cfg, ch, hours, now=now or self.T + 2 * 86400)
+
+    def test_percentiles(self):
+        self.assertIsNone(homehub._pct([], 50))
+        self.assertEqual(homehub._pct([4.0], 90), 4.0)
+        v = list(range(11))
+        self.assertEqual((homehub._pct(v, 10), homehub._pct(v, 50), homehub._pct(v, 90)), (1, 5, 9))
+        self.assertEqual(homehub._pct([1, 2], 50), 1.5)
+
+    def test_signal_series(self):
+        now = self.T + 3600
+        b = (now - 1800) // 300 * 300 + 60        # inside one 5-minute bucket
+        for r in (-100, -90, -80, -70, -60):
+            self.obs("home-a", "aa" * 32, b, r, snr=r / 10.0)
+        # Relayed and LAN copies are not direct: excluded.
+        self.obs("home-a", "bb" * 32, b, -20, hops=1)
+        self.obs("home-a", "cc" * 32, b, -20, via_lan=1)
+        # Two samples in the next bucket: below SIGNAL_MIN_N.
+        self.obs("home-a", "aa" * 32, b + 300, -95)
+        self.obs("home-a", "dd" * 32, b + 300, -85)
+        self.obs("home-b", "aa" * 32, b, -50)
+        self.stats("home-a", b - 60 - 300, b - 60 + 300, -110)
+        sg = homehub.homes_signal(self.st, ["home-a", "home-b"], 1, now, 300)
+        x = sg["x"].index((b // 300 + 1) * 300)
+        a = sg["per_home"]["home-a"]
+        self.assertEqual(a["rssi"][x], {"p10": -96.0, "med": -80.0, "p90": -64.0, "n": 5})
+        self.assertEqual(a["snr"][x]["med"], -8.0)
+        self.assertEqual(a["margin"][x]["med"], 30.0)                   # -80 over -110
+        self.assertEqual(a["rssi"][x + 1]["n"], 2)
+        self.assertLess(a["rssi"][x + 1]["n"], sg["min_n"])
+        self.assertIsNone(a["margin"][x + 1])                           # no noise there
+        self.assertEqual(sum(1 for v in a["rssi"] if v), 2)
+        self.assertEqual(sg["per_home"]["home-b"]["rssi"][x]["med"], -50.0)
+        self.assertIsNone(sg["per_home"]["home-b"]["margin"][x])
+        # Home filter: only the selected home node is returned.
+        sg = homehub.homes_combined(self.st, self.cfg, 1, now=now, homes=["home-b"])["signal"]
+        self.assertEqual(list(sg["per_home"]), ["home-b"])
+        # Most 5-minute buckets below SIGNAL_MIN_N: the day is drawn hourly.
+        self.assertEqual(homehub.homes_signal(self.st, ["home-a", "home-b"], 1, now)["step"], 3600)
+        self.assertEqual(homehub.homes_signal(self.st, ["home-a"], 1, now)["step"], 300)
+        # Hourly buckets beyond a day.
+        self.assertEqual(homehub.homes_signal(self.st, ["home-a"], 3, now)["step"], 3600)
 
     def test_paired_deltas_and_control(self):
         k = lambda i: ("%02x" % i) * 32

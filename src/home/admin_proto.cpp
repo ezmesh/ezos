@@ -277,4 +277,40 @@ bool AdminList::deserialize(const uint8_t* buf, size_t len) {
     return true;
 }
 
+void ReplyCache::put(const uint8_t id[kAdminIdLen], uint64_t counter, const uint8_t* frame,
+                     size_t len, uint32_t now) {
+    if (len == 0 || len > kMaxFrame) return;
+    // A repeat of a cached request replaces its slot rather than taking another.
+    Slot* s = &_s[_next];
+    for (auto& e : _s) {
+        if (e.used && e.counter == counter && memcmp(e.id, id, kAdminIdLen) == 0) s = &e;
+    }
+    if (s == &_s[_next]) _next = (_next + 1) % kReplyCacheSlots;
+    s->used = true;
+    memcpy(s->id, id, kAdminIdLen);
+    s->counter = counter;
+    s->at = now;
+    s->len = (uint16_t)len;
+    memcpy(s->frame, frame, len);
+}
+
+const uint8_t* ReplyCache::find(const uint8_t id[kAdminIdLen], uint64_t counter, uint32_t now,
+                                size_t& len) const {
+    for (const auto& e : _s) {
+        if (!e.used || e.counter != counter || memcmp(e.id, id, kAdminIdLen) != 0) continue;
+        if (now - e.at >= kReplyCacheMs) return nullptr;
+        len = e.len;
+        return e.frame;
+    }
+    return nullptr;
+}
+
+void ReplyCache::clear() {
+    for (auto& e : _s) {
+        e.used = false;
+        memset(e.frame, 0, sizeof(e.frame));
+    }
+    _next = 0;
+}
+
 }  // namespace ezadmin

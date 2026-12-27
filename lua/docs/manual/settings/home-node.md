@@ -79,8 +79,19 @@ your synced contacts (see Maps -> Coverage walk).
 Renaming the node and changing its LAN link secret are owner-only too.
 
 Commands are encrypted and authenticated with your device's identity
-key and cannot be replayed. Over Wi-Fi they use the LAN; otherwise they
-travel over the mesh, which is slower.
+key and cannot be replayed. On Wi-Fi the T-Deck tries the LAN first. If
+the node does not answer within about 1.5 seconds (you are on another
+network, such as a phone hotspot), the same command goes over the mesh,
+which is slower. The node runs a command only once, even when both
+copies arrive. After a LAN miss the T-Deck uses the mesh straight away
+for 5 minutes, then tries the LAN again. Without Wi-Fi it uses the mesh.
+Replies say which way they came: "(via LAN)" or "(via mesh)", and the
+node's detail line shows "last via LAN" or "last via mesh".
+
+Long replies (the full status text, the admin list) come over the mesh
+in several packets of up to 168 bytes, at most 16. Packets that do not
+arrive are asked for again. A node with older firmware sends one packet
+and answers longer replies with "reply too large for the mesh".
 
 ## Firmware update
 
@@ -130,6 +141,8 @@ On nodes where you are an admin, mailbox actions are skipped. It only ever sees 
 - The T-Deck sends the node a list of your contacts' 1-byte hashes when
   you pair and whenever your contacts change. Nothing secret is sent.
 - While the T-Deck is on the home Wi-Fi it checks in every 5 minutes.
+  Check-ins only use the LAN: on another Wi-Fi the node does not hear
+  them, so it keeps treating you as away.
   When Wi-Fi drops it tells the node "away" over the mesh. If the node
   hears nothing from the T-Deck for 15 minutes it treats you as away.
 - If Wi-Fi "Turn off when idle" switches Wi-Fi off, the T-Deck does not
@@ -141,7 +154,7 @@ On nodes where you are an admin, mailbox actions are skipped. It only ever sees 
   collects them, shows them as normal DMs and sends the delivery
   confirmation to each sender. Then the node deletes them.
 - **Collect now** fetches them by hand, also over the mesh (one message
-  per request; long messages need the LAN).
+  per request over the mesh, three over the LAN).
 - Up to 512 messages are kept for at most 7 days; the oldest are
   dropped first.
 - Home nodes linked on the same LAN share stored messages. The T-Deck
@@ -272,6 +285,37 @@ command, for example `tools/home/ezhome.py cmd --host <ip> power`:
 Changes need the owner and are saved. The status line shows `ka=` and
 `pwrloss=` too. Nothing extra is sent over LoRa or Wi-Fi, and the
 radio's timing is not affected.
+
+## Saving power
+
+A node on a battery, a powerbank or a solar panel can sleep while it
+waits. Both settings are off by default, are saved, and need the owner:
+
+- `power sleep on` lets the processor sleep between packets. The LoRa
+  radio keeps listening and wakes the node the moment a packet
+  arrives, so nothing is missed and repeating is as fast as before.
+  Wi-Fi stays connected. Requests over Wi-Fi (admin commands, apps,
+  the LAN link) are answered up to 0.1 s later. `power sleep off`
+  turns it off again.
+- `power wifips max` lets the Wi-Fi radio skip beacons. It saves a
+  little more, but the node answers the network more slowly and can
+  miss broadcasts, so it may take a few tries to reach it. `power
+  wifips min` is the default.
+- `power stats` shows what the node does: processor load per core
+  (`busy=`), the share of time asleep (`slept=`), and what kept it
+  awake.
+
+With sleep on, the serial console loses the first characters of a line
+typed while the node sleeps. Press Enter first, then type the command:
+the node stays awake for 30 seconds after any serial input.
+
+The node does not sleep while it transmits, downloads firmware, or
+while a keep-alive burst runs. `power keepalive on` therefore cancels
+the saving. A sleeping node draws much less than a powerbank needs to
+stay on, so on a powerbank you will usually want sleep together with
+`power keepalive <period_s> <burst_ms>`: the node sleeps between the
+bursts. The screen turning off after a minute (`oled <seconds>`)
+saves power too.
 
 ## Advertised position
 

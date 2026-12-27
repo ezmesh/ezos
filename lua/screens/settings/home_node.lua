@@ -83,19 +83,29 @@ local function reason(status, body)
     return (body or ""):gsub("[^\32-\126]", "?")
 end
 
+-- " (via LAN)" / " (via mesh)" for the path an answer took, "" when unknown.
+local function via_text(via)
+    if via == "lan" then return " (via LAN)" end
+    if via == "mesh" then return " (via mesh)" end
+    return ""
+end
+
 -- Refreshes `target` (nil = every node).
 function HomeNode:_refresh(target)
     self:_set({ busy = target and "Asking the node..." or "Asking the nodes..." })
     hn.refresh(function(status, body)
+        local n = target and hn.get_node(target)
         self:_set({ busy = false,
-                    message = status == hn.ST_OK and "Updated" or reason(status, body) })
+                    message = status == hn.ST_OK and ("Updated" .. via_text(n and n.last_via or hn.last_via))
+                        or reason(status, body) })
     end, target)
 end
 
 function HomeNode:_command(target, text, label)
     self:_set({ busy = label or "Sending..." })
-    hn.request(text, function(status, body)
+    hn.request(text, function(status, body, via)
         local msg = reason(status, body)
+        if status ~= nil then msg = msg .. via_text(via) end
         self:_set({ busy = false, message = msg })
         if status == hn.ST_OK then hn.refresh(nil, target) end
     end, target)
@@ -128,8 +138,8 @@ end
 
 function HomeNode:_ota(target, action)
     self:_set({ busy = action == "now" and "Starting update..." or "Checking..." })
-    hn.update_firmware(action, function(status, body)
-        self:_set({ busy = false, message = reason(status, body) })
+    hn.update_firmware(action, function(status, body, via)
+        self:_set({ busy = false, message = reason(status, body) .. (status ~= nil and via_text(via) or "") })
         if status == hn.ST_OK then self:_poll_ota(target) end
     end, target)
 end
@@ -383,8 +393,9 @@ function HomeNode:_build_node(state, c, node)
     local target = node.pub_hex
     local st = node.status or {}
     c[#c + 1] = heading(node.name ~= "" and node.name or node.pub_hex:sub(1, 8))
-    c[#c + 1] = note(string.format("%s | id %s | %s", node.ip or "mesh only",
-        node.pub_hex:sub(1, 8), role_text(node)))
+    c[#c + 1] = note(string.format("%s | id %s | %s%s", node.ip or "mesh only",
+        node.pub_hex:sub(1, 8), role_text(node),
+        node.last_via and (" | last via " .. (node.last_via == "lan" and "LAN" or "mesh")) or ""))
     if st.rx then
         c[#c + 1] = note(string.format("rx %s  tx %s  nodes %s  rssi %s  link %s  wifi %s",
             st.rx, st.tx or "?", st.nodes or "?", st.rssi or "?", st.link or "?", st.wifi or "?"))

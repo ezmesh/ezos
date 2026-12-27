@@ -51,7 +51,17 @@ The T-Deck envs (`t-deck-plus`, `t-deck-plus-sdcard`) build with
 `framework = arduino, espidf` (issue #309): ESP-IDF v6.1.1 is compiled
 from source with Arduino as a component, so sdkconfig options the
 prebuilt Arduino libs lack (power management, tickless idle) can be
-set. `heltec_v3_home` stays on plain `framework = arduino`.
+set. `heltec_v3_home` builds the same way since automatic light sleep
+(see "Home node", Power): `board_build.cmake_extra_args` passes
+`-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.home` and
+`-DEZ_HOME_NODE=1`. `sdkconfig.home` only lists what differs from the
+T-Deck (8 MB flash, `partitions_home_8MB.csv` = Arduino's
+`default_8MB.csv` layout, which must never change because OTA replaces
+the app only; no PSRAM, so allocations stay internal). `EZ_HOME_NODE`
+makes `src/CMakeLists.txt` pick the home sources instead of everything
+but `src/home/`; `build_src_filter` is ignored by ESP-IDF builds, so add
+new home-node files outside `src/home/` and `src/mesh/` to the regex
+there too.
 - `sdkconfig.defaults` is the source of truth: the prebuilt libs'
   sdkconfig plus the `qio_opi` overlay (octal PSRAM, WiFi dynamic TX
   buffers), with ezOS changes appended at the end. PlatformIO generates
@@ -2606,6 +2616,41 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   forwards. MAC verify before any handler; (peer, tag) dedupe in RAM
   only, so handlers that change persistent state need their own replay
   protection.
+- Multi-part replies (`opts.multipart`): optional trailers after `len`,
+  read as padding by older parsers. REQ `[ext:1][mask:2 LE if ext&2]`
+  (ext 1 = requester reassembles, 2 = re-request of the masked parts);
+  RESPONSE `[0x01][idx:1][total:1]`, at most 16 parts of 168 bytes,
+  sent only to requesters that set ext 1 (then always, even one part).
+  The requester asks again for missing parts after 4 s (new tag, same
+  data, mask), twice at most. Responders: the T-Deck caches multi-part
+  replies 60 s by (peer, type, data); the home node resends its cached
+  sealed admin reply. Codec: `datagram::buildEzReqExt / parseReqExt /
+  buildEzRespPart / parseRespPart`; Lua `mesh_req._req_plain /
+  _part_plain / _parse_resp`.
+
+### Dual request transport (`services/dual_req`)
+
+LAN-first request/response with mesh fallback, for any ezOS peer pair.
+`dual_req.register(name, { port, mesh_type, lan_key(data, ip) -> key,
+on_datagram(data, ip) })` once; `dual_req.request(name, { id, ip,
+alt_ip, mesh = pub_hex }, payload, { key, on_reply(data, via, ip),
+on_fail(reason), lan_timeout_ms, mesh_timeout_ms, lan_tries, multipart,
+no_lan, no_mesh })`. With WiFi up and a LAN address (target.ip or
+`set_lan_address(id, ip)`), the payload goes over UDP and waits
+`LAN_TIMEOUT_MS` (1.5 s); then the **same bytes** go over
+`mesh_req` (multi-part on). The socket keeps listening; the first answer
+wins (`on_reply` may return false to reject data that does not
+authenticate), the other path is cancelled / dropped. A LAN miss
+answered over the mesh makes that target skip the LAN for
+`MESH_STICKY_MS` (5 min); a WiFi reconnect clears the memory.
+`predict(target)` / `last_path(id)` for UI hints. Peers must answer a
+repeated payload without running it twice (the home node's admin
+`ReplyCache`). The poll timer (100 ms) runs only while a socket is open
+or a request waits. Users: `services.home_node` (service `home_admin`,
+port 5002, type 0xE2; callbacks get `via` as third argument,
+`node.last_via`, `home_node.last_via`) and through it
+`services.home_feeds` (`last_via`). Host tests: `tools/tests/dual_req.lua`,
+`tools/tests/mesh_req_multipart.lua`.
 - `services/peer_caps`: `probe(pub, cb)`, `get(pub)`, `supports(pub,
   "META"|"CUSTOM"|"ADMIN"|"HOME_NODE")` (nil = unknown), `ensure(pub)`.
   Answer: `[proto:1][features:4 LE][len:1][version]`. Silence after 25 s
@@ -3144,18 +3189,53 @@ the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
 persist in NVS. Locally built packets go out via `MeshCore::sendLocal()`,
 which, unlike `sendPacket()`, leaves the path as given (upstream
 originator behaviour). A `status rx= tx= nodes= rssi= snr= up= link= fw=`
-line is printed every 10 s; it ends with `cpu=<MHz> busy=<core0>/<core1>%`
-(idle-task run time since the previous line).
+line is printed every 10 s; it carries `cpu=<MHz> busy=<core0>/<core1>%
+sleep=on|off wifips=min|max [slept=<n>%]` (`homepower::statusFragment()`,
+idle-task run time over the last 10 s window).
 
-Power (issue #312): the CPU runs at 80 MHz (`setCpuFrequencyMhz`; the
-prebuilt core has no esp_pm). `loop()` blocks up to 10 ms per pass on a
-task notification instead of `delay(1)`; `Radio::setIrqHook()` (called
-from the DIO1 ISR) and UART RX (`Serial.onReceive`) end the wait early.
+Power (issue #312, `src/home/power.{h,cpp}`, namespace `homepower`): the
+CPU runs at a fixed 80 MHz through `esp_pm_configure()` (max = min = 80;
+max 160 only while `homeota` downloads, `setBoost()`). Don't call
+`setCpuFrequencyMhz()`: it bypasses esp_pm. `loop()` ends each pass in
+`homepower::wait(mesh->hasPendingWork())`, a task-notification wait of
+10 ms; `Radio::setIrqHook()` (called from the DIO1 ISR) and UART RX
+(`Serial.onReceive`) end it early.
+Automatic light sleep is opt-in: `power sleep on|off` (UART and admin,
+owner; NVS `ezhome` key `pm_sleep`, default off). The module holds a
+`NO_LIGHT_SLEEP` pm lock at all times except inside its wait, and only
+when sleep is on and nothing is pending: no mesh work or TX in flight,
+no OTA check / download, no keep-alive burst
+(`keepalive::holdingAwake()`), PRG up, no UART input in the last 30 s,
+past the first minute after boot, and WiFi either unconfigured or
+connected (a node that lost its AP stays awake until it is back). The idle wait is then 100 ms instead of 10 ms. Wake pins are armed
+per wait with `gpio_wakeup_enable()` (level-triggered): DIO1 high, PRG
+low, UART RX (GPIO44) low. That call turns the pin's interrupt type into
+the level, so the DIO1 and PRG handlers switch their own interrupt off
+on the first hit (`wakeFromIsr()`, `onPrgIrq()`) and the wait restores
+the edge type and calls `Radio::recheckIrqPin()`; a packet therefore
+ends the wait at once whether the chip sleeps or not. WiFi stays
+associated (modem sleep wakes the chip for beacons). The UART clock
+stops while asleep: the RX line wakes the chip but the first bytes of
+that line are lost, hence the 30 s hold; `Serial.flush()` runs before
+each sleep. An RX line that stays low for 2 s (unpowered CP2102) is
+dropped from the wake pins. `power wifips min|max` (NVS `wifi_ps`,
+default min) selects WiFi modem sleep; max wakes every 3rd beacon and
+can miss broadcasts. `homepower::applyWifiPs()` is the one place that
+sets the mode: after a WiFi join and when a keep-alive burst ends.
+`power stats` reports the measured duty cycles (busy % per core, slept
+%, loop passes and light sleeps per second, wake causes, and counters of
+what blocked sleep); LAN API `GET /status` has `"sleep"` and `"slept"`.
+Currents are datasheet estimates, nothing on the node meters them (the
+battery reading is the LiPo pin, which floats near 4.05 V without a
+cell): ~20-25 mA for the idle CPU at 80 MHz, which light sleep removes
+for the slept share, ~5 mA for the SX1262 in boosted RX, a few mA for
+WiFi beacons. With sleep on the node draws far less than a powerbank's
+cut-off, so pair it with `power keepalive <period_s> <burst_ms>`.
 The OLED turns off (`setPowerSave`) after `oled_to` seconds without
 activity (NVS string, UART `oled <secs>`, default 60, 0 = always on).
 UART commands and the PRG button count as activity (PRG also opens the
 pairing window, as before); it stays on while a pairing code is pending
-or the radio / mesh failed. Light sleep in a no-WiFi mode is not done.
+or the radio / mesh failed.
 
 Version (issue #589): one scheme for local and CI builds. The base
 `major.minor.patch` always comes from `scripts/ezos_version.py` (newest
@@ -3243,8 +3323,16 @@ Admin (phase 3, `src/home/admin.{h,cpp}`, wire format and
 `AdminList` in `src/home/admin_proto.h`): frames on UDP 5002 and over
 the mesh as the data of an ezOS REQ type 0xE2, routed in by
 `companion.cpp`, with the reply frame in the RESPONSE (`kMeshMaxFrame` =
-171; larger replies get "use the LAN"). Requests are limited to 170
-bytes. The node must have heard the client's ADVERT to decrypt the REQ.
+171; larger replies get "use the LAN" unless the REQ asked for
+multi-part replies, then up to `kMaxPlain` split by `adminReply` into
+168-byte parts; later parts of a flooded REQ go DIRECT along the
+reversed request path). Requests are limited to 170 bytes. The T-Deck
+(`services/dual_req`) sends the same sealed frame over the LAN and then
+the mesh, so the node keeps the sealed replies of its last 3 accepted
+requests for 120 s (`ezadmin::ReplyCache`) and answers a repeat of the
+same (admin id, counter) with those bytes instead of `kStReplay`, and
+without running the command again; only the selected parts for a
+re-request mask. The node must have heard the client's ADVERT to decrypt the REQ.
 Mesh discovery sends INFO_REQ to the 8 most recently heard repeaters.
 The home node answers CAPS probes with `CUSTOM|ADMIN|HOME_NODE`.
 Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
@@ -3501,7 +3589,9 @@ Powerbank keep-alive (`src/home/keepalive.{h,cpp}`, parsing and pulse
 schedule in `keepalive_proto.h`, host test `tools/tests/home_keepalive`):
 `power [keepalive off|on|<period_s> [<burst_ms>]]` on the UART and admin
 channel (reading open, changes owner), NVS `ezhome` key `keepalive`
-(`off` | `on` | `10/1500`, default off). `on` disables WiFi power save;
+(`off` | `on` | `10/1500`, default off). Other `power` subcommands
+(`stats`, `sleep`, `wifips`) are tried first, in `homepower`. `on`
+disables WiFi power save, which also keeps the node out of light sleep;
 pulse mode disables it for `burst_ms` every `period_s` and wakes a
 busy-loop task on core 0 (priority 1, yields every iteration; burst capped
 at 3000 ms below the task watchdog). Driven by millis() from `loop()`,
