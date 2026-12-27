@@ -653,7 +653,11 @@ function Desktop:build(state)
                     screen_mod.push(inst)
                 elseif def.screen then
                     local ui = require("ezui")
-                    ui.push_screen(def.screen)
+                    if def.screen == "$screens/menu.lua" then
+                        ui.push_cached(def.screen)
+                    else
+                        ui.push_screen(def.screen)
+                    end
                 end
             end,
         }
@@ -825,6 +829,15 @@ function Desktop:on_leave() stop_refresh(); stop_anim() end
 function Desktop:on_exit() stop_refresh(); stop_anim() end
 
 function Desktop:on_enter()
+    -- Compile the main menu in the background once per boot so the first
+    -- open does not pay for it (~65 ms) while the user waits.
+    if not package.loaded["screens.menu"] then
+        ez.system.set_timer(3000, function()
+            if not package.loaded["screens.menu"] then
+                pcall(require, "screens.menu")
+            end
+        end)
+    end
     -- Once per boot, in the background: delete the legacy on-flash
     -- wallpaper cache (see the header comment). Runs even when the
     -- contour field replaces the image, so old caches always go.
@@ -904,7 +917,7 @@ function Desktop:handle_key(key)
     end
     if key.special == "TAB" or key.character == "m" then
         local ui = require("ezui")
-        ui.push_screen("$screens/menu.lua")
+        ui.push_cached("$screens/menu.lua")
         return "handled"
     end
     if key.character == "u" then

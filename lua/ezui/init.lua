@@ -76,6 +76,26 @@ function ui.create_screen(def, state)
     return screen.create(def, state)
 end
 
+--- Push an embedded screen synchronously through require(), so the
+--- module is compiled once per boot and cached. push_screen() instead
+--- recompiles the file and runs two full GCs on every open, which made
+--- the main menu take ~100-150 ms to appear and swallow keys meanwhile.
+--- Only for screens whose module keeps no per-open state at file level.
+--- `path` uses the push_screen form ("$screens/menu.lua").
+--- @function push_cached(path)
+function ui.push_cached(path)
+    local mod_name = path:match("^%$(screens/.+)%.lua$")
+    if not mod_name then return ui.push_screen(path) end
+    mod_name = mod_name:gsub("/", ".")
+    local ok, def = pcall(require, mod_name)
+    if not ok or type(def) ~= "table" or def.new then
+        return ui.push_screen(path)
+    end
+    local inst = screen.create(def, def.initial_state and def.initial_state() or {})
+    inst._src_path = path
+    screen.push(inst)
+end
+
 --- Convenience: load a screen module, create an instance, and push it.
 --- Uses async.task so the status-bar spinner reflects LittleFS reads
 --- on cold-loaded screen definitions.

@@ -377,6 +377,8 @@ private:
     SemaphoreHandle_t _stateMtx = nullptr;
     TaskHandle_t _scanTask = nullptr;
     void startScanTask();
+    // Samples the trackball click pin; true when a click was just queued.
+    bool sampleClick();
     static void scanTaskEntry(void* arg);
 
     // Scan the matrix, update modifier state, and queue rising-edge
