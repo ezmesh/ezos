@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -990,6 +991,99 @@ class HubTest(unittest.TestCase):
         self.assertEqual(self.ui("POST", "/api/spam_names/remove", {"kind": "text", "rule": "FR*COINS"})[0], 200)
         _, rows = self.ui("GET", "/api/messages?channel=%23txt")
         self.assertIn("0000b006", [x["eid"] for x in rows])
+
+    # -- coverage logs ---------------------------------------------------
+
+    COV_NEW = ("time,target,target_name,mode,ok,lat,lon,fix_age,sats,rssi,snr,hops,path,"
+               "up_rssi,up_snr,up_hops,up_path,rtt_ms\n"
+               "1700000000,ab12,Home A,direct,1,52.100000,5.100000,300,7,-90,5.5,0,,-92,4.0,0,,800\n"
+               "1700000020,ab12,Home A,dm,1,52.110000,5.110000,300,7,-100,-2.0,2,A1.3F,-101,-3.0,2,3F.A1,4000\n"
+               "1700000040,ab12,Home A,flood,0,52.120000,5.120000,300,7,,,,,,,,,\n"
+               "1700000060,ab12,Home A,dm,0,,,,,,,,,,,,,\n")
+    COV_OLD = ("time,mode,ok,lat,lon,fix_age,sats,rssi,snr,hops,up_rssi,up_snr,up_hops,rtt_ms\n"
+               "1700000000,direct,1,52.2,5.2,100,6,-80,7.0,0,-81,6.5,0,500\n"
+               "1700000020,dm,0,52.21,5.21,100,6,,,,,,,\n")
+
+    def cov(self, name, body, token=None):
+        tok = homehub.read_secret(self.cfg.coverage_token_file) if token is None else token
+        h = {"Content-Type": "text/csv"}
+        if tok:
+            h["Authorization"] = "Bearer " + tok
+        code, b, _ = self.req("POST", "/api/coverage/upload?name=" + name, raw=body.encode(), headers=h)
+        return code, json.loads(b)
+
+    def test_coverage_token_created(self):
+        f = self.cfg.coverage_token_file
+        self.assertTrue(len(homehub.read_secret(f)) >= 16)
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
+
+    def test_coverage_upload_auth_and_name(self):
+        self.assertEqual(self.cov("a.csv", self.COV_NEW, token="")[0], 401)
+        self.assertEqual(self.cov("a.csv", self.COV_NEW, token="wrong")[0], 401)
+        # The session cookie is not a substitute for the token.
+        self.login()
+        code, _, _ = self.req("POST", "/api/coverage/upload?name=a.csv", raw=self.COV_NEW.encode(),
+                              headers={"Cookie": self.cookie, "X-CSRF": self.csrf})
+        self.assertEqual(code, 401)
+        for bad in ("", "a.txt", "../a.csv", "a b.csv", "x" * 65 + ".csv", ".csv", "a.csv.csv"):
+            self.assertEqual(self.cov(urllib.parse.quote(bad), self.COV_NEW)[0], 400, bad)
+        self.assertEqual(self.cov("bad.csv", "hello,world\n1,2\n")[0], 400)
+        self.assertEqual(self.cov("bad.csv", "")[0], 400)
+        big = self.COV_OLD + "x" * homehub.MAX_COVERAGE_BODY
+        code, _ = self.cov("big.csv", big)
+        self.assertEqual(code, 413)
+
+    def test_coverage_headers_replace_and_api(self):
+        code, j = self.cov("walk_new-1.csv", self.COV_NEW)
+        self.assertEqual((code, j), (200, {"ok": True, "rows": 4, "stripped": 0}))
+        code, j = self.cov("walk_old.csv", self.COV_OLD)
+        self.assertEqual((code, j["rows"]), (200, 2))
+        self.login()
+        _, j = self.ui("GET", "/api/coverage")
+        logs = {x["name"]: x for x in j["logs"]}
+        self.assertEqual((logs["walk_new-1.csv"]["ok"], logs["walk_new-1.csv"]["lost"]), (2, 2))
+        self.assertEqual(logs["walk_new-1.csv"]["target_name"], "Home A")
+        self.assertIsNone(logs["walk_old.csv"]["target_name"])
+        _, j = self.ui("GET", "/api/coverage/points?name=walk_new-1.csv")
+        pts = sorted(j["points"], key=lambda p: p["time"])
+        self.assertEqual(len(pts), 3)      # the row without a fix is not drawn
+        self.assertEqual((pts[1]["mode"], pts[1]["hops"], pts[1]["path"], pts[1]["up_path"]), ("dm", 2, "A1.3F", "3F.A1"))
+        self.assertIsNone(pts[2]["rssi"])
+        # Re-upload under the same name replaces the log.
+        code, j = self.cov("walk_old.csv", self.COV_OLD.splitlines()[0] + "\n" + self.COV_OLD.splitlines()[1] + "\n")
+        self.assertEqual(j["rows"], 1)
+        _, j = self.ui("GET", "/api/coverage/points?name=walk_old.csv")
+        self.assertEqual(len(j["points"]), 1)
+        # Session API needs a login; delete needs CSRF.
+        self.assertEqual(self.req("GET", "/api/coverage")[0], 401)
+        self.assertEqual(self.ui("POST", "/api/coverage/delete", {"name": "walk_old.csv"}, csrf=False)[0], 403)
+        self.assertEqual(self.ui("POST", "/api/coverage/delete", {"name": "walk_old.csv"})[0], 200)
+        self.assertEqual(self.ui("POST", "/api/coverage/delete", {"name": "walk_old.csv"})[0], 404)
+        self.assertEqual(self.store.q("SELECT COUNT(*) n FROM coverage_points WHERE log='walk_old.csv'")[0]["n"], 0)
+
+    def test_coverage_strips_near_home(self):
+        nb = self.cfg.nodes["home-b"]
+        nb.lat, nb.lon = 52.2, 5.2        # first COV_OLD row sits on it
+        try:
+            code, j = self.cov("near.csv", self.COV_OLD)
+            # Second row is ~1.3 km away: kept.
+            self.assertEqual((code, j["rows"], j["stripped"]), (200, 2, 1))
+            rows = self.store.q("SELECT lat, lon, ok FROM coverage_points WHERE log='near.csv' ORDER BY time")
+            self.assertEqual((rows[0]["lat"], rows[0]["lon"], rows[0]["ok"]), (None, None, 1))
+            self.assertIsNotNone(rows[1]["lat"])
+            old = self.cfg.coverage_home_radius_m
+            self.cfg.coverage_home_radius_m = 0
+            try:
+                self.assertEqual(self.cov("near.csv", self.COV_OLD)[1]["stripped"], 0)
+            finally:
+                self.cfg.coverage_home_radius_m = old
+            self.cfg.coverage_home_radius_m = 2000
+            try:
+                self.assertEqual(self.cov("near.csv", self.COV_OLD)[1]["stripped"], 2)
+            finally:
+                self.cfg.coverage_home_radius_m = old
+        finally:
+            nb.lat = nb.lon = None
 
 
 class FakeDiscord(BaseHTTPRequestHandler):

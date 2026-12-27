@@ -227,6 +227,13 @@ async function buildList(list) {
     }
   } else if (S.view === "stats") {
     await renderStatsList(list);
+  } else if (S.view === "cov") {
+    const j = await api("/api/coverage"); S.cov = j;
+    list.append(el("div", { class: "section" }, "COVERAGE LOGS"));
+    if (!j.logs.length) list.append(el("div", { class: "empty small" }, "No logs yet. Upload one from a T-Deck (see README, Coverage logs)."));
+    else list.append(rowBtn({ cov: "*" }, "All logs", `${j.logs.reduce((a, l) => a + l.rows, 0)} rows in ${j.logs.length} logs`));
+    for (const l of j.logs) list.append(rowBtn({ cov: l.name }, l.name,
+      `${l.target_name || "?"} | ${l.rows} rows | ${l.ok} ok ${l.lost} lost | ${when(l.uploaded_at)}`));
   } else if (S.view === "settings") {
     list.append(el("div", { class: "section" }, "SETTINGS"));
     list.append(rowBtn({ settings: "alerts" }, "Discord alerts", "alert types, test, recent alerts"));
@@ -329,6 +336,7 @@ async function buildMain(main) {
   if (S.view === "mesh") return renderMesh(main, sel || { mesh: "all" });
   if (S.view === "stats") return renderStats(main, sel || { stats: "overview" });
   if (S.view === "settings") return renderAlerts(main);
+  if (S.view === "cov") return renderCoverage(main, sel || { cov: "*" });
   if (sel && sel.spam) return renderSpamRules(main);
   if (!sel) {
     main.append(el("div", { class: "empty" }, S.view === "search" ? "Type a search on the left." : "Pick a conversation."));
@@ -874,8 +882,12 @@ function mapWidget() {
       const p = ML.project(n.lat, n.lon, W.view.z);
       return { x: Math.round(p.x - o.x), y: Math.round(p.y - o.y), prio: data.prio(n), n };
     }).filter((it) => it.x > -40 && it.y > -40 && it.x < w + 40 && it.y < h + 40);
-    // Below zoom 12 markers closer than 10 px merge into a count bubble.
-    const groups = W.view.z < 12 ? ML.cluster(items, 10) : items.map((it) => ({ x: it.x, y: it.y, members: [it] }));
+    // Lowest priority first, so higher-priority markers are drawn on top.
+    items.sort((p, q) => p.prio - q.prio);
+    // Below zoom 12 markers closer than 10 px merge into a count bubble
+    // (unless the view turns clustering off with cluster: false).
+    const groups = data.cluster !== false && W.view.z < 12 ? ML.cluster(items, 10)
+      : items.map((it) => ({ x: it.x, y: it.y, members: [it] }));
     g.font = "12px 'Ark Pixel 12', monospace"; g.textBaseline = "top";
     marks = [];
     const obstacles = [], labels = [];
@@ -886,9 +898,11 @@ function mapWidget() {
         marks.push({ box, c }); obstacles.push({ ...box, owner: c });
       } else {
         const it = c.members[0];
-        const box = { x: c.x - 3, y: c.y - 3, w: 6, h: 6 };
+        const r = data.dot || 3;
+        const box = { x: c.x - r, y: c.y - r, w: 2 * r, h: 2 * r };
         marks.push({ box, c }); obstacles.push({ ...box, owner: c });
-        const name = it.n.name || it.n.key.slice(0, 6);
+        const name = data.label ? data.label(it.n) : it.n.name || it.n.key.slice(0, 6);
+        if (!name) continue;
         labels.push({ x: c.x + 6, y: c.y - 7, w: Math.ceil(g.measureText(name).width) + 4, h: 14, prio: it.prio, owner: c, name });
       }
     }
@@ -914,13 +928,20 @@ function mapWidget() {
     for (const mk of marks) {
       const b = mk.box, dx = Math.max(b.x - x, 0, x - (b.x + b.w)), dy = Math.max(b.y - y, 0, y - (b.y + b.h));
       const d = Math.max(dx, dy);
-      if (d <= 5 && d < bd) { bd = d; best = mk.c; }
+      // <= so that among equally close marks the one drawn last (on top) wins.
+      if (d <= 5 && d <= bd) { bd = d; best = mk.c; }
     }
     return best;
   }
   function local(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
   function showTip(c, x, y) {
     if (!c) { tipEl.hidden = true; return; }
+    if (data.tip && c.members.length === 1) {
+      tipEl.textContent = data.tip(c.members[0].n);
+      tipEl.hidden = false;
+      tipEl.style.left = Math.min(x + 12, w - 360) + "px"; tipEl.style.top = Math.min(y + 12, h - 90) + "px";
+      return;
+    }
     const names = c.members.slice().sort((p, q) => q.prio - p.prio).map((it) => it.n.name || it.n.key.slice(0, 8));
     tipEl.textContent = names.slice(0, 8).join("\n") + (names.length > 8 ? `\nand ${names.length - 8} more` : "")
       + (c.members.length > 1 ? "\nclick to zoom in" : "");
@@ -956,6 +977,7 @@ function mapWidget() {
     const [x, y] = local(e), c = hitAt(x, y);
     if (!c) return;
     if (c.members.length > 1) zoomAt(2, c.x, c.y);
+    else if (data.onClick) data.onClick(c.members[0].n, x, y);
     else { S.sel = { key: c.members[0].n.key }; markCurrent(); renderMain(); }
   };
   cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
@@ -1580,11 +1602,61 @@ async function renderAlerts(main) {
     panel("RECENT ALERTS", j.log.length ? log : el("div", { class: "meta" }, "No alerts yet."))));
 }
 
+// ---------------------------------------------------------------- coverage
+// Coverage-walk logs a T-Deck uploaded. Colours match the T-Deck Map
+// overlay: reply with 0 hops = accent, reply through repeaters = amber,
+// lost = red; better results are drawn on top. Home nodes are never
+// drawn here (the hub also strips positions near them at upload).
+
+const COV_PRIO = (p) => (!p.ok ? 1 : p.hops ? 2 : 3);
+const covColor = (p) => (!p.ok ? cssVar("--red") : p.hops ? cssVar("--amber") : cssVar("--accent"));
+const covNum = (v, unit) => (v === null || v === undefined ? "-" : `${Math.round(v * 10) / 10}${unit}`);
+
+function covTip(p) {
+  const t = p.time ? new Date(p.time * 1000).toISOString().slice(0, 19).replace("T", " ") : "no time";
+  return [`${t}  ${p.mode}  ${p.ok ? "reply" : "lost"}`,
+    `down ${covNum(p.rssi, " dBm")} / ${covNum(p.snr, " dB")}  hops ${p.hops ?? "-"}${p.path ? "  " + p.path : ""}`,
+    `up   ${covNum(p.up_rssi, " dBm")} / ${covNum(p.up_snr, " dB")}  hops ${p.up_hops ?? "-"}${p.up_path ? "  " + p.up_path : ""}`,
+    p.rtt_ms ? `rtt ${p.rtt_ms} ms` : "", S.cov && S.cov.logs.length > 1 ? p.log : ""].filter(Boolean).join("\n");
+}
+
+async function renderCoverage(main, sel) {
+  const all = sel.cov === "*";
+  $("title").textContent = all ? "Coverage: all logs" : "Coverage: " + sel.cov;
+  const logs = (S.cov && S.cov.logs) || [];
+  if (!logs.length) { main.append(el("div", { class: "empty" }, "No coverage logs uploaded yet.")); return; }
+  const j = await api("/api/coverage/points" + (all ? "" : "?name=" + encodeURIComponent(sel.cov)));
+  const pts = j.points.filter((p) => ML.validPos(p.lat, p.lon));
+  const shown = all ? logs : logs.filter((l) => l.name === sel.cov);
+  const tot = shown.reduce((a, l) => ({ rows: a.rows + l.rows, ok: a.ok + l.ok, lost: a.lost + l.lost, stripped: a.stripped + l.stripped }),
+    { rows: 0, ok: 0, lost: 0, stripped: 0 });
+  const bar = el("div", { class: "toolbar meta" },
+    legend([["reply, 0 hops", cssVar("--accent")], ["reply via repeaters", cssVar("--amber")], ["lost", cssVar("--red")]]),
+    `${tot.rows} rows: ${tot.ok} ok, ${tot.lost} lost, ${pts.length} drawn` + (tot.stripped ? `, ${tot.stripped} near a home not drawn` : "") + ".");
+  if (!all) {
+    bar.append(el("button", { class: "btn ghost", onclick: async () => {
+      if (!confirm(`Delete coverage log ${sel.cov}?`)) return;
+      await api("/api/coverage/delete", { method: "POST", body: JSON.stringify({ name: sel.cov }) });
+      S.sel = { cov: "*" }; await renderList(); renderMain();
+    } }, "Delete log"));
+  }
+  main.append(bar);
+  if (!pts.length) { main.append(el("div", { class: "empty" }, "No row of this log has a usable position.")); return; }
+  // One map widget per selection, so switching logs fits the new points
+  // while a refresh of the same log keeps pan and zoom.
+  if (!S.covMap || S.covMapSel !== sel.cov) { S.covMap = mapWidget(); S.covMapSel = sel.cov; }
+  const m = S.covMap;
+  m.setData({ nodes: pts, fitTo: pts, color: covColor, prio: COV_PRIO, label: () => null, cluster: false, dot: 3,
+    tip: covTip, onClick: () => {} });
+  main.append(m.root);
+  requestAnimationFrame(() => m.layout());
+}
+
 function setView(v) { S.view = v; S.sel = null; S.mesh = null; renderList().then(renderMain); }
 
 document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
-  if (e.altKey && /^[1-7]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "mesh", "nodes", "stats", "search", "settings"][+e.key - 1]); return; }
+  if (e.altKey && /^[1-8]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "mesh", "nodes", "stats", "search", "settings", "cov"][+e.key - 1]); return; }
   if (typing) { if (e.key === "Escape") document.activeElement.blur(); return; }
   if (e.key === "/") { e.preventDefault(); setView("search"); setTimeout(() => $("q") && $("q").focus(), 0); }
   else if (e.key === "c") { const c = $("compose"); if (c) { e.preventDefault(); c.focus(); } }

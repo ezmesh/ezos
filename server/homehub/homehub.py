@@ -10,6 +10,15 @@ Endpoints
                    (src/home/lan_log.cpp). Body: JSON array of events,
                    header "Authorization: Bearer <node log token>".
   GET  /           web UI (session cookie, see /login)
+  POST /api/coverage/upload?name=<x.csv>
+                   coverage-test CSV from a T-Deck (lua/services/
+                   coverage_walk.lua), header "Authorization: Bearer
+                   <secrets_dir/coverage.token>", max 1 MiB. Rows within
+                   coverage_home_radius_m of a home node lose their
+                   position before storage. Same name replaces the log.
+  GET  /api/coverage, /api/coverage/points?name=
+  POST /api/coverage/delete
+                   Coverage page (session cookie; POST also X-CSRF)
   /api/...         JSON for the web UI (session cookie)
 
 Heard nodes: with `log nodes on` the node also pushes one event per
@@ -340,6 +349,10 @@ class Config:
         # far_km from the nearest home node, or at far_hops hops or more.
         self.far_km = float(s.get("far_km", "50"))
         self.far_hops = int(s.get("far_hops", "3"))
+        # Coverage-log rows this close to a home node lose their position
+        # at upload, so the Coverage page never reveals where homes are.
+        self.coverage_home_radius_m = max(0.0, float(s.get("coverage_home_radius_m", "200")))
+        self.coverage_token_file = os.path.join(self.secrets, "coverage.token")
         self.allow = [ipaddress.ip_network(n.strip(), strict=False)
                       for n in s.get("allow", DEFAULT_ALLOW).split(",") if n.strip()]
         self.ui_password_file = os.path.join(self.secrets, "ui_password")
@@ -648,8 +661,22 @@ CREATE TABLE IF NOT EXISTS chan_hashes (
     hash INTEGER NOT NULL, name TEXT NOT NULL, last_seen INTEGER NOT NULL,
     PRIMARY KEY (hash, name)
 );
+-- Coverage-test logs a T-Deck uploads (POST /api/coverage/upload), one
+-- row per CSV; points are its rows. lat / lon are NULL without a fix or
+-- when the row was within coverage_home_radius_m of a home node.
+CREATE TABLE IF NOT EXISTS coverage_logs (
+    name TEXT PRIMARY KEY, uploaded_at INTEGER NOT NULL, rows INTEGER NOT NULL,
+    stripped INTEGER NOT NULL DEFAULT 0, target_name TEXT
+);
+CREATE TABLE IF NOT EXISTS coverage_points (
+    log TEXT NOT NULL REFERENCES coverage_logs(name) ON DELETE CASCADE,
+    time INTEGER, mode TEXT, ok INTEGER NOT NULL, lat REAL, lon REAL,
+    rssi REAL, snr REAL, hops INTEGER, path TEXT,
+    up_rssi REAL, up_snr REAL, up_hops INTEGER, up_path TEXT, rtt_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS cp_log ON coverage_points (log);
 """
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Traffic attribution kinds (src/home/traffic_proto.h).
 TK_SRC, TK_CHAN, TK_ENTRY, TK_RELAY, TK_LAST, TK_ZERO, TK_ADV = 1, 2, 3, 4, 5, 6, 7
@@ -1810,6 +1837,121 @@ def home_positions(store, cfg):
         if rows:
             out[name] = (rows[0]["lat"], rows[0]["lon"])
     return out
+
+
+# ---------------------------------------------------------------------------
+# Coverage logs: CSVs of lua/services/coverage_walk.lua uploaded by a T-Deck.
+
+MAX_COVERAGE_BODY = 1024 * 1024
+COVERAGE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}\.csv$")
+COVERAGE_REQUIRED = ("time", "mode", "ok", "lat", "lon")
+COVERAGE_MODES = ("direct", "dm", "flood")
+COVERAGE_PATH = re.compile(r"^[0-9A-F]{2,6}(\.[0-9A-F]{2,6}){0,63}$")
+
+
+def parse_coverage_csv(text):
+    """Rows of a coverage CSV as dicts (columns mapped by header name, so
+    the older header without target / path columns works too). Returns
+    (target_name, rows). Raises ValueError when it is not a coverage CSV.
+    Malformed values become None; rows with an unknown mode are skipped."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        raise ValueError("empty file")
+    head = [h.strip().lower() for h in lines[0].split(",")]
+    if any(c not in head for c in COVERAGE_REQUIRED):
+        raise ValueError("not a coverage CSV (header needs %s)" % ",".join(COVERAGE_REQUIRED))
+    col = {h: i for i, h in enumerate(head)}
+
+    def num(v, lo, hi, integer=False):
+        try:
+            x = int(v) if integer else float(v)
+        except ValueError:
+            return None
+        return x if math.isfinite(x) and lo <= x <= hi else None
+
+    def path(v):
+        v = v.strip().upper()
+        return v if v and COVERAGE_PATH.match(v) else None
+
+    target, rows = None, []
+    for ln in lines[1:]:
+        f = ln.split(",")
+        g = lambda k: f[col[k]].strip() if k in col and col[k] < len(f) else ""  # noqa: E731
+        mode = g("mode").lower()
+        if mode not in COVERAGE_MODES:
+            continue
+        lat, lon = num(g("lat"), -90, 90), num(g("lon"), -180, 180)
+        if lat is None or lon is None or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+            lat = lon = None
+        tn = "".join(c for c in g("target_name") if 32 <= ord(c) < 127)[:64]
+        if tn:
+            target = tn
+        rows.append({
+            "time": num(g("time"), 0, 2 ** 32, True), "mode": mode, "ok": 1 if g("ok") == "1" else 0,
+            "lat": lat, "lon": lon,
+            "rssi": num(g("rssi"), -200, 50), "snr": num(g("snr"), -50, 50), "hops": num(g("hops"), 0, 64, True),
+            "path": path(g("path")),
+            "up_rssi": num(g("up_rssi"), -200, 50), "up_snr": num(g("up_snr"), -50, 50),
+            "up_hops": num(g("up_hops"), 0, 64, True), "up_path": path(g("up_path")),
+            "rtt_ms": num(g("rtt_ms"), 0, 10 ** 7, True),
+        })
+    return target, rows
+
+
+def strip_near_homes(rows, homes, radius_m):
+    """Drops lat / lon of rows within radius_m of any home position (in
+    place). Returns how many rows lost their position."""
+    if radius_m <= 0 or not homes:
+        return 0
+    n = 0
+    for r in rows:
+        if r["lat"] is not None and any(_km(r["lat"], r["lon"], la, lo) * 1000 <= radius_m
+                                        for la, lo in homes):
+            r["lat"] = r["lon"] = None
+            n += 1
+    return n
+
+
+COVERAGE_COLS = ("time", "mode", "ok", "lat", "lon", "rssi", "snr", "hops", "path",
+                 "up_rssi", "up_snr", "up_hops", "up_path", "rtt_ms")
+
+
+def store_coverage(store, cfg, name, text):
+    """Parses, strips and stores one uploaded log, replacing a log of the
+    same name. Returns (rows, stripped)."""
+    target, rows = parse_coverage_csv(text)
+    stripped = strip_near_homes(rows, list(home_positions(store, cfg).values()), cfg.coverage_home_radius_m)
+    with store.lock:
+        c = store.db
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            c.execute("DELETE FROM coverage_points WHERE log = ?", (name,))
+            c.execute("INSERT OR REPLACE INTO coverage_logs (name, uploaded_at, rows, stripped, target_name)"
+                      " VALUES (?,?,?,?,?)", (name, int(time.time()), len(rows), stripped, target))
+            c.executemany("INSERT INTO coverage_points (log,%s) VALUES (?%s)"
+                          % (",".join(COVERAGE_COLS), ",?" * len(COVERAGE_COLS)),
+                          [(name,) + tuple(r[k] for k in COVERAGE_COLS) for r in rows])
+            c.execute("COMMIT")
+        except Exception:
+            c.execute("ROLLBACK")
+            raise
+    return len(rows), stripped
+
+
+def coverage_logs(store):
+    return store.q("SELECT l.name, l.uploaded_at, l.rows, l.stripped, l.target_name,"
+                   " COALESCE(SUM(p.ok),0) ok, COUNT(p.log) - COALESCE(SUM(p.ok),0) lost,"
+                   " COUNT(p.lat) located, MIN(p.time) first, MAX(p.time) last"
+                   " FROM coverage_logs l LEFT JOIN coverage_points p ON p.log = l.name"
+                   " GROUP BY l.name ORDER BY l.uploaded_at DESC")
+
+
+def coverage_points(store, name=None):
+    """Points with a position of one log (or all logs when name is None)."""
+    cols = ",".join(("log",) + tuple(c for c in COVERAGE_COLS))
+    if name:
+        return store.q("SELECT %s FROM coverage_points WHERE log = ? AND lat IS NOT NULL" % cols, (name,))
+    return store.q("SELECT %s FROM coverage_points WHERE lat IS NOT NULL" % cols)
 
 
 def scope_stats(store, cfg, days, now=None, homes=None):
@@ -3284,6 +3426,8 @@ def make_handler(hub):
             p = urllib.parse.urlsplit(self.path).path
             if p == "/log":
                 return self.post_log()
+            if p == "/api/coverage/upload":
+                return self.post_coverage()
             if p == "/login":
                 return self.post_login()
             s = self.session()
@@ -3302,6 +3446,19 @@ def make_handler(hub):
                     return self.api_send(json.loads(raw or b"{}"))
                 except ValueError:
                     return self.send(400, {"error": "bad json"})
+            if p == "/api/coverage/delete":
+                try:
+                    j = json.loads(raw or b"{}")
+                except ValueError:
+                    return self.send(400, {"error": "bad json"})
+                name = j.get("name") if isinstance(j, dict) else None
+                if not isinstance(name, str) or not COVERAGE_NAME.match(name):
+                    return self.send(400, {"error": "bad name"})
+                with store.lock:
+                    n = store.db.execute("DELETE FROM coverage_logs WHERE name = ?", (name,)).rowcount
+                if not n:
+                    return self.send(404, {"error": "no such log"})
+                return self.send(200, {"ok": True})
             if p in ("/api/alerts/settings", "/api/alerts/test"):
                 try:
                     j = json.loads(raw or b"{}")
@@ -3404,6 +3561,27 @@ def make_handler(hub):
             st = store.feed(node.name)
             if hub.poller and st and st["want_since"] is not None:
                 hub.poller.wake.set()      # gap: catch up now, not in a minute
+
+        # -- coverage upload (T-Deck, bearer token; no session / CSRF)
+        def post_coverage(self):
+            auth = self.headers.get("Authorization", "")
+            tok = read_secret(cfg.coverage_token_file)
+            given = auth[7:].strip() if auth.startswith("Bearer ") else ""
+            if not tok or not given or not hmac.compare_digest(tok.encode(), given.encode()):
+                self.body(MAX_COVERAGE_BODY)
+                return self.send(401, {"error": "bad or missing token"}, headers={"WWW-Authenticate": "Bearer"})
+            raw = self.body(MAX_COVERAGE_BODY)
+            if raw is None:
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            name = qs.get("name", [""])[0]
+            if not COVERAGE_NAME.match(name):
+                return self.send(400, {"error": "bad name"})
+            try:
+                rows, stripped = store_coverage(store, cfg, name, raw.decode("utf-8", "replace"))
+            except ValueError as e:
+                return self.send(400, {"error": str(e)})
+            return self.send(200, {"ok": True, "rows": rows, "stripped": stripped})
 
         # -- login
         def post_login(self):
@@ -3590,6 +3768,14 @@ def make_handler(hub):
                 out = stats_node(store, key, days, homes=H)
                 out["threshold"] = cfg.chatty_per_hour
                 return self.send(200, out)
+            if p == "/api/coverage":
+                return self.send(200, {"logs": coverage_logs(store),
+                                       "home_radius_m": cfg.coverage_home_radius_m})
+            if p == "/api/coverage/points":
+                name = one("name") or None
+                if name and not COVERAGE_NAME.match(name):
+                    raise ValueError("bad name")
+                return self.send(200, {"points": coverage_points(store, name)})
             if p == "/api/mesh/diff":
                 days = max(1, min(365, int(one("days", "7"))))
                 a, b = one("a", ""), one("b", "")
@@ -3644,6 +3830,10 @@ def cmd_init(cfg_path, args):
                 # The node API wants 16..128 chars, no spaces.
                 write_secret(f, secrets.token_urlsafe(24))
                 made.append(f)
+    if not read_secret(cfg.coverage_token_file):
+        # T-Deck pref hub_cov_tok (Settings) holds the same value.
+        write_secret(cfg.coverage_token_file, secrets.token_urlsafe(24))
+        made.append(cfg.coverage_token_file)
     for m in made:
         print("wrote", m)   # paths only, never the values
     if not made:
