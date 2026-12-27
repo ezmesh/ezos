@@ -87,6 +87,31 @@ Memory use is about 30 MB.
 - With `log stats on`, home nodes push their radio noise floor and
   traffic counters every 5 minutes (see [Statistics](#statistics)).
 
+## Home node filter and the Homes tab
+
+With two or more home nodes the header shows a filter: **All** plus one
+chip per home node, in that node's colour (the same colour on the map
+and in every chart). Click a chip to leave that home node out or bring
+it back. The choice is kept in the browser (localStorage) and applies to
+every page: messages, channels and DMs (only what the selected home nodes
+heard), heard nodes, the map, overlap, all Stats pages and the alert
+log. The UI sends it as `?homes=a,b` on every API call and the hub
+filters by observer; with all selected, counts heard by several home
+nodes are merged as before (per hour the highest count). With a filter,
+Stats message and active-node counts come from the stored messages and
+per-home rollups, so they reach back as far as `retention_days`.
+
+The Homes tab (Alt+4) opens on one status card per home node: online or
+offline (heard from in the last 15 minutes), firmware version and last
+OTA result, why it last started (OTA update, power on, crash, brownout,
+watchdog; needs firmware that reports `fw`, `ota` and `reset` in
+`GET /status`), battery with time to empty, LAN link traffic in the last
+hour, the region scope it hears most, mailbox and its open alerts.
+Details opens that node's page with the poll status, push feed and
+noise / traffic / battery graphs.
+
+![Homes overview](docs/homes-overview.png)
+
 ## Heard nodes
 
 ![Heard nodes](docs/mesh-nodes.png)
@@ -106,8 +131,10 @@ The Nodes tab (Alt+3) shows:
 - **All nodes**: one row per node with each home node's best signal side
   by side.
 - **A node**: each home node's view of it side by side, then the history.
-- **Compare homes**: nodes only one home node hears, nodes both hear,
-  and for those the signal difference.
+- **Overlap**: for each home node, how many nodes it hears and how many
+  only it hears; how many nodes are heard by 1, 2, ... of the N home
+  nodes; and the node list, filtered by clicking a bucket or an "only
+  heard here" count. Works for any number of home nodes.
 - **Map**: nodes that sent a location, on an OpenStreetMap basemap
   (dimmed to match the dark theme). Drag to pan; zoom with the wheel,
   pinch or the +/- buttons; Fit goes back to all shown nodes. The first
@@ -123,7 +150,7 @@ The Nodes tab (Alt+3) shows:
   `https://.../{z}/{x}/{y}.png` template. If tiles fail to load, the
   grid is shown instead.
 
-![Compare homes](docs/mesh-diff.png)
+![Overlap](docs/mesh-overlap.png)
 
 Message views show which home nodes heard each message, each with its
 RSSI, SNR and hops.

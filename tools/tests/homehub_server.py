@@ -347,6 +347,17 @@ class HubTest(unittest.TestCase):
         self.assertEqual(json.loads(b)["map_tiles"], homehub.OSM_TILES)
         self.assertIn("img-src 'self' data: https://tile.openstreetmap.org;", h["Content-Security-Policy"])
 
+    def test_mbox_event_accepted(self):
+        code, b, _ = self.log("home-a", [{"type": "mbox", "n": 3, "ts": 0, "rssi": 0, "snr": 0.0, "hops": 0,
+                                          "id": "00000000", "node": "home-a"}])
+        self.assertEqual((code, json.loads(b)["rejected"]), (200, 0))
+
+    def test_favicons_before_login(self):
+        for path, ctype in (("/favicon.svg", "image/svg+xml"), ("/ezos-icon-32.png", "image/png"),
+                            ("/ezos-icon-180.png", "image/png"), ("/favicon.ico", "image/png")):
+            code, _, h = self.req("GET", path)
+            self.assertEqual((code, h["Content-Type"]), (200, ctype), path)
+
     def test_unsigned_does_not_rename(self):
         k = "ee" * 32
         self.log("home-a", [node_event(k, name="real")])
@@ -1274,6 +1285,94 @@ class AlertTest(unittest.TestCase):
         self.assertIn("home-a battery critical: 8%", t)
         self.assertIn("home-a is on battery (external power lost)", t)
         self.assertIn("Hub disk space low: 5% free", t)
+
+
+class ThreeHomesTest(unittest.TestCase):
+    """The home node filter and the overlap view with three home nodes,
+    so nothing silently assumes exactly two."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        ini = os.path.join(cls.tmp.name, "hub.ini")
+        with open(ini, "w") as f:
+            f.write("[server]\nbind=127.0.0.1\nport=0\ndb=hub.db\nsecrets_dir=sec\n"
+                    "[node:home-a]\nchannels=#t\n[node:home-b]\nchannels=#b\n[node:home-c]\n")
+        homehub.cmd_init(ini, type("A", (), {"rotate_ui": False})())
+        cls.cfg = homehub.Config(ini)
+        cls.st = homehub.Store(cls.cfg.db)
+        st, now = cls.st, int(time.time())
+        cls.now = now
+        k = lambda i: ("%02x" % i) * 32
+        # Node 1: all three homes; 2: a and b; 3: only c; 4: only a.
+        heard = {1: "abc", 2: "ab", 3: "c", 4: "a"}
+        for i, homes in heard.items():
+            for h in homes:
+                st.ingest("home-" + h, [node_event(k(i), name="n%d" % i, id="%08x" % (0x7000 + i * 16 + ord(h)),
+                                                   adv_ts=now - 100 + i, ts=now - 100 + i,
+                                                   rssi=-60 - ord(h) + ord("a") - i, node="home-" + h)])
+        st.ingest("home-a", [event(id="0000d001", text="from a", ts=now)])
+        st.ingest("home-c", [event(id="0000d002", channel="#c", text="from c", ts=now, node="home-c")])
+        for h, rx in (("a", 10), ("b", 20), ("c", 40)):
+            st.ingest("home-" + h, [stats_event(up=300, ts=now - 300, rx=rx, node="home-" + h)])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_parse_homes(self):
+        names = ["home-a", "home-b", "home-c"]
+        self.assertIsNone(homehub.parse_homes(None, names))
+        self.assertIsNone(homehub.parse_homes("", names))
+        self.assertIsNone(homehub.parse_homes("home-a,home-b,home-c", names))   # all = no filter
+        self.assertIsNone(homehub.parse_homes("nope", names))
+        self.assertEqual(homehub.parse_homes("home-c, home-a,nope", names), ["home-a", "home-c"])
+
+    def test_overlap_n_homes(self):
+        o = homehub.mesh_overlap(self.st.mesh_nodes(7), list(self.cfg.nodes))
+        self.assertEqual(o["n"], 3)
+        self.assertEqual({b["k"]: b["n"] for b in o["buckets"]}, {1: 2, 2: 1, 3: 1})
+        homes = {h["name"]: h for h in o["homes"]}
+        self.assertEqual({n: (h["heard"], h["only"]) for n, h in homes.items()},
+                         {"home-a": (3, 1), "home-b": (2, 0), "home-c": (2, 1)})
+        row = {r["name"]: r for r in o["nodes"]}
+        self.assertEqual(row["n1"]["by"], ["home-a", "home-b", "home-c"])
+        self.assertEqual(row["n1"]["best"], "home-a")
+        self.assertEqual(row["n3"]["k"], 1)
+
+    def test_filter_mesh_and_overlap_subset(self):
+        sel = ["home-b", "home-c"]
+        nodes = self.st.mesh_nodes(7, sel)
+        self.assertEqual(sorted(n["name"] for n in nodes), ["n1", "n2", "n3"])     # n4 only a
+        self.assertTrue(all(s["observer"] in sel for n in nodes for s in n["seen"]))
+        o = homehub.mesh_overlap(nodes, sel)
+        self.assertEqual({b["k"]: b["n"] for b in o["buckets"]}, {1: 2, 2: 1})
+
+    def test_filter_stats(self):
+        all_ = homehub.stats_overview(self.st, self.cfg, 7, now=self.now)
+        self.assertEqual(sorted(h["node"] for h in all_["homes"]), ["home-a", "home-b", "home-c"])
+        one = homehub.stats_overview(self.st, self.cfg, 7, now=self.now, homes=["home-c"])
+        self.assertEqual([h["node"] for h in one["homes"]], ["home-c"])
+        self.assertEqual({c["channel"] for c in one["channels"]}, {"#c"})
+        self.assertEqual(one["nodes"][-1]["active"], 2)                      # n1, n3
+        self.assertEqual(sum(d["new"] for d in one["nodes"]), 2)
+        self.assertEqual(all_["nodes"][-1]["active"], 4)
+        adv = {r["key"][:2] for r in one["adverts"]["nodes"]}
+        self.assertEqual(adv, {"01", "03"})
+        tr = homehub.traffic_stats(self.st, self.cfg, 24, now=self.now, homes=["home-b"])
+        self.assertEqual(tr["other"], [])
+
+    def test_home_overview(self):
+        res = {"home-a": {"code": 200, "at": self.now, "body": {
+            "fw": "v1.2.3-test", "reset": "ota", "ota": "ok", "boot": 7, "mbox": {"n": 2, "away": True}}}}
+        ov = {h["name"]: h for h in homehub.home_overview(self.st, self.cfg, None, res, now=self.now)}
+        self.assertEqual(len(ov), 3)
+        self.assertEqual((ov["home-a"]["fw"], ov["home-a"]["reset"], ov["home-a"]["mbox"]["n"]),
+                         ("v1.2.3-test", "ota", 2))
+        self.assertTrue(ov["home-a"]["online"])
+        self.assertIsNone(ov["home-b"]["fw"])          # older firmware: field absent
+        self.assertEqual(homehub.alert_subject_home("home-a:fallback", ov), "home-a")
+        self.assertIsNone(homehub.alert_subject_home("disk", ov))
 
 
 if __name__ == "__main__":

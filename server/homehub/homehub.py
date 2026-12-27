@@ -1101,6 +1101,15 @@ class Store:
                 if track:
                     self._track(c, node, [seq_of(x) for x in items], now)
                 for raw in items:
+                    if isinstance(raw, dict) and raw.get("type") == "mbox":
+                        # "DM stored while you are away" (count only). The
+                        # mailbox alert reads the count from GET /status, so
+                        # the push is acknowledged and not stored.
+                        if isinstance(raw.get("n"), int) and not isinstance(raw.get("n"), bool):
+                            dup += 1
+                        else:
+                            rejected += 1
+                        continue
                     if isinstance(raw, dict) and raw.get("type") == "anon":
                         ae = validate_anon_event(raw)
                         if not ae:
@@ -1417,23 +1426,35 @@ class Store:
                 " last_seq=CASE WHEN boot IS ? THEN MAX(last_seq, ?) ELSE ? END, boot=? WHERE node=?",
                 (int(time.time()), lost, recovered, boot, upto, upto, boot, node))
 
-    def mesh_nodes(self, days):
+    def mesh_nodes(self, days, homes=None):
         """Merged list: every node heard in the last `days`, with one entry
-        per observing home node."""
+        per observing home node. With `homes` (a list of home node names,
+        see parse_homes) only those observers count: nodes none of them
+        heard are left out, and last_seen / best_rssi come from their
+        entries only."""
         cutoff = int(time.time()) - days * 86400
         nodes = self.q("SELECT * FROM mesh_nodes WHERE last_seen >= ? ORDER BY last_seen DESC", (cutoff,))
+        w, wa = homes_sql("observer", homes)
         seen = self.q("SELECT key, observer, first_seen, last_seen, count, last_rssi, last_snr, best_rssi,"
                       " best_snr, hops, path, path_hash_size, via_lan, source, route, tcode, scope"
-                      " FROM node_seen WHERE last_seen >= ?",
-                      (cutoff,))
+                      " FROM node_seen WHERE last_seen >= ?" + w,
+                      (cutoff,) + wa)
         by = {}
         for s in seen:
             by.setdefault(s["key"], []).append(s)
+        out = []
         for n in nodes:
             n["seen"] = sorted(by.get(n["key"], []), key=lambda s: s["observer"])
+            if homes is not None:
+                if not n["seen"]:
+                    continue
+                n["last_seen"] = max(s["last_seen"] for s in n["seen"])
             rs = [s["best_rssi"] for s in n["seen"] if s["best_rssi"] is not None]
             n["best_rssi"] = max(rs) if rs else None
-        return nodes
+            out.append(n)
+        if homes is not None:
+            out.sort(key=lambda n: -n["last_seen"])
+        return out
 
     def add_outgoing(self, node, eid, ident, channel, peer_key, text):
         now = int(time.time())
@@ -1495,6 +1516,37 @@ class Store:
         with self.lock:
             self.db.execute("DELETE FROM sessions WHERE sid_hash=?",
                             (hashlib.sha256(sid.encode()).hexdigest(),))
+
+
+def parse_homes(raw, names):
+    """The `homes=` query value (comma-separated home node names) as the
+    sorted list of configured home nodes a view is restricted to, or None
+    for all of them: absent, empty, naming every node, or naming no
+    configured node (so a stale filter never blanks every page)."""
+    if not raw:
+        return None
+    want = {x.strip() for x in str(raw).split(",") if x.strip()}
+    names = list(names)
+    sel = sorted(n for n in names if n in want)
+    if not sel or len(sel) == len(names):
+        return None
+    return sel
+
+
+def homes_sql(col, homes):
+    """(" AND col IN (?,..)", args) restricting `col` to `homes`, or an
+    empty clause when homes is None (all home nodes)."""
+    if homes is None:
+        return "", ()
+    return " AND %s IN (%s)" % (col, ",".join("?" * len(homes))), tuple(homes)
+
+
+def homes_event_sql(homes, alias="e"):
+    """Clause keeping events at least one of `homes` heard (or sent)."""
+    if homes is None:
+        return "", ()
+    return (" AND EXISTS (SELECT 1 FROM sightings s_h WHERE s_h.ev = %s.rowid AND s_h.node IN (%s))"
+            % (alias, ",".join("?" * len(homes))), tuple(homes))
 
 
 # ---------------------------------------------------------------------------
@@ -1657,9 +1709,13 @@ def _duty(tx_ms, dur_s):
     return round(100.0 * tx_ms / (dur_s * 1000), 3) if dur_s else None
 
 
-def stats_overview(store, cfg, days, now=None):
-    """Hub-wide statistics for the Stats tab."""
+def stats_overview(store, cfg, days, now=None, homes=None):
+    """Hub-wide statistics for the Stats tab. With `homes` everything is
+    limited to what those home nodes heard; message and active-node counts
+    then come from the stored messages and per-observer rollups instead of
+    the hub-wide ones, so they only reach back as far as those are kept."""
     now = int(now or time.time())
+    hf = homes
     since = (now - days * 86400) // 3600 * 3600
     day_keys = _days_list(days, now)
     idx = {d: i for i, d in enumerate(day_keys)}
@@ -1668,7 +1724,8 @@ def stats_overview(store, cfg, days, now=None):
     homes = {}
     types = [0] * 16
     rx_heat = [[0] * 24 for _ in range(7)]
-    for r in store.q("SELECT * FROM home_hourly WHERE hour >= ? ORDER BY hour", (since,)):
+    w, wa = homes_sql("node", hf)
+    for r in store.q("SELECT * FROM home_hourly WHERE hour >= ?" + w + " ORDER BY hour", (since,) + wa):
         h = homes.setdefault(r["node"], {
             "node": r["node"], "days": [dict(day=d, rx=0, tx=0, relay=0, lan_rx=0, lan_tx=0, dup=0, crc=0,
                                              malformed=0, rx_air_ms=0, tx_air_ms=0, dur=0, noise_n=0,
@@ -1709,7 +1766,14 @@ def stats_overview(store, cfg, days, now=None):
     # Messages: per day per channel (DMs as one series) and the heatmap.
     chans = {}
     msg_heat = [[0] * 24 for _ in range(7)]
-    for r in store.q("SELECT hour, channel, type, n FROM msg_hourly WHERE hour >= ?", (since,)):
+    if hf is None:
+        msg_rows = store.q("SELECT hour, channel, type, n FROM msg_hourly WHERE hour >= ?", (since,))
+    else:
+        ew, ea = homes_event_sql(hf)
+        msg_rows = store.q("SELECT e.received/3600*3600 hour, COALESCE(e.channel,'') channel, e.type, COUNT(*) n"
+                           " FROM events e WHERE e.type IN ('chan','dm') AND e.received >= ?" + ew +
+                           " GROUP BY 1,2,3", (since,) + ea)
+    for r in msg_rows:
         name = r["channel"] or "DMs"
         series = chans.setdefault(name, [0] * days)
         d = idx.get(_local_day(r["hour"]))
@@ -1719,15 +1783,29 @@ def stats_overview(store, cfg, days, now=None):
         msg_heat[lt.tm_wday][lt.tm_hour] += r["n"]
 
     # Mesh nodes: active and new per day.
-    active = {r["day"]: r["n"] for r in store.q(
-        "SELECT day, COUNT(*) n FROM node_day WHERE day >= ? GROUP BY day", (day_keys[0],))}
+    if hf is None:
+        active = {r["day"]: r["n"] for r in store.q(
+            "SELECT day, COUNT(*) n FROM node_day WHERE day >= ? GROUP BY day", (day_keys[0],))}
+        firsts = store.q("SELECT first_seen FROM mesh_nodes WHERE first_seen >= ?", (since,))
+        talkers = store.q("SELECT sender, SUM(n) n FROM sender_hourly WHERE hour >= ? GROUP BY sender"
+                          " ORDER BY n DESC LIMIT 10", (since,))
+    else:
+        mw, ma = homes_sql("observer", hf)
+        per_day = {}
+        for r in store.q("SELECT DISTINCT key, hour FROM mesh_hourly WHERE hour >= ?" + mw, (since,) + ma):
+            per_day.setdefault(_local_day(r["hour"]), set()).add(r["key"])
+        active = {d: len(v) for d, v in per_day.items()}
+        firsts = store.q("SELECT MIN(first_seen) first_seen FROM node_seen WHERE 1=1" + mw +
+                         " GROUP BY key HAVING MIN(first_seen) >= ?", ma + (since,))
+        ew, ea = homes_event_sql(hf)
+        talkers = store.q("SELECT e.sender, COUNT(*) n FROM events e WHERE e.type IN ('chan','dm')"
+                          " AND e.sender IS NOT NULL AND e.sender != '' AND e.received >= ?" + ew +
+                          " GROUP BY e.sender ORDER BY n DESC LIMIT 10", (since,) + ea)
     new = {}
-    for r in store.q("SELECT first_seen FROM mesh_nodes WHERE first_seen >= ?", (since,)):
+    for r in firsts:
         k = _local_day(r["first_seen"])
         new[k] = new.get(k, 0) + 1
 
-    talkers = store.q("SELECT sender, SUM(n) n FROM sender_hourly WHERE hour >= ? GROUP BY sender"
-                      " ORDER BY n DESC LIMIT 10", (since,))
     return {
         "days": day_keys, "now": now,
         "limit": eu_band(cfg.radio_mhz) or {"band": "outside EU 863-870 MHz", "duty_pct": None,
@@ -1738,8 +1816,9 @@ def stats_overview(store, cfg, days, now=None):
         "channels": [{"channel": k, "days": v} for k, v in sorted(chans.items(), key=lambda x: -sum(x[1]))],
         "nodes": [{"day": d, "active": active.get(d, 0), "new": new.get(d, 0)} for d in day_keys],
         "talkers": talkers,
-        "adverts": chattiness(store, cfg, min(days, 7), now),
-        "scope": scope_stats(store, cfg, days, now),
+        "adverts": chattiness(store, cfg, min(days, 7), now, hf),
+        "scope": scope_stats(store, cfg, days, now, hf),
+        "homes_filter": hf,
     }
 
 
@@ -1884,7 +1963,7 @@ def coverage_points(store, name=None):
     return store.q("SELECT %s FROM coverage_points WHERE lat IS NOT NULL" % cols)
 
 
-def scope_stats(store, cfg, days, now=None):
+def scope_stats(store, cfg, days, now=None, homes=None):
     """Region scope of what the home nodes hear (scope_tag.h tags).
 
     floods: per home node, the RF floods first heard in the window by
@@ -1896,13 +1975,17 @@ def scope_stats(store, cfg, days, now=None):
     are counted apart."""
     now = int(now or time.time())
     since = (now - days * 86400) // 3600 * 3600
+    w, wa = homes_sql("node", homes)
     floods = store.q("SELECT node, SUM(fl_none) none, SUM(fl_known) known, SUM(fl_unknown) unknown"
-                     " FROM home_hourly WHERE hour >= ? GROUP BY node ORDER BY node", (since,))
-    homes = home_positions(store, cfg)
+                     " FROM home_hourly WHERE hour >= ?" + w + " GROUP BY node ORDER BY node", (since,) + wa)
+    ow, oa = homes_sql("o.observer", homes)
     rows = store.q(
         "SELECT o.key, o.observer, o.hops, o.scope, o.route, o.via_lan, m.name, m.role, m.lat, m.lon"
         " FROM node_obs o LEFT JOIN mesh_nodes m ON m.key = o.key"
-        " WHERE o.received >= ? AND o.source = 'push'", (now - days * 86400,))
+        " WHERE o.received >= ? AND o.source = 'push'" + ow, (now - days * 86400,) + oa)
+    # Distances are always to the nearest home node, filtered or not: a
+    # filter changes which observations count, not where "home" is.
+    homes = home_positions(store, cfg)
     dist_cache = {}
 
     def dist(r):
@@ -1957,7 +2040,7 @@ def scope_stats(store, cfg, days, now=None):
 MIN_RATE_SPAN = 3600   # below this much observed time a rate is "not enough data"
 
 
-def advert_rates(store, keys, since, now):
+def advert_rates(store, keys, since, now, homes=None):
     """Per mesh node: ADVERTs and the observed seconds they were counted
     over, inside [since, now).
 
@@ -1968,19 +2051,22 @@ def advert_rates(store, keys, since, now):
     from its first node report in the window to now. Only hours an
     observer covered count. An ADVERT heard by two home nodes counts once:
     per hour the higher of the observers' counts, and the hour's covered
-    time is the longest of theirs. Returns {key: (adverts, seconds)}."""
+    time is the longest of theirs. With `homes` only those observers count.
+    Returns {key: (adverts, seconds)}."""
     cover = {}
-    for r in store.q("SELECT node, hour, dur FROM home_hourly WHERE hour >= ?", (since,)):
+    w, wa = homes_sql("node", homes)
+    ow, oa = homes_sql("observer", homes)
+    for r in store.q("SELECT node, hour, dur FROM home_hourly WHERE hour >= ?" + w, (since,) + wa):
         cover.setdefault(r["node"], {})[r["hour"]] = min(3600, r["dur"] or 0)
     first = {r["observer"]: r["h"] for r in store.q(
-        "SELECT observer, MIN(hour) h FROM mesh_hourly WHERE hour >= ? GROUP BY observer", (since,))}
+        "SELECT observer, MIN(hour) h FROM mesh_hourly WHERE hour >= ?" + ow + " GROUP BY observer", (since,) + oa)}
     for obs, h0 in first.items():
         if obs not in cover:
             cover[obs] = {h: min(3600, now - h) for h in range(h0, now, 3600)}
     marks = ",".join("?" * len(keys))
     per = {}
     for r in store.q("SELECT key, observer, hour, adverts FROM mesh_hourly WHERE hour >= ? AND key IN (%s)"
-                     % marks, (since,) + tuple(keys)):
+                     % marks + ow, (since,) + tuple(keys) + oa):
         per.setdefault(r["key"], {}).setdefault(r["observer"], {})[r["hour"]] = r["adverts"]
     out = {}
     for key in keys:
@@ -1998,18 +2084,20 @@ def _rate(adverts, secs):
     return round(adverts * 3600.0 / secs, 2) if secs >= MIN_RATE_SPAN else None
 
 
-def chattiness(store, cfg, days, now=None):
+def chattiness(store, cfg, days, now=None, homes=None):
     """ADVERTs per hour per mesh node over the observed part of `days` (see
     advert_rates). Nodes at or above cfg.chatty_per_hour are flagged;
     per_hour is None when under an hour was observed. The node pushes at
     most one event per node per 5 minutes, so 12 an hour is the ceiling."""
     now = int(now or time.time())
     since = (now - days * 86400) // 3600 * 3600
+    ow, oa = homes_sql("observer", homes)
     rows = store.q(
         "SELECT h.key, m.name, m.role FROM"
-        " (SELECT key, SUM(adverts) a FROM mesh_hourly WHERE hour >= ? GROUP BY key ORDER BY a DESC LIMIT 200) h"
-        " LEFT JOIN mesh_nodes m ON m.key = h.key", (since,))
-    rates = advert_rates(store, [r["key"] for r in rows], since, now) if rows else {}
+        " (SELECT key, SUM(adverts) a FROM mesh_hourly WHERE hour >= ?" + ow +
+        " GROUP BY key ORDER BY a DESC LIMIT 200) h"
+        " LEFT JOIN mesh_nodes m ON m.key = h.key", (since,) + oa)
+    rates = advert_rates(store, [r["key"] for r in rows], since, now, homes) if rows else {}
     for r in rows:
         r["adverts"], secs = rates[r["key"]]
         r["span_s"] = secs
@@ -2050,7 +2138,7 @@ def resolve_hash(idx, h, repeater=False):
 TRAFFIC_WINDOWS = (24, 72, 168, 336)
 
 
-def traffic_stats(store, cfg, hours, now=None):
+def traffic_stats(store, cfg, hours, now=None, homes=None):
     """Stats > Chattiness attribution sections over the last `hours`.
 
     A packet heard by two home nodes is in both nodes' counts; per hour
@@ -2058,20 +2146,22 @@ def traffic_stats(store, cfg, hours, now=None):
     rates divide by the hours the home nodes were reporting stats (the
     longest observer per hour, counting only intervals that carried
     traffic counts, so the time before a node sent them does not dilute
-    the rate). spark is one value per hour, oldest first."""
+    the rate). spark is one value per hour, oldest first. With `homes`
+    only those home nodes' counts and reporting time are used."""
     now = int(now or time.time())
     h0 = (now - hours * 3600) // 3600 * 3600 + 3600
     hours_l = list(range(h0, now // 3600 * 3600 + 3600, 3600))
     hidx = {h: i for i, h in enumerate(hours_l)}
     cover = {}
+    w, wa = homes_sql("node", homes)
     for r in store.q("SELECT node, (t - COALESCE(dur, 300) / 2) / 3600 * 3600 hour, SUM(COALESCE(dur, 300)) d"
-                     " FROM traffic_parts WHERE part = 0 AND t >= ? GROUP BY 1, 2", (h0,)):
+                     " FROM traffic_parts WHERE part = 0 AND t >= ?" + w + " GROUP BY 1, 2", (h0,) + wa):
         if r["hour"] >= h0:
             cover[r["hour"]] = max(cover.get(r["hour"], 0), min(3600, r["d"]))
     span = sum(cover.values())
     # (kind, ptype, hash) -> {hour: max over observers}, plus per observer totals.
     agg, by_node = {}, {}
-    for r in store.q("SELECT node, hour, kind, ptype, hash, n FROM traffic_hourly WHERE hour >= ?", (h0,)):
+    for r in store.q("SELECT node, hour, kind, ptype, hash, n FROM traffic_hourly WHERE hour >= ?" + w, (h0,) + wa):
         k = (r["kind"], r["ptype"], r["hash"])
         hs = agg.setdefault(k, {})
         hs[r["hour"]] = max(hs.get(r["hour"], 0), r["n"])
@@ -2160,7 +2250,7 @@ def traffic_stats(store, cfg, hours, now=None):
 
     # Other packet types: per home node, from the stats histogram.
     other, stats_cover = {}, {}
-    for r in store.q("SELECT node, hour, types, dur FROM home_hourly WHERE hour >= ?", (h0,)):
+    for r in store.q("SELECT node, hour, types, dur FROM home_hourly WHERE hour >= ?" + w, (h0,) + wa):
         stats_cover[(r["node"], r["hour"])] = min(3600, r["dur"] or 0)
         try:
             ts = json.loads(r["types"] or "[]")[:16]
@@ -2176,14 +2266,15 @@ def traffic_stats(store, cfg, hours, now=None):
     other_rows = sorted(({"node": nd, "type": PAYLOAD_TYPES[i], "n": sum(sp), "spark": sp,
                           "per_hour": _rate(sum(sp), sum(v for (n2, _), v in stats_cover.items() if n2 == nd))}
                          for (nd, i), sp in other.items()), key=lambda r: (r["node"], -r["n"]))
-    anon = anon_stats(store, idx, h0, hours_l, hidx, span, spark)
-    overflow = store.q("SELECT COALESCE(SUM(overflow),0) n FROM traffic_parts WHERE t >= ? AND part = 0", (h0,))[0]["n"]
+    anon = anon_stats(store, idx, h0, hours_l, hidx, span, spark, homes)
+    overflow = store.q("SELECT COALESCE(SUM(overflow),0) n FROM traffic_parts WHERE t >= ? AND part = 0" + w,
+                       (h0,) + wa)[0]["n"]
     return {"hours": hours, "hour0": h0, "span_s": span, "min_span_s": MIN_RATE_SPAN, "overflow": overflow,
             "dms": by_src(2), "reqs": by_src(0), "anon": anon, "resps": by_src(1), "channels": chans,
             "other": other_rows, "entry": entry, "relays": relays, "tx": tx[:100]}
 
 
-def anon_stats(store, idx, h0, hours_l, hidx, span, spark):
+def anon_stats(store, idx, h0, hours_l, hidx, span, spark, homes=None):
     """ANON_REQ (logins) per sender key and per target dest hash. The
     sender key is exact (8-byte prefix sent in clear); the target is a
     1-byte hash resolved like the others, preferring repeaters and room
@@ -2191,7 +2282,8 @@ def anon_stats(store, idx, h0, hours_l, hidx, span, spark):
     A sender at RETRY_PER_HOUR or more to one target is flagged."""
     per = {}      # (pub, dest) -> {hour: max n}
     heard = {}    # pub -> {node: n}
-    for r in store.q("SELECT node, hour, pub, dest, n FROM anon_hourly WHERE hour >= ?", (h0,)):
+    w, wa = homes_sql("node", homes)
+    for r in store.q("SELECT node, hour, pub, dest, n FROM anon_hourly WHERE hour >= ?" + w, (h0,) + wa):
         hs = per.setdefault((r["pub"], r["dest"]), {})
         hs[r["hour"]] = max(hs.get(r["hour"], 0), r["n"])
         hb = heard.setdefault(r["pub"], {})
@@ -2333,18 +2425,19 @@ def noise_lookup(store, observer, t0, t1):
     return f
 
 
-def stats_node(store, key, days, now=None):
+def stats_node(store, key, days, now=None, homes=None):
     """Signal history of one mesh node per observing home node: hourly
     ADVERT counts, RSSI / SNR, the observer's noise floor in that hour and
-    the margin of the RSSI over it."""
+    the margin of the RSSI over it. With `homes` only those observers."""
     now = int(now or time.time())
+    w, wa = homes_sql("m.observer", homes)
     since = (now - days * 86400) // 3600 * 3600
     rows = store.q(
         "SELECT m.observer, m.hour, m.adverts, m.rssi_n, m.rssi_sum, m.rssi_min, m.rssi_max,"
         " m.snr_n, m.snr_sum, m.snr_min, m.snr_max,"
         " CASE WHEN h.noise_n > 0 THEN h.noise_sum / h.noise_n END noise"
         " FROM mesh_hourly m LEFT JOIN home_hourly h ON h.node = m.observer AND h.hour = m.hour"
-        " WHERE m.key = ? AND m.hour >= ? ORDER BY m.hour", (key, since))
+        " WHERE m.key = ? AND m.hour >= ?" + w + " ORDER BY m.hour", (key, since) + wa)
     by = {}
     for r in rows:
         rssi = round(r["rssi_sum"] / r["rssi_n"], 1) if r["rssi_n"] else None
@@ -2356,7 +2449,7 @@ def stats_node(store, key, days, now=None):
             "margin": round(rssi - noise, 1) if rssi is not None and noise is not None else None})
     # An ADVERT heard by two home nodes counts once: per hour, the higher
     # of the observers' counts, over the time they were reporting.
-    total, secs = advert_rates(store, [key], since, now)[key]
+    total, secs = advert_rates(store, [key], since, now, homes)[key]
     return {"key": key, "days": days, "observers": by, "adverts": total, "span_s": secs,
             "per_hour": _rate(total, secs)}
 
@@ -3147,6 +3240,99 @@ def mesh_diff(nodes, a, b):
     return out
 
 
+def mesh_overlap(nodes, observers):
+    """Overlap of N home nodes over a merged node list (Store.mesh_nodes):
+    per home node how many nodes it hears and how many only it hears, how
+    many nodes are heard by k of the N home nodes, and per node which home
+    nodes heard it (k = len(by)) with each one's best signal."""
+    observers = list(observers)
+    homes = {o: {"name": o, "heard": 0, "only": 0} for o in observers}
+    buckets = {k: 0 for k in range(1, len(observers) + 1)}
+    rows = []
+    for n in nodes:
+        sides = {s["observer"]: s for s in n["seen"] if s["observer"] in homes}
+        if not sides:
+            continue
+        k = len(sides)
+        buckets[k] += 1
+        for o in sides:
+            homes[o]["heard"] += 1
+        if k == 1:
+            homes[next(iter(sides))]["only"] += 1
+        rssi = {o: s["best_rssi"] for o, s in sides.items() if s["best_rssi"] is not None}
+        best = max(rssi, key=rssi.get) if rssi else None
+        row = {x: n[x] for x in ("key", "name", "role", "last_seen", "lat", "lon")}
+        row.update({"k": k, "by": sorted(sides), "best": best,
+                    "sides": {o: {x: s.get(x) for x in ("best_rssi", "best_snr", "hops", "last_seen", "scope",
+                                                         "route", "tcode", "via_lan")}
+                              for o, s in sides.items()}})
+        rows.append(row)
+    rows.sort(key=lambda r: (r["k"], -(r["last_seen"] or 0)))
+    return {"observers": observers, "n": len(observers), "total": len(rows),
+            "homes": [homes[o] for o in observers],
+            "buckets": [{"k": k, "n": v} for k, v in sorted(buckets.items())], "nodes": rows}
+
+
+def home_overview(store, cfg, alerter, results, now=None):
+    """Status summary per home node for the Homes tab: reachability (last
+    heard over any path), what the node's GET /status reports (firmware,
+    reset reason, OTA result, mailbox; older firmware leaves them out),
+    battery with time to empty, LAN link traffic in the last hour, the
+    region scope it hears most and its active alerts."""
+    now = int(now or time.time())
+    stats = {r["node"]: r for r in store.q("SELECT * FROM node_stats")}
+    last_stat = {r["node"]: r["t"] for r in store.q("SELECT node, MAX(received) t FROM home_stats GROUP BY node")}
+    link = {r["node"]: r for r in store.q(
+        "SELECT node, SUM(lan_rx) rx, SUM(lan_tx) tx, SUM(dur) d FROM home_stats WHERE received >= ? GROUP BY node",
+        (now - 3600,))}
+    region = {}
+    for r in store.q("SELECT observer, scope, COUNT(*) n FROM node_obs WHERE received >= ? AND source='push'"
+                     " AND via_lan=0 AND scope IS NOT NULL AND scope NOT IN ('none','unknown')"
+                     " GROUP BY 1, 2 ORDER BY n DESC", (now - 7 * 86400,)):
+        region.setdefault(r["observer"], r["scope"])
+    active = store.q("SELECT type, key, since FROM alert_state WHERE active=1 AND type != '_kv'")
+    out = []
+    for n in cfg.nodes.values():
+        res = results.get(n.name)
+        body = res["body"] if res and res.get("code") == 200 and isinstance(res.get("body"), dict) else {}
+        seen = [x for x in ((stats.get(n.name) or {}).get("last_post"), last_stat.get(n.name),
+                            res and res.get("code") == 200 and res.get("at")) if x]
+        last = max(seen) if seen else None
+        lk = link.get(n.name)
+        mb = body.get("mbox") if isinstance(body.get("mbox"), dict) else None
+        out.append({
+            "name": n.name, "last_seen": last,
+            "online": last is not None and now - last <= ONLINE_SECS,
+            "api": bool(n.api_url and n.api_token), "poll": res,
+            "fw": str(body["fw"])[:40] if isinstance(body.get("fw"), str) else None,
+            "reset": str(body["reset"])[:16] if isinstance(body.get("reset"), str) else None,
+            "ota": str(body["ota"])[:16] if isinstance(body.get("ota"), str) else None,
+            "boot": body.get("boot") if isinstance(body.get("boot"), int) else None,
+            "mbox": mb,
+            "battery": battery_status(store, n.name, cfg.batt_low_pct, now),
+            "link": {"rx": lk["rx"] or 0, "tx": lk["tx"] or 0, "secs": lk["d"] or 0} if lk else None,
+            "region": body["region"] if isinstance(body.get("region"), str) else region.get(n.name),
+            "alerts": [{"type": a["type"], "key": a["key"], "since": a["since"]} for a in active
+                       if alert_subject_home(a["key"].split(":", 1)[-1], [n.name]) == n.name],
+        })
+    return out
+
+
+# A home node counts as online when the hub heard from it (log POST,
+# stats event or a successful status poll) within this many seconds.
+ONLINE_SECS = 15 * 60
+
+
+def alert_subject_home(subject, names):
+    """The home node an alert subject ("home-a", "home-a:fallback") is
+    about, or None for hub-wide alerts (mentions, disk, summary)."""
+    subject = subject or ""
+    for n in sorted(names, key=len, reverse=True):
+        if subject == n or subject.startswith(n + ":"):
+            return n
+    return None
+
+
 def make_handler(hub):
     cfg, store = hub.cfg, hub.store
 
@@ -3222,6 +3408,9 @@ def make_handler(hub):
                 return self.send(200, {"ok": True})
             if p.startswith("/static/"):
                 return self.static(p[len("/static/"):])
+            if p in ("/favicon.svg", "/ezos-icon-32.png", "/ezos-icon-180.png", "/favicon.ico"):
+                # Browser icons, served before login like /static/.
+                return self.static("ezos-icon-32.png" if p == "/favicon.ico" else p[1:])
             if p == "/box.svg":
                 return self.box(qs)
             if p == "/login":
@@ -3427,14 +3616,20 @@ def make_handler(hub):
         def api_get(self, p, qs, s):
             def one(k, d=None):
                 return qs.get(k, [d])[0]
+            # Global home node filter from the UI (?homes=a,b); None = all.
+            H = parse_homes(one("homes"), cfg.nodes)
+            ew, ea = homes_event_sql(H)
             if p == "/api/me":
                 return self.send(200, {"csrf": s["csrf"], "version": VERSION, "my_names": cfg.me_names(),
                                        "map_tiles": cfg.map_tiles})
             if p == "/api/channels":
                 rows = store.q("SELECT channel, COUNT(*) n, MAX(rowid) last_row, MAX(received) last"
-                               " FROM events WHERE channel IS NOT NULL GROUP BY channel ORDER BY last DESC")
+                               " FROM events e WHERE channel IS NOT NULL" + ew +
+                               " GROUP BY channel ORDER BY last DESC", ea)
                 known = {r["channel"] for r in rows}
                 for n in cfg.nodes.values():
+                    if H is not None and n.name not in H:
+                        continue
                     for c in n.channels:
                         if c not in known:
                             rows.append({"channel": c, "n": 0, "last": None, "last_row": None})
@@ -3445,13 +3640,15 @@ def make_handler(hub):
                     "SELECT ident, peer_key, COUNT(*) n, MAX(received) last,"
                     " (SELECT sender FROM events e2 WHERE e2.type='dm' AND e2.ident=e.ident AND"
                     "  e2.peer_key=e.peer_key ORDER BY rowid DESC LIMIT 1) peer"
-                    " FROM events e WHERE ident IS NOT NULL AND peer_key IS NOT NULL AND channel IS NULL"
-                    " GROUP BY ident, peer_key ORDER BY last DESC")
+                    " FROM events e WHERE ident IS NOT NULL AND peer_key IS NOT NULL AND channel IS NULL" + ew +
+                    " GROUP BY ident, peer_key ORDER BY last DESC", ea)
                 return self.send(200, rows)
             if p == "/api/messages":
                 limit = max(1, min(200, int(one("limit", "100"))))
                 before = int(one("before", str(1 << 62)))
                 where, args = ["e.rowid < ?"], [before]
+                if H is not None:
+                    where.append(ew[len(" AND "):]); args += list(ea)
                 if one("channel"):
                     where.append("e.channel = ?"); args.append(one("channel"))
                 elif one("ident"):
@@ -3494,13 +3691,22 @@ def make_handler(hub):
                         r["seen"] = by.get(r["id"], [])
                 for r in rows:
                     r["hidden"] = bool(r["hidden"])
+                    if H is not None:
+                        r["seen"] = [x for x in r.get("seen", []) if x["node"] in H]
                 if one("meta") == "1":
                     return self.send(200, {"messages": rows, "hidden": n_hidden})
                 return self.send(200, rows)
             if p == "/api/spam_names":
                 return self.send(200, self.spam_list())
             if p == "/api/alerts":
-                return self.send(200, hub.alerter.overview())
+                ov = hub.alerter.overview()
+                if H is not None:
+                    keep = lambda subj: alert_subject_home(subj, cfg.nodes) in H + [None]
+                    ov["log"] = [r for r in ov["log"] if keep(r["subject"])]
+                    ov["active"] = [r for r in ov["active"] if keep(r["key"].split(":", 1)[-1])]
+                return self.send(200, ov)
+            if p == "/api/homes":
+                return self.send(200, home_overview(store, cfg, hub.alerter, hub.poller.results if hub.poller else {}))
             if p == "/api/nodes":
                 stats = {r["node"]: r for r in store.q("SELECT * FROM node_stats")}
                 res = (hub.poller.results if hub.poller else {})
@@ -3515,22 +3721,28 @@ def make_handler(hub):
                 return self.send(200, out)
             if p == "/api/mesh":
                 days = max(1, min(365, int(one("days", "7"))))
-                return self.send(200, {"observers": list(cfg.nodes), "nodes": store.mesh_nodes(days)})
+                return self.send(200, {"observers": H or list(cfg.nodes), "all_observers": list(cfg.nodes),
+                                       "nodes": store.mesh_nodes(days, H)})
+            if p == "/api/mesh/overlap":
+                days = max(1, min(365, int(one("days", "7"))))
+                obs = H or list(cfg.nodes)
+                return self.send(200, mesh_overlap(store.mesh_nodes(days, H), obs))
             if p == "/api/mesh/node":
                 key = (one("key") or "").lower()
                 rows = store.q("SELECT * FROM mesh_nodes WHERE key=?", (key,))
                 if not rows:
                     return self.send(404, {"error": "unknown node"})
                 n = rows[0]
-                n["seen"] = store.q("SELECT * FROM node_seen WHERE key=? ORDER BY observer", (key,))
+                hw, ha = homes_sql("observer", H)
+                n["seen"] = store.q("SELECT * FROM node_seen WHERE key=?" + hw + " ORDER BY observer", (key,) + ha)
                 n["history"] = store.q("SELECT observer, name, adv_ts, rssi, snr, hops, path, via_lan, source,"
-                                       " received, route, tcode, scope FROM node_obs WHERE key=?"
-                                       " ORDER BY received DESC LIMIT 200", (key,))
+                                       " received, route, tcode, scope FROM node_obs WHERE key=?" + hw +
+                                       " ORDER BY received DESC LIMIT 200", (key,) + ha)
                 # Scope breakdown over the whole retained history.
                 n["scopes"] = store.q("SELECT observer, COALESCE(scope,'untagged') scope, route, COUNT(*) n,"
                                       " MIN(hops) min_hops, MAX(hops) max_hops, MAX(received) last"
-                                      " FROM node_obs WHERE key=? AND source='push' AND via_lan=0"
-                                      " GROUP BY 1,2,3 ORDER BY n DESC", (key,))
+                                      " FROM node_obs WHERE key=? AND source='push' AND via_lan=0" + hw +
+                                      " GROUP BY 1,2,3 ORDER BY n DESC", (key,) + ha)
                 # Noise floor of the observing home node at the time, and
                 # how far the ADVERT's RSSI was above it.
                 if n["history"]:
@@ -3544,12 +3756,12 @@ def make_handler(hub):
                 return self.send(200, n)
             if p == "/api/stats":
                 days = max(1, min(365, int(one("days", "30"))))
-                return self.send(200, stats_overview(store, cfg, days))
+                return self.send(200, stats_overview(store, cfg, days, homes=H))
             if p == "/api/stats/traffic":
                 hours = int(one("hours", "24"))
                 if hours not in TRAFFIC_WINDOWS:
                     hours = 24
-                return self.send(200, traffic_stats(store, cfg, hours))
+                return self.send(200, traffic_stats(store, cfg, hours, homes=H))
             if p == "/api/stats/home":
                 node = one("node", "")
                 if node not in cfg.nodes:
@@ -3562,7 +3774,7 @@ def make_handler(hub):
             if p == "/api/stats/node":
                 key = (one("key") or "").lower()
                 days = max(1, min(365, int(one("days", "7"))))
-                out = stats_node(store, key, days)
+                out = stats_node(store, key, days, homes=H)
                 out["threshold"] = cfg.chatty_per_hour
                 return self.send(200, out)
             if p == "/api/coverage":
