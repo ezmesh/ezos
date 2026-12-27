@@ -555,6 +555,7 @@ CREATE TABLE IF NOT EXISTS sightings (
     route TEXT, tcode INTEGER, scope TEXT,   -- schema 4, see SCOPE_COLUMNS
     PRIMARY KEY (ev, node)
 );
+CREATE INDEX IF NOT EXISTS sight_node_recv ON sightings (node, received);
 CREATE TABLE IF NOT EXISTS node_stats (
     node TEXT PRIMARY KEY,
     reported_name TEXT,
@@ -593,6 +594,9 @@ CREATE TABLE IF NOT EXISTS node_obs (
 );
 CREATE INDEX IF NOT EXISTS obs_key ON node_obs (key, id);
 CREATE INDEX IF NOT EXISTS obs_recv ON node_obs (received);
+-- Covering index of directly heard observations for homes_signal().
+CREATE INDEX IF NOT EXISTS obs_direct ON node_obs (observer, received, rssi, snr, hops, via_lan)
+    WHERE hops = 0 AND COALESCE(via_lan, 0) = 0;
 -- Push sequence tracking per home node (gap detection and catch-up).
 CREATE TABLE IF NOT EXISTS feed_state (
     node TEXT PRIMARY KEY,
@@ -3597,7 +3601,103 @@ def homes_combined(store, cfg, days, now=None, homes=None):
                    "per_home": {n: type_home[n][t] for n in names}}
                   for t, v in sorted(types.items(), key=lambda kv: -sum(kv[1]))],
         "alerts": alerts, "mailbox": mailbox, "alert_log": log[-30:][::-1],
+        "signal": homes_signal(store, names, days, now),
     }
+
+
+# Buckets with fewer direct samples than this are drawn as gaps.
+SIGNAL_MIN_N = 3
+
+
+def _pct(v, p):
+    """p-th percentile (0..100) of the sorted list v, linear between ranks."""
+    if not v:
+        return None
+    k = (len(v) - 1) * p / 100.0
+    lo = int(k)
+    hi = min(lo + 1, len(v) - 1)
+    return round(v[lo] + (v[hi] - v[lo]) * (k - lo), 1)
+
+
+def signal_step(days):
+    """Bucket size of the received-signal charts: 5 minutes up to a day
+    (homes_signal falls back to hourly when that is too sparse), then
+    hourly up to 30 days, then daily."""
+    return 300 if days <= 1 else 3600 if days <= 30 else 86400
+
+
+def homes_signal(store, names, days, now, step=None):
+    """Received SNR / RSSI of packets each home node heard directly (no
+    hops, not bridged over the LAN), and RSSI margin over the noise floor.
+
+    Samples are node_obs rows (ADVERTs, pushed and snapshot) plus message
+    sightings with hops = 0. Per home node and bucket the result holds
+    p10 / median / p90 and the sample count `n`; buckets without samples
+    are None. Margin uses the noise_avg the same home node reported for
+    the same bucket (home_stats for 5-minute buckets, home_hourly
+    otherwise), so a bucket without a noise reading has no margin.
+
+    5-minute buckets are used only when at least half of the non-empty
+    ones reach SIGNAL_MIN_N samples; otherwise the day is drawn hourly."""
+    if step is None:
+        step = signal_step(days)
+        if step == 300:
+            fine = homes_signal(store, names, days, now, 300)
+            got = [v["n"] for h in fine["per_home"].values() for v in h["rssi"] + h["snr"] if v]
+            if got and 2 * sum(n >= SIGNAL_MIN_N for n in got) >= len(got):
+                return fine
+            step = 3600
+    b0 = (now - days * 86400) // step * step
+    starts = list(range(b0, now // step * step + step, step))
+    bi = {b: i for i, b in enumerate(starts)}
+    nb = len(starts)
+    w, wa = homes_sql("observer", names)
+    samples = {n: {} for n in names}
+    w2, wa2 = homes_sql("node", names)
+    # Plain tuples rather than store.q's dicts: 30 days can be thousands
+    # of rows and per-row objects dominate the time on a Pi.
+    with store.lock:
+        cur = store.db.cursor()
+        cur.row_factory = None
+        rows = cur.execute(
+            "SELECT observer, (received - ?) / ?, rssi, snr FROM node_obs WHERE received >= ?" + w +
+            " AND hops = 0 AND COALESCE(via_lan, 0) = 0 AND (rssi IS NOT NULL OR snr IS NOT NULL)"
+            " UNION ALL SELECT node, (received - ?) / ?, rssi, snr FROM sightings WHERE received >= ?" + w2 +
+            " AND hops = 0 AND (rssi IS NOT NULL OR snr IS NOT NULL)",
+            (b0, step, b0) + wa + (b0, step, b0) + wa2).fetchall()
+    for n, i, rssi, snr in rows:
+        if i < nb and n in samples:
+            samples[n].setdefault(i, []).append((rssi, snr))
+    noise = {n: {} for n in names}
+    if step == 300:
+        nrows = store.q("SELECT node, t - 1 t, noise_avg * noise_n s, noise_n c FROM home_stats"
+                        " WHERE t > ? AND noise_n > 0" + w2, (b0,) + wa2)
+    else:
+        nrows = store.q("SELECT node, hour t, noise_sum s, noise_n c FROM home_hourly"
+                        " WHERE hour >= ? AND noise_n > 0" + w2, (b0,) + wa2)
+    for r in nrows:
+        i = bi.get(r["t"] // step * step)
+        if i is not None and r["node"] in noise:
+            a = noise[r["node"]].setdefault(i, [0.0, 0])
+            a[0] += r["s"] or 0
+            a[1] += r["c"]
+
+    def stats(vals):
+        v = sorted(vals)
+        return {"p10": _pct(v, 10), "med": _pct(v, 50), "p90": _pct(v, 90), "n": len(v)} if v else None
+
+    per = {}
+    for n in names:
+        out = {"snr": [None] * nb, "rssi": [None] * nb, "margin": [None] * nb}
+        for i, smp in samples[n].items():
+            out["snr"][i] = stats([s for _, s in smp if s is not None])
+            out["rssi"][i] = stats([r for r, _ in smp if r is not None])
+            nz = noise[n].get(i)
+            if nz and nz[1]:
+                floor = nz[0] / nz[1]
+                out["margin"][i] = stats([r - floor for r, _ in smp if r is not None])
+        per[n] = out
+    return {"step": step, "x": [b + step for b in starts], "min_n": SIGNAL_MIN_N, "per_home": per}
 
 
 # ---------------------------------------------------------------------------
