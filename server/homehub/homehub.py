@@ -3446,6 +3446,9 @@ def home_overview(store, cfg, alerter, results, now=None):
             "ota": str(body["ota"])[:16] if isinstance(body.get("ota"), str) else None,
             "boot": body.get("boot") if isinstance(body.get("boot"), int) else None,
             "mbox": mb,
+            # Powerbank keep-alive mode and power losses since boot (keepalive.h).
+            "ka": str(body["ka"])[:24] if isinstance(body.get("ka"), str) else None,
+            "pwrloss": body["pwrloss"] if isinstance(body.get("pwrloss"), int) else None,
             "battery": battery_status(store, n.name, cfg.batt_low_pct, now),
             "link": {"rx": lk["rx"] or 0, "tx": lk["tx"] or 0, "secs": lk["d"] or 0} if lk else None,
             "region": body["region"] if isinstance(body.get("region"), str) else region.get(n.name),

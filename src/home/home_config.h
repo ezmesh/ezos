@@ -42,6 +42,9 @@
 //                        update channel main|test, update auto on|off
 //   batt [ctrl auto|high|low]  battery reading / ADC_CTRL polarity
 //                        (battery.h, NVS "batt_ctrl")
+//   power [keepalive off|on|<period_s> [<burst_ms>]]
+//                        powerbank keep-alive / power-loss count
+//                        (keepalive.h, NVS "keepalive", default off)
 //   status               print the status line plus WiFi / companion state
 //   help                 list commands
 // Secrets are never echoed or logged.

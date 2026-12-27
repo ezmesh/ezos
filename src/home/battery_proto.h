@@ -127,6 +127,29 @@ private:
     size_t _count = 0, _next = 0;
 };
 
+// Counts "external power lost" events: the charge state falls from
+// charging or full to discharging. kUnknown readings in between (the trend
+// needs a few minutes to settle) neither count nor clear the powered
+// state, so one cut is counted once.
+class PowerLoss {
+public:
+    // Feed every new charge state; returns true on a loss.
+    bool update(Charge c) {
+        if (c == Charge::kCharging || c == Charge::kFull) {
+            _powered = true;
+        } else if (c == Charge::kDischarging && _powered) {
+            _powered = false;
+            _count++;
+            return true;
+        }
+        return false;
+    }
+    uint32_t count() const { return _count; }
+private:
+    bool _powered = false;
+    uint32_t _count = 0;
+};
+
 // Status fragment: "batt=3987mV bpct=76 bchg=discharging", or
 // "batt=none" without a plausible reading. Shared by `status`, `batt`
 // and the admin status text, and parsed by the hub and the T-Deck.
