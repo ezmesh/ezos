@@ -37,8 +37,8 @@ A new node accepts a pairing request at any time, but only you can
 accept it, at the node. Once paired, more devices can pair only after
 someone opens the pairing window on the node: press PRG once (or type
 `pair`), then pair within 2 minutes. The first device paired is the
-owner; later devices and PC keys are admins. A node holds at most 4
-keys. Nodes you are already paired with show "yours" in the search
+owner; later devices and PC keys are admins. A node holds at most 8
+keys. An owner can make other keys owners too (see Admins below). Nodes you are already paired with show "yours" in the search
 results.
 
 ## What you can do once paired
@@ -55,6 +55,10 @@ results.
   everything it hears over the radio.
 - **TX power** (owner only): -9 to 22 dBm. Saved on the node.
 - **Collect now** / **Sync contacts**: see Mailbox below.
+- **Admins**: "Show admin list" lists every key on the node with its
+  role: owner (primary), owner or admin. An owner can select a key to
+  make it an owner or an admin, make an owner the primary owner, or
+  remove it. The node refuses to remove or demote its last owner.
 - **Reboot node** (owner only), **Unpair** (owner only: the node forgets every admin
   key, including other devices, and every stored message), **Forget
   locally** (this T-Deck stops using the node; the node keeps its admin
@@ -106,9 +110,13 @@ release key, so a network attacker cannot push their own firmware.
 
 ## Mailbox
 
-While you are away, the node stores DMs addressed to its owner from
-the owner's contacts. Mailbox actions only work on nodes you own; on
-nodes where you are an admin they are skipped. It only ever sees the encrypted message, never its text.
+While you are away, the node stores DMs addressed to its primary owner
+from that owner's contacts. A node with several owners keeps the mail of
+one of them, the primary owner: the first device paired, unless an owner
+picks another one under Admins (doing so clears the stored mail).
+Contact sync, check-ins and Collect run on the primary owner's T-Deck.
+Other owners can collect to read the stored list, but can't delete it.
+On nodes where you are an admin, mailbox actions are skipped. It only ever sees the encrypted message, never its text.
 
 - The T-Deck sends the node a list of your contacts' 1-byte hashes when
   you pair and whenever your contacts change. Nothing secret is sent.

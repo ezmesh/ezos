@@ -162,11 +162,16 @@ size_t sealResponse(const Crypto& c, const uint8_t key[16], const uint8_t to[kAd
 
 // Authorised admin keys, persisted by the node as one NVS blob:
 // [count:1] then per entry [pubkey:32][role:1][last counter:8 LE].
-// The first entry paired is the owner; owners may add and remove other
-// admins and unpair the node.
+// The first key paired is an owner. Owners may add, remove, promote and
+// demote other keys and unpair the node; there can be several owners,
+// but never zero while paired. The first owner in list order is the
+// primary owner: the mailbox stores DMs addressed to it.
+// The cap was 4 before several owners were allowed; a blob written by
+// that firmware (count <= 4) loads unchanged. Older firmware rejects a
+// blob holding more than 4 keys and comes up unpaired.
 constexpr uint8_t kRoleOwner = 1;
 constexpr uint8_t kRoleAdmin = 2;
-constexpr size_t kMaxAdmins = 4;
+constexpr size_t kMaxAdmins = 8;
 constexpr size_t kAdminRecLen = 41;
 constexpr size_t kAdminBlobLen = 1 + kMaxAdmins * kAdminRecLen;
 
@@ -181,14 +186,23 @@ public:
     size_t count() const { return _count; }
     const AdminEntry& at(size_t i) const { return _e[i]; }
     bool paired() const { return _count > 0; }
+    // Primary owner: the first entry with the owner role.
     const AdminEntry* owner() const;
+    size_t ownerCount() const;
     // Matches on the 8-byte id (public key prefix).
     AdminEntry* findById(const uint8_t id[kAdminIdLen]);
     AdminEntry* findByPub(const uint8_t pub[32]);
     // Adds a key (no-op if present). Returns false when full.
     bool add(const uint8_t pub[32], uint8_t role);
-    // Removes the key with this id. The owner cannot be removed this way.
+    // Removes the key with this id. Fails for an unknown id and for the
+    // last remaining owner.
     bool removeById(const uint8_t id[kAdminIdLen]);
+    // Sets the role of the key with this id. Fails for an unknown id, a
+    // bad role, and when it would demote the last remaining owner.
+    bool setRole(const uint8_t id[kAdminIdLen], uint8_t role);
+    // Moves the owner with this id to the front of the list, making it
+    // the primary owner. Fails for an unknown id or a non-owner.
+    bool makePrimary(const uint8_t id[kAdminIdLen]);
     void clear() { _count = 0; }
     // Replay check: accepts and records counter if > the stored one.
     static bool acceptCounter(AdminEntry& e, uint64_t counter);

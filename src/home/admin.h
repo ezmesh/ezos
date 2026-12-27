@@ -8,13 +8,18 @@
 // button, 120 s). It becomes a pending request; the node shows a 6-digit
 // code on the OLED and the UART, the client shows the same code, and the
 // user accepts it on the node with the PRG button or `pair ok`. The first
-// key paired becomes the owner; later keys become admins. Nothing about
+// key paired becomes the owner; later keys become admins. Owners can make
+// other keys owners; the first owner in list order is the primary owner
+// (ownerPub(), the mailbox's owner). Nothing about
 // the pairing is decided by the radio or the LAN alone.
 //
 // Commands (plaintext inside the sealed frame, one line):
 //   status | name <n> | txpower <dBm> | rfmute on|off | repeat on|off
 //   link <secret>|off | reboot | admins | pair (re-confirm, no-op)
-//   owner only: unpair | admin add <pubkey hex> | admin del <id hex>
+//   owner only: unpair | admin add <pubkey hex> [owner|admin] |
+//               admin role <id hex> owner|admin | admin del <id hex> |
+//               admin primary <id hex>   (never removes / demotes the
+//               last owner)
 //   mailbox (mailbox.h): contacts <bitmap hex> | away | back | mbox |
 //                        collect [max] | ack <id hex> ...
 //   feeds (feeds.h): feeds | feed <name> [since] | wx [now|loc <lat> <lon>|off]
@@ -46,7 +51,7 @@ bool paired();
 size_t adminCount();
 // Pubkey of admin i (owner included), nullptr past the end.
 const uint8_t* adminPubAt(size_t i);
-// Owner public key (32 bytes) or nullptr when unpaired.
+// Primary owner public key (32 bytes) or nullptr when unpaired.
 const uint8_t* ownerPub();
 // True when pub is the owner or an admin key.
 bool isAdmin(const uint8_t pub[32]);

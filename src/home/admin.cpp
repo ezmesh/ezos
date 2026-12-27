@@ -273,7 +273,11 @@ String adminsText() {
         char id[17];
         hexOf(g_admins.at(i).pub, 8, id);
         if (i) s += ' ';
-        s += g_admins.at(i).role == ezadmin::kRoleOwner ? "owner:" : "admin:";
+        // The primary owner (whose DMs the mailbox keeps) is listed as
+        // "primary", other owners as "owner".
+        const ezadmin::AdminEntry& e = g_admins.at(i);
+        s += &e == g_admins.owner() ? "primary:"
+             : e.role == ezadmin::kRoleOwner ? "owner:" : "admin:";
         s += id;
     }
     return s.length() ? s : String("none");
@@ -386,27 +390,61 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
         const char* p = args;
         while (*p && *p != ' ') sub += *p++;
         while (*p == ' ') p++;
+        // Remembered so a change of primary owner (which decides whose
+        // DMs the mailbox keeps) resets the mailbox.
+        uint8_t primaryBefore[32] = {};
+        if (const uint8_t* o = ownerPub()) memcpy(primaryBefore, o, 32);
+        auto finish = [&]() -> uint8_t {
+            if (!saveAdmins()) { text("storage error"); return ezadmin::kStErr; }
+            const uint8_t* o = ownerPub();
+            if (!o || memcmp(o, primaryBefore, 32) != 0) mailbox::ownerChanged();
+            text(adminsText());
+            return ezadmin::kStOk;
+        };
         if (sub == "add") {
             uint8_t pub[32];
-            if (!parseHex(p, pub, 32)) { text("usage: admin add <64 hex>"); return ezadmin::kStErr; }
-            if (!g_admins.add(pub, ezadmin::kRoleAdmin) || !saveAdmins()) {
-                text("admin list full");
+            if (!parseHex(p, pub, 32)) {
+                text("usage: admin add <64 hex> [owner|admin]");
                 return ezadmin::kStErr;
             }
-            text(adminsText());
-            return ezadmin::kStOk;
+            p += 64;
+            while (*p == ' ') p++;
+            uint8_t role = ezadmin::kRoleAdmin;
+            if (strcmp(p, "owner") == 0) role = ezadmin::kRoleOwner;
+            else if (*p && strcmp(p, "admin") != 0) {
+                text("usage: admin add <64 hex> [owner|admin]");
+                return ezadmin::kStErr;
+            }
+            if (g_admins.findByPub(pub)) { text("already listed; use admin role"); return ezadmin::kStErr; }
+            if (!g_admins.add(pub, role)) { text("admin list full"); return ezadmin::kStErr; }
+            return finish();
         }
+        uint8_t id[8];
+        bool haveId = parseHex(p, id, 8);
+        ezadmin::AdminEntry* target = haveId ? g_admins.findById(id) : nullptr;
         if (sub == "del") {
-            uint8_t id[8];
-            if (!parseHex(p, id, 8)) { text("usage: admin del <16 hex id>"); return ezadmin::kStErr; }
-            if (!g_admins.removeById(id) || !saveAdmins()) {
-                text("no such admin (the owner can't be removed)");
-                return ezadmin::kStErr;
-            }
-            text(adminsText());
-            return ezadmin::kStOk;
+            if (!haveId) { text("usage: admin del <16 hex id>"); return ezadmin::kStErr; }
+            if (!target) { text("no such admin"); return ezadmin::kStErr; }
+            if (!g_admins.removeById(id)) { text("can't remove the last owner"); return ezadmin::kStErr; }
+            return finish();
         }
-        text("usage: admin add|del");
+        if (sub == "role") {
+            const char* r = p + 16;
+            while (*r == ' ') r++;
+            uint8_t role = strcmp(r, "owner") == 0 ? ezadmin::kRoleOwner
+                         : strcmp(r, "admin") == 0 ? ezadmin::kRoleAdmin : 0;
+            if (!haveId || !role) { text("usage: admin role <16 hex id> owner|admin"); return ezadmin::kStErr; }
+            if (!target) { text("no such admin"); return ezadmin::kStErr; }
+            if (!g_admins.setRole(id, role)) { text("can't demote the last owner"); return ezadmin::kStErr; }
+            return finish();
+        }
+        if (sub == "primary") {
+            if (!haveId) { text("usage: admin primary <16 hex id>"); return ezadmin::kStErr; }
+            if (!target) { text("no such admin"); return ezadmin::kStErr; }
+            if (!g_admins.makePrimary(id)) { text("only an owner can be primary"); return ezadmin::kStErr; }
+            return finish();
+        }
+        text("usage: admin add|del|role|primary");
         return ezadmin::kStErr;
     }
     {
@@ -422,7 +460,9 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
         }
     }
     uint8_t st;
-    if (mailbox::handleCommand(cmd, args, owner, cap, st, body, bodyLen)) return st;
+    const uint8_t* primaryPub = ownerPub();
+    const bool primary = owner && primaryPub && memcmp(who.pub, primaryPub, 32) == 0;
+    if (mailbox::handleCommand(cmd, args, owner, primary, cap, st, body, bodyLen)) return st;
     if (homeota::handleCommand(cmd, args, owner, cap, st, body, bodyLen)) return st;
     if (feeds::handleCommand(cmd, args, owner, cap, st, body, bodyLen)) return st;
     (void)via;
@@ -464,9 +504,11 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
                 sendText(r, key, req.from, req.counter, ezadmin::kStErr, "storage error");
                 return;
             }
-            if (owner) mailbox::noteOwnerSeen();
+            bool primary = owner && known == g_admins.owner();
+            if (primary) mailbox::noteOwnerSeen();
             sendText(r, key, req.from, req.counter, ezadmin::kStOk,
-                     owner ? "paired owner" : "paired admin");
+                     primary ? "paired owner"
+                     : owner ? "paired owner (not primary)" : "paired admin");
             return;
         }
         if (g_admins.paired() && !windowOpen() && !isPending) {
@@ -554,7 +596,8 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
                      sizeof(kErr) - 1);
         return;
     }
-    if (snapshot.role == ezadmin::kRoleOwner) mailbox::noteOwnerSeen();
+    const bool primary = who == g_admins.owner();
+    if (primary) mailbox::noteOwnerSeen();
 
     plain[plainLen] = '\0';
     for (size_t i = 0; i < plainLen; i++) {

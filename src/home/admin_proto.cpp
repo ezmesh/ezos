@@ -179,6 +179,12 @@ const AdminEntry* AdminList::owner() const {
     return nullptr;
 }
 
+size_t AdminList::ownerCount() const {
+    size_t n = 0;
+    for (size_t i = 0; i < _count; i++) n += _e[i].role == kRoleOwner;
+    return n;
+}
+
 AdminEntry* AdminList::findById(const uint8_t id[kAdminIdLen]) {
     for (size_t i = 0; i < _count; i++) {
         if (memcmp(_e[i].pub, id, kAdminIdLen) == 0) return &_e[i];
@@ -207,9 +213,30 @@ bool AdminList::add(const uint8_t pub[32], uint8_t role) {
 bool AdminList::removeById(const uint8_t id[kAdminIdLen]) {
     for (size_t i = 0; i < _count; i++) {
         if (memcmp(_e[i].pub, id, kAdminIdLen) != 0) continue;
-        if (_e[i].role == kRoleOwner) return false;
+        if (_e[i].role == kRoleOwner && ownerCount() <= 1) return false;
         for (size_t j = i + 1; j < _count; j++) _e[j - 1] = _e[j];
         _count--;
+        return true;
+    }
+    return false;
+}
+
+bool AdminList::setRole(const uint8_t id[kAdminIdLen], uint8_t role) {
+    if (role != kRoleOwner && role != kRoleAdmin) return false;
+    AdminEntry* e = findById(id);
+    if (!e) return false;
+    if (e->role == kRoleOwner && role != kRoleOwner && ownerCount() <= 1) return false;
+    e->role = role;
+    return true;
+}
+
+bool AdminList::makePrimary(const uint8_t id[kAdminIdLen]) {
+    for (size_t i = 0; i < _count; i++) {
+        if (memcmp(_e[i].pub, id, kAdminIdLen) != 0) continue;
+        if (_e[i].role != kRoleOwner) return false;
+        AdminEntry moved = _e[i];
+        for (size_t j = i; j > 0; j--) _e[j] = _e[j - 1];
+        _e[0] = moved;
         return true;
     }
     return false;
