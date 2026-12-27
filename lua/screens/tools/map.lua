@@ -10,7 +10,7 @@ local gps_svc     = require("services.gps")
 local gps_track   = require("services.gps_track")
 local contacts    = require("services.contacts")
 local link_quality = require("services.link_quality")
-local coverage_walk = require("services.coverage_walk")
+local coverage_log = require("services.coverage_log")
 
 -- Peer visibility prefs. Defaults intentionally favour "show nearby
 -- infrastructure + my contacts, but not strangers" -- see issue #125.
@@ -561,27 +561,28 @@ function Map:menu()
         end,
     }
 
-    -- ---- Coverage walk (services/coverage_walk) ----
+    -- ---- Coverage logs (services/coverage_log) ----
     items[#items + 1] = {
-        title    = "Open coverage walk...",
-        subtitle = "Show a saved walk's ping results",
+        title    = "Coverage log...",
+        subtitle = "Show a saved signal test / walk log",
         on_press = function()
-            local walks = coverage_walk.list()
-            if #walks == 0 then
-                notifications.post({ title = "No coverage walks",
-                    body = "Start one from Menu > Diagnostics > Coverage walk.", source = "system" })
+            local logs = coverage_log.list()
+            if #logs == 0 then
+                notifications.post({ title = "No coverage logs",
+                    body = "Run a Signal test with Log coverage on, or a Coverage walk.",
+                    source = "system" })
                 return
             end
             local map_self = self
             local opts = {}
-            for _, wk in ipairs(walks) do
-                opts[#opts + 1] = { title = wk.name, value = wk.path,
-                    subtitle = string.format("%d KB", math.ceil(wk.size / 1024)) }
+            for _, lg in ipairs(logs) do
+                opts[#opts + 1] = { title = lg.name, value = lg.path,
+                    subtitle = string.format("%d KB", math.ceil(lg.size / 1024)) }
             end
-            push_destination_picker("Coverage walks", opts, function(path)
-                local pts, err = coverage_walk.load_csv(path)
+            push_destination_picker("Coverage logs", opts, function(path)
+                local pts, err = coverage_log.load(path)
                 if not pts then
-                    notifications.post({ title = "Cannot open walk", body = err, source = "system" })
+                    notifications.post({ title = "Cannot open log", body = err, source = "system" })
                     return
                 end
                 local upd = { walk_points = pts }
@@ -592,10 +593,62 @@ function Map:menu()
             end)
         end,
     }
+    items[#items + 1] = {
+        title    = "Upload coverage log...",
+        subtitle = "Send a log to your home hub over Wi-Fi",
+        on_press = function()
+            local logs = coverage_log.list()
+            if #logs == 0 then
+                notifications.post({ title = "No coverage logs", source = "system" })
+                return
+            end
+            local dialog = require("ezui.dialog")
+            local function send(path)
+                spawn(function()
+                    local res, err = coverage_log.upload(path)
+                    notifications.post({
+                        title = res and "Coverage log uploaded" or "Upload failed",
+                        body = res and string.format("%s rows, %s hidden near home",
+                                tostring(res.rows or "?"), tostring(res.stripped or 0))
+                            or tostring(err),
+                        source = "system",
+                    })
+                end)
+            end
+            local function pick()
+                local opts = {}
+                for _, lg in ipairs(logs) do
+                    opts[#opts + 1] = { title = lg.name, value = lg.path,
+                        subtitle = string.format("%d KB", math.ceil(lg.size / 1024)) }
+                end
+                push_destination_picker("Upload to hub", opts, send)
+            end
+            -- Ask for the hub address and token the first time.
+            local function need_token()
+                if ez.storage.get_pref("hub_cov_tok", "") ~= "" then return pick() end
+                dialog.prompt({ title = "Hub upload token",
+                    message = "From coverage.token in the hub's secrets_dir",
+                    password = true }, function(v)
+                    if v and v ~= "" then
+                        ez.storage.set_pref("hub_cov_tok", v)
+                        pick()
+                    end
+                end)
+            end
+            if ez.storage.get_pref("hub_url", "") ~= "" then return need_token() end
+            dialog.prompt({ title = "Home hub address",
+                placeholder = "http://192.168.1.10:8080" }, function(v)
+                if v and v:match("^https?://") then
+                    ez.storage.set_pref("hub_url", v)
+                    need_token()
+                end
+            end)
+        end,
+    }
     if self._state.walk_points then
         items[#items + 1] = {
-            title = "Hide saved walk",
-            subtitle = "Back to the running or last walk",
+            title = "Hide saved log",
+            subtitle = "Back to the running or last test",
             on_press = function() self:set_state({ walk_points = false }) end,
         }
     end
@@ -1157,14 +1210,19 @@ local function make_track_overlay(pts, opts)
     end
 end
 
--- Coverage walk points (services/coverage_walk): one square per ping.
--- Accent = direct reply, amber = reply only through the mesh, red = no
--- reply. Direct and mesh pings alternate, so at one spot the better of
--- the two wins: a direct reply is drawn over a mesh one, any reply over
--- a miss. `pts` is a saved walk; nil draws the running or last walk.
+-- Coverage log points (services/coverage_log): one square per probe.
+-- Accent = reply with no repeater in between (0 hops), amber = reply
+-- through repeaters, red = no reply. At one spot the better result wins:
+-- a direct reply is drawn over a relayed one, any reply over a miss.
+-- `pts` is a saved log; nil draws the running or last log (live dots).
+local function point_kind(p)
+    if not p.ok then return "miss" end
+    return (p.hops or 0) == 0 and "direct" or "mesh"
+end
+
 local function make_walk_overlay(pts)
     return function(d, x, y, w, h, project)
-        local list = pts or coverage_walk.points()
+        local list = pts or coverage_log.live_points()
         if not list or #list == 0 then return end
         local col = {
             direct = theme.color("ACCENT"), mesh = theme.color("AMBER"),
@@ -1172,7 +1230,7 @@ local function make_walk_overlay(pts)
         }
         for pass = 1, 3 do
             for _, p in ipairs(list) do
-                local kind = (not p.ok) and "miss" or (p.mode == "direct" and "direct" or "mesh")
+                local kind = point_kind(p)
                 local rank = kind == "miss" and 1 or (kind == "mesh" and 2 or 3)
                 if rank == pass then
                     local px, py = project(p.lat, p.lon)
@@ -1371,6 +1429,13 @@ function Map:build(state)
     local strip = { { type = "map_scale", lat = state.center_lat or 0, zoom = state.zoom or 0 },
         ui.text_widget("Z" .. tostring(state.zoom or 0), { font = "mono", color = "MUTED" }) }
     for _, b in ipairs(badges) do strip[#strip + 1] = b end
+    -- Coverage legend while probe dots are on the map.
+    local dots = state.walk_points or coverage_log.live_points()
+    if dots and #dots > 0 then
+        strip[#strip + 1] = ui.text_widget("0hop", { font = "mono", color = "ACCENT" })
+        strip[#strip + 1] = ui.text_widget("relay", { font = "mono", color = "AMBER" })
+        strip[#strip + 1] = ui.text_widget("lost", { font = "mono", color = "RED" })
+    end
     return ui.vbox({ gap = 0 }, {
         ui.title_bar("Map", { back = true }),
         mv_node,

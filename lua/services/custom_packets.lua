@@ -50,7 +50,7 @@ end
 --- Required fields: subtype (4-byte string), on_receive.
 --- Optional: id, label — purely descriptive.
 --- on_receive signature: function(sender_pub_hex, data_bytes, meta)
----   meta = { rssi, snr, hop_count, name }
+---   meta = { rssi, snr, hop_count, name, route_type, path, path_hash_size }
 --- @function register(app)
 function M.register(app)
     assert(type(app) == "table", "register: expected table")
@@ -80,10 +80,12 @@ end
 
 -- Sends one REQ attempt. For acked sends, on_response / on_timeout
 -- drive the retry chain below.
-local function req_send(pub_key_hex, subtype, data, flags, zero_hop, on_response, on_timeout)
+local function req_send(pub_key_hex, subtype, data, flags, opts, on_response, on_timeout)
     local body = string.char(flags) .. subtype .. (data or "")
     return mesh_req.request(pub_key_hex, mesh_req.TYPE.CUSTOM, body, {
-        zero_hop = zero_hop,
+        zero_hop = opts.zero_hop,
+        flood = opts.flood,
+        scope = opts.scope,
         timeout_ms = ACK_TIMEOUT_MS,
         on_response = on_response,
         on_timeout = on_timeout,
@@ -101,6 +103,9 @@ end
 --   zero_hop = true  Send DIRECT with an empty path: only nodes in radio
 --               range process it and no repeater relays it. For tests
 --               of the direct radio link (signal test).
+--   flood = true  Send FLOOD even when a route to the peer is known;
+--               opts.scope picks the region (build_packet scope
+--               argument, nil = default). Signal-test flood mode.
 --
 -- Route: DIRECT along the learned return path when there is one, else
 -- FLOOD (relayed by stock repeaters).
@@ -108,13 +113,13 @@ local function send_in_coroutine(pub_key_hex, subtype, data, opts)
     opts = opts or {}
     if #(data or "") > MAX_DATA then return false end
     if not opts.ack then
-        return (req_send(pub_key_hex, subtype, data, 0, opts.zero_hop)) == true
+        return (req_send(pub_key_hex, subtype, data, 0, opts)) == true
     end
 
     local attempts = 0
     local first_hash
     local function attempt()
-        local ok, tag = req_send(pub_key_hex, subtype, data, FLAG_REQ_ACK, opts.zero_hop,
+        local ok, tag = req_send(pub_key_hex, subtype, data, FLAG_REQ_ACK, opts,
             function()
                 ez.bus.post("custom/delivered", {
                     pub_key_hex = pub_key_hex, subtype = subtype,
@@ -198,6 +203,7 @@ function M.init()
         local subtype = body:sub(2, 1 + SUBTYPE_SIZE)
         local accepted = dispatch(peer_hex, subtype, body:sub(2 + SUBTYPE_SIZE), {
             rssi = meta.rssi, snr = meta.snr, hop_count = meta.hop_count, name = meta.name,
+            route_type = meta.route_type, path = meta.path, path_hash_size = meta.path_hash_size,
         })
         if accepted and (flags & FLAG_REQ_ACK) ~= 0 then return "\1" end
         return nil

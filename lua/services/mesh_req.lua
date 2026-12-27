@@ -81,8 +81,10 @@ local function check_seen(peer, tag)
     return false
 end
 
-local function route_for(peer_hex, zero_hop)
+local function route_for(peer_hex, zero_hop, flood)
     if zero_hop then return ROUTE_DIRECT, nil, nil end
+    -- Forced flood ignores any learned route (signal-test flood mode).
+    if flood then return ROUTE_FLOOD, nil, nil end
     local path, hash_size = dm.get_return_path_bytes(peer_hex)
     -- An empty path is a direct neighbour: zero-hop DIRECT, as upstream.
     if path then return ROUTE_DIRECT, path, hash_size end
@@ -90,7 +92,9 @@ local function route_for(peer_hex, zero_hop)
 end
 
 -- Seals `plain` for `peer_hex` and queues it as `ptype`. Yields on crypto.
-local function seal_and_queue(peer_hex, ptype, plain, route, path, hash_size)
+-- `scope` is the build_packet scope argument for floods (nil = default
+-- region, "" = unscoped, otherwise a region name).
+local function seal_and_queue(peer_hex, ptype, plain, route, path, hash_size, scope)
     if not ez.mesh.is_initialized() then return false end
     local enc = dm._internal.get_enc_key(peer_hex)
     if not enc then return false end
@@ -99,7 +103,7 @@ local function seal_and_queue(peer_hex, ptype, plain, route, path, hash_size)
     local sealed = dm._internal.encrypt_then_mac(enc.secret, enc.key, plain)
     if not sealed then return false end
     local payload = string.char(pub:byte(1), ez.mesh.get_path_hash()) .. sealed
-    local pkt = ez.mesh.build_packet(route, ptype, payload, path, hash_size)
+    local pkt = ez.mesh.build_packet(route, ptype, payload, path, hash_size, scope)
     return pkt ~= nil and ez.mesh.queue_send(pkt) == true
 end
 
@@ -168,6 +172,7 @@ local function on_request(pkt)
     local meta = {
         rssi = pkt.rssi, snr = pkt.snr, hop_count = pkt.hop_count,
         name = name, tag = req.tag, route_type = pkt.route_type,
+        path = pkt.path, path_hash_size = pkt.path_hash_size,
     }
     local ok, reply = pcall(h, peer, req.data, meta)
     if not ok then
@@ -180,7 +185,8 @@ end
 --- Register the handler for an ezOS request type (0xE0..0xEF, see M.TYPE).
 --- handler(from_pub_hex, data, meta) runs in a coroutine after the MAC
 --- verified; return a string to answer with a RESPONSE, nil for none.
---- meta = {rssi, snr, hop_count, name, tag, route_type}.
+--- meta = {rssi, snr, hop_count, name, tag, route_type, path, path_hash_size}
+--- (path = raw hop hashes the packet collected, path_hash_size bytes each).
 --- @function register(req_type, handler)
 function M.register(req_type, handler)
     assert(type(req_type) == "number" and req_type >= 0xE0 and req_type <= 0xEF,
@@ -191,7 +197,9 @@ end
 --- Send an ezOS REQ to pub_key_hex. Must run in a coroutine (crypto yields).
 --- opts: on_response(data, meta) for the matching RESPONSE; on_timeout()
 --- when none arrives within timeout_ms (default 20000); zero_hop = true
---- sends DIRECT with an empty path so only nodes in radio range hear it.
+--- sends DIRECT with an empty path so only nodes in radio range hear it;
+--- flood = true sends FLOOD even when a route is known (no route is
+--- read or stored), scoped by opts.scope (build_packet scope argument).
 --- Returns (queued, tag).
 --- @function request(pub_key_hex, req_type, data, opts)
 function M.request(pub_key_hex, req_type, data, opts)
@@ -208,8 +216,8 @@ function M.request(pub_key_hex, req_type, data, opts)
             deadline = ez.system.millis() + (opts.timeout_ms or DEFAULT_TIMEOUT_MS),
         }
     end
-    local route, path, hs = route_for(pub_key_hex, opts.zero_hop)
-    local ok = seal_and_queue(pub_key_hex, PAYLOAD_REQ, plain, route, path, hs)
+    local route, path, hs = route_for(pub_key_hex, opts.zero_hop, opts.flood)
+    local ok = seal_and_queue(pub_key_hex, PAYLOAD_REQ, plain, route, path, hs, opts.scope)
     if not ok then pending[tag] = nil end
     return ok, tag
 end

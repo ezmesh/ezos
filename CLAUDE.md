@@ -577,8 +577,18 @@ it), so it retries next boot; boot posts a `system` notification once
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
 on demand. `coverage_walk` pings one peer every 20 s, alternating the
-signal-test direct (zero-hop REQ) and DM transports, and appends one CSV
-row per ping to `/sd/coverage/` (columns in the file header comment). Pinging starts at the first GPS fix.
+signal-test direct (zero-hop REQ) and DM transports, and appends one
+`services/coverage_log` CSV row per ping (see "Coverage logs"). Pinging
+starts at the first GPS fix. `signal_test` has a third transport, flood:
+the SIGT frame sent FLOOD with no stored path (`custom_packets.send`
+`{flood=true, scope=}` -> `mesh_req.request` `flood`), scoped by the
+contact's DM flood scope; the responder answers FLOOD (never a PATH
+return, so no route is learned or changed) with `;<path>` appended, at
+most once per sender per 10 s. The Signal test screen caps flood pings at
+1 per 30 s (pref `sigt_flood_s`, 30..300), stops a flood test after 2 h
+or on exit, holds wakelock `signal_test` while running, and with pref
+`sigt_log` (default on) logs pings sent with a GPS fix via
+`coverage_log`; `sigt_track` also starts a `gps_track` recording.
 `services.gps.start_db_backup()` (boot) writes `/sd/gps/nav.dbd` back
 into the u-blox M10 (`ez.gps.restore_database`) and re-saves it every
 10 min while there is a fix (`dump_database` / `database_state` /
@@ -2911,6 +2921,34 @@ fixed records. All multi-byte integers are little-endian.
 of `lua/services/gps_track.lua`. Bump the magic suffix (e.g.
 `EZTRK2`) in lockstep with any wire-format change so older firmware
 loading a newer file fails fast on the magic check.
+
+### Coverage logs (`/sd/coverage/*.csv`)
+
+Written by `lua/services/coverage_log.lua` for the Signal test screen
+(Log coverage) and the Coverage walk; drawn by the Map (Alt+M ->
+"Coverage log...", live dots from `coverage_log.live_points()`). Host
+test: `tools/tests/coverage_log.lua`.
+
+- Path: `/sd/coverage/<start_unix>-<slug>.csv`, slug = target name
+  reduced to `[A-Za-z0-9_-]`, max 24 chars; `boot<millis>-<slug>.csv`
+  when the clock is unset.
+- ASCII, append-only, `\n` line ends, one header row:
+  `time,target,target_name,mode,ok,lat,lon,fix_age,sats,rssi,snr,hops,path,up_rssi,up_snr,up_hops,up_path,rtt_ms`.
+- `time` unix s at send (0 = clock unset); `target` first 8 hex of the
+  pubkey; `target_name` printable ASCII, commas replaced; `mode`
+  `direct|dm|flood`; `ok` 1 reply / 0 lost (timeout 10 s direct, 45 s
+  dm, 60 s flood); `lat,lon` degrees (`%.6f`); `fix_age` ms; `rssi,snr,
+  hops,path` how the reply arrived; `up_*` how the target heard the
+  probe (empty when not reported); `rtt_ms`. Paths are hop hashes as
+  upper-case hex per hop joined with `.` (`util/hop_path.lua`). Empty
+  field = unknown.
+- Rows are written when a probe resolves, so they are not strictly in
+  send order. The signal test logs only probes sent with a fix; the walk
+  logs every probe after its first fix.
+- Readers map columns by header name; the first walk header
+  (`time,mode,ok,lat,lon,fix_age,sats,rssi,snr,hops,up_rssi,up_snr,up_hops,rtt_ms`,
+  files named `<YYYYmmdd-HHMMSS>.csv`) still loads. Add columns at the
+  end and keep names stable.
 
 ## Home node (Heltec V3, issue #185)
 
