@@ -3620,12 +3620,13 @@ def _pct(v, p):
 
 
 def signal_step(days):
-    """Bucket size of the received-signal charts: 5 minutes up to a day,
-    then hourly up to 30 days, then daily."""
+    """Bucket size of the received-signal charts: 5 minutes up to a day
+    (homes_signal falls back to hourly when that is too sparse), then
+    hourly up to 30 days, then daily."""
     return 300 if days <= 1 else 3600 if days <= 30 else 86400
 
 
-def homes_signal(store, names, days, now):
+def homes_signal(store, names, days, now, step=None):
     """Received SNR / RSSI of packets each home node heard directly (no
     hops, not bridged over the LAN), and RSSI margin over the noise floor.
 
@@ -3634,8 +3635,18 @@ def homes_signal(store, names, days, now):
     p10 / median / p90 and the sample count `n`; buckets without samples
     are None. Margin uses the noise_avg the same home node reported for
     the same bucket (home_stats for 5-minute buckets, home_hourly
-    otherwise), so a bucket without a noise reading has no margin."""
-    step = signal_step(days)
+    otherwise), so a bucket without a noise reading has no margin.
+
+    5-minute buckets are used only when at least half of the non-empty
+    ones reach SIGNAL_MIN_N samples; otherwise the day is drawn hourly."""
+    if step is None:
+        step = signal_step(days)
+        if step == 300:
+            fine = homes_signal(store, names, days, now, 300)
+            got = [v["n"] for h in fine["per_home"].values() for v in h["rssi"] + h["snr"] if v]
+            if got and 2 * sum(n >= SIGNAL_MIN_N for n in got) >= len(got):
+                return fine
+            step = 3600
     b0 = (now - days * 86400) // step * step
     starts = list(range(b0, now // step * step + step, step))
     bi = {b: i for i, b in enumerate(starts)}

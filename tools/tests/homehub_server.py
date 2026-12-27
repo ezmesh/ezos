@@ -1605,8 +1605,7 @@ class ChangeReportTest(unittest.TestCase):
         self.obs("home-a", "dd" * 32, b + 300, -85)
         self.obs("home-b", "aa" * 32, b, -50)
         self.stats("home-a", b - 60 - 300, b - 60 + 300, -110)
-        sg = homehub.homes_signal(self.st, ["home-a", "home-b"], 1, now)
-        self.assertEqual(sg["step"], 300)
+        sg = homehub.homes_signal(self.st, ["home-a", "home-b"], 1, now, 300)
         x = sg["x"].index((b // 300 + 1) * 300)
         a = sg["per_home"]["home-a"]
         self.assertEqual(a["rssi"][x], {"p10": -96.0, "med": -80.0, "p90": -64.0, "n": 5})
@@ -1621,6 +1620,9 @@ class ChangeReportTest(unittest.TestCase):
         # Home filter: only the selected home node is returned.
         sg = homehub.homes_combined(self.st, self.cfg, 1, now=now, homes=["home-b"])["signal"]
         self.assertEqual(list(sg["per_home"]), ["home-b"])
+        # Most 5-minute buckets below SIGNAL_MIN_N: the day is drawn hourly.
+        self.assertEqual(homehub.homes_signal(self.st, ["home-a", "home-b"], 1, now)["step"], 3600)
+        self.assertEqual(homehub.homes_signal(self.st, ["home-a"], 1, now)["step"], 300)
         # Hourly buckets beyond a day.
         self.assertEqual(homehub.homes_signal(self.st, ["home-a"], 3, now)["step"], 3600)
 
