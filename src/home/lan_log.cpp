@@ -62,6 +62,9 @@ uint32_t g_floods[3] = {};
 constexpr size_t kTrafficParts = 8;
 hometraffic::Table<kTrafficParts * lanapi::kTrafficRows> g_traffic;
 uint32_t g_trafficEvents = 0, g_trafficDeferred = 0;
+// ANON_REQ per (sender key prefix, dest hash); 4 parts of kAnonRows max.
+constexpr size_t kAnonParts = 4;
+hometraffic::AnonTable<kAnonParts * lanapi::kAnonRows> g_anon;
 
 // Worker hand-off. The loop task fills Job and starts the task; the task
 // only touches its Job and sets g_done / g_okNew / g_errNew last.
@@ -301,6 +304,35 @@ void pushTraffic(const lanapi::StatsObs& o, uint32_t ts) {
         g_trafficEvents++;
     }
     g_traffic.clear();
+    size_t arows = g_anon.size();
+    uint8_t aparts = (uint8_t)((arows + lanapi::kAnonRows - 1) / lanapi::kAnonRows);
+    for (uint8_t part = 0; part < aparts; part++) {
+        if (g_ring.pending() >= kNodeDeferAt) {
+            g_ring.skip();
+            g_trafficDeferred++;
+            continue;
+        }
+        lanapi::Event e;
+        e.type = lanapi::EventType::kAnon;
+        lanapi::AnonObs& t = e.anon;
+        t.durS = o.durS;
+        t.upS = o.upS;
+        t.part = part;
+        t.parts = aparts;
+        t.overflow = g_anon.overflow() > 0xFFFF ? 0xFFFF : (uint16_t)g_anon.overflow();
+        t.n = 0;
+        for (size_t i = part * lanapi::kAnonRows; i < arows && t.n < lanapi::kAnonRows; i++) {
+            const hometraffic::AnonRow& r = g_anon.at(i);
+            memcpy(t.pub[t.n], r.pub, 8);
+            t.dest[t.n] = r.dest;
+            t.count[t.n] = r.n;
+            t.n++;
+        }
+        e.ts = ts;
+        g_ring.push(e);
+        g_trafficEvents++;
+    }
+    g_anon.clear();
 }
 
 // Closes the interval when it is due. Runs whether or not stats are
@@ -313,6 +345,7 @@ void statsTick() {
         g_agg.start(now, counters());
         g_mesh->getRadio()->monitor.takeNoise();
         g_traffic.clear();
+        g_anon.clear();
         return;
     }
     if (!g_agg.due(now)) return;
@@ -323,7 +356,7 @@ void statsTick() {
     n.sum = na.sum;
     n.n = na.n;
     lanapi::StatsObs o = g_agg.close(now, counters(), n, ESP.getFreeHeap(), ESP.getMinFreeHeap(), now / 1000);
-    if (!active() || !g_stats) { g_traffic.clear(); return; }
+    if (!active() || !g_stats) { g_traffic.clear(); g_anon.clear(); return; }
     lanapi::Event e;
     e.type = lanapi::EventType::kStats;
     e.stats = o;
@@ -471,6 +504,7 @@ void noteFirstSeen(const MeshPacket& packet, bool fromLan) {
     tp.payload = packet.payload;
     tp.payloadLen = packet.payloadLen;
     g_traffic.note(tp);
+    g_anon.note(tp);
     if (!scopetag::isFlood(route)) return;
     lanapi::Event e;
     scopetag::Kind k = tag(e, route, packet.transportCodes[0], packet.getPayloadType(), packet.payload,

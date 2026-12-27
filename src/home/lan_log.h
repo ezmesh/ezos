@@ -49,7 +49,8 @@
 // origin (traffic_proto.h). The counts go out as kTraffic events when
 // the stats interval closes (at most 8 per interval, 24 rows each),
 // deferred like node events while the ring is backed up. Header fields
-// only, nothing decrypted.
+// only, nothing decrypted. ANON_REQ (logins) is also counted per sender
+// key prefix (8 bytes, sent in clear) and dest hash, as kAnon events.
 //
 // Region scope (scope_tag.h): node, channel and DM events carry the
 // packet's route, transport code and the region it matches; stats events
