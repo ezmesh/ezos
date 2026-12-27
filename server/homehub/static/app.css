@@ -212,3 +212,18 @@ button.link.acc { color: var(--accent); }
 /* Transmissions of a folded re-send (app.js copiesList). */
 .copies { margin-top: 4px; }
 .copies > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* Changes section on the Homes tab (app.js changesPanel / changeReport). */
+.chg-form .chg-text { flex: 1 1 240px; min-width: 0; }
+.chg-form select, .chg-form input[type=datetime-local] { max-width: 100%; }
+.grid-t tr.chg-cur td { color: var(--accent); }
+.chg-desc { overflow-wrap: anywhere; }
+.chg-act { white-space: nowrap; }
+.chg-report { padding: 8px 10px; }
+/* Wide report tables scroll inside the panel instead of widening the page. */
+#hs-changes { contain: inline-size; }
+.chg-report details summary { cursor: pointer; }
+button.link.red { color: var(--red); }
+@media (max-width: 760px) {
+  /* Four report columns fit a phone at the small size. */
+  #hs-changes .grid-t, #hs-changes .kv { font-size: var(--fs-s); line-height: 16px; }
+}

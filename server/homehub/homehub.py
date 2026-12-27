@@ -727,8 +727,16 @@ CREATE TABLE IF NOT EXISTS coverage_points (
     up_rssi REAL, up_snr REAL, up_hops INTEGER, up_path TEXT, rtt_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS cp_log ON coverage_points (log);
+-- Antenna / placement changes the user recorded for a home node (schema
+-- 8); the Homes tab compares the data before and after each one.
+CREATE TABLE IF NOT EXISTS changes (
+    id INTEGER PRIMARY KEY,
+    home TEXT NOT NULL, t INTEGER NOT NULL, text TEXT NOT NULL,
+    created INTEGER NOT NULL, updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS changes_home_t ON changes (home, t);
 """
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Traffic attribution kinds (src/home/traffic_proto.h).
 TK_SRC, TK_CHAN, TK_ENTRY, TK_RELAY, TK_LAST, TK_ZERO, TK_ADV = 1, 2, 3, 4, 5, 6, 7
@@ -3589,6 +3597,164 @@ def homes_combined(store, cfg, days, now=None, homes=None):
     }
 
 
+# ---------------------------------------------------------------------------
+# Antenna / placement change reports
+
+CHANGE_WINDOWS = (6, 24, 72, 168)       # hours before and after a change
+CHANGE_TEXT_MAX = 200
+# Below these the report says "low confidence": paired directly-heard
+# nodes, and observations per window on the changed home node.
+CHANGE_MIN_PAIRS = 5
+CHANGE_MIN_OBS = 20
+
+
+def validate_change(cfg, j, now=None):
+    """{home, t, text} from a create / edit request; raises ValueError."""
+    if not isinstance(j, dict):
+        raise ValueError("bad json")
+    home = j.get("home")
+    if home not in cfg.nodes:
+        raise ValueError("unknown home node")
+    text = j.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("describe the change")
+    text = "".join(ch for ch in text.strip() if ch >= " ")[:CHANGE_TEXT_MAX]
+    t = j.get("t")
+    if isinstance(t, bool) or not isinstance(t, (int, float)):
+        raise ValueError("bad time")
+    t = int(t)
+    if t < CLOCK_SET or t > int(now or time.time()) + 86400:
+        raise ValueError("time out of range")
+    return {"home": home, "t": t, "text": text}
+
+
+def list_changes(store, homes=None):
+    w, wa = homes_sql("home", homes)
+    return store.q("SELECT id, home, t, text, created, updated FROM changes WHERE 1=1" + w + " ORDER BY t DESC", wa)
+
+
+def _direct_signal(store, observer, t0, t1):
+    """{key: ([rssi], [snr])} of the mesh nodes `observer` heard directly
+    (0 hops, not over the LAN link) with t0 <= received < t1."""
+    out = {}
+    for r in store.q("SELECT key, rssi, snr FROM node_obs WHERE observer=? AND received>=? AND received<?"
+                     " AND hops=0 AND COALESCE(via_lan,0)=0 AND rssi IS NOT NULL", (observer, t0, t1)):
+        a = out.setdefault(r["key"], ([], []))
+        a[0].append(r["rssi"])
+        if r["snr"] is not None:
+            a[1].append(r["snr"])
+    return out
+
+
+def _paired(before, after):
+    """Per-node median RSSI / SNR in both windows for the nodes heard in
+    both, and the medians of the per-node deltas (after - before)."""
+    rows = []
+    for k in sorted(set(before) & set(after)):
+        b, a = before[k], after[k]
+        r = {"key": k, "n_before": len(b[0]), "n_after": len(a[0]),
+             "rssi_before": _median(b[0]), "rssi_after": _median(a[0]),
+             "snr_before": _median(b[1]), "snr_after": _median(a[1])}
+        r["rssi_delta"] = round(r["rssi_after"] - r["rssi_before"], 1)
+        r["snr_delta"] = (round(r["snr_after"] - r["snr_before"], 2)
+                          if r["snr_before"] is not None and r["snr_after"] is not None else None)
+        rows.append(r)
+    sd = [r["snr_delta"] for r in rows if r["snr_delta"] is not None]
+    return rows, {"pairs": len(rows), "rssi_delta": _median([r["rssi_delta"] for r in rows]),
+                  "snr_delta": _median(sd)}
+
+
+def _window_stats(store, home, t0, t1):
+    """Noise floor median, reporting hours and packet counts of `home`
+    over [t0, t1): raw 5-minute rows, hourly rollups when those are gone."""
+    rows = store.q("SELECT dur, rx, noise_avg, noise_n FROM home_stats WHERE node=? AND t>? AND t<=?",
+                   (home, t0, t1))
+    if rows:
+        noise = [r["noise_avg"] for r in rows if r["noise_n"] and r["noise_avg"] is not None]
+    else:
+        rows = store.q("SELECT dur, rx, CASE WHEN noise_n > 0 THEN noise_sum / noise_n END noise_avg, noise_n"
+                       " FROM home_hourly WHERE node=? AND hour>=? AND hour+3600<=?", (home, t0, t1))
+        noise = [r["noise_avg"] for r in rows if r["noise_avg"] is not None]
+    hours = sum(r["dur"] or 0 for r in rows) / 3600.0
+    rx = sum(r["rx"] or 0 for r in rows)
+    # traffic_hourly is hourly: whole hours that start inside the window.
+    uniq = store.q("SELECT COALESCE(SUM(n),0) n FROM traffic_hourly WHERE node=? AND hour>=? AND hour<?",
+                   (home, -(-t0 // 3600) * 3600, t1))[0]["n"]
+    med = _median(noise)
+    return {"hours": round(hours, 1), "noise": round(med, 1) if med is not None else None,
+            "noise_samples": len(noise), "rx": rx,
+            "rx_per_h": round(rx / hours, 1) if hours else None,
+            "unique": uniq, "unique_per_h": round(uniq / hours, 1) if hours and uniq else None}
+
+
+def _delta(a, b, nd=1):
+    return round(b - a, nd) if a is not None and b is not None else None
+
+
+def change_report(store, cfg, change, hours, now=None):
+    """Before / after comparison for one recorded change: `hours` before
+    the change against up to `hours` after it (shorter while the after
+    window is still filling). Signal is compared per mesh node heard
+    directly in both windows, so a different mix of traffic does not
+    skew it; the other home nodes measure the same nodes over the same
+    windows as a control for the mesh itself getting louder or quieter."""
+    now = int(now or time.time())
+    home, t = change["home"], change["t"]
+    W = hours * 3600
+    b0, b1, a0 = t - W, t, t
+    a1 = min(t + W, now)
+    collected = max(0, a1 - a0)
+    names = {r["key"]: r["name"] for r in store.q("SELECT key, name FROM mesh_nodes")}
+
+    before, after = _direct_signal(store, home, b0, b1), _direct_signal(store, home, a0, a1)
+    rows, summ = _paired(before, after)
+    for r in rows:
+        r["name"] = names.get(r["key"])
+    obs_b = sum(len(v[0]) for v in before.values())
+    obs_a = sum(len(v[0]) for v in after.values())
+
+    controls, ctrl_rows = [], []
+    for o in cfg.nodes:
+        if o == home:
+            continue
+        crows, cs = _paired(_direct_signal(store, o, b0, b1), _direct_signal(store, o, a0, a1))
+        ctrl_rows += crows
+        controls.append(dict(cs, home=o))
+    ctrl = {"pairs": len(ctrl_rows), "rssi_delta": _median([r["rssi_delta"] for r in ctrl_rows]),
+            "snr_delta": _median([r["snr_delta"] for r in ctrl_rows if r["snr_delta"] is not None]),
+            "homes": controls}
+    rel = {"rssi_delta": _delta(ctrl["rssi_delta"], summ["rssi_delta"]),
+           "snr_delta": _delta(ctrl["snr_delta"], summ["snr_delta"], 2)}
+
+    sb, sa = _window_stats(store, home, b0, b1), _window_stats(store, home, a0, a1)
+    kb, ka = set(before), set(after)
+    lst = lambda ks: sorted(({"key": k, "name": names.get(k)} for k in ks), key=lambda x: (x["name"] or "~", x["key"]))
+
+    notes = []
+    if collected < W:
+        notes.append("still collecting: %.0f h of %d h after the change" % (collected / 3600.0, hours))
+    if summ["pairs"] < CHANGE_MIN_PAIRS:
+        notes.append("only %d node%s heard directly in both windows" % (summ["pairs"], "" if summ["pairs"] == 1 else "s"))
+    if min(obs_b, obs_a) < CHANGE_MIN_OBS:
+        notes.append("few direct observations (%d before, %d after)" % (obs_b, obs_a))
+    if not ctrl["pairs"]:
+        notes.append("no control: no other home node heard the same nodes in both windows")
+    return {
+        "change": change, "hours": hours, "now": now,
+        "before": {"t0": b0, "t1": b1}, "after": {"t0": a0, "t1": a1},
+        "collected_h": round(collected / 3600.0, 1), "complete": collected >= W,
+        "noise": {"before": sb["noise"], "after": sa["noise"], "delta": _delta(sb["noise"], sa["noise"]),
+                  "samples_before": sb["noise_samples"], "samples_after": sa["noise_samples"]},
+        "signal": dict(summ, nodes=rows, obs_before=obs_b, obs_after=obs_a),
+        "control": ctrl, "relative": rel,
+        "direct": {"before": len(kb), "after": len(ka), "gained": lst(ka - kb), "lost": lst(kb - ka)},
+        "packets": {"before": sb, "after": sa},
+        "confidence": "low" if notes and (summ["pairs"] < CHANGE_MIN_PAIRS or min(obs_b, obs_a) < CHANGE_MIN_OBS)
+                      else "ok",
+        "notes": notes,
+    }
+
+
 # A home node counts as online when the hub heard from it (log POST,
 # stats event or a successful status poll) within this many seconds.
 ONLINE_SECS = 15 * 60
@@ -3739,6 +3905,8 @@ def make_handler(hub):
                 if not n:
                     return self.send(404, {"error": "no such log"})
                 return self.send(200, {"ok": True})
+            if p in ("/api/changes/save", "/api/changes/delete"):
+                return self.change_edit(p.endswith("/delete"), raw)
             if p in ("/api/alerts/settings", "/api/alerts/test"):
                 try:
                     j = json.loads(raw or b"{}")
@@ -3769,6 +3937,32 @@ def make_handler(hub):
                     return self.send(200, {"count": n, "senders": senders})
                 return self.spam_edit(p.endswith("/add"), kind, rule)
             return self.send(404, {"error": "not found"})
+
+        def change_edit(self, delete, raw):
+            try:
+                j = json.loads(raw or b"{}")
+            except ValueError:
+                return self.send(400, {"error": "bad json"})
+            cid = j.get("id") if isinstance(j, dict) else None
+            if cid is not None and (isinstance(cid, bool) or not isinstance(cid, int)):
+                return self.send(400, {"error": "bad id"})
+            now = int(time.time())
+            if delete:
+                with store.lock:
+                    n = store.db.execute("DELETE FROM changes WHERE id=?", (cid,)).rowcount
+                return self.send(200 if n else 404, {"ok": True} if n else {"error": "no such change"})
+            try:
+                c = validate_change(cfg, j, now)
+            except ValueError as e:
+                return self.send(400, {"error": str(e)})
+            with store.lock:
+                if cid is None:
+                    cid = store.db.execute("INSERT INTO changes (home,t,text,created,updated) VALUES (?,?,?,?,?)",
+                                           (c["home"], c["t"], c["text"], now, now)).lastrowid
+                elif not store.db.execute("UPDATE changes SET home=?, t=?, text=?, updated=? WHERE id=?",
+                                          (c["home"], c["t"], c["text"], now, cid)).rowcount:
+                    return self.send(404, {"error": "no such change"})
+            return self.send(200, dict(c, id=cid))
 
         def spam_list(self):
             return {"rules": store.spam_rules(cfg, "name") + store.spam_rules(cfg, "text"), "max": SPAM_RULES_MAX}
@@ -4001,6 +4195,17 @@ def make_handler(hub):
                 if days not in HOMES_WINDOWS:
                     days = 3
                 return self.send(200, homes_combined(store, cfg, days, homes=H))
+            if p == "/api/changes":
+                return self.send(200, {"changes": list_changes(store, H), "windows": CHANGE_WINDOWS})
+            if p == "/api/changes/report":
+                rows = store.q("SELECT id, home, t, text, created, updated FROM changes WHERE id=?",
+                               (int(one("id", "0")),))
+                if not rows:
+                    return self.send(404, {"error": "no such change"})
+                hours = int(one("hours", "24"))
+                if hours not in CHANGE_WINDOWS:
+                    hours = 24
+                return self.send(200, change_report(store, cfg, rows[0], hours))
             if p == "/api/nodes":
                 stats = {r["node"]: r for r in store.q("SELECT * FROM node_stats")}
                 res = (hub.poller.results if hub.poller else {})
