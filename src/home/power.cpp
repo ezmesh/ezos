@@ -63,6 +63,8 @@ constexpr uint32_t kLoopWaitMs = 10;
 constexpr uint32_t kIdleWaitMs = 100;
 // Stay awake this long after UART input, so a typed session works.
 constexpr uint32_t kUartHoldMs = 30000;
+// ... and this long after the RX line alone woke the chip.
+constexpr uint32_t kUartProbeMs = 500;
 constexpr uint32_t kSampleMs = 10000;
 // No light sleep this long after boot.
 constexpr uint32_t kBootAwakeMs = 60000;
@@ -81,6 +83,9 @@ esp_pm_lock_handle_t g_awakeLock = nullptr;
 volatile bool g_armed = false;
 volatile uint32_t g_uartSeenMs = 0;
 volatile bool g_uartSeen = false;
+volatile uint32_t g_uartRxEvents = 0;   // Serial.onReceive calls
+uint32_t g_uartProbeMs = 0;
+bool g_uartProbe = false;
 // UART RX idles high. A line that stays low is not serial data: the
 // CP2102 is unpowered (node fed through the battery connector or the 5V
 // pin) and pulls it down. After kUartDeadMs of that the pin is left out
@@ -93,11 +98,12 @@ bool g_uartDead = false;
 struct Counters {
     uint32_t passes = 0;
     uint32_t sleepWaits = 0;      // waits with light sleep allowed
+    uint32_t uartWakes = 0;       // wakes attributed to the UART RX line
     // Why a wait stayed awake although sleep is on.
     uint32_t blockBusy = 0, blockUart = 0, blockKeepalive = 0, blockOta = 0, blockPin = 0,
              blockWifi = 0;
 };
-volatile uint32_t g_lightSleeps = 0, g_wakeGpio = 0, g_wakeTimer = 0, g_wakeOther = 0;
+volatile uint32_t g_lightSleeps = 0, g_wakeGpio = 0, g_wakeTimer = 0, g_wakeWifi = 0, g_wakeOther = 0;
 // Microseconds asleep, 32-bit so the loop task reads it in one piece; it
 // wraps after 71 minutes, which the window subtraction absorbs.
 volatile uint32_t g_sleptUs = 0;
@@ -214,6 +220,8 @@ esp_err_t onSleepExit(int64_t sleptUs, void*) {
     if (causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) {
         g_wakeGpio = g_wakeGpio + 1;
         if (g_loopTask) xTaskNotifyGive(g_loopTask);
+    } else if (causes & BIT(ESP_SLEEP_WAKEUP_WIFI)) {
+        g_wakeWifi = g_wakeWifi + 1;     // the modem woke the chip (beacon, traffic)
     } else if (causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) {
         g_wakeTimer = g_wakeTimer + 1;
     } else {
@@ -284,9 +292,16 @@ void sleepWait(uint32_t ms) {
     gpio_intr_enable((gpio_num_t)kPinPrg);
     // An edge that fell while the interrupt was off is latched here.
     if (g_radio) g_radio->recheckIrqPin();
-    // A GPIO wake with neither DIO1 nor PRG active was the UART RX line:
-    // the bytes that woke the chip are lost, keep awake for the rest.
-    if (uartWake && g_wakeGpio != gpioBefore && !radioHigh && !prgLow) noteUartInput();
+    // A GPIO wake with neither DIO1 nor PRG active was the UART RX line.
+    // The bytes that woke the chip are lost; stay awake briefly so the
+    // rest of the line is received, which then starts the long hold
+    // (noteUartInput). A lone glitch on an undriven RX line (USB bridge
+    // powered but without a host) costs only this short probe.
+    if (uartWake && g_wakeGpio != gpioBefore && !radioHigh && !prgLow) {
+        g_uartProbeMs = millis();
+        g_uartProbe = true;
+        g_c.uartWakes++;
+    }
 }
 
 // Whether this wait may light-sleep; counts the reason when it may not.
@@ -294,6 +309,7 @@ bool sleepAllowed(bool busy) {
     if (!g_sleep || !g_pmOk || !g_awakeLock) return false;
     if (busy || (g_radio && g_radio->isTransmitting())) { g_c.blockBusy++; return false; }
     if (g_uartSeen && millis() - g_uartSeenMs < kUartHoldMs) { g_c.blockUart++; return false; }
+    if (g_uartProbe && millis() - g_uartProbeMs < kUartProbeMs) { g_c.blockUart++; return false; }
     if (keepalive::holdingAwake()) { g_c.blockKeepalive++; return false; }
     // Joining WiFi (boot, AP restart) runs awake: scans and the handshake
     // are not worth sleeping through, and if sleeping ever cost the node
@@ -409,6 +425,7 @@ void IRAM_ATTR wakeFromIsr() {
 }
 
 void noteUartInput() {
+    g_uartRxEvents = g_uartRxEvents + 1;
     g_uartSeenMs = millis();
     g_uartSeen = true;
     wake();
@@ -449,20 +466,21 @@ String statsText() {
     if (WiFi.getMode() != WIFI_MODE_NULL && esp_wifi_get_ps(&ps) == ESP_OK) {
         psNow = ps == WIFI_PS_NONE ? "none" : ps == WIFI_PS_MAX_MODEM ? "max" : "min";
     }
-    char buf[448];
+    char buf[520];
     snprintf(buf, sizeof(buf),
              "%s pm=%s psnow=%s wifirssi=%d passes=%.0f/s lsleeps=%.1f/s"
-             " wake=gpio:%lu,timer:%lu,other:%lu"
-             " block=busy:%lu,uart:%lu,ka:%lu,ota:%lu,pin:%lu,wifi:%lu sleepwaits=%lu uartrx=%s",
+             " wake=gpio:%lu,timer:%lu,wifi:%lu,other:%lu"
+             " block=busy:%lu,uart:%lu,ka:%lu,ota:%lu,pin:%lu,wifi:%lu sleepwaits=%lu uartrx=%s uart=wakes:%lu,rx:%lu",
              statusFragment().c_str(), g_pmOk ? "ok" : "fail", psNow,
              WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0,
              (double)g_win.passesPerS, (double)g_win.sleepsPerS,
-             (unsigned long)g_wakeGpio, (unsigned long)g_wakeTimer, (unsigned long)g_wakeOther,
+             (unsigned long)g_wakeGpio, (unsigned long)g_wakeTimer, (unsigned long)g_wakeWifi,
+             (unsigned long)g_wakeOther,
              (unsigned long)g_c.blockBusy, (unsigned long)g_c.blockUart,
              (unsigned long)g_c.blockKeepalive, (unsigned long)g_c.blockOta,
              (unsigned long)g_c.blockPin, (unsigned long)g_c.blockWifi,
              (unsigned long)g_c.sleepWaits,
-             g_uartDead ? "low" : "ok");
+             g_uartDead ? "low" : "ok", (unsigned long)g_c.uartWakes, (unsigned long)g_uartRxEvents);
     return String(buf);
 }
 

@@ -3200,7 +3200,10 @@ the edge type and calls `Radio::recheckIrqPin()`; a packet therefore
 ends the wait at once whether the chip sleeps or not. WiFi stays
 associated (modem sleep wakes the chip for beacons). The UART clock
 stops while asleep: the RX line wakes the chip but the first bytes of
-that line are lost, hence the 30 s hold; `Serial.flush()` runs before
+that line are lost. A wake by the RX line alone holds the node awake for
+0.5 s; bytes that then arrive start the 30 s hold (so a glitch on an
+undriven RX line costs little; `power stats` counts both as
+`uart=wakes:n,rx:n`); `Serial.flush()` runs before
 each sleep. An RX line that stays low for 2 s (unpowered CP2102) is
 dropped from the wake pins. `power wifips min|max` (NVS `wifi_ps`,
 default min) selects WiFi modem sleep; max wakes every 3rd beacon and
