@@ -23,6 +23,8 @@
 
 #include <Arduino.h>
 
+#include "status_proto.h"
+
 namespace homeota {
 
 enum class State : uint8_t {
@@ -47,6 +49,12 @@ bool startCheck(const String& channel, String& why);
 bool startUpdate(const String& channel, bool force, String& why);
 
 State state();
+// Last install attempt (GET /status "ota") and its uptime in seconds
+// ("ota_at", -1 = none). An update reboot reports ok or rolled_back at 0.
+homestatus::OtaResult lastResult();
+int32_t lastResultAt();
+// esp_reset_reason() as a status_proto.h name; "ota" after an update reboot.
+const char* resetReason();
 const char* stateName(State s);
 // Download progress 0..100, meaningful while kDownloading.
 int progress();

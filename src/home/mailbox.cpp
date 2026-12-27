@@ -276,7 +276,7 @@ void onPacket(const uint8_t* raw, size_t len, const MeshPacket& pkt, bool fromLa
     }
     if (!g_ready || !ownerAway()) return;
     if (!ezmbox::wantsPacket(o[0], g_contacts, type, pkt.payload, pkt.payloadLen)) return;
-    storeRaw(raw, len, nowUnix(), true);
+    if (storeRaw(raw, len, nowUnix(), true)) lanlog::logMailbox(g_store.count());
 }
 
 bool handleCommand(const String& cmd, const char* args, bool fromOwner, bool fromPrimary,

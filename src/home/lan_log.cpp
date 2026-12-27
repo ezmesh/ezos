@@ -497,6 +497,16 @@ void logDm(const char* to, const NodeInfo& from, const uint8_t* text, size_t len
     push(e, in);
 }
 
+void logMailbox(size_t n) {
+    if (!active()) return;
+    lanapi::Event e;
+    e.type = lanapi::EventType::kMbox;
+    e.mbox.n = (uint32_t)n;
+    time_t t = time(nullptr);
+    e.ts = t > 1577836800 ? (uint32_t)t : 0;  // 0 until NTP has set the clock
+    g_ring.push(e);
+}
+
 void noteFirstSeen(const MeshPacket& packet, bool fromLan) {
     if (fromLan || !active() || !g_stats) return;
     uint8_t route = packet.getRouteType();
