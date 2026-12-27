@@ -44,6 +44,7 @@ import argparse
 import bisect
 import collections
 import configparser
+import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -547,6 +548,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS ev_chan ON events (channel, rowid);
 CREATE INDEX IF NOT EXISTS ev_dm ON events (ident, peer_key, rowid);
 CREATE INDEX IF NOT EXISTS ev_recv ON events (received);
+-- Re-send folding in /api/messages reads a channel's rows by time.
+CREATE INDEX IF NOT EXISTS ev_chan_recv ON events (channel, received);
 CREATE TABLE IF NOT EXISTS sightings (
     ev INTEGER NOT NULL REFERENCES events(rowid) ON DELETE CASCADE,
     node TEXT NOT NULL,
@@ -1089,6 +1092,12 @@ class Store:
         except Exception:
             c.execute("ROLLBACK")
             raise
+
+    def version(self):
+        """Changes on the connection so far (inserts, updates, deletes).
+        Every write goes through self.db, so an unchanged value means
+        nothing was written."""
+        return self.db.total_changes
 
     def q(self, sql, args=()):
         with self.lock:
@@ -2642,6 +2651,73 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
         ".css": "text/css; charset=utf-8", ".json": "application/json", ".woff2": "font/woff2",
         ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}
 
+# Responses at least this long go out gzip-compressed to clients that
+# accept it. JSON from the stats endpoints shrinks about tenfold, which
+# is most of the load time on a phone.
+GZIP_MIN = 1024
+GZIP_TYPES = ("application/json", "text/", "image/svg+xml")
+
+
+def gzip_body(body):
+    """gzip at level 5: close to level 9 on JSON at a fraction of the
+    CPU time on a Raspberry Pi. mtime=0 keeps the bytes (and so the ETag
+    of a cached copy) stable."""
+    return gzip.compress(body, compresslevel=5, mtime=0)
+
+
+def body_etag(body):
+    return '"%s"' % hashlib.sha1(body).hexdigest()[:20]
+
+
+class ResponseCache:
+    """Recent bodies of the read-heavy UI endpoints, keyed by path and
+    query. An entry is reused while the database has seen no write since
+    it was made (`version`, sqlite total_changes) and it is younger than
+    max_age, or, for `ttl` endpoints, for ttl seconds whatever was
+    written: those serve rollups that move every few minutes. The UI
+    refreshes every 15 s, so most refreshes are answered from here and,
+    with the ETag, as a bodiless 304."""
+
+    def __init__(self, size=64):
+        self.size = size
+        self.lock = threading.Lock()
+        self.items = collections.OrderedDict()
+
+    def get(self, key, version, max_age, ttl=0):
+        with self.lock:
+            e = self.items.get(key)
+            if not e:
+                return None
+            age = time.monotonic() - e["t"]
+            if age < ttl or (e["v"] == version and age < max_age):
+                self.items.move_to_end(key)
+                return e
+            del self.items[key]
+            return None
+
+    def put(self, key, version, body):
+        e = {"v": version, "t": time.monotonic(), "body": body, "etag": body_etag(body), "gz": None}
+        with self.lock:
+            self.items[key] = e
+            self.items.move_to_end(key)
+            while len(self.items) > self.size:
+                self.items.popitem(last=False)
+        return e
+
+    def clear(self):
+        with self.lock:
+            self.items.clear()
+
+
+# GET endpoints answered from ResponseCache: path -> ttl seconds (0 =
+# only while nothing was written). Session-specific (/api/me) and live
+# poller data (/api/homes, /api/nodes, /api/alerts) are not cached.
+CACHED_GETS = {"/api/channels": 0, "/api/dms": 0, "/api/messages": 0, "/api/mesh": 0,
+               "/api/mesh/node": 0, "/api/spam_names": 0, "/api/changes": 0,
+               "/api/homes/stats": 30, "/api/stats": 30, "/api/stats/traffic": 30,
+               "/api/mesh/overlap": 30, "/api/stats/node": 30}
+CACHE_MAX_AGE = 60
+
 
 # ---------------------------------------------------------------------------
 # Discord alerts
@@ -3348,6 +3424,7 @@ class Hub:
             raise SystemExit("UI password file missing: %s (run: homehub.py init)" % cfg.ui_password_file)
         self.pw_salt, self.pw_hash = hash_password(pw)
         self.alerter = Alerter(cfg, store, poller)
+        self.rcache = ResponseCache()
 
     def check_password(self, pw):
         return hmac.compare_digest(hash_password(pw, self.pw_salt)[1], self.pw_hash)
@@ -3875,6 +3952,8 @@ def alert_subject_home(subject, names):
 
 def make_handler(hub):
     cfg, store = hub.cfg, hub.store
+    static_cache = {}
+    rcache = hub.rcache
 
     class H(BaseHTTPRequestHandler):
         server_version = "homehub/" + VERSION
@@ -3885,15 +3964,35 @@ def make_handler(hub):
             sys.stderr.write("%s %s\n" % (self.client_address[0], fmt % args))
 
         # -- helpers
-        def send(self, code, body, ctype="application/json", headers=None):
+        def send(self, code, body, ctype="application/json", headers=None, etag=None, gz=None,
+                 cache="no-store"):
+            """etag: validator of a 200 body (made here when None); a
+            matching If-None-Match gets a bodiless 304. gz: the body
+            already compressed, if the caller keeps it. cache: the
+            Cache-Control value (static files are revalidated with the
+            ETag; API responses are never stored by the browser)."""
             if isinstance(body, (dict, list)):
                 body = json.dumps(body).encode()
             elif isinstance(body, str):
                 body = body.encode()
+            extra = {}
+            if code == 200 and self.command in ("GET", "HEAD"):
+                etag = etag or body_etag(body)
+                extra["ETag"] = etag
+                if etag in [t.strip() for t in self.headers.get("If-None-Match", "").split(",")]:
+                    code, body = 304, b""
+                elif len(body) >= GZIP_MIN and ctype.startswith(GZIP_TYPES):
+                    extra["Vary"] = "Accept-Encoding"
+                    if "gzip" in self.headers.get("Accept-Encoding", ""):
+                        body = gz if gz is not None else gzip_body(body)
+                        extra["Content-Encoding"] = "gzip"
             self.send_response(code)
-            self.send_header("Content-Type", ctype)
+            if code != 304:
+                self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            for k, v in extra.items():
+                self.send_header(k, v)
+            self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -3984,6 +4083,9 @@ def make_handler(hub):
                 return self.send(401, {"error": "login required"})
             if not hmac.compare_digest(self.headers.get("X-CSRF", ""), s["csrf"]):
                 return self.send(403, {"error": "bad csrf token"})
+            # A UI action may change what the ttl-cached endpoints show
+            # (hide rules, changes, alerts).
+            rcache.clear()
             raw = self.body(MAX_UI_BODY)
             if raw is None:
                 return
@@ -4095,9 +4197,18 @@ def make_handler(hub):
             ext = os.path.splitext(name)[1]
             if ext not in MIME or not os.path.isfile(path):
                 return self.send(404, {"error": "not found"})
-            with open(path, "rb") as f:
-                data = f.read()
-            self.send(200, data, MIME[ext])
+            st = os.stat(path)
+            key = (name, st.st_mtime_ns, st.st_size)
+            e = static_cache.get(name)
+            if not e or e["key"] != key:
+                with open(path, "rb") as f:
+                    data = f.read()
+                gz = gzip_body(data) if len(data) >= GZIP_MIN and MIME[ext].startswith(GZIP_TYPES) else None
+                e = static_cache[name] = {"key": key, "body": data, "etag": body_etag(data), "gz": gz}
+            # no-cache: the browser keeps the file but asks each time, so
+            # an upgrade is picked up on the next load (the answer is
+            # usually a bodiless 304).
+            self.send(200, e["body"], MIME[ext], etag=e["etag"], gz=e["gz"], cache="no-cache")
 
         def box(self, qs):
             fill = qs.get("f", ["S1"])[0]
@@ -4182,6 +4293,26 @@ def make_handler(hub):
 
         # -- UI API
         def api_get(self, p, qs, s):
+            ttl = CACHED_GETS.get(p)
+            if ttl is None:
+                return self.api_get_live(p, qs, s)
+            e = rcache.get(self.path, store.version(), CACHE_MAX_AGE, ttl)
+            if e is None:
+                out = {}
+                real = self.send
+                self.send = lambda code, body, *a, **k: out.update(code=code, body=body, a=a, k=k)
+                try:
+                    self.api_get_live(p, qs, s)
+                finally:
+                    del self.send
+                if out.get("code") != 200 or out.get("a") or out.get("k"):
+                    return real(out["code"], out["body"], *out["a"], **out["k"])
+                e = rcache.put(self.path, store.version(), json.dumps(out["body"]).encode())
+            if e["gz"] is None and len(e["body"]) >= GZIP_MIN:
+                e["gz"] = gzip_body(e["body"])
+            return self.send(200, e["body"], etag=e["etag"], gz=e["gz"])
+
+        def api_get_live(self, p, qs, s):
             def one(k, d=None):
                 return qs.get(k, [d])[0]
             # Global home node filter from the UI (?homes=a,b); None = all.

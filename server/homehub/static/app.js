@@ -86,15 +86,36 @@ function applyHomes(list) {
   renderList().then(renderMain);
 }
 
+// Last body and ETag per GET path. The server answers 304 when the body
+// would be the same, so a refresh with nothing new moves no data, and
+// S.apiChanges (bumped on every new body) tells the refresh loop that
+// there is nothing to redraw. API responses are no-store, so the browser
+// cache never holds them; this map lives only as long as the page.
+const API_CACHE = new Map();
+const API_CACHE_MAX = 40;
+S.apiChanges = 0;
 async function api(path, opts) {
   const o = Object.assign({ headers: {} }, opts || {});
   if (o.method !== "POST" && S.homes && path.startsWith("/api/"))
     path += (path.includes("?") ? "&" : "?") + "homes=" + encodeURIComponent(S.homes.join(","));
   if (o.method === "POST") { o.headers["X-CSRF"] = S.csrf; o.headers["Content-Type"] = "application/json"; }
+  const get = o.method !== "POST" && path.startsWith("/api/");
+  const old = get ? API_CACHE.get(path) : null;
+  if (old) o.headers["If-None-Match"] = old.etag;
   const r = await fetch(path, o);
   if (r.status === 401 && path.startsWith("/api/")) { location.href = "/login"; throw new Error("login"); }
-  const j = await r.json().catch(() => ({}));
+  if (r.status === 304 && old) return JSON.parse(old.text);   // a fresh copy: callers sort and reverse in place
+  const text = await r.text();
+  let j;
+  try { j = JSON.parse(text); } catch (e) { j = {}; }
   if (!r.ok) { const e = new Error(j.error || ("error " + r.status)); e.status = r.status; e.body = j; throw e; }
+  S.apiChanges++;
+  const etag = r.headers.get("ETag");
+  if (get && etag) {
+    API_CACHE.delete(path);
+    API_CACHE.set(path, { etag, text });
+    if (API_CACHE.size > API_CACHE_MAX) API_CACHE.delete(API_CACHE.keys().next().value);
+  }
   return j;
 }
 
@@ -189,6 +210,8 @@ function swapIn(live, built) {
     cls: n.className, top: n.scrollTop, bottom: n.scrollHeight - n.scrollTop - n.clientHeight < 8,
   }));
   const liveTop = live.scrollTop;
+  live._drawn = Date.now();
+  dropCharts(live);
   live.replaceChildren(...built.childNodes);
   live.scrollTop = liveTop;
   const now = [...live.querySelectorAll(".scroll,.timeline")];
@@ -198,11 +221,43 @@ function swapIn(live, built) {
     if (pinBottom) n.scrollTop = n.scrollHeight;
     else if (old && old.cls === n.className) n.scrollTop = old.top;
   });
+  drawVisibleCharts(live);
 }
 
-async function renderList() {
-  const live = $("list"), list = document.createElement("div");
-  try { await buildList(list); } finally { swapIn(live, list); }
+// Draws the not yet drawn charts under root that are on screen (or
+// within chartIO's margin), right after they were put on the page, so
+// the first frame already shows them; chartIO draws the rest on scroll.
+function drawVisibleCharts(root) {
+  const vh = window.innerHeight, todo = [];
+  for (const w of root.querySelectorAll(".chartwrap")) {
+    if (!w._stale) continue;
+    const r = w.getBoundingClientRect();
+    if (r.bottom >= -200 && r.top <= vh + 200 && r.width) todo.push([w, chartW(w)]);
+  }
+  for (const [w, W] of todo) drawChart(w, W);
+}
+
+// Stops watching the charts under root, which is leaving the page (the
+// observers would otherwise keep every replaced chart alive).
+function dropCharts(root) {
+  for (const w of root.querySelectorAll(".chartwrap")) {
+    if (chartRO) chartRO.unobserve(w);
+    if (chartIO) chartIO.unobserve(w);
+  }
+}
+
+// refresh: a periodic refresh, which leaves the page alone when no API
+// call returned anything new, unless the last redraw is a minute old
+// (relative times such as "5m ago" still move on).
+const REDRAW_MAX_AGE = 60000;
+function unchanged(live, mark) { return S.apiChanges === mark && Date.now() - (live._drawn || 0) < REDRAW_MAX_AGE; }
+
+async function renderList(refresh) {
+  const live = $("list"), list = document.createElement("div"), mark = S.apiChanges;
+  let ok = false;
+  try { await buildList(list); ok = true; } finally {
+    if (!(refresh === true && ok && unchanged(live, mark))) swapIn(live, list); else dropCharts(list);
+  }
 }
 
 async function buildList(list) {
@@ -349,11 +404,14 @@ function wrapTables(root) {
   }
 }
 
-async function renderMain() {
-  const live = $("main"), main = document.createElement("div");
+async function renderMain(refresh) {
+  const live = $("main"), main = document.createElement("div"), mark = S.apiChanges;
   // A view change starts at the top; a periodic refresh keeps the scroll.
-  if (S._mainView !== S.view + JSON.stringify(S.sel || null)) { live.replaceChildren(); S._mainView = S.view + JSON.stringify(S.sel || null); }
-  try { await buildMain(main); } finally { wrapTables(main); swapIn(live, main); }
+  if (S._mainView !== S.view + JSON.stringify(S.sel || null)) { dropCharts(live); live.replaceChildren(); S._mainView = S.view + JSON.stringify(S.sel || null); refresh = false; }
+  let ok = false;
+  try { await buildMain(main); ok = true; } finally {
+    if (!(refresh === true && ok && unchanged(live, mark))) { wrapTables(main); swapIn(live, main); } else dropCharts(main);
+  }
 }
 
 async function buildMain(main) {
@@ -589,7 +647,9 @@ async function renderHomes(main) {
   body.append(sec("hs-status", "STATUS", ov.length
     ? el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("Home", "State", "Battery", "Est. empty", "Firmware", "Last start", "Link 1 h", "Mailbox", "Alerts")), st))
     : none("No nodes in homehub.ini.")));
-  body.append(sec("hs-changes", "CHANGES (ANTENNA, PLACEMENT)", changesPanel(chg, ov.map((h) => h.name))));
+  const cp = changesPanel(chg, ov.map((h) => h.name));
+  body.append(sec("hs-changes", "CHANGES (ANTENNA, PLACEMENT)", cp));
+  await cp._ready;
 
   if (!has("rx") && !has("noise_avg")) body.append(el("div", { class: "empty" }, "No stats in this window. On a home node: log stats on (sent every 5 minutes)."));
 
@@ -739,7 +799,10 @@ function changesPanel(chg, homes) {
   wrap.append(el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, ...["When", "Home", "Change", ""].map((x) => el("th", {}, x)))), tb)));
   const slot = el("div", {}, el("div", { class: "meta" }, "Loading report..."));
   wrap.append(slot);
-  changeReport(slot, S.changeSel);
+  // renderHomes awaits this, so a refresh swaps in the page with the
+  // report already filled; a "Loading" slot swapped in first made the
+  // page 500 px shorter for a moment and the scroll position jumped.
+  wrap._ready = changeReport(slot, S.changeSel);
   return wrap;
 }
 
@@ -1281,7 +1344,11 @@ function mapWidget() {
 const NS = "http://www.w3.org/2000/svg";
 // Same stack as --mono in app.css, for canvas text.
 const MONO_FONT = 'ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace';
-const cssVar = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+// app.css sets the colours once on :root and nothing changes them, so
+// each is read once. getComputedStyle after a DOM change forces a style
+// recalculation, which every chart redraw paid three times.
+const cssVars = {};
+const cssVar = (v) => cssVars[v] ?? (cssVars[v] = getComputedStyle(document.documentElement).getPropertyValue(v).trim());
 function svg(tag, attrs, ...kids) {
   const e = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(attrs || {})) if (v !== undefined && v !== null) e.setAttribute(k, v);
@@ -1289,6 +1356,15 @@ function svg(tag, attrs, ...kids) {
   return e;
 }
 const tip = (t) => svg("title", {}, t);
+// Tooltip made on first hover: fn() returns the text. Long chart windows
+// have thousands of bars and hover targets, and a <title> plus its text
+// node for each of them made every chart redraw (zoom, pan, refresh)
+// several times slower.
+function lazyTip(e, fn) { e._tip = fn; return e; }
+document.addEventListener("pointerover", (e) => {
+  const t = e.target;
+  if (t && t._tip && !t.firstChild) t.append(tip(t._tip()));
+}, true);
 // Short number: 12.3, 4012, 15.2k. Four-digit values stay whole, so
 // close ticks such as 3950 and 4000 (battery mV) don't both read "4.0k".
 const fmtN = (v) => (v === null || v === undefined ? "-" : Math.abs(v) >= 10000 ? (v / 1000).toFixed(Math.abs(v) >= 100000 ? 0 : 1) + "k"
@@ -1308,8 +1384,9 @@ function mix(a, b, k) {
 function chartW(wrap) {
   let w = wrap && wrap.clientWidth;
   if (!w) { const m = $("main"); w = m ? m.clientWidth - 48 : 640; }
-  return Math.max(240, Math.min(960, Math.floor(w)));
+  return clampW(w);
 }
+const clampW = (w) => Math.max(240, Math.min(960, Math.floor(w)));
 
 // "Nice" linear ticks: about n steps of 1, 2 or 5 x 10^k covering [a, b].
 function niceTicks(a, b, n) {
@@ -1446,7 +1523,7 @@ function chartSvg(opts) {
   const base = {};
   const bars = svg("g", { "shape-rendering": "crispEdges" });
   plot.append(bars);
-  for (const s of opts.series) {
+  for (const s of opts.lite ? [] : opts.series) {
     if (s.kind === "bar") {
       for (const [x, y] of s.pts) {
         if (!y) continue;
@@ -1454,15 +1531,15 @@ function chartSvg(opts) {
         const top = b0 + y;
         if (opts.stacked) base[x] = top;
         const yt = Math.round(Y(top)), yb = Math.round(Y(b0));
-        bars.append(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, yb - yt), fill: s.color },
-          tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
+        bars.append(lazyTip(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, yb - yt), fill: s.color }),
+          () => `${s.name} ${xf(x)}: ${fmtN(y)}`));
       }
     } else if (s.kind === "band") {
       s.pts.forEach(([x, lo, hi], i) => {
         if (lo === null || hi === null || lo === undefined || hi === undefined) return;
         const yt = Math.round(Y(hi));
-        bars.append(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, Math.round(Y(lo)) - yt), fill: s.color },
-          tip(s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(lo)}..${fmtN(hi)}`)));
+        bars.append(lazyTip(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, Math.round(Y(lo)) - yt), fill: s.color }),
+          () => (s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(lo)}..${fmtN(hi)}`)));
       });
     } else if (s.kind === "dash") {
       // Straight dashed segment from pts[0] to pts[1] (a projection).
@@ -1498,8 +1575,8 @@ function chartSvg(opts) {
         const cx = X(x);
         if (cx - lastX < 3) return;
         lastX = cx;
-        plot.append(svg("circle", { cx: cx.toFixed(1), cy: Y(y).toFixed(1), r: 4, fill: "transparent" },
-          tip(s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(y)}`)));
+        plot.append(lazyTip(svg("circle", { cx: cx.toFixed(1), cy: Y(y).toFixed(1), r: 4, fill: "transparent" }),
+          () => (s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(y)}`)));
       });
     }
   }
@@ -1569,7 +1646,9 @@ function setLog(wrap, on) {
 const chartRO = typeof ResizeObserver === "function" ? new ResizeObserver((es) => {
   for (const e of es) {
     const w = e.target;
-    if (w._geo && w.isConnected && chartW(w) !== w._geo.W) drawChart(w);
+    if (!w._geo || !w.isConnected || w._stale) continue;
+    const W = clampW(e.contentRect.width);
+    if (W !== w._geo.W) drawChart(w, W);
   }
 }) : null;
 
@@ -1578,20 +1657,29 @@ function chart(opts) {
   wrap._opts = opts;
   wrap._key = opts.label || "chart";
   chartInput(wrap);
-  drawChart(wrap);
+  // Axes only until the chart is on screen (swapIn / chartIO draw it).
+  drawChart(wrap, 0, !!chartIO);
   if (chartRO) chartRO.observe(wrap);
+  if (chartIO) chartIO.observe(wrap);
   requestAnimationFrame(() => syncLegend(wrap.closest(".panel")));
   return wrap;
 }
 
 // Full time range of a chart's data (or its x0 / x1 options).
+// Cached on the options object, which a chart never changes after chart().
 function chartRange(o) {
+  if (o._range) return o._range;
   const xs = o.series.flatMap((s) => s.pts.map((p) => p[0]));
   const x0 = o.x0 ?? Math.min(...xs);
-  return [x0, o.x1 ?? Math.max(...xs, x0 + 1)];
+  return (o._range = [x0, o.x1 ?? Math.max(...xs, x0 + 1)]);
 }
 
-function drawChart(wrap) {
+// W: width when the caller already knows it. Reading clientWidth right
+// after the previous chart was replaced forces a layout per chart.
+// lite: axes without the series, for a chart that is not on screen yet;
+// it stays _stale until it is drawn in full.
+function drawChart(wrap, W, lite) {
+  wrap._stale = !!lite;
   const o = wrap._opts, page = S._mainView;
   if (CH.page !== page) { CH.page = page; CH.zoom = null; }
   const [f0, f1] = chartRange(o);
@@ -1603,8 +1691,8 @@ function drawChart(wrap) {
   }
   const hidden = hiddenFor(wrap._key);
   const log = !o.linOnly && isLog(wrap);
-  const root = chartSvg(Object.assign({}, o, { series: o.series.filter((s) => !hidden.has(s.name)), log, W: chartW(wrap),
-    x0: v0, x1: v1, yx: v0 > f0 || v1 < f1 ? [v0, v1] : null, step: o.step || (f1 - f0) / 100 }));
+  const root = chartSvg(Object.assign({}, o, { series: o.series.filter((s) => !hidden.has(s.name)), log, W: W || chartW(wrap),
+    x0: v0, x1: v1, yx: v0 > f0 || v1 < f1 ? [v0, v1] : null, lite, step: o.step || (f1 - f0) / 100 }));
   wrap._geo = Object.assign(root._geo, { f0, f1 });
   const sc = (on, t) => el("button", { type: "button", class: "seg" + (log === on ? " on" : ""), "aria-pressed": String(log === on),
     title: on ? "Logarithmic y axis" : "Linear y axis",
@@ -1614,7 +1702,32 @@ function drawChart(wrap) {
   wrap.replaceChildren(bar, root);
 }
 
-function redrawCharts() { document.querySelectorAll(".chartwrap").forEach(drawChart); }
+// Charts on screen redraw once per animation frame however many wheel
+// or pointer events arrive in it; charts scrolled out of view keep their
+// old drawing and are redrawn when they come into view (chartIO).
+// Redrawing every chart of the Homes page for each pointermove made a
+// 2 s drag take half a minute.
+const chartIO = typeof IntersectionObserver === "function" ? new IntersectionObserver((es) => {
+  for (const e of es) {
+    e.target._vis = e.isIntersecting;
+    if (e.isIntersecting && e.target._stale) drawChart(e.target);
+  }
+}, { rootMargin: "200px 0px" }) : null;
+let redrawQueued = false;
+function redrawCharts() {
+  if (redrawQueued) return;
+  redrawQueued = true;
+  requestAnimationFrame(() => {
+    redrawQueued = false;
+    // Widths first, then draw: no layout between the redraws.
+    const todo = [];
+    for (const w of document.querySelectorAll(".chartwrap")) {
+      if (!chartIO || w._vis !== false) todo.push([w, chartW(w)]);
+      else w._stale = true;
+    }
+    for (const [w, W] of todo) drawChart(w, W);
+  });
+}
 
 // Sets the shared window; null, or one covering the whole range, resets.
 function setZoom(z, wrap) {
@@ -2246,7 +2359,7 @@ async function boot() {
     S.tick = (S.tick || 0) + 1;
     if ((S.view === "stats" || S.view === "nodes") && S.tick % 4) return;
     if (S.view === "settings") return;   // keep unsaved alert settings
-    renderList().then(renderMain).catch(() => {});
+    renderList(true).then(() => renderMain(true)).catch(() => {});
   }, 15000);
 }
 boot();
