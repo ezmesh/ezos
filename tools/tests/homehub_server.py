@@ -11,6 +11,7 @@ alerts against a mock webhook (cooldown, resolve, rate limit, 429).
 
 Run: python3 tools/tests/homehub_server.py
 """
+import gzip
 import json
 import os
 import sys
@@ -1214,6 +1215,95 @@ class HubTest(unittest.TestCase):
                 self.cfg.coverage_home_radius_m = old
         finally:
             nb.lat = nb.lon = None
+
+
+    # -- transfer: gzip, ETag / 304, response cache, indexes
+
+    def get_raw(self, path, **headers):
+        h = {"Cookie": self.cookie}
+        h.update(headers)
+        return self.req("GET", path, headers=h)
+
+    def test_api_gzip_and_etag(self):
+        self.login()
+        for i in range(30):
+            self.assertEqual(self.log("home-a", [event(id="%08x" % (0xa0000 + i), text="gzip test message %d" % i)])[0], 200)
+        path = "/api/messages?limit=200&meta=1&channel=%23t"
+        code, plain, h = self.get_raw(path)
+        self.assertEqual(code, 200)
+        self.assertIsNone(h.get("Content-Encoding"))
+        etag = h["ETag"]
+        self.assertEqual(h["Cache-Control"], "no-store")   # API bodies never go to the browser cache
+        code, packed, h = self.get_raw(path, **{"Accept-Encoding": "gzip"})
+        self.assertEqual((code, h["Content-Encoding"], h["ETag"]), (200, "gzip", etag))
+        self.assertLess(len(packed), len(plain))
+        self.assertEqual(int(h["Content-Length"]), len(packed))
+        self.assertEqual(gzip.decompress(packed), plain)
+        # Unchanged: 304 without a body.
+        code, body, h = self.get_raw(path, **{"If-None-Match": etag})
+        self.assertEqual((code, body, h["ETag"]), (304, b"", etag))
+        # A new message changes the body, so the old ETag gets a 200.
+        self.assertEqual(self.log("home-a", [event(id="0b0b0b0b", text="after the etag")])[0], 200)
+        code, body, h = self.get_raw(path, **{"If-None-Match": etag})
+        self.assertEqual(code, 200)
+        self.assertNotEqual(h["ETag"], etag)
+        self.assertIn("after the etag", [m["text"] for m in json.loads(body)["messages"]])
+
+    def test_response_cache_follows_writes(self):
+        self.login()
+        hub = type(self).hub
+        hub.rcache.clear()
+        path = "/api/messages?limit=5&channel=%23t"
+        self.get_raw(path)
+        self.assertEqual(len(hub.rcache.items), 1)
+        code, b1, h1 = self.get_raw(path)
+        self.assertEqual(code, 200)
+        # A write invalidates the entry even before max age.
+        self.assertEqual(self.log("home-a", [event(id="0c0c0c0c", text="cache buster")])[0], 200)
+        code, b2, h2 = self.get_raw(path)
+        self.assertNotEqual(h1["ETag"], h2["ETag"])
+        self.assertEqual(json.loads(b2)[0]["text"], "cache buster")
+        # Another session's csrf token is never served from the cache.
+        self.assertNotIn("/api/me", homehub.CACHED_GETS)
+        # A UI action clears even the ttl entries.
+        self.get_raw("/api/stats?days=7")
+        self.assertTrue(any(k.startswith("/api/stats?") for k in hub.rcache.items))
+        self.ui("POST", "/api/changes/save", {"home": "home-a", "t": int(time.time()) - 60, "text": "rc"})
+        self.assertFalse(any(k.startswith("/api/stats?") for k in hub.rcache.items))
+
+    def test_response_cache_rules(self):
+        c = homehub.ResponseCache(size=2)
+        c.put("a", 1, b"x")
+        self.assertIsNotNone(c.get("a", 1, 60))
+        self.assertIsNone(c.get("a", 2, 60))          # written since
+        c.put("b", 1, b"y")
+        self.assertIsNotNone(c.get("b", 2, 60, ttl=30))   # ttl entry ignores writes
+        c.items["b"]["t"] -= 31
+        self.assertIsNone(c.get("b", 2, 60, ttl=30))
+        c.put("c", 1, b"1")
+        c.put("d", 1, b"2")
+        c.put("e", 1, b"3")
+        self.assertEqual(list(c.items), ["d", "e"])   # bounded, oldest out
+        c.items["e"]["t"] -= 61
+        self.assertIsNone(c.get("e", 1, 60))          # max age
+
+    def test_static_cached_and_compressed(self):
+        code, body, h = self.req("GET", "/static/app.js", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual((code, h["Content-Encoding"], h["Cache-Control"]), (200, "gzip", "no-cache"))
+        with open(os.path.join(homehub.STATIC, "app.js"), "rb") as f:
+            self.assertEqual(gzip.decompress(body), f.read())
+        code, body, _ = self.req("GET", "/static/app.js", headers={"If-None-Match": h["ETag"]})
+        self.assertEqual((code, body), (304, b""))
+        # Small files and binary images go out as they are.
+        code, body, h = self.req("GET", "/ezos-icon-32.png", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(code, 200)
+        self.assertIsNone(h.get("Content-Encoding"))
+
+    def test_message_fold_index(self):
+        plan = " ".join(r[-1] for r in self.store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT rowid FROM events WHERE channel=? AND type='chan'"
+            " AND received BETWEEN ? AND ? ORDER BY rowid", ("#t", 0, 1)))
+        self.assertIn("ev_chan_recv", plan)
 
 
 class FakeDiscord(BaseHTTPRequestHandler):
