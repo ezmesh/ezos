@@ -28,6 +28,9 @@ int percent();
 homebatt::Charge charge();
 // Slope of the recent readings in mV/h; false without enough data.
 bool slope(float& mvPerH);
+// External power losses since boot: charge state fell from charging/full
+// to discharging (homebatt::PowerLoss). Shown as `pwrloss=` in status.
+uint32_t powerLossCount();
 
 // "batt=3987mV bpct=76 bchg=discharging" or "batt=none".
 String statusFragment();

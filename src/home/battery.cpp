@@ -28,6 +28,7 @@ uint32_t g_lastRead = 0;
 bool g_started = false;
 uint32_t g_reads = 0;
 homebatt::Trend g_trend;
+homebatt::PowerLoss g_loss;
 
 void dividerOff() {
     if (g_active < 0) {
@@ -105,6 +106,8 @@ void read() {
     if (ok) {
         g_mv = mv;
         g_trend.add(millis() / 1000, mv);
+        if (g_loss.update(g_trend.state(mv)))
+            Serial.printf("battery external power lost (pwrloss=%lu)\n", (unsigned long)g_loss.count());
     } else {
         g_trend.clear();
     }
@@ -141,6 +144,7 @@ uint32_t millivolts() { return g_valid ? g_mv : 0; }
 int percent() { return g_valid ? homebatt::percentFromMv(g_mv) : 0; }
 homebatt::Charge charge() { return g_valid ? g_trend.state(g_mv) : homebatt::Charge::kUnknown; }
 bool slope(float& mvPerH) { return g_valid && g_trend.slope(mvPerH); }
+uint32_t powerLossCount() { return g_loss.count(); }
 
 String statusFragment() {
     char buf[64];

@@ -1,5 +1,6 @@
 #include "admin.h"
 #include "battery.h"
+#include "keepalive.h"
 #include <Crypto.h>  // clean(): wipe that the compiler cannot elide
 
 #include <Preferences.h>
@@ -305,6 +306,12 @@ uint8_t execute(const char* line, const ezadmin::AdminEntry& who, Via via, uint8
     if (cmd == "batt") {
         String reply;
         bool ok = battery::handleCommand(a, owner, reply);
+        text(reply);
+        return ok ? ezadmin::kStOk : (reply == "owner only" ? ezadmin::kStDenied : ezadmin::kStErr);
+    }
+    if (cmd == "power") {
+        String reply;
+        bool ok = keepalive::handleCommand(a, owner, reply);
         text(reply);
         return ok ? ezadmin::kStOk : (reply == "owner only" ? ezadmin::kStDenied : ezadmin::kStErr);
     }

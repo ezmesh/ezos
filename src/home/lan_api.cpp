@@ -7,8 +7,10 @@
 #include <string>
 
 #include "../mesh/meshcore.h"
+#include "battery.h"
 #include "companion.h"
 #include "idents.h"
+#include "keepalive.h"
 #include "lan_api_proto.h"
 #include "lan_log.h"
 #include "home_config.h"
@@ -228,6 +230,9 @@ void handleRequest(const lanapi::Request& rq) {
         x.mboxCount = (uint32_t)mailbox::count();
         x.away = mailbox::ownerAway();
         homestatus::appendExtras(body, x);
+        // Powerbank keep-alive mode and external power losses since boot.
+        body += ",\"ka\":\"" + std::string(keepalive::modeText().c_str()) + "\",\"pwrloss\":" +
+                std::to_string((unsigned long)battery::powerLossCount());
         body += '}';
         respond(200, body);
         return;

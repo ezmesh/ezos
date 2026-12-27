@@ -291,7 +291,7 @@ def main():
     p.add_argument("--wait", type=float, default=120)
     s = sub.add_parser("status", help="show node status")
     s.add_argument("--host", required=True)
-    c = sub.add_parser("cmd", help="send any admin command line (e.g. status, region, loc, loc clear, loc 52.34 4.97, admins, admin role <id> owner|admin)")
+    c = sub.add_parser("cmd", help="send any admin command line (e.g. status, region, loc, loc clear, loc 52.34 4.97, power, power keepalive off|on|<period_s> [<burst_ms>], admins, admin role <id> owner|admin)")
     c.add_argument("--host", required=True)
     c.add_argument("words", nargs="+")
     k = sub.add_parser("collect", help="list stored mailbox packets")

@@ -248,6 +248,31 @@ Logged messages and heard nodes carry the route, the transport code
 and the region it matches: a name, `none` (unscoped) or `unknown`. The
 statistics count floods as unscoped, known region or unknown code.
 
+## Powerbank keep-alive
+
+Many USB powerbanks switch off when the load stays below about
+50-100 mA. A home node with a full battery and Wi-Fi idle draws less
+than that, so the bank turns off and the node runs from its own
+battery. The `power` command works on the serial port and as an admin
+command, for example `tools/home/ezhome.py cmd --host <ip> power`:
+
+- `power` shows the mode (`ka=off`, `ka=on` or `ka=pulse:10/1500`),
+  `pwrloss=<n>` and the battery. `pwrloss` counts how often since boot
+  the battery went from charging or full to discharging, which is what
+  you see when the bank switches off. Any admin may read it.
+- `power keepalive off` is the default: no extra load.
+- `power keepalive on` keeps Wi-Fi out of power save all the time, a
+  steady draw of roughly 90-110 mA (about 60-70 mA more than idle).
+- `power keepalive <period_s> [<burst_ms>]`, for example
+  `power keepalive 10 1500`, raises the draw to roughly 100 mA for
+  `burst_ms` (100-3000, default 1500) every `period_s` seconds (2-600,
+  default 10). With 10 s / 1500 ms that adds about 10-12 mA on average.
+  Use the shortest burst that keeps your bank on.
+
+Changes need the owner and are saved. The status line shows `ka=` and
+`pwrloss=` too. Nothing extra is sent over LoRa or Wi-Fi, and the
+radio's timing is not affected.
+
 ## Advertised position
 
 A home node can put a position in its adverts, so other nodes show it

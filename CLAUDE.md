@@ -3481,6 +3481,20 @@ region from the forwarding table or the log-only watch list, NVS
 `homecfg::regionCommand`, shared by the UART and the admin channel
 (listing open to admins, changes owner-only). The watch list never
 reaches `MeshCore::regions()`, so it cannot change forwarding.
+Powerbank keep-alive (`src/home/keepalive.{h,cpp}`, parsing and pulse
+schedule in `keepalive_proto.h`, host test `tools/tests/home_keepalive`):
+`power [keepalive off|on|<period_s> [<burst_ms>]]` on the UART and admin
+channel (reading open, changes owner), NVS `ezhome` key `keepalive`
+(`off` | `on` | `10/1500`, default off). `on` disables WiFi power save;
+pulse mode disables it for `burst_ms` every `period_s` and wakes a
+busy-loop task on core 0 (priority 1, yields every iteration; burst capped
+at 3000 ms below the task watchdog). Driven by millis() from `loop()`,
+never blocking; nothing goes on air. Estimated draw ~100 mA per burst,
+~+10-12 mA average at 10 s / 1500 ms (unmetered). `battery.cpp` counts
+charging/full -> discharging transitions (`homebatt::PowerLoss`) as
+`pwrloss`. Both appear as `ka=... pwrloss=n` in `status` and the periodic
+status line, and as `"ka"` / `"pwrloss"` in LAN API `GET /status`, which
+the hub shows in the Homes status table.
 Host tests: `sh tools/tests/home_link/run.sh` (needs libcrypto; covers
 link frames and sessions, admin frames, `AdminList`, mailbox store and
 filter, OTA manifest parsing, version ordering and the downgrade floor).

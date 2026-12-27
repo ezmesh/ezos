@@ -18,6 +18,7 @@
 #include "../util/ez_crypto.h"
 #include "admin.h"
 #include "battery.h"
+#include "keepalive.h"
 #include "companion.h"
 #include "home_config.h"
 #include "home_ota.h"
@@ -239,6 +240,7 @@ void setup() {
     oled.begin();
     drawStatus();
     battery::begin();
+    keepalive::begin();
 
     // The SX1262 has its own SPI bus on the Heltec V3; Radio uses the
     // default SPI instance, so route it to the LoRa pins first.
@@ -293,6 +295,7 @@ void loop() {
     homecfg::loop();
     homeota::loop();
     battery::loop();
+    keepalive::loop();
     if (mesh) {
         companion::loop();
         lanlink::loop();
