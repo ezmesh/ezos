@@ -157,30 +157,36 @@ bool putPref(const char* key, const char* value) {
 // DIO1 and PRG, whose handlers stay attached, switch their own interrupt
 // off on the first hit (Radio::onInterrupt -> wakeFromIsr, onPrgIrq):
 // that way a packet ends the wait at once whether the chip is asleep or
-// merely blocked. The edge interrupts are restored afterwards, and
-// Radio::recheckIrqPin() latches an edge that fell in between.
+// merely blocked. The edge interrupts are restored afterwards.
 void sleepWait(uint32_t ms) {
     Serial.flush();   // the UART clock stops in light sleep
+    const bool uartWake = !g_uartDead;
+    // g_armed goes up before the first pin turns into a level interrupt
+    // and comes down only after both are edge interrupts again: a level
+    // interrupt whose handler does not switch it off would fire without
+    // end and starve this task.
+    g_armed = true;
     gpio_wakeup_enable((gpio_num_t)LORA_IRQ, GPIO_INTR_HIGH_LEVEL);
     gpio_wakeup_enable((gpio_num_t)kPinPrg, GPIO_INTR_LOW_LEVEL);
-    const bool uartWake = !g_uartDead;
     if (uartWake) gpio_wakeup_enable((gpio_num_t)kPinUartRx, GPIO_INTR_LOW_LEVEL);
-    g_armed = true;
     g_c.sleepWaits++;
     uint32_t gpioBefore = g_wakeGpio;
     esp_pm_lock_release(g_awakeLock);
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
     esp_pm_lock_acquire(g_awakeLock);
-    g_armed = false;
     bool radioHigh = digitalRead(LORA_IRQ) == HIGH;
     bool prgLow = digitalRead(kPinPrg) == LOW;
+    gpio_intr_disable((gpio_num_t)LORA_IRQ);
+    gpio_intr_disable((gpio_num_t)kPinPrg);
     gpio_wakeup_disable((gpio_num_t)LORA_IRQ);
     gpio_wakeup_disable((gpio_num_t)kPinPrg);
     if (uartWake) gpio_wakeup_disable((gpio_num_t)kPinUartRx);
     gpio_set_intr_type((gpio_num_t)LORA_IRQ, GPIO_INTR_POSEDGE);
-    gpio_intr_enable((gpio_num_t)LORA_IRQ);
     gpio_set_intr_type((gpio_num_t)kPinPrg, GPIO_INTR_NEGEDGE);
+    g_armed = false;
+    gpio_intr_enable((gpio_num_t)LORA_IRQ);
     gpio_intr_enable((gpio_num_t)kPinPrg);
+    // An edge that fell while the interrupt was off is latched here.
     if (g_radio) g_radio->recheckIrqPin();
     // A GPIO wake with neither DIO1 nor PRG active was the UART RX line:
     // the bytes that woke the chip are lost, keep awake for the rest.
