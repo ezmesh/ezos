@@ -16,12 +16,13 @@
 //
 // Anything that delivers work for the loop can call wake() to end the
 // wait early. Today that is USB serial RX (so the remote tool sees no
-// added latency); keyboard and touch are still polled once per pass,
-// which bounds their added latency to kMaxWaitMs.
+// added latency) and the keyboard scan task when it queues a key; touch
+// is still polled once per pass, which bounds its added latency to
+// kMaxWaitMs.
 namespace loop_pacer {
 
-// Upper bound on one wait. Keyboard and touch are polled once per pass,
-// so this is also the worst-case added input latency.
+// Upper bound on one wait. Touch is polled once per pass, so this is
+// also its worst-case added latency (the keyboard wakes the loop itself).
 constexpr uint32_t kMaxWaitMs = 10;
 
 // Remember the loop task and hook USB serial RX as a wake source. Call
@@ -101,6 +102,12 @@ bool scaling();
 constexpr uint32_t kSleepMinMs = 5;
 constexpr uint32_t kSleepMaxMs = 20;
 void setLightSleepWindow(bool on, uint32_t maxWaitMs = kSleepMaxMs);
+
+// Longest the loop may block in one wait right now: kMaxWaitMs outside a
+// light-sleep window, its max_wait_ms inside one. The keyboard scan task
+// stretches its period to match while the window allows long sleeps, so
+// it doesn't wake the chip more often than the loop itself does.
+uint32_t maxWaitMs();
 
 // Test-only: treat USB as disconnected for `ms` milliseconds so the
 // sleep path can be exercised from the remote tool. The link drops while

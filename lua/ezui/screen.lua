@@ -814,7 +814,7 @@ local function handle_fault_key(inst, key)
         return true
     end
     local now = ez.system.millis()
-    if now - screen.last_pop_time < screen.pop_cooldown_ms then return true end
+    if screen._pop_too_soon(key, now) then return true end
     screen.last_pop_time = now
     if #screen.stack > 1 then
         screen.pop()
@@ -1068,12 +1068,24 @@ end
 -- Input handling
 -- ---------------------------------------------------------------------------
 
--- Cooldown for key-initiated pops. The T-Deck keyboard does not emit
--- release events for character keys, and its internal matrix scan re-sends
--- a held keycode every ~60ms. Without this guard a single tap of 'q' pops
--- several screens in quick succession (viewer → file manager → menu → ...).
+-- Guard against one press popping several screens. Key-repeat events
+-- (key["repeat"], a held key) may pop at most once per pop_cooldown_ms,
+-- so holding Back walks out one screen at a time instead of emptying the
+-- stack. Separate presses only need pop_min_gap_ms between them: that
+-- absorbs contact bounce without making the user wait between two
+-- deliberate Back taps (issue #669; the old 500 ms gate applied to every
+-- press and swallowed the second tap).
 screen.last_pop_time = 0
 screen.pop_cooldown_ms = 500
+screen.pop_min_gap_ms = 60
+
+-- True when a pop triggered by `key` should be ignored because the
+-- previous pop was too recent.
+function screen._pop_too_soon(key, now)
+    local gap = (key and key["repeat"]) and screen.pop_cooldown_ms
+        or screen.pop_min_gap_ms
+    return now - screen.last_pop_time < gap
+end
 
 --- Wakelock API: any non-nil tag in screen._wakelocks pins the idle
 --- ladder at stage 0. Use this for foreground actions that need the
@@ -1413,8 +1425,8 @@ local function handle_key_event(key)
 
     if result == "pop" then
         local now = ez.system.millis()
-        if now - screen.last_pop_time < screen.pop_cooldown_ms then
-            -- Swallow: looks like a keyboard-repeat event for the same press
+        if screen._pop_too_soon(key, now) then
+            -- Swallow: a held key repeating, or contact bounce
             return true
         end
         screen.last_pop_time = now
@@ -1729,9 +1741,9 @@ function screen.update()
     -- with the screen on: the backlight PWM keeps running in light sleep.
     -- Not while the GPS receiver is powered (its UART data would be lost while asleep) or a
     -- wakelock is held. C++ further blocks it while USB is connected to a
-    -- host, WiFi is on, the radio transmits or audio plays. The wait cap is
-    -- the added key latency (the keyboard has no wake line): 20 ms with the
-    -- panel on, 100 ms (the C++ maximum) with it off, where a key press
+    -- host, WiFi is on, the radio transmits or audio plays. The wait cap also
+    -- sets the keyboard scan period (no wake line; C++ caps it at 50 ms):
+    -- 20 ms with the panel on, 100 ms (the C++ maximum) with it off, where a key press
     -- only wakes the screen and the panel's own wake takes ~240 ms anyway.
     do
         local want = false

@@ -74,6 +74,7 @@ void setLightSleepWindow(bool on, uint32_t maxWaitMs) {
     s_lsMaxMs = maxWaitMs;
 }
 void ignoreUsbFor(uint32_t ms) { s_ignoreUsbUntil = millis() + ms; }
+uint32_t maxWaitMs() { return s_lsWindow ? s_lsMaxMs : kMaxWaitMs; }
 
 static bool lightSleepAllowed(uint32_t ms) {
     if (!s_lsWindow || !s_noSleepLock || ms < kSleepMinMs) return false;

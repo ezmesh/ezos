@@ -1,5 +1,8 @@
 #include "keyboard.h"
 #include "keyboard_matrix.h"
+#include "i2c_bus.h"
+#include "../loop_pacer.h"
+#include "../util/log.h"
 #include <Arduino.h>
 #include <cstring>
 
@@ -48,7 +51,64 @@ namespace KBCommands {
     constexpr uint8_t CMD_MODE_RAW = 0x03;     // Raw mode - sends matrix state
 }
 
-Keyboard::Keyboard() : _wire(nullptr) {}
+Keyboard::Keyboard() : _wire(nullptr) {
+    _stateMtx = xSemaphoreCreateRecursiveMutex();
+}
+
+namespace {
+// Holds Keyboard::_stateMtx for the lifetime of the object.
+class StateLock {
+public:
+    explicit StateLock(SemaphoreHandle_t m) : _m(m) {
+        if (_m) xSemaphoreTakeRecursive(_m, portMAX_DELAY);
+    }
+    ~StateLock() { if (_m) xSemaphoreGiveRecursive(_m); }
+    StateLock(const StateLock&) = delete;
+    StateLock& operator=(const StateLock&) = delete;
+private:
+    SemaphoreHandle_t _m;
+};
+}  // namespace
+
+void Keyboard::scanTaskEntry(void* arg) {
+    Keyboard* kb = static_cast<Keyboard*>(arg);
+    for (;;) {
+        // kScanPeriodMs normally. Inside a light-sleep window the loop
+        // already wakes every max_wait_ms (20 ms with the panel on, 100 ms
+        // off), so scan on that cadence, capped at kScanPeriodIdleMs: a
+        // tap lasts well over 20 ms, and with the panel off a press only
+        // has to wake the screen.
+        uint32_t period = loop_pacer::maxWaitMs();
+        if (period < kScanPeriodMs) period = kScanPeriodMs;
+        if (period > kScanPeriodIdleMs) period = kScanPeriodIdleMs;
+        vTaskDelay(pdMS_TO_TICKS(period));
+        bool queued;
+        {
+            StateLock lock(kb->_stateMtx);
+            uint8_t before = kb->_eventHead;
+            kb->scanMatrix();
+            queued = kb->_eventHead != before;
+        }
+        // End the loop task's idle wait so the key is handled now rather
+        // than at its next timed pass.
+        if (queued) loop_pacer::wake();
+    }
+}
+
+void Keyboard::startScanTask() {
+    if (_scanTask || !_stateMtx) return;
+    // Same core as loop() (Arduino runs it on core 1) and one priority
+    // above it, so a scan pre-empts a long Lua frame for the ~0.3 ms an
+    // I2C read takes instead of waiting for the frame to finish.
+    BaseType_t ok = xTaskCreatePinnedToCore(scanTaskEntry, "kb_scan", 3072,
+                                            this, 2, &_scanTask, 1);
+    if (ok != pdPASS) {
+        _scanTask = nullptr;
+        LOG("KB", "scan task not started, scanning once per loop pass");
+    } else {
+        LOG("KB", "matrix scan task started (%u ms)", (unsigned)kScanPeriodMs);
+    }
+}
 
 bool Keyboard::init() {
     if (_initialized) {
@@ -132,6 +192,7 @@ bool Keyboard::available() {
     }
 
     // Otherwise, try to read from I2C
+    i2c_bus::Guard bus;
     _wire->requestFrom((uint8_t)KB_I2C_ADDR, (uint8_t)1);
     if (_wire->available()) {
         // Peek at the data without consuming it
@@ -182,15 +243,20 @@ KeyEvent Keyboard::read() {
     // sampling again — a chord press produces multiple rising edges in
     // a single scan and we only return one per read() call.
     KeyEvent queued;
-    if (popEvent(queued)) return queued;
-
-    // Scan the matrix for new edges. The keyboard is only supported in
-    // raw mode: if the C3 firmware never accepted the raw-mode command
-    // (engageRaw() failed), we fall through to trackball handling only
-    // and character input is unavailable until the C3 is reflashed.
-    if (_rawEngaged) {
-        scanMatrix();
+    {
+        StateLock lock(_stateMtx);
         if (popEvent(queued)) return queued;
+
+        // Scan the matrix for new edges. The keyboard is only supported
+        // in raw mode: if the C3 firmware never accepted the raw-mode
+        // command (engageRaw() failed), we fall through to trackball
+        // handling only and character input is unavailable until the C3
+        // is reflashed. With the scan task running it does the scanning;
+        // this inline scan is the fallback if the task could not start.
+        if (_rawEngaged && !_scanTask) {
+            scanMatrix();
+            if (popEvent(queued)) return queued;
+        }
     }
 
     // Trackball handling - supports both polling and interrupt modes
@@ -338,6 +404,7 @@ KeyEvent Keyboard::readTrackball() {
     bool shouldDebug = (readCount < 30) || (millis() - lastDebug > 2000);
 
     // Method 1: Write register address first, then read
+    i2c_bus::Guard bus;
     _wire->beginTransmission(KB_I2C_ADDR);
     _wire->write(0x01);  // Trackball register
     _wire->endTransmission(false);  // Don't release bus
@@ -445,6 +512,7 @@ void Keyboard::setBacklight(uint8_t level) {
     _backlightLevel = level;
 
     // Send brightness command to keyboard controller
+    i2c_bus::Guard bus;
     _wire->beginTransmission(KB_I2C_ADDR);
     _wire->write(KBCommands::CMD_BRIGHTNESS);
     _wire->write(level);
@@ -466,28 +534,38 @@ bool Keyboard::engageRaw() {
     // treating that as failure would leave the host not scanning even
     // though the C3 had switched. Scans that happen before the C3 is
     // ready just return no edges; the next scan self-heals.
-    _wire->beginTransmission(KB_I2C_ADDR);
-    _wire->write(KBCommands::CMD_MODE_RAW);
-    uint8_t error = _wire->endTransmission();
+    uint8_t error;
+    {
+        i2c_bus::Guard bus;
+        _wire->beginTransmission(KB_I2C_ADDR);
+        _wire->write(KBCommands::CMD_MODE_RAW);
+        error = _wire->endTransmission();
+    }
     if (error != 0) {
         Serial.printf("[Keyboard] Raw mode switch wire error %d\n", error);
         return false;
     }
 
-    _rawEngaged = true;
-    memset(_rawMatrix, 0, sizeof(_rawMatrix));
-    memset(_prevMatrix, 0, sizeof(_prevMatrix));
+    {
+        StateLock lock(_stateMtx);
+        _rawEngaged = true;
+        memset(_rawMatrix, 0, sizeof(_rawMatrix));
+        memset(_prevMatrix, 0, sizeof(_prevMatrix));
+    }
 
     // Short settling delay so the first caller-initiated read after
     // this doesn't race with the C3's mode swap.
     delay(10);
+    startScanTask();
     return true;
 }
 
 bool Keyboard::readRawMatrix(uint8_t matrix[MATRIX_COLS]) {
     if (!_initialized || !_wire) return false;
 
-    // Request data from keyboard
+    // Request data from keyboard; the reply is read from Wire's shared
+    // buffer below, so hold the bus until then.
+    i2c_bus::Guard bus;
     _wire->requestFrom((uint8_t)KB_I2C_ADDR, (uint8_t)MATRIX_COLS);
 
     // Read whatever bytes are available, fill rest with zeros
@@ -579,11 +657,13 @@ bool Keyboard::guardRejectsEdge(uint8_t col, uint8_t row) {
 }
 
 void Keyboard::setInputGuard(bool enabled) {
+    StateLock lock(_stateMtx);
     _guard = enabled;
     resetGuard();
 }
 
 void Keyboard::resetGuard() {
+    StateLock lock(_stateMtx);
     for (auto& col : _guardCells)
         for (auto& g : col) g = GuardCell();
     _guardTrips = 0;
@@ -605,11 +685,13 @@ uint8_t Keyboard::getGuardedKeys(char* out, uint8_t cap) const {
 }
 
 void Keyboard::clearKeyMap() {
+    StateLock lock(_stateMtx);
     _remapCount = 0;
     _latched = 0;
 }
 
 bool Keyboard::addKeyRemap(char src, KeyRemap::Kind kind, char dstChar) {
+    StateLock lock(_stateMtx);
     uint8_t col, row;
     if (!findPosition(src, col, row)) return false;
     // Replace an existing entry for the same position.
@@ -633,6 +715,7 @@ const KeyRemap* Keyboard::findRemap(uint8_t col, uint8_t row) const {
 }
 
 void Keyboard::setStickyModifiers(bool enabled) {
+    StateLock lock(_stateMtx);
     _stickyMods = enabled;
     _latched = 0;
 }
@@ -819,17 +902,21 @@ void Keyboard::scanMatrix() {
                 if (now - _heldPressTime >= _keyRepeatDelay) {
                     _heldRepeating = true;
                     _heldLastRepeat = now;
-                    pushEvent(eventForPosition(_heldCol, _heldRow,
-                                               shift, alt, sym,
-                                               _ctrlHeld, _fnHeld,
-                                               findRemap(_heldCol, _heldRow)));
+                    KeyEvent rep = eventForPosition(_heldCol, _heldRow,
+                                                    shift, alt, sym,
+                                                    _ctrlHeld, _fnHeld,
+                                                    findRemap(_heldCol, _heldRow));
+                    rep.repeat = true;
+                    pushEvent(rep);
                 }
             } else if (now - _heldLastRepeat >= _keyRepeatRate) {
                 _heldLastRepeat = now;
-                pushEvent(eventForPosition(_heldCol, _heldRow,
-                                           shift, alt, sym,
-                                           _ctrlHeld, _fnHeld,
-                                           findRemap(_heldCol, _heldRow)));
+                KeyEvent rep = eventForPosition(_heldCol, _heldRow,
+                                                shift, alt, sym,
+                                                _ctrlHeld, _fnHeld,
+                                                findRemap(_heldCol, _heldRow));
+                rep.repeat = true;
+                pushEvent(rep);
             }
         }
     }

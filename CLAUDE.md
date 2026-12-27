@@ -1367,6 +1367,22 @@ flush never overlaps with radio or SD traffic and never returns with a
 transfer in flight. Don't hold the lock across frames: radio code on the
 same task would deadlock on the non-recursive mutex.
 
+## Keyboard scanning
+
+The keyboard matrix (raw mode on the C3 at I2C 0x55) is sampled by a
+FreeRTOS task (`kb_scan`, core 1, priority 2) started from
+`Keyboard::engageRaw()`, every 10 ms, or every light-sleep wait cap
+(max 50 ms) inside a light-sleep window. Edges go into a 32-entry
+queue that `read()` drains, and the task wakes the loop with
+`loop_pacer::wake()`. Sampling once per `loop()` pass lost taps shorter
+than a long frame and merged quick double taps of one key (issue #669).
+`Keyboard::_stateMtx` guards the scan state; anything that does a
+multi-call transaction on `Wire` (keyboard, GT911 touch, ES7210 mic)
+must hold `i2c_bus::Guard` (`src/hardware/i2c_bus.h`) from the first
+call to the last `read()`. Key-repeat events carry `repeat = true` in
+Lua; Back pops and Desktop hotkeys throttle only those, never separate
+taps.
+
 ## Remote control (`tools/remote/`)
 
 Primary tool for automated testing and debugging.

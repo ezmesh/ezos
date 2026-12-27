@@ -887,21 +887,11 @@ function Desktop:on_enter()
     end
 end
 
--- Debounce character hotkeys. The T-Deck keyboard re-emits held keycodes
--- every ~60ms (no release events for character keys), so a single tap fires
--- multiple events. Swallow any repeat within the cooldown window.
-local CHAR_KEY_COOLDOWN_MS = 400
-local last_char_key = nil
-local last_char_time = 0
-
-local function char_key_debounced(ch)
-    local now = ez.system.millis()
-    if ch == last_char_key and now - last_char_time < CHAR_KEY_COOLDOWN_MS then
-        return true
-    end
-    last_char_key = ch
-    last_char_time = now
-    return false
+-- Character hotkeys act once per press: a held key's repeat events
+-- (key["repeat"]) are swallowed so holding 'n' doesn't open the screen
+-- several times. Separate taps are never debounced (issue #669).
+local function char_key_debounced(key)
+    return key["repeat"] == true
 end
 
 function Desktop:handle_key(key)
@@ -920,7 +910,7 @@ function Desktop:handle_key(key)
     if key.character == "u" then
         local ok, upd = pcall(require, "services.update_check")
         if ok and upd.status().available then
-            if char_key_debounced("u") then return "handled" end
+            if char_key_debounced(key) then return "handled" end
             open_notice("update")
             return "handled"
         end
@@ -928,17 +918,17 @@ function Desktop:handle_key(key)
     -- n: notification list, s: search. Bare letters are free here: the
     -- Desktop has no text entry.
     if key.character == "n" and not key.alt then
-        if char_key_debounced("n") then return "handled" end
+        if char_key_debounced(key) then return "handled" end
         open_notice("notifications")
         return "handled"
     end
     if key.character == "s" and not key.alt then
-        if char_key_debounced("s") then return "handled" end
+        if char_key_debounced(key) then return "handled" end
         open_notice("search")
         return "handled"
     end
     if key.character == "w" then
-        if char_key_debounced("w") then return "handled" end
+        if char_key_debounced(key) then return "handled" end
         local name = advance_wallpaper_name()
         load_wallpaper(name)
         return "handled"
