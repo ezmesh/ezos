@@ -47,6 +47,7 @@
 #include "mailbox.h"
 #include "mesh_link.h"
 #include "path_return.h"
+#include "req_sender.h"
 
 namespace companion {
 namespace {
@@ -440,6 +441,40 @@ size_t decryptFromPeer(const ParsedPacket& in, uint8_t* plain, const NodeInfo** 
     return 0;
 }
 
+// Decrypts a REQ addressed to us. Like decryptFromPeer, but also tries the
+// admin keys (reqsender::candidates), so the owner's T-Deck is answered
+// even when this node never heard its ADVERT. Writes the sender's pubkey
+// to *pubOut.
+size_t decryptReq(const ParsedPacket& in, uint8_t* plain, const uint8_t** pubOut) {
+    if (in.payloadLen < 4 + 16 || in.payload[0] != selfHash()) return 0;
+    constexpr size_t kMaxCand = 16;
+    const uint8_t* nodes[kMaxCand];
+    size_t nNodes = 0;
+    for (const auto& n : g_mesh->getNodes()) {
+        if (nNodes == kMaxCand) break;
+        if (n.hasPublicKey && n.publicKey[0] == in.payload[1]) nodes[nNodes++] = n.publicKey;
+    }
+    const uint8_t* admins[8];
+    size_t nAdmins = 0;
+    for (size_t i = 0; i < homeadmin::adminCount() && nAdmins < 8; i++) {
+        admins[nAdmins++] = homeadmin::adminPubAt(i);
+    }
+    const uint8_t* cand[kMaxCand + 8];
+    size_t n = reqsender::candidates(in.payload[1], nodes, nNodes, admins, nAdmins, cand,
+                                     sizeof(cand) / sizeof(cand[0]));
+    for (size_t i = 0; i < n; i++) {
+        PeerState& p = peerFor(cand[i]);
+        const uint8_t* secret = secretFor(p);
+        if (!secret) continue;
+        size_t len = macThenDecrypt(secret, in.payload + 2, in.payloadLen - 2, plain);
+        if (len > 0) {
+            *pubOut = p.pub;
+            return len;
+        }
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------------------
 // Signal-test responder (lua/services/signal_test.lua on the T-Deck), so a
 // T-Deck can map coverage against this always-on node. Answers the owner,
@@ -456,11 +491,11 @@ bool sendPlainText(const NodeInfo* to, uint32_t ts, uint8_t attempt, const uint8
 constexpr uint32_t kSigtMinGapMs = 3000;
 constexpr char kSigtPing[] = "https://ezme.sh/#sigt/v1?k=P&n=";
 
-bool sigtAllowed(const NodeInfo* from) {
-    if (!homeadmin::isAdmin(from->publicKey) && !mailbox::isContactHash(from->publicKey[0])) {
+bool sigtAllowed(const uint8_t* pub) {
+    if (!homeadmin::isAdmin(pub) && !mailbox::isContactHash(pub[0])) {
         return false;
     }
-    PeerState& p = peerFor(from->publicKey);
+    PeerState& p = peerFor(pub);
     uint32_t now = millis();
     if (p.lastSigtMs != 0 && now - p.lastSigtMs < kSigtMinGapMs) return false;
     p.lastSigtMs = now;
@@ -486,7 +521,7 @@ void sigtReplyDm(const NodeInfo* from, const ParsedPacket& in, const char* text,
     size_t pre = sizeof(kSigtPing) - 1;
     if (len <= pre || memcmp(text, kSigtPing, pre) != 0) return;
     char nonce[17];
-    if (sigtNonce(text + pre, len - pre, nonce) == 0 || !sigtAllowed(from)) return;
+    if (sigtNonce(text + pre, len - pre, nonce) == 0 || !sigtAllowed(from->publicKey)) return;
     char reply[96];
     int n = snprintf(reply, sizeof(reply), "https://ezme.sh/#sigt/v1?k=R&n=%s&r=%d&s=%d&h=%u", nonce,
                      (int)lroundf(in.rssi), (int)lroundf(in.snr * 10), (unsigned)hopsOf(in));
@@ -503,7 +538,7 @@ void sigtReplyDm(const NodeInfo* from, const ParsedPacket& in, const char* text,
 // Formats the signal-test reply body "R<nonce>;<rssi>;<snr10>;<hops>" for
 // a ping body "P<nonce>". Returns 0 when the ping is malformed or rate
 // limited.
-int sigtReplyBody(const NodeInfo* from, const ParsedPacket& in, const char* data, size_t dataLen,
+int sigtReplyBody(const uint8_t* from, const ParsedPacket& in, const char* data, size_t dataLen,
                   char* body, size_t cap) {
     if (dataLen < 2 || data[0] != 'P') return 0;
     char nonce[17];
@@ -597,13 +632,16 @@ bool reqSeen(uint8_t src, uint32_t tag) {
 // Returns true when the REQ was addressed to us and decrypted.
 bool onEzReq(const ParsedPacket& in) {
     uint8_t plain[MAX_PACKET_PAYLOAD];
-    const NodeInfo* from = nullptr;
-    size_t len = decryptFromPeer(in, plain, &from);
+    uint8_t fromPub[32];
+    const uint8_t* pub = nullptr;
+    size_t len = decryptReq(in, plain, &pub);
     if (len == 0) return false;
+    memcpy(fromPub, pub, 32);  // pub points into the peer table, which may recycle
+    const uint8_t* from = fromPub;
     datagram::EzReq rq;
     if (!datagram::parseEzReq(plain, len, rq)) return true;  // upstream type: not served
-    if (reqSeen(from->publicKey[0], rq.tag)) return true;
-    PeerState& p = peerFor(from->publicKey);
+    if (reqSeen(from[0], rq.tag)) return true;
+    PeerState& p = peerFor(from);
     switch (rq.type) {
         case datagram::kReqCaps: {
             uint8_t caps[64];

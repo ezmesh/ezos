@@ -3120,7 +3120,10 @@ Mesh discovery sends INFO_REQ to the 8 most recently heard repeaters.
 The home node answers CAPS probes with `CUSTOM|ADMIN|HOME_NODE`.
 Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
 X25519(admin, node))[0..16]` -- the MeshCore DM ECDH, so a valid tag
-proves the admin key; no Ed25519 signatures on the wire. Random 12-byte
+proves the admin key; no Ed25519 signatures on the wire. Over the mesh the REQ
+sender is looked up among heard nodes and the admin keys
+(`src/home/req_sender.h`), so a T-Deck that never advertised still gets
+an answer. Random 12-byte
 nonces; replay protection is a per-admin counter persisted in the NVS
 blob `admins` (`[n][pub:32][role:1][ctr:8]` x <= 8). The T-Deck keeps its
 counter per node in pref `hc_<8 hex>` as 16 hex digits (`util.u64`;

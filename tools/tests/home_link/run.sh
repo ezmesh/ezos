@@ -43,3 +43,7 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
 ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_home_loc.cpp" -o "${out}_loc"
 "${out}_loc"
+# REQ sender lookup tries admin keys of never-heard T-Decks (#649).
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_req_sender.cpp" -o "${out}_reqsender"
+"${out}_reqsender"
