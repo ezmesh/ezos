@@ -51,7 +51,17 @@ The T-Deck envs (`t-deck-plus`, `t-deck-plus-sdcard`) build with
 `framework = arduino, espidf` (issue #309): ESP-IDF v6.1.1 is compiled
 from source with Arduino as a component, so sdkconfig options the
 prebuilt Arduino libs lack (power management, tickless idle) can be
-set. `heltec_v3_home` stays on plain `framework = arduino`.
+set. `heltec_v3_home` builds the same way since automatic light sleep
+(see "Home node", Power): `board_build.cmake_extra_args` passes
+`-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.home` and
+`-DEZ_HOME_NODE=1`. `sdkconfig.home` only lists what differs from the
+T-Deck (8 MB flash, `partitions_home_8MB.csv` = Arduino's
+`default_8MB.csv` layout, which must never change because OTA replaces
+the app only; no PSRAM, so allocations stay internal). `EZ_HOME_NODE`
+makes `src/CMakeLists.txt` pick the home sources instead of everything
+but `src/home/`; `build_src_filter` is ignored by ESP-IDF builds, so add
+new home-node files outside `src/home/` and `src/mesh/` to the regex
+there too.
 - `sdkconfig.defaults` is the source of truth: the prebuilt libs'
   sdkconfig plus the `qio_opi` overlay (octal PSRAM, WiFi dynamic TX
   buffers), with ezOS changes appended at the end. PlatformIO generates
@@ -3128,18 +3138,53 @@ the heard nodes with a public key; channels (`ch0`..`ch7`, ch0 = Public)
 persist in NVS. Locally built packets go out via `MeshCore::sendLocal()`,
 which, unlike `sendPacket()`, leaves the path as given (upstream
 originator behaviour). A `status rx= tx= nodes= rssi= snr= up= link= fw=`
-line is printed every 10 s; it ends with `cpu=<MHz> busy=<core0>/<core1>%`
-(idle-task run time since the previous line).
+line is printed every 10 s; it carries `cpu=<MHz> busy=<core0>/<core1>%
+sleep=on|off wifips=min|max [slept=<n>%]` (`homepower::statusFragment()`,
+idle-task run time over the last 10 s window).
 
-Power (issue #312): the CPU runs at 80 MHz (`setCpuFrequencyMhz`; the
-prebuilt core has no esp_pm). `loop()` blocks up to 10 ms per pass on a
-task notification instead of `delay(1)`; `Radio::setIrqHook()` (called
-from the DIO1 ISR) and UART RX (`Serial.onReceive`) end the wait early.
+Power (issue #312, `src/home/power.{h,cpp}`, namespace `homepower`): the
+CPU runs at a fixed 80 MHz through `esp_pm_configure()` (max = min = 80;
+max 160 only while `homeota` downloads, `setBoost()`). Don't call
+`setCpuFrequencyMhz()`: it bypasses esp_pm. `loop()` ends each pass in
+`homepower::wait(mesh->hasPendingWork())`, a task-notification wait of
+10 ms; `Radio::setIrqHook()` (called from the DIO1 ISR) and UART RX
+(`Serial.onReceive`) end it early.
+Automatic light sleep is opt-in: `power sleep on|off` (UART and admin,
+owner; NVS `ezhome` key `pm_sleep`, default off). The module holds a
+`NO_LIGHT_SLEEP` pm lock at all times except inside its wait, and only
+when sleep is on and nothing is pending: no mesh work or TX in flight,
+no OTA check / download, no keep-alive burst
+(`keepalive::holdingAwake()`), PRG up, no UART input in the last 30 s,
+past the first minute after boot, and WiFi either unconfigured or
+connected (a node that lost its AP stays awake until it is back). The idle wait is then 100 ms instead of 10 ms. Wake pins are armed
+per wait with `gpio_wakeup_enable()` (level-triggered): DIO1 high, PRG
+low, UART RX (GPIO44) low. That call turns the pin's interrupt type into
+the level, so the DIO1 and PRG handlers switch their own interrupt off
+on the first hit (`wakeFromIsr()`, `onPrgIrq()`) and the wait restores
+the edge type and calls `Radio::recheckIrqPin()`; a packet therefore
+ends the wait at once whether the chip sleeps or not. WiFi stays
+associated (modem sleep wakes the chip for beacons). The UART clock
+stops while asleep: the RX line wakes the chip but the first bytes of
+that line are lost, hence the 30 s hold; `Serial.flush()` runs before
+each sleep. An RX line that stays low for 2 s (unpowered CP2102) is
+dropped from the wake pins. `power wifips min|max` (NVS `wifi_ps`,
+default min) selects WiFi modem sleep; max wakes every 3rd beacon and
+can miss broadcasts. `homepower::applyWifiPs()` is the one place that
+sets the mode: after a WiFi join and when a keep-alive burst ends.
+`power stats` reports the measured duty cycles (busy % per core, slept
+%, loop passes and light sleeps per second, wake causes, and counters of
+what blocked sleep); LAN API `GET /status` has `"sleep"` and `"slept"`.
+Currents are datasheet estimates, nothing on the node meters them (the
+battery reading is the LiPo pin, which floats near 4.05 V without a
+cell): ~20-25 mA for the idle CPU at 80 MHz, which light sleep removes
+for the slept share, ~5 mA for the SX1262 in boosted RX, a few mA for
+WiFi beacons. With sleep on the node draws far less than a powerbank's
+cut-off, so pair it with `power keepalive <period_s> <burst_ms>`.
 The OLED turns off (`setPowerSave`) after `oled_to` seconds without
 activity (NVS string, UART `oled <secs>`, default 60, 0 = always on).
 UART commands and the PRG button count as activity (PRG also opens the
 pairing window, as before); it stays on while a pairing code is pending
-or the radio / mesh failed. Light sleep in a no-WiFi mode is not done.
+or the radio / mesh failed.
 
 Version (issue #589): one scheme for local and CI builds. The base
 `major.minor.patch` always comes from `scripts/ezos_version.py` (newest
@@ -3485,7 +3530,9 @@ Powerbank keep-alive (`src/home/keepalive.{h,cpp}`, parsing and pulse
 schedule in `keepalive_proto.h`, host test `tools/tests/home_keepalive`):
 `power [keepalive off|on|<period_s> [<burst_ms>]]` on the UART and admin
 channel (reading open, changes owner), NVS `ezhome` key `keepalive`
-(`off` | `on` | `10/1500`, default off). `on` disables WiFi power save;
+(`off` | `on` | `10/1500`, default off). Other `power` subcommands
+(`stats`, `sleep`, `wifips`) are tried first, in `homepower`. `on`
+disables WiFi power save, which also keeps the node out of light sleep;
 pulse mode disables it for `burst_ms` every `period_s` and wakes a
 busy-loop task on core 0 (priority 1, yields every iteration; burst capped
 at 3000 ms below the task watchdog). Driven by millis() from `loop()`,

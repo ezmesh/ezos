@@ -273,6 +273,37 @@ Changes need the owner and are saved. The status line shows `ka=` and
 `pwrloss=` too. Nothing extra is sent over LoRa or Wi-Fi, and the
 radio's timing is not affected.
 
+## Saving power
+
+A node on a battery, a powerbank or a solar panel can sleep while it
+waits. Both settings are off by default, are saved, and need the owner:
+
+- `power sleep on` lets the processor sleep between packets. The LoRa
+  radio keeps listening and wakes the node the moment a packet
+  arrives, so nothing is missed and repeating is as fast as before.
+  Wi-Fi stays connected. Requests over Wi-Fi (admin commands, apps,
+  the LAN link) are answered up to 0.1 s later. `power sleep off`
+  turns it off again.
+- `power wifips max` lets the Wi-Fi radio skip beacons. It saves a
+  little more, but the node answers the network more slowly and can
+  miss broadcasts, so it may take a few tries to reach it. `power
+  wifips min` is the default.
+- `power stats` shows what the node does: processor load per core
+  (`busy=`), the share of time asleep (`slept=`), and what kept it
+  awake.
+
+With sleep on, the serial console loses the first characters of a line
+typed while the node sleeps. Press Enter first, then type the command:
+the node stays awake for 30 seconds after any serial input.
+
+The node does not sleep while it transmits, downloads firmware, or
+while a keep-alive burst runs. `power keepalive on` therefore cancels
+the saving. A sleeping node draws much less than a powerbank needs to
+stay on, so on a powerbank you will usually want sleep together with
+`power keepalive <period_s> <burst_ms>`: the node sleeps between the
+bursts. The screen turning off after a minute (`oled <seconds>`)
+saves power too.
+
 ## Advertised position
 
 A home node can put a position in its adverts, so other nodes show it

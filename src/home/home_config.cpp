@@ -13,6 +13,7 @@
 #include "admin.h"
 #include "battery.h"
 #include "keepalive.h"
+#include "power.h"
 #include "companion.h"
 #include "lan_link.h"
 #include "home_ota.h"
@@ -313,6 +314,10 @@ void printHelp() {
     Serial.println("  batt ctrl auto|high|low  divider switch polarity (saved)");
     Serial.println("  power                keep-alive mode and power-loss count");
     Serial.println("  power keepalive off|on|<period_s> [<burst_ms>]  powerbank keep-alive (saved)");
+    Serial.println("  power stats          CPU load, light-sleep share, WiFi power save");
+    Serial.println("  power sleep on|off   automatic light sleep (saved, default off;");
+    Serial.println("                       the first bytes of a UART line are lost while asleep)");
+    Serial.println("  power wifips min|max WiFi modem sleep (saved, default min)");
     Serial.println("  pathhash [1-3]       path hash bytes for packets we originate (saved)");
     Serial.println("  txdelay [f]          flood repeat delay factor, 0..2 (saved, default 0.5)");
     Serial.println("  dtxdelay [f]         direct forward delay factor, 0..2 (saved, default 0.3)");
@@ -578,7 +583,8 @@ void handleLine(char* line) {
     }
     else if (cmd == "power") {
         String reply;
-        bool ok = keepalive::handleCommand(args, true, reply);  // the UART acts as the owner
+        bool ok = true;  // the UART acts as the owner
+        if (!homepower::handleCommand(args, true, reply, ok)) ok = keepalive::handleCommand(args, true, reply);
         Serial.println(ok ? reply : "err " + reply);
     }
     else if (cmd == "help") printHelp();
@@ -637,6 +643,9 @@ void pollWifi() {
         // and contact timestamps are real. SET_DEVICE_TIME from the app
         // may nudge it by a few minutes once it is valid.
         configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+        // A (re)join restores Arduino's default modem sleep; a keep-alive
+        // that wants power save off re-applies that itself.
+        if (!keepalive::holdingAwake()) homepower::applyWifiPs();
         companion::startServer();
     } else if (!connected && g_wasConnected) {
         Serial.println("wifi disconnected");
@@ -918,30 +927,14 @@ void printStatusLine() {
         return;
     }
     const Radio* r = g_mesh->getRadio();
-    // CPU busy % per core since the previous status line, from the
-    // FreeRTOS idle-task run time (microseconds, 32-bit).
-    static uint32_t lastIdle[2] = {0, 0};
-    static int64_t lastUs = 0;
-    int64_t nowUs = esp_timer_get_time();
-    float busy[2] = {0, 0};
-    for (int c = 0; c < 2; c++) {
-        uint32_t idle = (uint32_t)ulTaskGetIdleRunTimeCounterForCore(c);
-        if (lastUs > 0) {
-            float b = 100.0f * (1.0f - float(idle - lastIdle[c]) / float(nowUs - lastUs));
-            busy[c] = b < 0 ? 0 : b;
-        }
-        lastIdle[c] = idle;
-    }
-    lastUs = nowUs;
     Serial.printf("status rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu link=%s fw=%s"
-                  " ota=%s reset=%s mbox=%u away=%s cpu=%luMHz busy=%.0f/%.0f%% %s %s\n",
+                  " ota=%s reset=%s mbox=%u away=%s %s %s %s\n",
                   (unsigned long)g_mesh->getRxCount(), (unsigned long)g_mesh->getTxCount(),
                   (unsigned)g_mesh->getNodes().size(), r->getLastRSSI(), r->getLastSNR(),
                   (unsigned long)(millis() / 1000), lanlink::summary().c_str(), firmwareVersion(),
                   homestatus::otaResultName(homeota::lastResult()), homeota::resetReason(),
                   (unsigned)mailbox::count(), mailbox::ownerAway() ? "yes" : "no",
-                  (unsigned long)getCpuFrequencyMhz(), busy[0], busy[1],
-                  battery::statusFragment().c_str(), keepalive::statusFragment().c_str());
+                  homepower::statusFragment().c_str(), battery::statusFragment().c_str(), keepalive::statusFragment().c_str());
 }
 
 }  // namespace homecfg

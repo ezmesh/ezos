@@ -29,6 +29,7 @@
 #include "lan_log.h"
 #include "mailbox.h"
 #include "mesh_link.h"
+#include "power.h"
 #include "spam_admin.h"
 
 namespace {
@@ -51,23 +52,12 @@ constexpr uint32_t kLocalAdvertIntervalMs = 10UL * 60 * 1000;
 constexpr uint32_t kFirstLocalAdvertMs = 5 * 1000;
 constexpr uint32_t kOledRefreshMs = 1000;
 constexpr uint32_t kStatusLineMs = 10 * 1000;
-// Power (issue #312): a repeater needs little compute, so the CPU runs at
-// 80 MHz (APB, and with it SPI, UART and WiFi, is 80 MHz either way). The
-// loop blocks for up to kLoopWaitMs per pass instead of delay(1); the
-// SX1262 DIO1 interrupt and UART RX end the wait early.
-constexpr uint32_t kCpuMhz = 80;
-constexpr uint32_t kLoopWaitMs = 10;
+// Power (issue #312, power.h): the CPU runs at 80 MHz and the loop blocks
+// at the end of each pass (homepower::wait) until the SX1262 DIO1
+// interrupt, UART input or a timeout, optionally in light sleep.
 constexpr int PIN_PRG = 0;   // PRG button, active low (handled in admin.cpp)
 
-TaskHandle_t loopTask = nullptr;
 bool oledOn = true;
-
-void IRAM_ATTR onRadioIrq() {
-    if (!loopTask) return;
-    BaseType_t woken = pdFALSE;
-    vTaskNotifyGiveFromISR(loopTask, &woken);
-    if (woken) portYIELD_FROM_ISR();
-}
 
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, PIN_OLED_RST, PIN_OLED_SCL, PIN_OLED_SDA);
 
@@ -225,11 +215,10 @@ void updateOledPower() {
 void setup() {
     Serial.begin(115200);
     delay(200);
-    setCpuFrequencyMhz(kCpuMhz);
-    loopTask = xTaskGetCurrentTaskHandle();
+    homepower::begin(&radio);
     // UART line commands end the loop wait at once.
-    Serial.onReceive([]() { if (loopTask) xTaskNotifyGive(loopTask); });
-    Radio::setIrqHook(onRadioIrq);
+    Serial.onReceive([]() { homepower::noteUartInput(); });
+    Radio::setIrqHook(homepower::wakeFromIsr);
     homecfg::noteActivity();
     Serial.printf("ezOS home node (Heltec V3) %s booting\n", homecfg::firmwareVersion());
     ezcrypto::init();
@@ -296,6 +285,7 @@ void loop() {
     homeota::loop();
     battery::loop();
     keepalive::loop();
+    homepower::loop();
     if (mesh) {
         companion::loop();
         lanlink::loop();
@@ -319,5 +309,5 @@ void loop() {
         lastOledRefresh = now;
         drawStatus();
     }
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kLoopWaitMs));
+    homepower::wait(mesh && mesh->hasPendingWork());
 }

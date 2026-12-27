@@ -5,6 +5,7 @@
 #include <esp_wifi.h>
 
 #include "battery.h"
+#include "power.h"
 
 // Current budget (Heltec V3 at 80 MHz, WiFi associated, OLED off; figures
 // from the ESP32-S3 datasheet and Heltec's measurements, not yet metered
@@ -51,8 +52,10 @@ void spinTask(void*) {
 }
 
 void setPowerSave(bool on) {
+    // Back on = the configured modem-sleep mode (power.h, `power wifips`).
     // esp_wifi_set_ps fails harmlessly while WiFi is not started.
-    if (WiFi.getMode() != WIFI_MODE_NULL) esp_wifi_set_ps(on ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+    if (on) homepower::applyWifiPs();
+    else if (WiFi.getMode() != WIFI_MODE_NULL) esp_wifi_set_ps(WIFI_PS_NONE);
     g_psOff = !on;
 }
 
@@ -98,6 +101,8 @@ void loop() {
 }
 
 const homeka::Config& config() { return g_cfg; }
+
+bool holdingAwake() { return g_burst || g_psOff; }
 
 String modeText() {
     char buf[24];

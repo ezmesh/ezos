@@ -1,0 +1,39 @@
+# sdkconfig overrides for the Heltec V3 home node (env:heltec_v3_home).
+# Applied after sdkconfig.defaults (see board_build.cmake_extra_args in
+# platformio.ini), so this file only lists what differs from the T-Deck:
+# the board has 8 MB quad flash and no PSRAM, and does not use Bluetooth.
+# Delete sdkconfig.heltec_v3_home after editing, or the old values stick.
+
+# 8 MB flash; partitions_home_8MB.csv is Arduino's default_8MB.csv layout.
+# CONFIG_ESPTOOLPY_FLASHSIZE_16MB is not set
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_home_8MB.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_home_8MB.csv"
+
+# No PSRAM: everything the T-Deck moves to external RAM stays internal,
+# and WiFi uses the static TX buffers of the prebuilt quad-flash libs.
+# CONFIG_SPIRAM is not set
+# CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER is not set
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_CACHE_TX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_RX_BA_WIN=16
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=0
+# CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC is not set
+CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
+# CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM is not set
+# CONFIG_LITTLEFS_MALLOC_STRATEGY_SPIRAM_PREFER is not set
+CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT=y
+# CONFIG_MDNS_MEMORY_ALLOC_SPIRAM is not set
+CONFIG_MDNS_MEMORY_ALLOC_INTERNAL=y
+# CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL is not set
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL=y
+
+# Arduino's default loop task stack (the T-Deck raises it for Lua).
+CONFIG_ARDUINO_LOOP_STACK_SIZE=8192
+
+# Power management and tickless idle come from sdkconfig.defaults
+# (CONFIG_PM_ENABLE, CONFIG_FREERTOS_USE_TICKLESS_IDLE): src/home/power.cpp
+# configures esp_pm at 80 MHz and allows automatic light sleep only when
+# `power sleep on` is set.
