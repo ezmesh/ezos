@@ -2495,6 +2495,20 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   retried only on a contact add or a signature-verified ADVERT, each
   (entry, pubkey) pair at most once, and promoted only if the MAC
   verifies and the plaintext is txt_type 0 with clean UTF-8 text.
+- Return paths (`return_paths`, in memory, 24 h TTL) come from
+  PATH_RETURN and store `learned_at_ms` plus the GPS position at the time
+  (`lat`/`lon`, nil without a fix). Moving mode (`services/motion`, pref
+  `move_mode` = auto|on|off, bus `motion/changed {moving}`, status tag
+  `MV`) samples the GPS every 10 s only while it is already on: moving
+  when speed > 1.5 m/s for 60 s or > 300 m from the fix 2 min ago,
+  stationary after 3 min below both (or without a fix). While moving,
+  `util/motion_policy.route()` allows a cached path only if learned
+  <= 10 min ago and <= 500 m from the current fix; otherwise every send
+  floods with the contact's scope. Applies to TXT_MSG, ACKs and
+  `dm.get_return_path_bytes()` (so `mesh_req`: custom packets, home node,
+  signal tester); pass `raw = true` for display (BLE companion).
+  Stationary behaviour is unchanged. Host test:
+  `tools/tests/motion_policy.lua`.
 - Replay guard (`lua/services/dm_replay.lua`, issue #188): message id =
   4 bytes of SHA-256 over `timestamp || (flags >> 2) || text up to NUL`
   (attempt bits and the extended attempt byte are excluded, so stock

@@ -61,7 +61,7 @@ end
 
 local function contact_frame(c, code)
     local n = node_for(c.pub_key_hex) or {}
-    local path, hs = require("services.direct_messages").get_return_path_bytes(c.pub_key_hex)
+    local path, hs = require("services.direct_messages").get_return_path_bytes(c.pub_key_hex, true)
     hs = hs or 1
     local ts = n.advert_timestamp or 0
     return ez.companion.contact({
@@ -171,7 +171,7 @@ local function cmd_send_txt(f)
     local ack = ez.crypto.random_int(1, 0x7FFFFFFF)
     acks[#acks + 1] = { pub = c.pub_key_hex, ack = ack, sent_at = ez.system.millis() }
     if #acks > 16 then table.remove(acks, 1) end
-    local direct = dm.get_return_path_bytes(c.pub_key_hex) ~= nil
+    local direct = dm.get_return_path_bytes(c.pub_key_hex, true) ~= nil
     send(ez.companion.sent(not direct, ack, direct and 8000 or 15000))
 end
 

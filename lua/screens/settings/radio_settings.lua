@@ -240,6 +240,27 @@ function Radio:build(state)
         "narrow home region and set channels that cross the border " ..
         "to Everywhere.")
 
+    -- Section: Moving mode (services/motion, pref move_mode).
+    content[#content + 1] = ui.section("Moving mode")
+    do
+        local motion = require("services.motion")
+        local labels = { "Moving: Auto (GPS)", "Moving: Always on", "Moving: Off" }
+        local idx = ({ auto = 1, on = 2, off = 3 })[motion.mode()] or 1
+        content[#content + 1] = ui.setting_row(ui.dropdown(labels, {
+            value = idx,
+            on_change = function(i)
+                local m = motion.MODES[i] or "auto"
+                motion.set_mode(m)
+                state.last_action = labels[i] or labels[1]
+                self:set_state({})
+            end,
+        }))
+    end
+    content[#content + 1] = ui.setting_help(
+        "While moving (MV in the status bar), DMs only use a stored " ..
+        "route if it was learned within 500 m and 10 min; otherwise " ..
+        "the first try floods. Auto uses the GPS when it is on.")
+
     -- Section: Air protocol. The SX1262 is single-tuner, so this is a
     -- hard switch -- while Meshtastic is selected the device cannot see
     -- MeshCore traffic and vice versa. Frequency is preserved.
