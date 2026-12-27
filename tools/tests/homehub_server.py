@@ -1024,7 +1024,14 @@ class HubTest(unittest.TestCase):
         self.assertEqual(self.cov("bad.csv", "hello,world\n1,2\n")[0], 400)
         self.assertEqual(self.cov("bad.csv", "")[0], 400)
         big = self.COV_OLD + "x" * homehub.MAX_COVERAGE_BODY
-        code, _ = self.cov("big.csv", big)
+        # The hub answers 413 from the headers and closes without reading
+        # the body, so the client may see the reset before the answer.
+        try:
+            code, _ = self.cov("big.csv", big)
+        except (urllib.error.URLError, ConnectionError) as e:
+            reason = getattr(e, "reason", e)
+            self.assertIsInstance(reason, (BrokenPipeError, ConnectionResetError))
+            code = 413
         self.assertEqual(code, 413)
 
     def test_coverage_headers_replace_and_api(self):

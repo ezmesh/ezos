@@ -50,6 +50,7 @@
 #include "mesh_link.h"
 #include "path_return.h"
 #include "req_sender.h"
+#include "sigt_proto.h"
 
 namespace companion {
 namespace {
@@ -87,7 +88,7 @@ struct PeerState {
     bool hasSecret = false;
     uint8_t outPathLenByte = kOutPathUnknown;  // upstream path_len encoding
     uint8_t outPath[kUpstreamPathSize] = {};
-    uint32_t lastSigtMs = 0;  // last signal-test reply, for rate limiting
+    sigt::PeerRate sigtRate;  // last signal-test replies, for rate limiting
 };
 
 struct QueuedFrame {
@@ -479,37 +480,27 @@ size_t decryptReq(const ParsedPacket& in, uint8_t* plain, const uint8_t** pubOut
 
 // ---------------------------------------------------------------------------
 // Signal-test responder (lua/services/signal_test.lua on the T-Deck), so a
-// T-Deck can map coverage against this always-on node. Answers the owner,
-// admins and the owner's synced contacts, at most once per kSigtMinGapMs per
-// peer. Each reply carries how this node heard the ping (RSSI, SNR x10, hops).
+// T-Deck can map coverage against this always-on node. Who is answered and
+// how often is in sigt_proto.h. Each reply carries how this node heard the
+// ping (RSSI, SNR x10, hops, and for flood pings the path).
 //   DM:     https://ezme.sh/#sigt/v1?k=P&n=<nonce>
 //        -> https://ezme.sh/#sigt/v1?k=R&n=<nonce>&r=<rssi>&s=<snr10>&h=<hops>
 //   Direct: zero-hop ezOS REQ 0xE0, custom_packets frame [flags:1]["SIGT"][data]
-//           data "P<nonce>" -> "R<nonce>;<rssi>;<snr10>;<hops>"
+//           data "P<nonce>" -> "R<nonce>;<rssi>;<snr10>;<hops>", zero-hop
+//   Flood:  the same REQ arriving FLOOD -> reply REQ sent FLOOD (never along
+//           a learned route, no PATH return), data adds ";<path>"
 
 bool sendPlainText(const NodeInfo* to, uint32_t ts, uint8_t attempt, const uint8_t* text,
                    size_t textLen, uint32_t* ackOut, bool* floodOut, bool forceFlood = false);
 
-constexpr uint32_t kSigtMinGapMs = 3000;
 constexpr char kSigtPing[] = "https://ezme.sh/#sigt/v1?k=P&n=";
 
-bool sigtAllowed(const uint8_t* pub) {
-    if (!homeadmin::isAdmin(pub) && !mailbox::isContactHash(pub[0])) {
-        return false;
-    }
+bool sigtAllowed(const uint8_t* pub, bool flood) {
+    bool admin = homeadmin::isAdmin(pub);
+    bool contact = mailbox::isContactHash(pub[0]);
+    if (!admin && !contact) return false;  // no peer slot for strangers
     PeerState& p = peerFor(pub);
-    uint32_t now = millis();
-    if (p.lastSigtMs != 0 && now - p.lastSigtMs < kSigtMinGapMs) return false;
-    p.lastSigtMs = now;
-    return true;
-}
-
-// Copies the alphanumeric nonce at s (max 16 chars). Returns its length.
-size_t sigtNonce(const char* s, size_t len, char out[17]) {
-    size_t n = 0;
-    while (n < len && n < 16 && isalnum((unsigned char)s[n])) { out[n] = s[n]; n++; }
-    out[n] = 0;
-    return n;
+    return sigt::allowed(p.sigtRate, admin, contact, flood, millis());
 }
 
 uint8_t hopsOf(const ParsedPacket& in) {
@@ -517,13 +508,19 @@ uint8_t hopsOf(const ParsedPacket& in) {
     return in.pathLen / hs;
 }
 
+bool isFloodRoute(const ParsedPacket& in) {
+    return in.routeType == RouteType::FLOOD || in.routeType == RouteType::TRANSPORT_FLOOD;
+}
+
 uint32_t g_lastSigtTs = 0;
 
 void sigtReplyDm(const NodeInfo* from, const ParsedPacket& in, const char* text, size_t len) {
     size_t pre = sizeof(kSigtPing) - 1;
     if (len <= pre || memcmp(text, kSigtPing, pre) != 0) return;
-    char nonce[17];
-    if (sigtNonce(text + pre, len - pre, nonce) == 0 || !sigtAllowed(from->publicKey)) return;
+    char nonce[sigt::kMaxNonce + 1];
+    // DM pings keep the direct / DM policy even though they arrive flooded:
+    // they are the existing "does a DM get through" test.
+    if (sigt::nonce(text + pre, len - pre, nonce) == 0 || !sigtAllowed(from->publicKey, false)) return;
     char reply[96];
     int n = snprintf(reply, sizeof(reply), "https://ezme.sh/#sigt/v1?k=R&n=%s&r=%d&s=%d&h=%u", nonce,
                      (int)lroundf(in.rssi), (int)lroundf(in.snr * 10), (unsigned)hopsOf(in));
@@ -537,17 +534,16 @@ void sigtReplyDm(const NodeInfo* from, const ParsedPacket& in, const char* text,
     sendPlainText(from, ts, 0, (const uint8_t*)reply, (size_t)n, nullptr, nullptr, true);
 }
 
-// Formats the signal-test reply body "R<nonce>;<rssi>;<snr10>;<hops>" for
-// a ping body "P<nonce>". Returns 0 when the ping is malformed or rate
-// limited.
+// Formats the signal-test reply body for a ping body "P<nonce>" (see
+// sigt_proto.h). Returns 0 when the ping is malformed or not answered.
 int sigtReplyBody(const uint8_t* from, const ParsedPacket& in, const char* data, size_t dataLen,
                   char* body, size_t cap) {
     if (dataLen < 2 || data[0] != 'P') return 0;
-    char nonce[17];
-    if (sigtNonce(data + 1, dataLen - 1, nonce) == 0 || !sigtAllowed(from)) return 0;
-    int n = snprintf(body, cap, "R%s;%d;%d;%u", nonce, (int)lroundf(in.rssi),
-                     (int)lroundf(in.snr * 10), (unsigned)hopsOf(in));
-    return (n > 0 && (size_t)n < cap) ? n : 0;
+    char nonce[sigt::kMaxNonce + 1];
+    bool flood = isFloodRoute(in);
+    if (sigt::nonce(data + 1, dataLen - 1, nonce) == 0 || !sigtAllowed(from, flood)) return 0;
+    return (int)sigt::replyBody(nonce, (int)lroundf(in.rssi), (int)lroundf(in.snr * 10), hopsOf(in),
+                                in.path, in.pathLen, in.pathHashSize, flood, body, cap);
 }
 
 // ---------------------------------------------------------------------------
@@ -584,8 +580,10 @@ bool sendEzResponse(PeerState& p, const ParsedPacket& in, uint32_t tag, const ui
 uint32_t g_lastReqTag = 0;
 
 // Sends an ezOS request. zeroHop: DIRECT with an empty path, so no
-// repeater relays it (signal-test direct link).
-bool sendEzRequest(PeerState& p, uint8_t type, const uint8_t* data, size_t len, bool zeroHop) {
+// repeater relays it (signal-test direct link). flood: FLOOD even when a
+// route is known (signal-test flood reply); the node's default scope applies.
+bool sendEzRequest(PeerState& p, uint8_t type, const uint8_t* data, size_t len, bool zeroHop,
+                   bool flood = false) {
     uint32_t tag = (uint32_t)time(nullptr);
     if (tag <= g_lastReqTag) tag = g_lastReqTag + 1;
     g_lastReqTag = tag;
@@ -595,6 +593,10 @@ bool sendEzRequest(PeerState& p, uint8_t type, const uint8_t* data, size_t len, 
     if (n == 0 || !sealDatagram(p, plain, n, pkt)) return false;
     if (zeroHop) {
         pkt.header = makeHeader(RouteType::DIRECT, PayloadType::REQ);
+        return sendOut(pkt);
+    }
+    if (flood) {
+        pkt.header = makeHeader(RouteType::FLOOD, PayloadType::REQ);
         return sendOut(pkt);
     }
     return sendToPeer(pkt, p, PayloadType::REQ);
@@ -660,16 +662,20 @@ bool onEzReq(const ParsedPacket& in) {
         case datagram::kReqCustom: {
             // [flags:1][subtype:4][data]; only the signal-test subtype is served.
             if (rq.len < 5 || memcmp(rq.data + 1, "SIGT", 4) != 0) break;
-            char body[48];
+            // Body cap: datagram data limit minus flags + subtype.
+            char body[datagram::kMaxReqData - 5 + 1];
             int n = sigtReplyBody(from, in, (const char*)rq.data + 5, rq.len - 5, body, sizeof(body));
             if (n == 0) break;
-            uint8_t frame[64];
+            uint8_t frame[datagram::kMaxReqData];
             frame[0] = 0;  // flags: no ACK requested
             memcpy(frame + 1, "SIGT", 4);
             memcpy(frame + 5, body, n);
-            // Reply zero-hop like the ping, so it measures the direct link.
-            g_deferMs = kReplyDelayMs;
-            sendEzRequest(p, datagram::kReqCustom, frame, 5 + (size_t)n, true);
+            // Reply like the ping arrived: zero-hop for a direct ping (the
+            // direct link), FLOOD for a flood ping, waiting until the
+            // repeaters have re-broadcast the ping.
+            bool flood = isFloodRoute(in);
+            g_deferMs = flood ? kFloodReplyDelayMs : kReplyDelayMs;
+            sendEzRequest(p, datagram::kReqCustom, frame, 5 + (size_t)n, !flood, flood);
             g_deferMs = 0;
             break;
         }
