@@ -11,6 +11,10 @@
 #include "idents.h"
 #include "lan_api_proto.h"
 #include "lan_log.h"
+#include "home_config.h"
+#include "home_ota.h"
+#include "mailbox.h"
+#include "status_proto.h"
 
 namespace lanapi_srv {
 namespace {
@@ -215,7 +219,17 @@ void handleRequest(const lanapi::Request& rq) {
                  (unsigned)g_mesh->getRadio()->getQueueSize(), (unsigned)lanlog::queued(),
                  (unsigned)idents::count(), (unsigned long)g_sent, (unsigned long)lanlog::bootId(),
                  (unsigned)g_mesh->getNodes().size(), (unsigned long)ESP.getFreeHeap());
-        respond(200, out);
+        std::string body(out, strlen(out) - 1);  // reopen the object
+        homestatus::Extras x;
+        x.fw = homecfg::firmwareVersion();
+        x.ota = homeota::lastResult();
+        x.otaAt = x.ota == homestatus::OtaResult::kIdle ? -1 : homeota::lastResultAt();
+        x.reset = homeota::resetReason();
+        x.mboxCount = (uint32_t)mailbox::count();
+        x.away = mailbox::ownerAway();
+        homestatus::appendExtras(body, x);
+        body += '}';
+        respond(200, body);
         return;
     }
     error(404, "not found");

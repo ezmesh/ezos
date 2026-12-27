@@ -209,6 +209,9 @@ void encodeEvent(const Event& e, const char* node, std::string& out, uint32_t bo
         snprintf(num, sizeof(num), ",\"fl_none\":%u,\"fl_known\":%u,\"fl_unknown\":%u",
                  (unsigned)e.floods[0], (unsigned)e.floods[1], (unsigned)e.floods[2]);
         out += num;
+    } else if (e.type == EventType::kMbox) {
+        snprintf(num, sizeof(num), "\"mbox\",\"n\":%lu", (unsigned long)e.mbox.n);
+        out += num;
     } else if (e.type == EventType::kAnon) {
         const AnonObs& t = e.anon;
         uint8_t n = t.n > kAnonRows ? (uint8_t)kAnonRows : t.n;

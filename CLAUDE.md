@@ -3301,7 +3301,15 @@ The ring keeps delivered events (`pending()` vs `size()`, `markSent`)
 so `GET /events?since=<seq>` (8 per page, `more`, `first_seq`) can serve
 them again; `GET /nodes?offset=&limit=` (16 per page) dumps the node
 table (`NodeSnap`, `age_s`). Both are on the send API port with the api
-token. `GET /status` adds `boot`, `nodes`, `heap`.
+token. `GET /status` adds `boot`, `nodes`, `heap`, and (pure code in
+`src/home/status_proto.*`) `fw`, `ota` (last install attempt: `idle`,
+`downloading`, `ok`, `failed`, `rolled_back`), `ota_at` (uptime s, 0 for
+a result found after an update reboot, else null), `reset` (`ota`,
+`poweron`, `panic`, `brownout`, `wdt`, `sw`, `other`; `ota` comes from
+NVS `ota_tgt`, the written slot saved just before the restart and
+cleared once the image is confirmed) and `mbox {n, away}`. A DM stored
+in the mailbox while away pushes `{"type":"mbox","n":<held>}` (no
+sender or content).
 The receiving side is `server/homehub/` (stdlib Python + SQLite, web UI,
 systemd unit; README there): per-node bearer tokens, dedupe by event id,
 sends through `POST /send`. Schema 2 adds `mesh_nodes`, `node_seen`

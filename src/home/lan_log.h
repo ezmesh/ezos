@@ -97,6 +97,10 @@ void noteFirstSeen(const MeshPacket& packet, bool fromLan);
 // ADVERT accepted by the node table (MeshCore::setAdvertHook).
 void logNode(const NodeInfo& node, const MeshPacket& packet, const RxMetadata& meta, bool fromLan);
 
+// A DM for the owner was stored in the mailbox; n = entries now held.
+// Pushed when logging is on (no sender or content).
+void logMailbox(size_t n);
+
 // GET /events body (lanapi::encodeSince) for events after `since`.
 void eventsSince(uint32_t since, std::string& out);
 // Boot counter sent with every event.
