@@ -47,6 +47,19 @@
 // over RF in the interval by scope (see scope above). rssi / snr / hops
 // / id are 0.
 //
+// Traffic attribution (`log stats on`, traffic_proto.h) is a fifth kind,
+// sent when a stats interval closes, split into parts of at most 24 rows:
+//
+//   {"type":"traffic","dur":300,"up":86400,"part":0,"parts":2,"overflow":0,
+//    "rows":[[18,163,4],[52,7,9],...],"chans":{"a3":"#ops"},"ts":1700000300,...}
+//
+// Each row is [kind << 4 | payload type, hash byte, count] for the
+// interval of `dur` seconds that ended at `ts` (kinds in
+// traffic_proto.h). chans names the channel hashes among the rows that
+// belong to channels configured on this node. overflow counts packets
+// that did not fit the node's table. dur / up / ts match the stats event
+// of the same interval.
+//
 // Every pushed event also carries "seq" (per boot, starting at 1, no
 // gaps in what the node produced) and "boot" (a counter in NVS, bumped
 // on every start). A receiver that sees seq jump knows events were lost
@@ -91,7 +104,7 @@ void jsonString(std::string& out, const char* s);
 // ---------------------------------------------------------------------------
 // Events and the ring
 
-enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3, kStats = 4 };
+enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3, kStats = 4, kTraffic = 5 };
 
 constexpr size_t kMaxPathBytes = 64;  // MAX_PATH_SIZE
 
@@ -121,6 +134,20 @@ struct StatsObs {
     uint32_t heap, heapMin;
 };
 
+// Fields of a traffic attribution event (kTraffic, traffic_proto.h):
+// one part of the per-key counts of one stats interval. Rows are
+// (kind << 4 | payload type, hash byte, count). Event::text carries
+// "hh=name,..." for channel hashes of channels this node has.
+constexpr size_t kTrafficRows = 24;
+struct TrafficObs {
+    uint32_t durS, upS;
+    uint8_t part, parts, n;
+    uint16_t overflow;
+    uint8_t kind[kTrafficRows];
+    uint8_t key[kTrafficRows];
+    uint16_t count[kTrafficRows];
+};
+
 struct Event {
     EventType type = EventType::kChannel;
     char channel[kMaxChanName + 1] = {};  // channel name (kChannel)
@@ -147,9 +174,11 @@ struct Event {
     union {
         NodeObs obs{};
         StatsObs stats;
+        TrafficObs traffic;
     };
 };
 static_assert(sizeof(StatsObs) <= sizeof(NodeObs), "StatsObs must not grow Event");
+static_assert(sizeof(TrafficObs) <= sizeof(NodeObs), "TrafficObs must not grow Event");
 
 // One JSON object (no trailing comma). node = this node's name. A
 // non-zero boot adds "seq" and "boot".

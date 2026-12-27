@@ -3314,6 +3314,21 @@ RSSI in `Radio::update`; left out without samples). `ts` = unix end
 union with `NodeObs` inside `Event`, so the 32-slot ring did not grow;
 stats events are queued like messages (not deferred) and come back
 through `GET /events?since=`. Host test `sh tools/tests/home_stats/run.sh`.
+Traffic attribution (also `log stats on`, `src/home/traffic_proto.h`):
+`lanlog::noteFirstSeen` counts every RF first-seen packet into a
+192-row table keyed (kind << 4 | payload type, hash byte): kinds src
+(REQ/RESPONSE/TXT_MSG/PATH payload[1]), chan (GRP_TXT/GRP_DATA
+payload[0]), entry (first path hash, floods), relay (any path hash),
+last (last path hash), zero (0-hop sender), adv (ADVERT pubkey[0]).
+When the stats interval closes, `pushTraffic` sends it as
+`"type":"traffic"` events (`lanapi::TrafficObs` in the same union, 24
+rows per part, max 8 parts, deferred like node events; `Event::text`
+carries `hh=name` for configured channel hashes via
+`companion::channelNameForHash`). Hub schema 5: `traffic_parts` (dedup
+node+boot+up+part), `traffic_hourly`, `chan_hashes`, kept
+`traffic_days` = 14; `/api/stats/traffic?hours=24|72|168|336`
+(`traffic_stats`, names via `resolve_hash` on the pubkey first byte,
+repeaters preferred in repeater views); UI tabs under Stats > Chattiness.
 Hub schema 3 (`server/homehub/homehub.py`): `home_stats` (raw intervals,
 unique node+boot+up, kept `stats_raw_days` = 30), rollups written in the
 ingest transaction and kept `stats_days` = 365: `home_hourly`,

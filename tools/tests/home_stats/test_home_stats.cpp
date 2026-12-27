@@ -4,6 +4,7 @@
 #include <string>
 
 #include "home/stats_proto.h"
+#include "home/traffic_proto.h"
 
 using namespace lanapi;
 using namespace homestats;
@@ -112,7 +113,76 @@ static void testRing() {
     CHECK(sizeof(Event) < 512);
 }
 
+static int countOf(const hometraffic::Table<64>& t, uint8_t kind, uint8_t type, uint8_t key) {
+    for (size_t i = 0; i < t.size(); i++)
+        if (t.at(i).kind == (uint8_t)(kind << 4 | type) && t.at(i).key == key) return t.at(i).n;
+    return 0;
+}
+
+static void testTraffic() {
+    using namespace hometraffic;
+    Table<64> t;
+    uint8_t dm[20] = {0x11, 0xA3};  // dest 0x11, src 0xA3
+    uint8_t path[3] = {0x05, 0x06, 0x07};
+    Pkt p;
+    p.type = kTxtMsg; p.route = kRouteFlood; p.hops = 3; p.path = path; p.payload = dm; p.payloadLen = sizeof(dm);
+    t.note(p);
+    t.note(p);
+    CHECK(countOf(t, kSrc, kTxtMsg, 0xA3) == 2);
+    CHECK(countOf(t, kEntry, kTxtMsg, 0x05) == 2);
+    CHECK(countOf(t, kLast, 0, 0x07) == 2);
+    CHECK(countOf(t, kRelay, 0, 0x06) == 2);
+    CHECK(countOf(t, kZero, kTxtMsg, 0xA3) == 0);
+    // Two-byte hashes: first byte of each hop.
+    uint8_t path2[4] = {0x21, 0xFF, 0x22, 0xEE};
+    uint8_t grp[10] = {0x3C};
+    Pkt g;
+    g.type = kGrpTxt; g.route = kRouteTransportFlood; g.hops = 2; g.hashSize = 2; g.path = path2;
+    g.payload = grp; g.payloadLen = sizeof(grp);
+    t.note(g);
+    CHECK(countOf(t, kChan, kGrpTxt, 0x3C) == 1);
+    CHECK(countOf(t, kEntry, kGrpTxt, 0x21) == 1);
+    CHECK(countOf(t, kLast, 0, 0x22) == 1);
+    CHECK(countOf(t, kRelay, 0, 0xFF) == 0);
+    // 0-hop ADVERT: origin and direct sender.
+    uint8_t adv[110] = {0x9D};
+    Pkt a;
+    a.type = kAdvert; a.route = kRouteFlood; a.payload = adv; a.payloadLen = sizeof(adv);
+    t.note(a);
+    CHECK(countOf(t, kAdv, kAdvert, 0x9D) == 1);
+    CHECK(countOf(t, kZero, kAdvert, 0x9D) == 1);
+    // Direct route: no path attribution.
+    size_t before = t.size();
+    Pkt d = p;
+    d.route = 2;
+    t.note(d);
+    CHECK(t.size() == before && countOf(t, kSrc, kTxtMsg, 0xA3) == 3);
+    // Overflow.
+    Table<2> small;
+    Pkt r = p;
+    r.route = 2;
+    for (int i = 0; i < 3; i++) { dm[1] = (uint8_t)i; small.note(r); }
+    CHECK(small.size() == 2 && small.overflow() == 1);
+
+    // Event encoding.
+    Event e;
+    e.type = EventType::kTraffic;
+    e.traffic.durS = 300; e.traffic.upS = 900; e.traffic.part = 1; e.traffic.parts = 2;
+    e.traffic.overflow = 0; e.traffic.n = 2;
+    e.traffic.kind[0] = 0x22; e.traffic.key[0] = 0x3C; e.traffic.count[0] = 4;
+    e.traffic.kind[1] = 0x40; e.traffic.key[1] = 0x05; e.traffic.count[1] = 9;
+    snprintf(e.text, sizeof(e.text), "3c=#ops,zz,4=x,");
+    e.ts = 1700000300;
+    std::string out;
+    encodeEvent(e, "home-a", out, 7);
+    CHECK(has(out, "\"type\":\"traffic\",\"dur\":300,\"up\":900,\"part\":1,\"parts\":2"));
+    CHECK(has(out, "\"rows\":[[34,60,4],[64,5,9]]"));
+    CHECK(has(out, "\"chans\":{\"3c\":\"#ops\"}"));
+    CHECK(has(out, "\"seq\":"));
+}
+
 int main() {
+    testTraffic();
     testDeltas();
     testEncode();
     testRing();

@@ -1212,6 +1212,13 @@ bool findChannel(const char* name, uint8_t& idx, bool& isPublic) {
     return false;
 }
 
+const char* channelNameForHash(uint8_t hash) {
+    for (uint8_t i = 0; i < kMaxChannels; i++) {
+        if (g_channels[i].used && g_channels[i].hash == hash) return g_channels[i].name;
+    }
+    return nullptr;
+}
+
 bool sendChannelText(uint8_t idx, const char* sender, const char* text, size_t len, uint32_t* idOut) {
     if (idx >= kMaxChannels || !g_channels[idx].used || !g_mesh) return false;
     const Channel& c = g_channels[idx];
