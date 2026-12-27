@@ -221,6 +221,49 @@ class HubTest(unittest.TestCase):
         _, hits = self.ui("GET", "/api/messages?q=%25")   # LIKE wildcards are literal
         self.assertEqual(hits, [])
 
+    def test_fold_resends(self):
+        # A client re-sends with one more trailing space on the name.
+        self.log("home-a", [event(id="0000f001", channel="#fold", **{"from": "Lord"}, text="hello all", ts=1),
+                            event(id="0000f002", channel="#fold", **{"from": "Lord "}, text="hello all ", ts=2),
+                            event(id="0000f003", channel="#fold", **{"from": "Lord  "}, text="hello all", ts=3),
+                            event(id="0000f004", channel="#fold", **{"from": "Other"}, text="hello all", ts=4)])
+        self.log("home-b", [event(id="0000f002", channel="#fold", **{"from": "Lord "}, text="hello all ",
+                                  node="home-b", rssi=-101)])
+        # A copy outside the window starts a new group.
+        old = self.store.q("SELECT received FROM events WHERE eid='0000f001'")[0]["received"]
+        self.log("home-a", [event(id="0000f005", channel="#fold", **{"from": "Lord"}, text="hello all", ts=5)])
+        self.store.db.execute("UPDATE events SET received=? WHERE eid='0000f005'", (old + homehub.FOLD_WINDOW + 1,))
+        self.login()
+        _, msgs = self.ui("GET", "/api/messages?channel=%23fold")
+        self.assertEqual([m["eid"] for m in msgs], ["0000f005", "0000f004", "0000f001"])
+        g = msgs[2]
+        self.assertEqual(g["sender"], "Lord")
+        self.assertEqual([c["eid"] for c in g["copies"]], ["0000f001", "0000f002", "0000f003"])
+        self.assertEqual(sorted(s["node"] for s in g["copies"][1]["seen"]), ["home-a", "home-b"])
+        self.assertEqual(len(msgs[0]["copies"]), 1)
+        # Home filter: the copy only home-a heard keeps home-a's signal only.
+        _, msgs = self.ui("GET", "/api/messages?channel=%23fold&homes=home-b")
+        self.assertEqual([m["eid"] for m in msgs], ["0000f002"])
+        self.assertEqual(msgs[0]["sender"], "Lord")
+        # Search folds too, and pages never split or repeat a group.
+        _, hits = self.ui("GET", "/api/messages?q=hello+all")
+        self.assertEqual([len(h["copies"]) for h in hits if h["channel"] == "#fold"], [1, 1, 3])
+        _, page = self.ui("GET", "/api/messages?channel=%23fold&limit=1&before=" + str(g["copies"][2]["id"] + 1))
+        self.assertEqual(page, [])                     # f003 belongs to f001's group on a later page
+        _, page = self.ui("GET", "/api/messages?channel=%23fold&limit=1&before=" + str(g["copies"][1]["id"]))
+        self.assertEqual([len(m["copies"]) for m in page], [3])
+
+    def test_sender_stats_strip(self):
+        self.log("home-a", [event(id="0000f101", channel="#st", **{"from": "Spacey"}, text="a"),
+                            event(id="0000f102", channel="#st", **{"from": "Spacey "}, text="b"),
+                            event(id="0000f103", channel="#st", **{"from": "Spacey   "}, text="c")])
+        self.login()
+        _, st = self.ui("GET", "/api/stats?days=2")
+        _, st2 = self.ui("GET", "/api/stats?days=2&homes=home-a")
+        for s in (st, st2):
+            sp = [t for t in s["talkers"] if t["sender"].startswith("Spacey")]
+            self.assertEqual(sp, [{"sender": "Spacey", "n": 3}])
+
     def test_parse_mentions(self):
         p = homehub.parse_mentions
         self.assertEqual(p("hi @[Alice] and @[Bob Smith]!"), ["Alice", "Bob Smith"])
@@ -1260,6 +1303,16 @@ class AlertTest(unittest.TestCase):
         self.assertNotIn("secret", body)
         self.assertNotIn("psst", body)
         self.assertNotIn("ab" * 32, body)
+
+    def test_mention_resend_alerts_once(self):
+        self.hook()
+        self.al.update_settings({"types": {"mention": {"enabled": True}}})
+        self.al.evaluate(self.now)
+        self.store.ingest("home-a", [event(id="0000c101", text="yo @[Base Camp]"),
+                                     event(id="0000c102", text="yo @[Base Camp]", **{"from": "bob "}),
+                                     event(id="0000c103", text="yo @[Base Camp] ", **{"from": "bob  "})])
+        self.al.evaluate(self.now + 1)
+        self.assertEqual(self.titles(), ["Mention in #t by bob"])
 
     def test_reboot_and_firmware(self):
         self.hook()

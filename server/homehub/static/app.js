@@ -139,6 +139,22 @@ function seenText(m) {
     (s.scope ? ` ${scopeText(s.scope, s.route, s.tcode)}` : ""))));
 }
 
+// Re-sent channel messages arrive folded (homehub.fold_messages): one row
+// with `copies`, every transmission oldest first. The "sent Nx" badge
+// toggles a list of them with their time and per-home signal.
+function copiesBadge(m, list) {
+  if (!m.copies || m.copies.length < 2) return null;
+  return el("button", { class: "chip tag", type: "button", "aria-expanded": "false",
+    title: "Show each transmission",
+    onclick: (e) => { const l = list(); l.hidden = !l.hidden; e.currentTarget.setAttribute("aria-expanded", String(!l.hidden)); } },
+  `sent ${m.copies.length}x`);
+}
+function copiesList(m) {
+  if (!m.copies || m.copies.length < 2) return null;
+  return el("div", { class: "copies meta", hidden: true }, m.copies.map((c, i) =>
+    el("div", {}, `#${i + 1} ${when(c.ts || c.received)} `, seenText(c))));
+}
+
 const ROLES = { 0: "?", 1: "client", 2: "repeater", 3: "room", 4: "sensor", 5: "gateway" };
 const dbm = (v) => (v === null || v === undefined ? "-" : `${v}dBm`);
 const db = (v) => (v === null || v === undefined ? "-" : `${(Math.round(v * 10) / 10 || 0).toFixed(1)}dB`);
@@ -367,9 +383,12 @@ async function buildMain(main) {
     const row = el("div", { class: "msg box" + (m.type === "out" ? " out" : "") + (m.hidden ? " hidden" : ""), "data-sender": m.sender || "" },
       el("div", { class: "meta" }, el("span", { class: "who" }, who), "  ", where, when(m.ts || m.received),
         m.hidden ? el("span", { class: "chip tag" }, "hidden") : null,
+        copiesBadge(m, () => copies),
         m.type === "chan" && m.sender && !m.hidden ? hideActions(m) : null),
       mentionText(m.text || "", (name) => jumpToSender(name, row)),
       seenText(m));
+    const copies = copiesList(m);
+    if (copies) row.append(copies);
     tl.append(row);
   }
   main.append(tl);

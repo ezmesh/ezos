@@ -131,6 +131,58 @@ def mentions_any(text, names):
 
 
 # ---------------------------------------------------------------------------
+# Re-send folding. Some MeshCore clients repeat a channel message by adding
+# one more trailing space to the sender name (and a new timestamp), so
+# repeaters do not drop the copy as a duplicate. The hub keeps every copy
+# and shows them as one message; same rule as lua/services/channels.lua.
+
+FOLD_WINDOW = 1800   # seconds after the first copy that a re-send may arrive
+
+
+def fold_key(channel, sender, text):
+    """Identity of a channel message for re-send folding: channel, sender
+    and text with trailing whitespace removed."""
+    return (channel, (sender or "").rstrip(), (text or "").rstrip())
+
+
+def fold_messages(rows, keep=None):
+    """Folds channel re-sends in `rows` (dicts with id, type, channel,
+    sender, text, received; any order). A copy joins the oldest group with
+    the same fold_key whose first copy was received at most FOLD_WINDOW
+    seconds earlier. Returns the first copy of each group (and every
+    non-chan row) newest first; each first copy gets `copies` (every
+    transmission, oldest first: id, eid, ts, received, seen) and its
+    sender stripped. With `keep` (a set of ids) only groups whose first
+    copy is in `keep` are returned, so context rows can complete groups
+    without being shown themselves."""
+    out, open_groups = [], {}
+    for r in sorted(rows, key=lambda r: r["id"]):
+        if r["type"] != "chan":
+            out.append(r)
+            continue
+        k = fold_key(r["channel"], r["sender"], r["text"])
+        g = open_groups.get(k)
+        if g is not None and r["received"] - g["received"] <= FOLD_WINDOW:
+            g["copies"].append(r)
+            continue
+        r["copies"] = [r]
+        open_groups[k] = r
+        out.append(r)
+    res = []
+    for r in out:
+        if keep is not None and r["id"] not in keep:
+            continue
+        if r["type"] == "chan":
+            if r["sender"]:
+                r["sender"] = r["sender"].rstrip()
+            r["copies"] = [{"id": c["id"], "eid": c["eid"], "ts": c["ts"], "received": c["received"],
+                            "seen": c.get("seen", [])} for c in r["copies"]]
+        res.append(r)
+    res.sort(key=lambda r: -r["id"])
+    return res
+
+
+# ---------------------------------------------------------------------------
 # Sender-name hide rules (same semantics as the T-Deck firmware)
 
 SPAM_RULE_MAX = 24
@@ -1012,8 +1064,8 @@ class Store:
                       " SELECT received/3600*3600, COALESCE(channel,''), type, COUNT(*) FROM events"
                       " WHERE type IN ('chan','dm') GROUP BY 1,2,3")
             c.execute("INSERT OR IGNORE INTO sender_hourly (hour,sender,n)"
-                      " SELECT received/3600*3600, sender, COUNT(*) FROM events"
-                      " WHERE type IN ('chan','dm') AND sender IS NOT NULL AND sender != '' GROUP BY 1,2")
+                      " SELECT received/3600*3600, RTRIM(sender, ' ' || char(9,10,13)), COUNT(*) FROM events"
+                      " WHERE type IN ('chan','dm') AND RTRIM(sender, ' ' || char(9,10,13)) != '' GROUP BY 1,2")
             c.execute("INSERT OR IGNORE INTO mesh_hourly (key,observer,hour,adverts,rssi_n,rssi_sum,rssi_min,"
                       " rssi_max,snr_n,snr_sum,snr_min,snr_max)"
                       " SELECT key, observer, received/3600*3600, COUNT(*), COUNT(rssi), COALESCE(SUM(rssi),0),"
@@ -1187,9 +1239,9 @@ class Store:
         c.execute("INSERT INTO msg_hourly (hour,channel,type,n) VALUES (?,?,?,1)"
                   " ON CONFLICT(hour,channel,type) DO UPDATE SET n=n+1",
                   (hour, e.get("channel") or "", e["type"]))
-        if e.get("sender"):
+        if (e.get("sender") or "").strip():
             c.execute("INSERT INTO sender_hourly (hour,sender,n) VALUES (?,?,1)"
-                      " ON CONFLICT(hour,sender) DO UPDATE SET n=n+1", (hour, e["sender"]))
+                      " ON CONFLICT(hour,sender) DO UPDATE SET n=n+1", (hour, e["sender"].rstrip()))
 
     @staticmethod
     def _agg_node(c, observer, e, seen_at):
@@ -1787,7 +1839,9 @@ def stats_overview(store, cfg, days, now=None, homes=None):
         active = {r["day"]: r["n"] for r in store.q(
             "SELECT day, COUNT(*) n FROM node_day WHERE day >= ? GROUP BY day", (day_keys[0],))}
         firsts = store.q("SELECT first_seen FROM mesh_nodes WHERE first_seen >= ?", (since,))
-        talkers = store.q("SELECT sender, SUM(n) n FROM sender_hourly WHERE hour >= ? GROUP BY sender"
+        # RTRIM merges rows stored before senders were stripped on insert.
+        talkers = store.q("SELECT RTRIM(sender, ' ' || char(9,10,13)) sender, SUM(n) n FROM sender_hourly"
+                          " WHERE hour >= ? GROUP BY 1"
                           " ORDER BY n DESC LIMIT 10", (since,))
     else:
         mw, ma = homes_sql("observer", hf)
@@ -1798,9 +1852,9 @@ def stats_overview(store, cfg, days, now=None, homes=None):
         firsts = store.q("SELECT MIN(first_seen) first_seen FROM node_seen WHERE 1=1" + mw +
                          " GROUP BY key HAVING MIN(first_seen) >= ?", ma + (since,))
         ew, ea = homes_event_sql(hf)
-        talkers = store.q("SELECT e.sender, COUNT(*) n FROM events e WHERE e.type IN ('chan','dm')"
-                          " AND e.sender IS NOT NULL AND e.sender != '' AND e.received >= ?" + ew +
-                          " GROUP BY e.sender ORDER BY n DESC LIMIT 10", (since,) + ea)
+        talkers = store.q("SELECT RTRIM(e.sender, ' ' || char(9,10,13)) sender, COUNT(*) n FROM events e"
+                          " WHERE e.type IN ('chan','dm') AND RTRIM(e.sender, ' ' || char(9,10,13)) != ''"
+                          " AND e.received >= ?" + ew + " GROUP BY 1 ORDER BY n DESC LIMIT 10", (since,) + ea)
     new = {}
     for r in firsts:
         k = _local_day(r["first_seen"])
@@ -3012,7 +3066,7 @@ class Alerter:
         if hwm is None or not T["mention"]["enabled"]:
             self.set_kv("msg_hwm", top)
             return
-        rows = self.store.q("SELECT rowid id, eid, type, channel, ident, peer_key, sender, text FROM events"
+        rows = self.store.q("SELECT rowid id, eid, type, channel, ident, peer_key, sender, text, received FROM events"
                             " WHERE rowid > ? AND type IN ('chan', 'dm') ORDER BY rowid LIMIT 200", (hwm,))
         names = self.cfg.me_names()
         spam_n = [r["rule"] for r in self.store.spam_rules(self.cfg, "name")]
@@ -3024,7 +3078,7 @@ class Alerter:
                 title = "DM to %s from %s" % (r["ident"], r["sender"] or "?")
                 fields = [("From key", (r["peer_key"] or "")[:8] or "?")]
             elif mentions_any(r["text"], names) and not any(spam_rule_matches(x, r["sender"]) for x in spam_n) \
-                    and not any(text_rule_matches(x, r["text"]) for x in spam_t):
+                    and not any(text_rule_matches(x, r["text"]) for x in spam_t) and not self._is_resend(r):
                 title = "Mention in %s by %s" % (r["channel"], r["sender"] or "?")
                 fields = []
             else:
@@ -3034,6 +3088,15 @@ class Alerter:
             if sent >= EVENTS_PER_TICK:
                 break
         self.set_kv("msg_hwm", hwm)
+
+    def _is_resend(self, r):
+        """True when chan event `r` is a re-send of an earlier copy (see
+        fold_messages), so it alerts once per group. Approximates the
+        group start by any earlier copy in the window."""
+        k = fold_key(r["channel"], r["sender"], r["text"])
+        prev = self.store.q("SELECT channel, sender, text FROM events WHERE type='chan' AND channel=?"
+                            " AND rowid < ? AND received >= ?", (r["channel"], r["id"], r["received"] - FOLD_WINDOW))
+        return any(fold_key(p["channel"], p["sender"], p["text"]) == k for p in prev)
 
     def _spam(self, now, g, T):
         t = T["spam"]
@@ -3680,6 +3743,22 @@ def make_handler(hub):
                 if mine:
                     names = cfg.me_names()
                     rows = [r for r in rows if mentions_any(r["text"], names)][:limit]
+                # Re-send folding: pull channel rows up to FOLD_WINDOW
+                # around the page so groups crossing the page edge are
+                # complete. A group is shown on the page holding its first
+                # copy; later copies on this page that belong to an older
+                # first copy are left for the next page.
+                page = {r["id"] for r in rows}
+                chan = [r for r in rows if r["type"] == "chan"]
+                if chan:
+                    lo = min(r["received"] for r in chan) - FOLD_WINDOW
+                    hi = max(r["received"] for r in chan) + FOLD_WINDOW
+                    ctx = store.q(
+                        "SELECT e.rowid id, e.eid, e.type, e.channel, e.ident, e.peer_key, e.sender, e.text,"
+                        " e.ts, e.received, " + spam + " AS hidden FROM events e WHERE " +
+                        " AND ".join(where[1:] + ["e.type = 'chan'", "e.received BETWEEN ? AND ?"]) +
+                        " ORDER BY e.rowid LIMIT 2000", spam_args + args[1:] + [lo, hi])
+                    rows = rows + [r for r in ctx if r["id"] not in page]
                 if rows:
                     ids = [r["id"] for r in rows]
                     sg = store.q("SELECT ev, node, rssi, snr, hops, route, tcode, scope FROM sightings WHERE ev IN (%s)"
@@ -3693,6 +3772,7 @@ def make_handler(hub):
                     r["hidden"] = bool(r["hidden"])
                     if H is not None:
                         r["seen"] = [x for x in r.get("seen", []) if x["node"] in H]
+                rows = fold_messages(rows, keep=page)
                 if one("meta") == "1":
                     return self.send(200, {"messages": rows, "hidden": n_hidden})
                 return self.send(200, rows)

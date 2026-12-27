@@ -42,6 +42,15 @@ Memory use is about 30 MB.
   `[server]`), any node's `identities`, or a node section name.
   Names are matched without regard to case; an `@[` with no `]` is
   plain text.
+- Re-sends: some clients repeat a channel message with one more trailing
+  space on the sender name each time. Copies with the same channel,
+  sender and text (trailing whitespace ignored) within 30 minutes of the
+  first copy are shown as one message with a "sent Nx" badge; clicking
+  it lists every transmission with its time and per-home signal.
+  `GET /api/messages` returns the first copy with `copies` (`id`, `eid`,
+  `ts`, `received`, `seen` of each, oldest first) and the sender name
+  stripped. Nothing is deleted. Mention alerts fire once per group, and
+  the talkers chart counts sender names with trailing spaces stripped.
 - Hidden messages: channel messages that match a sender-name rule or a
   text rule are hidden from the message views and search (they stay in
   the database). Both kinds follow the same rules as the T-Deck.
