@@ -994,7 +994,7 @@ async function renderStats(main, sel) {
   const body = el("div", { class: "scroll" });
   main.append(tb, body);
   if (sel.stats === "traffic") return statsTraffic(body, j);
-  if (sel.stats === "talkers") return statsTalkers(body, j);
+  if (sel.stats === "talkers") return statsTalkers(body, j, tb);
   if (sel.stats === "scope") return statsScope(body, j);
   return statsOverview(body, j);
 }
@@ -1076,8 +1076,102 @@ function spanText(sec) {
 }
 const rateText = (r) => (r == null ? "not enough data" : r.toFixed(2));
 
-function statsTalkers(body, j) {
+// Per-hour bars, oldest first, scaled to the row's own peak so a burst
+// stands out even on a quiet row. Hover shows the hour and count.
+function sparkline(vals, hour0) {
+  const W = 96, H = 16, n = vals.length || 1, bw = Math.max(1, Math.floor(W / n));
+  const max = Math.max(1, ...vals);
+  const nz = vals.filter((v) => v), avg = nz.reduce((x, y) => x + y, 0) / (nz.length || 1);
+  const burst = max > 2 && max >= 2 * avg;
+  const root = svg("svg", { viewBox: `0 0 ${bw * n} ${H}`, width: W, height: H, class: "spark", "shape-rendering": "crispEdges",
+    role: "img", "aria-label": `per hour, peak ${max}` });
+  root.append(svg("rect", { x: 0, y: H - 1, width: bw * n, height: 1, fill: cssVar("--line") }));
+  const acc = cssVar("--accent"), amber = cssVar("--amber");
+  vals.forEach((v, i) => {
+    if (!v) return;
+    const h = Math.max(1, Math.round((H - 1) * v / max));
+    root.append(svg("rect", { x: i * bw, y: H - h, width: Math.max(1, bw - (bw > 2 ? 1 : 0)), height: h,
+      fill: burst && v === max ? amber : acc }, tip(`${hhmm(hour0 + i * 3600)} ${v}`)));
+  });
+  return root;
+}
+
+// Likely node for a 1-byte hash: a link when exactly one known node fits,
+// otherwise "one of N" that lists the candidates on click (and on hover).
+function likelyNode(r) {
+  if (r.name && r.key) return nodeLink({ key: r.key, name: r.name });
+  if (!r.n_cands) return el("span", { class: "meta" }, "unknown");
+  const names = r.cands.map((c) => `${c.name || c.key.slice(0, 12)} (${ROLES[c.role] || "?"})`);
+  const list = el("div", { class: "chips", hidden: true }, r.cands.map((c) => nodeLink(c)));
+  const b = el("button", { class: "link meta", title: names.join("\n"), "aria-expanded": "false",
+    onclick: () => { list.hidden = !list.hidden; b.setAttribute("aria-expanded", String(!list.hidden)); } },
+    `one of ${r.n_cands}`);
+  return el("span", {}, b, list);
+}
+
+const byNodeText = (o) => Object.entries(o || {}).map(([k, v]) => `${k} ${v}`).join(", ");
+const kvText = (o) => Object.entries(o || {}).filter(([, v]) => v).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(", ");
+
+function trafficTable(head, rows, cells, t) {
+  if (!rows.length) return el("div", { class: "empty small" }, "Nothing counted in this window yet.");
+  const tbl = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {}, [...head, "Packets", "Per hour", "Per hour, last " + t.hours + " h"].map((h) => el("th", {}, h)))));
+  const tb = el("tbody");
+  for (const r of rows) tb.append(el("tr", { title: r.by_node ? "heard by: " + byNodeText(r.by_node) : null }, ...cells(r),
+    el("td", {}, String(r.n)), el("td", { class: r.per_hour == null ? "meta" : "" }, rateText(r.per_hour)),
+    el("td", {}, sparkline(r.spark, t.hour0))));
+  tbl.append(tb);
+  return tbl;
+}
+
+const TRAFFIC_TABS = [
+  ["adverts", "ADVERTs"], ["dms", "DMs"], ["reqs", "Requests"], ["resps", "Responses"], ["channels", "Channels"],
+  ["other", "Other types"], ["entry", "Entry repeaters"], ["chatty", "Chatty repeaters"]];
+
+async function statsTalkers(body, j, tb) {
   $("title").textContent = "Chattiness";
+  const hours = S.trafficHours || 24;
+  tb.append(el("span", { class: "meta" }, "Packets"), el("select", { "aria-label": "Packet window",
+    onchange: (e) => { S.trafficHours = +e.target.value; renderMain(); } },
+    [[24, "24 h"], [72, "3 days"], [168, "7 days"], [336, "14 days"]].map(([v, l]) => el("option", { value: v, selected: hours === v }, l))));
+  const tab = S.trafficTab || "adverts";
+  body.append(el("div", { class: "tabs", role: "tablist" }, TRAFFIC_TABS.map(([id, label]) =>
+    el("button", { class: "tab", role: "tab", "aria-selected": String(tab === id),
+      onclick: () => { S.trafficTab = id; renderMain(); } }, label))));
+  if (tab === "adverts") return statsAdverts(body, j);
+  const t = await api("/api/stats/traffic?hours=" + hours);
+  const note = (txt) => el("div", { class: "meta" }, txt);
+  const spanNote = `Rates use the ${spanText(t.span_s)} the home nodes reported stats in this window; under 1 h shows "not enough data".`;
+  const rateNote = `${spanNote} A packet heard by two home nodes counts once (the higher count per hour); hover a row for each home node's count.`;
+  const hashCell = (r) => el("td", { class: "meta" }, r.hash);
+  const src = (title, rows, what) => body.append(panel(title, trafficTable(["Source", "Likely node"], rows, (r) => [hashCell(r), el("td", {}, likelyNode(r))], t),
+    note(`${what} by the 1-byte source hash in the packet header. The likely node is named when exactly one known node's key starts with that byte; otherwise "one of N" lists the candidates. ${rateNote}`)));
+  if (tab === "dms") src("DIRECT MESSAGES (TXT_MSG)", t.dms, "DMs");
+  else if (tab === "reqs") src("REQUESTS (REQ)", t.reqs, "Requests");
+  else if (tab === "resps") src("RESPONSES (RESPONSE)", t.resps, "Responses");
+  else if (tab === "channels") {
+    body.append(panel("CHANNEL MESSAGES", trafficTable(["Channel", "Hash", "Type"], t.channels, (r) => [
+      el("td", { class: r.names.length ? "" : "meta" }, r.names.length ? r.names.join(" / ") : "not on our nodes"),
+      el("td", { class: "meta" }, r.hash), el("td", { class: "meta" }, r.type)], t),
+      note(`Per channel only, no senders. Channels none of the home nodes has are listed by their channel hash. ${rateNote}`)));
+  } else if (tab === "other") {
+    body.append(panel("OTHER PACKET TYPES", trafficTable(["Home node", "Type"], t.other, (r) => [el("td", {}, r.node), el("td", {}, r.type)], t),
+      note(`Every packet each home node received of the types not broken down elsewhere (PATH, ACK, TRACE, CONTROL, ...), from the 5-minute stats, so duplicates count. ${spanNote}`)));
+  } else if (tab === "entry") {
+    body.append(panel("ENTRY REPEATERS", trafficTable(["Hash", "Likely repeater", "By type"], t.entry, (r) => [
+      hashCell(r), el("td", {}, likelyNode(r)), el("td", { class: "meta small" }, kvText(r.types))], t),
+      note(`The first hop in a flood packet's path: the repeater that relayed it first, so roughly where traffic enters the mesh. Repeaters are preferred when several known nodes share the hash. ${rateNote}`)));
+  } else {
+    body.append(panel("MOST RELAYING (ANY POSITION IN THE PATH)", trafficTable(["Hash", "Likely repeater"], t.relays, (r) => [
+      hashCell(r), el("td", {}, likelyNode(r))], t),
+      note("How often each repeater appears anywhere in the path of flood packets our home nodes heard.")));
+    body.append(panel("MOST TRANSMITTING THEMSELVES", trafficTable(["Hash", "Likely node", "Made of"], t.tx, (r) => [
+      hashCell(r), el("td", {}, likelyNode(r)), el("td", { class: "meta small" }, kvText(r.parts))], t),
+      note(`Own ADVERTs, packets we heard directly from it as the last hop, and 0-hop packets it sent. ${rateNote}`)));
+  }
+  if (t.overflow) body.append(note(`${t.overflow} packets did not fit a home node's per-interval table and are not attributed.`));
+}
+
+function statsAdverts(body, j) {
   const a = j.adverts;
   const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
     ["Node", "Role", "ADVERTs", "Per hour", "Over", ""].map((h) => el("th", {}, h)))));

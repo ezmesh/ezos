@@ -60,6 +60,15 @@ def stats_event(up=300, ts=1700000300, **kw):
     return e
 
 
+def traffic_event(up=300, ts=1700000300, rows=None, **kw):
+    # Shape of lanapi::encodeEvent for EventType::kTraffic.
+    e = {"type": "traffic", "dur": 300, "up": up, "part": 0, "parts": 1, "overflow": 0,
+         "rows": rows if rows is not None else [], "chans": {}, "ts": ts, "rssi": 0, "snr": 0.0,
+         "hops": 0, "id": "00000000", "node": "home-a"}
+    e.update(kw)
+    return e
+
+
 class FakeNode(BaseHTTPRequestHandler):
     """Stands in for a home node's send API (src/home/lan_api.cpp)."""
     reply = (200, {"id": "0badf00d", "queued": True})
@@ -604,6 +613,60 @@ class HubTest(unittest.TestCase):
         self.assertEqual(code, 404)
         code, j = self.ui("GET", "/api/stats/node?key=" + KEY_C)
         self.assertEqual((code, j["adverts"]), (200, 0))
+
+    def test_traffic_attribution(self):
+        st = homehub.Store(os.path.join(self.tmp.name, "traffic.db"))
+        now = int(time.time()) // 3600 * 3600 + 1800
+        # Known nodes: 0xaa = one repeater, 0xbb = a companion and a repeater.
+        st.ingest("home-a", [node_event(KEY_A, name="rpt-a", role=2),
+                             node_event("bb" + "01" * 31, name="bob", role=1, id="0000bb01"),
+                             node_event("bb" + "02" * 31, name="rpt-b", role=2, id="0000bb02")])
+        rows = [[0x12, 0xaa, 3], [0x12, 0xcc, 1], [0x10, 0xbb, 2], [0x11, 0xbb, 5],
+                [0x25, 0x3c, 7], [0x25, 0x99, 1], [0x32, 0xaa, 3], [0x35, 0xaa, 7],
+                [0x40, 0xaa, 10], [0x40, 0xbb, 4], [0x50, 0xbb, 6], [0x74, 0xaa, 2], [0x62, 0xaa, 1]]
+        ev = [stats_event(up=300 * (i + 1), ts=now - 3600 + 300 * (i + 1)) for i in range(12)]
+        ev.append(traffic_event(up=3600, ts=now, rows=rows, chans={"3c": "#ops"}, seq=1, boot=2))
+        self.assertEqual(st.ingest("home-a", ev)[2], 0)
+        # Same part again (retry): dropped. Same packets seen by home-b: max, not sum.
+        self.assertEqual(st.ingest("home-a", [traffic_event(up=3600, ts=now, rows=rows, boot=2)])[1], 1)
+        st.ingest("home-b", [traffic_event(up=10, ts=now, rows=[[0x12, 0xaa, 2]], boot=1)])
+        bad = [traffic_event(rows=[[0x92, 1, 1]]), traffic_event(rows=[[0x12, 1]]),
+               traffic_event(part=2, parts=1), traffic_event(rows="x")]
+        self.assertEqual(st.ingest("home-a", bad)[2], 4)
+        t = homehub.traffic_stats(st, self.cfg, 24, now=now + 60)
+        self.assertEqual(len(t["dms"][0]["spark"]), 24)
+        dm = {r["hash"]: r for r in t["dms"]}
+        self.assertEqual(dm["aa"]["n"], 3)
+        self.assertEqual(dm["aa"]["name"], "rpt-a")
+        self.assertEqual(dm["aa"]["by_node"], {"home-a": 3, "home-b": 2})
+        self.assertIsNone(dm["cc"]["name"])
+        self.assertEqual(dm["aa"]["per_hour"], 3.0)          # a full hour of stats
+        self.assertEqual(t["reqs"][0]["n_cands"], 2)         # 0xbb: bob or rpt-b
+        self.assertIsNone(t["reqs"][0]["name"])
+        self.assertEqual(t["resps"][0]["n"], 5)
+        ch = {c["hash"]: c for c in t["channels"]}
+        self.assertEqual(ch["3c"]["names"], ["#ops"])
+        self.assertEqual(ch["99"]["names"], [])
+        ent = t["entry"][0]
+        self.assertEqual((ent["hash"], ent["n"], ent["types"]), ("aa", 10, {"TXT_MSG": 3, "GRP_TXT": 7}))
+        rel = {r["hash"]: r for r in t["relays"]}
+        self.assertEqual(rel["bb"]["name"], "rpt-b")         # repeater preferred over bob
+        tx = {r["hash"]: r for r in t["tx"]}
+        self.assertEqual(tx["aa"]["parts"], {"adverts": 2, "last_hop": 0, "zero_hop": 1})
+        self.assertEqual(tx["bb"]["parts"]["last_hop"], 6)
+        self.assertTrue(any(o["type"] == "ADVERT" for o in t["other"]) is False)
+        # Retention.
+        st.prune(365, 30, traffic_days=0)
+        self.assertEqual(st.q("SELECT * FROM traffic_hourly"), [])
+
+    def test_traffic_api(self):
+        self.login()
+        now = int(time.time())
+        self.log("home-a", [traffic_event(up=5, ts=now, rows=[[0x22, 0x10, 4]])])
+        code, j = self.ui("GET", "/api/stats/traffic?hours=72")
+        self.assertEqual((code, j["hours"], j["channels"][0]["n"]), (200, 72, 4))
+        code, j = self.ui("GET", "/api/stats/traffic?hours=5")
+        self.assertEqual(j["hours"], 24)
 
     def test_eu_band(self):
         self.assertEqual(homehub.eu_band(869.618)["duty_pct"], 10.0)
