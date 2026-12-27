@@ -3257,6 +3257,9 @@ def make_handler(hub):
                 return self.send(200, {"ok": True})
             if p.startswith("/static/"):
                 return self.static(p[len("/static/"):])
+            if p in ("/favicon.svg", "/ezos-icon-32.png", "/ezos-icon-180.png", "/favicon.ico"):
+                # Browser icons, served before login like /static/.
+                return self.static("ezos-icon-32.png" if p == "/favicon.ico" else p[1:])
             if p == "/box.svg":
                 return self.box(qs)
             if p == "/login":

@@ -346,6 +346,12 @@ class HubTest(unittest.TestCase):
         self.assertEqual(json.loads(b)["map_tiles"], homehub.OSM_TILES)
         self.assertIn("img-src 'self' data: https://tile.openstreetmap.org;", h["Content-Security-Policy"])
 
+    def test_favicons_before_login(self):
+        for path, ctype in (("/favicon.svg", "image/svg+xml"), ("/ezos-icon-32.png", "image/png"),
+                            ("/ezos-icon-180.png", "image/png"), ("/favicon.ico", "image/png")):
+            code, _, h = self.req("GET", path)
+            self.assertEqual((code, h["Content-Type"]), (200, ctype), path)
+
     def test_unsigned_does_not_rename(self):
         k = "ee" * 32
         self.log("home-a", [node_event(k, name="real")])
