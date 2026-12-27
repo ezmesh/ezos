@@ -212,6 +212,12 @@ void encodeEvent(const Event& e, const char* node, std::string& out, uint32_t bo
     } else if (e.type == EventType::kMbox) {
         snprintf(num, sizeof(num), "\"mbox\",\"n\":%lu", (unsigned long)e.mbox.n);
         out += num;
+    } else if (e.type == EventType::kWifi) {
+        static const char* const kReason[] = {"on", "manual", "auto", "night"};
+        snprintf(num, sizeof(num), "\"wifi\",\"state\":\"%s\",\"reason\":\"%s\",\"max_s\":%lu",
+                 e.wifi.off ? "off" : "on", kReason[e.wifi.reason < 4 ? e.wifi.reason : 0],
+                 (unsigned long)e.wifi.maxS);
+        out += num;
     } else if (e.type == EventType::kAnon) {
         const AnonObs& t = e.anon;
         uint8_t n = t.n > kAnonRows ? (uint8_t)kAnonRows : t.n;

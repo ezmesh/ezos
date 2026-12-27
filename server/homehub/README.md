@@ -112,7 +112,8 @@ per-home rollups, so they reach back as far as `retention_days`.
 
 The Homes tab (Alt+4) is one page for the home nodes picked in the
 filter: All shows every home node, one chip shows just that one. At the
-top a status table has one row per home node: online or offline (heard
+top a status table has one row per home node: online, offline or "WiFi
+off" when the node switched it off on purpose (online = heard
 from in the last 15 minutes), firmware version and last OTA result, why
 it last started (OTA update, power on, crash, brownout, watchdog; needs
 firmware that reports `fw`, `ota` and `reset` in `GET /status`), battery,
@@ -434,7 +435,7 @@ another URL in `discord_webhook.<type>` (for example
 
 | Type | Default | Fires when |
 |------|---------|------------|
-| `offline` | on, 15 min | no log push, stats or GET /status from a home node for N minutes; "back online" follow-up |
+| `offline` | on, 15 min | no log push, stats or GET /status from a home node for N minutes; "back online" follow-up. Not raised while the node is inside a WiFi-off period it announced (see below) |
 | `reboot` | on | the node's boot counter went up and its firmware version did not change |
 | `batt_low` / `batt_crit` | on, 20 % / 10 % | battery at or below the threshold (3 points of hysteresis) |
 | `on_batt` | on | charge state went from charging/full to discharging (external power lost) |
@@ -457,6 +458,17 @@ fields in GET /status (`fw`, `ota` = `failed` / `rolled_back`, `mbox` =
 firmware does not report them yet, so `firmware`, `mailbox` and the
 fallback half of `lan_link` stay silent until it does; `reboot` then
 cannot tell an OTA restart from a crash.
+
+A home node can switch its WiFi off on purpose (`power wifi auto <pct>`,
+`power wifi night <HH-HH>` or `power wifi off` on the node). Just before
+it does, it pushes `{"type":"wifi","state":"off","reason":"night",
+"max_s":21600}`; when WiFi is back it pushes `"state":"on"`. The hub
+keeps the last one per node. While a node is inside an announced
+period the Homes table shows "WiFi off (night)" instead of "offline"
+and the offline alert stays quiet. The period ends after `max_s` (the
+rest of the night window; 24 hours when the node gave no end, as for
+the battery and manual settings) plus 30 minutes, or as soon as the
+node is heard again. After that a silent node is offline as usual.
 
 Conditions (offline, battery, busy, ...) post once when they start and a
 "Resolved" message when they end. One that returns within the cooldown

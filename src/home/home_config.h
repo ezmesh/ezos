@@ -49,6 +49,9 @@
 //                        CPU load and sleep share; automatic light sleep
 //                        and WiFi modem sleep (power.h, NVS "pm_sleep",
 //                        "wifi_ps"; defaults off / min)
+//   power wifi on|off|auto <pct>|night <HH-HH> | power tz [<POSIX TZ>]
+//                        planned WiFi-off and the time zone of its night
+//                        window (power.h, NVS "wifi_pol", "tz")
 //   status               print the status line plus WiFi / companion state
 //   help                 list commands
 // Secrets are never echoed or logged.
@@ -79,8 +82,14 @@ bool wifiConnected();
 // True when WiFi credentials are saved (the OTA health check waits for
 // WiFi only then).
 bool wifiConfigured();
-// Dotted IP when connected, otherwise a short state word ("off", "join").
+// Dotted IP when connected, otherwise a short state word ("off", "join",
+// or "off(auto)" / "off(night)" / "off(manual)" while held off on purpose).
 String wifiSummary();
+// Planned WiFi-off (power.h `power wifi`): `reason` non-null switches WiFi
+// off and keeps it off (no rejoin attempts) until called with nullptr,
+// which joins again. The credentials stay saved.
+void setWifiHold(const char* reason);
+bool wifiHeld();
 
 // Settings shared by the UART and the signed admin channel (admin.h).
 // Each persists to NVS and returns false on a bad value or NVS failure.

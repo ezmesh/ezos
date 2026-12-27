@@ -28,11 +28,34 @@
 // in practice), the PRG button is down, within 30 s of UART input, in the
 // first minute after boot, or while WiFi is configured but not connected.
 //
+// Planned WiFi-off (NVS "wifi_pol", logic in wifi_policy_proto.h): WiFi
+// is the largest steady consumer after the idle CPU, and with it off the
+// chip can sleep almost all the time.
+//   on             default
+//   off            off until `power wifi on`
+//   auto <pct>     off while the battery is below pct, back on at pct + 5
+//   night <HH-HH>  off in that window of local time (NVS "tz", a POSIX TZ
+//                  string, default CET/CEST); needs the clock from NTP
+// A policy never applies in the first 3 minutes after boot, so a restart
+// always opens a window to reach the node over the LAN, lets NTP set the
+// clock and lets a new firmware image be confirmed. Changes are at least
+// 60 s apart. Before WiFi goes off the node queues a `wifi` log event
+// (lan_log.h) and waits up to 10 s for it to reach the hub, so the hub
+// can tell planned silence from a fault; a second event follows when WiFi
+// is back. While off: the mesh side is untouched (repeating, admin over
+// the mesh, mailbox sync over mesh_link once the LAN has been quiet for
+// 5 minutes); LAN link, companion TCP, LAN API, NTP, weather and OTA
+// pause; log events wait in lan_log's 32-entry ring (oldest dropped). A
+// keep-alive burst then only spins a core (WiFi is off), which may be too
+// little to hold a powerbank on.
+//
 // Commands (UART and admin; reading is open to every admin, changes need
 // the owner), dispatched before keepalive.h's `power keepalive`:
 //   power stats             measured values, see statsText()
 //   power sleep on|off      automatic light sleep (default off)
 //   power wifips min|max    WiFi modem sleep mode (default min)
+//   power wifi [on|off|auto <pct>|night <HH-HH>]   planned WiFi-off
+//   power tz [<POSIX TZ>]   time zone for the night window
 #pragma once
 
 #include <Arduino.h>
@@ -67,6 +90,9 @@ void setBoost(bool on);
 // when a burst ends; home_config.cpp after every WiFi join (a reconnect
 // restores Arduino's default).
 void applyWifiPs();
+
+// POSIX TZ string of the node (`power tz`), for configTzTime().
+String timeZone();
 
 bool sleepEnabled();
 // Share of the last sampling window spent in light sleep, 0..100.

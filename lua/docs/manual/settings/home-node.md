@@ -292,6 +292,23 @@ waits. Both settings are off by default, are saved, and need the owner:
   (`busy=`), the share of time asleep (`slept=`), and what kept it
   awake.
 
+- `power wifi auto 30` switches Wi-Fi off while the battery is below
+  30 % and on again at 35 %. `power wifi night 01-07` switches it off
+  between 01:00 and 07:00 local time (the node needs the time from the
+  network first). `power wifi off` keeps it off until `power wifi on`;
+  `power wifi` shows the setting. `power tz <zone>` sets the time zone
+  as a POSIX string; the default is central European time.
+
+While Wi-Fi is off the node keeps repeating, answers your T-Deck over
+the mesh and keeps and hands over stored DMs over the mesh. Apps over
+Wi-Fi, the LAN link, the send API, weather and firmware updates wait
+until Wi-Fi is back. Log entries wait too, but only the newest 32 are
+kept. The node tells the hub before it switches Wi-Fi off, so the hub
+shows "WiFi off" and does not raise an offline alert. After a restart
+Wi-Fi always stays on for 3 minutes, so restarting the node is a way
+back in if you switched Wi-Fi off by mistake. With Wi-Fi off a
+keep-alive burst draws much less and may not keep a powerbank on.
+
 With sleep on, the serial console loses the first characters of a line
 typed while the node sleeps. Press Enter first, then type the command:
 the node stays awake for 30 seconds after any serial input.

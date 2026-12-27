@@ -101,6 +101,14 @@ void logNode(const NodeInfo& node, const MeshPacket& packet, const RxMetadata& m
 // Pushed when logging is on (no sender or content).
 void logMailbox(size_t n);
 
+// Planned WiFi-off (power.h): the node switches WiFi off on purpose
+// (off = true, queued just before it does) or has it back. `reason` is
+// the homewifi::Mode value, maxS the longest the off period can last
+// (0 = unknown). Pushed when logging is on.
+void logWifi(bool off, uint8_t reason, uint32_t maxS);
+// True when nothing waits to be POSTed and no POST is in flight.
+bool idle();
+
 // GET /events body (lanapi::encodeSince) for events after `since`.
 void eventsSince(uint32_t since, std::string& out);
 // Boot counter sent with every event.

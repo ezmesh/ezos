@@ -3174,6 +3174,32 @@ sets the mode: after a WiFi join and when a keep-alive burst ends.
 `power stats` reports the measured duty cycles (busy % per core, slept
 %, loop passes and light sleeps per second, wake causes, and counters of
 what blocked sleep); LAN API `GET /status` has `"sleep"` and `"slept"`.
+Planned WiFi-off: `power wifi on|off|auto <pct>|night <HH-HH>` (owner;
+NVS `wifi_pol` = `on` | `off` | `auto:30` | `night:01-07`, default on;
+parsing and the decision in `wifi_policy_proto.h`, host test
+`tools/tests/home_wifipol`). `auto` switches WiFi off while the battery
+is below pct and on again at pct + 5 (on without a reading); `night` in
+that window of local time, read in the POSIX TZ of `power tz` (NVS `tz`,
+default CET/CEST; `pollWifi()` uses `configTzTime()` so NTP setup keeps
+it) and only once the clock is set. `wifiPolicyTick()` in `power.cpp`
+evaluates every 5 s, never in the first 3 minutes after boot (a restart
+always opens a LAN window, NTP syncs, an OTA image gets confirmed) and
+at most one change per 60 s. Going off: `lanlog::logWifi()` queues a
+`{"type":"wifi","state":"off","reason":"manual|auto|night","max_s":n}`
+event (`EventType::kWifi`; `max_s` = rest of the night window, 0 = no
+end known), the node waits 2-10 s for the push, then
+`homecfg::setWifiHold(reason)` disconnects, sets `WIFI_OFF` and stops
+the rejoin timer; `setWifiHold(nullptr)` joins again and a
+`state":"on"` event follows. `wifi=off(auto)` shows in `status` and on
+the OLED. Code that waits for WiFi must accept `homecfg::wifiHeld()`
+(the OTA confirm check and the light-sleep gate do). While off, the
+mesh side is unchanged (admin over RAW_CUSTOM, `mesh_link` takes over
+mailbox sync after 5 quiet LAN minutes), LAN services pause, and log
+events wait in lan_log's 32-entry ring (about 2.5 h of 5-minute stats;
+older ones are dropped). The hub stores the last wifi event per node
+(`kv:wifi:<node>`), shows "WiFi off (reason)" instead of offline and
+holds the offline alert until `max_s` (24 h when 0) + 30 min has passed
+(`planned_silence()` in `homehub.py`).
 Currents are datasheet estimates, nothing on the node meters them (the
 battery reading is the LiPo pin, which floats near 4.05 V without a
 cell): ~20-25 mA for the idle CPU at 80 MHz, which light sleep removes

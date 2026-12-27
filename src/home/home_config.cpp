@@ -61,8 +61,11 @@ bool putString(const char* key, const String& value) {
     return ok;
 }
 
+// Reason WiFi is held off on purpose (setWifiHold), or empty.
+String g_wifiHold;
+
 void startWifi() {
-    if (g_ssid.length() == 0) return;
+    if (g_ssid.length() == 0 || g_wifiHold.length() > 0) return;
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.begin(g_ssid.c_str(), g_pass.c_str());
@@ -318,6 +321,9 @@ void printHelp() {
     Serial.println("  power sleep on|off   automatic light sleep (saved, default off;");
     Serial.println("                       the first bytes of a UART line are lost while asleep)");
     Serial.println("  power wifips min|max WiFi modem sleep (saved, default min)");
+    Serial.println("  power wifi on|off|auto <pct>|night <HH-HH>  planned WiFi-off (saved, default on):");
+    Serial.println("                       off below a battery level, or in a local-time window");
+    Serial.println("  power tz [<POSIX TZ>]  time zone of the night window (saved)");
     Serial.println("  pathhash [1-3]       path hash bytes for packets we originate (saved)");
     Serial.println("  txdelay [f]          flood repeat delay factor, 0..2 (saved, default 0.5)");
     Serial.println("  dtxdelay [f]         direct forward delay factor, 0..2 (saved, default 0.3)");
@@ -642,7 +648,9 @@ void pollWifi() {
         // No RTC on the Heltec: take wall-clock time from NTP so message
         // and contact timestamps are real. SET_DEVICE_TIME from the app
         // may nudge it by a few minutes once it is valid.
-        configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+        // configTzTime keeps the node's time zone (`power tz`), which the
+        // `power wifi night` window is read in; time() stays UTC.
+        configTzTime(homepower::timeZone().c_str(), "pool.ntp.org", "time.nist.gov");
         // A (re)join restores Arduino's default modem sleep; a keep-alive
         // that wants power save off re-applies that itself.
         if (!keepalive::holdingAwake()) homepower::applyWifiPs();
@@ -653,7 +661,8 @@ void pollWifi() {
     g_wasConnected = connected;
     // WiFi.setAutoReconnect handles drops; this restarts a join that
     // never succeeded (wrong password, AP down at boot).
-    if (!connected && g_ssid.length() > 0 && millis() - g_lastWifiAttempt >= kWifiRetryMs) {
+    if (!connected && g_ssid.length() > 0 && g_wifiHold.length() == 0
+        && millis() - g_lastWifiAttempt >= kWifiRetryMs) {
         WiFi.disconnect();
         startWifi();
     }
@@ -915,7 +924,26 @@ bool wifiConnected() { return WiFi.status() == WL_CONNECTED; }
 
 bool wifiConfigured() { return g_ssid.length() > 0; }
 
+void setWifiHold(const char* reason) {
+    String want = reason ? reason : "";
+    if (want == g_wifiHold) return;
+    bool was = g_wifiHold.length() > 0;
+    g_wifiHold = want;
+    if (want.length() > 0 && !was) {
+        Serial.printf("wifi off (%s)\n", want.c_str());
+        WiFi.disconnect(true);
+        WiFi.mode(WIFI_OFF);
+        g_wifiStarted = false;
+    } else if (want.length() == 0) {
+        Serial.println("wifi on again");
+        startWifi();
+    }
+}
+
+bool wifiHeld() { return g_wifiHold.length() > 0; }
+
 String wifiSummary() {
+    if (g_wifiHold.length() > 0) return "off(" + g_wifiHold + ")";
     if (WiFi.status() == WL_CONNECTED) return WiFi.localIP().toString();
     if (g_ssid.length() == 0) return "off";
     return "join";
