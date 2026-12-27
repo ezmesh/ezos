@@ -49,6 +49,8 @@ local ENTRIES = {
       description = "Meshtastic channels: name|base64 key;... (first = primary)" },
     { key = "path_hash", type = "string", default = "2", options = { "1", "2", "3" },
       description = "Path hash bytes per hop for packets we originate" },
+    { key = "move_mode", type = "string", default = "auto", options = { "auto", "on", "off" },
+      description = "Moving mode: skip stale DM routes while travelling (auto = GPS)" },
     { key = "mesh_time", type = "string", default = "clock", options = { "clock", "counter" },
       description = "On-air timestamps: wall clock when set, or counter only" },
     { key = "radio_preset", type = "string", default = "",

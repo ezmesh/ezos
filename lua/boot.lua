@@ -687,6 +687,10 @@ local function boot_sequence()
     -- have someone listening from the first evaluation.
     start_service("services.power", function(m) m.start() end)
 
+    -- Moving mode: samples the GPS (only while it is already on) and
+    -- tells direct_messages when cached return paths may be stale.
+    start_service("services.motion", function(m) m.start() end)
+
     -- Battery logger (off unless pref bat_log = "1"): one CSV row per
     -- minute to /sd/batlog/ for comparing battery life between builds.
     start_service("services.battery_log", function(m) m.init() end)

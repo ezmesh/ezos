@@ -175,6 +175,25 @@ local return_paths = {}
 -- after expiry falls back to FLOOD, which produces a fresh PATH_RETURN.
 local RETURN_PATH_TTL_MS    = 24 * 3600 * 1000
 local RETURN_PATH_SWEEP_MS  = 15 * 60 * 1000
+
+-- Moving mode: while the user travels, a cached path is only used if it
+-- was learned nearby and recently (util/motion_policy.route). Returns the
+-- cached entry when it may be used for a DIRECT send, nil otherwise.
+local motion_policy = require("util.motion_policy")
+local function usable_path(pub_key_hex)
+    local rp = return_paths[pub_key_hex]
+    if not rp then return nil end
+    local ok, motion = pcall(require, "services.motion")
+    if not ok or not motion.route_context then return rp end
+    if motion_policy.route(rp, motion.route_context()) == "direct" then return rp end
+    return nil
+end
+
+-- Position stored with a newly learned path, or nil without a GPS fix.
+local function path_position()
+    local ok, motion = pcall(require, "services.motion")
+    return ok and motion.position and motion.position() or nil
+end
 -- TXT_MSG packets whose sender pubkey wasn't known at arrival. Retried
 -- when a signature-verified ADVERT or a contact add gives us a matching
 -- pubkey. Caps, TTL, try-once bookkeeping and plaintext validation live
@@ -660,7 +679,7 @@ end
 function send_ack(ack_hash, sender_pub_hex)
     if not ez.mesh.is_initialized() then return end
     if not ack_hash or #ack_hash ~= ACK_HASH_SIZE then return end
-    local rp = sender_pub_hex and return_paths[sender_pub_hex]
+    local rp = sender_pub_hex and usable_path(sender_pub_hex)
     local path = rp and rp.bytes
     -- An empty cached path means a direct neighbour: a zero-hop DIRECT,
     -- as upstream sends to a contact with out_path_len 0.
@@ -731,7 +750,7 @@ local function build_and_queue_txt_msg(pub_key_hex, encrypted, force_flood)
     local our_hash = ez.mesh.get_path_hash()
     local payload = string.char(dest_hash) .. string.char(our_hash) .. encrypted
 
-    local rp = not force_flood and return_paths[pub_key_hex] or nil
+    local rp = not force_flood and usable_path(pub_key_hex) or nil
     local path = rp and rp.bytes
     -- An empty cached path means a direct neighbour: a zero-hop DIRECT,
     -- as upstream sends to a contact with out_path_len 0.
@@ -1089,10 +1108,16 @@ function dm.init()
                             local path_bytes_len = hop_count * hash_size
                             if #data >= 1 + path_bytes_len then
                                 local path_bytes = data:sub(2, 1 + path_bytes_len)
+                                local here = path_position()
                                 return_paths[cand.pub_key_hex] = {
                                     bytes = path_bytes,
                                     hash_size = hash_size,
                                     learned_at_ms = ez.system.millis(),
+                                    -- Where we were when the path was
+                                    -- learned; moving mode compares it
+                                    -- with the current position.
+                                    lat = here and here.lat,
+                                    lon = here and here.lon,
                                 }
                                 -- Optional embedded sub-payload
                                 local after = 1 + path_bytes_len
@@ -1734,11 +1759,13 @@ end
 --- to route their own datagrams through the same cached path. Returns
 --- the byte string for ez.mesh.build_packet's `path` argument plus the
 --- per-hop hash size for its `path_hash_size` argument, or nil if no
---- path is cached.
---- @function get_return_path_bytes(pub_key_hex)
-function dm.get_return_path_bytes(pub_key_hex)
+--- path is cached or moving mode says the cached path is too old or was
+--- learned too far away (the caller should flood instead). Pass
+--- `raw = true` to get the cached path regardless (display only).
+--- @function get_return_path_bytes(pub_key_hex, raw)
+function dm.get_return_path_bytes(pub_key_hex, raw)
     pub_key_hex = norm_key(pub_key_hex)
-    local rp = return_paths[pub_key_hex]
+    local rp = raw and return_paths[pub_key_hex] or usable_path(pub_key_hex)
     if not rp then return nil end
     return rp.bytes, rp.hash_size or 1
 end

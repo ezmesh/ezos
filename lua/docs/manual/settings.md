@@ -241,6 +241,19 @@ nl, which come from the Dutch community settings.
 - Auto-advert: periodic flood announce so neighbouring nodes can
   discover this one. Disabled by default; pick an interval and
   toggle on. "Send advert now" sends a one-shot announce.
+- Moving mode: for travelling. A direct message normally follows the
+  route the other device last sent back, which starts at the repeater
+  that was near you then. After you have moved a few km that repeater
+  may no longer hear you, and the message only gets through on the last
+  retry. While moving, a stored route is only used if it was learned
+  within 500 m of where you are and less than 10 minutes ago; otherwise
+  the first try floods, and the reply teaches a route from your new
+  place. "Auto (GPS)" (default) switches on when the GPS sees you going
+  faster than walking pace for a minute, or more than 300 m in 2
+  minutes, and off after 3 minutes standing still. It only uses the GPS
+  when it is already on and never turns it on itself; without a fix
+  Auto counts as not moving. "Always on" and "Off" override it. The
+  status bar shows MV while moving mode is active.
 - Mesh time: the timestamp sent with adverts, direct messages and
   channel messages. Other MeshCore apps ignore an advert that is not
   newer than the last one they saw from you, so it always goes up, also

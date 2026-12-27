@@ -549,6 +549,11 @@ function screen.update_status()
         local t = power_svc.short_indicator()
         if t and t ~= "" then power_tag = t end
     end
+    -- Moving mode: cached DM routes are only used if learned nearby.
+    local motion_svc = package.loaded["services.motion"]
+    if type(motion_svc) == "table" and motion_svc.is_moving and motion_svc.is_moving() then
+        power_tag = (power_tag and power_tag .. " " or "") .. "MV"
+    end
     if repeating.active then
         local count = repeating.relayed > 999 and "999+" or tostring(repeating.relayed)
         power_tag = (power_tag and power_tag .. " " or "") .. "R" .. count

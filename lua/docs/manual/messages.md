@@ -36,6 +36,12 @@ when the other device confirmed it, amber when no confirmation
 arrived in time. A late confirmation still turns it accent (see
 Settings > Privacy).
 
+When the other device confirms a message, it also sends back the
+route it came in on, and later messages follow that route instead of
+flooding the mesh. While you travel (MV in the status bar, see
+Settings > Radio > Moving mode) a route learned elsewhere is skipped
+and the message floods, so it does not wait for the retries.
+
 Select a message (move to it and press Enter, or tap it) to open its
 menu: React (DMs), Reply (channels), and actions for anything shared
 in it (a contact, a channel invite, a location or an event). Nothing happens on a plain
