@@ -598,6 +598,7 @@ async function renderHomes(main) {
   body.append(sec("hs-radio", "NOISE FLOOR (dBm, AVERAGE)", leg(),
     has("noise_avg") ? ch({ label: "Noise floor per home node", vlines: marks, series: per("noise_avg") }) : none("No noise samples in this window."),
     el("div", { class: "meta" }, "RSSI of the empty channel, sampled once a second while the radio listens. Hover a point for the value.")));
+  body.append(...signalPanels(j.signal, names, days, marks));
   body.append(panel("DUTY CYCLE (TX AIRTIME)", leg(lim && lim <= maxDuty * 3 ? [[`EU limit ${lim}%`, cssVar("--red")]] : []),
     has("duty") ? ch({ label: "Duty cycle per home node", ymin: 0, yfmt: (v) => v.toFixed(2) + "%",
       hlines: lim && lim <= maxDuty * 3 ? [{ y: lim, label: `EU ${lim}%`, color: cssVar("--red") }] : [], series: per("duty") }) : none("No stats."),
@@ -1319,6 +1320,43 @@ function niceTicks(a, b, n) {
   return out;
 }
 
+// Received SNR / RSSI / margin over noise of packets each home node heard
+// directly (homes_signal in homehub.py): median line per home node with a
+// p10-p90 band in a lighter shade. Buckets with fewer than j.min_n
+// samples are dotted and have no band; hover shows the sample count.
+function signalPanels(sg, names, days, marks) {
+  const xf = days > 3 ? mmdd : days > 1 ? (t) => `${mmdd(t)} ${hhmm(t)}` : hhmm;
+  const unit = { snr: " dB", rssi: " dBm", margin: " dB" };
+  const out = [];
+  const has = (k) => names.some((n) => sg.per_home[n][k].some((v) => v));
+  const ser = (k) => names.flatMap((n) => {
+    const b = sg.per_home[n][k], col = homeColor(n);
+    const f = (v) => fmtN(v) + unit[k];
+    const tips = b.map((v, i) => v && `${n} ${xf(sg.x[i])}: median ${f(v.med)}, p10-p90 ${f(v.p10)}..${f(v.p90)}, ${v.n} sample${v.n === 1 ? "" : "s"}`);
+    const ok = (v) => v && v.n >= sg.min_n;
+    return [
+      { name: `${n} p10-p90`, legend: n, color: mix(col, cssVar("--s1"), 0.7), kind: "band", tips,
+        pts: sg.x.map((x, i) => ok(b[i]) ? [x, b[i].p10, b[i].p90] : [x, null, null]) },
+      { name: n, color: col, kind: "line", tips, weak: b.map((v) => !!v && !ok(v)),
+        pts: sg.x.map((x, i) => [x, b[i] ? b[i].med : null]) }];
+  });
+  const leg = () => legend(names.map((n) => [n, homeColor(n)]));
+  const ch = (label, k) => chart({ label, linOnly: true, xfmt: xf, step: sg.step, x0: sg.x[0], x1: sg.x[sg.x.length - 1],
+    vlines: marks, yfmt: (v) => fmtN(v), series: ser(k) });
+  const none = (t) => el("div", { class: "empty small" }, t);
+  const per = sg.step === 300 ? "5 minutes" : sg.step === 3600 ? "hour" : "day";
+  const note = `Packets heard directly (0 hops, not over the LAN). Median per ${per} with the p10-p90 band; dotted where a bucket has fewer than ${sg.min_n} samples.`;
+  out.push(panel("RECEIVED SNR (DIRECT, dB)", leg(),
+    has("snr") ? ch("Received SNR (direct)", "snr") : none("No directly heard packets with SNR in this window."),
+    el("div", { class: "meta" }, note)));
+  out.push(panel("RECEIVED RSSI (DIRECT, dBm)", leg(),
+    has("rssi") ? ch("Received RSSI (direct)", "rssi") : none("No directly heard packets with RSSI in this window.")));
+  out.push(panel("MARGIN OVER NOISE (dB)", leg(),
+    has("margin") ? ch("Margin over noise", "margin") : none("No direct packets in buckets with a noise reading."),
+    el("div", { class: "meta" }, "Median of RSSI minus the noise floor the same home node reported for the same bucket.")));
+  return out;
+}
+
 // Log scale for counts: t(v) = log10(1 + v), so 0 stays on the axis
 // (as the bottom "0" tick) and values >= 10 read like a plain log axis.
 const LOG = { t: (v) => Math.log10(1 + Math.max(0, v)), inv: (t) => Math.pow(10, t) - 1 };
@@ -1334,7 +1372,8 @@ function logTicks(vmax) {
   return out.sort((a, b) => a - b);
 }
 
-// opts: { series: [{ name, color, kind: "line"|"bar"|"band"|"dash", pts: [[x, y]] | [[x, lo, hi]] }],
+// opts: { series: [{ name, color, kind: "line"|"bar"|"band"|"dash", pts: [[x, y]] | [[x, lo, hi]],
+//     tips: [text per point] (optional hover text), weak: [bool per point] (line: drawn dotted) }],
 //   x0, x1, xfmt, yfmt, ymin, ymax, hlines: [{ y, label, color }],
 //   vlines: [{ x, label, color }], h, stacked, log, W }
 function chartSvg(opts) {
@@ -1419,12 +1458,12 @@ function chartSvg(opts) {
           tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
       }
     } else if (s.kind === "band") {
-      for (const [x, lo, hi] of s.pts) {
-        if (lo === null || hi === null) continue;
+      s.pts.forEach(([x, lo, hi], i) => {
+        if (lo === null || hi === null || lo === undefined || hi === undefined) return;
         const yt = Math.round(Y(hi));
         bars.append(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, Math.round(Y(lo)) - yt), fill: s.color },
-          tip(`${s.name} ${xf(x)}: ${fmtN(lo)}..${fmtN(hi)}`)));
-      }
+          tip(s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(lo)}..${fmtN(hi)}`)));
+      });
     } else if (s.kind === "dash") {
       // Straight dashed segment from pts[0] to pts[1] (a projection).
       const [[ax, ay], [bx, by]] = s.pts;
@@ -1432,24 +1471,36 @@ function chartSvg(opts) {
         "stroke-width": 1.5, "stroke-dasharray": "6 4", "vector-effect": "non-scaling-stroke" }, tip(`${s.name}: 0 % at ${xf(bx)}`)));
     } else {
       // Polyline; a gap (null or a jump of more than 3 steps) starts a new run.
-      let d = "", prev = null;
-      for (const [x, y] of s.pts) {
-        if (y === null || y === undefined) { prev = null; continue; }
-        const p = `${X(x).toFixed(1)} ${Y(y).toFixed(1)}`;
-        d += prev && x - prev[0] <= step * 3.5 ? `L${p}` : `M${p}`;
-        prev = [x, y];
-      }
+      // A segment touching a weak point (s.weak) goes to a dotted path;
+      // a weak point with no neighbours gets a small dot.
+      let d = "", dw = "", prev = null;
+      s.pts.forEach(([x, y], i) => {
+        if (y === null || y === undefined) { prev = null; return; }
+        const p = `${X(x).toFixed(1)} ${Y(y).toFixed(1)}`, wk = !!(s.weak && s.weak[i]);
+        if (prev && x - prev[0] <= step * 3.5) {
+          if (wk || prev[2]) { dw += `M${prev[3]}L${p}`; d += `M${p}`; } else d += `L${p}`;
+        } else {
+          d += `M${p}`;
+          const nx = s.pts[i + 1];
+          if (wk && !(nx && nx[1] !== null && nx[1] !== undefined && nx[0] - x <= step * 3.5))
+            plot.append(svg("circle", { cx: X(x).toFixed(1), cy: Y(y).toFixed(1), r: 1.5, fill: s.color }));
+        }
+        prev = [x, y, wk, p];
+      });
       plot.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 1.5, "stroke-linejoin": "round",
+        "stroke-linecap": "round", "vector-effect": "non-scaling-stroke" }));
+      if (dw) plot.append(svg("path", { d: dw, fill: "none", stroke: s.color, "stroke-width": 1.5, "stroke-dasharray": "1 3",
         "stroke-linecap": "round", "vector-effect": "non-scaling-stroke" }));
       // Hover targets, at most one per 3 px so long windows stay light.
       let lastX = -9;
-      for (const [x, y] of s.pts) {
-        if (y === null || y === undefined) continue;
+      s.pts.forEach(([x, y], i) => {
+        if (y === null || y === undefined) return;
         const cx = X(x);
-        if (cx - lastX < 3) continue;
+        if (cx - lastX < 3) return;
         lastX = cx;
-        plot.append(svg("circle", { cx: cx.toFixed(1), cy: Y(y).toFixed(1), r: 4, fill: "transparent" }, tip(`${s.name} ${xf(x)}: ${fmtN(y)}`)));
-      }
+        plot.append(svg("circle", { cx: cx.toFixed(1), cy: Y(y).toFixed(1), r: 4, fill: "transparent" },
+          tip(s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(y)}`)));
+      });
     }
   }
   for (const h of opts.hlines || []) {
@@ -1551,14 +1602,14 @@ function drawChart(wrap) {
     if (b - a > 0 && (a > f0 || b < f1)) { v0 = a; v1 = b; }
   }
   const hidden = hiddenFor(wrap._key);
-  const log = isLog(wrap);
+  const log = !o.linOnly && isLog(wrap);
   const root = chartSvg(Object.assign({}, o, { series: o.series.filter((s) => !hidden.has(s.name)), log, W: chartW(wrap),
     x0: v0, x1: v1, yx: v0 > f0 || v1 < f1 ? [v0, v1] : null, step: o.step || (f1 - f0) / 100 }));
   wrap._geo = Object.assign(root._geo, { f0, f1 });
   const sc = (on, t) => el("button", { type: "button", class: "seg" + (log === on ? " on" : ""), "aria-pressed": String(log === on),
     title: on ? "Logarithmic y axis" : "Linear y axis",
     onclick: (e) => { e.stopPropagation(); if (log !== on) { setLog(wrap, on); drawChart(wrap); } } }, t);
-  const bar = el("div", { class: "cbar" }, el("span", { class: "segs", role: "group", "aria-label": "Y axis scale" }, sc(false, "lin"), sc(true, "log")));
+  const bar = el("div", { class: "cbar" }, o.linOnly ? null : el("span", { class: "segs", role: "group", "aria-label": "Y axis scale" }, sc(false, "lin"), sc(true, "log")));
   if (v0 > f0 || v1 < f1) bar.append(el("button", { type: "button", class: "btn ghost zreset", onclick: (e) => { e.stopPropagation(); setZoom(null); } }, "Reset zoom"));
   wrap.replaceChildren(bar, root);
 }
@@ -1614,7 +1665,7 @@ function chartInput(wrap) {
     else if (e.key === "ArrowLeft") panBy(wrap, -span * 0.2);
     else if (e.key === "ArrowRight") panBy(wrap, span * 0.2);
     else if (e.key === "0") setZoom(null);
-    else if (e.key === "l" || e.key === "L") { setLog(wrap, !isLog(wrap)); drawChart(wrap); }
+    else if ((e.key === "l" || e.key === "L") && !wrap._opts.linOnly) { setLog(wrap, !isLog(wrap)); drawChart(wrap); }
     else return;
     e.preventDefault();
     // The redraw replaced the svg, not the wrapper, so focus stays.

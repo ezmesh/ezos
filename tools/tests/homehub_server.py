@@ -1585,6 +1585,47 @@ class ChangeReportTest(unittest.TestCase):
         ch = {"id": 1, "home": "home-a", "t": self.T, "text": "dipole"}
         return homehub.change_report(self.st, self.cfg, ch, hours, now=now or self.T + 2 * 86400)
 
+    def test_percentiles(self):
+        self.assertIsNone(homehub._pct([], 50))
+        self.assertEqual(homehub._pct([4.0], 90), 4.0)
+        v = list(range(11))
+        self.assertEqual((homehub._pct(v, 10), homehub._pct(v, 50), homehub._pct(v, 90)), (1, 5, 9))
+        self.assertEqual(homehub._pct([1, 2], 50), 1.5)
+
+    def test_signal_series(self):
+        now = self.T + 3600
+        b = (now - 1800) // 300 * 300 + 60        # inside one 5-minute bucket
+        for r in (-100, -90, -80, -70, -60):
+            self.obs("home-a", "aa" * 32, b, r, snr=r / 10.0)
+        # Relayed and LAN copies are not direct: excluded.
+        self.obs("home-a", "bb" * 32, b, -20, hops=1)
+        self.obs("home-a", "cc" * 32, b, -20, via_lan=1)
+        # Two samples in the next bucket: below SIGNAL_MIN_N.
+        self.obs("home-a", "aa" * 32, b + 300, -95)
+        self.obs("home-a", "dd" * 32, b + 300, -85)
+        self.obs("home-b", "aa" * 32, b, -50)
+        self.stats("home-a", b - 60 - 300, b - 60 + 300, -110)
+        sg = homehub.homes_signal(self.st, ["home-a", "home-b"], 1, now, 300)
+        x = sg["x"].index((b // 300 + 1) * 300)
+        a = sg["per_home"]["home-a"]
+        self.assertEqual(a["rssi"][x], {"p10": -96.0, "med": -80.0, "p90": -64.0, "n": 5})
+        self.assertEqual(a["snr"][x]["med"], -8.0)
+        self.assertEqual(a["margin"][x]["med"], 30.0)                   # -80 over -110
+        self.assertEqual(a["rssi"][x + 1]["n"], 2)
+        self.assertLess(a["rssi"][x + 1]["n"], sg["min_n"])
+        self.assertIsNone(a["margin"][x + 1])                           # no noise there
+        self.assertEqual(sum(1 for v in a["rssi"] if v), 2)
+        self.assertEqual(sg["per_home"]["home-b"]["rssi"][x]["med"], -50.0)
+        self.assertIsNone(sg["per_home"]["home-b"]["margin"][x])
+        # Home filter: only the selected home node is returned.
+        sg = homehub.homes_combined(self.st, self.cfg, 1, now=now, homes=["home-b"])["signal"]
+        self.assertEqual(list(sg["per_home"]), ["home-b"])
+        # Most 5-minute buckets below SIGNAL_MIN_N: the day is drawn hourly.
+        self.assertEqual(homehub.homes_signal(self.st, ["home-a", "home-b"], 1, now)["step"], 3600)
+        self.assertEqual(homehub.homes_signal(self.st, ["home-a"], 1, now)["step"], 300)
+        # Hourly buckets beyond a day.
+        self.assertEqual(homehub.homes_signal(self.st, ["home-a"], 3, now)["step"], 3600)
+
     def test_paired_deltas_and_control(self):
         k = lambda i: ("%02x" % i) * 32
         # Eight nodes home-a hears directly in both windows, each 6 dB
