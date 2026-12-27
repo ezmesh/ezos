@@ -3332,6 +3332,10 @@ node+boot+up+part), `traffic_hourly`, `chan_hashes`, kept
 `traffic_days` = 14; `/api/stats/traffic?hours=24|72|168|336`
 (`traffic_stats`, names via `resolve_hash` on the pubkey first byte,
 repeaters preferred in repeater views); UI tabs under Stats > Chattiness.
+ANON_REQ is also counted per (8-byte sender key prefix, dest hash) in
+`hometraffic::AnonTable` (32 rows) and sent as `"type":"anon"` events
+(`lanapi::AnonObs`, 8 rows per part); hub table `anon_hourly`, shown in
+the Requests tab (per sender, per target, "likely retrying" flag).
 Hub schema 3 (`server/homehub/homehub.py`): `home_stats` (raw intervals,
 unique node+boot+up, kept `stats_raw_days` = 30), rollups written in the
 ingest transaction and kept `stats_days` = 365: `home_hourly`,

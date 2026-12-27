@@ -60,6 +60,15 @@
 // that did not fit the node's table. dur / up / ts match the stats event
 // of the same interval.
 //
+// Anonymous requests (ANON_REQ, also `log stats on`) are a sixth kind,
+// sent with the traffic events, at most 8 rows per part:
+//
+//   {"type":"anon","dur":300,"up":86400,"part":0,"parts":1,"overflow":0,
+//    "rows":[["a1b2c3d4e5f60718","5e",12],...],"ts":1700000300,...}
+//
+// Each row is [first 8 bytes of the sender's public key, dest hash,
+// count].
+//
 // Every pushed event also carries "seq" (per boot, starting at 1, no
 // gaps in what the node produced) and "boot" (a counter in NVS, bumped
 // on every start). A receiver that sees seq jump knows events were lost
@@ -104,7 +113,7 @@ void jsonString(std::string& out, const char* s);
 // ---------------------------------------------------------------------------
 // Events and the ring
 
-enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3, kStats = 4, kTraffic = 5 };
+enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3, kStats = 4, kTraffic = 5, kAnon = 6 };
 
 constexpr size_t kMaxPathBytes = 64;  // MAX_PATH_SIZE
 
@@ -148,6 +157,19 @@ struct TrafficObs {
     uint16_t count[kTrafficRows];
 };
 
+// Fields of an anonymous-request event (kAnon, traffic_proto.h
+// AnonTable): ANON_REQ counts per (sender key prefix, dest hash) for one
+// stats interval, at most kAnonRows per part.
+constexpr size_t kAnonRows = 8;
+struct AnonObs {
+    uint32_t durS, upS;
+    uint8_t part, parts, n;
+    uint16_t overflow;
+    uint8_t pub[kAnonRows][8];
+    uint8_t dest[kAnonRows];
+    uint16_t count[kAnonRows];
+};
+
 struct Event {
     EventType type = EventType::kChannel;
     char channel[kMaxChanName + 1] = {};  // channel name (kChannel)
@@ -175,10 +197,12 @@ struct Event {
         NodeObs obs{};
         StatsObs stats;
         TrafficObs traffic;
+        AnonObs anon;
     };
 };
 static_assert(sizeof(StatsObs) <= sizeof(NodeObs), "StatsObs must not grow Event");
 static_assert(sizeof(TrafficObs) <= sizeof(NodeObs), "TrafficObs must not grow Event");
+static_assert(sizeof(AnonObs) <= sizeof(NodeObs), "AnonObs must not grow Event");
 
 // One JSON object (no trailing comma). node = this node's name. A
 // non-zero boot adds "seq" and "boot".

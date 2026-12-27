@@ -181,8 +181,40 @@ static void testTraffic() {
     CHECK(has(out, "\"seq\":"));
 }
 
+static void testAnon() {
+    using namespace hometraffic;
+    AnonTable<2> t;
+    uint8_t pl[40] = {0x5E};
+    for (int i = 0; i < 32; i++) pl[1 + i] = (uint8_t)(0xA0 + i);
+    Pkt p;
+    p.type = kAnonReq; p.route = kRouteFlood; p.payload = pl; p.payloadLen = sizeof(pl);
+    t.note(p);
+    t.note(p);
+    CHECK(t.size() == 1 && t.at(0).n == 2 && t.at(0).dest == 0x5E && t.at(0).pub[7] == 0xA7);
+    pl[0] = 0x11;
+    t.note(p);
+    pl[0] = 0x12;
+    t.note(p);
+    CHECK(t.size() == 2 && t.overflow() == 1);
+    Pkt s = p;
+    s.payloadLen = 20;  // too short for a pubkey
+    t.clear();
+    t.note(s);
+    CHECK(t.size() == 0);
+    Event e;
+    e.type = EventType::kAnon;
+    e.anon.durS = 300; e.anon.upS = 600; e.anon.part = 0; e.anon.parts = 1; e.anon.overflow = 0; e.anon.n = 1;
+    for (int i = 0; i < 8; i++) e.anon.pub[0][i] = (uint8_t)(0xA0 + i);
+    e.anon.dest[0] = 0x5E; e.anon.count[0] = 12;
+    std::string out;
+    encodeEvent(e, "home-a", out, 7);
+    CHECK(has(out, "\"type\":\"anon\",\"dur\":300,\"up\":600"));
+    CHECK(has(out, "\"rows\":[[\"a0a1a2a3a4a5a6a7\",\"5e\",12]]"));
+}
+
 int main() {
     testTraffic();
+    testAnon();
     testDeltas();
     testEncode();
     testRing();
