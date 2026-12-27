@@ -16,6 +16,8 @@
 #include "mailbox_store.h"
 #include "scope_tag.h"
 #include "stats_proto.h"
+#include "traffic_proto.h"
+#include "companion.h"
 
 namespace lanlog {
 namespace {
@@ -54,6 +56,12 @@ scope::RegionTable<kMaxWatch> g_watch;
 String g_watchCsv;
 // RF floods first heard in the current stats interval, by scopetag::Kind.
 uint32_t g_floods[3] = {};
+// Per-key packet counts of the current stats interval (traffic_proto.h).
+// 8 parts of kTrafficRows rows at most, so one interval never takes more
+// than 8 ring slots.
+constexpr size_t kTrafficParts = 8;
+hometraffic::Table<kTrafficParts * lanapi::kTrafficRows> g_traffic;
+uint32_t g_trafficEvents = 0, g_trafficDeferred = 0;
 
 // Worker hand-off. The loop task fills Job and starts the task; the task
 // only touches its Job and sets g_done / g_okNew / g_errNew last.
@@ -248,6 +256,53 @@ homestats::Counters counters() {
     return c;
 }
 
+// Drains the traffic table into kTraffic events for the interval that
+// just closed (same dur / up / ts as its stats event). Deferred like node
+// events while the ring is backed up, so they never push out messages;
+// the seq numbers are still used up.
+void pushTraffic(const lanapi::StatsObs& o, uint32_t ts) {
+    size_t rows = g_traffic.size();
+    uint8_t parts = (uint8_t)((rows + lanapi::kTrafficRows - 1) / lanapi::kTrafficRows);
+    if (parts == 0) parts = 1;
+    for (uint8_t part = 0; part < parts; part++) {
+        if (g_ring.pending() >= kNodeDeferAt) {
+            g_ring.skip();
+            g_trafficDeferred++;
+            continue;
+        }
+        lanapi::Event e;
+        e.type = lanapi::EventType::kTraffic;
+        lanapi::TrafficObs& t = e.traffic;
+        t.durS = o.durS;
+        t.upS = o.upS;
+        t.part = part;
+        t.parts = parts;
+        t.overflow = g_traffic.overflow() > 0xFFFF ? 0xFFFF : (uint16_t)g_traffic.overflow();
+        t.n = 0;
+        size_t used = 0;
+        for (size_t i = part * lanapi::kTrafficRows; i < rows && t.n < lanapi::kTrafficRows; i++) {
+            const hometraffic::Row& r = g_traffic.at(i);
+            t.kind[t.n] = r.kind;
+            t.key[t.n] = r.key;
+            t.count[t.n] = r.n;
+            t.n++;
+            if ((r.kind >> 4) != hometraffic::kChan) continue;
+            const char* name = companion::channelNameForHash(r.key);
+            if (!name || strpbrk(name, ",=")) continue;
+            char item[48];
+            int w = snprintf(item, sizeof(item), "%s%02x=%s", used ? "," : "", r.key, name);
+            if (w > 0 && used + (size_t)w < sizeof(e.text) && (size_t)w < sizeof(item)) {
+                memcpy(e.text + used, item, (size_t)w + 1);
+                used += (size_t)w;
+            }
+        }
+        e.ts = ts;
+        g_ring.push(e);
+        g_trafficEvents++;
+    }
+    g_traffic.clear();
+}
+
 // Closes the interval when it is due. Runs whether or not stats are
 // pushed, so the first event after `log stats on` covers a whole interval
 // and noise samples never pile up.
@@ -257,6 +312,7 @@ void statsTick() {
     if (!g_agg.started()) {
         g_agg.start(now, counters());
         g_mesh->getRadio()->monitor.takeNoise();
+        g_traffic.clear();
         return;
     }
     if (!g_agg.due(now)) return;
@@ -267,7 +323,7 @@ void statsTick() {
     n.sum = na.sum;
     n.n = na.n;
     lanapi::StatsObs o = g_agg.close(now, counters(), n, ESP.getFreeHeap(), ESP.getMinFreeHeap(), now / 1000);
-    if (!active() || !g_stats) return;
+    if (!active() || !g_stats) { g_traffic.clear(); return; }
     lanapi::Event e;
     e.type = lanapi::EventType::kStats;
     e.stats = o;
@@ -279,6 +335,7 @@ void statsTick() {
     e.ts = t > 1577836800 ? (uint32_t)t : 0;  // 0 until NTP has set the clock
     g_ring.push(e);
     g_statsEvents++;
+    pushTraffic(o, e.ts);
 }
 
 }  // namespace
@@ -404,6 +461,16 @@ void logDm(const char* to, const NodeInfo& from, const uint8_t* text, size_t len
 void noteFirstSeen(const MeshPacket& packet, bool fromLan) {
     if (fromLan || !active() || !g_stats) return;
     uint8_t route = packet.getRouteType();
+    hometraffic::Pkt tp;
+    tp.type = packet.getPayloadType();
+    tp.route = route;
+    tp.hashSize = packet.pathHashSize ? packet.pathHashSize : 1;
+    tp.hops = packet.hopCount();
+    if ((size_t)tp.hops * tp.hashSize > packet.pathLen) tp.hops = (uint8_t)(packet.pathLen / tp.hashSize);
+    tp.path = packet.path;
+    tp.payload = packet.payload;
+    tp.payloadLen = packet.payloadLen;
+    g_traffic.note(tp);
     if (!scopetag::isFlood(route)) return;
     lanapi::Event e;
     scopetag::Kind k = tag(e, route, packet.transportCodes[0], packet.getPayloadType(), packet.payload,
@@ -428,7 +495,7 @@ String statusText() {
                " stats=" + (g_stats ? "on" : "off") +
                " q=" + g_ring.pending() + " kept=" + g_ring.size() + " seq=" + g_ring.lastSeq() +
                " watch=" + (g_watchCsv.length() ? g_watchCsv : String("none")) + " boot=" + g_boot + " sent=" + g_sent + " drop=" + g_ring.dropped() +
-               " nodeev=" + g_nodeEvents + " statsev=" + g_statsEvents + " deferred=" + g_nodeDeferred + " fail=" + g_failures;
+               " nodeev=" + g_nodeEvents + " statsev=" + g_statsEvents + " trafficev=" + g_trafficEvents + " tdeferred=" + g_trafficDeferred + " deferred=" + g_nodeDeferred + " fail=" + g_failures;
     if (g_err.length()) s += " err=" + g_err;
     return s;
 }

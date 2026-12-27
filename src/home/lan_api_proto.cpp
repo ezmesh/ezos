@@ -203,6 +203,38 @@ void encodeEvent(const Event& e, const char* node, std::string& out, uint32_t bo
         snprintf(num, sizeof(num), ",\"fl_none\":%u,\"fl_known\":%u,\"fl_unknown\":%u",
                  (unsigned)e.floods[0], (unsigned)e.floods[1], (unsigned)e.floods[2]);
         out += num;
+    } else if (e.type == EventType::kTraffic) {
+        const TrafficObs& t = e.traffic;
+        uint8_t n = t.n > kTrafficRows ? (uint8_t)kTrafficRows : t.n;
+        snprintf(num, sizeof(num), "\"traffic\",\"dur\":%lu,\"up\":%lu,\"part\":%u,\"parts\":%u,\"overflow\":%u,\"rows\":[",
+                 (unsigned long)t.durS, (unsigned long)t.upS, (unsigned)t.part, (unsigned)t.parts,
+                 (unsigned)t.overflow);
+        out += num;
+        for (uint8_t i = 0; i < n; i++) {
+            snprintf(num, sizeof(num), i ? ",[%u,%u,%u]" : "[%u,%u,%u]", (unsigned)t.kind[i], (unsigned)t.key[i],
+                     (unsigned)t.count[i]);
+            out += num;
+        }
+        out += "],\"chans\":{";
+        // e.text holds "hh=name,hh=name" (names contain neither ',' nor '=').
+        const char* p = e.text;
+        bool first = true;
+        while (*p) {
+            const char* eq = strchr(p, '=');
+            if (!eq) break;
+            const char* end = strchr(eq, ',');
+            if (!end) end = eq + strlen(eq);
+            if (eq - p == 2 && end > eq + 1) {
+                std::string hh(p, 2), name(eq + 1, (size_t)(end - eq - 1));
+                if (!first) out += ',';
+                jsonString(out, hh.c_str());
+                out += ':';
+                jsonString(out, name.c_str());
+                first = false;
+            }
+            p = *end ? end + 1 : end;
+        }
+        out += '}';
     } else {
         if (e.type == EventType::kChannel) {
             out += "\"chan\",\"channel\":";

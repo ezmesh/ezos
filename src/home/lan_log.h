@@ -44,6 +44,13 @@
 // queued like messages (not deferred like node events), at most 12 an
 // hour, so they stay in the ring for GET /events?since= catch-up.
 //
+// With stats on, every packet first heard over RF is also counted per
+// source hash, channel hash, entry / last / any path hash and ADVERT
+// origin (traffic_proto.h). The counts go out as kTraffic events when
+// the stats interval closes (at most 8 per interval, 24 rows each),
+// deferred like node events while the ring is backed up. Header fields
+// only, nothing decrypted.
+//
 // Region scope (scope_tag.h): node, channel and DM events carry the
 // packet's route, transport code and the region it matches; stats events
 // count the RF floods first heard in the interval as unscoped / known

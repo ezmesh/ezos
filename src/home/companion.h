@@ -53,6 +53,9 @@ size_t queuedMessages();
 // Channels ch0..ch7 (issue #576). findChannel matches the exact name;
 // isPublic is true for the MeshCore public key.
 bool findChannel(const char* name, uint8_t& idx, bool& isPublic);
+// Name of the first configured channel whose on-air hash is `hash`, or
+// nullptr (traffic attribution, lan_log.cpp).
+const char* channelNameForHash(uint8_t hash);
 // Sends "<sender>: <text>" as GRP_TXT on channel idx (text capped to the
 // MeshCore text limit at a UTF-8 boundary). idOut gets the mailbox id.
 bool sendChannelText(uint8_t idx, const char* sender, const char* text, size_t len, uint32_t* idOut);
