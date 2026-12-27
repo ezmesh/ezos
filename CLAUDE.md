@@ -363,12 +363,15 @@ non-actions (q as Back, WASD as arrows, text entry).
 ### Main loop
 
 C++ `loop()` calls `_G.main_loop()` (set by `ui.start()`):
-1. Update mesh network via `ez.mesh.update()`: every 50 ms, or every
-   1000 ms with the panel off (idle stage 3). The LoRa DIO1 interrupt
+1. Update mesh network via `ez.mesh.update()`: once a second while the
+   mesh is idle (any idle stage, panel on or off), which only serves the
+   periodic advert and the node-store save. The LoRa DIO1 interrupt
    ends the loop wait (`loop_pacer::wakeFromIsr`), and while
    `ez.mesh.has_pending()` is true (RX waiting, TX queued/on air,
    rebroadcast scheduled) the mesh is polled every pass at the fast
-   cadence, so ACKs and relays keep their timing.
+   cadence (50 ms), so ACKs and relays keep their timing.
+   `services.repeater.poll(now)` applies the repeater policy at most once
+   a second from the same place.
 2. Screen manager update (input + render at ~30 FPS).
 3. Incremental GC (every 2s).
 
@@ -403,12 +406,16 @@ Rules that follow from this:
 - Don't sleep with `while millis() < t do defer() end`: a deferred
   coroutine counts as a due timer and keeps the loop busy. Use
   `wait_ms(ms)`, which parks the coroutine on a one-shot timer.
-- Per-pass code must not `pcall(require, ...)` or read NVS prefs:
-  `screen.lua` caches modules (`mod()`) and re-reads the idle-ladder
-  prefs once per second.
+- Per-pass code must not `pcall(require, ...)` or read NVS prefs: one
+  `get_pref` takes about 3 ms at the 80 MHz idle clock. `screen.lua`
+  caches modules (`mod()`) and re-reads the idle-ladder prefs only when
+  `ez.storage.pref_writes()` (a counter of set/remove/clear calls) has
+  moved. Use the same pattern for any setting needed on every pass.
 Test-only counters: `ez.bench.loop_stats(reset)` (passes/s, Lua
 passes, loop busy %, per-core CPU busy % from the idle-task run time,
-skips) and `ez.bench.loop_pacing(on)` (off = old spin loop that runs
+skips, and `sections`: busy ms per part of the pass -- remote, gps,
+touch, runtime, net, keys, lua -- plus `arm` (wake-pin arming around a
+light-sleep wait) and `kb_scan` (the scan task)) and `ez.bench.loop_pacing(on)` (off = old spin loop that runs
 `main_loop()` every pass, to compare).
 
 ### Fault containment
@@ -955,7 +962,10 @@ sets `dirty` when it is due. Test: `require("ezui.screensaver").start()` /
   flush). The power service never sets the backlight while the ladder
   is past stage 0; it only updates `screen._normal_brightness`, the
   level the next wake restores.
-- Every Lua timer firing wakes the main loop. Periodic service timers
+- Every Lua timer firing wakes the main loop and runs a Lua pass. The
+  Desktop's wallpaper timer cancels itself once the idle ladder leaves
+  stage 0 and is restarted by the wallpaper's next draw (every wake
+  requests a frame). Periodic service timers
   back off when idle: `services.clock` ticks at 250 ms only while a
   countdown runs (else 1 s), `services.home_node` polls at 100 ms only
   with a UDP socket open or a request pending (else 1 s). New periodic
@@ -1387,7 +1397,13 @@ taps.
 Trackball: interrupt mode is the default (`kb_tb_intr`, default "1",
 applied in `boot.lua`). Polling mode, the fallback, samples the four
 direction pins from a 1 ms `esp_timer` (`tb_poll`) into the same edge
-counters the ISRs use; that timer only runs in polling mode. The click
+counters the ISRs use; that timer only runs in polling mode. A 1 ms
+timer leaves no time for light sleep (measured: 0 % asleep), so with the
+panel off `loop_pacer` stops it for the length of each light-sleep wait
+(`Keyboard::pauseTrackballPoll()` / `resumeTrackballPoll()`); the
+direction pins are GPIO wake sources during the wait. With the panel on
+the sampler keeps running and `loop_pacer` does not attempt light sleep
+at all (`ls_block_tbpoll`). The click
 is sampled by `kb_scan` (`Keyboard::sampleClick()`, 30 ms hold) in both
 modes, or once per `read()` if the task is not running.
 

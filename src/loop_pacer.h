@@ -101,6 +101,9 @@ bool scaling();
 // the current draw even, so a meter reading settles to a stable average.
 constexpr uint32_t kSleepMinMs = 5;
 constexpr uint32_t kSleepMaxMs = 20;
+// Wait cap the UI sets with the panel off (idle stage 3). A window with
+// at least this cap is treated as "nothing on screen to keep smooth".
+constexpr uint32_t kPanelOffWaitMs = 100;
 void setLightSleepWindow(bool on, uint32_t maxWaitMs = kSleepMaxMs);
 
 // Longest the loop may block in one wait right now: kMaxWaitMs outside a
@@ -123,6 +126,24 @@ bool enabled();
 enum class Skip { Bus, Timer };
 void noteSkip(Skip why);
 
+// Parts of one loop() pass, timed for ez.bench.loop_stats().sections so a
+// power audit can see which part keeps the CPU awake.
+enum Section : uint8_t {
+    kSecRemote,   // remote control (USB + WiFi)
+    kSecGps,      // GPS UART drain
+    kSecTouch,    // GT911 poll
+    kSecRuntime,  // LuaRuntime::update(): timers, async I/O, HTTP, bus
+    kSecNet,      // UDP echo pump + BLE link pump
+    kSecKeys,     // keyboard prefetch
+    kSecLua,      // Lua main_loop
+    // Not part of busy_us:
+    kSecArm,      // wait(): sleep checks, arming and restoring the wake pins
+    kSecKbScan,   // kb_scan task: matrix read over I2C + click sample
+    kSectionCount
+};
+const char* sectionName(uint8_t s);
+void addSection(Section s, uint32_t us);
+
 struct Stats {
     uint32_t skip_bus;    // bus messages were already queued
     uint32_t skip_timer;  // a Lua timer or deferred coroutine was due
@@ -139,13 +160,16 @@ struct Stats {
     uint32_t light_sleeps;  // auto light sleep entries (exit hook)
     uint64_t slept_us;   // time spent in light sleep
     // Waits inside a sleep window that did not sleep, by reason.
-    uint32_t ls_usb, ls_wifi, ls_radio, ls_pin;
+    uint32_t ls_usb, ls_wifi, ls_radio, ls_pin, ls_tbpoll;
     int32_t ls_last_pin;
     uint32_t wake_timer, wake_gpio, wake_other;  // light-sleep wake causes
     int32_t last_other_cause;  // esp_sleep_wakeup_cause_t of the last "other"
     uint32_t sleep_errors;     // esp_light_sleep_start() returned an error
     int32_t last_sleep_err;
     uint64_t asked_us;   // time spent in waits that allowed light sleep
+    // Busy time of loop() split by section (test-only profile, see
+    // Section). Up to kSecLua the sum is busy_us minus the time between sections.
+    uint64_t section_us[kSectionCount];
 };
 
 Stats stats();
