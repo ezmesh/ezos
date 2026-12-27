@@ -288,14 +288,6 @@ void recordPass(uint32_t busy_us, uint32_t waited_us, bool ranLua) {
     if (waited_us >= 500) s_stats.waits++;
 }
 
-const char* sectionName(uint8_t s) {
-    static const char* const kNames[kSectionCount] = {
-        "remote", "gps", "touch", "runtime", "net", "keys", "lua",
-        "arm", "kb_scan",
-    };
-    return s < kSectionCount ? kNames[s] : "?";
-}
-
 void addSection(Section s, uint32_t us) { s_stats.section_us[s] += us; }
 
 void noteSkip(Skip why) {

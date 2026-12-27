@@ -141,7 +141,15 @@ enum Section : uint8_t {
     kSecKbScan,   // kb_scan task: matrix read over I2C + click sample
     kSectionCount
 };
-const char* sectionName(uint8_t s);
+// Name of a section as ez.bench.loop_stats() reports it. Inline so the
+// simulator, which has its own loop_pacer stubs, shares the table.
+inline const char* sectionName(uint8_t s) {
+    static const char* const kNames[kSectionCount] = {
+        "remote", "gps", "touch", "runtime", "net", "keys", "lua",
+        "arm", "kb_scan",
+    };
+    return s < kSectionCount ? kNames[s] : "?";
+}
 void addSection(Section s, uint32_t us);
 
 struct Stats {
