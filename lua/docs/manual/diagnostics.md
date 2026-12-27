@@ -26,12 +26,44 @@ If your device shows `responder`, it waits for the other one.
    - DM (may relay) -- a ping every 60 seconds as a direct message,
      which repeaters can forward. The chart then shows the last hop
      only.
+   - Flood (path shown) -- an encrypted ping flooded through every
+     repeater in the contact's region scope (the same scope as your
+     DMs to them), never along a stored route. The answer floods back.
+     Under the chart you see how many hops each way and the repeater
+     path, with the likely repeater names (a name ending in `?` is a
+     guess: several nodes share that short ID). Flooding uses a lot of
+     airtime, so there is one ping every 30 seconds at most; Alt+M,
+     Flood interval, sets 30, 60, 120 or 300 seconds. A flood test
+     stops itself after 2 hours, and when you leave the screen. Your
+     routes for normal DMs to that contact are not changed.
 3. Select Start. Select it again to stop.
+
+In Flood mode the device that pressed Start sends the pings; the
+other side only answers. Your home node answers too, so you can test
+against it without a second T-Deck: it answers flood pings from its
+owner and admins (at most one every 10 seconds), and direct and DM
+pings also from your synced contacts.
 
 The line under the chart shows the role, the number of replies, the
 last and average RSSI and, on the initiator, the lost pings. In DM mode the pings land in the DM
 conversation with that contact; press P (or Alt+M, Purge test DMs) to
 remove them.
+
+### Coverage log
+
+With **Log coverage (GPS)** on (the default), the device that sends
+the pings writes every ping sent while the GPS has a fix to a file on
+the SD card, with the position, the time, the contact, whether a reply
+came back, the signal and hops both ways, and the path. Pings without
+a fix are not logged. The GPS stays on while the test runs, and the
+screen stays on as well, so keep the T-Deck charged.
+
+Turn on **Also record track** to record a GPS track at the same time
+(see Maps). Both stop when you stop the test.
+
+The file is `/sd/coverage/<start time>-<contact>.csv`. On the Map,
+Alt+M -> "Coverage log..." shows a saved log as dots; while a test
+runs, its dots appear live. See the Maps page for the colours.
 
 ## Wi-Fi test
 

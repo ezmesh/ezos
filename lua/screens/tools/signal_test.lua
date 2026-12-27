@@ -9,6 +9,16 @@
 --            through repeaters if the peer is out of direct range. The
 --            RSSI then represents the last hop, not end-to-end; that
 --            contrast with Direct mode is the whole reason both exist.
+--   Flood  — SIGT custom packet sent FLOOD with no stored path (every
+--            time), answered FLOOD; each reply shows the hops and the
+--            repeater path both ways. Airtime-heavy, so at most one ping
+--            per 30 s (Alt+M sets 30-300 s) and the test stops itself
+--            after 2 h or when the screen closes.
+--
+-- With "Log coverage" on, every ping sent while GPS has a fix becomes a
+-- row in a services/coverage_log CSV (Map > Alt+M > Coverage log...);
+-- "Also record track" starts a gps_track recording alongside. The screen
+-- holds a wakelock while a test runs.
 --
 -- Depends on lua/services/signal_test.lua being initialized at boot, which
 -- installs the responder hooks on every firmware-flashed peer.
@@ -19,6 +29,8 @@ local theme         = require("ezui.theme")
 local screen_mod    = require("ezui.screen")
 local contacts_svc  = require("services.contacts")
 local signal_test   = require("services.signal_test")
+local coverage_log  = require("services.coverage_log")
+local hop_path      = require("util.hop_path")
 
 -- ---------------------------------------------------------------------------
 -- Chart widget (registered once on module load)
@@ -146,6 +158,36 @@ node.register("sig_chart", {
 
 local MODE_DIRECT = "direct"
 local MODE_DM     = "dm"
+local MODE_FLOOD  = "flood"
+local NEXT_MODE = { [MODE_DIRECT] = MODE_DM, [MODE_DM] = MODE_FLOOD, [MODE_FLOOD] = MODE_DIRECT }
+local MODE_LABEL = {
+    [MODE_DIRECT] = "Direct (no relay)",
+    [MODE_DM]     = "DM (may relay)",
+    [MODE_FLOOD]  = "Flood (path shown)",
+}
+
+-- Flood pings make every repeater in scope re-broadcast, so their
+-- interval is never below 30 s. Pref sigt_flood_s (seconds) holds the
+-- user's choice from the Alt+M menu, clamped to 30..300.
+local FLOOD_MIN_S, FLOOD_MAX_S = 30, 300
+local FLOOD_CHOICES = { 30, 60, 120, 300 }
+local FLOOD_PREF = "sigt_flood_s"
+-- A forgotten flood test stops itself after this long.
+local FLOOD_MAX_RUN_MS = 2 * 60 * 60 * 1000
+local LOG_PREF   = "sigt_log"     -- "1" = write a coverage log (default)
+local TRACK_PREF = "sigt_track"   -- "1" = also record a GPS track
+local WAKELOCK = "signal_test"
+
+local function flood_interval_s()
+    local v = tonumber(ez.storage.get_pref(FLOOD_PREF, FLOOD_MIN_S)) or FLOOD_MIN_S
+    if v < FLOOD_MIN_S then v = FLOOD_MIN_S end
+    if v > FLOOD_MAX_S then v = FLOOD_MAX_S end
+    return math.floor(v)
+end
+
+local function pref_on(key, default)
+    return ez.storage.get_pref(key, default and "1" or "0") == "1"
+end
 
 -- Rolling window of samples shown on the chart. Tuned to match the slower
 -- 15 s ping cadence: a 4 min window at ~16 samples gives enough context
@@ -159,6 +201,9 @@ local CHART_WINDOW_MS = 4 * 60 * 1000
 -- either pubkey is unavailable (mesh not up yet, no peer selected), we
 -- return false so nothing transmits and the test waits for the state.
 local function is_initiator(state)
+    -- Flood tests are started on purpose and home nodes never ping, so
+    -- the device that pressed Start always sends.
+    if state.mode == MODE_FLOOD then return true end
     local my = ez.mesh.get_public_key_hex and ez.mesh.get_public_key_hex()
     if not my or not state.peer_key then return false end
     return my < state.peer_key
@@ -191,6 +236,7 @@ local function gen_nonce()
 end
 
 local Screen = { title = "Signal test" }
+local reply_rows, log_status
 
 function Screen.initial_state()
     return {
@@ -227,8 +273,22 @@ local function push_sample(self, sample)
     end
     st.received = st.received + 1
     st.last_rssi = sample.rssi
+    st.last_reply = sample
     self:set_state({})  -- rebuild with the mutated table
 end
+
+-- GPS hold for coverage logging (services/gps power on demand).
+local function gps_hold(on)
+    pcall(function()
+        local g = require("services.gps")
+        if on then g.acquire("sigt") else g.release("sigt") end
+    end)
+end
+
+-- millis() of the last flood ping, kept across Stop/Start and screen
+-- reopens so restarting cannot beat the 30 s floor. 500 ms of slack so
+-- timer jitter on a 30 s interval does not skip every other ping.
+local last_flood_ping_ms = nil
 
 -- Fire off a single ping in the current mode. Also invalidates any
 -- in-flight nonce for the same peer so the "lost" count reflects only
@@ -236,22 +296,53 @@ end
 local function do_ping(self)
     local st = self._state
     if not st.peer_key then return end
+    if st.mode == MODE_FLOOD then
+        local now = ez.system.millis()
+        if last_flood_ping_ms and now - last_flood_ping_ms < FLOOD_MIN_S * 1000 - 500 then return end
+        last_flood_ping_ms = now
+    end
     local nonce = gen_nonce()
     pending[nonce] = ez.system.millis()
     st.sent = st.sent + 1
 
+    -- Coverage log: only pings sent with a GPS fix are logged.
+    if self._log then
+        self._log:sweep()
+        local f = coverage_log.fix()
+        if f then self._log:probe(nonce, st.mode, f) end
+    end
+
     if st.mode == MODE_DIRECT then
         signal_test.ping_direct(st.peer_key, nonce)
+    elseif st.mode == MODE_FLOOD then
+        signal_test.ping_flood(st.peer_key, nonce)
     else
         signal_test.ping_dm(st.peer_key, nonce)
     end
     self:set_state({})
 end
 
+local stop_running
+
 local function start_running(self)
     if self._state.running then return end
     if not self._state.peer_key then return end
-    self:set_state({ running = true })
+    self:set_state({ running = true, started_ms = ez.system.millis(), log_note = nil })
+    screen_mod.acquire_wakelock(WAKELOCK)
+
+    if pref_on(LOG_PREF, true) and is_initiator(self._state) then
+        gps_hold(true)
+        -- lazy: the CSV is created at the first ping that has a fix.
+        self._log = coverage_log.open(self._state.peer_key, self._state.peer_name, { lazy = true })
+        if pref_on(TRACK_PREF, false) then
+            local gps_track = require("services.gps_track")
+            if not gps_track.is_active() then
+                local ok, err = gps_track.start({ label = "sigt-" .. coverage_log.slug(self._state.peer_name) })
+                if ok then self._track = true
+                else self._state.log_note = "Track not started: " .. tostring(err) end
+            end
+        end
+    end
 
     -- Only the initiator transmits; the responder's hooks (installed via
     -- signal_test.start() on on_enter) will echo incoming pings and post
@@ -262,23 +353,69 @@ local function start_running(self)
         do_ping(self)
         local cadence = PING_INTERVAL_MS[self._state.mode]
                      or PING_INTERVAL_MS[MODE_DIRECT]
+        if self._state.mode == MODE_FLOOD then cadence = flood_interval_s() * 1000 end
         self._timer_id = ez.system.set_interval(cadence, function()
+            if self._state.mode == MODE_FLOOD
+                and ez.system.millis() - (self._state.started_ms or 0) >= FLOOD_MAX_RUN_MS then
+                stop_running(self)
+                self:set_state({ log_note = "Flood test stopped after 2 h" })
+                return
+            end
             do_ping(self)
         end)
     end
 end
 
-local function stop_running(self)
+stop_running = function(self)
     if not self._state.running then return end
     self:set_state({ running = false })
     if self._timer_id then
         ez.system.cancel_timer(self._timer_id)
         self._timer_id = nil
     end
+    screen_mod.release_wakelock(WAKELOCK)
+    if self._log then
+        self._log:close()
+        if self._log.path then
+            self._state.log_note = "Logged to " .. self._log.path
+        end
+        self._log = nil
+        gps_hold(false)
+    end
+    if self._track then
+        self._track = nil
+        pcall(function() require("services.gps_track").stop() end)
+    end
+end
+
+-- Peers to offer: contacts, the paired home node, then up to 20 recently
+-- heard repeaters with a known key (home nodes answer pings from their
+-- owner and admins without being a contact).
+local function peer_candidates()
+    local out, seen = {}, {}
+    local function add(key, name, sub)
+        if not key or seen[key:upper()] then return end
+        seen[key:upper()] = true
+        out[#out + 1] = { pub_key_hex = key, name = name ~= "" and name or key:sub(1, 8), sub = sub }
+    end
+    for _, c in ipairs(contacts_svc.get_all()) do add(c.pub_key_hex, c.name) end
+    local ok, hn = pcall(require, "services.home_node")
+    local n = ok and hn.get_node and hn.get_node() or nil
+    if n and n.pub_hex then add(n.pub_hex, n.name or "Home node", "paired home node") end
+    local heard = {}
+    for _, nd in ipairs(ez.mesh.get_nodes and ez.mesh.get_nodes() or {}) do
+        if nd.pub_key_hex and nd.role == 2 then heard[#heard + 1] = nd end
+    end
+    table.sort(heard, function(a, b) return (a.age_seconds or 1e9) < (b.age_seconds or 1e9) end)
+    for i = 1, math.min(#heard, 20) do
+        local nd = heard[i]
+        add(nd.pub_key_hex, (nd.name or ""):gsub("[^\32-\126]", "?"), "heard repeater")
+    end
+    return out
 end
 
 local function pick_contact(self)
-    local contacts = contacts_svc.get_all()
+    local contacts = peer_candidates()
 
     -- Stash the signal-test screen under a dedicated name. Inside
     -- Picker:build the implicit `self` rebinds to the picker instance
@@ -303,7 +440,7 @@ local function pick_contact(self)
             for _, c in ipairs(contacts) do
                 items[#items + 1] = ui.list_item({
                     title    = c.name,
-                    subtitle = c.pub_key_hex:sub(1, 16) .. "...",
+                    subtitle = (c.sub and (c.sub .. " ") or "") .. c.pub_key_hex:sub(1, 8),
                     on_press = function()
                         -- Stopping any running test before the peer swap
                         -- avoids a stray reply from the old peer being
@@ -332,13 +469,59 @@ local function pick_contact(self)
     screen_mod.push(screen_mod.create(Picker, {}))
 end
 
+local function fmt_db(v) return v and string.format("%d", math.floor(v + 0.5)) or "--" end
+
+-- Last reply in detail: hops and path both ways, with likely repeater
+-- names (a 1-byte hash is only a guess, marked "?" when ambiguous).
+reply_rows = function(state)
+    local r = state.last_reply
+    if not r then return ui.vbox({ gap = 0 }, {}) end
+    local nodes = ez.mesh.get_nodes and ez.mesh.get_nodes() or {}
+    local rows = {}
+    local function mono(text, color)
+        rows[#rows + 1] = ui.padding({ 1, 8, 1, 8 },
+            ui.text_widget(text, { color = color or "TEXT", font = "mono", wrap = true }))
+    end
+    mono(string.format("back %s dBm %s dB, %d hop", fmt_db(r.rssi), fmt_db(r.snr), r.hops or 0))
+    if r.path and (#r.path > 0 or state.mode == MODE_FLOOD) then
+        mono("  " .. hop_path.describe(r.path, nodes), "MUTED")
+    end
+    if r.up_rssi then
+        mono(string.format("there %s dBm %s dB, %d hop", fmt_db(r.up_rssi), fmt_db(r.up_snr), r.up_hops or 0))
+        if r.up_path then mono("  " .. hop_path.describe(r.up_path, nodes), "MUTED") end
+    end
+    return ui.vbox({ gap = 0 }, rows)
+end
+
+-- Coverage-log status: GPS state, file path, notes.
+log_status = function(self, state)
+    local rows = {}
+    local function line(text, color)
+        rows[#rows + 1] = ui.padding({ 1, 8, 1, 8 },
+            ui.text_widget(text, { color = color or "MUTED", wrap = true }))
+    end
+    if state.running and self._log then
+        local st = self._log.stats
+        line(coverage_log.fix() and "GPS fix: pings are logged" or "No GPS fix: pings not logged",
+            coverage_log.fix() and "MUTED" or "AMBER")
+        line(string.format("logged %d | ok %d | lost %d", st.sent, st.ok, st.lost))
+        if self._log.write_error then line(self._log.write_error, "RED") end
+    end
+    if state.running and state.mode == MODE_FLOOD then
+        local left = FLOOD_MAX_RUN_MS - (ez.system.millis() - (state.started_ms or 0))
+        line(string.format("Flood: 1 ping / %d s, stops in %d min",
+            flood_interval_s(), math.max(0, math.ceil(left / 60000))))
+    end
+    if state.log_note then line(state.log_note) end
+    return ui.vbox({ gap = 0 }, rows)
+end
+
 function Screen:build(state)
     local peer_text = state.peer_name
         and (state.peer_name .. "  " .. (state.peer_key or ""):sub(1, 8))
         or "Pick a contact..."
 
-    local mode_label = (state.mode == MODE_DIRECT) and "Direct (no relay)"
-                                                   or "DM (may relay)"
+    local mode_label = MODE_LABEL[state.mode] or state.mode
     local role = is_initiator(state) and "initiator" or "responder"
 
     local sample_count = #state.samples
@@ -389,7 +572,8 @@ function Screen:build(state)
             on_press = function()
                 stop_running(self)
                 self:set_state({
-                    mode      = (state.mode == MODE_DIRECT) and MODE_DM or MODE_DIRECT,
+                    mode      = NEXT_MODE[state.mode] or MODE_DIRECT,
+                    last_reply = nil,
                     samples   = {},
                     sent      = 0,
                     received  = 0,
@@ -411,6 +595,8 @@ function Screen:build(state)
             ui.text_widget(stats, { color = "MUTED", font = "mono" })
         ),
 
+        reply_rows(state),
+
         ui.padding({ 2, 8, 6, 8 },
             ui.button(start_label, {
                 on_press = function()
@@ -424,6 +610,20 @@ function Screen:build(state)
                 end,
             })
         ),
+
+        ui.padding({ 2, 8, 0, 8 }, ui.toggle("Log coverage (GPS)", pref_on(LOG_PREF, true), {
+            on_change = function(v)
+                ez.storage.set_pref(LOG_PREF, v and "1" or "0")
+                self:set_state({})
+            end,
+        })),
+        ui.padding({ 2, 8, 6, 8 }, ui.toggle("Also record track", pref_on(TRACK_PREF, false), {
+            on_change = function(v)
+                ez.storage.set_pref(TRACK_PREF, v and "1" or "0")
+                self:set_state({})
+            end,
+        })),
+        log_status(self, state),
     })
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
@@ -448,7 +648,7 @@ function Screen:on_enter(resumed)
         -- active test. Without this, the responder would keep recording
         -- every incoming ping even after the operator hit Stop.
         if not self._state.running then return end
-        if self._state.peer_key and s.pub_key_hex ~= self._state.peer_key then return end
+        if self._state.peer_key and (s.pub_key_hex or ""):upper() ~= self._state.peer_key:upper() then return end
         -- Only credit samples whose mode matches what we're currently
         -- testing. Otherwise a stale DM reply to a previous Direct run
         -- would show up on the fresh Direct chart (and vice versa).
@@ -456,7 +656,11 @@ function Screen:on_enter(resumed)
         if s.nonce and pending[s.nonce] then
             pending[s.nonce] = nil
         end
-        push_sample(self, { t_ms = s.t_ms, rssi = s.rssi, snr = s.snr })
+        if self._log then self._log:on_sample(s) end
+        push_sample(self, {
+            t_ms = s.t_ms, rssi = s.rssi, snr = s.snr, hops = s.hops, path = s.path,
+            up_rssi = s.up_rssi, up_snr = s.up_snr, up_hops = s.up_hops, up_path = s.up_path,
+        })
     end)
 
     -- Tick screen invalidation so the chart's rolling window slides even
@@ -497,7 +701,18 @@ end
 -- Actions sheet (Alt+M or the top bar "more" icon).
 function Screen:menu()
     local peer = self._state.peer_key
+    local cur = flood_interval_s()
+    local nxt = FLOOD_CHOICES[1]
+    for i, v in ipairs(FLOOD_CHOICES) do
+        if v == cur then nxt = FLOOD_CHOICES[i % #FLOOD_CHOICES + 1] end
+    end
     return {
+        { title = string.format("Flood interval: %d s", cur),
+          subtitle = string.format("Change to %d s (applies at next Start)", nxt),
+          on_press = function()
+              ez.storage.set_pref(FLOOD_PREF, tostring(nxt))
+              self:set_state({})
+          end },
         { title = "Purge test DMs", key = "p", disabled = not peer,
           subtitle = not peer and "Pick a peer first" or nil,
           on_press = function()

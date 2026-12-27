@@ -186,15 +186,27 @@ there is a fix; pings without a fix still count but get no map point.
 A home node also reports how strongly it heard your ping, so both
 directions are logged.
 
-On the Map, each ping is a square: accent for a direct reply, amber for
-a reply through the mesh only, red for no reply. Where pings overlap,
-the best result is drawn on top. The map shows the running or last
-walk; Alt+M -> "Open coverage walk..." shows a saved one.
+On the Map, each ping is a square: accent for a reply with no repeater
+in between (0 hops), amber for a reply through repeaters, red for no
+reply. The strip under the map shows this legend (`0hop`, `relay`,
+`lost`) while dots are shown. Where pings overlap, the best result is
+drawn on top. The map shows the running or last walk or signal test;
+Alt+M -> "Coverage log..." shows a saved one, and "Hide saved log"
+goes back.
 
-Walks are saved on the SD card as `/sd/coverage/<date>-<time>.csv`,
-one row per ping: time, mode, reply, position, fix age, satellites,
-signal and hops both ways, and round-trip time. Open them in a
-spreadsheet or map tool for a closer look.
+Walks and signal-test logs are saved on the SD card as
+`/sd/coverage/<start time>-<node>.csv`, one row per ping: time, node,
+mode, reply, position, fix age, satellites, signal, hops and repeater
+path both ways, and round-trip time. Open them in a spreadsheet or map
+tool for a closer look. Logs from older firmware
+(`/sd/coverage/<date>-<time>.csv`) still open on the Map.
+
+Back home on Wi-Fi, Alt+M -> "Upload coverage log..." sends a log to
+your home hub, which draws it on its Coverage page. The first time it
+asks for the hub address (for example `http://192.168.1.10:8080`) and
+the upload token (the `coverage.token` file the hub creates with
+`homehub.py init`). The hub removes the position of every ping within
+200 m of your home nodes before it stores the log.
 
 The pings are small and go only to the chosen node: about 3 packets a
 minute, half of them flooded through repeaters.
