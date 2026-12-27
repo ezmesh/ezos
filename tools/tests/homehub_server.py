@@ -347,6 +347,11 @@ class HubTest(unittest.TestCase):
         self.assertEqual(json.loads(b)["map_tiles"], homehub.OSM_TILES)
         self.assertIn("img-src 'self' data: https://tile.openstreetmap.org;", h["Content-Security-Policy"])
 
+    def test_mbox_event_accepted(self):
+        code, b, _ = self.log("home-a", [{"type": "mbox", "n": 3, "ts": 0, "rssi": 0, "snr": 0.0, "hops": 0,
+                                          "id": "00000000", "node": "home-a"}])
+        self.assertEqual((code, json.loads(b)["rejected"]), (200, 0))
+
     def test_favicons_before_login(self):
         for path, ctype in (("/favicon.svg", "image/svg+xml"), ("/ezos-icon-32.png", "image/png"),
                             ("/ezos-icon-180.png", "image/png"), ("/favicon.ico", "image/png")):

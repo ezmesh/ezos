@@ -1101,6 +1101,15 @@ class Store:
                 if track:
                     self._track(c, node, [seq_of(x) for x in items], now)
                 for raw in items:
+                    if isinstance(raw, dict) and raw.get("type") == "mbox":
+                        # "DM stored while you are away" (count only). The
+                        # mailbox alert reads the count from GET /status, so
+                        # the push is acknowledged and not stored.
+                        if isinstance(raw.get("n"), int) and not isinstance(raw.get("n"), bool):
+                            dup += 1
+                        else:
+                            rejected += 1
+                        continue
                     if isinstance(raw, dict) and raw.get("type") == "anon":
                         ae = validate_anon_event(raw)
                         if not ae:
