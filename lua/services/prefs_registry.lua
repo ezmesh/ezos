@@ -237,9 +237,20 @@ local ENTRIES = {
       options = { "0", "1" },
       description = "Momentum scrolling after a touch swipe (1 = on)" },
 
+    { key = "hub_url", type = "string", default = "",
+      description = "Home hub address for coverage log uploads, e.g. http://192.168.1.10:8080" },
+    { key = "sigt_flood_s", type = "string", default = "30",
+      description = "Signal test flood-mode ping interval in seconds (30..300)" },
+    { key = "sigt_log", type = "string", default = "1", options = { "0", "1" },
+      description = "Signal test writes a GPS coverage log (1 = on)" },
+    { key = "sigt_track", type = "string", default = "0", options = { "0", "1" },
+      description = "Signal test also records a GPS track (1 = on)" },
+
     -- ---- Secrets (masked in the dev prefs editor) ----
     { key = "wifi_password", type = "string", default = "", secret = true,
       description = "Password of the last joined Wi-Fi network" },
+    { key = "hub_cov_tok", type = "string", default = "", secret = true,
+      description = "Home hub coverage upload token (homehub.py init, coverage.token)" },
     -- lock_secret (lock screen hash) is deliberately not registered:
     -- registering would offer "Reset to default" in the prefs editor,
     -- writing a blank hash. is_secret() masks it by name.

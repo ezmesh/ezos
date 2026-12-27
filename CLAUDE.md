@@ -577,8 +577,18 @@ it), so it retries next boot; boot posts a `system` notification once
 alongside the `services.apps` file-handler registrations. Other modules under `lua/services/` (`input_lock`,
 `map_archive`, `prefs_registry`, `signal_test`, `coverage_walk`) load
 on demand. `coverage_walk` pings one peer every 20 s, alternating the
-signal-test direct (zero-hop REQ) and DM transports, and appends one CSV
-row per ping to `/sd/coverage/` (columns in the file header comment). Pinging starts at the first GPS fix.
+signal-test direct (zero-hop REQ) and DM transports, and appends one
+`services/coverage_log` CSV row per ping (see "Coverage logs"). Pinging
+starts at the first GPS fix. `signal_test` has a third transport, flood:
+the SIGT frame sent FLOOD with no stored path (`custom_packets.send`
+`{flood=true, scope=}` -> `mesh_req.request` `flood`), scoped by the
+contact's DM flood scope; the responder answers FLOOD (never a PATH
+return, so no route is learned or changed) with `;<path>` appended, at
+most once per sender per 10 s. The Signal test screen caps flood pings at
+1 per 30 s (pref `sigt_flood_s`, 30..300), stops a flood test after 2 h
+or on exit, holds wakelock `signal_test` while running, and with pref
+`sigt_log` (default on) logs pings sent with a GPS fix via
+`coverage_log`; `sigt_track` also starts a `gps_track` recording.
 `services.gps.start_db_backup()` (boot) writes `/sd/gps/nav.dbd` back
 into the u-blox M10 (`ez.gps.restore_database`) and re-saves it every
 10 min while there is a fix (`dump_database` / `database_state` /
@@ -2912,6 +2922,34 @@ of `lua/services/gps_track.lua`. Bump the magic suffix (e.g.
 `EZTRK2`) in lockstep with any wire-format change so older firmware
 loading a newer file fails fast on the magic check.
 
+### Coverage logs (`/sd/coverage/*.csv`)
+
+Written by `lua/services/coverage_log.lua` for the Signal test screen
+(Log coverage) and the Coverage walk; drawn by the Map (Alt+M ->
+"Coverage log...", live dots from `coverage_log.live_points()`). Host
+test: `tools/tests/coverage_log.lua`.
+
+- Path: `/sd/coverage/<start_unix>-<slug>.csv`, slug = target name
+  reduced to `[A-Za-z0-9_-]`, max 24 chars; `boot<millis>-<slug>.csv`
+  when the clock is unset.
+- ASCII, append-only, `\n` line ends, one header row:
+  `time,target,target_name,mode,ok,lat,lon,fix_age,sats,rssi,snr,hops,path,up_rssi,up_snr,up_hops,up_path,rtt_ms`.
+- `time` unix s at send (0 = clock unset); `target` first 8 hex of the
+  pubkey; `target_name` printable ASCII, commas replaced; `mode`
+  `direct|dm|flood`; `ok` 1 reply / 0 lost (timeout 10 s direct, 45 s
+  dm, 60 s flood); `lat,lon` degrees (`%.6f`); `fix_age` ms; `rssi,snr,
+  hops,path` how the reply arrived; `up_*` how the target heard the
+  probe (empty when not reported); `rtt_ms`. Paths are hop hashes as
+  upper-case hex per hop joined with `.` (`util/hop_path.lua`). Empty
+  field = unknown.
+- Rows are written when a probe resolves, so they are not strictly in
+  send order. The signal test logs only probes sent with a fix; the walk
+  logs every probe after its first fix.
+- Readers map columns by header name; the first walk header
+  (`time,mode,ok,lat,lon,fix_age,sats,rssi,snr,hops,up_rssi,up_snr,up_hops,rtt_ms`,
+  files named `<YYYYmmdd-HHMMSS>.csv`) still loads. Add columns at the
+  end and keep names stable.
+
 ## Home node (Heltec V3, issue #185)
 
 `pio run -e heltec_v3_home` builds a headless repeater for the Heltec
@@ -3071,11 +3109,17 @@ has no `+` metadata, plus `-dirty`: the home node on the OLED for 15 s
 after boot, in `status`, the UART and admin `version` command; the
 T-Deck Home node screen compares it with its own.
 
-Signal-test responder (`companion.cpp`): the node answers
-`services/signal_test` pings (DM `sigt/v1` link and zero-hop REQ CUSTOM
-`SIGT` frame) from admins and contacts in the mailbox bitmap, once per 3 s per
-peer, adding how it heard the ping: `&r=<rssi>&s=<snr x10>&h=<hops>` on
-the DM link, `;<rssi>;<snr x10>;<hops>` after the nonce in the frame.
+Signal-test responder (`companion.cpp`, policy and body in
+`src/home/sigt_proto.h`, host test `test_sigt_proto.cpp`): the node
+answers `services/signal_test` pings (DM `sigt/v1` link and REQ CUSTOM
+`SIGT` frame) adding how it heard the ping: `&r=<rssi>&s=<snr x10>&h=<hops>`
+on the DM link, `;<rssi>;<snr x10>;<hops>` after the nonce in the frame.
+DM and zero-hop pings: admins and contacts in the mailbox bitmap, once per
+3 s per peer, frame reply zero-hop. A frame ping that arrives FLOOD (flood
+mode): admin keys only, once per 10 s per peer, reply sent FLOOD (node
+default scope, never along a learned route, no PATH return) after 2.5 s,
+with `;<path>` appended (hop hashes the ping took, `util/hop_path` text
+form, cut to whole hops).
 
 LAN link (phase 5, `src/home/lan_link.cpp`): home nodes sharing a secret
 (`link <secret>` on the UART) bridge packets over UDP 5001, found via
@@ -3301,7 +3345,15 @@ The ring keeps delivered events (`pending()` vs `size()`, `markSent`)
 so `GET /events?since=<seq>` (8 per page, `more`, `first_seq`) can serve
 them again; `GET /nodes?offset=&limit=` (16 per page) dumps the node
 table (`NodeSnap`, `age_s`). Both are on the send API port with the api
-token. `GET /status` adds `boot`, `nodes`, `heap`.
+token. `GET /status` adds `boot`, `nodes`, `heap`, and (pure code in
+`src/home/status_proto.*`) `fw`, `ota` (last install attempt: `idle`,
+`downloading`, `ok`, `failed`, `rolled_back`), `ota_at` (uptime s, 0 for
+a result found after an update reboot, else null), `reset` (`ota`,
+`poweron`, `panic`, `brownout`, `wdt`, `sw`, `other`; `ota` comes from
+NVS `ota_tgt`, the written slot saved just before the restart and
+cleared once the image is confirmed) and `mbox {n, away}`. A DM stored
+in the mailbox while away pushes `{"type":"mbox","n":<held>}` (no
+sender or content).
 The receiving side is `server/homehub/` (stdlib Python + SQLite, web UI,
 systemd unit; README there): per-node bearer tokens, dedupe by event id,
 sends through `POST /send`. Schema 2 adds `mesh_nodes`, `node_seen`

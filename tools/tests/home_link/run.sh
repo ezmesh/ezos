@@ -47,3 +47,7 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
 ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_req_sender.cpp" -o "${out}_reqsender"
 "${out}_reqsender"
+# Signal-test responder: who is answered, rate limits, reply body + path.
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_sigt_proto.cpp" -o "${out}_sigt"
+"${out}_sigt"

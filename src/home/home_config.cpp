@@ -878,18 +878,19 @@ const char* firmwareVersion() {
 
 String statusText() {
     if (!g_mesh) return "radio=fail";
-    char buf[320];
+    char buf[400];
     const Radio* r = g_mesh->getRadio();
     snprintf(buf, sizeof(buf),
              "name=%s rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu repeat=%s rfmute=%s "
-             "txpower=%d wifi=%s link=%s mbox=%u away=%s admins=%u %s",
+             "txpower=%d wifi=%s link=%s mbox=%u away=%s admins=%u %s fw=%s ota=%s reset=%s",
              g_mesh->getIdentity().getNodeName(), (unsigned long)g_mesh->getRxCount(),
              (unsigned long)g_mesh->getTxCount(), (unsigned)g_mesh->getNodes().size(),
              r->getLastRSSI(), r->getLastSNR(), (unsigned long)(millis() / 1000),
              g_mesh->isRepeaterMode() ? "on" : "off", g_mesh->rfMute() ? "on" : "off", txPower(),
              wifiSummary().c_str(), lanlink::summary().c_str(), (unsigned)mailbox::count(),
              mailbox::ownerAway() ? "yes" : "no", (unsigned)homeadmin::adminCount(),
-             battery::statusFragment().c_str());
+             battery::statusFragment().c_str(), firmwareVersion(),
+             homestatus::otaResultName(homeota::lastResult()), homeota::resetReason());
     return String(buf);
 }
 
@@ -925,10 +926,12 @@ void printStatusLine() {
     }
     lastUs = nowUs;
     Serial.printf("status rx=%lu tx=%lu nodes=%u rssi=%.0f snr=%.1f up=%lu link=%s fw=%s"
-                  " cpu=%luMHz busy=%.0f/%.0f%% %s\n",
+                  " ota=%s reset=%s mbox=%u away=%s cpu=%luMHz busy=%.0f/%.0f%% %s\n",
                   (unsigned long)g_mesh->getRxCount(), (unsigned long)g_mesh->getTxCount(),
                   (unsigned)g_mesh->getNodes().size(), r->getLastRSSI(), r->getLastSNR(),
                   (unsigned long)(millis() / 1000), lanlink::summary().c_str(), firmwareVersion(),
+                  homestatus::otaResultName(homeota::lastResult()), homeota::resetReason(),
+                  (unsigned)mailbox::count(), mailbox::ownerAway() ? "yes" : "no",
                   (unsigned long)getCpuFrequencyMhz(), busy[0], busy[1],
                   battery::statusFragment().c_str());
 }

@@ -113,7 +113,7 @@ void jsonString(std::string& out, const char* s);
 // ---------------------------------------------------------------------------
 // Events and the ring
 
-enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3, kStats = 4, kTraffic = 5, kAnon = 6 };
+enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3, kStats = 4, kTraffic = 5, kAnon = 6, kMbox = 7 };
 
 constexpr size_t kMaxPathBytes = 64;  // MAX_PATH_SIZE
 
@@ -174,6 +174,14 @@ struct AnonObs {
     uint16_t count[kAnonRows];
 };
 
+// Fields of a mailbox event (kMbox): a DM for the owner was stored while
+// they are away. Only the number of held entries, never sender or text:
+//
+//   {"type":"mbox","n":3,"ts":1700000000,...}
+struct MboxObs {
+    uint32_t n;
+};
+
 struct Event {
     EventType type = EventType::kChannel;
     char channel[kMaxChanName + 1] = {};  // channel name (kChannel)
@@ -202,6 +210,7 @@ struct Event {
         StatsObs stats;
         TrafficObs traffic;
         AnonObs anon;
+        MboxObs mbox;
     };
 };
 static_assert(sizeof(StatsObs) <= sizeof(NodeObs), "StatsObs must not grow Event");

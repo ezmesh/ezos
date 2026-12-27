@@ -25,9 +25,15 @@
 --     screens filter these out of conversation views (the URL is a
 --     protocol carrier, not user-readable chatter).
 --
+--   Flood (custom_packets SUBTYPE "SIGT", sent FLOOD)
+--     Same frames as Direct, sent FLOOD with no stored path, scoped by
+--     the contact's DM flood scope. The reply is FLOOD as well and
+--     carries the hops and path the ping took (see on_custom_receive).
+--
 -- The `signal_test/sample` bus event fires with:
---   { mode, kind, pub_key_hex, nonce, rssi, snr, hops, t_ms, name,
---     up_rssi?, up_snr?, up_hops? }
+--   { mode, kind, pub_key_hex, nonce, rssi, snr, hops, path?, t_ms, name,
+--     up_rssi?, up_snr?, up_hops?, up_path? }
+-- path / up_path are lists of hex hop hashes (util.hop_path).
 -- rssi/snr/hops describe how this device heard the packet; the up_*
 -- fields are how the responder heard our ping, when it reports them.
 -- regardless of which transport produced the reply, so the chart screen
@@ -35,6 +41,7 @@
 
 local cp = require("services.custom_packets")
 local sharing = require("services.sharing")
+local hop_path = require("util.hop_path")
 
 local M = {}
 
@@ -91,42 +98,114 @@ function M.matches_protocol(msg)
 end
 
 -- Both kinds post a sample so BOTH peers chart a live RSSI trace:
---   P (ping)   → responder side; RSSI is the incoming ping's reception
---   R (reply)  → initiator side; RSSI is the incoming reply's reception
+--   P (ping)   -> responder side; RSSI is the incoming ping's reception
+--   R (reply)  -> initiator side; RSSI is the incoming reply's reception
 -- Both measure a radio link between the same two nodes; the values are
--- just sampled at different ends. With a single initiator pinging every
--- PING_INTERVAL_MS the two traces advance in lock-step.
+-- just sampled at different ends.
 -- A reply's data may carry the responder's view of the ping after the
--- nonce: "R<nonce>;<rssi>;<snr x10>;<hops>" (ezOS home nodes do this).
-local function on_custom_receive(sender_pub, data, meta)
-    if #data < 1 then return end
-    local kind  = data:sub(1, 1)
+-- nonce: "R<nonce>;<rssi>;<snr x10>;<hops>[;<path>]", path in the
+-- util.hop_path text form (flood replies; ezOS home nodes and T-Decks).
+--
+-- Flood mode: a ping that arrives FLOOD (route 0/1) is a flood-mode
+-- ping. Its reply is a new REQ sent FLOOD too, never along a learned
+-- route and never as a PATH return, so neither side learns or changes a
+-- DM route. Flood replies are limited to one per sender per
+-- FLOOD_REPLY_GAP_MS and wait FLOOD_REPLY_DELAY_MS so the repeaters'
+-- re-broadcasts of the ping are over before the reply goes out.
+local FLOOD_REPLY_GAP_MS   = 10000
+local FLOOD_REPLY_DELAY_MS = 2500
+local last_flood_reply = {}   -- [pub_hex lower] = millis
+
+local function is_flood_route(rt) return rt == 0 or rt == 1 end
+
+-- build_packet scope argument for floods to pub_key_hex: the per-contact
+-- DM scope, so flood pings travel exactly where a DM to that peer would.
+local function flood_scope_arg(pub_key_hex)
+    local ok, dm = pcall(require, "services.direct_messages")
+    if not ok or not dm.get_scope then return nil end
+    return require("util.flood_scope").to_arg(dm.get_scope(pub_key_hex))
+end
+
+local function round(v) return math.floor((v or 0) + 0.5) end
+
+--- Reply data for a ping heard with `meta`: "R<nonce>;rssi;snr10;hops"
+--- plus ";<path>" when `with_path`. The path is cut to whole hops so the
+--- data stays within `max_len` (custom_packets limit).
+--- @function reply_data(nonce, meta, with_path, max_len)
+function M.reply_data(nonce, meta, with_path, max_len)
+    local base = string.format("R%s;%d;%d;%d", nonce, round(meta.rssi),
+        round((meta.snr or 0) * 10), meta.hop_count or 0)
+    if not with_path then return base end
+    local list = hop_path.split(meta.path, meta.path_hash_size)
+    local limit = max_len or 160
+    while #list > 0 and #base + 1 + #hop_path.join(list) > limit do
+        table.remove(list)
+    end
+    return base .. ";" .. hop_path.join(list)
+end
+
+--- Parse reply/ping data "<kind><nonce>[;rssi;snr10;hops[;path]]".
+--- Returns { kind, nonce, up_rssi, up_snr, up_hops, up_path } or nil.
+--- @function parse_data(data)
+function M.parse_data(data)
+    if type(data) ~= "string" or #data < 2 then return nil end
+    local kind = data:sub(1, 1)
+    if kind ~= "P" and kind ~= "R" then return nil end
     local nonce, extra = data:sub(2):match("^([^;]*);?(.*)$")
-    local up_rssi, up_snr, up_hops = extra:match("^(-?%d+);(-?%d+);(%d+)")
+    if not nonce or nonce == "" then return nil end
+    local r, sn, h, sep, rest = extra:match("^(-?%d+);(-?%d+);(%d+)(;?)(.*)$")
+    local out = { kind = kind, nonce = nonce }
+    if r then
+        out.up_rssi, out.up_snr, out.up_hops = tonumber(r), tonumber(sn) / 10, tonumber(h)
+        -- A path field, even an empty one (zero hops), marks a flood reply.
+        if sep == ";" then out.up_path = hop_path.parse(rest) end
+    end
+    return out
+end
+
+local function on_custom_receive(sender_pub, data, meta)
+    local d = M.parse_data(data)
+    if not d then return end
+    local flooded = is_flood_route(meta.route_type)
     local post_sample = function(k)
         ez.bus.post("signal_test/sample", {
-            mode        = "direct",
+            mode        = flooded and "flood" or "direct",
             kind        = k,
             pub_key_hex = sender_pub,
-            nonce       = nonce,
+            nonce       = d.nonce,
             rssi        = meta.rssi,
             snr         = meta.snr,
             hops        = meta.hop_count,
-            up_rssi     = tonumber(up_rssi),
-            up_snr      = up_snr and tonumber(up_snr) / 10 or nil,
-            up_hops     = tonumber(up_hops),
+            path        = hop_path.split(meta.path, meta.path_hash_size),
+            up_rssi     = d.up_rssi,
+            up_snr      = d.up_snr,
+            up_hops     = d.up_hops,
+            up_path     = d.up_path,
             name        = meta.name,
             t_ms        = ez.system.millis(),
         })
     end
-    if kind == "P" then
-        post_sample("P")
-        spawn(function()
-            cp.send(sender_pub, SUBTYPE, "R" .. nonce, { zero_hop = true })
-        end)
-    elseif kind == "R" then
+    if d.kind == "R" then
         post_sample("R")
+        return
     end
+    post_sample("P")
+    if not flooded then
+        spawn(function()
+            cp.send(sender_pub, SUBTYPE, M.reply_data(d.nonce, meta, false), { zero_hop = true })
+        end)
+        return
+    end
+    local key, now = sender_pub:lower(), ez.system.millis()
+    local last = last_flood_reply[key]
+    if last and now - last < FLOOD_REPLY_GAP_MS then return end
+    last_flood_reply[key] = now
+    local body = M.reply_data(d.nonce, meta, true)
+    ez.system.set_timer(FLOOD_REPLY_DELAY_MS, function()
+        spawn(function()
+            cp.send(sender_pub, SUBTYPE, body, { flood = true, scope = flood_scope_arg(sender_pub) })
+        end)
+    end)
 end
 
 local function on_dm_message(_topic, msg)
@@ -211,6 +290,17 @@ function M.ping_direct(pub_key_hex, nonce)
     end)
 end
 
+--- Send a FLOOD signal probe (encrypted ezOS REQ) to pub_key_hex with
+--- the caller's nonce. Never uses or stores a learned route; scoped by
+--- the contact's DM flood scope. The reply comes back FLOOD with the
+--- hops and path the ping took. Spawns the send and returns nil.
+--- @function ping_flood(pub_key_hex, nonce)
+function M.ping_flood(pub_key_hex, nonce)
+    spawn(function()
+        cp.send(pub_key_hex, SUBTYPE, "P" .. nonce, { flood = true, scope = flood_scope_arg(pub_key_hex) })
+    end)
+end
+
 --- Send a DM signal probe URL to pub_key_hex with nonce; returns nil.
 --- @function ping_dm(pub_key_hex, nonce)
 function M.ping_dm(pub_key_hex, nonce)
@@ -241,6 +331,6 @@ end
 
 --- @bus signal_test/sample
 --- Direct or DM probe response received.
---- @payload {mode="direct"|"dm", kind="P"|"R", pub_key_hex, nonce, rssi, snr, hops, up_rssi?, up_snr?, up_hops?, name, t_ms}
+--- @payload {mode="direct"|"dm"|"flood", kind="P"|"R", pub_key_hex, nonce, rssi, snr, hops, path?, up_rssi?, up_snr?, up_hops?, up_path?, name, t_ms}
 
 return M

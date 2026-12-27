@@ -16,6 +16,8 @@
 #include "admin_proto.h"
 #include "home_config.h"
 #include "ota_manifest.h"
+#include "status_proto.h"
+#include <esp_system.h>
 
 // Arduino's initArduino() confirms a PENDING_VERIFY image straight away
 // unless this returns true; loop() confirms it after a health check.
@@ -50,6 +52,24 @@ bool g_meshOk = false;
 bool g_pendingVerify = false;
 bool g_rolledBack = false;
 uint32_t g_rebootAt = 0;
+// Last install attempt for GET /status (status_proto.h). g_resultAt is the
+// uptime in seconds when it started, -1 when there was none.
+volatile homestatus::OtaResult g_result = homestatus::OtaResult::kIdle;
+volatile int32_t g_resultAt = -1;
+const char* g_reset = "other";
+// Partition written by the last successful download. Saved to NVS
+// (kTargetKey) just before the restart, so the next boot can tell an
+// update reboot from other resets and see whether the new image runs.
+char g_target[17] = {};
+constexpr const char* kTargetKey = "ota_tgt";
+
+void saveTarget(const char* label) {
+    Preferences p;
+    if (!p.begin("ezhome", false)) return;
+    if (label && *label) p.putString(kTargetKey, label);
+    else p.remove(kTargetKey);
+    p.end();
+}
 uint32_t g_lastAuto = 0;
 bool g_autoDone = false;
 
@@ -292,6 +312,7 @@ out:
     if (esp_ota_end(h) != ESP_OK) { err = "image invalid"; return false; }
     if (esp_ota_set_boot_partition(part) != ESP_OK) { err = "set boot"; return false; }
     Serial.printf("ota: wrote %lu bytes to %s\n", (unsigned long)done, part->label);
+    strncpy(g_target, part->label, sizeof(g_target) - 1);
     return true;
 }
 
@@ -301,6 +322,10 @@ void worker(void* arg) {
     String err;
     setState(State::kChecking);
     if (!fetchManifest(job->channel, m, err)) {
+        if (job->install) {
+            g_resultAt = (int32_t)(millis() / 1000);
+            g_result = homestatus::OtaResult::kFailed;
+        }
         setState(State::kError, err);
     } else {
         Decision d = decide(curVersion().c_str(), curSha().c_str(), curBuiltAt().c_str(), m);
@@ -321,6 +346,8 @@ void worker(void* arg) {
                           : d == Decision::kUpToDate ? State::kUpToDate : State::kNotNewer);
         } else {
             g_progress = 0;
+            g_resultAt = (int32_t)(millis() / 1000);
+            g_result = homestatus::OtaResult::kDownloading;
             setState(State::kDownloading);
             // Faster TLS and flash copy while downloading; back to the
             // power-saving clock afterwards (main_home.cpp sets 80 MHz).
@@ -333,6 +360,7 @@ void worker(void* arg) {
                 if (g_rebootAt == 0) g_rebootAt = 1;
                 setState(State::kRebooting);
             } else {
+                g_result = homestatus::OtaResult::kFailed;
                 setState(State::kError, err);
             }
         }
@@ -429,13 +457,24 @@ void begin(bool meshOk) {
         g_auto = p.getString("ota_auto", "0") == "1";
         p.end();
     }
+    String target;
+    if (p.begin("ezhome", true)) {
+        target = p.getString(kTargetKey, "");
+        p.end();
+    }
     const esp_partition_t* run = esp_ota_get_running_partition();
+    g_reset = homestatus::resetName((int)esp_reset_reason(), target.length() > 0);
+    g_result = homestatus::bootOtaResult(target.c_str(), run ? run->label : "");
+    if (g_result != homestatus::OtaResult::kIdle) g_resultAt = 0;
     esp_ota_img_states_t st;
     if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
+        // Keep kTargetKey until the image is confirmed, so a rollback
+        // reboot is still reported as rolled_back.
         g_pendingVerify = true;
         Serial.printf("ota: new image in %s pending verification\n", run->label);
     } else {
         raiseFloor();
+        if (target.length()) saveTarget(nullptr);
     }
     // A slot marked invalid means the bootloader or loop() rolled back.
     const esp_partition_t* bad = esp_ota_get_last_invalid_partition();
@@ -449,6 +488,7 @@ void loop() {
     uint32_t now = millis();
     if (g_rebootAt && (int32_t)(now - g_rebootAt) >= 0) {
         Serial.println("ota: rebooting into new firmware");
+        saveTarget(g_target);
         Serial.flush();
         ESP.restart();
     }
@@ -458,6 +498,7 @@ void loop() {
             g_pendingVerify = false;
             esp_ota_mark_app_valid_cancel_rollback();
             raiseFloor();
+            saveTarget(nullptr);
             Serial.println("ota: new image confirmed");
         } else if (now >= kRollbackAfterMs || (!g_meshOk && now >= kConfirmAfterMs)) {
             Serial.println("ota: health check failed, rolling back");
@@ -482,6 +523,9 @@ bool startUpdate(const String& ch, bool force, String& why) {
 }
 
 State state() { return g_state; }
+homestatus::OtaResult lastResult() { return g_result; }
+int32_t lastResultAt() { return g_resultAt; }
+const char* resetReason() { return g_reset; }
 int progress() { return g_progress; }
 String channel() { return g_channel; }
 String availableVersion() {
