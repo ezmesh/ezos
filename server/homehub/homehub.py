@@ -331,6 +331,8 @@ class Config:
         # Per-packet attribution (traffic events) is kept this long.
         self.traffic_days = int(s.get("traffic_days", "14"))
         self.radio_mhz = float(s.get("radio_mhz", "869.618"))
+        # Home-node battery at or below this percentage shows a warning.
+        self.batt_low_pct = max(0, min(100, int(s.get("batt_low_pct", "20"))))
         self.chatty_per_hour = float(s.get("chatty_per_hour", "2"))
         # Region-scope statistics: a mesh node counts as far away beyond
         # far_km from the nearest home node, or at far_hops hops or more.
@@ -624,7 +626,7 @@ CREATE TABLE IF NOT EXISTS chan_hashes (
     PRIMARY KEY (hash, name)
 );
 """
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Traffic attribution kinds (src/home/traffic_proto.h).
 TK_SRC, TK_CHAN, TK_ENTRY, TK_RELAY, TK_LAST, TK_ZERO, TK_ADV = 1, 2, 3, 4, 5, 6, 7
@@ -640,6 +642,14 @@ SCOPE_COLUMNS = {
     "home_hourly": ("fl_none INTEGER DEFAULT 0", "fl_known INTEGER DEFAULT 0", "fl_unknown INTEGER DEFAULT 0"),
     "traffic_parts": ("dur INTEGER",),
 }
+# Battery (schema 6): the LiPo reading at the end of each stats interval
+# (src/home/battery.h); hourly rollups keep the average and minimum.
+BATT_COLUMNS = {
+    "home_stats": ("batt_mv INTEGER", "batt_pct INTEGER", "batt_chg TEXT"),
+    "home_hourly": ("batt_n INTEGER DEFAULT 0", "batt_sum INTEGER DEFAULT 0", "batt_min INTEGER",
+                    "batt_pct_sum INTEGER DEFAULT 0"),
+}
+BATT_CHARGE = ("unknown", "charging", "discharging", "full")
 ROUTES = ("transport_flood", "flood", "direct", "transport_direct")
 
 # MeshCore payload types (src/mesh/packet.h), index = type number.
@@ -781,6 +791,12 @@ def validate_stats_event(e):
     else:
         out["noise_n"] = 0
         out["noise_min"] = out["noise_avg"] = out["noise_max"] = None
+    mv, bp, chg = _int(e.get("batt_mv"), 2500, 5000), _int(e.get("batt_pct"), 0, 100), e.get("batt_chg")
+    if mv is not None and bp is not None:
+        out["batt_mv"], out["batt_pct"] = mv, bp
+        out["batt_chg"] = chg if chg in BATT_CHARGE else "unknown"
+    else:
+        out["batt_mv"] = out["batt_pct"] = out["batt_chg"] = None
     return out
 
 
@@ -929,8 +945,8 @@ class Store:
 
     def _add_columns(self):
         """Adds the SCOPE_COLUMNS a table created by an older schema lacks.
-        Existing rows get NULL (untagged)."""
-        for table, cols in SCOPE_COLUMNS.items():
+        Existing rows get NULL (untagged / no battery reading)."""
+        for table, cols in list(SCOPE_COLUMNS.items()) + list(BATT_COLUMNS.items()):
             have = {r[1] for r in self.db.execute("PRAGMA table_info(%s)" % table)}
             for col in cols:
                 if col.split()[0] not in have:
@@ -1142,11 +1158,11 @@ class Store:
         t = e["ts"] if e["ts"] >= CLOCK_SET else now
         cur = c.execute(
             "INSERT OR IGNORE INTO home_stats (node,boot,up,t,dur," + ",".join(STAT_COUNTS) +
-            ",types,heap,heap_min,noise_n,noise_min,noise_avg,noise_max,received) VALUES (" +
-            ",".join("?" * (5 + len(STAT_COUNTS) + 8)) + ")",
+            ",types,heap,heap_min,noise_n,noise_min,noise_avg,noise_max,received,batt_mv,batt_pct,batt_chg)"
+            " VALUES (" + ",".join("?" * (5 + len(STAT_COUNTS) + 11)) + ")",
             (node, e["boot"], e["up"], t, e["dur"]) + tuple(e[k] for k in STAT_COUNTS) +
             (json.dumps(e["types"]), e["heap"], e["heap_min"], e["noise_n"], e["noise_min"],
-             e["noise_avg"], e["noise_max"], now))
+             e["noise_avg"], e["noise_max"], now, e.get("batt_mv"), e.get("batt_pct"), e.get("batt_chg")))
         if not cur.rowcount:
             return False
         hour = (t - e["dur"] // 2) // 3600 * 3600      # hour holding the interval's middle
@@ -1161,15 +1177,19 @@ class Store:
         sets = ", ".join("%s=%s+excluded.%s" % (k, k, k) for k in STAT_COUNTS)
         c.execute(
             "INSERT INTO home_hourly (node,hour,n,dur," + ",".join(STAT_COUNTS) +
-            ",types,noise_n,noise_sum,noise_min,noise_max,heap_min) VALUES (?,?,1,?," +
-            ",".join("?" * len(STAT_COUNTS)) + ",?,?,?,?,?,?)"
+            ",types,noise_n,noise_sum,noise_min,noise_max,heap_min,batt_n,batt_sum,batt_min,batt_pct_sum)"
+            " VALUES (?,?,1,?," + ",".join("?" * len(STAT_COUNTS)) + ",?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(node,hour) DO UPDATE SET n=n+1, dur=dur+excluded.dur, " + sets +
             ", types=excluded.types, noise_n=noise_n+excluded.noise_n, noise_sum=noise_sum+excluded.noise_sum,"
             " noise_min=MIN(COALESCE(noise_min,excluded.noise_min),COALESCE(excluded.noise_min,noise_min)),"
             " noise_max=MAX(COALESCE(noise_max,excluded.noise_max),COALESCE(excluded.noise_max,noise_max)),"
-            " heap_min=MIN(COALESCE(heap_min,excluded.heap_min),COALESCE(excluded.heap_min,heap_min))",
+            " heap_min=MIN(COALESCE(heap_min,excluded.heap_min),COALESCE(excluded.heap_min,heap_min)),"
+            " batt_n=COALESCE(batt_n,0)+excluded.batt_n, batt_sum=COALESCE(batt_sum,0)+excluded.batt_sum,"
+            " batt_pct_sum=COALESCE(batt_pct_sum,0)+excluded.batt_pct_sum,"
+            " batt_min=MIN(COALESCE(batt_min,excluded.batt_min),COALESCE(excluded.batt_min,batt_min))",
             (node, hour, e["dur"]) + tuple(e[k] for k in STAT_COUNTS) +
-            (json.dumps(types), e["noise_n"], nsum, e["noise_min"], e["noise_max"], e["heap_min"]))
+            (json.dumps(types), e["noise_n"], nsum, e["noise_min"], e["noise_max"], e["heap_min"],
+             1 if e.get("batt_mv") else 0, e.get("batt_mv") or 0, e.get("batt_mv"), e.get("batt_pct") or 0))
         return True
 
     @staticmethod
@@ -2054,18 +2074,79 @@ def stats_home(store, node, hours, now=None):
     since = now - hours * 3600
     if hours <= 72:
         rows = store.q("SELECT t, dur, rx, tx, relay, lan_rx, lan_tx, dup, crc, malformed, rx_air_ms, tx_air_ms,"
-                       " noise_n, noise_min, noise_avg, noise_max, heap, heap_min FROM home_stats"
+                       " noise_n, noise_min, noise_avg, noise_max, heap, heap_min, batt_mv, batt_pct FROM home_stats"
                        " WHERE node=? AND t >= ? ORDER BY t", (node, since))
         step = 300
     else:
         rows = store.q("SELECT hour + 3600 t, dur, rx, tx, relay, lan_rx, lan_tx, dup, crc, malformed, rx_air_ms,"
                        " tx_air_ms, noise_n, noise_min, CASE WHEN noise_n > 0 THEN noise_sum / noise_n END noise_avg,"
-                       " noise_max, heap_min FROM home_hourly WHERE node=? AND hour >= ? ORDER BY hour",
+                       " noise_max, heap_min, CASE WHEN batt_n > 0 THEN batt_sum / batt_n END batt_mv,"
+                       " CASE WHEN batt_n > 0 THEN batt_pct_sum / batt_n END batt_pct, batt_min"
+                       " FROM home_hourly WHERE node=? AND hour >= ? ORDER BY hour",
                        (node, since))
         step = 3600
     for r in rows:
         r["duty"] = _duty(r["tx_air_ms"] or 0, r["dur"])
     return {"node": node, "hours": hours, "step": step, "rows": rows}
+
+
+def _slope_per_h(pts):
+    """Least-squares slope (units per hour) of [(t, v), ...], or None."""
+    n = len(pts)
+    if n < 2:
+        return None
+    t0 = pts[0][0]
+    xs = [(t - t0) / 3600.0 for t, _ in pts]
+    ys = [v for _, v in pts]
+    sx, sy = sum(xs), sum(ys)
+    sxx = sum(x * x for x in xs)
+    sxy = sum(x * y for x, y in zip(xs, ys))
+    d = n * sxx - sx * sx
+    if d <= 0:
+        return None
+    return (n * sxy - sx * sy) / d
+
+
+# Time to empty uses the readings of this many recent hours, and needs
+# at least BATT_MIN_SPAN seconds and BATT_MIN_POINTS of them.
+BATT_SLOPE_HOURS = 12
+BATT_MIN_SPAN = 3600
+BATT_MIN_POINTS = 6
+
+
+def battery_status(store, node, low_pct, now=None):
+    """Latest battery reading of a home node from its stats events, with a
+    low flag and a time-to-empty estimate (hours) from the percent slope
+    of the recent readings while the node is discharging. None when the
+    node never sent a battery reading."""
+    now = int(now or time.time())
+    rows = store.q("SELECT t, batt_mv, batt_pct, batt_chg FROM home_stats WHERE node=? AND batt_mv IS NOT NULL"
+                   " AND t >= ? ORDER BY t", (node, now - BATT_SLOPE_HOURS * 3600))
+    if not rows:
+        last = store.q("SELECT t, batt_mv, batt_pct, batt_chg FROM home_stats WHERE node=? AND batt_mv IS NOT NULL"
+                       " ORDER BY t DESC LIMIT 1", (node,))
+        if not last:
+            return None
+        rows = last
+    cur = rows[-1]
+    out = {"mv": cur["batt_mv"], "pct": cur["batt_pct"], "charge": cur["batt_chg"] or "unknown",
+           "t": cur["t"], "low": cur["batt_pct"] is not None and cur["batt_pct"] <= low_pct,
+           "low_pct": low_pct, "slope_pct_h": None, "tte_h": None}
+    # Readings since the last charging / full sample only: the slope of a
+    # window that spans a charge would be meaningless.
+    seg = []
+    for r in rows:
+        if r["batt_chg"] in ("charging", "full"):
+            seg = []
+        else:
+            seg.append((r["t"], r["batt_pct"]))
+    if len(seg) >= BATT_MIN_POINTS and seg[-1][0] - seg[0][0] >= BATT_MIN_SPAN:
+        sl = _slope_per_h(seg)
+        if sl is not None:
+            out["slope_pct_h"] = round(sl, 2)
+            if sl < -0.05 and out["charge"] not in ("charging", "full") and cur["batt_pct"] is not None:
+                out["tte_h"] = round(cur["batt_pct"] / -sl, 1)
+    return out
 
 
 def noise_lookup(store, observer, t0, t1):
@@ -2528,7 +2609,8 @@ def make_handler(hub):
                         "name": n.name, "api": bool(n.api_url and n.api_token),
                         "log": bool(n.log_token), "identities": n.identities, "channels": n.channels,
                         "stats": stats.get(n.name), "status": res.get(n.name),
-                        "feed": store.feed(n.name)})
+                        "feed": store.feed(n.name),
+                        "battery": battery_status(store, n.name, cfg.batt_low_pct)})
                 return self.send(200, out)
             if p == "/api/mesh":
                 days = max(1, min(365, int(one("days", "7"))))
@@ -2574,6 +2656,7 @@ def make_handler(hub):
                 hours = max(1, min(24 * 365, int(one("hours", "48"))))
                 out = stats_home(store, node, hours)
                 out["limit"] = eu_band(cfg.radio_mhz)
+                out["battery"] = battery_status(store, node, cfg.batt_low_pct)
                 return self.send(200, out)
             if p == "/api/stats/node":
                 key = (one("key") or "").lower()

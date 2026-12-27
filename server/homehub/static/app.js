@@ -167,7 +167,11 @@ async function buildList(list) {
       `${ROLES[n.role] || "?"} | ${heardBy(n)} | best ${dbm(n.best_rssi)} | ${ago(n.last_seen)}`));
   } else if (S.view === "nodes") {
     list.append(el("div", { class: "section" }, "HOME NODES"));
-    for (const n of S.nodes) list.append(rowBtn({ node: n.name }, n.name, n.api ? "log + send API" : "log only"));
+    for (const n of S.nodes) {
+      const b = n.battery;
+      list.append(rowBtn({ node: n.name }, n.name,
+        (n.api ? "log + send API" : "log only") + (b ? ` | ${b.low ? "LOW " : ""}${b.pct}%` : "")));
+    }
   } else if (S.view === "stats") {
     await renderStatsList(list);
   } else {
@@ -418,7 +422,7 @@ function composer(sel) {
 
 async function renderNodes(main, sel) {
   $("title").textContent = "Nodes";
-  const nodes = await api("/api/nodes"); S.nodes = nodes;
+  const nodes = await api("/api/nodes"); S.nodes = nodes; battWarn();
   const cards = el("div", { class: "cards" });
   if (!nodes.length) cards.append(el("div", { class: "empty" }, "No nodes in homehub.ini."));
   for (const n of nodes) {
@@ -436,14 +440,35 @@ async function renderNodes(main, sel) {
       el("dt", {}, "Last log POST"), el("dd", {}, st.last_post ? when(st.last_post) : "never"),
       el("dt", {}, "Posts"), el("dd", {}, `${st.posts || 0} (${st.events || 0} new, ${st.dups || 0} dup, ${st.rejected || 0} rejected)`),
       el("dt", {}, "GET /status"), el("dd", { class: cls }, poll),
+      el("dt", {}, "Battery"), el("dd", { class: n.battery && n.battery.low ? "red" : "" }, battText(n.battery)),
       el("dt", {}, "Push feed"), el("dd", { class: n.feed && n.feed.last_error ? "amber" : "" }, feedText(n.feed)),
       el("dt", {}, "Identities"), el("dd", {}, n.identities.join(", ") || "-"),
       el("dt", {}, "Channels"), el("dd", {}, n.channels.join(", ") || "-"));
-    cards.append(el("div", { class: "card box" }, el("div", { class: "section" }, n.name.toUpperCase()), dl));
+    const warn = n.battery && n.battery.low
+      ? el("div", { class: "red", role: "alert" }, `Low battery: ${n.battery.pct}% (warning at ${n.battery.low_pct}%)`) : null;
+    cards.append(el("div", { class: "card box" }, el("div", { class: "section" }, n.name.toUpperCase()), warn, dl));
   }
   // One home node picked: its noise floor and traffic below the card.
   if (sel && sel.node) main.append(el("div", { class: "scroll" }, cards, await homePanel(sel.node)));
   else main.append(cards);
+}
+
+// "3987 mV, 76%, discharging, about 1d 4h left (updated 5 min ago)".
+function battText(b) {
+  if (!b) return "no reading (needs firmware with battery support and log stats on)";
+  let t = `${b.mv} mV, ${b.pct}%, ${b.charge}`;
+  if (b.tte_h != null) t += `, about ${b.tte_h >= 48 ? Math.round(b.tte_h / 24) + " days" : Math.round(b.tte_h) + " h"} left`;
+  else if (b.slope_pct_h != null) t += `, ${b.slope_pct_h > 0 ? "+" : ""}${b.slope_pct_h}%/h`;
+  return t + ` (${when(b.t)})`;
+}
+
+// Marks the Homes tab while any home node reports a low battery.
+function battWarn() {
+  const tab = document.querySelector('.tab[data-view="nodes"]');
+  if (!tab) return;
+  const low = (S.nodes || []).filter((n) => n.battery && n.battery.low).map((n) => n.name);
+  tab.classList.toggle("warn", low.length > 0);
+  tab.title = low.length ? `Alt+4 | low battery: ${low.join(", ")}` : "Alt+4";
 }
 
 function feedText(f) {
@@ -1304,6 +1329,14 @@ async function homePanel(node) {
       hlines: lim && lim <= maxDuty * 3 ? [{ y: lim, label: `EU ${lim}%`, color: cssVar("--red") }] : [],
       series: [{ name: "duty", color: col[1], kind: "bar", pts: j.rows.map((r) => [r.t, r.duty]) }] }),
     el("div", { class: "meta" }, lim ? `Peak ${pct(maxDuty)} per ${j.step === 300 ? "5 minutes" : "hour"}; limit ${lim}% (${j.limit.band}, ${j.limit.mhz} MHz).` : "")));
+  const bt = j.rows.filter((r) => r.batt_mv != null);
+  const b = j.battery;
+  wrap.append(panel("BATTERY (mV)", legend([["voltage", col[0]]].concat(j.step === 3600 ? [["hourly minimum", col[1]]] : [])),
+    bt.length ? chart({ label: "Battery voltage", xfmt: xf, step: j.step,
+      series: [{ name: "mV", color: col[0], kind: "line", pts: bt.map((r) => [r.t, r.batt_mv]) }]
+        .concat(j.step === 3600 ? [{ name: "min", color: col[1], kind: "line", pts: bt.map((r) => [r.t, r.batt_min]) }] : []) })
+      : el("div", { class: "empty small" }, "No battery readings in this span."),
+    el("div", { class: b && b.low ? "red" : "meta" }, b ? "Now: " + battText(b) : "")));
   const sum = (k) => j.rows.reduce((a, r) => a + (r[k] || 0), 0);
   const heap = j.rows.map((r) => r.heap_min).filter((v) => v !== null && v !== undefined);
   wrap.append(panel("TOTALS IN SPAN", el("dl", { class: "kv" },
@@ -1376,7 +1409,7 @@ async function boot() {
   S.icons = await fetch("/static/pixel_icons.json").then((r) => r.json()).catch(() => ({}));
   paintIcons(document);
   const me = await api("/api/me"); S.csrf = me.csrf; S.myNames = me.my_names || []; S.mapTiles = me.map_tiles || "";
-  S.nodes = await api("/api/nodes");
+  S.nodes = await api("/api/nodes"); battWarn();
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => setView(t.dataset.view)));
   $("logout").addEventListener("click", async () => { await api("/logout", { method: "POST", body: "{}" }); location.href = "/login"; });
   $("menu").addEventListener("click", () => document.body.classList.toggle("nav-open"));

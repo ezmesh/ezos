@@ -209,7 +209,16 @@ A home node with `log stats on` pushes one entry every 5 minutes with:
   duplicates, packets with a bad CRC and packets that did not parse,
 - receive and transmit airtime and the duty cycle (transmit airtime as a
   share of the 5 minutes),
-- how many received packets were of each MeshCore type, and free heap.
+- how many received packets were of each MeshCore type, and free heap,
+- the **battery** of the node's LiPo (millivolts, percent and charge
+  state), from firmware with battery support.
+
+The Homes tab (Alt+4) shows each node's battery with the time of the
+reading and, while it discharges, an estimate of the time left from the
+slope of the last 12 hours. A node at or below `batt_low_pct` (default
+20 %) gets a red warning on its card and marks the Homes tab. Selecting
+a node shows its battery voltage over the chosen span next to the noise
+floor and traffic graphs.
 
 These entries have sequence numbers like the others, so intervals the
 hub missed come back with the catch-up described under
