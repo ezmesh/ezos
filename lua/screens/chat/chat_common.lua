@@ -109,6 +109,16 @@ end
 
 -- Emoji scale for a message body: 3 for a lone emoji, 2 for two or
 -- three, else 1. Older firmware without the binding always gets 1.
+-- Suffix after the sender name: "(xN)" for relay copies of one packet,
+-- "sent Nx" for re-sends folded by services.channels (see fold_resend
+-- there). ASCII only.
+local function name_suffix(msg)
+    local out = ""
+    if msg.count and msg.count > 1 then out = out .. " (x" .. msg.count .. ")" end
+    if msg.sent and msg.sent > 1 then out = out .. " sent " .. msg.sent .. "x" end
+    return out
+end
+
 local function emoji_scale(text)
     local f = ez.display.emoji_only
     local count = f and f(text) or 0
@@ -135,7 +145,10 @@ if not node_mod.handler("chat_bubble") then
             -- Sender name line. Screens set n.show_sender: never in a DM
             -- (the top bar names the peer), only on the first bubble of a
             -- run in a channel (issue #495).
-            local show_sender = (not msg.is_self) and n.show_sender ~= false
+            -- A folded re-send always shows the line, it carries the
+            -- "sent Nx" badge.
+            local show_sender = (not msg.is_self)
+                and (n.show_sender ~= false or (msg.sent or 1) > 1)
             n._show_sender = show_sender
             dl.font("sec")
             local name_h = 0
@@ -188,10 +201,7 @@ if not node_mod.handler("chat_bubble") then
             -- Include sender name width in bubble width calculation
             if show_sender then
                 dl.font("sec")
-                local name_w = theme.text_width(msg.sender_name or "")
-                if msg.count and msg.count > 1 then
-                    name_w = name_w + theme.text_width(" (x" .. msg.count .. ")")
-                end
+                local name_w = theme.text_width((msg.sender_name or "") .. name_suffix(msg))
                 if name_w > max_line_w then max_line_w = name_w end
             end
 
@@ -284,10 +294,7 @@ if not node_mod.handler("chat_bubble") then
             -- Sender name (received, first of a run)
             if n._show_sender then
                 dl.font("sec")
-                local name_text = dl.ascii(msg.sender_name or "?")
-                if msg.count and msg.count > 1 then
-                    name_text = name_text .. " (x" .. msg.count .. ")"
-                end
+                local name_text = dl.ascii(msg.sender_name or "?") .. name_suffix(msg)
                 d.draw_text(bx + PAD_X, cy, name_text, dl.c("ACCENT"))
                 cy = cy + name_h
             end

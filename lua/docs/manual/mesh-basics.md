@@ -135,6 +135,16 @@ A channel message only carries the sender's name, so Message and Add
 appear only when exactly one node you have heard uses that name. If
 several do, the menu says so; pick the right one in Contacts.
 
+The same message heard through several repeaters shows once, with
+"(x2)", "(x3)" and so on after the sender name. Some apps send a
+channel message again with an extra space after the sender name, so
+repeaters pass it on a second time. Copies with the same sender and
+text within 30 minutes of the first also show once, marked "sent 3x"
+(for three transmissions). They count as one unread message and
+notify once. Enter on the message and "Show copies" lists each
+transmission with its time, signal, SNR and hops (the first and the
+latest seven are kept).
+
 ## Range and coverage
 
 Direct line-of-sight LoRa range is highly variable -- a few hundred

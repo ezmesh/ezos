@@ -139,4 +139,27 @@ function M.status(s)
     return r[1], r[2]
 end
 
+-- Rows for the chat "Show copies" list: one per recorded transmission of
+-- a folded re-send (msg.copies, see services.channels FOLD_WINDOW), first
+-- one first. Time is the sender's stamp of that copy, our receive time
+-- when it has none. `now` is os.time().
+--- Rows ({ title, subtitle }) describing each copy of a folded re-send.
+--- @function copy_rows(msg, now, date_fn)
+function M.copy_rows(msg, now, date_fn)
+    local rows = {}
+    local copies = msg.copies or {}
+    for i, c in ipairs(copies) do
+        local e = M.epoch({ timestamp = c.ts }, now) or M.epoch({ timestamp = c.rx }, now)
+        local parts = { "Signal " .. M.rssi_label(c.rssi), "SNR " .. M.snr_label(c.snr) }
+        if c.hops then parts[#parts + 1] = c.hops .. " hops" end
+        rows[#rows + 1] = { title = "#" .. i .. "  " .. ((e and M.label(e, now, date_fn)) or "time unknown"),
+            subtitle = table.concat(parts, " | ") }
+    end
+    local shown = #copies
+    if (msg.sent or 0) > shown and shown > 0 then
+        rows[#rows + 1] = { title = (msg.sent - shown) .. " older copies not kept" }
+    end
+    return rows
+end
+
 return M

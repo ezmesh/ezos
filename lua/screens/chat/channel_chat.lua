@@ -135,6 +135,27 @@ local function add_spam_actions(actions, msg)
     })
 end
 
+-- Read-only list of the transmissions of a folded re-send.
+local function show_copies(msg)
+    local Def = { title = "Copies" }
+    function Def:build()
+        local rows = {}
+        for _, r in ipairs(require("util.chat_time").copy_rows(msg, os.time())) do
+            -- Disabled rows still take focus, so the trackball scrolls.
+            rows[#rows + 1] = ui.list_item({ title = r.title, subtitle = r.subtitle, disabled = true })
+        end
+        return ui.vbox({ gap = 0, bg = "INK" }, {
+            ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows)),
+            ui.hint_bar({ { "back", "back" } }),
+        })
+    end
+    function Def:handle_key(k)
+        if k.special == "ESCAPE" or k.special == "BACKSPACE" then return "pop" end
+        return nil
+    end
+    screen_mod.push(screen_mod.create(Def, {}))
+end
+
 -- Context menu for a channel message bubble
 local function show_context_menu(self, channel, msg, msgs, msg_index)
     local self_chat = self
@@ -205,6 +226,13 @@ local function show_context_menu(self, channel, msg, msgs, msg_index)
                 actions[#actions + 1] = ui.list_item({
                     title = string.format("SNR: %.1f..%.1f dB", msg.snr_min, msg.snr_max),
                     disabled = true,
+                })
+            end
+            if (msg.sent or 1) > 1 and msg.copies then
+                actions[#actions + 1] = ui.list_item({
+                    title = "Show copies",
+                    subtitle = "Sent " .. msg.sent .. "x, re-sent by the sender",
+                    on_press = function() show_copies(msg) end,
                 })
             end
             add_sender_actions(actions, self_chat, sender_name)
