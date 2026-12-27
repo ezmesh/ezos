@@ -1146,7 +1146,19 @@ async function statsTalkers(body, j, tb) {
   const src = (title, rows, what) => body.append(panel(title, trafficTable(["Source", "Likely node"], rows, (r) => [hashCell(r), el("td", {}, likelyNode(r))], t),
     note(`${what} by the 1-byte source hash in the packet header. The likely node is named when exactly one known node's key starts with that byte; otherwise "one of N" lists the candidates. ${rateNote}`)));
   if (tab === "dms") src("DIRECT MESSAGES (TXT_MSG)", t.dms, "DMs");
-  else if (tab === "reqs") src("REQUESTS (REQ)", t.reqs, "Requests");
+  else if (tab === "reqs") {
+    src("REQUESTS (REQ)", t.reqs, "Requests");
+    const an = t.anon;
+    const senderCell = (r) => el("td", {}, r.key ? nodeLink({ key: r.key, name: r.name }) : el("span", { class: "meta" }, r.pub));
+    body.append(panel("ANONYMOUS REQUESTS (LOGINS): BY SENDER", trafficTable(["Sender", "Heard by", "Targets", ""], an.senders, (r) => [
+      senderCell(r), el("td", { class: "meta small" }, byNodeText(r.by_node)),
+      el("td", { class: "meta small", title: kvText(r.targets) }, `${r.n_targets}: ${kvText(r.targets)}`),
+      el("td", { class: "amber small" }, r.retrying.length ? `likely retrying (${r.retrying.join(", ")})` : "")], t),
+      note(`ANON_REQ carries the sender's public key, so senders are exact (first 8 bytes shown when the node is unknown). Targets are 1-byte destination hashes. "Likely retrying" means ${an.retry_per_hour}/h or more to the same target. ${rateNote}`)));
+    body.append(panel("ANONYMOUS REQUESTS (LOGINS): BY TARGET", trafficTable(["Target", "Likely repeater / room", "Senders"], an.targets, (r) => [
+      hashCell(r), el("td", {}, likelyNode(r)), el("td", {}, String(r.n_senders))], t),
+      note("Repeaters and room servers are preferred when several known nodes share the hash. ANON_REQ is also in the Other types totals.")));
+  }
   else if (tab === "resps") src("RESPONSES (RESPONSE)", t.resps, "Responses");
   else if (tab === "channels") {
     body.append(panel("CHANNEL MESSAGES", trafficTable(["Channel", "Hash", "Type"], t.channels, (r) => [

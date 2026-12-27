@@ -665,6 +665,31 @@ class HubTest(unittest.TestCase):
         st.prune(365, 30, traffic_days=0)
         self.assertEqual(st.q("SELECT * FROM traffic_hourly"), [])
 
+    def test_anon_requests(self):
+        st = homehub.Store(os.path.join(self.tmp.name, "anon.db"))
+        now = int(time.time()) // 3600 * 3600 + 1800
+        st.ingest("home-a", [node_event(KEY_A, name="rpt-a", role=2),
+                             node_event("aa" + "01" * 31, name="cli-a", role=1, id="0000aa02"),
+                             node_event(KEY_B, name="alice", role=1, id="0000bb01")])
+        ev = [traffic_event(up=300 * (i + 1), ts=now - 3600 + 300 * (i + 1), boot=1) for i in range(12)]
+        ev.append({"type": "anon", "dur": 300, "up": 3600, "part": 0, "parts": 1, "overflow": 0, "boot": 1,
+                   "ts": now, "rows": [[KEY_B[:16], "aa", 14], ["1234567890abcdef", "aa", 2],
+                                       [KEY_B[:16], "cc", 1]]})
+        self.assertEqual(st.ingest("home-a", ev)[2], 0)
+        self.assertEqual(st.ingest("home-a", [dict(ev[-1])])[1], 1)          # retry dropped
+        st.ingest("home-b", [dict(ev[-1], boot=7)])                           # max, not sum
+        bad = [{"type": "anon", "dur": 300, "up": 1, "part": 0, "parts": 1, "rows": [["xyz", "aa", 1]]}]
+        self.assertEqual(st.ingest("home-a", bad)[2], 1)
+        a = homehub.traffic_stats(st, self.cfg, 24, now=now + 60)["anon"]
+        s = {x["pub"]: x for x in a["senders"]}
+        self.assertEqual(s[KEY_B[:16]]["name"], "alice")
+        self.assertEqual(s[KEY_B[:16]]["n"], 15)
+        self.assertEqual(s[KEY_B[:16]]["retrying"], ["aa"])
+        self.assertEqual(s[KEY_B[:16]]["by_node"], {"home-a": 15, "home-b": 15})
+        self.assertIsNone(s["1234567890abcdef"]["name"])
+        tg = {x["hash"]: x for x in a["targets"]}
+        self.assertEqual((tg["aa"]["name"], tg["aa"]["n_senders"], tg["aa"]["n"]), ("rpt-a", 2, 16))
+
     def test_traffic_api(self):
         self.login()
         now = int(time.time())
