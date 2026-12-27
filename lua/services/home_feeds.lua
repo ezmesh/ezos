@@ -26,6 +26,8 @@ local raw = nil         -- record bytes as received
 local last_ask = { lan = -1e9, mesh = -1e9 }   -- millis/1000 of the last request
 M.busy = false
 M.last_error = nil
+-- Path of the last answer: "lan" or "mesh" (services/dual_req), nil before any.
+M.last_via = nil
 
 --- Decodes a weather record (src/home/feed_wx.h). Returns a table
 --- { fetched, start, lat, lon, hours = { {time, temp, code, precip, wind}, ... } }
@@ -94,9 +96,11 @@ local function node()
     return hn.get_nodes()[1], hn
 end
 
---- Asks the home node for a newer forecast. cb(ok, msg) with msg one of
---- "updated", "unchanged", "skipped" (rate limit) or an error. opts.force
---- skips the rate limit.
+--- Asks the home node for a newer forecast. cb(ok, msg, via) with msg one
+--- of "updated", "unchanged", "skipped" (rate limit) or an error, and via
+--- "lan" / "mesh" when the node answered. opts.force skips the rate
+--- limit. The request tries the LAN first and falls back to the mesh
+--- (services/dual_req); the rate limit follows the path it expects.
 --- @function refresh_wx(cb, opts)
 function M.refresh_wx(cb, opts)
     cb = cb or function() end
@@ -105,27 +109,29 @@ function M.refresh_wx(cb, opts)
     local n, hn = node()
     if not n then cb(false, "No paired home node"); return end
     if M.busy then cb(false, "busy"); return end
-    local via = (ez.wifi and ez.wifi.is_connected() and n.ip) and "lan" or "mesh"
+    local ok_d, dual = pcall(require, "services.dual_req")
+    local via = ok_d and dual.predict({ id = n.pub_hex, ip = n.ip, mesh = n.pub_hex }) or "mesh"
     local min_s = via == "lan" and LAN_MIN_S or MESH_MIN_S
     if not opts.force and now_s() - last_ask[via] < min_s then
         cb(true, "skipped"); return
     end
     last_ask[via] = now_s()
     M.busy = true
-    hn.request("feed wx " .. tostring(wx and wx.fetched or 0), function(status, body)
+    hn.request("feed wx " .. tostring(wx and wx.fetched or 0), function(status, body, rvia)
         M.busy = false
+        if status ~= nil then M.last_via = rvia end
         if status ~= hn.ST_OK then
             M.last_error = status == nil and (body or "timeout") or ("node: " .. tostring(body))
             cb(false, M.last_error); return
         end
         M.last_error = nil
-        if body == nil or #body == 0 then cb(true, "unchanged"); return end
+        if body == nil or #body == 0 then cb(true, "unchanged", rvia); return end
         local d = M.decode_wx(body)
         if not d then M.last_error = "bad record"; cb(false, M.last_error); return end
         raw, wx = body, d
         ez.storage.write_file(CACHE, body)
         ez.bus.post("home_feeds/changed", "wx")
-        cb(true, "updated")
+        cb(true, "updated", rvia)
     end, n)
 end
 
@@ -139,11 +145,12 @@ function M.set_location_from_gps(cb)
     if not (loc and loc.valid) then cb(false, "No GPS fix"); return end
     local lat = math.floor(loc.lat * 10 + 0.5) / 10
     local lon = math.floor(loc.lon * 10 + 0.5) / 10
-    hn.request(string.format("wx loc %.1f %.1f", lat, lon), function(status, body)
+    hn.request(string.format("wx loc %.1f %.1f", lat, lon), function(status, body, rvia)
+        if status ~= nil then M.last_via = rvia end
         if status == hn.ST_OK then
             -- The old forecast is for another place; ask again soon.
             last_ask.lan, last_ask.mesh = -1e9, -1e9
-            cb(true, body)
+            cb(true, body, rvia)
         else
             cb(false, status == nil and (body or "timeout") or tostring(body))
         end
