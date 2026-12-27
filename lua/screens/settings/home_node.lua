@@ -69,6 +69,15 @@ function HomeNode:on_exit()
     if self._sub then ez.bus.unsubscribe(self._sub); self._sub = nil end
 end
 
+-- Declared before every builder: _build_ota (above _build_add) uses them.
+local function heading(text)
+    return ui.section(text)
+end
+
+local function note(text)
+    return ui.setting_help(text)
+end
+
 local function reason(status, body)
     if status == nil then return body or "no answer" end
     return (body or ""):gsub("[^\32-\126]", "?")
@@ -215,14 +224,6 @@ function HomeNode:_start_pair(info)
     self:_set({ pairing = { info = info, code = nil, started = ez.system.millis() },
                 message = nil })
     self:_pair_loop()
-end
-
-local function heading(text)
-    return ui.section(text)
-end
-
-local function note(text)
-    return ui.setting_help(text)
 end
 
 function HomeNode:_build_add(state, c)
