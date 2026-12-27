@@ -640,7 +640,13 @@ class HubTest(unittest.TestCase):
         self.assertEqual(dm["aa"]["name"], "rpt-a")
         self.assertEqual(dm["aa"]["by_node"], {"home-a": 3, "home-b": 2})
         self.assertIsNone(dm["cc"]["name"])
-        self.assertEqual(dm["aa"]["per_hour"], 3.0)          # a full hour of stats
+        self.assertEqual(dm["aa"]["per_hour"], None)         # one 5-minute traffic interval
+        # Eleven more intervals of traffic: a full hour observed.
+        st.ingest("home-a", [traffic_event(up=3600 + 300 * (i + 1), ts=now - 3300 + 300 * i, boot=3)
+                             for i in range(11)])
+        t = homehub.traffic_stats(st, self.cfg, 24, now=now + 60)
+        self.assertEqual(t["span_s"], 3600)
+        self.assertEqual({r["hash"]: r for r in t["dms"]}["aa"]["per_hour"], 3.0)
         self.assertEqual(t["reqs"][0]["n_cands"], 2)         # 0xbb: bob or rpt-b
         self.assertIsNone(t["reqs"][0]["name"])
         self.assertEqual(t["resps"][0]["n"], 5)
