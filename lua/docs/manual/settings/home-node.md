@@ -79,8 +79,19 @@ your synced contacts (see Maps -> Coverage walk).
 Renaming the node and changing its LAN link secret are owner-only too.
 
 Commands are encrypted and authenticated with your device's identity
-key and cannot be replayed. Over Wi-Fi they use the LAN; otherwise they
-travel over the mesh, which is slower.
+key and cannot be replayed. On Wi-Fi the T-Deck tries the LAN first. If
+the node does not answer within about 1.5 seconds (you are on another
+network, such as a phone hotspot), the same command goes over the mesh,
+which is slower. The node runs a command only once, even when both
+copies arrive. After a LAN miss the T-Deck uses the mesh straight away
+for 5 minutes, then tries the LAN again. Without Wi-Fi it uses the mesh.
+Replies say which way they came: "(via LAN)" or "(via mesh)", and the
+node's detail line shows "last via LAN" or "last via mesh".
+
+Long replies (the full status text, the admin list) come over the mesh
+in several packets of up to 168 bytes, at most 16. Packets that do not
+arrive are asked for again. A node with older firmware sends one packet
+and answers longer replies with "reply too large for the mesh".
 
 ## Firmware update
 
@@ -130,6 +141,8 @@ On nodes where you are an admin, mailbox actions are skipped. It only ever sees 
 - The T-Deck sends the node a list of your contacts' 1-byte hashes when
   you pair and whenever your contacts change. Nothing secret is sent.
 - While the T-Deck is on the home Wi-Fi it checks in every 5 minutes.
+  Check-ins only use the LAN: on another Wi-Fi the node does not hear
+  them, so it keeps treating you as away.
   When Wi-Fi drops it tells the node "away" over the mesh. If the node
   hears nothing from the T-Deck for 15 minutes it treats you as away.
 - If Wi-Fi "Turn off when idle" switches Wi-Fi off, the T-Deck does not
@@ -141,7 +154,7 @@ On nodes where you are an admin, mailbox actions are skipped. It only ever sees 
   collects them, shows them as normal DMs and sends the delivery
   confirmation to each sender. Then the node deletes them.
 - **Collect now** fetches them by hand, also over the mesh (one message
-  per request; long messages need the LAN).
+  per request over the mesh, three over the LAN).
 - Up to 512 messages are kept for at most 7 days; the oldest are
   dropped first.
 - Home nodes linked on the same LAN share stored messages. The T-Deck

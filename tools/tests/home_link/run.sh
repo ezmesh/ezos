@@ -51,3 +51,8 @@ ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
 ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
     -I"$root/src" "$here/test_sigt_proto.cpp" -o "${out}_sigt"
 "${out}_sigt"
+# Dual request transport: multi-part trailers and the admin reply cache.
+${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+    -I"$root/src" "$here/test_dual_req.cpp" "$root/src/mesh/datagram.cpp" \
+    "$root/src/home/admin_proto.cpp" -o "${out}_dualreq"
+"${out}_dualreq"

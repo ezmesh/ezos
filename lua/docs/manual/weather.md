@@ -27,3 +27,6 @@ old, or when you choose Refresh. Over the mesh it asks at most every 30
 minutes on its own; Refresh always asks. If the node has nothing newer,
 the reply is empty. A full forecast is one 110-byte reply. The last
 forecast is kept on flash, so it still shows without a connection.
+The status line says whether the answer came "(via LAN)" or "(via
+mesh)". On Wi-Fi the T-Deck tries the LAN first and falls back to the
+mesh when the node does not answer there.

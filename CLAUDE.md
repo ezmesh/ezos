@@ -2590,6 +2590,41 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   forwards. MAC verify before any handler; (peer, tag) dedupe in RAM
   only, so handlers that change persistent state need their own replay
   protection.
+- Multi-part replies (`opts.multipart`): optional trailers after `len`,
+  read as padding by older parsers. REQ `[ext:1][mask:2 LE if ext&2]`
+  (ext 1 = requester reassembles, 2 = re-request of the masked parts);
+  RESPONSE `[0x01][idx:1][total:1]`, at most 16 parts of 168 bytes,
+  sent only to requesters that set ext 1 (then always, even one part).
+  The requester asks again for missing parts after 4 s (new tag, same
+  data, mask), twice at most. Responders: the T-Deck caches multi-part
+  replies 60 s by (peer, type, data); the home node resends its cached
+  sealed admin reply. Codec: `datagram::buildEzReqExt / parseReqExt /
+  buildEzRespPart / parseRespPart`; Lua `mesh_req._req_plain /
+  _part_plain / _parse_resp`.
+
+### Dual request transport (`services/dual_req`)
+
+LAN-first request/response with mesh fallback, for any ezOS peer pair.
+`dual_req.register(name, { port, mesh_type, lan_key(data, ip) -> key,
+on_datagram(data, ip) })` once; `dual_req.request(name, { id, ip,
+alt_ip, mesh = pub_hex }, payload, { key, on_reply(data, via, ip),
+on_fail(reason), lan_timeout_ms, mesh_timeout_ms, lan_tries, multipart,
+no_lan, no_mesh })`. With WiFi up and a LAN address (target.ip or
+`set_lan_address(id, ip)`), the payload goes over UDP and waits
+`LAN_TIMEOUT_MS` (1.5 s); then the **same bytes** go over
+`mesh_req` (multi-part on). The socket keeps listening; the first answer
+wins (`on_reply` may return false to reject data that does not
+authenticate), the other path is cancelled / dropped. A LAN miss
+answered over the mesh makes that target skip the LAN for
+`MESH_STICKY_MS` (5 min); a WiFi reconnect clears the memory.
+`predict(target)` / `last_path(id)` for UI hints. Peers must answer a
+repeated payload without running it twice (the home node's admin
+`ReplyCache`). The poll timer (100 ms) runs only while a socket is open
+or a request waits. Users: `services.home_node` (service `home_admin`,
+port 5002, type 0xE2; callbacks get `via` as third argument,
+`node.last_via`, `home_node.last_via`) and through it
+`services.home_feeds` (`last_via`). Host tests: `tools/tests/dual_req.lua`,
+`tools/tests/mesh_req_multipart.lua`.
 - `services/peer_caps`: `probe(pub, cb)`, `get(pub)`, `supports(pub,
   "META"|"CUSTOM"|"ADMIN"|"HOME_NODE")` (nil = unknown), `ensure(pub)`.
   Answer: `[proto:1][features:4 LE][len:1][version]`. Silence after 25 s
@@ -3227,8 +3262,16 @@ Admin (phase 3, `src/home/admin.{h,cpp}`, wire format and
 `AdminList` in `src/home/admin_proto.h`): frames on UDP 5002 and over
 the mesh as the data of an ezOS REQ type 0xE2, routed in by
 `companion.cpp`, with the reply frame in the RESPONSE (`kMeshMaxFrame` =
-171; larger replies get "use the LAN"). Requests are limited to 170
-bytes. The node must have heard the client's ADVERT to decrypt the REQ.
+171; larger replies get "use the LAN" unless the REQ asked for
+multi-part replies, then up to `kMaxPlain` split by `adminReply` into
+168-byte parts; later parts of a flooded REQ go DIRECT along the
+reversed request path). Requests are limited to 170 bytes. The T-Deck
+(`services/dual_req`) sends the same sealed frame over the LAN and then
+the mesh, so the node keeps the sealed replies of its last 3 accepted
+requests for 120 s (`ezadmin::ReplyCache`) and answers a repeat of the
+same (admin id, counter) with those bytes instead of `kStReplay`, and
+without running the command again; only the selected parts for a
+re-request mask. The node must have heard the client's ADVERT to decrypt the REQ.
 Mesh discovery sends INFO_REQ to the 8 most recently heard repeaters.
 The home node answers CAPS probes with `CUSTOM|ADMIN|HOME_NODE`.
 Requests are AES-128-GCM sealed with `SHA-256("ezhome-admin-v1" ||
