@@ -52,14 +52,71 @@ local function now_unix()
     return t
 end
 
+-- services/gps when boot has loaded it (host tests run without it).
+local function gps_svc()
+    local g = package.loaded["services.gps"]
+    return type(g) == "table" and g or nil
+end
+
+-- Location through services/gps when loaded: that copy marks a fix from
+-- before the receiver's last power-up as stale and returns nil while GPS
+-- is switched off in Settings.
+local function location()
+    local g = gps_svc()
+    if g and g.get_location then return g.get_location() end
+    return ez.gps and ez.gps.get_location and ez.gps.get_location()
+end
+
+local function satellites()
+    local s = ez.gps and ez.gps.get_satellites and ez.gps.get_satellites()
+    return s and s.count or nil
+end
+
 --- Current GPS fix, or nil when there is none or it is older than 10 s.
---- Returns { lat, lon, age, sats }.
+--- The receiver keeps reporting the last position as valid after it
+--- loses the sky, so the age decides. Returns { lat, lon, age, sats }.
 --- @function fix()
 function M.fix()
-    local loc = ez.gps and ez.gps.get_location and ez.gps.get_location()
-    if not (loc and loc.valid) or (loc.age or 0) > FIX_MAX_AGE_MS then return nil end
-    local sats = ez.gps.get_satellites and ez.gps.get_satellites()
-    return { lat = loc.lat, lon = loc.lon, age = loc.age, sats = sats and sats.count or nil }
+    local loc = location()
+    if not (loc and loc.valid) or (loc.age or -1) < 0 or loc.age > FIX_MAX_AGE_MS then return nil end
+    return { lat = loc.lat, lon = loc.lon, age = loc.age, sats = satellites() }
+end
+
+--- GPS state for the status line, without coordinates:
+--- { state = "fix" | "stale" | "searching" | "off" | "disabled",
+---   age = ms since the last fix (nil if none since power-up), sats }.
+--- "stale" is a last-known position older than 10 s.
+--- @function gps_status()
+function M.gps_status()
+    local svc = gps_svc()
+    if svc and svc.is_enabled and not svc.is_enabled() then return { state = "disabled" } end
+    if svc and svc.is_powered and not svc.is_powered() then return { state = "off" } end
+    local loc = location()
+    local sats = satellites()
+    if not loc then return { state = "searching", sats = sats } end
+    local age = (loc.age and loc.age >= 0) and loc.age or nil
+    if loc.valid and age and age <= FIX_MAX_AGE_MS then
+        return { state = "fix", age = age, sats = sats }
+    end
+    if loc.valid and age then return { state = "stale", age = age, sats = sats } end
+    return { state = "searching", sats = sats }
+end
+
+--- One status line for gps_status(), e.g. "GPS fix 1 s old, 7 sats".
+--- @function gps_line(st)
+function M.gps_line(st)
+    st = st or M.gps_status()
+    local sats = st.sats and string.format(", %d sats", st.sats) or ""
+    local function ago(ms)
+        local s = math.floor(ms / 1000)
+        if s < 120 then return s .. " s" end
+        return math.floor(s / 60) .. " min"
+    end
+    if st.state == "fix" then return "GPS fix " .. ago(st.age) .. " old" .. sats end
+    if st.state == "stale" then return "GPS no fresh fix (last " .. ago(st.age) .. " ago" .. sats .. ")" end
+    if st.state == "searching" then return "GPS searching" .. sats end
+    if st.state == "off" then return "GPS receiver off" end
+    return "GPS is off in Settings"
 end
 
 --- File-name slug of a target name: [A-Za-z0-9_-], max 24 chars.
@@ -104,8 +161,7 @@ local Session = {}
 Session.__index = Session
 
 --- Open a new log for target `key` / `name`. Creates the CSV right away
---- unless opts.lazy, which defers it to the first probe (the signal test
---- screen only writes a file once it has a fix). opts.on_row(row) is
+--- unless opts.lazy, which defers it to the first probe. opts.on_row(row) is
 --- called for every finished row (reply or lost). Returns the session or
 --- nil and a reason.
 --- @function open(key, name, opts)
@@ -113,7 +169,7 @@ function M.open(key, name, opts)
     opts = opts or {}
     local s = setmetatable({
         key = key, name = name, path = nil, pending = {}, points = {},
-        stats = { sent = 0, ok = 0, lost = 0 }, last = nil, write_error = nil,
+        stats = { sent = 0, ok = 0, lost = 0, no_fix = 0 }, last = nil, write_error = nil,
         closed = false, on_row = opts.on_row,
     }, Session)
     if not opts.lazy then
@@ -136,8 +192,10 @@ function Session:_create()
     return true
 end
 
---- Record a sent probe. `fix` is M.fix()-shaped or nil (row without a
---- position). Returns false when the CSV could not be created.
+--- Record a sent probe. `fix` is M.fix()-shaped or nil: the row is then
+--- written without a position (the reply data is still worth having) and
+--- counted in stats.no_fix. Returns false when the CSV could not be
+--- created.
 --- @function Session:probe(nonce, mode, fix)
 function Session:probe(nonce, mode, fix)
     if self.closed then return false end
@@ -148,6 +206,7 @@ function Session:probe(nonce, mode, fix)
         sats = fix and fix.sats,
     }
     self.stats.sent = self.stats.sent + 1
+    if not fix then self.stats.no_fix = self.stats.no_fix + 1 end
     return true
 end
 

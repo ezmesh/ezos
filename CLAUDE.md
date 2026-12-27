@@ -587,8 +587,9 @@ return, so no route is learned or changed) with `;<path>` appended, at
 most once per sender per 10 s. The Signal test screen caps flood pings at
 1 per 30 s (pref `sigt_flood_s`, 30..300), stops a flood test after 2 h
 or on exit, holds wakelock `signal_test` while running, and with pref
-`sigt_log` (default on) logs pings sent with a GPS fix via
-`coverage_log`; `sigt_track` also starts a `gps_track` recording.
+`sigt_log` (default on) holds GPS tag `sigt` and logs every ping via
+`coverage_log` (no position when the fix is older than 10 s, counted in
+`stats.no_fix` and shown live with `coverage_log.gps_line()`); `sigt_track` also starts a `gps_track` recording.
 `services.gps.start_db_backup()` (boot) writes `/sd/gps/nav.dbd` back
 into the u-blox M10 (`ez.gps.restore_database`) and re-saves it every
 10 min while there is a fix (`dump_database` / `database_state` /
@@ -2943,8 +2944,8 @@ test: `tools/tests/coverage_log.lua`.
   upper-case hex per hop joined with `.` (`util/hop_path.lua`). Empty
   field = unknown.
 - Rows are written when a probe resolves, so they are not strictly in
-  send order. The signal test logs only probes sent with a fix; the walk
-  logs every probe after its first fix.
+  send order. The signal test logs every probe (empty `lat,lon` without
+  a fix at most 10 s old); the walk logs every probe after its first fix.
 - Readers map columns by header name; the first walk header
   (`time,mode,ok,lat,lon,fix_age,sats,rssi,snr,hops,up_rssi,up_snr,up_hops,rtt_ms`,
   files named `<YYYYmmdd-HHMMSS>.csv`) still loads. Add columns at the

@@ -15,8 +15,9 @@
 --            per 30 s (Alt+M sets 30-300 s) and the test stops itself
 --            after 2 h or when the screen closes.
 --
--- With "Log coverage" on, every ping sent while GPS has a fix becomes a
--- row in a services/coverage_log CSV (Map > Alt+M > Coverage log...);
+-- With "Log coverage" on, the GPS is held on while the test runs and
+-- every ping becomes a row in a services/coverage_log CSV, with the
+-- position when the fix is at most 10 s old and none otherwise (Map > Alt+M > Coverage log...);
 -- "Also record track" starts a gps_track recording alongside. The screen
 -- holds a wakelock while a test runs.
 --
@@ -305,11 +306,12 @@ local function do_ping(self)
     pending[nonce] = ez.system.millis()
     st.sent = st.sent + 1
 
-    -- Coverage log: only pings sent with a GPS fix are logged.
+    -- Coverage log: every ping becomes a row. Without a fresh fix (GPS
+    -- searching, or the last position older than 10 s) the row has no
+    -- position, so the map skips it but ok/hops/rssi are kept.
     if self._log then
         self._log:sweep()
-        local f = coverage_log.fix()
-        if f then self._log:probe(nonce, st.mode, f) end
+        self._log:probe(nonce, st.mode, coverage_log.fix())
     end
 
     if st.mode == MODE_DIRECT then
@@ -332,7 +334,7 @@ local function start_running(self)
 
     if pref_on(LOG_PREF, true) and is_initiator(self._state) then
         gps_hold(true)
-        -- lazy: the CSV is created at the first ping that has a fix.
+        -- lazy: the CSV is created at the first ping.
         self._log = coverage_log.open(self._state.peer_key, self._state.peer_name, { lazy = true })
         if pref_on(TRACK_PREF, false) then
             local gps_track = require("services.gps_track")
@@ -502,9 +504,12 @@ log_status = function(self, state)
     end
     if state.running and self._log then
         local st = self._log.stats
-        line(coverage_log.fix() and "GPS fix: pings are logged" or "No GPS fix: pings not logged",
-            coverage_log.fix() and "MUTED" or "AMBER")
+        local g = coverage_log.gps_status()
+        line(coverage_log.gps_line(g), g.state == "fix" and "MUTED" or "AMBER")
         line(string.format("logged %d | ok %d | lost %d", st.sent, st.ok, st.lost))
+        if st.no_fix > 0 then
+            line(string.format("%d pings without a fresh fix (no position)", st.no_fix), "AMBER")
+        end
         if self._log.write_error then line(self._log.write_error, "RED") end
     end
     if state.running and state.mode == MODE_FLOOD then
@@ -665,8 +670,16 @@ function Screen:on_enter(resumed)
 
     -- Tick screen invalidation so the chart's rolling window slides even
     -- when no new samples arrived since the last frame.
+    -- While a logged test runs, rebuild every 2 s so the GPS line (fix
+    -- age, satellites) stays live between pings.
+    local ticks = 0
     self._redraw_timer = ez.system.set_interval(500, function()
-        screen_mod.invalidate()
+        ticks = ticks + 1
+        if ticks % 4 == 0 and self._state.running and self._log then
+            self:set_state({})
+        else
+            screen_mod.invalidate()
+        end
     end)
 end
 

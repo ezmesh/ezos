@@ -52,11 +52,18 @@ remove them.
 ### Coverage log
 
 With **Log coverage (GPS)** on (the default), the device that sends
-the pings writes every ping sent while the GPS has a fix to a file on
-the SD card, with the position, the time, the contact, whether a reply
-came back, the signal and hops both ways, and the path. Pings without
-a fix are not logged. The GPS stays on while the test runs, and the
-screen stays on as well, so keep the T-Deck charged.
+the pings writes every ping to a file on the SD card, with the
+position, the time, the contact, whether a reply came back, the signal
+and hops both ways, and the path. The GPS stays on while the test runs,
+and the screen stays on as well, so keep the T-Deck charged.
+
+The status lines under the buttons show the GPS state live: the age of
+the fix and the number of satellites, or "searching" when there is no
+fix. A ping is only placed on the map when the fix is at most 10
+seconds old. Pings sent without a fresh fix are still logged, without a
+position, and counted in "N pings without a fresh fix". A T-Deck in a
+jacket pocket often loses the fix: carry it in an outer pocket or on a
+strap, with the top facing up.
 
 Turn on **Also record track** to record a GPS track at the same time
 (see Maps). Both stop when you stop the test.
