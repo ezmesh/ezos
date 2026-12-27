@@ -259,6 +259,31 @@ rows. Views longer than 3 days read the hourly tables.
 
 ![Stats on a phone](docs/stats-phone.png)
 
+### Chattiness: who sends what
+
+Stats > Chattiness has one tab per packet kind. Besides ADVERTs per
+node, it shows what the home nodes counted from every packet they
+first heard over RF (sent with `log stats on`, one batch per 5-minute
+interval, header fields only):
+
+- **DMs**, **Requests**, **Responses**: packets per 1-byte source hash.
+  The likely node is named when exactly one known node's public key
+  starts with that byte; otherwise "one of N" lists the candidates.
+- **Channels**: messages per channel, no senders. Channels none of the
+  home nodes has are listed by their channel hash.
+- **Other types**: PATH, ACK, TRACE, CONTROL and the rest, per home node.
+- **Entry repeaters**: the first hop of each flood packet's path (the
+  repeater that relayed it first), by packet type.
+- **Chatty repeaters**: how often each repeater appears anywhere in a
+  path, and what each one transmits itself (own ADVERTs, packets we
+  heard from it as the last hop, 0-hop packets).
+
+Every row has a per-hour sparkline for the selected window (24 h to 14
+days); the busiest hour is amber when it is at least twice the row's
+average. A packet heard by two home nodes counts once (the higher of
+their counts per hour), and rates divide by the time the home nodes
+were reporting stats, like the ADVERT rates. Kept `traffic_days` (14).
+
 ## Connect a home node
 
 For a node named `home-a` in `homehub.ini`, on the node's USB console
@@ -308,6 +333,7 @@ See `homehub.example.ini`. The `[server]` keys:
 | `pull_minutes` | `15` | Ask each node for missed entries this often |
 | `stats_days` | `365` | Keep hourly statistics this long |
 | `stats_raw_days` | `30` | Keep 5-minute statistics this long |
+| `traffic_days` | `14` | Keep per-packet attribution (Stats > Chattiness tabs) this long |
 | `radio_mhz` | `869.618` | Frequency used to pick the EU duty-cycle limit |
 | `chatty_per_hour` | `2` | Flag mesh nodes with this many ADVERTs per hour or more |
 | `spam_names` | (none) | Comma-separated sender-name rules whose channel messages are hidden |

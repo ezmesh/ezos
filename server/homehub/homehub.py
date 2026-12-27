@@ -328,6 +328,8 @@ class Config:
         self.pull_minutes = int(s.get("pull_minutes", "15"))
         self.stats_days = int(s.get("stats_days", "365"))
         self.stats_raw_days = int(s.get("stats_raw_days", "30"))
+        # Per-packet attribution (traffic events) is kept this long.
+        self.traffic_days = int(s.get("traffic_days", "14"))
         self.radio_mhz = float(s.get("radio_mhz", "869.618"))
         self.chatty_per_hour = float(s.get("chatty_per_hour", "2"))
         # Region-scope statistics: a mesh node counts as far away beyond
@@ -590,8 +592,32 @@ CREATE TABLE IF NOT EXISTS spam_names (
     added INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mn_first ON mesh_nodes (first_seen);
+-- Traffic attribution (schema 5): per-key packet counts the home nodes
+-- push with `log stats on` (src/home/traffic_proto.h), one row per
+-- (home node, hour, kind, payload type, hash byte), kept traffic_days.
+-- traffic_parts drops a part that arrives twice (retry, catch-up).
+CREATE TABLE IF NOT EXISTS traffic_parts (
+    node TEXT NOT NULL, boot INTEGER NOT NULL, up INTEGER NOT NULL, part INTEGER NOT NULL,
+    t INTEGER NOT NULL, overflow INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (node, boot, up, part)
+);
+CREATE INDEX IF NOT EXISTS tp_t ON traffic_parts (t);
+CREATE TABLE IF NOT EXISTS traffic_hourly (
+    node TEXT NOT NULL, hour INTEGER NOT NULL, kind INTEGER NOT NULL, ptype INTEGER NOT NULL,
+    hash INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (node, hour, kind, ptype, hash)
+);
+CREATE INDEX IF NOT EXISTS th_hour ON traffic_hourly (hour, kind);
+-- Channel names a home node reported for a channel hash.
+CREATE TABLE IF NOT EXISTS chan_hashes (
+    hash INTEGER NOT NULL, name TEXT NOT NULL, last_seen INTEGER NOT NULL,
+    PRIMARY KEY (hash, name)
+);
 """
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+
+# Traffic attribution kinds (src/home/traffic_proto.h).
+TK_SRC, TK_CHAN, TK_ENTRY, TK_RELAY, TK_LAST, TK_ZERO, TK_ADV = 1, 2, 3, 4, 5, 6, 7
 
 # Region scope (schema 4): columns added to tables of an older database.
 # route / tcode / scope come from node, chan and dm events of home nodes
@@ -745,6 +771,36 @@ def validate_stats_event(e):
         out["noise_n"] = 0
         out["noise_min"] = out["noise_avg"] = out["noise_max"] = None
     return out
+
+
+def validate_traffic_event(e):
+    """Normalised traffic attribution event ("type":"traffic"), or None."""
+    dur = _int(e.get("dur"), 1, 86400)
+    up = _int(e.get("up"), 0, 0xFFFFFFFF)
+    part = _int(e.get("part"), 0, 255)
+    parts = _int(e.get("parts"), 1, 255)
+    rows = e.get("rows")
+    if dur is None or up is None or part is None or parts is None or part >= parts \
+            or not isinstance(rows, list) or len(rows) > 64:
+        return None
+    out_rows = []
+    for r in rows:
+        if not isinstance(r, list) or len(r) != 3:
+            return None
+        k, h, n = _int(r[0], 0, 255), _int(r[1], 0, 255), _int(r[2], 0, 0xFFFF)
+        if k is None or h is None or n is None or not TK_SRC <= k >> 4 <= TK_ADV:
+            return None
+        out_rows.append((k >> 4, k & 15, h, n))
+    chans = {}
+    if isinstance(e.get("chans"), dict):
+        for hh, name in list(e["chans"].items())[:16]:
+            hh = _hex(hh, 2)
+            name = _str(name, 32)
+            if hh and len(hh) == 2 and name:
+                chans[int(hh, 16)] = name
+    return {"dur": dur, "up": up, "part": part, "parts": parts, "rows": out_rows, "chans": chans,
+            "overflow": _int(e.get("overflow"), 0, 0xFFFF) or 0,
+            "ts": _int(e.get("ts"), 0, 0xFFFFFFFF) or 0, "boot": _int(e.get("boot"), 0, 0xFFFFFFFF) or 0}
 
 
 def validate_event(e):
@@ -942,6 +998,15 @@ class Store:
                 if track:
                     self._track(c, node, [seq_of(x) for x in items], now)
                 for raw in items:
+                    if isinstance(raw, dict) and raw.get("type") == "traffic":
+                        te = validate_traffic_event(raw)
+                        if not te:
+                            rejected += 1
+                        elif self._traffic(c, node, te, now):
+                            stored += 1
+                        else:
+                            dup += 1
+                        continue
                     if isinstance(raw, dict) and raw.get("type") == "stats":
                         se = validate_stats_event(raw)
                         if not se:
@@ -1059,6 +1124,24 @@ class Store:
             " heap_min=MIN(COALESCE(heap_min,excluded.heap_min),COALESCE(excluded.heap_min,heap_min))",
             (node, hour, e["dur"]) + tuple(e[k] for k in STAT_COUNTS) +
             (json.dumps(types), e["noise_n"], nsum, e["noise_min"], e["noise_max"], e["heap_min"]))
+        return True
+
+    @staticmethod
+    def _traffic(c, node, e, now):
+        """Adds one traffic part to traffic_hourly. False for a duplicate."""
+        t = e["ts"] if e["ts"] >= CLOCK_SET else now
+        cur = c.execute("INSERT OR IGNORE INTO traffic_parts (node,boot,up,part,t,overflow) VALUES (?,?,?,?,?,?)",
+                        (node, e["boot"], e["up"], e["part"], t, e["overflow"]))
+        if not cur.rowcount:
+            return False
+        hour = (t - e["dur"] // 2) // 3600 * 3600      # same hour as the stats interval
+        for kind, ptype, h, n in e["rows"]:
+            c.execute("INSERT INTO traffic_hourly (node,hour,kind,ptype,hash,n) VALUES (?,?,?,?,?,?)"
+                      " ON CONFLICT(node,hour,kind,ptype,hash) DO UPDATE SET n=n+excluded.n",
+                      (node, hour, kind, ptype, h, n))
+        for h, name in e["chans"].items():
+            c.execute("INSERT INTO chan_hashes (hash,name,last_seen) VALUES (?,?,?)"
+                      " ON CONFLICT(hash,name) DO UPDATE SET last_seen=excluded.last_seen", (h, name, now))
         return True
 
     # -- heard nodes
@@ -1232,9 +1315,13 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO sightings (ev,node,received) VALUES (?,?,?)",
                                 (cur.lastrowid, node, now))
 
-    def prune(self, days, node_days=None, stats_days=365, stats_raw_days=30):
+    def prune(self, days, node_days=None, stats_days=365, stats_raw_days=30, traffic_days=14):
         now = int(time.time())
         with self.lock:
+            tcut = now - traffic_days * 86400
+            self.db.execute("DELETE FROM traffic_hourly WHERE hour < ?", (tcut,))
+            self.db.execute("DELETE FROM traffic_parts WHERE t < ?", (tcut,))
+            self.db.execute("DELETE FROM chan_hashes WHERE last_seen < ?", (tcut,))
             # Raw 5-minute intervals are downsampled: home_hourly keeps
             # their sums for stats_days.
             self.db.execute("DELETE FROM home_stats WHERE t < ?", (now - stats_raw_days * 86400,))
@@ -1683,6 +1770,164 @@ def chattiness(store, cfg, days, now=None):
         r["chatty"] = r["per_hour"] is not None and r["per_hour"] >= cfg.chatty_per_hour
     rows.sort(key=lambda r: (r["per_hour"] is None, -(r["per_hour"] or 0), -r["adverts"]))
     return {"days": days, "threshold": cfg.chatty_per_hour, "min_span_s": MIN_RATE_SPAN, "nodes": rows[:25]}
+
+
+def hash_index(store):
+    """{first pubkey byte: [{key, name, role}]} of every known mesh node."""
+    idx = {}
+    for r in store.q("SELECT key, name, role FROM mesh_nodes"):
+        try:
+            idx.setdefault(int(r["key"][:2], 16), []).append(r)
+        except (ValueError, TypeError):
+            pass
+    return idx
+
+
+def resolve_hash(idx, h, repeater=False):
+    """Likely node for a 1-byte hash: {name, key} when exactly one known
+    node has it (for repeater=True, exactly one repeater wins over other
+    roles), else name None; cands lists every node with the hash."""
+    cands = sorted(idx.get(h, []), key=lambda r: (r["role"] != 2, r["name"] or ""))
+    pick = None
+    if repeater:
+        reps = [r for r in cands if r["role"] == 2]
+        if len(reps) == 1:
+            pick = reps[0]
+    if pick is None and len(cands) == 1:
+        pick = cands[0]
+    return {"name": pick["name"] if pick else None, "key": pick["key"] if pick else None,
+            "cands": [{"key": r["key"], "name": r["name"], "role": r["role"]} for r in cands[:20]],
+            "n_cands": len(cands)}
+
+
+TRAFFIC_WINDOWS = (24, 72, 168, 336)
+
+
+def traffic_stats(store, cfg, hours, now=None):
+    """Stats > Chattiness attribution sections over the last `hours`.
+
+    A packet heard by two home nodes is in both nodes' counts; per hour
+    the higher of the observers' counts is used (like advert_rates), and
+    rates divide by the hours the home nodes were reporting stats (the
+    longest observer per hour). spark is one value per hour, oldest
+    first."""
+    now = int(now or time.time())
+    h0 = (now - hours * 3600) // 3600 * 3600 + 3600
+    hours_l = list(range(h0, now // 3600 * 3600 + 3600, 3600))
+    hidx = {h: i for i, h in enumerate(hours_l)}
+    cover = {}
+    for r in store.q("SELECT hour, MAX(MIN(3600, dur)) d FROM home_hourly WHERE hour >= ? GROUP BY hour", (h0,)):
+        cover[r["hour"]] = r["d"] or 0
+    span = sum(cover.values())
+    # (kind, ptype, hash) -> {hour: max over observers}, plus per observer totals.
+    agg, by_node = {}, {}
+    for r in store.q("SELECT node, hour, kind, ptype, hash, n FROM traffic_hourly WHERE hour >= ?", (h0,)):
+        k = (r["kind"], r["ptype"], r["hash"])
+        hs = agg.setdefault(k, {})
+        hs[r["hour"]] = max(hs.get(r["hour"], 0), r["n"])
+        bn = by_node.setdefault(k, {})
+        bn[r["node"]] = bn.get(r["node"], 0) + r["n"]
+    idx = hash_index(store)
+
+    def spark(hs):
+        out = [0] * len(hours_l)
+        for h, v in hs.items():
+            i = hidx.get(h)
+            if i is not None:
+                out[i] += v
+        return out
+
+    def row(h, hs_list, nodes, repeater=False, extra=None):
+        sp = [0] * len(hours_l)
+        for hs in hs_list:
+            for i, v in enumerate(spark(hs)):
+                sp[i] += v
+        n = sum(sp)
+        r = {"hash": "%02x" % h, "n": n, "per_hour": _rate(n, span), "spark": sp, "by_node": nodes}
+        r.update(resolve_hash(idx, h, repeater))
+        if extra:
+            r.update(extra)
+        return r
+
+    def merge_nodes(keys):
+        out = {}
+        for k in keys:
+            for o, v in by_node.get(k, {}).items():
+                out[o] = out.get(o, 0) + v
+        return out
+
+    def by_src(ptype):
+        rows = [row(k[2], [hs], by_node.get(k, {})) for k, hs in agg.items() if k[0] == TK_SRC and k[1] == ptype]
+        return sorted(rows, key=lambda r: -r["n"])[:100]
+
+    names = {}
+    for r in store.q("SELECT hash, name FROM chan_hashes ORDER BY last_seen DESC"):
+        names.setdefault(r["hash"], []).append(r["name"])
+    chans = []
+    for k, hs in agg.items():
+        if k[0] != TK_CHAN:
+            continue
+        sp = spark(hs)
+        n = sum(sp)
+        chans.append({"hash": "%02x" % k[2], "type": PAYLOAD_TYPES[k[1]], "names": names.get(k[2], []),
+                      "n": n, "per_hour": _rate(n, span), "spark": sp, "by_node": by_node.get(k, {})})
+    chans.sort(key=lambda r: -r["n"])
+
+    def grouped(kinds, repeater=True, ptype_split=False, limit=100):
+        keys = {}
+        for k in agg:
+            if k[0] in kinds:
+                keys.setdefault(k[2], []).append(k)
+        rows = []
+        for h, ks in keys.items():
+            extra = {}
+            if ptype_split:
+                extra["types"] = {PAYLOAD_TYPES[k[1]]: sum(agg[k].values()) for k in ks}
+            else:
+                extra["parts"] = {name: sum(sum(agg[k].values()) for k in ks if k[0] == kind)
+                                  for kind, name in ((TK_ADV, "adverts"), (TK_LAST, "last_hop"),
+                                                     (TK_ZERO, "zero_hop"), (TK_RELAY, "relayed"))
+                                  if kind in kinds}
+            rows.append(row(h, [agg[k] for k in ks], merge_nodes(ks), repeater, extra))
+        return sorted(rows, key=lambda r: -r["n"])[:limit]
+
+    entry = grouped({TK_ENTRY}, ptype_split=True)
+    relays = grouped({TK_RELAY})
+    # Own transmissions: ADVERTs they originate, packets we heard them
+    # relay last (they were the hop that reached us) and 0-hop packets
+    # they sent (ADVERTs already counted under kAdv).
+    txk = {}
+    for k in agg:
+        if k[0] in (TK_ADV, TK_LAST) or (k[0] == TK_ZERO and k[1] != 4):
+            txk.setdefault(k[2], []).append(k)
+    tx = []
+    for h, ks in txk.items():
+        parts = {"adverts": 0, "last_hop": 0, "zero_hop": 0}
+        for k in ks:
+            parts[{TK_ADV: "adverts", TK_LAST: "last_hop", TK_ZERO: "zero_hop"}[k[0]]] += sum(agg[k].values())
+        tx.append(row(h, [agg[k] for k in ks], merge_nodes(ks), True, {"parts": parts}))
+    tx.sort(key=lambda r: -r["n"])
+
+    # Other packet types: per home node, from the stats histogram.
+    other = {}
+    for r in store.q("SELECT node, hour, types FROM home_hourly WHERE hour >= ?", (h0,)):
+        try:
+            ts = json.loads(r["types"] or "[]")[:16]
+        except (ValueError, TypeError):
+            continue
+        for i, v in enumerate(ts):
+            if i in (0, 1, 2, 4, 5) or not v:
+                continue
+            o = other.setdefault((r["node"], i), [0] * len(hours_l))
+            j = hidx.get(r["hour"])
+            if j is not None:
+                o[j] += int(v)
+    other_rows = sorted(({"node": nd, "type": PAYLOAD_TYPES[i], "n": sum(sp), "per_hour": _rate(sum(sp), span),
+                          "spark": sp} for (nd, i), sp in other.items()), key=lambda r: (r["node"], -r["n"]))
+    overflow = store.q("SELECT COALESCE(SUM(overflow),0) n FROM traffic_parts WHERE t >= ? AND part = 0", (h0,))[0]["n"]
+    return {"hours": hours, "hour0": h0, "span_s": span, "min_span_s": MIN_RATE_SPAN, "overflow": overflow,
+            "dms": by_src(2), "reqs": by_src(0), "resps": by_src(1), "channels": chans,
+            "other": other_rows, "entry": entry, "relays": relays, "tx": tx[:100]}
 
 
 def stats_home(store, node, hours, now=None):
@@ -2200,6 +2445,11 @@ def make_handler(hub):
             if p == "/api/stats":
                 days = max(1, min(365, int(one("days", "30"))))
                 return self.send(200, stats_overview(store, cfg, days))
+            if p == "/api/stats/traffic":
+                hours = int(one("hours", "24"))
+                if hours not in TRAFFIC_WINDOWS:
+                    hours = 24
+                return self.send(200, traffic_stats(store, cfg, hours))
             if p == "/api/stats/home":
                 node = one("node", "")
                 if node not in cfg.nodes:
@@ -2292,7 +2542,8 @@ def main(argv=None):
 
     def janitor():
         while True:
-            store.prune(cfg.retention_days, cfg.node_history_days, cfg.stats_days, cfg.stats_raw_days)
+            store.prune(cfg.retention_days, cfg.node_history_days, cfg.stats_days, cfg.stats_raw_days,
+                        cfg.traffic_days)
             time.sleep(3600)
     threading.Thread(target=janitor, daemon=True).start()
 
