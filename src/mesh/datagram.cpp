@@ -69,6 +69,62 @@ bool parseEzResp(const uint8_t* plain, size_t n, EzResp& out) {
     return true;
 }
 
+ReqExt parseReqExt(const uint8_t* plain, size_t n, const EzReq& rq) {
+    ReqExt e{false, 0};
+    size_t o = (size_t)(rq.data - plain) + rq.len;
+    if (!plain || o >= n) return e;
+    uint8_t ext = plain[o];
+    e.multi = (ext & kReqExtMulti) != 0;
+    if ((ext & kReqExtMask) && o + 3 <= n) e.mask = (uint16_t)(plain[o + 1] | (plain[o + 2] << 8));
+    return e;
+}
+
+size_t buildEzReqExt(uint32_t tag, uint8_t type, const uint8_t* data, size_t len, bool multi,
+                     uint16_t mask, uint8_t* out, size_t cap) {
+    size_t n = buildEzReq(tag, type, data, len, out, cap);
+    if (n == 0) return 0;
+    uint8_t ext = (multi ? kReqExtMulti : 0) | (mask ? kReqExtMask : 0);
+    if (ext == 0) return n;
+    size_t need = n + 1 + (mask ? 2 : 0);
+    if (need > cap || need > kMaxPlain) return 0;
+    out[n++] = ext;
+    if (mask) {
+        out[n++] = mask & 0xFF;
+        out[n++] = mask >> 8;
+    }
+    return n;
+}
+
+size_t partCount(size_t len) {
+    size_t parts = len == 0 ? 1 : (len + kMaxPartData - 1) / kMaxPartData;
+    return parts <= kMaxParts ? parts : 0;
+}
+
+size_t buildEzRespPart(uint32_t tag, const uint8_t* reply, size_t replyLen, size_t idx,
+                       uint8_t* out, size_t cap) {
+    size_t total = partCount(replyLen);
+    if (total == 0 || idx >= total) return 0;
+    size_t off = idx * kMaxPartData;
+    size_t len = replyLen - off < kMaxPartData ? replyLen - off : kMaxPartData;
+    size_t n = buildEzResp(tag, reply + off, len, out, cap);
+    if (n == 0 || n + kRespPartTrailer > cap) return 0;
+    out[n++] = kRespExtPart;
+    out[n++] = (uint8_t)idx;
+    out[n++] = (uint8_t)total;
+    return n;
+}
+
+RespPart parseRespPart(const uint8_t* plain, size_t n, const EzResp& r) {
+    RespPart p{false, 0, 0};
+    size_t o = (size_t)(r.data - plain) + r.len;
+    if (!plain || o + kRespPartTrailer > n || plain[o] != kRespExtPart) return p;
+    if (plain[o + 2] == 0 || plain[o + 2] > kMaxParts || plain[o + 1] >= plain[o + 2]) return p;
+    p.present = true;
+    p.idx = plain[o + 1];
+    p.total = plain[o + 2];
+    return p;
+}
+
 size_t buildCaps(uint32_t features, const char* version, uint8_t* out, size_t cap) {
     size_t vl = version ? strnlen(version, kMaxVersion) : 0;
     if (6 + vl > cap) return 0;

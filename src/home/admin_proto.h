@@ -36,6 +36,14 @@
 // Clients use max(last used + 1, unix time in ms). A stale counter gets
 // a RESP with status kStReplay whose body is the node's last counter
 // (8 bytes), so a client whose counter store was lost can resync.
+//
+// Duplicates: a client that gets no answer over one transport (LAN) sends
+// the very same frame over the other (mesh, lua/services/dual_req.lua),
+// and asks again for missing parts of a multi-part mesh reply. The node
+// keeps the sealed RESP of the last few accepted requests (ReplyCache) and
+// answers a repeat of exactly that (admin, counter) within
+// kReplyCacheMs with the same bytes, without running the command again.
+// Any other stale counter still gets kStReplay.
 #pragma once
 
 #include <cstddef>
@@ -213,6 +221,35 @@ public:
 private:
     AdminEntry _e[kMaxAdmins] = {};
     size_t _count = 0;
+};
+
+// Sealed replies of recently accepted requests, by (admin id, counter).
+// Pure: time is passed in (millis), so the host tests can drive it.
+constexpr size_t kReplyCacheSlots = 3;
+constexpr uint32_t kReplyCacheMs = 120 * 1000;
+
+class ReplyCache {
+public:
+    // Stores a copy of `frame` (dropped when longer than kMaxFrame),
+    // replacing the oldest slot.
+    void put(const uint8_t id[kAdminIdLen], uint64_t counter, const uint8_t* frame, size_t len,
+             uint32_t now);
+    // The cached frame for (id, counter) if stored within kReplyCacheMs.
+    const uint8_t* find(const uint8_t id[kAdminIdLen], uint64_t counter, uint32_t now,
+                        size_t& len) const;
+    void clear();
+
+private:
+    struct Slot {
+        bool used = false;
+        uint8_t id[kAdminIdLen];
+        uint64_t counter = 0;
+        uint32_t at = 0;
+        uint16_t len = 0;
+        uint8_t frame[kMaxFrame];
+    };
+    Slot _s[kReplyCacheSlots];
+    size_t _next = 0;
 };
 
 }  // namespace ezadmin

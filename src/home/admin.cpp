@@ -201,7 +201,18 @@ struct Reply {
     uint16_t port;
     ReqReplyFn reqSend = nullptr;
     void* reqCtx = nullptr;
+    // Req only: the requester reassembles multi-part RESPONSEs, so the
+    // reply may be as large as over the LAN (companion.cpp splits it).
+    bool multi = false;
 };
+
+// Sealed replies of recent requests, resent for a duplicate (same admin
+// and counter) that arrives over the other transport or asks for missing
+// parts again. See ReplyCache in admin_proto.h.
+ezadmin::ReplyCache g_replyCache;
+// The frame sendResponse() sealed last, for g_replyCache.
+const uint8_t* g_lastFrame = nullptr;
+size_t g_lastFrameLen = 0;
 
 void sendRaw(const Reply& r, const uint8_t* buf, size_t len) {
     if (r.via == Via::Lan) {
@@ -216,14 +227,18 @@ void sendRaw(const Reply& r, const uint8_t* buf, size_t len) {
 // Largest reply body for a transport. The plaintext is [status:1][body], and
 // it must fit both the frame (mesh) and the kMaxPlain plaintext buffers
 // (LAN, whose frame limit is larger than kMaxPlain).
-size_t maxReplyBody(Via via) {
-    return via != Via::Lan ? ezadmin::kMeshMaxFrame - ezadmin::kRespOverhead - 1
-                            : ezadmin::kMaxPlain - 1;
+size_t maxReplyBody(const Reply& r) {
+    return r.via != Via::Lan && !r.multi ? ezadmin::kMeshMaxFrame - ezadmin::kRespOverhead - 1
+                                         : ezadmin::kMaxPlain - 1;
+}
+
+size_t maxFrame(const Reply& r) {
+    return r.via != Via::Lan && !r.multi ? ezadmin::kMeshMaxFrame : ezadmin::kMaxFrame;
 }
 
 void sendResponse(const Reply& r, const uint8_t key[16], const uint8_t adminId[8],
                   uint64_t counter, uint8_t status, const uint8_t* body, size_t bodyLen) {
-    size_t maxBody = maxReplyBody(r.via);
+    size_t maxBody = maxReplyBody(r);
     static const char kTooBig[] = "reply too large for the mesh; use the LAN";
     if (bodyLen > maxBody) {
         status = ezadmin::kStErr;
@@ -237,9 +252,33 @@ void sendResponse(const Reply& r, const uint8_t key[16], const uint8_t adminId[8
     esp_fill_random(nonce, sizeof(nonce));
     static uint8_t out[ezadmin::kMaxFrame];
     size_t n = ezadmin::sealResponse(kCrypto, key, adminId, selfPub(), counter, nonce, plain,
-                                     1 + bodyLen, out,
-                                     r.via != Via::Lan ? ezadmin::kMeshMaxFrame : ezadmin::kMaxFrame);
+                                     1 + bodyLen, out, maxFrame(r));
+    g_lastFrame = n ? out : nullptr;
+    g_lastFrameLen = n;
     if (n) sendRaw(r, out, n);
+}
+
+// Keeps the reply just sent for a repeat of this request.
+void rememberReply(const uint8_t adminId[8], uint64_t counter) {
+    if (g_lastFrame) g_replyCache.put(adminId, counter, g_lastFrame, g_lastFrameLen, millis());
+}
+
+// A request whose counter was already accepted: if it is a repeat of a
+// recent request, send the same sealed reply again (it may have been lost,
+// or gone to the other transport) and return true.
+bool resendCached(const Reply& r, const uint8_t key[16], const uint8_t adminId[8],
+                  uint64_t counter) {
+    size_t len = 0;
+    const uint8_t* f = g_replyCache.find(adminId, counter, millis(), len);
+    if (!f) return false;
+    if (len <= maxFrame(r)) {
+        sendRaw(r, f, len);
+    } else {
+        static const char kTooBig[] = "reply too large for the mesh; use the LAN";
+        sendResponse(r, key, adminId, counter, ezadmin::kStErr, (const uint8_t*)kTooBig,
+                     sizeof(kTooBig) - 1);
+    }
+    return true;
 }
 
 void sendText(const Reply& r, const uint8_t key[16], const uint8_t adminId[8], uint64_t counter,
@@ -508,6 +547,7 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
         // Possession of the key is proven; now decide on pairing.
         if (known) {
             if (!ezadmin::AdminList::acceptCounter(*known, req.counter)) {
+                if (resendCached(r, key, req.from, req.counter)) return;
                 uint8_t last[8];
                 for (int i = 0; i < 8; i++) last[i] = (uint8_t)(known->counter >> (8 * i));
                 sendResponse(r, key, req.from, req.counter, ezadmin::kStReplay, last, 8);
@@ -523,6 +563,7 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
             sendText(r, key, req.from, req.counter, ezadmin::kStOk,
                      primary ? "paired owner"
                      : owner ? "paired owner (not primary)" : "paired admin");
+            rememberReply(req.from, req.counter);
             return;
         }
         if (g_admins.paired() && !windowOpen() && !isPending) {
@@ -596,6 +637,7 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
         return;
     }
     if (!ezadmin::AdminList::acceptCounter(*who, req.counter)) {
+        if (resendCached(r, key, req.from, req.counter)) return;
         uint8_t last[8];
         for (int i = 0; i < 8; i++) last[i] = (uint8_t)(who->counter >> (8 * i));
         sendResponse(r, key, req.from, req.counter, ezadmin::kStReplay, last, 8);
@@ -617,12 +659,13 @@ void handleRequest(const uint8_t* buf, size_t len, const Reply& r) {
     for (size_t i = 0; i < plainLen; i++) {
         if (plain[i] < 0x20 || plain[i] > 0x7E) plain[i] = ' ';
     }
-    size_t cap = maxReplyBody(r.via);
+    size_t cap = maxReplyBody(r);
     static uint8_t body[ezadmin::kMaxPlain];
     size_t bodyLen = 0;
     uint8_t st = execute((const char*)plain, snapshot, r.via, body, cap, bodyLen);
     clean(plain, plainLen);  // may have held a link secret
     sendResponse(r, key, req.from, req.counter, st, body, bodyLen);
+    rememberReply(req.from, req.counter);
 }
 
 void handleFrame(const uint8_t* buf, size_t len, const Reply& r) {
@@ -691,14 +734,14 @@ void loop() {
     }
 }
 
-bool onReqFrame(const uint8_t* frame, size_t len, ReqReplyFn send, void* ctx) {
+bool onReqFrame(const uint8_t* frame, size_t len, ReqReplyFn send, void* ctx, bool multi) {
     uint8_t t = ezadmin::frameType(frame, len);
     if (t == 0 || t == ezadmin::kTypeInfoResp || t == ezadmin::kTypeResp) return false;
     if (t != ezadmin::kTypeInfoReq &&
         (len < 8 || memcmp(frame + 4, selfPub(), ezadmin::kNodeIdLen) != 0)) {
         return false;
     }
-    Reply r{Via::Req, IPAddress(), 0, send, ctx};
+    Reply r{Via::Req, IPAddress(), 0, send, ctx, multi};
     handleFrame(frame, len, r);
     return true;
 }

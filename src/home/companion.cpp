@@ -606,12 +606,49 @@ struct AdminReplyCtx {
     PeerState* peer;
     const ParsedPacket* in;
     uint32_t tag;
+    datagram::ReqExt ext;
 };
+
+// Sends one part of a multi-part reply. The first part answers like a
+// single reply (PATH return for a flooded request, so the requester learns
+// a route). Later parts of a flooded request go DIRECT along the reverse
+// of the path the request took, instead of flooding once per part.
+bool sendEzRespPart(PeerState& p, const ParsedPacket& in, uint32_t tag, const uint8_t* reply,
+                    size_t len, size_t idx, bool first) {
+    uint8_t plain[datagram::kMaxPlain];
+    size_t n = datagram::buildEzRespPart(tag, reply, len, idx, plain, sizeof(plain));
+    if (n == 0) return false;
+    bool flood = isFloodRoute(in);
+    if (first && flood && sendPathReturn(p, in, PayloadType::RESPONSE, plain, n, false)) return true;
+    MeshPacket pkt;
+    if (!sealDatagram(p, plain, n, pkt)) return false;
+    if (flood) {
+        uint8_t hs = in.pathHashSize ? in.pathHashSize : 1;
+        size_t hops = in.pathLen / hs;
+        pkt.header = makeHeader(RouteType::DIRECT, PayloadType::RESPONSE);
+        pkt.pathHashSize = hs;
+        pkt.pathLen = hops * hs;
+        for (size_t h = 0; h < hops; h++) memcpy(pkt.path + h * hs, in.path + (hops - 1 - h) * hs, hs);
+        return sendOut(pkt);
+    }
+    return sendToPeer(pkt, p, PayloadType::RESPONSE);
+}
 
 bool adminReply(const uint8_t* frame, size_t len, void* ctx) {
     auto* c = static_cast<AdminReplyCtx*>(ctx);
-    if (len > datagram::kMaxRespData) return false;
-    return sendEzResponse(*c->peer, *c->in, c->tag, frame, len);
+    if (!c->ext.multi) {
+        if (len > datagram::kMaxRespData) return false;
+        return sendEzResponse(*c->peer, *c->in, c->tag, frame, len);
+    }
+    size_t total = datagram::partCount(len);
+    if (total == 0) return false;
+    bool any = false, first = true;
+    for (size_t i = 0; i < total; i++) {
+        if (c->ext.mask && !(c->ext.mask & (1u << i))) continue;
+        any |= sendEzRespPart(*c->peer, *c->in, c->tag, frame, len, i, first);
+        first = false;
+    }
+    return any;
 }
 
 // Recent (peer hash, tag) pairs: drops the second copy of a flood heard
@@ -680,8 +717,8 @@ bool onEzReq(const ParsedPacket& in) {
             break;
         }
         case datagram::kReqAdmin: {
-            AdminReplyCtx ctx{&p, &in, rq.tag};
-            homeadmin::onReqFrame(rq.data, rq.len, adminReply, &ctx);
+            AdminReplyCtx ctx{&p, &in, rq.tag, datagram::parseReqExt(plain, len, rq)};
+            homeadmin::onReqFrame(rq.data, rq.len, adminReply, &ctx, ctx.ext.multi);
             break;
         }
         default:
