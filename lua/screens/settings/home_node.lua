@@ -69,6 +69,15 @@ function HomeNode:on_exit()
     if self._sub then ez.bus.unsubscribe(self._sub); self._sub = nil end
 end
 
+-- Declared before every builder: _build_ota (above _build_add) uses them.
+local function heading(text)
+    return ui.section(text)
+end
+
+local function note(text)
+    return ui.setting_help(text)
+end
+
 local function reason(status, body)
     if status == nil then return body or "no answer" end
     return (body or ""):gsub("[^\32-\126]", "?")
@@ -217,14 +226,6 @@ function HomeNode:_start_pair(info)
     self:_pair_loop()
 end
 
-local function heading(text)
-    return ui.section(text)
-end
-
-local function note(text)
-    return ui.setting_help(text)
-end
-
 function HomeNode:_build_add(state, c)
     if state.pairing then
         local p = state.pairing
@@ -347,6 +348,8 @@ function HomeNode:_build_list(state, c)
             local sub = (n.ip or "mesh only") .. " | " .. role_text(n)
             if st and st.rx then
                 sub = sub .. " | mbox " .. (st.mbox or "?") .. " | link " .. (st.link or "?")
+                local b = hn.battery(n)
+                if b then sub = sub .. " | batt " .. b.pct .. "%" end
             elseif n.status_error then
                 sub = sub .. " | " .. n.status_error
             end
@@ -385,6 +388,14 @@ function HomeNode:_build_node(state, c, node)
     if st.rx then
         c[#c + 1] = note(string.format("rx %s  tx %s  nodes %s  rssi %s  link %s  wifi %s",
             st.rx, st.tx or "?", st.nodes or "?", st.rssi or "?", st.link or "?", st.wifi or "?"))
+    end
+    local b = hn.battery(node)
+    if b then
+        local chg = b.charge == "unknown" and "" or (" | " .. b.charge)
+        c[#c + 1] = ui.setting_status(string.format("Battery %d%% (%s mV)%s", b.pct,
+            b.mv and tostring(b.mv) or "?", chg), b.pct <= (tonumber(ez.storage.get_pref("hn_batt_low", 20)) or 20) and "RED" or "TEXT")
+    elseif st.batt == "none" then
+        c[#c + 1] = note("Battery: no reading")
     end
     if st.fw then
         local own = hn.own_version()

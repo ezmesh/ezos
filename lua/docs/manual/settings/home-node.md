@@ -45,6 +45,15 @@ results.
 
 - **Status**: packets heard and sent, known nodes, last signal, LAN
   link peers and Wi-Fi address.
+- **Battery**: charge of the node's LiPo in percent and millivolts,
+  and whether it is charging, discharging or full (held up by USB).
+  The list shows the percentage too. When a node drops to 20 % or
+  below and is not charging, the T-Deck posts a notification once
+  (pref `hn_batt_low` changes the threshold). The node reads the
+  battery once a minute; on its serial console `batt` prints the
+  reading, and `batt ctrl high|low|auto` sets the divider switch level
+  if the automatic detection picks the wrong one for your board
+  revision.
 - **Firmware**: the node's build, for example `0.1.2+c060838`, next to
   this T-Deck's when they differ. "older build without a version" means
   the node runs firmware from before version reporting: update it. The
