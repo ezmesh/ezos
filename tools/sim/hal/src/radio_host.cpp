@@ -3,6 +3,7 @@
 #include <cmath>
 #include "sim_config.h"
 #include "sim_radio_link.h"
+#include "sim_demo.h"
 
 namespace sim {
 
@@ -110,4 +111,9 @@ void SX1262::pump() {
     _rxSnr = f.snr;
     _irq = RADIOLIB_SX126X_IRQ_RX_DONE;
     if (_dio1) _dio1();
+}
+
+float SX1262::getRSSI(bool packet) {
+    if (packet) return _rxRssi;
+    return sim::demo::enabled() ? sim::demo::noiseDbm() : -120.0f;
 }

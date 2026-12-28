@@ -55,7 +55,10 @@ make run ARGS="--size 480x222 --zoom 3"
 | `--exit-after MS` | Quit after MS milliseconds. |
 | `--screenshot FILE` | Write a 24-bit BMP of the screen on exit. |
 | `--lua CODE` | Run a Lua chunk just before the screenshot / exit. |
+| `--lua-wait MS` | Keep running MS milliseconds after `--lua` (default 1000). |
 | `--keys STEPS` | Scripted input, see below. |
+| `--demo` | Run the demo world (see below). |
+| `--demo-speed N` | Demo world schedule N times faster (1..20). |
 | `--remote-pty LINK` | Serve the remote-control protocol on a pseudo-terminal, symlinked at LINK. |
 
 NVS is a text file (`namespace key type hex-value` per line), so prefs can
@@ -131,7 +134,34 @@ Any static file server works (`python3 -m http.server -d web/dist`);
 does not work, since the browser will not fetch the `.wasm` from `file://`.
 
 Click the canvas to give it the keyboard. Options go in the URL:
-`?size=480x222`, `?zoom=3`, `?nosd=1`, `?reset=1` (wipe saved state).
+`?size=480x222`, `?nosd=1`, `?reset=1` (wipe saved state), `?demo=0`
+(no demo world), `?onboarding=1` (run the first-boot wizard on a fresh
+state), `?screen=calculator` (open a screen after boot; the names are the
+`SCREENS` whitelist in `web/shell.html`). The page scales the canvas by
+whole numbers to fit, and has a key strip for phones. The docs site
+publishes this build at https://ezme.sh/sim/ (`.github/workflows/docs.yml`).
+
+## Demo world
+
+`--demo` (always on in the web page unless `?demo=0`) fills the
+simulator with a made-up neighbourhood, implemented in
+`hal/src/demo_world.cpp` and never compiled into the firmware:
+
+- 12 fictional nodes around Greenwich Park, London, with Ed25519 keys
+  from `SHA-256("ezos-demo-node-<n>-<salt>")`. They send signed ADVERTs
+  (fast first round, then every 6-12 s) with varying RSSI/SNR and paths.
+- The `#demo` hashtag channel, joined automatically, with scripted lines.
+- Juniper, the demo contact: ACKs DMs sent to it and answers with canned
+  text; it also sends one DM unprompted after 45 s.
+- Overheard traffic for the sniffer and radio monitor: ACK, PATH,
+  ANON_REQ, REQ, RESPONSE, TXT_MSG, TRACE and GRP_DATA between demo
+  nodes, and a noise floor around -117 dBm (-104 dBm when busy).
+- GPS: NMEA on Serial1 walking a 20-minute loop. Battery: a 40-minute
+  cycle between 95 % and 35 %. Wi-Fi reports a connection to `ezOS-Demo`.
+
+`--demo-speed N` runs the schedule N times faster (the page's Speed x5).
+The page's buttons call `sim_web_demo()` (pause, speed, busy radio, DM
+now). `tools/tests/sim_smoke/demo.sh` checks that all of it arrives.
 
 - `/sd` is MEMFS, filled from `data/sd/` at build time; it resets on reload.
 - `/fs` and NVS live under an IndexedDB-backed directory and persist per
@@ -172,7 +202,7 @@ Click the canvas to give it the keyboard. Options go in the URL:
 
 | Area | State |
 |------|-------|
-| LoRa radio | Null link: sends complete, nothing is received. |
+| LoRa radio | Null link: sends complete, nothing is received. With `--demo`, the demo world's nodes. |
 | WiFi, raw sockets, ESP-NOW, Bluetooth | `ez.wifi/net/espnow/ble` report the hardware as off; other calls return `nil, "... not available in the simulator"` (logged once each). |
 | HTTP | `ez.http.*` not available (same error). |
 | OTA | `ez.ota.*` not available; status getters return "no update pending". |

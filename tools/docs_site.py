@@ -59,6 +59,17 @@ def navigation_group(url):
     return None
 
 
+# Manual pages that end with a link into the browser simulator (docs/sim/,
+# built by .github/workflows/docs.yml). The value is a ?screen= name from
+# the whitelist in tools/sim/web/shell.html. HTML only: the on-device copy
+# of the manual has no use for it.
+SIM_LINKS = {
+    "manual/getting-started.md": ("desktop", "Try the Desktop in the simulator"),
+    "manual/settings.md": ("settings", "Try Settings in the simulator"),
+    "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
+}
+
+
 def build_site(root, pages):
     docs = root / "docs"
     assets = docs / "assets"
@@ -83,6 +94,9 @@ def build_site(root, pages):
             raise ValueError(f"{source}: page {path} has no '# Title' heading")
         title = heading.group(1)
         body, toc = render(content, anchors)
+        if path in SIM_LINKS:
+            screen, label = SIM_LINKS[path]
+            body += f'<p class="sim-link"><a class="button" href="/sim/?screen={screen}">{label} \u2197</a></p>'
         for shot in screenshots.get(path, []):
             figure = (f'<figure class="device-screen"><img src="/assets/screenshots/{shot["file"]}" '
                       f'width="320" height="240" loading="lazy" alt="{html.escape(shot["alt"], quote=True)}">'
@@ -110,6 +124,7 @@ def build_site(root, pages):
         ("Manual", "/manual/", "Start here", "yellow", "Set up your device, find your way around, and take it off-grid."),
         ("Lua API", "/api/", "Build", "blue", "Explore the bindings, examples and message bus behind ezOS apps."),
         ("Web console", "/console/", "Flash", "green", "Install firmware over USB and configure your first boot."),
+        ("Simulator", "/sim/", "Try", "yellow", "Run ezOS in your browser, with a made-up mesh to explore."),
         ("Protocol notes", "/meshcore-protocol.html", "Understand", "red", "Read the MeshCore wire-format and interoperability notes."),
         ("GitHub", "https://github.com/ezmesh/ezos", "Source", "blue", "Browse the code, report an issue, or contribute a change."),
         ("Releases", "https://github.com/ezmesh/ezos/releases", "Download", "yellow", "Get firmware builds and follow what has changed."),
@@ -150,6 +165,7 @@ def build_site(root, pages):
                 nav += '</li>'
             nav += '</ul></details>'
         nav += '<a class="nav-home" href="/console/">Web console / flasher ↗</a>'
+        nav += '<a class="nav-home" href="/sim/">Simulator ↗</a>'
         description = re.sub(r'\s+', ' ', plain(body)).strip()[:180]
         output = template.substitute(title=html.escape(title), description=html.escape(description, quote=True),
                                      navigation=nav, version=html.escape(version), date=date,

@@ -35,6 +35,7 @@
 #include "util/ez_crypto.h"
 
 #include "sim_config.h"
+#include "sim_demo.h"
 #include "sim_input.h"
 #include "sim_nvs.h"
 #include "sim_radio_link.h"
@@ -361,6 +362,7 @@ static uint32_t loopPass() {
     if (gpsOk) GPS::instance().update();
     touch_bindings::update();
     sim::freertos_pump();
+    sim::demo::tick();
     sim::radioPump();
     if (luaOk) LuaRuntime::instance().update();
     keyboard_bindings::poll();
@@ -407,8 +409,9 @@ static void finish() {
     if (!cfg.luaAtExit.empty() && luaOk) {
         LuaRuntime::instance().executeString(cfg.luaAtExit.c_str(), "--lua");
         // Let the chunk's effects (screen pushes, deferred timers, redraws)
-        // reach the frame: keep the loop running for a second of real time.
-        uint32_t until = millis() + 1000;
+        // reach the frame: keep the loop running for a second of real time
+        // (or --lua-wait MS).
+        uint32_t until = millis() + cfg.luaWaitMs;
         while (int32_t(millis() - until) < 0) {
             uint32_t wait = loopPass();
             if (wait == UINT32_MAX) break;
@@ -439,8 +442,11 @@ static void usage() {
             "  --exit-after MS   quit after MS milliseconds\n"
             "  --screenshot F    write a BMP of the screen to F on exit\n"
             "  --lua CODE        run CODE just before the screenshot / exit\n"
+            "  --lua-wait MS     keep running MS after --lua (default 1000)\n"
             "  --keys STEPS      scripted input, e.g. \"3000,down,enter,1000,back\"\n"
-            "  --remote-pty LINK serve tools/remote on a PTY symlinked at LINK\n");
+            "  --remote-pty LINK serve tools/remote on a PTY symlinked at LINK\n"
+            "  --demo            fictional neighbours, #demo channel, GPS walk, battery cycle\n"
+            "  --demo-speed N    run the demo world N times faster (1..20)\n");
 }
 
 static void parseArgs(int argc, char** argv) {
@@ -469,8 +475,11 @@ static void parseArgs(int argc, char** argv) {
         else if (a == "--exit-after") cfg.exitAfterMs = (uint32_t)atol(next().c_str());
         else if (a == "--screenshot") cfg.screenshot = next();
         else if (a == "--lua") cfg.luaAtExit = next();
+        else if (a == "--lua-wait") cfg.luaWaitMs = (uint32_t)atol(next().c_str());
         else if (a == "--keys") cfg.keys = next();
         else if (a == "--remote-pty") cfg.remotePty = next();
+        else if (a == "--demo") sim::demo::enable();
+        else if (a == "--demo-speed") sim::demo::setSpeed(atoi(next().c_str()));
         else if (a == "-h" || a == "--help") { usage(); exit(0); }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); exit(2); }
     }
@@ -510,6 +519,25 @@ static void webFrame() {
 extern "C" EMSCRIPTEN_KEEPALIVE void sim_web_key(int ch, int special, int shift, int alt) {
     if (special) sim::pushKey(KeyEvent::fromSpecial((SpecialKey)special, shift, false, alt));
     else sim::pushKey(KeyEvent::fromChar((char)ch, shift, false, alt));
+}
+
+// Lets the page run a Lua chunk after boot (the docs site's ?screen= deep
+// link). Returns 1 when the chunk ran without error.
+extern "C" EMSCRIPTEN_KEEPALIVE int sim_web_lua(const char* code) {
+    if (!luaOk || !code) return 0;
+    return LuaRuntime::instance().executeString(code, "web") ? 1 : 0;
+}
+
+// Demo world controls for the page: 0 pause, 1 resume, 2 speed=arg,
+// 3 busy=arg, 4 the demo contact sends a DM.
+extern "C" EMSCRIPTEN_KEEPALIVE void sim_web_demo(int cmd, int arg) {
+    switch (cmd) {
+        case 0: sim::demo::setPaused(true); break;
+        case 1: sim::demo::setPaused(false); break;
+        case 2: sim::demo::setSpeed(arg); break;
+        case 3: sim::demo::setBusy(arg != 0); break;
+        case 4: sim::demo::pokeDm(); break;
+    }
 }
 
 int main(int argc, char** argv) {
