@@ -493,6 +493,14 @@ static void parseArgs(int argc, char** argv) {
 
 static void initSdl() {
     if (sim::config().headless) setenv("SDL_VIDEODRIVER", "dummy", 1);
+#ifdef __EMSCRIPTEN__
+    // Panel_sdl asks for an accelerated renderer, which in a browser means
+    // WebGL. Browsers without WebGL (GPU blocklisted, no software GL
+    // fallback) then get no renderer at all and the canvas stays black
+    // while the firmware runs. SDL's software renderer draws through a 2D
+    // canvas, which every browser has; at 320x240 it costs next to nothing.
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+#endif
     lgfx::Panel_sdl::setup();
     // Panel_sdl rotates and rescales the window on bare r / l / 1..6 unless
     // a shortcut modifier is set; require a chord nobody types.

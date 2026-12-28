@@ -170,6 +170,11 @@ now). `tools/tests/sim_smoke/demo.sh` checks that all of it arrives.
   frame plus extra passes while input or bus messages are queued. Nothing
   blocks: FreeRTOS calls that would wait return to the loop instead (see
   below).
+- Frames go to the canvas through SDL's software renderer (a 2D canvas),
+  not WebGL, so the page also draws in browsers without WebGL.
+  `tools/tests/sim_smoke/web.mjs URL` loads the page in headless Chromium,
+  with and without WebGL, and fails if the canvas stays black; CI runs it
+  after the web build.
 
 ## How it fits together
 

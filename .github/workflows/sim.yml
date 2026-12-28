@@ -2,7 +2,7 @@ name: Simulator
 
 # Builds the ezOS simulator (tools/sim) natively and boots it headless to the
 # Desktop at three panel sizes, opens the main screens at each size (Lua
-# errors and draws outside the panel fail the job), then builds the WebAssembly target. Catches
+# errors and draws outside the panel fail the job), then builds the WebAssembly target and checks in Chromium that it draws. Catches
 # shared firmware code that stops compiling on the host HAL. Not a required
 # check.
 
@@ -130,3 +130,18 @@ jobs:
           . ~/emsdk/emsdk_env.sh
           make -C tools/sim -j"$(nproc)" web LIBDEPS="$RUNNER_TEMP/libdeps"
           ls -l tools/sim/web/dist
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Smoke test in Chromium
+        # Fails if the page never reaches "Running." or the canvas stays black
+        # (with and without WebGL).
+        run: |
+          python3 tools/sim/web/serve.py tools/sim/web/dist 8080 &
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm install --no-save --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+          node "$GITHUB_WORKSPACE/tools/tests/sim_smoke/web.mjs" http://127.0.0.1:8080/ "$RUNNER_TEMP/web.png"
