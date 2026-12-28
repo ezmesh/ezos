@@ -507,6 +507,22 @@ void logMailbox(size_t n) {
     g_ring.push(e);
 }
 
+void logWifi(bool off, uint8_t reason, uint32_t maxS) {
+    if (!active()) return;
+    lanapi::Event e;
+    e.type = lanapi::EventType::kWifi;
+    e.wifi.off = off ? 1 : 0;
+    e.wifi.reason = reason;
+    e.wifi.maxS = maxS;
+    time_t t = time(nullptr);
+    e.ts = t > 1577836800 ? (uint32_t)t : 0;  // 0 until NTP has set the clock
+    g_ring.push(e);
+    // Go out at once, not after a retry backoff left by an earlier failure.
+    g_nextTry = millis();
+}
+
+bool idle() { return !g_busy && !g_done && (!active() || g_ring.pending() == 0); }
+
 void noteFirstSeen(const MeshPacket& packet, bool fromLan) {
     if (fromLan || !active() || !g_stats) return;
     uint8_t route = packet.getRouteType();

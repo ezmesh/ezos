@@ -30,6 +30,13 @@ CONFIG_MDNS_MEMORY_ALLOC_INTERNAL=y
 # CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL is not set
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL=y
 
+# No Arduino core log lines on the UART, as in the plain Arduino build
+# this env used before (CORE_DEBUG_LEVEL 0): the core otherwise prints an
+# [E] line for every NVS key that is simply not set yet.
+# CONFIG_ARDUHAL_LOG_DEFAULT_LEVEL_ERROR is not set
+CONFIG_ARDUHAL_LOG_DEFAULT_LEVEL_NONE=y
+CONFIG_ARDUHAL_LOG_DEFAULT_LEVEL=0
+
 # Arduino's default loop task stack (the T-Deck raises it for Lua).
 CONFIG_ARDUINO_LOOP_STACK_SIZE=8192
 

@@ -493,7 +493,7 @@ void loop() {
         ESP.restart();
     }
     if (g_pendingVerify) {
-        bool wifiOk = !homecfg::wifiConfigured() || homecfg::wifiConnected();
+        bool wifiOk = !homecfg::wifiConfigured() || homecfg::wifiConnected() || homecfg::wifiHeld();
         if (g_meshOk && wifiOk && now >= kConfirmAfterMs) {
             g_pendingVerify = false;
             esp_ota_mark_app_valid_cancel_rollback();

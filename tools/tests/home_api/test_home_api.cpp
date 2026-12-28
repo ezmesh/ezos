@@ -150,6 +150,23 @@ static void testNodeEvents() {
     o.clear();
     encodeEvent(e, "n", o);
     CHECK(o.find("\"lat\"") == std::string::npos);
+    {
+        // Planned WiFi-off event (power.h `power wifi`).
+        Event w;
+        w.type = EventType::kWifi;
+        w.wifi.off = 1;
+        w.wifi.reason = 3;
+        w.wifi.maxS = 21600;
+        std::string wo;
+        encodeEvent(w, "n", wo);
+        CHECK(wo.find("\"type\":\"wifi\",\"state\":\"off\",\"reason\":\"night\",\"max_s\":21600") != std::string::npos);
+        w.wifi.off = 0;
+        w.wifi.reason = 2;
+        w.wifi.maxS = 0;
+        wo.clear();
+        encodeEvent(w, "n", wo);
+        CHECK(wo.find("\"state\":\"on\",\"reason\":\"auto\",\"max_s\":0") != std::string::npos);
+    }
     // An oversized path length is clamped to the buffer.
     e.obs.pathLen = 200;
     o.clear();
