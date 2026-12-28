@@ -54,6 +54,7 @@ local memo = {}          -- target id -> { lan_bad_until, last }
 local addresses = {}     -- target id -> ip
 local udp = nil
 local timer = nil
+local timer_fast = false   -- the pending timer is a 100 ms one
 local active = 0         -- requests not yet done
 local was_wifi = false
 
@@ -62,6 +63,22 @@ local function now() return ez.system.millis() end
 
 local function wifi_up()
     return ez.wifi and ez.wifi.is_connected() and ez.net ~= nil and true or false
+end
+
+-- A LAN request is on its way: keep the WiFi modem out of its doze for
+-- the time an answer may take (services.wifi_power, modem sleep), so the
+-- reply is not held back until the access point's next beacon.
+-- The socket is polled every 100 ms until fast_until (millis), after
+-- that once a second; see schedule().
+local FAST_POLL_MS = 100
+local IDLE_POLL_MS = 1000
+local FAST_HOLD_MS = 5000
+local fast_until = 0
+
+local function lan_active()
+    fast_until = ez.system.millis() + FAST_HOLD_MS
+    local wp = package.loaded["services.wifi_power"]
+    if wp and wp.hold then wp.hold(FAST_HOLD_MS) end
 end
 
 local function ensure_udp()
@@ -99,6 +116,7 @@ end
 function M.udp_send(name, ip, data)
     local spec = services[name]
     if not (spec and spec.port and ensure_udp()) then return false end
+    lan_active()
     schedule()  -- replies arrive through poll()
     return ez.net.udp_send(udp, ip, spec.port, data) ~= nil
 end
@@ -121,6 +139,9 @@ end
 function M.last_path(id)
     return memo[id] and memo[id].last or nil
 end
+
+-- Test hook: requests still in flight.
+function M._active() return active end
 
 --- Forget the remembered paths (tests, WiFi reconnect).
 --- @function reset_memory()
@@ -171,6 +192,7 @@ local function send_lan(r)
     if not ensure_udp() then return false end
     local spec = services[r.svc]
     local sent = false
+    lan_active()
     for _, ip in ipairs(r.ips) do
         if ez.net.udp_send(udp, ip, spec.port, r.payload) ~= nil then sent = true end
     end
@@ -257,17 +279,27 @@ local function poll()
 end
 
 schedule = function()
-    if timer then return end
-    -- 100 ms while a socket is open or a LAN answer is awaited; the mesh
-    -- side has its own sweep. Nothing to do: no timer, so the main loop
-    -- is not woken with the panel off.
+    -- Every 100 ms while a LAN answer is awaited or something was sent in
+    -- the last few seconds. With only an open socket, once a second (and
+    -- on the shared whole-second timer grid): that is enough for
+    -- datagrams nobody asked for, and a 100 ms timer that never stops
+    -- would wake the processor ten times a second for good. The mesh side
+    -- has its own sweep. Nothing to do: no timer at all.
+    local fast = active > 0 or ez.system.millis() - fast_until < 0
+    if timer then
+        -- A slow timer is pending and a request just started: replace it.
+        if timer_fast or not fast then return end
+        ez.system.cancel_timer(timer)
+        timer = nil
+    end
     if not udp and active == 0 then return end
-    timer = ez.system.set_timer((udp or active > 0) and 100 or 1000, function()
+    timer_fast = fast
+    timer = ez.system.set_timer(fast and FAST_POLL_MS or IDLE_POLL_MS, function()
         timer = nil
         local ok, err = pcall(poll)
         if not ok then print("[dual_req] poll: " .. tostring(err)) end
         schedule()
-    end)
+    end, not fast)
 end
 
 --- Starts a request. target = { id = string (memory key, e.g. pubkey

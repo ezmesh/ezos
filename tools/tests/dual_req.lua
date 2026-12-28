@@ -8,6 +8,7 @@ local function eq(a, b, msg)
 end
 
 local now_ms, timers = 1000, {}
+local timer_seq = 0
 local wifi, mesh_on = true, true
 local lan_sent, lan_inbox = {}, {}
 local mesh_sent = {}     -- { peer, type, data, opts, tag }
@@ -16,7 +17,16 @@ local cancelled = {}
 ez = {
     system = {
         millis = function() return now_ms end,
-        set_timer = function(ms, fn) timers[#timers + 1] = { at = now_ms + ms, fn = fn }; return #timers end,
+        set_timer = function(ms, fn)
+            timer_seq = timer_seq + 1
+            timers[#timers + 1] = { at = now_ms + ms, fn = fn, id = timer_seq, ms = ms }
+            return timer_seq
+        end,
+        cancel_timer = function(id)
+            for i, t in ipairs(timers) do
+                if t.id == id then table.remove(timers, i); return end
+            end
+        end,
     },
     wifi = { is_connected = function() return wifi end },
     net = {
@@ -185,3 +195,38 @@ lan_sent = {}
 dual.request('t', { id = 'peer2', mesh = 'ef' }, 'Qm', { key = 'm', on_reply = function() end })
 eq(lan_sent[1] and lan_sent[1].ip, '10.0.0.7', 'registered address')
 print('dual_req: ok')
+
+-- Poll rate: with nothing in flight the open socket is polled once a
+-- second, not every 100 ms; a new request brings the fast poll back at
+-- once, and a datagram nobody asked for is still delivered.
+do
+    -- End what the earlier cases left waiting on the (fake) mesh, then let
+    -- the LAN timeouts and the send hold run out.
+    run(30000)
+    for _, m in ipairs(mesh_sent) do
+        if m.opts and m.opts.on_timeout then pcall(m.opts.on_timeout) end
+    end
+    run(30000)
+    assert(dual._active() == 0, 'no request left in flight')
+    local function poll_periods()
+        local out = {}
+        for _, t in ipairs(timers) do out[#out + 1] = t.ms end
+        table.sort(out)
+        return table.concat(out, ',')
+    end
+    assert(poll_periods() == '1000', 'idle poll: ' .. poll_periods())
+    local n0 = #unmatched
+    lan_inbox[#lan_inbox + 1] = { 'Xpush', '10.0.0.5' }
+    run(1000)
+    assert(#unmatched == n0 + 1, 'unsolicited datagram delivered within a second')
+    local got
+    dual.request('t', target, 'Qz', { key = 'z', on_reply = function(d) got = d end })
+    assert(poll_periods():find('100', 1, true) and not poll_periods():find('1000', 1, true),
+        'request switches to the fast poll: ' .. poll_periods())
+    lan_inbox[#lan_inbox + 1] = { 'Rz', '10.0.0.5' }
+    run(100)
+    assert(got == 'Rz', 'reply seen on the next fast poll')
+    run(10000)
+    assert(poll_periods() == '1000', 'back to the idle poll: ' .. poll_periods())
+end
+print('dual_req poll rate: ok')

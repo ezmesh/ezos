@@ -46,6 +46,18 @@ int Touch::read(Point* out) {
 
 bool Touch::available() { return g_touchChanged; }
 
+// The simulated controller has no sleep mode and no INT line: a changed
+// mouse state stands in for the interrupt, so touch_bindings polls at once.
+bool Touch::sleep() { _state = State::Asleep; return true; }
+void Touch::wake() { _state = State::Awake; }
+void Touch::service() {}
+bool Touch::takeIrq() { return g_touchChanged; }
+void Touch::noteIrq() {}
+uint32_t Touch::irqCount() const { return 0; }
+void Touch::setLevelArmed(bool) {}
+void Touch::wakeBlocking(bool) {}
+void Touch::prepareForRestart() {}
+
 // ---- USB mass storage: not available --------------------------------------
 
 bool SDCardUSB::_initialized = false;
@@ -80,6 +92,7 @@ static bool g_scaling = false;
 static Stats g_stats{};
 void begin() {}
 void wake() { g_work = true; }
+void holdFast(bool) {}
 void wait(uint32_t) {}
 void recordPass(uint32_t busy_us, uint32_t waited_us, bool ranLua) {
     g_stats.passes++;
@@ -95,6 +108,7 @@ void setScaling(bool on) { g_scaling = on; }
 bool scaling() { return g_scaling; }
 void setLightSleepWindow(bool, uint32_t) {}
 void ignoreUsbFor(uint32_t) {}
+void usbReattachNow() {}
 void setEnabled(bool on) { g_enabled = on; }
 bool enabled() { return g_enabled; }
 void noteSkip(Skip why) { if (why == Skip::Bus) g_stats.skip_bus++; else g_stats.skip_timer++; }

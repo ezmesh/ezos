@@ -389,6 +389,12 @@ Timers and bus messages are processed by C++ `LuaRuntime::update()`
 before the Lua main loop runs.
 Timer handles from `ez.system.set_timer` / `set_interval` are unique ids, not
 pool slots; `cancel_timer` with a handle that already fired is a no-op.
+Every timer firing is a wake from light sleep, so slow timers share one:
+`set_interval` with 1000 ms or more is phase-aligned to whole seconds of
+`millis()` (first call up to 999 ms late, exact period after that), and
+`set_timer(ms, fn, true)` does the same for a one-shot. Pass `true` for
+housekeeping that re-arms itself (`services/clock`, `services/power`, the
+battery/SD poll in `boot.lua`); leave it out where the delay matters.
 
 Pacing and events (issue #308, `src/loop_pacer.{h,cpp}`): `main_loop()`
 returns how many ms it can wait before it next needs to run
@@ -404,8 +410,11 @@ see happened: a queued key, a queued bus message, or Lua-side work this
 pass (`loop_pacer::noteWork()` from timers, deferred coroutines, async
 I/O results, HTTP, bus delivery and USB serial RX). It then blocks on a
 task notification for `min(Lua deadline, next Lua timer,
-loop_pacer::kMaxWaitMs = 10)`; serial RX ends the wait early. Keyboard
-and touch are polled once per pass, so they gain at most 10 ms.
+loop_pacer::kMaxWaitMs = 10)`; serial RX ends the wait early. The
+keyboard scan task and the touch INT interrupt end it too. Inside a
+light-sleep window the cap is longer (see "Auto light sleep"): anything
+new that needs the loop promptly must wake it (`loop_pacer::wake()` /
+`wakeFromIsr()`), polling once per pass is only good for 100 ms there.
 Rules that follow from this:
 - Anything that changes what is on screen must run in a Lua callback
   that calls `screen.invalidate()` / `set_state()` (timers, bus
@@ -853,6 +862,15 @@ MHz for 500 ms after a Lua pass that did work (key, frame, continuous
 screen) and back to 80 MHz before blocking. `ez.bench.loop_stats()`
 reports `low_clock_pct` and `clock_switches`, `ez.bench.pm_dump()` the
 esp_pm locks and time per mode.
+Work on another task gets no boost by itself: the `async_io` worker
+wraps every job in `loop_pacer::holdFast(true/false)`, which asks the
+loop task to keep the max at 240 MHz while held (applied on the loop's
+next pass, so it is for speed only). A TLS handshake there computes for
+about 2 s at 240 MHz and over 6 s at 80 MHz without blocking, longer
+than the 5 s the task watchdog allows the idle task of core 0 to be
+starved, so the worker also takes that idle task off the watchdog for
+the length of each job (`JobScope` in `src/lua/async.cpp`). Any new long
+computation on a task above idle priority needs the same care.
 
 Auto light sleep (issue #309 step 3, pref `light_sleep`, default **on**,
 Settings > Power > Light sleep when idle): tickless idle + esp_pm
@@ -860,7 +878,13 @@ Settings > Power > Light sleep when idle): tickless idle + esp_pm
 is released only while the loop task blocks in `wait()` inside a window
 `screen.update()` opens with `ez.system.set_light_sleep(true, cap)`
 (pref on, GPS receiver powered down (`gps.is_powered()` false; its UART data would be lost) -- and no wakelock;
-cap 20 ms with the panel on, 50 ms off = the added key latency). C++
+cap 100 ms with the panel on, 1000 ms off). The cap is the longest the
+loop sleeps without a Lua deadline or timer; the loop has no cadence of
+its own in a window. Key latency comes from the `kb_scan` period instead
+(20 ms panel on, 50 ms off, `loop_pacer::kbScanPeriodMs()`). While the
+chip cannot sleep in a window (USB host, WiFi on, Bluetooth on, audio
+playing or recording, or two sleep waits in a row without one sleep) the
+wait is 20 ms / 100 ms as before, so polled things stay responsive. C++
 also requires: no USB host (`HWCDC::isPlugged()` SOF monitor or serial RX within the last 3 s), WiFi off, radio
 not transmitting. Then the chip sleeps whenever both cores idle and no
 driver lock is held: the speaker I2S channel is enabled only while
@@ -872,14 +896,58 @@ a static level and brightness is set with a short pulse train. No PWM:
 a PWM on EN steps the chip every period (flicker, dark below ~50 %
 duty). A static pin needs no clock in light sleep.
 Wake: timer, SX1262 DIO1, GT911 INT, trackball (pins armed for GPIO
-wakeup per wait, their own interrupts parked meanwhile -- a level
-interrupt left enabled trips the interrupt watchdog -- and
-`Radio::recheckIrqPin()` after); a GPIO wake ends the wait at once via
-the esp_pm exit callback. The keyboard has no interrupt line (KB_INT
-reads low), so keys are only seen on the next timed wake.
+wakeup per wait; `Radio::recheckIrqPin()` after); a GPIO wake ends the
+wait at once via the esp_pm exit callback. The trackball interrupts are
+parked while armed: a level interrupt left enabled fires continuously and
+trips the interrupt watchdog. DIO1 and GT911 INT stay enabled, because
+their handlers (`loop_pacer::radioIrqFromIsr()`, `touchIsr()`) switch the
+level interrupt off after the first hit; that way a packet or touch is
+also noticed while the chip happens to be awake inside a long wait. The
+keyboard has no interrupt line (KB_INT reads low); `kb_scan` polls it.
 `ez.bench.light_sleep_ignore_usb(ms)` lets the path run with the remote
 tool attached; `ez.bench.loop_stats()` reports `sleeps`, `light_sleeps`,
-`slept_pct`, wake causes and why waits did not sleep.
+`slept_pct`, wake causes and why waits did not sleep
+(`ls_block_lock` = wait kept short because a driver blocks sleep).
+
+Light sleep and the USB link: light sleep stops the USB-Serial-JTAG
+peripheral. If the chip sleeps with a host attached (the bench override,
+or a host plugged in while asleep whose enumeration fails), the host
+gives up on the port: it stops sending SOFs and waits for a disconnect,
+which a software restart never produces, so `/dev/ttyACM*` stays gone
+while the device runs normally. `loop_pacer` recovers by pulling D+ low
+for 100 ms (`usbReattachStart()`), which the host sees as a replug: when
+the override ends after a sleep, once 4 s after boot if no host was seen,
+and up to 3 times (2 minutes apart) while the battery charges with no
+host in sight. `loop_stats().usb_reattach` counts the pulses. The pulse
+ends by writing the pull bits back to their reset values (D+ pull-up)
+before the override is switched off; without that the host never sees
+the device return. `ez.bench.usb_reattach()` forces a pulse for tests:
+on Linux the port is gone for about 0.7 s and comes back without a
+reset.
+
+Touch controller: the GT911 is read only when its INT line fired (edge
+interrupt on `TOUCH_INT`, which also ends the loop's wait), while a
+contact is tracked, and otherwise every 100 ms as a safety poll (an
+unread sample stays latched in the controller, so a missed interrupt
+delays a touch and never drops it). `ez.touch.stats()` shows interrupts,
+polls and `safety_samples`, which should stay near 0. At idle stage 3
+`ezui.screen` calls `ez.touch.set_sleep(true)`: the controller stops
+scanning (about 3 mA), `TOUCH_INT` becomes an output held low and a touch
+no longer wakes the device; keys and the trackball do.
+`_restore_brightness()` wakes it (3 ms pulse on INT, 50 ms settle,
+retried up to 3 times; the reset line is not on a GPIO). A touchscreen
+switched off with the `touch_off` pref sleeps all the time. The
+controller stays asleep across an ESP32 reset, and asleep it does not
+answer on I2C: `Touch::init()` therefore sends the wake pulse and probes
+again when nothing answers, and a shutdown handler wakes it before every
+`esp_restart()` so older firmware (downgrade) still finds it. Flashing
+an older build over USB while the panel is off skips that handler;
+touch then stays dead until the next power cycle or newer build.
+
+Screensaver frames: 2 fps idle, 5 fps while a packet animates, 15 fps
+for the burn-in sweep, drawn without the 240 MHz boost (`screen.render`
+leaves `_pass_busy` unset for them). No packet animation in the frugal
+and survival tiers.
 
 Battery log (`services/battery_log`, Settings > Power > Battery log,
 graph `screens/settings/battery_graph.lua`): pref `bat_log` = "1" logs
@@ -931,6 +999,34 @@ stop, so the node's own 15 min timeout marks the owner away and starts
 mailboxing (collected later, dropped as duplicates by the replay
 guard). NTP is not woken: lwIP SNTP resyncs whenever WiFi is on. Bus
 `wifi/idle_off`, `wifi/idle_resumed`.
+
+WiFi modem sleep (same service, pref `wifi_modem_slp`, default "0",
+Settings > Wi-Fi > Wi-Fi power saving, host test
+`tools/tests/wifi_power.lua`): with the pref on,
+`ez.wifi.set_modem_sleep(true)` (WIFI_PS_MIN_MODEM) is applied while
+nothing uses the network, and WIFI_PS_NONE while a claim is held or a
+busy condition applies, for 15 s after a claim change, for the time
+given to `wifi_power.hold(ms)` (`dual_req` calls it on every LAN send, so
+home node requests are not delayed by a beacon period) and for 10 s after
+user input (`screen.notify_input()` -> `on_input()`). New code that talks
+to the network without a claim should call `need()`/`release()` or
+`hold()`. Modem sleep used to be off entirely: in May 2026 it left
+devices "connected" to an access point that had dropped them (missed
+deauth on a weak link), and requests then ran into their timeouts ("chat
+hangs"). The service therefore checks the link while dozing: once a
+minute `ez.wifi.gateway_probe_start()` flushes the ARP table and asks
+for the gateway again, 3 s later `gateway_reachable()` must be true; two
+misses in a row call `ez.wifi.reconnect()` and hold the modem awake for
+a minute (bus `wifi/link_stale`, counters in `wifi_power.ps_stats()`).
+The default is off: in two 30-minute soaks on two devices there was no
+hang and no reconnect, but one device restarted once. A dozing modem
+re-enables the PHY for every beacon, `phy_track_pll_init()` creates an
+esp_timer there under `ESP_ERROR_CHECK`, and with the roughly 16 KB of
+internal heap this firmware has free a failed allocation aborts (seen
+in the `wifi` task from `pm_dream`). Freeing internal heap comes before
+turning the default on.
+The GPS boot clock sync (`services/gps`) releases its claim as soon as
+NTP has set the clock (`ez.ntp.is_synced()`, at most 2 h old).
 
 Two prefs gate the policy from settings:
 - `pwr_always_norm` -- pin to normal regardless of battery.
@@ -1300,7 +1396,10 @@ stops at the first Lua `ez.display.flush()`. Never render from another
 core: LoRa and SD share the display's SPI bus. The Desktop
 calls `ez.display.draw_contours("desk")` when `wall_anim` is on and
 requests redraws at pref `wall_fps` (1..12, default 8) while it is the
-top screen and the idle ladder is at stage 0. The drift speed is fixed
+top screen and the idle ladder is at stage 0. After 25 s without input
+the redraw timer stops (a moving field costs about 30 mA of processor
+time) and `screen.once_on_input()` restarts it on the next key, trackball
+step or touch. The drift speed is fixed
 (`millis() / 12`, shared with the splash via `contours::wallpaperTimeMs`);
 `wall_fps` only changes smoothness. Frugal halves it and survival caps it
 at 2 fps (re-timed on `power/mode_changed`). Timing: `ez.display.contour_stats()`.
@@ -2675,8 +2774,11 @@ answered over the mesh makes that target skip the LAN for
 `MESH_STICKY_MS` (5 min); a WiFi reconnect clears the memory.
 `predict(target)` / `last_path(id)` for UI hints. Peers must answer a
 repeated payload without running it twice (the home node's admin
-`ReplyCache`). The poll timer (100 ms) runs only while a socket is open
-or a request waits. Users: `services.home_node` (service `home_admin`,
+`ReplyCache`). The poll timer runs every 100 ms while a request waits or
+something was sent in the last 5 s, and once a second (on the aligned
+timer grid) while only the socket is open: the socket stays open after
+the first request, and a 100 ms timer that never stopped kept the loop
+at 12 passes a second with the panel off. Users: `services.home_node` (service `home_admin`,
 port 5002, type 0xE2; callbacks get `via` as third argument,
 `node.last_via`, `home_node.last_via`) and through it
 `services.home_feeds` (`last_via`). Host tests: `tools/tests/dual_req.lua`,

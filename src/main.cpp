@@ -288,6 +288,11 @@ void setup() {
             log_panic_flush("shutdown");
         });
     }
+    // A sleeping touch controller stays asleep across the restart; wake
+    // it so the firmware that boots next (possibly an older one) finds it.
+    esp_register_shutdown_handler([]() {
+        if (touch) touch->prepareForRestart();
+    });
 
     // Initialize Lua runtime
     Serial.println("Initializing Lua runtime...");
@@ -413,7 +418,7 @@ void loop() {
         loop_pacer::begin();
         // DIO1 (RX done / TX done) ends the loop wait and runs Lua, which
         // polls the mesh at once (ez.mesh.has_pending()).
-        Radio::setIrqHook(loop_pacer::wakeFromIsr);
+        Radio::setIrqHook(loop_pacer::radioIrqFromIsr);
     }
     const int64_t passStartUs = esp_timer_get_time();
 
@@ -439,9 +444,9 @@ void loop() {
     }
     lap(loop_pacer::kSecGps);
 
-    // Poll the touch controller and dispatch touch/down, touch/move,
-    // touch/up bus events. Cheap when nothing is pressed (one I2C
-    // status read).
+    // Read the touch controller when its INT line fired (or at the slow
+    // safety rate) and dispatch touch/down, touch/move, touch/up bus
+    // events.
     touch_bindings::update();
     lap(loop_pacer::kSecTouch);
 
@@ -484,8 +489,13 @@ void loop() {
             // Keys and bus messages (touch, received packets) are handled at
             // full clock; timer callbacks are not, so periodic service timers
             // don't pin the clock high.
+            // The same goes for a mesh exchange in flight (packet waiting
+            // in the radio, reply queued or on air): a direct message is
+            // decrypted and acknowledged in several steps, and at the low
+            // clock the reply came after the sender's first timeout.
             if (keyboard_bindings::pending()
-                    || MessageBus::instance().getPendingCount() > 0) {
+                    || MessageBus::instance().getPendingCount() > 0
+                    || (mesh && mesh->hasPendingWork())) {
                 loop_pacer::boost();
             }
             uint32_t idleMs =

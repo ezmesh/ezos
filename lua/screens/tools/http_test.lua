@@ -159,12 +159,16 @@ function Screen:on_enter(resumed)
     -- resumed = true when an overlay on top was popped. The subscriptions
     -- and timers from the first show are still live until on_exit.
     if resumed then return end
+    -- Network claim: WiFi stays on and out of modem sleep while the test
+    -- server may be answering requests.
+    require("services.wifi_power").need("http_test")
     self._redraw = ez.system.set_interval(500, function()
         screen_mod.invalidate()
     end)
 end
 
 function Screen:on_exit()
+    require("services.wifi_power").release("http_test")
     if self._redraw then
         ez.system.cancel_timer(self._redraw)
         self._redraw = nil

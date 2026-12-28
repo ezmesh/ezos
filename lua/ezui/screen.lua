@@ -1174,6 +1174,9 @@ local function _restore_brightness()
     -- Stage 3 put the LCD controller to sleep; wake it before the
     -- backlight comes back so the first frame is not shown on a dark panel.
     if ez.display.set_sleep then ez.display.set_sleep(false) end
+    -- Stage 3 also put the touch controller to sleep. Waking it takes
+    -- about 50 ms, less than the panel's own wake; a no-op when awake.
+    if ez.touch and ez.touch.set_sleep then ez.touch.set_sleep(false) end
     if screen._normal_brightness then
         ez.display.set_brightness(screen._normal_brightness)
         screen._normal_brightness = nil
@@ -1215,6 +1218,19 @@ local function kb_light_tick(now)
     end
 end
 
+--- Call fn once on the next user input (key, trackball or touch; anything
+--- that reaches screen.notify_input()). Used by code that pauses itself
+--- while the device is left alone and wants to resume on first use.
+--- @function once_on_input(fn)
+function screen.once_on_input(fn)
+    local hooks = screen._input_hooks
+    if not hooks then
+        hooks = {}
+        screen._input_hooks = hooks
+    end
+    hooks[#hooks + 1] = fn
+end
+
 --- Reset the idle timer and, if the screensaver is currently up,
 --- dismiss it. Returns true when the screensaver was just dismissed
 --- so the caller can swallow the originating event (key or touch) --
@@ -1225,6 +1241,19 @@ end
 function screen.notify_input()
     screen.last_input_time = ez.system.millis()
     screen.kb_light_wake()
+    -- WiFi modem sleep steps aside while the device is being used.
+    local wp = package.loaded["services.wifi_power"]
+    if wp and wp.on_input then wp.on_input() end
+    -- One-shot listeners (screen.once_on_input), e.g. the Desktop
+    -- restarting its paused wallpaper.
+    local hooks = screen._input_hooks
+    if hooks then
+        screen._input_hooks = nil
+        for i = 1, #hooks do
+            local ok, err = pcall(hooks[i])
+            if not ok then ez.log("[screen] input hook: " .. tostring(err)) end
+        end
+    end
     -- Any non-zero stage clamped the LCD backlight (stage 1 dim,
     -- stage 2 screensaver-active, stage 3 panel off), so restoring
     -- on wake has to cover all three. Excluding stage 2 here would
@@ -1525,7 +1554,13 @@ function screen.render()
         screen._draw_toast(d)
         screen._draw_lock_overlay(d)
         d.flush()
-        screen._pass_busy = true
+        -- Not marked busy: a busy pass makes the main loop raise the CPU
+        -- clock to 240 MHz for half a second, which at the saver's frame
+        -- rates would keep the clock high for as long as it is up. The
+        -- radar draws fine at the idle clock, and update() reports the
+        -- time to the saver's next frame as the wait. screen._saver_boost
+        -- (test-only, for power measurements) restores the boost.
+        if screen._saver_boost then screen._pass_busy = true end
         return
     end
 
@@ -1720,6 +1755,11 @@ function screen.update()
                     -- Backlight 0 alone leaves the ST7789 scanning its
                     -- frame memory; DISPOFF + SLPIN stops that too.
                     if ez.display.set_sleep then ez.display.set_sleep(true) end
+                    -- The touch controller sleeps with the panel (about
+                    -- 3 mA). A touch then no longer wakes the screen;
+                    -- keys and the trackball do. _restore_brightness()
+                    -- wakes it again.
+                    if ez.touch and ez.touch.set_sleep then ez.touch.set_sleep(true) end
                     screen.idle_stage = 3
                 end
                 panel_off = true
@@ -1775,10 +1815,12 @@ function screen.update()
     -- with the screen on: the backlight PWM keeps running in light sleep.
     -- Not while the GPS receiver is powered (its UART data would be lost while asleep) or a
     -- wakelock is held. C++ further blocks it while USB is connected to a
-    -- host, WiFi is on, the radio transmits or audio plays. The wait cap also
-    -- sets the keyboard scan period (no wake line; C++ caps it at 50 ms):
-    -- 20 ms with the panel on, 100 ms (the C++ maximum) with it off, where a key press
-    -- only wakes the screen and the panel's own wake takes ~240 ms anyway.
+    -- host, WiFi is on, the radio transmits or audio plays. The wait cap is
+    -- the longest the loop sleeps without a Lua deadline or timer: 100 ms
+    -- with the panel on (the touch safety poll), 1000 ms with it off.
+    -- Input does not wait for it: the keyboard scan task (20 ms, 50 ms
+    -- with the panel off), the trackball, touch and radio pins all wake
+    -- the loop themselves.
     do
         local want = false
         if _ladder.light_sleep then
@@ -1786,7 +1828,7 @@ function screen.update()
             -- GPS sleeps on demand (#327): only a powered receiver blocks it.
             want = not (gps and gps.is_powered()) and not _wakelocks_held()
         end
-        local cap = panel_off and 100 or 20
+        local cap = panel_off and 1000 or 100
         if (want ~= screen._light_sleep or cap ~= screen._light_sleep_cap)
                 and ez.system.set_light_sleep then
             screen._light_sleep = want

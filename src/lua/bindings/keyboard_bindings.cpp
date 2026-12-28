@@ -359,11 +359,16 @@ LUA_FUNCTION(l_keyboard_get_trackball_mode) {
 
 // @lua ez.keyboard.set_trackball_mode(mode)
 // @brief Set trackball input mode
-// @description Sets how the trackball is read. "interrupt" mode provides lower
-// latency but uses more CPU. "polling" mode is more power efficient.
+// @description Sets how the trackball is read. "interrupt" (the default)
+// counts steps from GPIO interrupts and lets the processor light-sleep
+// between them. "polling" samples the pins from a 1 ms timer instead; it
+// is the fallback for boards whose trackball misbehaves with interrupts
+// and costs more power: with the screen on the processor cannot
+// light-sleep at all in this mode (measured: 0 % asleep, against about
+// 70 % in interrupt mode), with the panel off the sampler rests.
 // @param mode "polling" or "interrupt"
 // @example
-// ez.keyboard.set_trackball_mode("interrupt")  -- Lower latency
+// ez.keyboard.set_trackball_mode("interrupt")  -- default, lowest power
 // @end
 LUA_FUNCTION(l_keyboard_set_trackball_mode) {
     LUA_CHECK_ARGC(L, 1);

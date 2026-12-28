@@ -48,10 +48,15 @@ void recordPass(uint32_t busy_us, uint32_t waited_us, bool ranLua);
 // (screen.dirty, set_state) is drawn without delay.
 void noteWork();
 
-// Radio DIO1 interrupt hook (Radio::setIrqHook): marks work for the next
-// pass and ends the loop's wait, so a received packet or TX-done is
-// handled at once instead of at the next timed mesh poll. ISR-safe.
+// Marks work for the next pass and ends the loop's wait. ISR-safe. Used
+// by the touch INT handler.
 void wakeFromIsr();
+
+// Radio DIO1 interrupt hook (Radio::setIrqHook): wakeFromIsr(), so a
+// received packet or TX-done is handled at once instead of at the next
+// timed mesh poll. While the wake pins are armed for light sleep it also
+// switches the (then level-triggered) DIO1 interrupt off after this hit.
+void radioIrqFromIsr();
 
 // Return and clear the work flag.
 bool takeWork();
@@ -70,6 +75,15 @@ constexpr uint32_t kHighMhz = 240;
 constexpr uint32_t kLowMhz = 80;
 constexpr uint32_t kBoostMs = 500;
 void boost();
+
+// Keep the CPU clock at kHighMhz while a background task computes
+// (counted; every true needs one false). For work that runs outside the
+// loop task and so gets no boost of its own (a TLS handshake on the
+// async_io worker takes three times as long at kLowMhz). Safe from any
+// task. The loop task applies it on its next pass, which holdFast()
+// requests, so the first moments of the job can still run at kLowMhz:
+// this is for speed, never rely on it for a deadline.
+void holdFast(bool on);
 
 // Switch clock scaling on or off (pref `cpu_idle_low`, default on). Off
 // keeps the CPU at kHighMhz.
@@ -94,28 +108,44 @@ bool scaling();
 // (AW9364 pulse-count dimming, hardware/backlight_light.h), which light
 // sleep leaves untouched.
 // Wake sources: timer (the next task deadline, at most maxWaitMs away),
-// SX1262 DIO1, touch INT and the trackball pins; a GPIO wake ends the wait
-// at once. The keyboard has no usable interrupt line (KB_INT reads low all
-// the time on the T-Deck Plus), so keys are polled after each timed wake:
-// maxWaitMs bounds the added key latency. The fixed wake cadence also keeps
-// the current draw even, so a meter reading settles to a stable average.
+// SX1262 DIO1, touch INT (while the touch controller is awake) and the
+// trackball pins; a GPIO wake ends the wait at once. The keyboard has no
+// usable interrupt line (KB_INT reads low all the time on the T-Deck
+// Plus), so the keyboard scan task polls the matrix every kbScanPeriodMs()
+// and wakes the loop when it queued a key. The loop itself therefore has
+// no cadence of its own inside a window: it waits until the next Lua
+// deadline or timer, capped at the window's maxWaitMs.
 constexpr uint32_t kSleepMinMs = 5;
+// Keyboard scan period inside a window with the panel on, and the loop's
+// wait cap there while the chip cannot sleep (USB host, WiFi on).
 constexpr uint32_t kSleepMaxMs = 20;
+// Wait cap the UI sets with the panel on: the touch safety poll period
+// (touch_bindings) is the only thing left that wants a regular pass.
+constexpr uint32_t kPanelOnWaitMs = 100;
 // Wait cap the UI sets with the panel off (idle stage 3). A window with
 // at least this cap is treated as "nothing on screen to keep smooth".
-constexpr uint32_t kPanelOffWaitMs = 100;
-void setLightSleepWindow(bool on, uint32_t maxWaitMs = kSleepMaxMs);
+constexpr uint32_t kPanelOffWaitMs = 1000;
+// Panel off, chip unable to sleep: poll period of the loop.
+constexpr uint32_t kAwakeIdleWaitMs = 100;
+// Keyboard scan period with the panel off: a press only has to wake the
+// screen, and a tap lasts longer than this.
+constexpr uint32_t kKbScanPanelOffMs = 50;
+void setLightSleepWindow(bool on, uint32_t maxWaitMs = kPanelOnWaitMs);
 
-// Longest the loop may block in one wait right now: kMaxWaitMs outside a
-// light-sleep window, its max_wait_ms inside one. The keyboard scan task
-// stretches its period to match while the window allows long sleeps, so
-// it doesn't wake the chip more often than the loop itself does.
-uint32_t maxWaitMs();
+// Period of the keyboard scan task right now: kMaxWaitMs outside a
+// light-sleep window, kSleepMaxMs inside one with the panel on,
+// kKbScanPanelOffMs with it off.
+uint32_t kbScanPeriodMs();
 
 // Test-only: treat USB as disconnected for `ms` milliseconds so the
 // sleep path can be exercised from the remote tool. The link drops while
 // the CPU sleeps, so keep this short.
 void ignoreUsbFor(uint32_t ms);
+
+// Test hook: make the USB host see an unplug and replug now (the D+ pulse
+// loop_pacer otherwise sends by itself after light sleep cost the host
+// its link). The pulse runs over the next loop passes.
+void usbReattachNow();
 
 // Test-only switch (ez.bench.loop_pacing). Pacing is on by default; off
 // restores the old spin-loop so before/after can be measured on one build.
@@ -169,6 +199,8 @@ struct Stats {
     uint64_t slept_us;   // time spent in light sleep
     // Waits inside a sleep window that did not sleep, by reason.
     uint32_t ls_usb, ls_wifi, ls_radio, ls_pin, ls_tbpoll;
+    uint32_t usb_reattach;  // D+ re-attach pulses sent (USB link recovery)
+    uint32_t ls_lock;       // sleep waits kept short: a driver blocks sleep
     int32_t ls_last_pin;
     uint32_t wake_timer, wake_gpio, wake_other;  // light-sleep wake causes
     int32_t last_other_cause;  // esp_sleep_wakeup_cause_t of the last "other"

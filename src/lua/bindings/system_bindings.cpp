@@ -230,6 +230,9 @@ LUA_FUNCTION(l_system_usb_connected) {
 //     print("Plugged in")
 // end
 // @end
+// For the loop pacer's USB link recovery: the same estimate, read from C++.
+bool systemIsCharging() { return chargingTrend.charging(); }
+
 LUA_FUNCTION(l_system_is_charging) {
     lua_pushboolean(L, chargingTrend.charging());
     return 1;
@@ -1128,16 +1131,20 @@ LUA_FUNCTION(l_system_set_cpu_scaling) {
 // GPS is off and no wakelock is held; the screen may be on. Inside the
 // window the chip light-sleeps whenever both cores idle, except while USB
 // is connected to a host, WiFi is on, the radio is transmitting or audio
-// is playing. Wake sources: timer, SX1262 DIO1, touch INT, trackball. The
-// keyboard has no interrupt line; its scan task samples the matrix every
-// max_wait_ms (10..50 ms) and wakes the loop when a key is queued.
+// is playing. Wake sources: timer, SX1262 DIO1, touch INT (while the touch
+// controller is awake), trackball. The keyboard has no interrupt line; its
+// scan task samples the matrix every 20 ms (50 ms when max_wait_ms is
+// 1000, the panel-off value) and wakes the loop when a key is queued.
+// The loop itself waits until the next Lua deadline or timer, at most
+// max_wait_ms; while the chip cannot sleep the wait is capped at 20 ms
+// (100 ms for the panel-off value) so polled inputs stay responsive.
 // @param allowed  true inside an allowed window, false to stop sleeping
-// @param max_wait_ms  Longest single wait (10..100, default 20)
+// @param max_wait_ms  Longest single wait (10..1000, default 100): 100 with the panel on, 1000 with it off
 // @example
-// ez.system.set_light_sleep(true, 20)
+// ez.system.set_light_sleep(true, 100)
 // @end
 LUA_FUNCTION(l_system_set_light_sleep) {
-    lua_Integer maxMs = luaL_optinteger(L, 2, loop_pacer::kSleepMaxMs);
+    lua_Integer maxMs = luaL_optinteger(L, 2, loop_pacer::kPanelOnWaitMs);
     if (maxMs < 0) maxMs = 0;
     loop_pacer::setLightSleepWindow(lua_toboolean(L, 1), uint32_t(maxMs));
     return 0;

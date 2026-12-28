@@ -383,6 +383,9 @@ function Screen:on_enter(resumed)
     -- resumed = true when an overlay on top was popped. The subscriptions
     -- and timers from the first show are still live until on_exit.
     if resumed then return end
+    -- Network claim: WiFi stays on and out of modem sleep, so the
+    -- latencies this screen measures are the link's own.
+    require("services.wifi_power").need("wifi_test")
     -- Keep the UI paint ticking so the RSSI line + client counter stay
     -- fresh even when no sample just arrived.
     self._redraw_timer = ez.system.set_interval(500, function()
@@ -391,6 +394,7 @@ function Screen:on_enter(resumed)
 end
 
 function Screen:on_exit()
+    require("services.wifi_power").release("wifi_test")
     stop_running(self)
     if self._redraw_timer then
         ez.system.cancel_timer(self._redraw_timer)

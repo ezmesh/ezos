@@ -419,3 +419,67 @@ t.test("a timer armed just before the wrap is still due just after it", function
     host.advance(1)
     t.eq(fired, 1)
 end)
+
+-- Slow timers share one wake from light sleep: intervals of a second or
+-- more, and one-shots that ask for it, fire on whole seconds of millis().
+t.test("intervals of a second or more fire together on whole seconds", function()
+    local cb_a, a = recorder()
+    local cb_b, b = recorder()
+    host.advance((1000 - host.now() % 1000) % 1000 + 130)  -- 130 ms into a second
+    local base = host.now() - 130
+    local ha = sys.set_interval(1000, cb_a)
+    host.advance(370)                                       -- 500 ms into it
+    local hb = sys.set_interval(2000, cb_b)
+    host.advance(5000)
+    -- 1000 ms from +130 is +1130, moved up to +2000; then every 1000.
+    t.eq(a, { base + 2000, base + 3000, base + 4000, base + 5000 })
+    -- 2000 ms from +500 is +2500, moved up to +3000; then every 2000.
+    t.eq(b, { base + 3000, base + 5000 })
+    sys.cancel_timer(ha)
+    sys.cancel_timer(hb)
+end)
+
+t.test("an interval set on a whole second is not delayed", function()
+    local cb, fired = recorder()
+    host.advance((1000 - host.now() % 1000) % 1000)
+    local start = host.now()
+    local h = sys.set_interval(3000, cb)
+    host.advance(6000)
+    t.eq(fired, { start + 3000, start + 6000 })
+    sys.cancel_timer(h)
+end)
+
+t.test("a late aligned interval fires once and returns to the grid", function()
+    local cb, fired = recorder()
+    host.advance((1000 - host.now() % 1000) % 1000)
+    local start = host.now()
+    local h = sys.set_interval(1000, cb)
+    host.advance(3400, 3400)  -- the loop was busy for 3.4 s
+    t.eq(fired, { start + 3400 }, "no catch-up burst")
+    host.advance(1600)
+    t.eq(fired, { start + 3400, start + 5000 }, "next shot on a whole second, a full period later")
+    sys.cancel_timer(h)
+end)
+
+t.test("intervals under a second keep their own phase", function()
+    local cb, fired = recorder()
+    host.advance((1000 - host.now() % 1000) % 1000 + 130)
+    local start = host.now()
+    local h = sys.set_interval(999, cb)
+    host.advance(2000)
+    t.eq(fired, { start + 999, start + 1998 })
+    sys.cancel_timer(h)
+end)
+
+t.test("an aligned one-shot fires on the next whole second after its delay", function()
+    local cb_plain, plain = recorder()
+    local cb_al, al = recorder()
+    host.advance((1000 - host.now() % 1000) % 1000 + 250)
+    local base = host.now() - 250
+    sys.set_timer(1000, cb_plain)
+    sys.set_timer(1000, cb_al, true)
+    sys.set_timer(750, cb_al, true)   -- lands exactly on a second: no delay
+    host.advance(3000)
+    t.eq(plain, { base + 1250 })
+    t.eq(al, { base + 1000, base + 2000 })
+end)

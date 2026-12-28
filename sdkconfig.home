@@ -44,3 +44,9 @@ CONFIG_ARDUINO_LOOP_STACK_SIZE=8192
 # (CONFIG_PM_ENABLE, CONFIG_FREERTOS_USE_TICKLESS_IDLE): src/home/power.cpp
 # configures esp_pm at 80 MHz and allows automatic light sleep only when
 # `power sleep on` is set.
+
+# The T-Deck moves the light-sleep path into IRAM (sdkconfig.defaults).
+# The home node sleeps far less often and has no PSRAM to spare internal
+# RAM, so it keeps that code in flash.
+# CONFIG_PM_SLP_IRAM_OPT is not set
+# CONFIG_PM_RTOS_IDLE_OPT is not set
