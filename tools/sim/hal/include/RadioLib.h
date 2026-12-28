@@ -83,7 +83,7 @@ public:
     int startReceive(uint32_t, uint32_t, uint32_t, size_t);
     size_t getPacketLength() { return _rx.size(); }
     int readData(uint8_t* buf, size_t len);
-    float getRSSI(bool packet = true) { return packet ? _rxRssi : -120.0f; }
+    float getRSSI(bool packet = true);  // radio_host.cpp
     float getSNR() { return _rxSnr; }
     uint32_t getIrqFlags() { return _irq; }
     int clearIrqFlags(uint32_t mask) { _irq &= ~mask; return RADIOLIB_ERR_NONE; }

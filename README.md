@@ -30,6 +30,9 @@ wizard:
 
 - **Console:** <https://ezme.sh/console/>
 
+To look around first, run ezOS in your browser in the
+**[simulator](https://ezme.sh/sim/)**. The mesh there is made up.
+
 For air-gapped or non-Chromium setups, the generic
 [MeshCore Web Flasher](https://flasher.meshcore.co/) still works with
 the `firmware-full.bin` from [Releases](../../releases/latest), but it

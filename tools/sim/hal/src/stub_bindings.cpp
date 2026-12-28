@@ -16,6 +16,7 @@
 #include "lua/bindings/http_bindings.h"
 #include "lua/bindings/ota_bindings.h"
 #include "remote/wifi_remote.h"
+#include "sim_demo.h"
 
 namespace {
 
@@ -92,6 +93,19 @@ void setTableFn(lua_State* L, const char* module, const char* name, const char* 
 }  // namespace
 
 void registerWifiModule(lua_State* L) {
+    // Demo world: report a connection to a fictional network. Calls that
+    // would use it (HTTP, sockets) still fail as not available.
+    static const Fixed demo[] = {
+        {"is_connected", [](lua_State* L) { lua_pushboolean(L, 1); return 1; }},
+        {"is_enabled", [](lua_State* L) { lua_pushboolean(L, 1); return 1; }},
+        {"is_ap_active", returnFalse},
+        {"get_status", [](lua_State* L) { lua_pushliteral(L, "connected"); return 1; }},
+        {"get_ip", [](lua_State* L) { lua_pushliteral(L, "192.168.4.20"); return 1; }},
+        {"get_ssid", [](lua_State* L) { lua_pushliteral(L, "ezOS-Demo"); return 1; }},
+        {"get_rssi", [](lua_State* L) { lua_pushinteger(L, -58); return 1; }},
+        {"get_ap_client_count", returnZero}, {"disconnect", returnNothing},
+        {"scan_results", returnEmptyTable}, {nullptr, nullptr}};
+    if (sim::demo::enabled()) { registerStubModule(L, "wifi", demo); return; }
     static const Fixed f[] = {
         {"is_connected", returnFalse}, {"is_enabled", returnFalse}, {"is_ap_active", returnFalse},
         {"get_status", wifiStatus}, {"get_ip", returnEmptyString}, {"get_ssid", returnEmptyString},

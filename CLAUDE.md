@@ -2162,6 +2162,22 @@ The docs site (https://ezme.sh) is generated in CI by
   in firmware.
 - `docs/api/` -- Lua API reference, **generated from C++ binding
   annotations and Lua doc comments** by `tools/generate_lua_docs.py`.
+- `docs/console/` -- the web flasher, built from `console/`.
+- `docs/sim/` -- the browser simulator (https://ezme.sh/sim/): `make -C
+  tools/sim web` with emsdk (version pinned as `EMSDK_VERSION` in
+  `docs.yml`, same as `sim.yml`), page from `tools/sim/web/shell.html`,
+  plus a `build.json` (`sha`, `channel`, `version`) the page shows. The
+  page passes `--demo`: the simulator-only demo world in
+  `tools/sim/hal/src/demo_world.cpp` (12 fictional nodes around Greenwich
+  Park with keys from a fixed seed, a `#demo` channel, a demo contact
+  "Juniper" that ACKs and answers DMs, overheard traffic of every packet
+  type, a GPS walk over Serial1 NMEA, a battery cycle, a fake Wi-Fi
+  network). None of it is in the firmware. Fresh visitors skip
+  onboarding (NVS seeded with `onboarded` only) and get a fresh identity.
+  `?screen=<name>` opens a whitelisted screen (`SCREENS` in shell.html);
+  `SIM_LINKS` in `tools/docs_site.py` adds "Try it in the simulator"
+  buttons to manual pages. Built on PRs as a check, deployed only from
+  `main`, so it goes live with the next main release.
 
 ### Annotation conventions
 
@@ -2230,7 +2246,9 @@ just released. The header date is the latest dated changelog release.
 The site uses root-relative web links.
 
 Verify with `python tools/check_docs_links.py` after building the console
-(`cd console && npm ci && npm run build`). Serve `docs/` at the local root
+(`cd console && npm ci && npm run build`) and copying the web simulator
+into `docs/sim/` (the manual links to `/sim/`; CI also passes
+`--require sim/index.wasm` etc., since only scripts fetch those). Serve `docs/` at the local root
 with `python -m http.server --directory docs 8765`; opening files directly
 will not resolve root-relative assets. No watch mode; regenerate after
 changing annotations, manual sources, settings/menu inputs or site assets.

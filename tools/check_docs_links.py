@@ -26,9 +26,9 @@ class Page(HTMLParser):
                 self.links.append(attrs[attr])
 
 
-def check(root, base=None):
+def check(root, base=None, required=()):
     pages = {p.resolve(): Page(p) for p in root.rglob('*.html')}
-    errors = []
+    errors = [f'missing required file {r}' for r in required if not (root / r).is_file()]
     checked = set()
     for path, page in pages.items():
         errors.extend(f'{path.relative_to(root)}: duplicate ID {ident}' for ident in page.duplicates)
@@ -59,5 +59,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1] / 'docs')
     parser.add_argument('--base-url', help='For example http://127.0.0.1:8765/')
+    parser.add_argument('--require', action='append', default=[], metavar='PATH',
+                        help='File under the root that must exist, e.g. sim/index.wasm (files only\n'
+                             'fetched by scripts are not seen as links). Repeatable.')
     args = parser.parse_args()
-    raise SystemExit(bool(check(args.root.resolve(), args.base_url)))
+    raise SystemExit(bool(check(args.root.resolve(), args.base_url, args.require)))

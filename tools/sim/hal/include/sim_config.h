@@ -17,6 +17,7 @@ struct Config {
     std::string screenshot;    // write a BMP here before exiting
     uint32_t exitAfterMs = 0;  // 0 = run until the window closes
     std::string luaAtExit;     // Lua chunk run just before the screenshot
+    uint32_t luaWaitMs = 1000; // loop time after luaAtExit
     std::string keys;          // key script, see README ("Scripted input")
     bool headless = false;     // no window (SDL dummy driver)
     std::string remotePty;     // symlink to a PTY serving the remote-control protocol

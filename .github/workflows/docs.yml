@@ -70,6 +70,14 @@ permissions:
 # Push and workflow_run deploys of main share one group, so a later run
 # supersedes an earlier one instead of racing it. github.ref is the default
 # branch for workflow_run events.
+env:
+  # Same library pins and emsdk release as .github/workflows/sim.yml.
+  SIM_LIBS: >-
+    -l fischer-simon/Esp32Lua@5.4.7 -l bblanchon/ArduinoJson@7.4.3
+    -l lovyan03/LovyanGFX@1.3.2 -l rweather/Crypto@0.4.0
+    -l mikalhart/TinyGPSPlus@1.1.0 -l bitbank2/JPEGENC@1.1.0 -l bitbank2/PNGenc@1.4.0
+  EMSDK_VERSION: 7.0.5
+
 concurrency:
   group: pages-${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && 'main' || github.ref }}
   cancel-in-progress: true
@@ -147,8 +155,45 @@ jobs:
             fi
           done
 
+      # The browser simulator at /sim/: tools/sim built with Emscripten
+      # (-O2, no debug info), with the page from tools/sim/web/shell.html.
+      - name: Cache emsdk
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ env.EMSDK_VERSION }}-v1
+
+      - name: Install emsdk
+        run: |
+          if [ ! -x ~/emsdk/emsdk ]; then
+            git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          fi
+          ~/emsdk/emsdk install "$EMSDK_VERSION"
+          ~/emsdk/emsdk activate "$EMSDK_VERSION"
+
+      - name: Build web simulator
+        run: |
+          pip install platformio==6.2.0
+          mkdir -p "$RUNNER_TEMP/libdeps"
+          pio pkg install --storage-dir "$RUNNER_TEMP/libdeps" $SIM_LIBS
+          . ~/emsdk/emsdk_env.sh
+          make -C tools/sim -j"$(nproc)" web LIBDEPS="$RUNNER_TEMP/libdeps"
+          mkdir -p docs/sim
+          cp tools/sim/web/dist/index.html tools/sim/web/dist/index.js \
+             tools/sim/web/dist/index.wasm tools/sim/web/dist/index.data docs/sim/
+          channel=main
+          [ "${{ github.event_name }}" = pull_request ] && channel=preview
+          version=$(python -c "import json; print(json.load(open('package.json'))['version'])")
+          printf '{"sha":"%s","channel":"%s","version":"%s"}\n' "$(git rev-parse HEAD)" "$channel" "$version" > docs/sim/build.json
+          for f in docs/sim/*; do
+            printf '%-24s %9d bytes, gzip %9d\n' "$f" "$(wc -c <"$f")" "$(gzip -9c "$f" | wc -c)"
+          done
+
       - name: Check documentation links
-        run: python tools/check_docs_links.py
+        run: >-
+          python tools/check_docs_links.py
+          --require sim/index.html --require sim/index.js --require sim/index.wasm
+          --require sim/index.data --require sim/build.json
 
       - name: Setup Pages
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
