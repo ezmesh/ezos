@@ -77,6 +77,11 @@ jobs:
           LIBDEPS: ${{ runner.temp }}/libdeps
         run: sh tools/tests/sim_smoke/screens.sh
 
+      - name: Back chevron tap
+        env:
+          SIM_REQUIRED: '1'
+        run: sh tools/tests/sim_smoke/back_tap.sh
+
       - name: Demo world
         env:
           SIM_REQUIRED: '1'
