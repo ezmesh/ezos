@@ -143,6 +143,16 @@ static bool usbReattachService(bool hostSeenRecently, bool usbOverride) {
     const uint32_t now = millis();
     if (s_reattachLow) {
         if (now - s_reattachAt < kReattachLowMs) return true;
+        // Put the pull bits back to their reset values (D+ pulled up)
+        // before handing control back: disabling the override alone
+        // leaves the bits written for the pulse in the register, and the
+        // host then never sees the device return.
+        usb_serial_jtag_pull_override_vals_t idle = {};
+        idle.dp_pu = true;
+        idle.dm_pu = false;
+        idle.dp_pd = false;
+        idle.dm_pd = false;
+        usb_serial_jtag_ll_phy_enable_pull_override(&idle);
         usb_serial_jtag_ll_phy_disable_pull_override();
         s_reattachLow = false;
     }
@@ -189,6 +199,7 @@ void setLightSleepWindow(bool on, uint32_t maxWaitMs) {
     s_lsMaxMs = maxWaitMs;
 }
 void ignoreUsbFor(uint32_t ms) { s_ignoreUsbUntil = millis() + ms; }
+void usbReattachNow() { usbReattachStart(); }
 
 static bool panelOffWindow() { return s_lsWindow && s_lsMaxMs >= kPanelOffWaitMs; }
 

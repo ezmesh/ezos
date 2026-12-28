@@ -142,6 +142,11 @@ uint32_t kbScanPeriodMs();
 // the CPU sleeps, so keep this short.
 void ignoreUsbFor(uint32_t ms);
 
+// Test hook: make the USB host see an unplug and replug now (the D+ pulse
+// loop_pacer otherwise sends by itself after light sleep cost the host
+// its link). The pulse runs over the next loop passes.
+void usbReattachNow();
+
 // Test-only switch (ez.bench.loop_pacing). Pacing is on by default; off
 // restores the old spin-loop so before/after can be measured on one build.
 void setEnabled(bool on);

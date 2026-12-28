@@ -560,13 +560,25 @@ LUA_FUNCTION(l_bench_micros) {
     return 1;
 }
 
+// @lua ez.bench.usb_reattach()
+// @brief Make the USB host see the device unplug and replug
+// @description Test hook for the recovery loop_pacer runs by itself when
+// light sleep made the host give up on the serial port: D+ is pulled low
+// for 100 ms, then released. The serial port disappears on the host for a
+// moment and comes back; the call returns before that happens.
+// @end
+LUA_FUNCTION(l_bench_usb_reattach) {
+    loop_pacer::usbReattachNow();
+    return 0;
+}
+
 // @lua ez.bench.light_sleep_ignore_usb(ms)
 // @brief Treat USB as disconnected for ms milliseconds (test-only)
 // @description Lets the light-sleep path run while the remote tool is
 // attached. The USB link stops while the CPU sleeps and the host may give
-// up on the port, so keep it short. When the time is over (or after a call
-// with 0) the firmware pulls D+ low for 100 ms, which makes the host
-// enumerate the device again; the serial port disappears for a moment.
+// up on the port, so keep it short. If the host is gone when the time is
+// over (or after a call with 0), the firmware pulls D+ low for 100 ms,
+// which makes the host enumerate the device again.
 // @param ms  Duration, capped at 30000
 // @end
 LUA_FUNCTION(l_bench_light_sleep_ignore_usb) {
@@ -602,6 +614,7 @@ LUA_FUNCTION(l_bench_pm_dump) {
 static const luaL_Reg bench_funcs[] = {
     {"pm_dump",      l_bench_pm_dump},
     {"light_sleep_ignore_usb", l_bench_light_sleep_ignore_usb},
+    {"usb_reattach",           l_bench_usb_reattach},
     {"micros",       l_bench_micros},
     {"loop_stats",   l_bench_loop_stats},
     {"loop_pacing",  l_bench_loop_pacing},

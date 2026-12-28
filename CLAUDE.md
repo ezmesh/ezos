@@ -918,8 +918,12 @@ while the device runs normally. `loop_pacer` recovers by pulling D+ low
 for 100 ms (`usbReattachStart()`), which the host sees as a replug: when
 the override ends after a sleep, once 4 s after boot if no host was seen,
 and up to 3 times (2 minutes apart) while the battery charges with no
-host in sight. `loop_stats().usb_reattach` counts the pulses. After a
-measurement with the override the serial port disappears for a moment.
+host in sight. `loop_stats().usb_reattach` counts the pulses. The pulse
+ends by writing the pull bits back to their reset values (D+ pull-up)
+before the override is switched off; without that the host never sees
+the device return. `ez.bench.usb_reattach()` forces a pulse for tests:
+on Linux the port is gone for about 0.7 s and comes back without a
+reset.
 
 Touch controller: the GT911 is read only when its INT line fired (edge
 interrupt on `TOUCH_INT`, which also ends the loop's wait), while a
@@ -2733,8 +2737,11 @@ answered over the mesh makes that target skip the LAN for
 `MESH_STICKY_MS` (5 min); a WiFi reconnect clears the memory.
 `predict(target)` / `last_path(id)` for UI hints. Peers must answer a
 repeated payload without running it twice (the home node's admin
-`ReplyCache`). The poll timer (100 ms) runs only while a socket is open
-or a request waits. Users: `services.home_node` (service `home_admin`,
+`ReplyCache`). The poll timer runs every 100 ms while a request waits or
+something was sent in the last 5 s, and once a second (on the aligned
+timer grid) while only the socket is open: the socket stays open after
+the first request, and a 100 ms timer that never stopped kept the loop
+at 12 passes a second with the panel off. Users: `services.home_node` (service `home_admin`,
 port 5002, type 0xE2; callbacks get `via` as third argument,
 `node.last_via`, `home_node.last_via`) and through it
 `services.home_feeds` (`last_via`). Host tests: `tools/tests/dual_req.lua`,

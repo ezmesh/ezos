@@ -108,6 +108,7 @@ void setScaling(bool on) { g_scaling = on; }
 bool scaling() { return g_scaling; }
 void setLightSleepWindow(bool, uint32_t) {}
 void ignoreUsbFor(uint32_t) {}
+void usbReattachNow() {}
 void setEnabled(bool on) { g_enabled = on; }
 bool enabled() { return g_enabled; }
 void noteSkip(Skip why) { if (why == Skip::Bus) g_stats.skip_bus++; else g_stats.skip_timer++; }
