@@ -300,12 +300,22 @@ static void sleepWait(uint32_t ms, int64_t startUs) {
     esp_pm_lock_acquire(s_noSleepLock);
     if (restTbPoll) keyboard->resumeTrackballPoll();
     const int64_t wokeUs = esp_timer_get_time();
-    s_armed = false;
-    Touch::setLevelArmed(false);
     for (size_t i = 0; i < n; i++) {
         gpio_wakeup_disable(gpio_num_t(pins[i].pin));
         gpio_set_intr_type(gpio_num_t(pins[i].pin), pins[i].restore);
         if (pins[i].restore != GPIO_INTR_DISABLE) gpio_intr_enable(gpio_num_t(pins[i].pin));
+    }
+    // Order matters. The self-disabling handlers must stay in that mode
+    // until every pin is back on its edge type: a level interrupt whose
+    // handler no longer switches it off would fire without end. A handler
+    // that ran in between has switched its (edge) interrupt off, so the
+    // kept pins are enabled once more after leaving the mode.
+    s_armed = false;
+    Touch::setLevelArmed(false);
+    for (size_t i = 0; i < n; i++) {
+        if (pins[i].keepIrq && pins[i].restore != GPIO_INTR_DISABLE) {
+            gpio_intr_enable(gpio_num_t(pins[i].pin));
+        }
     }
     if (radio) radio->recheckIrqPin();
     if (s_stats.light_sleeps != sleepsBefore) {

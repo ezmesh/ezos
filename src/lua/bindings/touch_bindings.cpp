@@ -128,6 +128,9 @@ void update() {
         // Completes a wake once the controller has settled; no I2C
         // traffic while it sleeps.
         touch->service();
+        // A sleep request that arrived while the wake was still settling
+        // could not be carried out then; do it now that the wake is done.
+        if (!touch->asleep()) applySleep();
         return;
     }
     const uint32_t now = millis();
