@@ -421,15 +421,38 @@ local function power_blocks_sync()
     return not power.gps_sync_allowed()
 end
 
+-- True when NTP set the system clock recently enough that a GPS time fix
+-- adds nothing: synced this boot, at most NTP_FRESH_MS ago, and the clock
+-- reads a plausible year. The receiver draws 35-40 mA while it searches,
+-- and indoors a boot-time sync searches for the full five minutes.
+local NTP_FRESH_MS = 2 * 3600 * 1000
+local function clock_set_by_ntp()
+    local n = ez.ntp
+    if not (n and n.is_synced and n.is_synced()) then return false end
+    local at = n.last_sync_ms and n.last_sync_ms()
+    if not at or ez.system.millis() - at > NTP_FRESH_MS then return false end
+    local t = ez.system.get_time and ez.system.get_time()
+    return t ~= nil and (t.year or 0) >= 2024
+end
+gps._clock_set_by_ntp = clock_set_by_ntp
+
 local function try_sync_once(max_wait_ms)
     if power_blocks_sync() then return false end
     if not gps.is_enabled() then return false end
+    if clock_set_by_ntp() then return true end
     -- Duty cycle: hold the receiver for this attempt only.
     gps.acquire("clock", { kind = "background", timeout_ms = max_wait_ms })
     local ok = false
     local started = ez.system.millis()
     while ez.system.millis() - started < max_wait_ms do
-        if power_blocks_sync() then return false end
+        if power_blocks_sync() then gps.release("clock") return false end
+        -- NTP got there first (WiFi connects a few seconds into boot):
+        -- drop the claim now instead of searching for satellites.
+        if clock_set_by_ntp() then
+            ez.log("[gps] clock set by NTP, GPS time sync skipped")
+            ok = true
+            break
+        end
         if gps.is_enabled() then
             -- Time doesn't need a position fix — the module emits a valid
             -- UTC in GPRMC/GPZDA as soon as it's decoded the time-of-week

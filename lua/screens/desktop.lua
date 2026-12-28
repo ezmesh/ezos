@@ -795,7 +795,19 @@ end
 -- the CPU from light sleep and run a main-loop pass for nothing. The
 -- wallpaper node's draw() starts it again; a wake always requests a frame
 -- (screen.notify_input() sets dirty).
+--
+-- The animation also pauses after ANIM_IDLE_MS without input, before the
+-- dim step. A moving wallpaper costs about 30 mA of processor time (7.5
+-- full frames a second) against about 5 mA for a still screen, and nobody
+-- is looking after half a minute. The last frame stays on screen; the
+-- next key, trackball step or touch starts it again where the clock is
+-- now (the drift is derived from millis(), so there is no jump back).
+-- Frames drawn for other reasons while paused (clock, status poll) still
+-- render the field at the current time, they just do not restart the
+-- timer.
+local ANIM_IDLE_MS = 25000
 local anim_parked = false
+local anim_idle_paused = false
 
 local function stop_anim()
     if anim_timer then
@@ -803,27 +815,47 @@ local function stop_anim()
         anim_timer = nil
     end
     anim_parked = false
+    anim_idle_paused = false
 end
+
+local run_anim_timer
 
 local function anim_tick()
     local sm = require("ezui.screen")
     local top = sm.peek and sm.peek()
     if not (top and top._def == Desktop) then return end
-    if sm.idle_stage == 0 then
-        sm.invalidate()
-    else
+    if sm.idle_stage ~= 0 then
         stop_anim()
         anim_parked = true
+    elseif ez.system.millis() - (sm.last_input_time or 0) >= ANIM_IDLE_MS then
+        stop_anim()
+        anim_idle_paused = true
+        -- Resume on the first input. The hook is one-shot and checks the
+        -- flag, so a Desktop that was left or re-entered meanwhile (which
+        -- clears the flag in stop_anim) is not touched.
+        sm.once_on_input(function()
+            if not anim_idle_paused then return end
+            anim_idle_paused = false
+            local t = sm.peek and sm.peek()
+            if anim_on and t and t._def == Desktop then
+                run_anim_timer()
+                sm.invalidate()
+            end
+        end)
+    else
+        sm.invalidate()
     end
 end
 
-local function run_anim_timer()
+run_anim_timer = function()
     anim_parked = false
+    anim_idle_paused = false
     anim_timer = ez.system.set_interval(anim_ms(), anim_tick)
 end
 
 -- Called from the wallpaper draw: restart a parked timer once the ladder
--- is back at stage 0.
+-- is back at stage 0. A wake from dim / screensaver / panel-off is an
+-- input, so the idle pause has ended by then as well.
 resume_anim = function()
     if anim_parked and require("ezui.screen").idle_stage == 0 then
         run_anim_timer()
@@ -852,6 +884,9 @@ end)
 ez.bus.subscribe("power/mode_changed", function()
     if anim_timer then start_anim() end
 end)
+
+-- Test hook: true while the wallpaper animation is paused for lack of input.
+function Desktop._anim_idle_paused() return anim_idle_paused end
 
 function Desktop:on_leave() stop_refresh(); stop_anim() end
 function Desktop:on_exit() stop_refresh(); stop_anim() end

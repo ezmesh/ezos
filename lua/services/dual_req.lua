@@ -64,6 +64,14 @@ local function wifi_up()
     return ez.wifi and ez.wifi.is_connected() and ez.net ~= nil and true or false
 end
 
+-- A LAN request is on its way: keep the WiFi modem out of its doze for
+-- the time an answer may take (services.wifi_power, modem sleep), so the
+-- reply is not held back until the access point's next beacon.
+local function lan_active()
+    local wp = package.loaded["services.wifi_power"]
+    if wp and wp.hold then wp.hold(5000) end
+end
+
 local function ensure_udp()
     if udp or not wifi_up() then return udp end
     udp = ez.net.udp_open(0)
@@ -100,6 +108,7 @@ function M.udp_send(name, ip, data)
     local spec = services[name]
     if not (spec and spec.port and ensure_udp()) then return false end
     schedule()  -- replies arrive through poll()
+    lan_active()
     return ez.net.udp_send(udp, ip, spec.port, data) ~= nil
 end
 
@@ -171,6 +180,7 @@ local function send_lan(r)
     if not ensure_udp() then return false end
     local spec = services[r.svc]
     local sent = false
+    lan_active()
     for _, ip in ipairs(r.ips) do
         if ez.net.udp_send(udp, ip, spec.port, r.payload) ~= nil then sent = true end
     end

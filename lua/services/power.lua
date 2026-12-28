@@ -515,11 +515,13 @@ function power.start()
 
     local set_timer = ez and ez.system and ez.system.set_timer
     if not set_timer then return end
+    -- Aligned (third argument): the poll shares its wake from light sleep
+    -- with the other slow timers.
     local function tick()
         power.evaluate()
-        set_timer(POLL_MS, tick)
+        set_timer(POLL_MS, tick, true)
     end
-    set_timer(POLL_MS, tick)
+    set_timer(POLL_MS, tick, true)
 end
 
 

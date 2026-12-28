@@ -96,10 +96,13 @@ function M.init()
     -- 250 ms while a countdown runs (sub-second finish), otherwise once a
     -- second, which is enough for minute alarms and saves loop wakes.
     local function schedule()
-        ez.system.set_timer(#timers > 0 and 250 or 1000, function()
+        -- The 1 s tick is aligned to the whole-second timer grid (third
+        -- argument) so it shares its wake with the other slow timers.
+        local fast = #timers > 0
+        ez.system.set_timer(fast and 250 or 1000, function()
             M.tick()
             schedule()
-        end)
+        end, not fast)
     end
     schedule()
     started = true

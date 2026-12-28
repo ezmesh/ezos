@@ -10,9 +10,14 @@
 -- messages. Every 10 minutes a beam sweeps once around the screen so each
 -- pixel is lit at least once, which counters burn-in on a static layout.
 --
--- Redraw rate: ~2 fps while nothing moves, ~15 fps while a packet or the
--- sweep animates. screen.update() asks wants_frame() each tick and only
--- then marks the screen dirty, so the idle saver costs two frames a second.
+-- Redraw rate: 2 fps while nothing moves, 5 fps while a packet hops
+-- inward, 15 fps during the burn-in sweep (5 s every 10 minutes; its beam
+-- has to pass over every pixel). screen.update() asks wants_frame() each
+-- tick and only then marks the screen dirty, so the idle saver costs two
+-- frames a second. Frames are drawn at the idle CPU clock (see
+-- screen.render). In the frugal and survival power tiers received
+-- packets are not animated at all: on a busy mesh the animation would
+-- otherwise run most of the time.
 -- Any key or touch dismisses it (screen.notify_input() calls stop()).
 
 local theme = require("ezui.theme")
@@ -32,7 +37,8 @@ local MAX_NODES = 12
 local STALE_S = 6 * 3600          -- not heard for this long = stale
 local DATA_REFRESH_MS = 10000     -- node list / unread poll period
 local IDLE_FRAME_MS = 500
-local ANIM_FRAME_MS = 66
+local PACKET_FRAME_MS = 200       -- packet hop / arrival flash
+local SWEEP_FRAME_MS = 66         -- burn-in sweep
 local SEGMENT_MS = 900            -- packet hop duration per segment
 local FLASH_MS = 400
 local SWEEP_EVERY_MS = 10 * 60 * 1000
@@ -178,6 +184,9 @@ end
 -- unknown hashes get a stable angle from the byte value.
 local function on_packet(_, p)
     if not active or packet or type(p) ~= "table" then return end
+    -- Low battery: keep the saver at its idle frame rate.
+    local power = package.loaded["services.power"]
+    if power and power.current_mode and power.current_mode() ~= "normal" then return end
     local path = type(p.path) == "string" and p.path or ""
     local size = tonumber(p.path_hash_size) or 1
     if size < 1 then size = 1 end
@@ -454,8 +463,13 @@ function M.draw(d)
     draw_footer(d, dim)
     draw_sweep(d, now)
 
-    local animating = packet or sweep_start or now < flash_until
-    next_due = now + (animating and ANIM_FRAME_MS or IDLE_FRAME_MS)
+    local frame_ms = IDLE_FRAME_MS
+    if sweep_start then
+        frame_ms = SWEEP_FRAME_MS
+    elseif packet or now < flash_until then
+        frame_ms = PACKET_FRAME_MS
+    end
+    next_due = now + frame_ms
 end
 
 return M

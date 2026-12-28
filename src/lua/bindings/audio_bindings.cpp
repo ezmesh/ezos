@@ -91,6 +91,10 @@ static esp_err_t i2sWrite(const void* buf, size_t len, size_t* written, TickType
     return err;
 }
 
+// For the loop pacer: an enabled channel blocks light sleep, so the long
+// sleep waits are pointless while this is true.
+bool audioOutputActive() { return s_i2sEnabled; }
+
 // Disable the channel once it has been idle for kI2sIdleMs. Returns true
 // when the channel is (now) disabled.
 static bool i2sIdleOff() {

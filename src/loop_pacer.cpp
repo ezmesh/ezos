@@ -11,10 +11,19 @@
 #include "config.h"
 #include "hardware/radio.h"
 #include "hardware/keyboard.h"
+#include "hardware/touch.h"
+#include "hardware/ble_link.h"
+#include "audio/mic.h"
+#include "hal/usb_serial_jtag_ll.h"
 #include "util/log.h"
 
 extern Radio* radio;
 extern Keyboard* keyboard;
+// audio_bindings.cpp: true while the I2S output channel is enabled (it
+// holds a power-management lock that blocks light sleep).
+extern bool audioOutputActive();
+// system_bindings.cpp: voltage-trend estimate of "external power present".
+extern bool systemIsCharging();
 
 namespace loop_pacer {
 
@@ -60,6 +69,9 @@ static volatile bool s_lsWindow = false;
 static volatile uint32_t s_lsMaxMs = kSleepMaxMs;
 static uint32_t s_ignoreUsbUntil = 0;
 static volatile uint32_t s_usbSeenMs = 0;
+// A host was really seen (SOF or received byte), as opposed to the grace
+// period after boot in which s_usbSeenMs is still 0.
+static volatile bool s_usbEverSeen = false;
 static constexpr uint32_t kUsbHoldMs = 3000;
 
 // NO_LIGHT_SLEEP lock. Held at all times except while the loop task is
@@ -67,28 +79,132 @@ static constexpr uint32_t kUsbHoldMs = 3000;
 // happens when the wake pins are armed (and the trackball ISRs parked).
 static esp_pm_lock_handle_t s_noSleepLock = nullptr;
 
+// True while the wake pins are armed (sleepWait). The radio and touch
+// interrupts stay enabled then, level-triggered, and their handlers switch
+// the interrupt off after the first hit.
+static volatile bool s_armed = false;
+
+// Whether the last sleep waits really slept. Some other driver can hold a
+// power-management lock (audio output, Bluetooth, an I2C transfer in
+// another task); the chip then stays awake for the whole wait. The long
+// wait caps only make sense while sleep works, so wait() falls back to
+// the short ones after kNoSleepLimit waits without a single sleep.
+static uint8_t s_noSleepWaits = 0;
+static constexpr uint8_t kNoSleepLimit = 2;
+
+// USB host link recovery.
+//
+// Light sleep stops the USB-Serial-JTAG peripheral. Normally that never
+// happens with a host attached (see lightSleepAllowed), but when it does
+// (the bench override, or a host plugged in while the device sleeps and
+// misses its enumeration), the host gives up on the port: it stops
+// sending SOFs and does not try again until it sees the device
+// disconnect. The firmware then sees no host, keeps sleeping, and the
+// port stays dead even across a restart, because a software reset does
+// not release the D+ pull-up. usbReattach() pulls D+ low for
+// kReattachLowMs, which the host sees as an unplug and replug, and the
+// loop then stays awake for kReattachListenMs so the new enumeration
+// succeeds and its SOFs are seen.
+//
+// A pulse is harmless without a host. It is still rationed (s_reattachLeft,
+// refilled whenever a host is seen) so a device on a charger or on a
+// sleeping computer's port is not toggling its pull-up forever.
+static constexpr uint32_t kReattachLowMs = 100;
+static constexpr uint32_t kReattachListenMs = 1500;
+static constexpr uint32_t kReattachEveryMs = 120000;
+static constexpr uint32_t kReattachBootMs = 4000;
+static constexpr uint8_t kReattachBudget = 3;
+static uint8_t s_reattachLeft = kReattachBudget;
+static uint32_t s_reattachAt = 0;        // millis() of the last pulse start
+static bool s_reattachLow = false;       // D+ is being held low right now
+static bool s_reattachBootDone = false;
+static bool s_sleptSinceUsb = false;     // slept since a host was last seen
+static bool s_overrideWasOn = false;
+
+static void usbReattachStart() {
+    usb_serial_jtag_pull_override_vals_t pull = {};
+    pull.dp_pu = false;
+    pull.dm_pu = false;
+    pull.dp_pd = true;
+    pull.dm_pd = true;
+    usb_serial_jtag_ll_phy_enable_pull_override(&pull);
+    s_reattachLow = true;
+    s_reattachAt = millis();
+    if (s_reattachLeft > 0) s_reattachLeft--;
+    s_stats.usb_reattach++;
+}
+
+// Called on every wait(). Ends a pulse in progress and decides whether a
+// new one is due. Returns true while the loop must stay awake for it.
+static bool usbReattachService(bool hostSeenRecently, bool usbOverride) {
+    const uint32_t now = millis();
+    if (s_reattachLow) {
+        if (now - s_reattachAt < kReattachLowMs) return true;
+        usb_serial_jtag_ll_phy_disable_pull_override();
+        s_reattachLow = false;
+    }
+    if (hostSeenRecently) {
+        s_reattachLeft = kReattachBudget;
+        s_sleptSinceUsb = false;
+        s_reattachBootDone = true;
+        s_overrideWasOn = usbOverride;
+        return false;
+    }
+    // Listening for the host after a pulse.
+    if (s_reattachAt != 0 && now - s_reattachAt < kReattachLowMs + kReattachListenMs) {
+        return true;
+    }
+    if (usbOverride) { s_overrideWasOn = true; return false; }
+    bool due = false;
+    if (s_overrideWasOn) {
+        // The bench override just ended: the host was attached the whole
+        // time and has very likely dropped the port.
+        s_overrideWasOn = false;
+        s_reattachLeft = kReattachBudget;
+        due = s_sleptSinceUsb;
+    } else if (!s_reattachBootDone && now >= kReattachBootMs) {
+        // No host seen since boot. After a software restart a host whose
+        // port gave up earlier is still waiting for a disconnect.
+        s_reattachBootDone = true;
+        due = true;
+    } else if (s_reattachLeft > 0 && systemIsCharging()
+            && (s_reattachAt == 0 || now - s_reattachAt >= kReattachEveryMs)
+            && now >= kReattachBootMs) {
+        // On external power with no host in sight: a charger, or a host
+        // port that gave up.
+        due = true;
+    }
+    if (!due) return false;
+    usbReattachStart();
+    return true;
+}
+
 void setLightSleepWindow(bool on, uint32_t maxWaitMs) {
     s_lsWindow = on;
     if (maxWaitMs < kMaxWaitMs) maxWaitMs = kMaxWaitMs;
-    if (maxWaitMs > 100) maxWaitMs = 100;
+    if (maxWaitMs > kPanelOffWaitMs) maxWaitMs = kPanelOffWaitMs;
     s_lsMaxMs = maxWaitMs;
 }
 void ignoreUsbFor(uint32_t ms) { s_ignoreUsbUntil = millis() + ms; }
-uint32_t maxWaitMs() { return s_lsWindow ? s_lsMaxMs : kMaxWaitMs; }
 
-static bool lightSleepAllowed(uint32_t ms) {
-    if (!s_lsWindow || !s_noSleepLock || ms < kSleepMinMs) return false;
-    bool usbOverride = int32_t(s_ignoreUsbUntil - millis()) > 0;
-    // HWCDC::isPlugged() (IDF SOF monitor) sees a host whether or not a
-    // port is open; isConnected() goes false when the remote tool closes
-    // the port. A short
-    // wake from light sleep can miss the SOFs of a host that is still
-    // attached, so a host counts as present for kUsbHoldMs after the last
-    // SOF or received byte; otherwise one sleep with a host attached
-    // (bench override, or a host plugged in while asleep) could keep the
-    // link down for good.
-    if (HWCDC::isPlugged()) s_usbSeenMs = millis();
-    if (!usbOverride && millis() - s_usbSeenMs < kUsbHoldMs) {
+static bool panelOffWindow() { return s_lsWindow && s_lsMaxMs >= kPanelOffWaitMs; }
+
+uint32_t kbScanPeriodMs() {
+    if (!s_lsWindow) return kMaxWaitMs;
+    return panelOffWindow() ? kKbScanPanelOffMs : kSleepMaxMs;
+}
+
+// HWCDC::isPlugged() (IDF SOF monitor) sees a host whether or not a port
+// is open; isConnected() goes false when the remote tool closes the port.
+// A short wake from light sleep can miss the SOFs of a host that is still
+// attached, so a host counts as present for kUsbHoldMs after the last SOF
+// or received byte; otherwise one sleep with a host attached (bench
+// override, or a host plugged in while asleep) could keep the link down.
+// The first kUsbHoldMs after boot count as "host present" as well, so
+// nothing sleeps before the SOF monitor had a chance to see one.
+static bool lightSleepAllowed(bool usbOverride, bool hostSeen, bool usbBusy) {
+    if (!s_lsWindow || !s_noSleepLock) return false;
+    if (usbBusy || (!usbOverride && hostSeen)) {
         s_stats.ls_usb++;
         return false;
     }
@@ -97,7 +213,7 @@ static bool lightSleepAllowed(uint32_t ms) {
     // (see sleepWait), so a sleep could only last a fraction of a
     // millisecond. Measured: 23 000 sleep entries a second, 0 % asleep.
     // Staying awake costs less than that and keeps the sampling steady.
-    if (s_lsMaxMs < kPanelOffWaitMs && keyboard
+    if (!panelOffWindow() && keyboard
             && keyboard->getTrackballMode() == TrackballMode::POLLING) {
         s_stats.ls_tbpoll++;
         return false;
@@ -106,7 +222,10 @@ static bool lightSleepAllowed(uint32_t ms) {
     return true;
 }
 
-struct WakePin { int pin; int idleLevel; gpio_int_type_t restore; };
+// keepIrq: the pin's interrupt stays enabled while armed (level-triggered
+// by gpio_wakeup_enable) because its handler switches it off after the
+// first hit; see radioIrqFromIsr() and Touch::setLevelArmed().
+struct WakePin { int pin; int idleLevel; gpio_int_type_t restore; bool keepIrq; };
 
 // Wait up to `ms` with auto light sleep allowed. The wake pins are armed
 // for GPIO wakeup first; GPIO wakeup is level-triggered, so each pin wakes
@@ -118,22 +237,34 @@ struct WakePin { int pin; int idleLevel; gpio_int_type_t restore; };
 // clears the interrupt type, so the edge interrupts are restored afterwards.
 // A GPIO wake ends the wait early (see onSleepExit), so trackball motion
 // and touches are handled at once instead of at the next timed pass.
+//
+// The radio and touch pins keep their interrupt enabled while armed. The
+// chip is not asleep for the whole wait (the keyboard scan task runs, some
+// driver may hold a lock), and a pin that fires while it is awake would
+// otherwise go unnoticed until the wait ends, which can now be a second
+// away. Their handlers disable the level interrupt after one hit.
 static void sleepWait(uint32_t ms, int64_t startUs) {
     const bool tbIrq = keyboard
         && keyboard->getTrackballMode() == TrackballMode::INTERRUPT_DRIVEN;
     const gpio_int_type_t tbRestore = tbIrq ? GPIO_INTR_NEGEDGE : GPIO_INTR_DISABLE;
-    WakePin pins[] = {
-        { LORA_IRQ, 0, GPIO_INTR_POSEDGE },
-        { TOUCH_INT, 0, GPIO_INTR_DISABLE },   // GT911 INT idles low, pulses high
+    // The touch INT line is a wake source only while the controller is
+    // awake: asleep (panel off) the host drives the line low itself.
+    const bool touchOn = touch && touch->ready() && !touch->asleep();
+    const int touchIdle = touchOn ? touch->intIdleLevel() : 0;
+    WakePin pins[7] = {
+        { LORA_IRQ, 0, GPIO_INTR_POSEDGE, true },
         // The trackball direction lines toggle on every step and can rest
         // at either level, so they wake on any change from their level now.
-        { TRACKBALL_UP, -1, tbRestore },
-        { TRACKBALL_DOWN, -1, tbRestore },
-        { TRACKBALL_LEFT, -1, tbRestore },
-        { TRACKBALL_RIGHT, -1, tbRestore },
-        { TRACKBALL_CLICK, 1, GPIO_INTR_DISABLE },
+        { TRACKBALL_UP, -1, tbRestore, false },
+        { TRACKBALL_DOWN, -1, tbRestore, false },
+        { TRACKBALL_LEFT, -1, tbRestore, false },
+        { TRACKBALL_RIGHT, -1, tbRestore, false },
+        { TRACKBALL_CLICK, 1, GPIO_INTR_DISABLE, false },
+        // GT911 INT: pulses away from its idle level for every sample.
+        { TOUCH_INT, touchIdle,
+          touchIdle ? GPIO_INTR_NEGEDGE : GPIO_INTR_POSEDGE, true },
     };
-    const size_t n = sizeof(pins) / sizeof(pins[0]);
+    const size_t n = touchOn ? 7 : 6;
     for (size_t i = 0; i < n; i++) {
         if (pins[i].idleLevel < 0) pins[i].idleLevel = digitalRead(pins[i].pin);
         if (digitalRead(pins[i].pin) != pins[i].idleLevel) {
@@ -143,11 +274,14 @@ static void sleepWait(uint32_t ms, int64_t startUs) {
             return;
         }
     }
+    s_armed = true;
+    Touch::setLevelArmed(true);
     for (size_t i = 0; i < n; i++) {
-        gpio_intr_disable(gpio_num_t(pins[i].pin));
+        if (!pins[i].keepIrq) gpio_intr_disable(gpio_num_t(pins[i].pin));
         gpio_wakeup_enable(gpio_num_t(pins[i].pin),
             pins[i].idleLevel ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
     }
+    const uint32_t sleepsBefore = s_stats.light_sleeps;
     s_stats.sleeps++;
     s_stats.asked_us += uint64_t(ms) * 1000;
     const int64_t armedUs = esp_timer_get_time();
@@ -159,19 +293,30 @@ static void sleepWait(uint32_t ms, int64_t startUs) {
     // is over. With the panel on it keeps running: polling mode is the
     // fallback for boards whose trackball needs the 1 ms sampling to feel
     // right, at the price of no light sleep.
-    const bool restTbPoll = keyboard && s_lsMaxMs >= kPanelOffWaitMs;
+    const bool restTbPoll = keyboard && panelOffWindow();
     if (restTbPoll) keyboard->pauseTrackballPoll();
     esp_pm_lock_release(s_noSleepLock);
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
     esp_pm_lock_acquire(s_noSleepLock);
     if (restTbPoll) keyboard->resumeTrackballPoll();
     const int64_t wokeUs = esp_timer_get_time();
+    s_armed = false;
+    Touch::setLevelArmed(false);
     for (size_t i = 0; i < n; i++) {
         gpio_wakeup_disable(gpio_num_t(pins[i].pin));
         gpio_set_intr_type(gpio_num_t(pins[i].pin), pins[i].restore);
         if (pins[i].restore != GPIO_INTR_DISABLE) gpio_intr_enable(gpio_num_t(pins[i].pin));
     }
     if (radio) radio->recheckIrqPin();
+    if (s_stats.light_sleeps != sleepsBefore) {
+        s_noSleepWaits = 0;
+        s_sleptSinceUsb = true;
+    } else if (wokeUs - armedUs >= int64_t(kSleepMaxMs) * 1000
+            && s_noSleepWaits < kNoSleepLimit) {
+        // A wait of 20 ms or more without one sleep: something else keeps
+        // the chip awake.
+        s_noSleepWaits++;
+    }
     s_stats.section_us[kSecArm] += uint64_t(esp_timer_get_time() - wokeUs);
 }
 
@@ -183,6 +328,9 @@ static esp_err_t onSleepExit(int64_t slept_us, void*) {
     uint32_t causes = esp_sleep_get_wakeup_causes();
     if (causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) {
         s_stats.wake_gpio++;
+        // The touch INT pulse can be over before its interrupt runs; one
+        // extra poll costs less than a missed sample.
+        if (touch) touch->noteIrq();
         if (s_loopTask) xTaskNotifyGive(s_loopTask);
     } else if (causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) {
         s_stats.wake_timer++;
@@ -216,6 +364,13 @@ void IRAM_ATTR wakeFromIsr() {
     if (woken) portYIELD_FROM_ISR();
 }
 
+void IRAM_ATTR radioIrqFromIsr() {
+    // Armed for wakeup, DIO1 is level-triggered and stays high until the
+    // loop task reads the radio's IRQ status over SPI: one hit is enough.
+    if (s_armed) gpio_intr_disable(gpio_num_t(LORA_IRQ));
+    wakeFromIsr();
+}
+
 bool takeWork() {
     bool w = s_work;
     s_work = false;
@@ -224,6 +379,7 @@ bool takeWork() {
 
 static void onSerialRx(void*, esp_event_base_t, int32_t, void*) {
     s_usbSeenMs = millis();
+    s_usbEverSeen = true;
     wake();
 }
 
@@ -266,14 +422,40 @@ void wake() {
 
 void wait(uint32_t ms) {
     if (ms == 0 || !s_enabled || !s_loopTask) return;
-    const uint32_t cap = s_lsWindow ? s_lsMaxMs : kMaxWaitMs;
-    if (ms > cap) ms = cap;
     // Bytes that arrived during the pass already sent a notification;
     // checking here as well covers data queued before begin().
     if (Serial.available() > 0) return;
     if (s_scaling && int32_t(millis() - s_boostUntil) >= 0) setLow(true);
     const int64_t startUs = esp_timer_get_time();
-    if (lightSleepAllowed(ms)) {
+    if (HWCDC::isPlugged()) {
+        s_usbSeenMs = millis();
+        s_usbEverSeen = true;
+    }
+    const bool usbOverride = int32_t(s_ignoreUsbUntil - millis()) > 0;
+    const bool hostSeen = millis() - s_usbSeenMs < kUsbHoldMs;
+    const bool usbBusy = usbReattachService(hostSeen && s_usbEverSeen, usbOverride);
+    const bool canSleep = lightSleepAllowed(usbOverride, hostSeen, usbBusy);
+    // How long one wait may last.
+    //  - Outside a window: kMaxWaitMs, the poll period of everything that
+    //    has no wake source of its own (WiFi remote, UDP, GPS, Bluetooth).
+    //  - Inside a window while the chip really sleeps: the window's cap.
+    //    Everything that needs the loop then wakes it (radio and touch
+    //    interrupts, the keyboard scan task, timers, GPIO wakeup).
+    //  - Inside a window without sleep (USB host, WiFi on, a driver
+    //    holding a lock): the caps used before the long waits existed.
+    uint32_t cap = kMaxWaitMs;
+    if (s_lsWindow) {
+        const bool lockHeld = ble_link::enabled() || audioOutputActive()
+            || ezos::mic::is_recording() || s_noSleepWaits >= kNoSleepLimit;
+        if (canSleep && !lockHeld) {
+            cap = s_lsMaxMs;
+        } else {
+            cap = panelOffWindow() ? kAwakeIdleWaitMs : kSleepMaxMs;
+            if (canSleep) s_stats.ls_lock++;
+        }
+    }
+    if (ms > cap) ms = cap;
+    if (canSleep && ms >= kSleepMinMs) {
         sleepWait(ms, startUs);
         return;
     }

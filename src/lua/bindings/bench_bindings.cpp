@@ -473,7 +473,7 @@ static uint32_t idleRunTime(int core) {
 // under an hour.
 // @param reset  true to reset the counters after reading
 // @return { window_ms, passes, passes_per_s, waits, busy_ms, waited_ms,
-//   lua_passes, sleeps, light_sleeps, slept_pct, ls_block_usb/wifi/radio/pin/tbpoll, ls_last_pin, wake_timer/gpio/other, sleep_asked_ms, scaling, low_clock_pct, clock_switches, pm_errors, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing,
+//   lua_passes, sleeps, light_sleeps, slept_pct, ls_block_usb/wifi/radio/pin/tbpoll, ls_block_lock (sleep waits kept short because a driver blocks sleep), usb_reattach (D+ re-attach pulses), ls_last_pin, wake_timer/gpio/other, sleep_asked_ms, scaling, low_clock_pct, clock_switches, pm_errors, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing,
 //   sections = { remote, gps, touch, runtime, net, keys, lua, arm, kb_scan } (busy ms per part of loop(); arm and kb_scan run outside busy_ms) }
 // @end
 LUA_FUNCTION(l_bench_loop_stats) {
@@ -513,6 +513,8 @@ LUA_FUNCTION(l_bench_loop_stats) {
     lua_pushinteger(L, st.ls_radio); lua_setfield(L, -2, "ls_block_radio");
     lua_pushinteger(L, st.ls_pin); lua_setfield(L, -2, "ls_block_pin");
     lua_pushinteger(L, st.ls_tbpoll); lua_setfield(L, -2, "ls_block_tbpoll");
+    lua_pushinteger(L, st.ls_lock); lua_setfield(L, -2, "ls_block_lock");
+    lua_pushinteger(L, st.usb_reattach); lua_setfield(L, -2, "usb_reattach");
     lua_pushinteger(L, st.ls_last_pin); lua_setfield(L, -2, "ls_last_pin");
     lua_pushinteger(L, st.wake_timer); lua_setfield(L, -2, "wake_timer");
     lua_pushinteger(L, st.wake_gpio); lua_setfield(L, -2, "wake_gpio");
@@ -561,7 +563,10 @@ LUA_FUNCTION(l_bench_micros) {
 // @lua ez.bench.light_sleep_ignore_usb(ms)
 // @brief Treat USB as disconnected for ms milliseconds (test-only)
 // @description Lets the light-sleep path run while the remote tool is
-// attached. The USB link stops while the CPU sleeps, so keep it short.
+// attached. The USB link stops while the CPU sleeps and the host may give
+// up on the port, so keep it short. When the time is over (or after a call
+// with 0) the firmware pulls D+ low for 100 ms, which makes the host
+// enumerate the device again; the serial port disappears for a moment.
 // @param ms  Duration, capped at 30000
 // @end
 LUA_FUNCTION(l_bench_light_sleep_ignore_usb) {

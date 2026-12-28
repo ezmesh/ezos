@@ -413,7 +413,7 @@ void loop() {
         loop_pacer::begin();
         // DIO1 (RX done / TX done) ends the loop wait and runs Lua, which
         // polls the mesh at once (ez.mesh.has_pending()).
-        Radio::setIrqHook(loop_pacer::wakeFromIsr);
+        Radio::setIrqHook(loop_pacer::radioIrqFromIsr);
     }
     const int64_t passStartUs = esp_timer_get_time();
 
@@ -439,9 +439,9 @@ void loop() {
     }
     lap(loop_pacer::kSecGps);
 
-    // Poll the touch controller and dispatch touch/down, touch/move,
-    // touch/up bus events. Cheap when nothing is pressed (one I2C
-    // status read).
+    // Read the touch controller when its INT line fired (or at the slow
+    // safety rate) and dispatch touch/down, touch/move, touch/up bus
+    // events.
     touch_bindings::update();
     lap(loop_pacer::kSecTouch);
 

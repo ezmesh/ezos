@@ -22,6 +22,11 @@ struct TimerEntry {
 // Simple timer pool (limited number of active timers)
 // Boot services plus foreground screens need more than 16 concurrent timers.
 static constexpr int MAX_TIMERS = 32;
+
+// Repeating timers with an interval of at least kAlignMinMs fire on a
+// common kAlignGridMs grid of millis() (see firstIntervalTrigger()).
+static constexpr uint32_t kAlignMinMs = 1000;
+static constexpr uint32_t kAlignGridMs = 1000;
 static TimerEntry timers[MAX_TIMERS];
 static uint32_t nextTimerId = 1;
 
@@ -51,14 +56,40 @@ static constexpr int MAX_DEFERRED = 16;
 static int deferredCoroutines[MAX_DEFERRED];
 static int deferredCount = 0;
 
-// @lua ez.system.set_timer(ms, callback) -> integer
+// Trigger time `ms` from now, moved up to the next whole second of
+// millis(). Slow service timers (log flush, clock, SOS tick, mesh request
+// sweep, battery poll...) then come due in the same loop pass. Each firing
+// is a wake from light sleep; unaligned, five 1 Hz timers cost five wakes
+// a second, aligned they cost one. The call comes up to 999 ms later than
+// `ms`; a repeating timer keeps its exact period after that.
+static uint32_t alignedTrigger(uint32_t now, uint32_t ms) {
+    uint32_t due = now + ms;
+    uint32_t rem = due % kAlignGridMs;
+    return rem == 0 ? due : due + (kAlignGridMs - rem);
+}
+
+// First trigger time of a repeating timer: aligned for intervals of
+// kAlignMinMs or more, exactly `ms` from now for faster ones.
+static uint32_t firstIntervalTrigger(uint32_t now, uint32_t ms) {
+    return ms >= kAlignMinMs ? alignedTrigger(now, ms) : now + ms;
+}
+
+
+// @lua ez.system.set_timer(ms, callback, aligned) -> integer
 // @brief Schedule a one-shot callback
 // @description Shares a pool of 32 active timers with set_interval; raises an error when full.
+// With `aligned` true the callback fires on the next whole second of
+// ez.system.millis() at or after `ms` from now (up to 999 ms later), the
+// same grid slow set_interval timers use. For periodic housekeeping that
+// re-arms itself with set_timer and does not care about the exact moment:
+// timers on the grid fire together and wake the processor once.
 // @param ms Delay before callback fires
 // @param callback Function to call
+// @param aligned Optional; true to fire on the whole-second grid
 // @return Timer ID for cancellation
 // @example
 // ez.system.set_timer(1000, function() print("Done!") end)
+// ez.system.set_timer(30000, poll, true)  -- housekeeping, phase does not matter
 // @end
 LUA_FUNCTION(l_system_set_timer) {
     LUA_CHECK_ARGC(L, 2);
@@ -85,7 +116,9 @@ LUA_FUNCTION(l_system_set_timer) {
     // Set up timer
     timers[slot].callbackRef = ref;
     timers[slot].interval = 0;  // One-shot
-    timers[slot].nextTrigger = millis() + ms;
+    timers[slot].nextTrigger = lua_toboolean(L, 3)
+        ? alignedTrigger(millis(), uint32_t(ms < 0 ? 0 : ms))
+        : millis() + ms;
     timers[slot].id = allocTimerId();
     timers[slot].active = true;
 
@@ -96,6 +129,10 @@ LUA_FUNCTION(l_system_set_timer) {
 // @lua ez.system.set_interval(ms, callback) -> integer
 // @brief Schedule a repeating callback
 // @description Shares a pool of 32 active timers with set_timer; raises an error when full.
+// Intervals of 1000 ms or more are phase-aligned to whole seconds of
+// ez.system.millis(), so slow timers fire together and wake the processor
+// once: the first call comes up to 999 ms later than `ms`, later calls
+// keep the exact period. Shorter intervals start exactly `ms` from now.
 // @param ms Interval between calls (minimum 10ms)
 // @param callback Function to call repeatedly
 // @return Timer ID for cancellation
@@ -131,7 +168,7 @@ LUA_FUNCTION(l_system_set_interval) {
     // Set up repeating timer
     timers[slot].callbackRef = ref;
     timers[slot].interval = ms;
-    timers[slot].nextTrigger = millis() + ms;
+    timers[slot].nextTrigger = firstIntervalTrigger(millis(), uint32_t(ms));
     timers[slot].id = allocTimerId();
     timers[slot].active = true;
 
@@ -260,8 +297,18 @@ void processLuaTimers() {
                 luaL_unref(L, LUA_REGISTRYINDEX, timers[i].callbackRef);
                 timers[i].active = false;
             } else {
-                // Interval: reschedule
-                timers[i].nextTrigger = now + timers[i].interval;
+                // Interval: reschedule. Aligned (slow) timers step from
+                // their own deadline so they keep their phase; if the loop
+                // fell more than a period behind they realign instead of
+                // firing in a burst.
+                const uint32_t iv = uint32_t(timers[i].interval);
+                if (iv >= kAlignMinMs) {
+                    uint32_t next = timers[i].nextTrigger + iv;
+                    if (int32_t(next - now) <= 0) next = firstIntervalTrigger(now, iv);
+                    timers[i].nextTrigger = next;
+                } else {
+                    timers[i].nextTrigger = now + iv;
+                }
             }
         }
     }

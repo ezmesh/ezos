@@ -518,7 +518,9 @@ local function boot_sequence()
     local function poll_tick()
         check_battery()
         check_sd()
-        ez.system.set_timer(POLL_MS, poll_tick)
+        -- Aligned to the whole-second timer grid: shares its wake from
+        -- light sleep with the other slow timers.
+        ez.system.set_timer(POLL_MS, poll_tick, true)
     end
     -- First poll at +5 s so the value isn't read mid-init while the
     -- ADC is still settling, then every POLL_MS thereafter.

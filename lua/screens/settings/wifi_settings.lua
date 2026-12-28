@@ -353,6 +353,17 @@ function WiFi:build(state)
     }))
     content[#content + 1] = ui.setting_help("Saves battery; it reconnects when needed.")
 
+    -- Modem sleep (services.wifi_power, pref wifi_modem_slp).
+    content[#content + 1] = ui.setting_row(ui.toggle("Wi-Fi power saving", wp.modem_sleep_enabled(), {
+        on_change = function(v)
+            wp.set_modem_sleep(v)
+            self:set_state({})
+        end,
+    }), { gap = 4 })
+    content[#content + 1] = ui.setting_help(
+        "Lets the Wi-Fi radio doze while nothing uses the network. " ..
+        "Turn it off if the connection becomes unreliable.")
+
     -- Forget sits below the other rows, away from the network row, so
     -- a stray Enter on the connected network does not land on it.
     if state.connected then

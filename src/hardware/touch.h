@@ -20,6 +20,17 @@
 // is ready, copies up to 5 points out and clears the buffer flag.
 // `available()` is a cheap check (single I2C transaction) so callers
 // can skip the per-frame point copy when the panel is idle.
+//
+// The INT line (TOUCH_INT) tells the caller when a poll is worth making:
+// the GT911 pulses it for every new sample, an edge interrupt latches
+// that (takeIrq()) and ends the main loop's wait. Callers still poll at a
+// slow safety rate, because an unread sample stays latched in the status
+// byte and is never lost, only read later.
+//
+// sleep() puts the controller in its sleep mode (about 3 mA less): it
+// stops scanning and does not answer on I2C until wake() pulses INT. The
+// host has to drive INT low for the whole sleep, so the line is an output
+// then and cannot report touches or wake the processor.
 
 class Touch {
 public:
@@ -50,10 +61,63 @@ public:
     // frame to gate the more expensive read().
     bool available();
 
+    // Put the controller to sleep. Returns false (and leaves it awake)
+    // when the command was not acknowledged. No-op when already asleep.
+    bool sleep();
+
+    // Start waking the controller: a 3 ms high pulse on INT, after which
+    // it needs kWakeSettleMs before it answers. The wake is completed by
+    // the first read() / service() after that time; until then read()
+    // returns -1. No-op when awake.
+    void wake();
+
+    // Finish a pending wake once its settle time has passed. Cheap to
+    // call on every loop pass.
+    void service();
+
+    // True while sleeping or still waking: nothing can be read.
+    bool asleep() const { return _state != State::Awake; }
+
+    // Number of wakes that needed more than one INT pulse, and wakes
+    // after which the controller still did not answer (touch stays off
+    // until the next sleep/wake cycle or reboot).
+    uint16_t wakeRetries() const  { return _wakeRetries; }
+    uint16_t wakeFailures() const { return _wakeFailures; }
+
+    // Level the INT line rests at between samples (0 or 1), from the
+    // controller's configuration.
+    int intIdleLevel() const { return _intIdleLevel; }
+
+    // True once since the last call if INT signalled a new sample.
+    bool takeIrq();
+    // Mark a sample as possibly pending (used after a light-sleep GPIO
+    // wake, where the edge itself was not seen by the interrupt).
+    void noteIrq();
+    // Total INT interrupts since boot (diagnostics).
+    uint32_t irqCount() const;
+
+    // While armed, the INT interrupt is level-triggered for light-sleep
+    // wakeup and its handler switches the interrupt off after the first
+    // hit (a level interrupt would otherwise fire continuously). Called
+    // by the loop pacer around a sleep wait.
+    static void setLevelArmed(bool armed);
+
     const char* productId() const     { return _productId; }
     uint16_t    firmwareVersion() const { return _fwVersion; }
 
+    static constexpr uint32_t kWakeSettleMs = 50;
+
 private:
+    enum class State : uint8_t { Awake, Asleep, Waking };
+    State     _state     = State::Awake;
+    uint32_t  _wakeAt    = 0;        // millis() of the last wake pulse
+    uint8_t   _wakeTries = 0;
+    uint16_t  _wakeRetries  = 0;
+    uint16_t  _wakeFailures = 0;
+    int       _intIdleLevel = 0;
+    void wakePulse();
+    void attachIrq();
+
     bool      _ok        = false;
     uint8_t   _addr      = 0;        // resolved I2C address (0x14 or 0x5D)
     char      _productId[5] = {0};   // 4 ASCII chars + null

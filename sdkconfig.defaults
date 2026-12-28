@@ -1210,7 +1210,6 @@ CONFIG_ESP_PHY_IRAM_OPT=y
 # CONFIG_ESP_PHY_DEBUG is not set
 CONFIG_ESP_PHY_ENABLE_VERSION_PRINT=y
 # CONFIG_PM_SLEEP_FUNC_IN_IRAM is not set
-# CONFIG_PM_SLP_IRAM_OPT is not set
 CONFIG_PM_POWER_DOWN_CPU_IN_LIGHT_SLEEP=y
 CONFIG_PM_RESTORE_CACHE_TAGMEM_AFTER_LIGHT_SLEEP=y
 CONFIG_PM_ESP_SLEEP_POWER_DOWN_CPU=y
@@ -3096,6 +3095,12 @@ CONFIG_PM_PROFILING=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=3
 CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
+# Light-sleep entry/exit and the tickless-idle path run from internal RAM
+# instead of flash (about 2.3 KB of IRAM). Every sleep then lasts a few
+# hundred microseconds longer; the T-Deck enters light sleep 20-80 times a
+# second. The home node keeps them off (sdkconfig.home).
+CONFIG_PM_SLP_IRAM_OPT=y
+CONFIG_PM_RTOS_IDLE_OPT=y
 # mbedTLS allocates its record buffers (16 KB in + 16 KB out per TLS
 # session) and handshake state from PSRAM. Internal RAM sits at ~35 KB
 # free after boot, and with the default internal allocator a TLS session

@@ -144,12 +144,11 @@ private:
 void Keyboard::scanTaskEntry(void* arg) {
     Keyboard* kb = static_cast<Keyboard*>(arg);
     for (;;) {
-        // kScanPeriodMs normally. Inside a light-sleep window the loop
-        // already wakes every max_wait_ms (20 ms with the panel on, 100 ms
-        // off), so scan on that cadence, capped at kScanPeriodIdleMs: a
-        // tap lasts well over 20 ms, and with the panel off a press only
-        // has to wake the screen.
-        uint32_t period = loop_pacer::maxWaitMs();
+        // kScanPeriodMs normally. Inside a light-sleep window every scan
+        // is a wake from sleep, so the pacer stretches the period: 20 ms
+        // with the panel on (a tap lasts well over that), 50 ms with it
+        // off, where a press only has to wake the screen.
+        uint32_t period = loop_pacer::kbScanPeriodMs();
         if (period < kScanPeriodMs) period = kScanPeriodMs;
         if (period > kScanPeriodIdleMs) period = kScanPeriodIdleMs;
         vTaskDelay(pdMS_TO_TICKS(period));

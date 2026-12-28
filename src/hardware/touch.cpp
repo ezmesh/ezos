@@ -9,6 +9,12 @@
 // 0x814F + n*8     : point n (n=0..4), 8 bytes each:
 //                      [track_id][x_lo][x_hi][y_lo][y_hi][size_lo][size_hi][reserved]
 namespace {
+    // Command register: 0x05 = screen off (sleep mode).
+    constexpr uint16_t REG_COMMAND      = 0x8040;
+    constexpr uint8_t  CMD_SLEEP        = 0x05;
+    // Module switch 1: bits 0..1 select how INT signals a sample
+    // (0 rising edge, 1 falling edge, 2 low level, 3 high level).
+    constexpr uint16_t REG_MODULE_SW1   = 0x804D;
     constexpr uint16_t REG_PRODUCT_ID   = 0x8140;
     constexpr uint16_t REG_FW_VERSION   = 0x8144;
     constexpr uint16_t REG_STATUS       = 0x814E;
@@ -17,8 +23,113 @@ namespace {
 }
 
 #include "i2c_bus.h"
+#include "../loop_pacer.h"
+#include "driver/gpio.h"
 
 Touch* touch = nullptr;
+
+// INT interrupt state. The handler only latches "a sample may be ready"
+// and ends the main loop's wait; the I2C read happens on the loop task.
+static volatile bool s_touchIrq = false;
+static volatile uint32_t s_touchIrqCount = 0;
+static volatile bool s_levelArmed = false;
+
+static void IRAM_ATTR touchIsr() {
+    // Armed for light-sleep wakeup the interrupt is level-triggered:
+    // switch it off after the first hit, the pacer restores the edge
+    // interrupt when the wait ends.
+    if (s_levelArmed) gpio_intr_disable(gpio_num_t(TOUCH_INT));
+    s_touchIrq = true;
+    s_touchIrqCount = s_touchIrqCount + 1;
+    loop_pacer::wakeFromIsr();
+}
+
+void Touch::setLevelArmed(bool armed) { s_levelArmed = armed; }
+
+bool Touch::takeIrq() {
+    bool v = s_touchIrq;
+    s_touchIrq = false;
+    return v;
+}
+
+void Touch::noteIrq() { s_touchIrq = true; }
+
+uint32_t Touch::irqCount() const { return s_touchIrqCount; }
+
+void Touch::attachIrq() {
+    pinMode(TOUCH_INT, INPUT);
+    attachInterrupt(TOUCH_INT, touchIsr, _intIdleLevel ? FALLING : RISING);
+}
+
+void Touch::wakePulse() {
+    // GT911 wake: the host drives INT high for 2..5 ms, then low, and
+    // releases the line once the controller has restarted its scan
+    // (kWakeSettleMs later, in service()).
+    pinMode(TOUCH_INT, OUTPUT);
+    digitalWrite(TOUCH_INT, HIGH);
+    delay(3);
+    digitalWrite(TOUCH_INT, LOW);
+    _wakeAt = millis();
+    _state = State::Waking;
+}
+
+bool Touch::sleep() {
+    if (!_ok) return false;
+    if (_state == State::Asleep) return true;
+    if (_state == State::Waking) {
+        // A wake is still settling; finish it first so the sleep command
+        // reaches a controller that listens.
+        uint32_t since = millis() - _wakeAt;
+        if (since < kWakeSettleMs) delay(kWakeSettleMs - since);
+        service();
+        if (_state != State::Awake) return false;
+    }
+    detachInterrupt(TOUCH_INT);
+    // INT must be held low by the host before and during sleep; a floating
+    // or high INT wakes the controller again.
+    pinMode(TOUCH_INT, OUTPUT);
+    digitalWrite(TOUCH_INT, LOW);
+    uint8_t cmd = CMD_SLEEP;
+    if (!writeReg16(REG_COMMAND, &cmd, 1)) {
+        attachIrq();
+        return false;
+    }
+    s_touchIrq = false;
+    _state = State::Asleep;
+    return true;
+}
+
+void Touch::wake() {
+    if (!_ok || _state != State::Asleep) return;
+    _wakeTries = 1;
+    wakePulse();
+}
+
+void Touch::service() {
+    if (_state != State::Waking) return;
+    if (millis() - _wakeAt < kWakeSettleMs) return;
+    // Release INT, then check that the controller answers again. A
+    // missed pulse is retried; the reset line is not wired to a GPIO on
+    // this board, so the pulse is the only way to wake it.
+    pinMode(TOUCH_INT, INPUT);
+    uint8_t pid[4] = {0};
+    if (!readReg16(REG_PRODUCT_ID, pid, 4)) {
+        if (_wakeTries < 4) {
+            _wakeTries++;
+            _wakeRetries++;
+            wakePulse();
+            return;
+        }
+        _wakeFailures++;
+        Serial.println("Touch: GT911 did not answer after wake");
+    }
+    clearStatus();
+    _state = State::Awake;
+    attachIrq();
+    // One poll after waking picks up a sample taken before the interrupt
+    // was attached.
+    s_touchIrq = true;
+}
 
 bool Touch::readReg16(uint16_t reg, uint8_t* buf, size_t len) {
     i2c_bus::Guard bus;
@@ -51,9 +162,9 @@ bool Touch::clearStatus() {
 }
 
 bool Touch::init() {
-    // INT is left as input -- on this board we poll. Pulling it as
-    // input gives the controller's edge a defined load and avoids
-    // misreading the boot-time address-select pulse.
+    // INT starts as an input: that avoids misreading the boot-time
+    // address-select pulse. The edge interrupt is attached at the end of
+    // init, once the controller's INT mode is known.
     pinMode(TOUCH_INT, INPUT);
 
     // The shared Wire bus is brought up by the keyboard initialiser
@@ -85,19 +196,28 @@ bool Touch::init() {
         _fwVersion = (uint16_t)fw[0] | ((uint16_t)fw[1] << 8);
     }
 
+    // How INT signals a sample decides the edge to listen for and the
+    // level the line rests at (used as the light-sleep wake level).
+    uint8_t sw1 = 0;
+    if (readReg16(REG_MODULE_SW1, &sw1, 1)) {
+        uint8_t mode = sw1 & 0x03;
+        _intIdleLevel = (mode == 1 || mode == 2) ? 1 : 0;
+    }
+
     // Make sure the buffer-ready flag is cleared so the first read()
     // after boot sees a fresh sample rather than a stale one captured
     // during pre-boot self-test.
     clearStatus();
 
-    Serial.printf("Touch GT911 OK -- addr=0x%02X id=\"%s\" fw=0x%04X\n",
-                  _addr, _productId, _fwVersion);
+    Serial.printf("Touch GT911 OK -- addr=0x%02X id=\"%s\" fw=0x%04X int_idle=%d\n",
+                  _addr, _productId, _fwVersion, _intIdleLevel);
     _ok = true;
+    attachIrq();
     return true;
 }
 
 bool Touch::available() {
-    if (!_ok) return false;
+    if (!_ok || _state != State::Awake) return false;
     uint8_t status = 0;
     if (!readReg16(REG_STATUS, &status, 1)) return false;
     return (status & 0x80) != 0;
@@ -105,6 +225,10 @@ bool Touch::available() {
 
 int Touch::read(Point* out) {
     if (!_ok || out == nullptr) return -1;
+    if (_state != State::Awake) {
+        service();
+        if (_state != State::Awake) return -1;
+    }
 
     uint8_t status = 0;
     if (!readReg16(REG_STATUS, &status, 1)) return -1;

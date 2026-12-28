@@ -46,6 +46,16 @@ int Touch::read(Point* out) {
 
 bool Touch::available() { return g_touchChanged; }
 
+// The simulated controller has no sleep mode and no INT line: a changed
+// mouse state stands in for the interrupt, so touch_bindings polls at once.
+bool Touch::sleep() { _state = State::Asleep; return true; }
+void Touch::wake() { _state = State::Awake; }
+void Touch::service() {}
+bool Touch::takeIrq() { return g_touchChanged; }
+void Touch::noteIrq() {}
+uint32_t Touch::irqCount() const { return 0; }
+void Touch::setLevelArmed(bool) {}
+
 // ---- USB mass storage: not available --------------------------------------
 
 bool SDCardUSB::_initialized = false;

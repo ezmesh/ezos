@@ -64,7 +64,9 @@ Three different things are called a lock:
 - Text size: Enter cycles Normal / Large / Extra large (also under
   Accessibility). Bigger pixel fonts and taller rows on every screen
   except games, the map and the terminal, so long lists scroll sooner.
-- Animated wallpaper: moving contour lines behind the Desktop.
+- Animated wallpaper: moving contour lines behind the Desktop. The
+  lines stop moving after 25 s without input, which saves battery, and
+  start again with the next key press, trackball step or touch.
 - Wallpaper style: Enter cycles the look of the animated wallpaper.
   Lines (the default) draws thin contour lines with every fourth one
   brighter. Terraces fills the bands between lines with alternating
@@ -98,7 +100,8 @@ Three different things are called a lock:
   minutes a beam sweeps once around the screen so every pixel is lit,
   which protects the panel from burn-in. Any key or touch wakes the
   device (the wake press is not passed on). Setting the timeout to
-  Off disables the dim and panel-off stages below too.
+  Off disables the dim and panel-off stages below too. On low battery
+  (the "lp" tag in the top bar) arriving packets are not animated.
 - Auto-dim: on by default. About 30 s before the screensaver fires
   the LCD steps down to the "Screensaver brightness" level below,
   as a heads-up that the screen is about to blank. Turn off if you
@@ -114,10 +117,12 @@ Three different things are called a lock:
   5. How long after the screensaver fires the device takes the
   next step: backlight to 0, the LCD controller put to sleep, and
   the render loop suspended until
-  input arrives or a notification posts. Any key, touch, or
-  incoming high-priority notification (DM, file transfer, low
-  battery, OTA available) restores the screen. Set to Never to
-  keep the screensaver running indefinitely without ever blanking
+  input arrives or a notification posts. Any key, a roll or click of
+  the trackball, or an incoming high-priority notification (DM, file
+  transfer, low battery, OTA available) restores the screen. The
+  touchscreen sleeps while the screen is off, so a touch does not
+  wake it; that also keeps it from waking in a pocket. Set to Never
+  to keep the screensaver running indefinitely without ever blanking
   the panel.
 
 ## Sound
@@ -328,6 +333,15 @@ update check that is due, or receiving a file. It does not turn off
 while the remote control, Dev OTA server or a file transfer is active.
 The battery profiles set it too (Balanced 15 min, Battery saver 5 min,
 Performance never).
+
+"Wi-Fi power saving" (off by default) lets the Wi-Fi radio doze between
+the access point's beacons while nothing is using the network. It stays
+fully awake while you use the device, during updates, file transfers,
+remote control and Home node requests, and for a few seconds after
+each. The connection is kept; data that arrives while the radio dozes
+comes in a fraction of a second later. While dozing the device checks
+once a minute that the router still answers and reconnects if it does
+not. Turn the setting off if Wi-Fi becomes unreliable with your router.
 
 ## System
 

@@ -362,10 +362,14 @@ function M.upload(path, url, token)
     if not name or not name:match("^[A-Za-z0-9_-]+%.csv$") then return nil, "bad file name" end
     local body = ez.storage.read_file(path)
     if not body then return nil, "could not read " .. path end
+    -- Network claim for the upload: WiFi stays on and out of modem sleep.
+    local wp = package.loaded["services.wifi_power"]
+    if wp then wp.need("cov_upload") end
     local r = ez.http.fetch(url:gsub("/+$", "") .. "/api/coverage/upload?name=" .. name, {
         method = "POST", body = body, timeout = 20000,
         headers = { ["Authorization"] = "Bearer " .. token, ["Content-Type"] = "text/csv" },
     })
+    if wp then wp.release("cov_upload") end
     if not r or not r.ok then return nil, (r and r.error) or "no answer from hub" end
     if r.status ~= 200 then return nil, "hub answered " .. tostring(r.status) end
     local ok, data = pcall(ez.storage.json_decode, r.body or "")
