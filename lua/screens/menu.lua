@@ -764,12 +764,12 @@ function Menu:on_enter()
     --                 reclassified as a drag. Kept tight so a real
     --                 swipe engages quickly; an honest tap rarely
     --                 drifts more than 2-3 px.
-    --  STRIP_HIT_PAD: the dilated band above and below the visual
+    --  STRIP_HIT_PAD: the dilated band below the visual
     --                 strip. Touches landing here still claim the
     --                 gesture for the strip (so a horizontal swipe
     --                 that grazes the top of the row beneath doesn't
-    --                 activate it). Above the strip and more than
-    --                 STRIP_TAP_BELOW px below it they're drag-only.
+    --                 activate it). More than
+    --                 STRIP_TAP_BELOW px below it they are drag-only.
     -- 8 px: capacitive jitter alone often exceeds 4 px on this panel.
     local TAB_TAP_SLOP  = 8
     local STRIP_HIT_PAD = 12
@@ -794,11 +794,14 @@ function Menu:on_enter()
                 and x < strip._x + (strip._aw or 0)
         end
 
-        -- Inflated band above + below the visual strip; touches here
+        -- Inflated band below the visual strip; touches here
         -- claim the gesture but only the tap rect switches tabs.
         local function in_strip_hit(strip, x, y)
             if not strip or not strip._x then return false end
-            return y >= strip._y - STRIP_HIT_PAD
+            -- The band does not reach up into the top bar: a touch there
+            -- belongs to the back chevron (ezui.touch_input), and claiming
+            -- it here would cancel that Back tap.
+            return y >= strip._y
                 and y < strip._y + (strip._ah or 0) + STRIP_HIT_PAD
                 and x >= strip._x
                 and x < strip._x + (strip._aw or 0)

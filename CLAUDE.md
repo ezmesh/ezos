@@ -1226,6 +1226,18 @@ Unfocused buttons, text fields and dropdown headers draw through
 themes (issue #511, `tools/tests/theme_contrast.lua`). `LINE` stays the
 quieter row divider.
 
+**Top-bar back tap.** A tap on the back chevron / title of the top bar
+(at least 96 px wide) injects BACKSPACE into the top screen; on normal
+screens the target also covers 14 px below the bar when no widget sits
+there. Fullscreen screens that draw their own `dl_top_bar` with
+`back = true` (the Menu) get the same target inside their bar: the bar
+calls `screen.note_tree_back()` while the top screen's tree is drawn,
+which sets `screen.back_hit_w` / `back_hit_h`. Dialog sheets set
+`screen._drawing_inst` to the screen below while drawing their backdrop
+so its bar does not register. A screen-local `touch/down` subscriber
+must not `claim()` touches inside the top bar, or it cancels that tap.
+Sim check: `sh tools/tests/sim_smoke/back_tap.sh`.
+
 `touch/tap` and `touch/long_press` are synthesised inside the bridge's
 `on_up`, which already returns early on wake events and while locked,
 but they still reach covered screens, so their subscribers (games,

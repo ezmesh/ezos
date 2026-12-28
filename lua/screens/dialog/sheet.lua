@@ -33,6 +33,10 @@ local function draw_backdrop(d, w, h)
     d.fill_rect(0, 0, w, h, dl.c("INK"))
     if under and under._tree then
         local ax, ay, aw, ah = screen.content_area(under)
+        -- Mark the backdrop as drawn for `under`, so its top bar does not
+        -- register a back target for the sheet (screen.note_tree_back).
+        local prev_inst = screen._drawing_inst
+        screen._drawing_inst = under
         -- Dark-wallpaper screens (Desktop) keep the dark palette, as
         -- they do in screen.render, so the backdrop matches what was shown.
         if under._def and under._def.dark_surface then
@@ -43,6 +47,7 @@ local function draw_backdrop(d, w, h)
         if not (under._def and under._def.fullscreen) then
             screen._draw_status_bar(d, under.title, false, nil)
         end
+        screen._drawing_inst = prev_inst
         d.clear_clip_rect()
     end
     -- The dimmed screen's hint bar is not live; drop its tap targets.
