@@ -135,12 +135,14 @@ local running = false
 -- Resolved once at ui.start() instead of a require() on every pass.
 local live_location, repeater
 local mesh_last = 0
--- Mesh poll cadence. 50 ms normally; with the panel off (idle stage 3)
--- once a second, which cuts the loop's wakes from ~34/s. Received
--- packets don't wait for the poll: the radio interrupt ends the loop's
--- wait (loop_pacer::wakeFromIsr), and while ez.mesh.has_pending() is true
--- (RX waiting, TX queued or on air, rebroadcast scheduled) the fast
--- cadence applies, so ACKs and relays keep their timing.
+-- Mesh poll cadence: once a second while the mesh has nothing to do, at
+-- any idle stage, and every 50 ms while ez.mesh.has_pending() is true (RX
+-- waiting, TX queued or on air, rebroadcast scheduled), so ACKs and relays
+-- keep their timing. Received packets don't wait for the poll: the radio
+-- interrupt ends the loop's wait (loop_pacer::wakeFromIsr) and runs this
+-- loop. The idle poll only serves the periodic advert and the node-store
+-- save. Polling every 50 ms regardless cost 20 Lua passes a second on a
+-- screen that shows nothing new.
 local MESH_FAST_MS = 50
 local MESH_IDLE_MS = 1000
 local mesh_interval = MESH_FAST_MS
@@ -172,7 +174,7 @@ function ui.start(opts)
         local pending = mesh_on and ez.mesh.has_pending and ez.mesh.has_pending()
         if pending or now - mesh_last >= mesh_interval then
             if mesh_on then
-                repeater.update()
+                repeater.poll(now)
                 ez.mesh.update()
             end
             mesh_last = now
@@ -200,11 +202,10 @@ function ui.start(opts)
         if _G.has_pending_coroutines and _G.has_pending_coroutines() then
             idle_ms = 0
         end
-        if screen.idle_stage == 3 and not (mesh_on and ez.mesh.has_pending
-                and ez.mesh.has_pending()) then
-            mesh_interval = MESH_IDLE_MS
-        else
+        if mesh_on and ez.mesh.has_pending and ez.mesh.has_pending() then
             mesh_interval = MESH_FAST_MS
+        else
+            mesh_interval = MESH_IDLE_MS
         end
         local mesh_wait = mesh_interval - (ez.system.millis() - mesh_last)
         if mesh_wait < 0 then mesh_wait = 0 end

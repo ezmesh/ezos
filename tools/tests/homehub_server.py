@@ -1827,5 +1827,129 @@ class ChangeReportTest(unittest.TestCase):
         self.st = st
 
 
+class SignalModelTest(unittest.TestCase):
+    """signal_model(): node-relative reception index, bootstrap band,
+    smoothing and home-vs-home differences on synthetic node_obs."""
+
+    T = 1760000000          # whole hour
+
+    def setUp(self):
+        import random
+        self.rnd = random.Random(7)
+        self.tmp = tempfile.TemporaryDirectory()
+        ini = os.path.join(self.tmp.name, "hub.ini")
+        with open(ini, "w") as f:
+            f.write("[server]\nbind=127.0.0.1\nport=0\ndb=hub.db\nsecrets_dir=sec\n"
+                    "[node:home-a]\n[node:home-b]\n")
+        homehub.cmd_init(ini, type("A", (), {"rotate_ui": False})())
+        self.st = homehub.Store(homehub.Config(ini).db)
+        self.n = 0
+
+    def tearDown(self):
+        self.st.db.close()
+        self.tmp.cleanup()
+
+    def obs(self, observer, key, t, snr, adv_ts=None):
+        self.n += 1
+        self.st.db.execute("INSERT INTO node_obs (key, observer, adv_ts, rssi, snr, hops, via_lan, source, received)"
+                           " VALUES (?,?,?,?,?,0,0,'push',?)",
+                           (key, observer, adv_ts or self.n, round(snr - 100), snr, t))
+
+    def model(self, days=3, now=None, homes=("home-a",)):
+        return homehub.signal_model(self.st, list(homes), days, now or self.T, 3600)
+
+    def at(self, m, t):
+        """Index of the hourly bucket containing t."""
+        return (t - (self.T - 3 * 86400) // 3600 * 3600) // 3600
+
+    def steady(self, nodes, hours, step_at=None, shift=0.0, home="home-a", jitter=1.0):
+        """Every node heard twice an hour at its own level (-10..+8 dB),
+        plus `shift` dB from step_at on."""
+        for h in range(hours):
+            t0 = self.T - hours * 3600 + h * 3600
+            for k in range(nodes):
+                for j in range(2):
+                    t = t0 + 600 + j * 1200 + k
+                    v = -10 + 3 * k + self.rnd.uniform(-jitter, jitter)
+                    if step_at is not None and t >= step_at:
+                        v += shift
+                    self.obs(home, ("%02x" % k) * 32, t, v)
+
+    def test_composition_change_does_not_move_index(self):
+        self.steady(6, 10 * 24)
+        # A weak node heard only on alternate days: when it is there the
+        # raw median drops, the node-relative index should not.
+        weak = "ee" * 32
+        for d in range(10):
+            if d % 2:
+                continue
+            for h in range(24):
+                for j in range(3):
+                    self.obs("home-a", weak, self.T - (10 - d) * 86400 + h * 3600 + 100 + j * 900,
+                             -18 + self.rnd.uniform(-1, 1))
+        m = self.model()["per_home"]["home-a"]["snr"]
+        got = [v for v in m["est"] if v is not None]
+        self.assertGreater(len(got), 60)
+        self.assertLess(max(abs(v) for v in got), 1.0)
+        raw = homehub.homes_signal(self.st, ["home-a"], 3, self.T, 3600)["per_home"]["home-a"]["snr"]
+        meds = [v["med"] for v in raw if v]
+        self.assertGreater(max(meds) - min(meds), 2.0)   # the raw median does move
+
+    def test_uniform_step_shows_as_step(self):
+        step_at = self.T - 86400
+        self.steady(8, 10 * 24, step_at=step_at, shift=3.0)
+        m = self.model()["per_home"]["home-a"]["snr"]
+        before = [v for i, v in enumerate(m["est"][:self.at(m, step_at)]) if v is not None]
+        after = [v for v in m["est"][self.at(m, step_at):] if v is not None]
+        self.assertAlmostEqual(sum(before) / len(before), 0, delta=0.5)
+        self.assertAlmostEqual(sum(after) / len(after), 3, delta=0.5)
+        self.assertAlmostEqual(m["smooth"][-2], 3, delta=0.6)
+
+    def test_pair_difference_recovers_offset(self):
+        for i in range(300):
+            t = self.T - 3 * 86400 + i * 800
+            key = ("%02x" % (i % 9)) * 32
+            v = self.rnd.uniform(-12, 8)
+            self.obs("home-a", key, t, v, adv_ts=i + 1)
+            self.obs("home-b", key, t + 2, v - 2.5 + self.rnd.uniform(-1, 1), adv_ts=i + 1)
+        # Heard by one home only: not matched.
+        self.obs("home-a", "ff" * 32, self.T - 3600, 20, adv_ts=9999)
+        p = self.model(homes=("home-a", "home-b"))["pairs"][0]
+        self.assertEqual((p["a"], p["b"]), ("home-a", "home-b"))
+        self.assertEqual(p["snr"]["all"]["n"], 300)
+        self.assertAlmostEqual(p["snr"]["all"]["med"], 2.5, delta=0.3)
+        self.assertLess(p["snr"]["all"]["lo"], p["snr"]["all"]["med"])
+        self.assertLessEqual(p["snr"]["all"]["med"], p["snr"]["all"]["hi"])
+        meds = [v for v in p["snr"]["med"] if v is not None]
+        self.assertAlmostEqual(sum(meds) / len(meds), 2.5, delta=0.3)
+
+    def test_band_narrows_with_more_nodes(self):
+        widths = []
+        for nodes in (4, 16):
+            vals = [-3.0, -1.0, 1.0, 3.0] * (nodes // 4)    # same spread, more nodes
+            lo, hi = homehub._boot_band("mean", vals, [1.0] * nodes)
+            widths.append(hi - lo)
+        self.assertLess(widths[1], widths[0] * 0.65)
+        # Fewer than MODEL_MIN_NODES nodes: estimate without a band.
+        self.steady(2, 10 * 24)
+        m = self.model()["per_home"]["home-a"]["snr"]
+        self.assertTrue(any(v is not None for v in m["est"]))
+        self.assertTrue(all(v is None for v in m["lo"]))
+        self.assertEqual(max(self.model()["per_home"]["home-a"]["nodes"]), 2)
+
+    def test_sparse_buckets_are_smoothed(self):
+        est = [0.0] * 20
+        var = [0.1] * 20
+        est[10], var[10] = 8.0, 16.0          # one sparse outlier
+        sm = homehub.kalman_smooth(est, var, 0.25)
+        self.assertLess(abs(sm[10]), 1.0)
+        est[10], var[10] = 8.0, 0.05          # a dense one is believed
+        self.assertGreater(homehub.kalman_smooth(est, var, 0.25)[10], 5.0)
+        # Gaps are bridged, edges stay empty.
+        sm = homehub.kalman_smooth([None, 1.0, None, None, 1.0, None], [0, 1, 0, 0, 1, 0], 0.25)
+        self.assertEqual((sm[0], sm[5]), (None, None))
+        self.assertAlmostEqual(sm[2], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

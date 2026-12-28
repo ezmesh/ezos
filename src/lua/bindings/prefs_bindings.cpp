@@ -12,6 +12,13 @@
 static Preferences prefs;
 static bool prefsOpened = false;
 
+// Counts calls that may have changed a preference (set_pref, remove_pref,
+// clear_prefs), successful or not. Lua code that polls a setting compares
+// this with the value it saw last and re-reads NVS only when it moved; an
+// NVS lookup takes milliseconds at the idle CPU clock. This binding is the
+// only writer of the namespace at run time (C++ opens it read-only).
+static uint32_t prefWrites = 0;
+
 // Ensure preferences are open
 static void ensurePrefs() {
     if (!prefsOpened) {
@@ -41,7 +48,11 @@ LUA_FUNCTION(l_storage_get_pref) {
 
     ensurePrefs();
 
-    if (!prefs.isKey(key)) {
+    // One lookup tells both whether the key exists and how to read it
+    // (isKey() is getType() != PT_INVALID, so calling both searched NVS
+    // twice).
+    PreferenceType type = prefs.getType(key);
+    if (type == PT_INVALID) {
         if (lua_gettop(L) >= 2) {
             lua_pushvalue(L, 2);  // Return default
         } else {
@@ -64,7 +75,6 @@ LUA_FUNCTION(l_storage_get_pref) {
     // - PT_BLOB of exactly 4 bytes is a float from set_pref(key, 1.5)
     //   (Preferences.putFloat). Older firmware returned "" here.
     // - Other integer types read as integers, including int8 0/1.
-    PreferenceType type = prefs.getType(key);
     switch (type) {
         case PT_I8:
             lua_pushinteger(L, prefs.getChar(key, 0));
@@ -142,6 +152,7 @@ LUA_FUNCTION(l_storage_set_pref) {
     }
 
     ensurePrefs();
+    prefWrites++;
 
     bool ok = false;
     // Dispatch on the value's actual Lua type, not on the convertible-to
@@ -195,6 +206,7 @@ LUA_FUNCTION(l_storage_remove_pref) {
     const char* key = luaL_checkstring(L, 1);
 
     ensurePrefs();
+    prefWrites++;
     lua_pushboolean(L, prefs.remove(key));
     return 1;
 }
@@ -212,7 +224,33 @@ LUA_FUNCTION(l_storage_remove_pref) {
 // @end
 LUA_FUNCTION(l_storage_clear_prefs) {
     ensurePrefs();
+    prefWrites++;
     lua_pushboolean(L, prefs.clear());
+    return 1;
+}
+
+// @lua ez.storage.pref_writes() -> integer
+// @brief Count of preference writes since boot
+// @description Goes up by one on every set_pref, remove_pref and clear_prefs
+// call. Code that needs a setting on every loop pass keeps its own copy and
+// reads NVS again only when this number has changed, instead of calling
+// get_pref each time (a lookup takes milliseconds at the idle CPU clock).
+// Only compare for equality; the counter wraps.
+// @return Number of write calls since boot
+// @example
+// local seen, timeout
+// local function ss_timeout()
+//     local n = ez.storage.pref_writes()
+//     if n ~= seen then
+//         seen = n
+//         timeout = tonumber(ez.storage.get_pref("ss_timeout", 0)) or 0
+//     end
+//     return timeout
+// end
+// @end
+LUA_FUNCTION(l_storage_pref_writes) {
+    // Kept inside the positive lua_Integer range (32-bit on the device).
+    lua_pushinteger(L, (lua_Integer)(prefWrites & 0x7FFFFFFF));
     return 1;
 }
 
@@ -278,6 +316,7 @@ static const luaL_Reg prefs_funcs[] = {
     {"set_pref",          l_storage_set_pref},
     {"remove_pref",       l_storage_remove_pref},
     {"clear_prefs",       l_storage_clear_prefs},
+    {"pref_writes",       l_storage_pref_writes},
     {"list_prefs",        l_storage_list_prefs},
     {nullptr, nullptr}
 };

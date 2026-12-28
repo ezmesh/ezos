@@ -98,6 +98,9 @@ canvas.map { max-width: 100%; height: auto; align-self: flex-start; }
    resize), so it is never scaled; max-width only guards a frame between
    a resize and the redraw. */
 .panel { display: flex; flex-direction: column; gap: 4px; }
+.section.sub { margin: 8px 4px 2px; font-size: 11.5px; color: var(--muted); }
+details.raw > summary { cursor: pointer; }
+details.raw[open] { display: flex; flex-direction: column; gap: 12px; }
 .stack { display: flex; flex-direction: column; gap: 8px; }
 svg.chart { max-width: 100%; height: auto; display: block; }
 .ctext { font-size: 11px; }

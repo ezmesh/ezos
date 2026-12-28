@@ -419,25 +419,37 @@ void loop() {
 
     uint32_t frameStart = millis();
 
+    // Per-section busy time for ez.bench.loop_stats() (test-only profile).
+    int64_t lapUs = passStartUs;
+    auto lap = [&lapUs](loop_pacer::Section sec) {
+        const int64_t t = esp_timer_get_time();
+        loop_pacer::addSection(sec, uint32_t(t - lapUs));
+        lapUs = t;
+    };
+
     // Process remote control commands (non-blocking). A request can run
     // Lua or inject keys, so it counts as work for main_loop.
     if (Serial.available() > 0) loop_pacer::noteWork();
     RemoteControl::instance().update();
+    lap(loop_pacer::kSecRemote);
 
     // Update GPS (reads serial data, auto-syncs time on first fix)
     if (gpsOk) {
         GPS::instance().update();
     }
+    lap(loop_pacer::kSecGps);
 
     // Poll the touch controller and dispatch touch/down, touch/move,
     // touch/up bus events. Cheap when nothing is pressed (one I2C
     // status read).
     touch_bindings::update();
+    lap(loop_pacer::kSecTouch);
 
     // Process async I/O, timers, and GC
     if (luaOk) {
         LuaRuntime::instance().update();
     }
+    lap(loop_pacer::kSecRuntime);
 
     // Pump the UDP echo server used by the WiFi test screen. No-op when
     // the echo server isn't running, so the cost while WiFi testing is
@@ -448,10 +460,12 @@ void loop() {
     // Bluetooth LE companion link: bus events and paced notifications.
     // One boolean check while Bluetooth is off.
     ble_link::pump();
+    lap(loop_pacer::kSecNet);
 
     // Read the keyboard and trackball into the prefetch queue so this
     // pass knows whether there is input without running Lua.
     keyboard_bindings::poll();
+    lap(loop_pacer::kSecKeys);
 
     // Call the Lua main loop. It returns how many ms it can wait before
     // it next needs to run (0 = it did work, run again now). Between
@@ -481,6 +495,7 @@ void loop() {
             ranLua = true;
         }
     }
+    lap(loop_pacer::kSecLua);
 
     // Keep mesh alive if Lua isn't doing it
     if (mesh && meshOk && !luaOk) {

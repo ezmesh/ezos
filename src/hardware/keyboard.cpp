@@ -95,6 +95,20 @@ static void tb_poll_stop() {
     if (tb_poll_timer) esp_timer_stop(tb_poll_timer);
 }
 
+void Keyboard::pauseTrackballPoll() {
+    if (_trackballMode != TrackballMode::POLLING || !tb_poll_timer) return;
+    esp_timer_stop(tb_poll_timer);
+}
+
+void Keyboard::resumeTrackballPoll() {
+    if (_trackballMode != TrackballMode::POLLING || !tb_poll_timer) return;
+    if (esp_timer_is_active(tb_poll_timer)) return;
+    // Sample now, against the levels seen before the pause (no re-seed as
+    // in tb_poll_start()), so the step that ended the wait is counted.
+    tb_poll_cb(nullptr);
+    esp_timer_start_periodic(tb_poll_timer, kTbPollUs);
+}
+
 // Trackball click, sampled by Keyboard::sampleClick(): a press counts once
 // it has stayed LOW for kClickHoldMs. Sampling it from the kb_scan task
 // (every 10 ms) instead of once per loop() pass means a short click is not
@@ -139,6 +153,7 @@ void Keyboard::scanTaskEntry(void* arg) {
         if (period < kScanPeriodMs) period = kScanPeriodMs;
         if (period > kScanPeriodIdleMs) period = kScanPeriodIdleMs;
         vTaskDelay(pdMS_TO_TICKS(period));
+        const int64_t scanStartUs = esp_timer_get_time();
         bool queued = kb->sampleClick();
         {
             StateLock lock(kb->_stateMtx);
@@ -146,6 +161,8 @@ void Keyboard::scanTaskEntry(void* arg) {
             kb->scanMatrix();
             queued = queued || kb->_eventHead != before;
         }
+        loop_pacer::addSection(loop_pacer::kSecKbScan,
+                               uint32_t(esp_timer_get_time() - scanStartUs));
         // End the loop task's idle wait so the key is handled now rather
         // than at its next timed pass.
         if (queued) loop_pacer::wake();

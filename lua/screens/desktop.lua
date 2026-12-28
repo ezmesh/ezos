@@ -196,6 +196,8 @@ local function anim_ms()
 end
 local anim_on = false
 local anim_timer = nil
+-- Set further down, next to the timer code.
+local resume_anim = function() end
 
 local function anim_wanted()
     return ez.display.draw_contours ~= nil
@@ -222,6 +224,7 @@ node.register("wallpaper", {
         -- The contour field replaces both the image and the dark band
         -- behind the dock (its "desk" row floor dims the dock rows).
         if anim_on then
+            resume_anim()
             d.draw_contours("desk", contour_time())
             return
         end
@@ -785,14 +788,45 @@ local function start_refresh()
     end)
 end
 
--- Redraw requests for the animated wallpaper. Only invalidates while the
--- Desktop is the top screen and the idle ladder is at stage 0 (not
--- dimmed, no screensaver, panel on), so the field costs nothing once an
--- app covers the Desktop or the device idles.
+-- Redraw requests for the animated wallpaper: a timer that invalidates the
+-- screen while the Desktop is the top screen and the idle ladder is at
+-- stage 0. Once the device dims, shows the screensaver or turns the panel
+-- off, the timer cancels itself (`anim_parked`): every firing would wake
+-- the CPU from light sleep and run a main-loop pass for nothing. The
+-- wallpaper node's draw() starts it again; a wake always requests a frame
+-- (screen.notify_input() sets dirty).
+local anim_parked = false
+
 local function stop_anim()
     if anim_timer then
         ez.system.cancel_timer(anim_timer)
         anim_timer = nil
+    end
+    anim_parked = false
+end
+
+local function anim_tick()
+    local sm = require("ezui.screen")
+    local top = sm.peek and sm.peek()
+    if not (top and top._def == Desktop) then return end
+    if sm.idle_stage == 0 then
+        sm.invalidate()
+    else
+        stop_anim()
+        anim_parked = true
+    end
+end
+
+local function run_anim_timer()
+    anim_parked = false
+    anim_timer = ez.system.set_interval(anim_ms(), anim_tick)
+end
+
+-- Called from the wallpaper draw: restart a parked timer once the ladder
+-- is back at stage 0.
+resume_anim = function()
+    if anim_parked and require("ezui.screen").idle_stage == 0 then
+        run_anim_timer()
     end
 end
 
@@ -801,13 +835,7 @@ local function start_anim()
     anim_on = anim_wanted()
     apply_wall_style()
     if not anim_on or not ez.system.set_interval then return end
-    anim_timer = ez.system.set_interval(anim_ms(), function()
-        local sm = require("ezui.screen")
-        local top = sm.peek and sm.peek()
-        if top and top._def == Desktop and sm.idle_stage == 0 then
-            sm.invalidate()
-        end
-    end)
+    run_anim_timer()
 end
 
 -- A finished update check changes the notice stack: refresh at once
