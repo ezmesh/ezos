@@ -932,7 +932,13 @@ scanning (about 3 mA), `TOUCH_INT` becomes an output held low and a touch
 no longer wakes the device; keys and the trackball do.
 `_restore_brightness()` wakes it (3 ms pulse on INT, 50 ms settle,
 retried up to 3 times; the reset line is not on a GPIO). A touchscreen
-switched off with the `touch_off` pref sleeps all the time.
+switched off with the `touch_off` pref sleeps all the time. The
+controller stays asleep across an ESP32 reset, and asleep it does not
+answer on I2C: `Touch::init()` therefore sends the wake pulse and probes
+again when nothing answers, and a shutdown handler wakes it before every
+`esp_restart()` so older firmware (downgrade) still finds it. Flashing
+an older build over USB while the panel is off skips that handler;
+touch then stays dead until the next power cycle or newer build.
 
 Screensaver frames: 2 fps idle, 5 fps while a packet animates, 15 fps
 for the burn-in sweep, drawn without the 240 MHz boost (`screen.render`
@@ -990,7 +996,7 @@ mailboxing (collected later, dropped as duplicates by the replay
 guard). NTP is not woken: lwIP SNTP resyncs whenever WiFi is on. Bus
 `wifi/idle_off`, `wifi/idle_resumed`.
 
-WiFi modem sleep (same service, pref `wifi_modem_slp`, default "0",
+WiFi modem sleep (same service, pref `wifi_modem_slp`, default "1",
 Settings > Wi-Fi > Wi-Fi power saving, host test
 `tools/tests/wifi_power.lua`): with the pref on,
 `ez.wifi.set_modem_sleep(true)` (WIFI_PS_MIN_MODEM) is applied while

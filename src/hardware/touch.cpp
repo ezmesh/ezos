@@ -73,6 +73,24 @@ void Touch::wakePulse() {
     _state = State::Waking;
 }
 
+void Touch::wakeBlocking(bool settle) {
+    pinMode(TOUCH_INT, OUTPUT);
+    digitalWrite(TOUCH_INT, HIGH);
+    delay(3);
+    digitalWrite(TOUCH_INT, LOW);
+    if (settle) {
+        delay(kWakeSettleMs);
+        pinMode(TOUCH_INT, INPUT);
+    }
+}
+
+void Touch::prepareForRestart() {
+    // The controller keeps its state across a restart of the ESP32 (its
+    // reset line is not on a GPIO). Wake it so firmware that does not
+    // know about touch sleep still finds it on the bus after the restart.
+    if (_ok && _state == State::Asleep) wakeBlocking(false);
+}
+
 bool Touch::sleep() {
     if (!_ok) return false;
     if (_state == State::Asleep) return true;
@@ -174,9 +192,18 @@ bool Touch::init() {
     // works without a code change.
     _addr = 0;
     const uint8_t candidates[] = { TOUCH_I2C_ADDR_H, TOUCH_I2C_ADDR_L };
-    for (uint8_t a : candidates) {
-        Wire.beginTransmission(a);
-        if (Wire.endTransmission() == 0) { _addr = a; break; }
+    // A controller that was asleep when the ESP32 reset (crash, watchdog,
+    // flashing while the panel was off) is still asleep now and does not
+    // answer on I2C: wake it and probe again before giving up.
+    for (int attempt = 0; attempt < 3 && _addr == 0; attempt++) {
+        if (attempt > 0) wakeBlocking(true);
+        for (uint8_t a : candidates) {
+            Wire.beginTransmission(a);
+            if (Wire.endTransmission() == 0) { _addr = a; break; }
+        }
+        if (_addr != 0 && attempt > 0) {
+            Serial.println("Touch: GT911 was asleep at boot, woken");
+        }
     }
     if (_addr == 0) {
         Serial.println("Touch: GT911 not responding on I2C (tried 0x14 + 0x5D)");

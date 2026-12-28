@@ -55,6 +55,8 @@ bool Touch::takeIrq() { return g_touchChanged; }
 void Touch::noteIrq() {}
 uint32_t Touch::irqCount() const { return 0; }
 void Touch::setLevelArmed(bool) {}
+void Touch::wakeBlocking(bool) {}
+void Touch::prepareForRestart() {}
 
 // ---- USB mass storage: not available --------------------------------------
 

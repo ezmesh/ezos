@@ -694,6 +694,13 @@ void AsyncIO::processResults() {
 
     while (xQueueReceive(_resultQueue, &result, 0) == pdTRUE) {
         loop_pacer::noteWork();
+        // A crypto result continues a message exchange in Lua (decrypt,
+        // verify, acknowledge): run that at the full clock.
+        if (result.type == OpType::AES_ENCRYPT || result.type == OpType::AES_DECRYPT
+                || result.type == OpType::HMAC_SHA256
+                || result.type == OpType::X25519_SHARED_SECRET) {
+            loop_pacer::boost();
+        }
         if (result.coroRef == LUA_NOREF) {
             if (result.data) free(result.data);
             if (result.jsonString) free(result.jsonString);

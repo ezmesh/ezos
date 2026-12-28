@@ -288,6 +288,11 @@ void setup() {
             log_panic_flush("shutdown");
         });
     }
+    // A sleeping touch controller stays asleep across the restart; wake
+    // it so the firmware that boots next (possibly an older one) finds it.
+    esp_register_shutdown_handler([]() {
+        if (touch) touch->prepareForRestart();
+    });
 
     // Initialize Lua runtime
     Serial.println("Initializing Lua runtime...");
@@ -484,8 +489,13 @@ void loop() {
             // Keys and bus messages (touch, received packets) are handled at
             // full clock; timer callbacks are not, so periodic service timers
             // don't pin the clock high.
+            // The same goes for a mesh exchange in flight (packet waiting
+            // in the radio, reply queued or on air): a direct message is
+            // decrypted and acknowledged in several steps, and at the low
+            // clock the reply came after the sender's first timeout.
             if (keyboard_bindings::pending()
-                    || MessageBus::instance().getPendingCount() > 0) {
+                    || MessageBus::instance().getPendingCount() > 0
+                    || (mesh && mesh->hasPendingWork())) {
                 loop_pacer::boost();
             }
             uint32_t idleMs =

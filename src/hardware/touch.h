@@ -78,6 +78,14 @@ public:
     // True while sleeping or still waking: nothing can be read.
     bool asleep() const { return _state != State::Awake; }
 
+    // Wake pulse on INT, done before returning. With `settle` it also
+    // waits for the controller to come up and hands INT back to it; that
+    // form works before init() has found the controller.
+    static void wakeBlocking(bool settle);
+
+    // Call before a deliberate restart: leaves the controller awake.
+    void prepareForRestart();
+
     // Number of wakes that needed more than one INT pulse, and wakes
     // after which the controller still did not answer (touch stays off
     // until the next sleep/wake cycle or reboot).

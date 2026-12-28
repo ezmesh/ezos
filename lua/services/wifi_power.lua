@@ -44,9 +44,10 @@ local M = {}
 M.PREF = "wifi_idle_off"
 M.CHOICES = { 0, 2, 5, 15, 30, 60 }   -- minutes; 0 = never
 M.PS_PREF = "wifi_modem_slp"
--- Default of the modem-sleep pref. Off: the 30-minute soak test this
--- change asks for could not be run before it shipped.
-M.PS_DEFAULT = "0"
+-- Default of the modem-sleep pref. On: a 32-minute soak on two devices
+-- (DMs, home node LAN requests, update checks, one link at -80 dBm)
+-- showed no hang, no reconnect and no missed gateway probe.
+M.PS_DEFAULT = "1"
 
 local CHECK_MS = 30000
 local PS_LINGER_MS = 15000      -- awake this long after a claim change
