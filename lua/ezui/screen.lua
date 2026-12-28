@@ -689,6 +689,18 @@ function screen.overflow_items(existing)
     return out
 end
 
+--- Called by a dl_top_bar node drawn inside a screen's tree: records the
+--- back chevron's tap target (width `w`, bar bottom `bottom`) when that
+--- tree belongs to the screen being rendered on top. Trees drawn as a
+--- backdrop (dialog sheets redraw the screen below) set
+--- `screen._drawing_inst` to their own instance, so they never register.
+--- @function note_tree_back(w, bottom)
+function screen.note_tree_back(w, bottom)
+    if screen._drawing_inst and screen._drawing_inst == screen.peek() then
+        screen._tree_back_w, screen._tree_back_h = w, bottom
+    end
+end
+
 --- False when the screen swallows Back, so the top bar shows no back
 --- chevron and a tap there does nothing (#488). A screen def opts out
 --- with `no_back = true`, or `no_back = function(inst) ... end` when it
@@ -1536,6 +1548,11 @@ function screen.render()
 
     -- Draw the node tree into the content area below the global status bar
     local ax, ay, aw, ah = screen.content_area(inst)
+    -- A dl_top_bar with a back chevron inside the top screen's own tree
+    -- (fullscreen screens such as the Menu) records its tap target here
+    -- during the draw below; see screen.note_tree_back().
+    screen._drawing_inst = inst
+    screen._tree_back_w, screen._tree_back_h = nil, nil
     if inst._fault then
         screen._draw_fault(d, inst, ax, ay, aw, ah)
     elseif inst._tree then
@@ -1570,8 +1587,10 @@ function screen.render()
         screen._draw_status_bar(d, inst.title, translucent, extras,
             screen.has_menu(inst), not screen.back_allowed(inst))
     else
-        screen.back_hit_w, screen.more_hit_x = nil, nil
+        screen.back_hit_w, screen.more_hit_x = screen._tree_back_w, nil
+        screen.back_hit_h = screen._tree_back_h
     end
+    screen._drawing_inst = nil
 
     -- Enlarged focused-control readout (accessibility focus_detail).
     screen._draw_focus_detail(d)

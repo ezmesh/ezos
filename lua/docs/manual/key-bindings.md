@@ -52,6 +52,10 @@ while the game is over, so it does not cover play.
 Screens that cannot be left with Back (the welcome screen, the lock
 screen, the unlock-at-boot passphrase) show no back arrow at the top.
 
+On the touchscreen, tapping the back arrow or the title next to it in
+the top bar does the same as Backspace, on every screen that shows the
+arrow, the main menu included.
+
 Games and other full-screen views have no top bar. Backspace leaves
 them, and on the touchscreen you can hold a finger in the top-left
 corner for a second to do the same. The first time you touch such a

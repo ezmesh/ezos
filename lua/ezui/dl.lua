@@ -743,6 +743,11 @@ node.register("dl_top_bar", {
     end,
     draw = function(n, d, x, y, w, h)
         dl.draw_top_bar(d, x, y, w, h, n)
+        -- Only a bar at the top-left corner can be the screen's back
+        -- target (touch_input hit-tests from (0, 0)).
+        if n._back_w and x == 0 and y == 0 then
+            require("ezui.screen").note_tree_back(n._back_w, y + h)
+        end
     end,
 })
 

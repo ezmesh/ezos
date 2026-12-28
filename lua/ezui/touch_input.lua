@@ -409,8 +409,6 @@ function M.blocked(inst)
     return M.is_locked() or M.is_wake_event() or not M.is_top(inst)
 end
 
--- Minimum width of the top-bar back target, so a short title still
--- leaves a thumb-sized area.
 -- Back tap target. The top bar is only TOP_H (20/26 px) tall and sits at
 -- the panel edge, where a thumb lands imprecisely, so the target reaches
 -- BACK_EXTRA_H px below the bar and is at least BACK_MIN_W wide. A press
@@ -418,6 +416,11 @@ end
 -- longer counts as a tap.
 local BACK_MIN_W    = 96
 local BACK_EXTRA_H  = 14
+-- Fullscreen screens that draw their own top bar (the Menu's
+-- dl_top_bar) usually have a touch-owning widget right under it, so
+-- their target stays inside the bar but is at least BACK_MIN_H tall
+-- when the bar's own height allows less.
+local BACK_MIN_H    = 24
 local BACK_HOLD_MS  = 1200
 local BACK_SLOP     = 20
 
@@ -427,10 +430,19 @@ local function back_hit(x, y)
     local scr = require("ezui.screen")
     if #(scr.stack or {}) <= 1 then return false end
     local inst = scr.peek()
-    if not inst or (inst._def and inst._def.fullscreen) then return false end
+    if not inst then return false end
     if scr.back_allowed and not scr.back_allowed(inst) then return false end
     local th = theme()
-    if y < 0 or y >= (th.STATUS_H or 20) + BACK_EXTRA_H then return false end
+    local bottom
+    if inst._def and inst._def.fullscreen then
+        -- No global bar. Only a top bar the screen drew itself with a
+        -- back chevron (ezui.dl dl_top_bar, recorded in render) counts.
+        if not scr.back_hit_w then return false end
+        bottom = math.max(scr.back_hit_h or th.STATUS_H or 20, BACK_MIN_H)
+    else
+        bottom = (th.STATUS_H or 20) + BACK_EXTRA_H
+    end
+    if y < 0 or y >= bottom then return false end
     local w = math.max(BACK_MIN_W, scr.back_hit_w or 0)
     return x >= 0 and x < w
 end
@@ -528,6 +540,8 @@ local function note_fullscreen_touch()
     local inst = scr.peek()
     local def = inst and inst._def
     if not (def and def.fullscreen) or def.back_hint == false then return end
+    -- A screen with its own tappable back chevron needs no hold tab.
+    if scr.back_hit_w then return end
     if inst._fs_back_hinted then return end
     inst._fs_back_hinted = true
     _hint_inst = inst
@@ -569,6 +583,7 @@ function M.render_back_hint(d)
     scr.invalidate()
 end
 M._back_hit = back_hit
+M.BACK_MIN_W = BACK_MIN_W
 M.FS_BACK_HOLD_MS = FS_BACK_HOLD_MS
 
 local function on_down(_topic, data)
