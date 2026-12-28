@@ -631,8 +631,12 @@ async function renderHomes(main) {
     const mb = h.mbox ? `${h.mbox.n}${h.mbox.away ? " away" : ""}${h.mbox.fallback ? " fallback" : ""}` : "-";
     st.append(el("tr", {},
       el("td", {}, swatch(col(h.name)), " ", h.name),
-      el("td", { class: h.online ? "acc" : "red", title: h.last_seen ? when(h.last_seen) : "never" },
-        h.online ? "online" : "offline" + (h.last_seen ? ` ${ago(h.last_seen)}` : "")),
+      // A node that announced a planned WiFi-off is silent on purpose.
+      el("td", { class: h.online ? "acc" : h.wifi_off ? "amber" : "red",
+        title: (h.last_seen ? when(h.last_seen) : "never") +
+          (h.wifi_off ? `; WiFi off on purpose (${h.wifi_off.reason || "planned"}), expected back by ${when(h.wifi_off.until)}` : "") },
+        h.online ? "online" : (h.wifi_off ? `WiFi off (${h.wifi_off.reason || "planned"})` : "offline") +
+          (h.last_seen ? ` ${ago(h.last_seen)}` : "")),
       el("td", { class: b && b.low ? "red" : "", title: b ? battText(b) : "" }, b ? battShort(b) : "-",
         h.ka ? el("div", { class: h.pwrloss ? "amber" : "meta", title: "powerbank keep-alive; external power losses since boot" },
           `ka ${h.ka}, pwrloss ${h.pwrloss ?? "-"}`) : null),
