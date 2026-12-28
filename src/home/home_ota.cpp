@@ -322,7 +322,14 @@ void worker(void* arg) {
     Manifest m;
     String err;
     setState(State::kChecking);
-    if (!fetchManifest(job->channel, m, err)) {
+    // The TLS handshake of the manifest fetch is seconds of pure CPU at
+    // 80 MHz on this core, where the idle task must run at least every
+    // 5 s (task watchdog). 160 MHz halves that; the keep-alive stops its
+    // busy loop while busy() is true for the same reason.
+    homepower::setBoost(true);
+    bool fetched = fetchManifest(job->channel, m, err);
+    homepower::setBoost(false);
+    if (!fetched) {
         if (job->install) {
             g_resultAt = (int32_t)(millis() / 1000);
             g_result = homestatus::OtaResult::kFailed;
@@ -523,6 +530,8 @@ bool startUpdate(const String& ch, bool force, String& why) {
 }
 
 State state() { return g_state; }
+
+bool busy() { return g_busy; }
 homestatus::OtaResult lastResult() { return g_result; }
 int32_t lastResultAt() { return g_resultAt; }
 const char* resetReason() { return g_reset; }

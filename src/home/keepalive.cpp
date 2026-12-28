@@ -5,6 +5,7 @@
 #include <esp_wifi.h>
 
 #include "battery.h"
+#include "home_ota.h"
 #include "power.h"
 
 // Current budget (Heltec V3 at 80 MHz, WiFi associated, OLED off; figures
@@ -59,13 +60,24 @@ void setPowerSave(bool on) {
     g_psOff = !on;
 }
 
+// Starts or stops the busy loop of a burst. It never runs while the OTA
+// worker is busy: both are priority 1 on core 0, and together with a TLS
+// handshake the busy loop kept the idle task from running for over 5 s,
+// which trips the task watchdog and resets the node. The burst then only
+// holds WiFi power save off.
+void setSpin(bool on) {
+    bool spin = on && !homeota::busy();
+    if (spin == g_spin) return;
+    g_spin = spin;
+    if (spin && g_spinTask) xTaskNotifyGive(g_spinTask);
+}
+
 void setBurst(bool on) {
     if (on == g_burst) return;
     g_burst = on;
     if (on) g_bursts++;
     setPowerSave(!on);
-    g_spin = on;
-    if (on && g_spinTask) xTaskNotifyGive(g_spinTask);
+    setSpin(on);
 }
 
 void apply(uint32_t now) {
@@ -94,6 +106,7 @@ void loop() {
     uint32_t now = millis();
     if (g_cfg.mode == homeka::Mode::kPulse) {
         setBurst(g_pulse.tick(g_cfg, now));
+        setSpin(g_burst);   // follows the OTA worker starting or finishing mid-burst
     } else if (g_cfg.mode == homeka::Mode::kOn && now - g_lastApply >= kReapplyMs) {
         g_lastApply = now;
         setPowerSave(false);

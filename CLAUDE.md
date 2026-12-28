@@ -3607,7 +3607,11 @@ channel (reading open, changes owner), NVS `ezhome` key `keepalive`
 disables WiFi power save, which also keeps the node out of light sleep;
 pulse mode disables it for `burst_ms` every `period_s` and wakes a
 busy-loop task on core 0 (priority 1, yields every iteration; burst capped
-at 3000 ms below the task watchdog). Driven by millis() from `loop()`,
+at 3000 ms below the task watchdog). The busy loop pauses while
+`homeota::busy()` (the OTA worker shares core 0 at the same priority:
+together with a TLS handshake it starved the idle task past the 5 s
+task watchdog and reset the node during `update check`); the manifest
+fetch also runs at 160 MHz (`homepower::setBoost`). Driven by millis() from `loop()`,
 never blocking; nothing goes on air. Estimated draw ~100 mA per burst,
 ~+10-12 mA average at 10 s / 1500 ms (unmetered). `battery.cpp` counts
 charging/full -> discharging transitions (`homebatt::PowerLoss`) as

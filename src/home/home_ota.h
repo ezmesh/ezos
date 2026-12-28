@@ -49,6 +49,8 @@ bool startCheck(const String& channel, String& why);
 bool startUpdate(const String& channel, bool force, String& why);
 
 State state();
+// True while the worker task runs (check or download): it needs core 0.
+bool busy();
 // Last install attempt (GET /status "ota") and its uptime in seconds
 // ("ota_at", -1 = none). An update reboot reports ok or rolled_back at 0.
 homestatus::OtaResult lastResult();
