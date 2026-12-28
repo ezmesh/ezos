@@ -863,11 +863,14 @@ screen) and back to 80 MHz before blocking. `ez.bench.loop_stats()`
 reports `low_clock_pct` and `clock_switches`, `ez.bench.pm_dump()` the
 esp_pm locks and time per mode.
 Work on another task gets no boost by itself: the `async_io` worker
-wraps every job in `loop_pacer::holdFast(true/false)`, which keeps the
-max at 240 MHz while held. At 80 MHz a TLS handshake there takes more
-than 5 s without yielding and the task watchdog (idle task, core 0)
-resets the device. Any new long computation off the loop task needs the
-same hold.
+wraps every job in `loop_pacer::holdFast(true/false)`, which asks the
+loop task to keep the max at 240 MHz while held (applied on the loop's
+next pass, so it is for speed only). A TLS handshake there computes for
+about 2 s at 240 MHz and over 6 s at 80 MHz without blocking, longer
+than the 5 s the task watchdog allows the idle task of core 0 to be
+starved, so the worker also takes that idle task off the watchdog for
+the length of each job (`JobScope` in `src/lua/async.cpp`). Any new long
+computation on a task above idle priority needs the same care.
 
 Auto light sleep (issue #309 step 3, pref `light_sleep`, default **on**,
 Settings > Power > Light sleep when idle): tickless idle + esp_pm

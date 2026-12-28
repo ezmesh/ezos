@@ -46,6 +46,7 @@ typedef int portMUX_TYPE;
 #define portENABLE_INTERRUPTS() ((void)0)
 #define spinlock_initialize(m) ((void)(m))
 #define xPortGetCoreID() 1
+#define xTaskGetIdleTaskHandleForCore(core) ((TaskHandle_t) nullptr)
 
 // Tasks
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char* name, uint32_t stack,

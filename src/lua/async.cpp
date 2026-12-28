@@ -5,6 +5,7 @@
 #include "../util/rle.h"
 #include "../util/log.h"
 #include "../loop_pacer.h"
+#include <esp_task_wdt.h>
 #include "../hardware/sd_manager.h"
 #include <Arduino.h>
 #include <SD.h>
@@ -289,11 +290,26 @@ void AsyncIO::workerTask(void* param) {
                                    // xQueueSend sites avoids missing the
                                    // ones spread across storage_bindings.
 
-            // Full clock for the length of the job; see holdFast().
-            struct FastClock {
-                FastClock() { loop_pacer::holdFast(true); }
-                ~FastClock() { loop_pacer::holdFast(false); }
-            } fastClock;
+            // A job can compute for seconds without blocking: a TLS
+            // handshake with a P-384 certificate chain takes about 2 s at
+            // 240 MHz and over 6 s at 80 MHz. This task outranks the idle
+            // task of its core, which the task watchdog expects to run
+            // every 5 s, so such a job used to reset the device whenever
+            // the clock was low (panel off, or an idle Desktop). For the
+            // length of a job the idle task is taken off the watchdog,
+            // and the full clock is requested to get it done sooner.
+            struct JobScope {
+                TaskHandle_t idle = xTaskGetIdleTaskHandleForCore(xPortGetCoreID());
+                bool unwatched = false;
+                JobScope() {
+                    loop_pacer::holdFast(true);
+                    unwatched = idle && esp_task_wdt_delete(idle) == ESP_OK;
+                }
+                ~JobScope() {
+                    if (unwatched) esp_task_wdt_add(idle);
+                    loop_pacer::holdFast(false);
+                }
+            } jobScope;
 
             Result result;
             result.type = req.type;

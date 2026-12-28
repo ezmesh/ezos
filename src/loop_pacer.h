@@ -78,10 +78,11 @@ void boost();
 
 // Keep the CPU clock at kHighMhz while a background task computes
 // (counted; every true needs one false). For work that runs outside the
-// loop task and so gets no boost of its own: a TLS handshake on the
-// async_io worker takes over 5 s at kLowMhz, long enough to starve the
-// idle task into the task watchdog. Safe from any task; the loop task
-// applies it on its next pass, which holdFast() requests.
+// loop task and so gets no boost of its own (a TLS handshake on the
+// async_io worker takes three times as long at kLowMhz). Safe from any
+// task. The loop task applies it on its next pass, which holdFast()
+// requests, so the first moments of the job can still run at kLowMhz:
+// this is for speed, never rely on it for a deadline.
 void holdFast(bool on);
 
 // Switch clock scaling on or off (pref `cpu_idle_low`, default on). Off
