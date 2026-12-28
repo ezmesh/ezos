@@ -334,14 +334,16 @@ while the remote control, Dev OTA server or a file transfer is active.
 The battery profiles set it too (Balanced 15 min, Battery saver 5 min,
 Performance never).
 
-"Wi-Fi power saving" (on by default) lets the Wi-Fi radio doze between
+"Wi-Fi power saving" (off by default) lets the Wi-Fi radio doze between
 the access point's beacons while nothing is using the network. It stays
 fully awake while you use the device, during updates, file transfers,
 remote control and Home node requests, and for a few seconds after
 each. The connection is kept; data that arrives while the radio dozes
 comes in a fraction of a second later. While dozing the device checks
 once a minute that the router still answers and reconnects if it does
-not. Turn the setting off if Wi-Fi becomes unreliable with your router.
+not. It is off by default because in testing a device restarted once in
+an hour of use with it on; turn it off again if Wi-Fi becomes unreliable
+or the device restarts by itself.
 
 ## System
 

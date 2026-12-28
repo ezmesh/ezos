@@ -73,9 +73,9 @@ end
 
 local wp = require('services.wifi_power')
 
--- On by default.
-eq(wp.PS_DEFAULT, '1', 'default is on')
-eq(wp.modem_sleep_enabled(), true, 'enabled without a stored pref')
+-- Off by default.
+eq(wp.PS_DEFAULT, '0', 'default is off')
+eq(wp.modem_sleep_enabled(), false, 'disabled without a stored pref')
 
 -- Pref off: the modem is never asked to doze.
 prefs.wifi_modem_slp = '0'

@@ -1000,7 +1000,7 @@ mailboxing (collected later, dropped as duplicates by the replay
 guard). NTP is not woken: lwIP SNTP resyncs whenever WiFi is on. Bus
 `wifi/idle_off`, `wifi/idle_resumed`.
 
-WiFi modem sleep (same service, pref `wifi_modem_slp`, default "1",
+WiFi modem sleep (same service, pref `wifi_modem_slp`, default "0",
 Settings > Wi-Fi > Wi-Fi power saving, host test
 `tools/tests/wifi_power.lua`): with the pref on,
 `ez.wifi.set_modem_sleep(true)` (WIFI_PS_MIN_MODEM) is applied while
@@ -1018,6 +1018,13 @@ minute `ez.wifi.gateway_probe_start()` flushes the ARP table and asks
 for the gateway again, 3 s later `gateway_reachable()` must be true; two
 misses in a row call `ez.wifi.reconnect()` and hold the modem awake for
 a minute (bus `wifi/link_stale`, counters in `wifi_power.ps_stats()`).
+The default is off: in two 30-minute soaks on two devices there was no
+hang and no reconnect, but one device restarted once. A dozing modem
+re-enables the PHY for every beacon, `phy_track_pll_init()` creates an
+esp_timer there under `ESP_ERROR_CHECK`, and with the roughly 16 KB of
+internal heap this firmware has free a failed allocation aborts (seen
+in the `wifi` task from `pm_dream`). Freeing internal heap comes before
+turning the default on.
 The GPS boot clock sync (`services/gps`) releases its claim as soon as
 NTP has set the clock (`ez.ntp.is_synced()`, at most 2 h old).
 

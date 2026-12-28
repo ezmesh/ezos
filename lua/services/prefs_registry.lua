@@ -232,7 +232,7 @@ local ENTRIES = {
       description = "Bluetooth link for the MeshCore phone apps (1 = on; takes effect at boot)" },
     { key = "wifi_idle_off",   type = "int32",  default = 0, min = 0, max = 1440,
       description = "Minutes without a network user before Wi-Fi turns off (0 = never)" },
-    { key = "wifi_modem_slp",  type = "string", default = "1",
+    { key = "wifi_modem_slp",  type = "string", default = "0",
       options = { "0", "1" },
       description = "Wi-Fi power saving: the radio dozes between beacons while nothing uses the network (1 = on)" },
     { key = "touch_mode",      type = "string", default = "direct",

@@ -362,7 +362,8 @@ function WiFi:build(state)
     }), { gap = 4 })
     content[#content + 1] = ui.setting_help(
         "Lets the Wi-Fi radio doze while nothing uses the network. " ..
-        "Turn it off if the connection becomes unreliable.")
+        "Turn it off if the connection becomes unreliable or the " ..
+        "device restarts by itself.")
 
     -- Forget sits below the other rows, away from the network row, so
     -- a stray Enter on the connected network does not land on it.

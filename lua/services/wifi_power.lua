@@ -44,10 +44,14 @@ local M = {}
 M.PREF = "wifi_idle_off"
 M.CHOICES = { 0, 2, 5, 15, 30, 60 }   -- minutes; 0 = never
 M.PS_PREF = "wifi_modem_slp"
--- Default of the modem-sleep pref. On: a 32-minute soak on two devices
--- (DMs, home node LAN requests, update checks, one link at -80 dBm)
--- showed no hang, no reconnect and no missed gateway probe.
-M.PS_DEFAULT = "1"
+-- Default of the modem-sleep pref. Off: two 30-minute soaks on two
+-- devices (DMs, home node LAN requests, update checks, one link at
+-- -80 dBm) showed no hang, no reconnect and no missed gateway probe, but
+-- one device restarted once. A dozing modem switches its radio back on
+-- for every beacon, and that step allocates memory and aborts when the
+-- internal heap has none left; the firmware runs with about 16 KB of it
+-- free. With the modem always awake the same shortage only drops a frame.
+M.PS_DEFAULT = "0"
 
 local CHECK_MS = 30000
 local PS_LINGER_MS = 15000      -- awake this long after a claim change
