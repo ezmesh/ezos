@@ -63,3 +63,65 @@ No visible backlight flicker with light sleep and the screen on (C).
   (`services/battery_log`) would confirm it.
 - Home node (Heltec V3, #312: 80 MHz, event wait, OLED timeout): not
   measured yet.
+
+## Internal-counter profile (2026-12-27)
+
+No meter for this round: both T-Decks were on USB, so current could not be
+read. The numbers below are `ez.bench.loop_stats()` counters, taken by the
+device itself over a 40 s window (22 s for the dim step) with
+`ez.bench.light_sleep_ignore_usb()` so light sleep ran as it does on
+battery. Node-6C9859, WiFi off, GPS powered down, brightness 140,
+`ss_timeout` 120 s, trackball in interrupt mode. "Before" is test at
+`b26d22e`, "after" the same commit plus the changes in the PR that added
+this section.
+
+The "S3 mA" column is an estimate, not a measurement: share of time per
+state times the ESP32-S3 datasheet current for that state (one core busy
+at 240 MHz 66 mA, at 80 MHz 28 mA, awake but idle 25 mA, light sleep
+0.24 mA). It covers the processor only, not the backlight, LoRa receiver,
+keyboard controller or touch controller. It agrees with the meter table
+above where the two can be compared: Desktop minus Desktop-at-dim was
+38 mA on the meter, the estimate gives 29 mA for the processor and the
+rest is the backlight step.
+
+| State | | Lua passes/s | CPU busy % | Asleep % | S3 mA (est.) |
+|---|---|---|---|---|---|
+| Desktop, animated wallpaper | before | 24.5 | 51 | 38 | 36-37 |
+| | after | 16.5 | 50 | 41 | 35 |
+| Desktop, static wallpaper (`wall_anim` 0) | after | 5.0 | 12 | 82 | 5 |
+| Static screen (Messages list) | before | 22.3 | 20-21 | 70-72 | 8-10 |
+| | after | 4.6 | 13 | 80 | 5.6 |
+| Dim step (Desktop, 30 s before the screensaver) | before | 30 | 19-20 | 69-70 | 10 |
+| | after | 4.5 | 12 | 80 | 5.7 |
+| Panel off | before | 12.4-13 | 9-11 | 86-88 | 3.5-4.1 |
+| | after | 4.6 | 5.2 | 92.7 | 2.2 |
+| Panel off, trackball polling mode (`kb_tb_intr` 0) | before | - | 9 | 0 | ~25 |
+| | after | 5.0 | 6.7 | 91 | 2.7 |
+
+The screensaver is left out: its frame rate follows mesh traffic (2 fps
+idle, 15 fps while a packet animates), and the runs saw 79 to 363 frames
+in 40 s, so before and after are not comparable.
+
+What the time went to before (share of the 40 s window, Messages list):
+Lua main loop 7.2 %, touch poll 3.7 %, keyboard scan task 3.7 %, timers
+and bus 2.2 %, arming the wake pins 2.2 %, the rest about 1.7 %; roughly
+7 % more is light-sleep entry and exit (77 sleeps a second, about 0.9 ms
+each). After: Lua 1.4 %, everything else unchanged.
+
+Findings behind the changes:
+
+- One `ez.storage.get_pref` took 2.8 ms at 80 MHz (three NVS lookups).
+  The idle ladder read four prefs a second and the repeater policy read
+  one on every mesh poll (20 a second with the panel on).
+- The mesh was polled every 50 ms unless the panel was off, which ran the
+  whole Lua main loop 20 times a second on a screen that showed nothing
+  new.
+- The Desktop's wallpaper timer kept firing 8 times a second while the
+  device was dimmed, on the screensaver or with the panel off.
+- Trackball polling mode (1 ms timer) entered light sleep 24 000 times a
+  second and stayed asleep 0 % of the time.
+
+The animated wallpaper is the largest processor cost with the screen on:
+about 30 mA (estimate) between the animated and the static Desktop. A
+frame takes 49 ms at 240 MHz: 22 ms of Lua drawing for the icons, labels
+and status bar, 11 ms for the contour field and 15.5 ms for the SPI push.

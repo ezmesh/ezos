@@ -93,6 +93,15 @@ static bool lightSleepAllowed(uint32_t ms) {
         return false;
     }
     if (WiFi.getMode() != WIFI_MODE_NULL) { s_stats.ls_wifi++; return false; }
+    // Trackball polling mode with the panel on: the 1 ms sampler stays on
+    // (see sleepWait), so a sleep could only last a fraction of a
+    // millisecond. Measured: 23 000 sleep entries a second, 0 % asleep.
+    // Staying awake costs less than that and keeps the sampling steady.
+    if (s_lsMaxMs < kPanelOffWaitMs && keyboard
+            && keyboard->getTrackballMode() == TrackballMode::POLLING) {
+        s_stats.ls_tbpoll++;
+        return false;
+    }
     if (radio && radio->isTransmitting()) { s_stats.ls_radio++; return false; }
     return true;
 }
@@ -109,7 +118,7 @@ struct WakePin { int pin; int idleLevel; gpio_int_type_t restore; };
 // clears the interrupt type, so the edge interrupts are restored afterwards.
 // A GPIO wake ends the wait early (see onSleepExit), so trackball motion
 // and touches are handled at once instead of at the next timed pass.
-static void sleepWait(uint32_t ms) {
+static void sleepWait(uint32_t ms, int64_t startUs) {
     const bool tbIrq = keyboard
         && keyboard->getTrackballMode() == TrackballMode::INTERRUPT_DRIVEN;
     const gpio_int_type_t tbRestore = tbIrq ? GPIO_INTR_NEGEDGE : GPIO_INTR_DISABLE;
@@ -141,15 +150,29 @@ static void sleepWait(uint32_t ms) {
     }
     s_stats.sleeps++;
     s_stats.asked_us += uint64_t(ms) * 1000;
+    const int64_t armedUs = esp_timer_get_time();
+    s_stats.section_us[kSecArm] += uint64_t(armedUs - startUs);
+    // Trackball polling mode samples the pins from a 1 ms timer, which
+    // ends every sleep after a millisecond. With the panel off (the long
+    // wait cap) a trackball step only has to wake the screen, and the pins
+    // are armed as wake sources above, so the sampler rests until the wait
+    // is over. With the panel on it keeps running: polling mode is the
+    // fallback for boards whose trackball needs the 1 ms sampling to feel
+    // right, at the price of no light sleep.
+    const bool restTbPoll = keyboard && s_lsMaxMs >= kPanelOffWaitMs;
+    if (restTbPoll) keyboard->pauseTrackballPoll();
     esp_pm_lock_release(s_noSleepLock);
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
     esp_pm_lock_acquire(s_noSleepLock);
+    if (restTbPoll) keyboard->resumeTrackballPoll();
+    const int64_t wokeUs = esp_timer_get_time();
     for (size_t i = 0; i < n; i++) {
         gpio_wakeup_disable(gpio_num_t(pins[i].pin));
         gpio_set_intr_type(gpio_num_t(pins[i].pin), pins[i].restore);
         if (pins[i].restore != GPIO_INTR_DISABLE) gpio_intr_enable(gpio_num_t(pins[i].pin));
     }
     if (radio) radio->recheckIrqPin();
+    s_stats.section_us[kSecArm] += uint64_t(esp_timer_get_time() - wokeUs);
 }
 
 // Auto-light-sleep exit hook, run from the idle task. Counts wake causes
@@ -249,8 +272,9 @@ void wait(uint32_t ms) {
     // checking here as well covers data queued before begin().
     if (Serial.available() > 0) return;
     if (s_scaling && int32_t(millis() - s_boostUntil) >= 0) setLow(true);
+    const int64_t startUs = esp_timer_get_time();
     if (lightSleepAllowed(ms)) {
-        sleepWait(ms);
+        sleepWait(ms, startUs);
         return;
     }
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
@@ -263,6 +287,8 @@ void recordPass(uint32_t busy_us, uint32_t waited_us, bool ranLua) {
     s_stats.waited_us += waited_us;
     if (waited_us >= 500) s_stats.waits++;
 }
+
+void addSection(Section s, uint32_t us) { s_stats.section_us[s] += us; }
 
 void noteSkip(Skip why) {
     if (why == Skip::Bus) s_stats.skip_bus++;

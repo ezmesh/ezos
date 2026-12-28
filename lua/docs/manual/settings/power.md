@@ -126,7 +126,9 @@ It only sleeps while:
 - USB is not connected to a computer (USB stops during sleep; a plain
   charger is fine),
 - Wi-Fi is off,
-- GPS is off, and no sound is playing or recording.
+- GPS is off, and no sound is playing or recording,
+- the trackball is in interrupt mode (the default). In polling mode it
+  only sleeps while the screen is off.
 
 Incoming messages, a touch and the trackball wake it at once. The
 keyboard cannot wake it by itself: keys are checked every 20 ms (50 ms

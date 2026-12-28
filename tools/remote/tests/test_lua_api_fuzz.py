@@ -69,7 +69,7 @@ ALLOW: dict[str, set[str]] = {
     "storage": {
         "json_encode", "json_decode", "get_pref", "file_size", "exists",
         "is_sd_available", "get_sd_info", "get_flash_info", "is_embedded",
-        "list_embedded", "read_embedded",
+        "list_embedded", "read_embedded", "pref_writes",
     },
     "display": {
         "text_width", "emoji_only", "has_emoji", "get_emoji_size",

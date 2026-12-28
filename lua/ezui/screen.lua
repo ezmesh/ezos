@@ -25,13 +25,23 @@ local function mod(name)
     return nil
 end
 
--- Idle-ladder prefs (ss_timeout, ss_autodim, disp_off_delay). Each is an
--- NVS read, so they are re-read at most once per second instead of on
--- every loop pass; settings screens changing them take effect within 1 s.
+-- Idle-ladder prefs (ss_timeout, ss_autodim, disp_off_delay, light_sleep).
+-- Each is an NVS read (about 3 ms at the idle CPU clock), and this runs on
+-- every loop pass, so they are read again only after a pref was written
+-- (ez.storage.pref_writes() moved). Without that counter (host tests) they
+-- are re-read once per second.
 local _ladder = { at = -100000 }
 local function ladder_prefs(now)
-    if now - _ladder.at >= 1000 then
+    local writes = ez.storage.pref_writes and ez.storage.pref_writes()
+    local stale
+    if writes ~= nil then
+        stale = writes ~= _ladder.writes
+    else
+        stale = now - _ladder.at >= 1000
+    end
+    if stale then
         _ladder.at = now
+        _ladder.writes = writes
         _ladder.timeout = tonumber(ez.storage.get_pref("ss_timeout", 0)) or 0
         _ladder.autodim = (ez.storage.get_pref("ss_autodim", "1") == "1")
         _ladder.off_delay = tonumber(ez.storage.get_pref("disp_off_delay", 5)) or 5
@@ -1819,6 +1829,13 @@ function screen.update()
     end
     if flinging then
         wait = math.min(wait, screen.frame_interval - (now - screen.last_render))
+    end
+    -- A sticky modifier latches in the keyboard driver without a key
+    -- event, so the status tag above only notices it by polling. With
+    -- sticky modifiers on, poll every 50 ms; otherwise nothing here needs
+    -- a pass more often than once a second.
+    if acc_ok and acc.sticky and acc.sticky() and not panel_off then
+        wait = math.min(wait, 50)
     end
     -- Not at stage 3: render() is skipped there, so the saver's next_due
     -- never advances and next_frame_in() would report 0 on every pass,

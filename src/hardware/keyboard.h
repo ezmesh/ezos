@@ -198,6 +198,14 @@ public:
     // Trackball input mode (polling vs interrupt)
     TrackballMode getTrackballMode() const { return _trackballMode; }
     void setTrackballMode(TrackballMode mode);
+    // Polling mode only (no-ops in interrupt mode): stop the 1 ms
+    // direction-pin sampler for the length of a light-sleep wait and start
+    // it again afterwards. A timer that fires every millisecond leaves the
+    // chip no time to sleep; during the wait the direction pins are armed
+    // as GPIO wake sources instead (loop_pacer sleepWait), so the first
+    // step still ends the wait and is counted on resume.
+    void pauseTrackballPoll();
+    void resumeTrackballPoll();
 
     // millis() of the last directional/click event produced by the
     // trackball. 0 if none yet. Used by the touch bridge to gate a
