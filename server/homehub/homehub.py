@@ -951,6 +951,44 @@ ANON_PART = 100     # traffic_parts.part offset for anon events
 RETRY_PER_HOUR = 10  # ANON_REQ from one sender to one target above this: likely retrying
 
 
+# Planned WiFi-off (firmware `power wifi`): how long a node may stay silent
+# after announcing it. A night window sends its remaining length (max_s);
+# the battery and manual policies have no end, so they get PLANNED_OPEN_SECS.
+# PLANNED_GRACE_SECS is added either way (rejoin, NTP, first push).
+PLANNED_OPEN_SECS = 24 * 3600
+PLANNED_GRACE_SECS = 30 * 60
+WIFI_REASONS = ("manual", "auto", "night")
+
+
+def validate_wifi_event(e):
+    """Normalised planned WiFi-off event ("type":"wifi"), or None."""
+    if e.get("state") not in ("off", "on"):
+        return None
+    reason = e.get("reason")
+    max_s = _int(e.get("max_s"), 0, 7 * 86400)
+    if max_s is None:
+        return None
+    return {"state": e["state"], "reason": reason if reason in WIFI_REASONS else "",
+            "max_s": max_s}
+
+
+def planned_silence(info, now, last=None):
+    """The planned WiFi-off a node announced and is still inside, or None.
+
+    `info` is the stored wifi event (with "at", when it arrived), `last`
+    the last time the node was heard from: anything heard after the
+    announcement means WiFi is back, whatever the node said before."""
+    if not isinstance(info, dict) or info.get("state") != "off" or not isinstance(info.get("at"), int):
+        return None
+    at = info["at"]
+    if last is not None and last > at + 60:
+        return None
+    until = at + (info.get("max_s") or PLANNED_OPEN_SECS) + PLANNED_GRACE_SECS
+    if now > until:
+        return None
+    return {"reason": info.get("reason") or "", "since": at, "until": until}
+
+
 def validate_anon_event(e):
     """Normalised anonymous-request event ("type":"anon"), or None."""
     dur = _int(e.get("dur"), 1, 86400)
@@ -1182,6 +1220,19 @@ class Store:
                             dup += 1
                         else:
                             rejected += 1
+                        continue
+                    if isinstance(raw, dict) and raw.get("type") == "wifi":
+                        # Planned WiFi-off: the node says it is about to
+                        # go silent on purpose, or that it is back.
+                        we = validate_wifi_event(raw)
+                        if not we:
+                            rejected += 1
+                        else:
+                            we["at"] = now
+                            c.execute("INSERT INTO alert_state (key, type, info) VALUES (?, '_kv', ?)"
+                                      " ON CONFLICT(key) DO UPDATE SET info=excluded.info",
+                                      ("kv:wifi:" + node, json.dumps(we)))
+                            stored += 1
                         continue
                     if isinstance(raw, dict) and raw.get("type") == "anon":
                         ae = validate_anon_event(raw)
@@ -3152,6 +3203,11 @@ class Alerter:
             last = max(seen)
             if not t["enabled"]:
                 continue
+            # A node that announced a planned WiFi-off is silent on
+            # purpose: no alert until that period (plus a margin) is over.
+            if planned_silence(self.kv("wifi:" + n), now, last):
+                self.cond("offline", n, False, "", [], "%s back online" % n, now, g)
+                continue
             self.cond("offline", n, now - last > t["params"]["minutes"] * 60, "%s offline" % n,
                       [("Last heard", _ago(now - last) + " ago")], "%s back online" % n, now, g)
 
@@ -3517,6 +3573,12 @@ def home_overview(store, cfg, alerter, results, now=None):
                      " GROUP BY 1, 2 ORDER BY n DESC", (now - 7 * 86400,)):
         region.setdefault(r["observer"], r["scope"])
     active = store.q("SELECT type, key, since FROM alert_state WHERE active=1 AND type != '_kv'")
+    planned = {}
+    for r in store.q("SELECT key, info FROM alert_state WHERE type='_kv' AND key LIKE 'kv:wifi:%'"):
+        try:
+            planned[r["key"][len("kv:wifi:"):]] = json.loads(r["info"])
+        except (TypeError, ValueError):
+            pass
     out = []
     for n in cfg.nodes.values():
         res = results.get(n.name)
@@ -3529,6 +3591,9 @@ def home_overview(store, cfg, alerter, results, now=None):
         out.append({
             "name": n.name, "last_seen": last,
             "online": last is not None and now - last <= ONLINE_SECS,
+            # Planned WiFi-off the node announced and is still inside
+            # ({"reason", "since", "until"}), or None.
+            "wifi_off": planned_silence(planned.get(n.name), now, last),
             "api": bool(n.api_url and n.api_token), "poll": res,
             "fw": str(body["fw"])[:40] if isinstance(body.get("fw"), str) else None,
             "reset": str(body["reset"])[:16] if isinstance(body.get("reset"), str) else None,

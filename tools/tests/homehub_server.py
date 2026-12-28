@@ -421,6 +421,25 @@ class HubTest(unittest.TestCase):
                                           "id": "00000000", "node": "home-a"}])
         self.assertEqual((code, json.loads(b)["rejected"]), (200, 0))
 
+    def test_wifi_event_marks_planned_silence(self):
+        ev = {"type": "wifi", "state": "off", "reason": "night", "max_s": 3600, "ts": 0, "rssi": 0,
+              "snr": 0.0, "hops": 0, "id": "00000000", "node": "home-a"}
+        code, b, _ = self.log("home-a", [ev])
+        self.assertEqual((code, json.loads(b)["rejected"]), (200, 0))
+        code, j = self.ui("GET", "/api/homes?homes=home-a")
+        row = [h for h in j if h["name"] == "home-a"][0]
+        self.assertEqual(row["wifi_off"]["reason"], "night")
+        self.assertGreater(row["wifi_off"]["until"], row["wifi_off"]["since"] + 3600)
+        # Back on: the planned silence ends.
+        code, b, _ = self.log("home-a", [dict(ev, state="on", max_s=0)])
+        self.assertEqual((code, json.loads(b)["rejected"]), (200, 0))
+        code, j = self.ui("GET", "/api/homes?homes=home-a")
+        self.assertIsNone([h for h in j if h["name"] == "home-a"][0]["wifi_off"])
+        # Malformed ones are rejected.
+        for bad in (dict(ev, state="maybe"), dict(ev, max_s=-1), dict(ev, max_s="x")):
+            code, b, _ = self.log("home-a", [bad])
+            self.assertEqual(json.loads(b)["rejected"], 1)
+
     def test_favicons_before_login(self):
         for path, ctype in (("/favicon.svg", "image/svg+xml"), ("/ezos-icon-32.png", "image/png"),
                             ("/ezos-icon-180.png", "image/png"), ("/favicon.ico", "image/png")):
@@ -1385,6 +1404,30 @@ class AlertTest(unittest.TestCase):
         # After the cooldown it fires again.
         self.al.cond("offline", "home-a", True, "home-a offline", resolved_title="back", now=now + 240 + 1900)
         self.assertEqual(len(FakeDiscord.posts), 3)
+
+    def test_planned_wifi_off_is_not_offline(self):
+        self.hook()
+        now = self.now
+        self.store.q("INSERT INTO node_stats (node, last_post) VALUES ('home-a', ?)", (now,))
+        # Night window with one hour left, announced now.
+        self.al.set_kv("wifi:home-a", {"state": "off", "reason": "night", "max_s": 3600, "at": now})
+        self.al.evaluate(now + 40 * 60)
+        self.al.evaluate(now + 3600 + 29 * 60)
+        self.assertEqual(self.titles(), [])                 # silent on purpose
+        self.al.evaluate(now + 3600 + 31 * 60)
+        self.assertEqual(self.titles(), ["home-a offline"])   # window + 30 min passed
+        # Battery and manual policies have no end time: 24 h, then the alert.
+        FakeDiscord.posts.clear()
+        self.store.q("INSERT INTO node_stats (node, last_post) VALUES ('home-b', ?)", (now,))
+        self.assertIsNotNone(homehub.planned_silence({"state": "off", "reason": "auto", "max_s": 0, "at": now},
+                                                     now + 24 * 3600))
+        self.assertIsNone(homehub.planned_silence({"state": "off", "reason": "auto", "max_s": 0, "at": now},
+                                                  now + 24 * 3600 + 31 * 60))
+        # Heard again after the announcement: WiFi is back, whatever was said.
+        self.assertIsNone(homehub.planned_silence({"state": "off", "reason": "auto", "max_s": 0, "at": now},
+                                                  now + 600, last=now + 300))
+        self.assertIsNone(homehub.planned_silence({"state": "on", "reason": "auto", "max_s": 0, "at": now}, now + 5))
+        self.assertIsNone(homehub.planned_silence(None, now))
 
     def test_offline_from_node_stats(self):
         self.hook()

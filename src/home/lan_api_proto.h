@@ -113,7 +113,7 @@ void jsonString(std::string& out, const char* s);
 // ---------------------------------------------------------------------------
 // Events and the ring
 
-enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3, kStats = 4, kTraffic = 5, kAnon = 6, kMbox = 7 };
+enum class EventType : uint8_t { kChannel = 1, kDm = 2, kNode = 3, kStats = 4, kTraffic = 5, kAnon = 6, kMbox = 7, kWifi = 8 };
 
 constexpr size_t kMaxPathBytes = 64;  // MAX_PATH_SIZE
 
@@ -182,6 +182,18 @@ struct MboxObs {
     uint32_t n;
 };
 
+// Fields of a planned WiFi-off event (kWifi, power.h `power wifi`): the
+// node is about to switch WiFi off on purpose, or has it back. max_s is
+// the longest the off period can still last (rest of the night window),
+// 0 = no end known. The receiver can then tell silence from a fault:
+//
+//   {"type":"wifi","state":"off","reason":"night","max_s":21600,...}
+struct WifiObs {
+    uint8_t off;        // 1 = going off, 0 = back on
+    uint8_t reason;     // homewifi::Mode of the policy that decided
+    uint32_t maxS;
+};
+
 struct Event {
     EventType type = EventType::kChannel;
     char channel[kMaxChanName + 1] = {};  // channel name (kChannel)
@@ -211,6 +223,7 @@ struct Event {
         TrafficObs traffic;
         AnonObs anon;
         MboxObs mbox;
+        WifiObs wifi;
     };
 };
 static_assert(sizeof(StatsObs) <= sizeof(NodeObs), "StatsObs must not grow Event");
