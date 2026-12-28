@@ -2271,7 +2271,18 @@ async function signalPanel(key) {
 
 // ------------------------------------------------------------- alert settings
 
-const ALERT_UNITS = { minutes: "min", pct: "%", count: "msgs", db: "dB", hops: "hops", hours: "h", per_hour: "/h", free_pct: "% free", at: "" };
+// Short-lived message in the corner (role=status, read by screen readers).
+// kind: "ok" or "err"; errors stay until the next toast or a click.
+function toast(text, kind) {
+  let t = $("toast");
+  if (!t) { t = el("div", { id: "toast", role: "status", "aria-live": "polite", onclick: () => t.classList.remove("show") });
+    document.body.append(t); }
+  t.textContent = text; t.className = "toast show " + (kind || "ok");
+  clearTimeout(toast.timer);
+  if (kind !== "err") toast.timer = setTimeout(() => t.classList.remove("show"), 2500);
+}
+
+const ALERT_UNITS = { minutes: "min", pct: "%", count: "msgs", db: "dB", hops: "hops", hours: "h", per_hour: "/h", free_pct: "% free", at: "", reports: "reports", rearm_min: "min re-arm", hold_mv: "mV hold" };
 
 async function renderAlerts(main) {
   $("title").textContent = "Discord alerts";
@@ -2301,7 +2312,12 @@ async function renderAlerts(main) {
   const cd = el("input", { type: "number", min: 0, max: 1440, value: g.cooldown_min, "aria-label": "Cooldown minutes" });
   const qs = el("input", { value: g.quiet_start, size: "5", placeholder: "22:00", "aria-label": "Quiet hours start" });
   const qe = el("input", { value: g.quiet_end, size: "5", placeholder: "07:00", "aria-label": "Quiet hours end" });
+  // Every change is saved right away (debounced for typing), so a toggle
+  // cannot be lost by leaving the page without pressing Save.
+  let saveTimer = null;
+  const autosave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 600); };
   async function save() {
+    clearTimeout(saveTimer);
     const types = {};
     for (const [id, x] of Object.entries(inputs)) {
       const params = {};
@@ -2312,7 +2328,11 @@ async function renderAlerts(main) {
       await api("/api/alerts/settings", { method: "POST", body: JSON.stringify({
         global: { cooldown_min: +cd.value, quiet_start: qs.value.trim(), quiet_end: qe.value.trim() }, types }) });
       msg.className = "small acc"; msg.textContent = "Saved.";
-    } catch (e) { msg.className = "small red"; msg.textContent = e.message; }
+      toast("Alert settings saved", "ok");
+    } catch (e) {
+      msg.className = "small red"; msg.textContent = "Not saved: " + e.message;
+      toast("Alert settings not saved: " + e.message, "err");
+    }
   }
   async function test(type) {
     msg.className = "small meta"; msg.textContent = "Sending...";
@@ -2325,6 +2345,9 @@ async function renderAlerts(main) {
   for (const r of j.log) log.append(el("tr", {}, el("td", { class: "meta" }, when(r.t)), el("td", {}, r.title),
     el("td", { class: "meta" }, r.kind), el("td", { class: r.status === "sent" ? "acc" : r.status === "failed" ? "red" : "amber" },
       r.status + (r.detail ? ": " + r.detail : ""))));
+  for (const x of Object.values(inputs)) { x.on.addEventListener("change", save);
+    for (const inp of Object.values(x.ps)) inp.addEventListener("change", autosave); }
+  for (const inp of [cd, qs, qe]) inp.addEventListener("change", autosave);
   main.append(el("div", { class: "scroll" },
     panel("WEBHOOK",
       el("div", { class: j.webhook ? "acc" : "amber" }, j.webhook ? "Webhook configured." : "No webhook configured."),

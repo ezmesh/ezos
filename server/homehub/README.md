@@ -481,7 +481,7 @@ another URL in `discord_webhook.<type>` (for example
 | `offline` | on, 15 min | no log push, stats or GET /status from a home node for N minutes; "back online" follow-up. Not raised while the node is inside a WiFi-off period it announced (see below) |
 | `reboot` | on | the node's boot counter went up and its firmware version did not change |
 | `batt_low` / `batt_crit` | on, 20 % / 10 % | battery at or below the threshold (3 points of hysteresis) |
-| `on_batt` | on | charge state went from charging/full to discharging (external power lost) |
+| `on_batt` | on, 3 reports / 120 min / 4000 mV | the node reports discharging after it was seen charging/full in the past week (external power lost). See below for the three settings |
 | `firmware` | on | firmware version changed with a reboot, or the node reports an OTA failed / rolled back |
 | `mailbox` | off | the node stored a new DM for the owner while away |
 | `mention` | off | a DM to a home node identity, or a channel message with `@[name]` for a my_names / identity / node name (hidden spam excluded) |
@@ -501,6 +501,25 @@ fields in GET /status (`fw`, `ota` = `failed` / `rolled_back`, `mbox` =
 firmware does not report them yet, so `firmware`, `mailbox` and the
 fallback half of `lan_link` stay silent until it does; `reboot` then
 cannot tell an OTA restart from a crash.
+
+The home node derives the charge state from the battery voltage trend.
+When a charger holds a full cell (a powerbank or solar panel) that trend
+is noise, and a node can switch between "discharging" and "unknown"
+every few minutes. `on_batt` has three settings against that:
+
+- **reports** (default 3): the node must report discharging in this
+  many consecutive stats reports (5 minutes apart, so 15 minutes)
+  before the alert fires, and report something else in as many before
+  it resolves.
+- **re-arm** (default 120 min): after a resolve, the alert cannot fire
+  again for this long. A condition still true afterwards is then sent.
+- **hold** (default 4000 mV, 0 = off): a cell at or above this voltage
+  in all those reports whose voltage fell by less than 10 mV over them
+  is treated as still on a charger, and the alert does not fire.
+
+Changes in Settings > Discord alerts are saved as soon as a box is
+ticked or a field is left; a notice in the corner says whether the save
+worked. Save stores everything again.
 
 A home node can switch its WiFi off on purpose (`power wifi auto <pct>`,
 `power wifi night <HH-HH>` or `power wifi off` on the node). Just before
