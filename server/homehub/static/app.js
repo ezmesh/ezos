@@ -1397,15 +1397,78 @@ function niceTicks(a, b, n) {
   return out;
 }
 
-// Received SNR / RSSI / margin over noise of packets each home node heard
-// directly (homes_signal in homehub.py): median line per home node with a
-// p10-p90 band in a lighter shade. Buckets with fewer than j.min_n
-// samples are dotted and have no band; hover shows the sample count.
+// Received-signal section of the Homes tab (homes_signal and
+// signal_model in homehub.py). Main charts: reception vs normal per home
+// (node-relative index, smoothed line, faint raw bucket points, 90 %
+// bootstrap band), the nodes heard directly per bucket, and the first
+// selected home against each other one on packets both heard. The raw
+// percentile charts sit in a collapsed "Raw" block below.
 function signalPanels(sg, names, days, marks) {
   const xf = days > 3 ? mmdd : days > 1 ? (t) => `${mmdd(t)} ${hhmm(t)}` : hhmm;
-  const unit = { snr: " dB", rssi: " dBm", margin: " dB" };
+  const md = sg.model, P = md.params;
+  const per = sg.step === 300 ? "5 minutes" : sg.step === 3600 ? "hour" : "day";
+  const none = (t) => el("div", { class: "empty small" }, t);
+  const note = (t) => el("div", { class: "meta" }, t);
+  const leg = () => legend(names.map((n) => [n, homeColor(n)]));
+  const base = { linOnly: true, xfmt: xf, step: sg.step, x0: sg.x[0], x1: sg.x[sg.x.length - 1], vlines: marks };
+  const equal = [{ y: 0, label: "equal", color: cssVar("--muted") }];
+  const sgn = (v) => (v === null || v === undefined ? "-" : `${v > 0 ? "+" : ""}${(+v).toFixed(1)} dB`);
   const out = [];
+
+  // Reception vs normal.
+  const vsNormal = (k) => names.flatMap((n) => {
+    const m = md.per_home[n][k], col = homeColor(n), faint = mix(col, cssVar("--s1"), 0.55);
+    const tips = m.est.map((v, i) => v === null ? null : `${n} ${xf(sg.x[i])}: ${sgn(v)} vs normal` +
+      (m.lo[i] !== null ? ` (90 % ${sgn(m.lo[i])}..${sgn(m.hi[i])})` : " (no band, too few nodes)") +
+      `, ${m.n[i]} node${m.n[i] === 1 ? "" : "s"}; smoothed ${sgn(m.smooth[i])}`);
+    return [
+      { name: `${n} 90 % band`, legend: n, color: mix(col, cssVar("--s1"), 0.75), kind: "band", tips,
+        pts: sg.x.map((x, i) => [x, m.lo[i], m.hi[i]]) },
+      { name: `${n} bucket`, legend: n, color: faint, kind: "dots", tips, pts: sg.x.map((x, i) => [x, m.est[i]]) },
+      { name: n, color: col, kind: "line", tips, weak: m.n.map((c) => c > 0 && c < P.min_nodes),
+        pts: sg.x.map((x, i) => [x, m.smooth[i]]) }];
+  });
+  const hasM = (k) => names.some((n) => md.per_home[n][k].est.some((v) => v !== null));
+  const zero = [{ y: 0, label: "normal", color: cssVar("--muted") }];
+  out.push(panel("RECEPTION VS NORMAL (SNR, dB)", leg(),
+    hasM("snr") ? chart(Object.assign({ label: "Reception vs normal (SNR)", yfmt: (v) => sgn(v).replace(" dB", ""), hlines: zero, series: vsNormal("snr") }, base))
+      : none(`Not enough history yet: a node counts once a home heard it directly at least ${P.base_min} times in the ${P.base_days} days before.`),
+    el("div", { class: "section sub" }, "RSSI"),
+    hasM("rssi") ? chart(Object.assign({ label: "Reception vs normal (RSSI)", yfmt: (v) => sgn(v).replace(" dB", ""), hlines: zero, series: vsNormal("rssi") }, base)) : none("No RSSI history."),
+    el("div", { class: "section sub" }, "NODES HEARD DIRECTLY"),
+    chart(Object.assign({ label: "Nodes heard directly", ymin: 0, series: names.map((n) => ({ name: n, color: homeColor(n), kind: "line",
+      pts: sg.x.map((x, i) => [x, md.per_home[n].nodes[i] || null]) })) }, base)),
+    note(`Each packet is compared with what the same home normally hears from the same node (median of its last ${P.base_days} days, ` +
+      `at least ${P.base_min} samples), so a weak or chatty node does not move the line. Per ${per}: one deviation per node, averaged with ` +
+      `weight sqrt(packets) capped at ${P.w_cap}. Shaded: 90 % band from ${P.boot} resamples of the nodes; dotted and without band below ` +
+      `${P.min_nodes} nodes. Line: Kalman-smoothed (process noise ${P.q_per_h} dB\u00b2 per hour), dots: the raw bucket values. ` +
+      `A lasting change fades into "normal" over ${P.base_days} days. Weak packets that were not received at all are missing, so on a ` +
+      `bad day the line is too optimistic; the node count shows how many were heard.`)));
+
+  // Home vs home.
+  for (const p of md.pairs) {
+    const ca = homeColor(p.a);
+    const ser = (k) => {
+      const m = p[k];
+      const tips = m.med.map((v, i) => v === null ? null : `${xf(sg.x[i])}: ${p.a} ${sgn(v)} vs ${p.b}` +
+        (m.lo[i] !== null ? ` (90 % ${sgn(m.lo[i])}..${sgn(m.hi[i])})` : "") + `, ${m.n[i]} packet${m.n[i] === 1 ? "" : "s"}`);
+      return [{ name: "90 % band", legend: `${p.a} - ${p.b}`, color: mix(ca, cssVar("--s1"), 0.75), kind: "band", tips, pts: sg.x.map((x, i) => [x, m.lo[i], m.hi[i]]) },
+        { name: `${p.a} - ${p.b}`, color: ca, kind: "line", tips, weak: m.n.map((c) => c > 0 && c < P.pair_min_n), pts: sg.x.map((x, i) => [x, m.med[i]]) }];
+    };
+    const summ = (k) => { const a = p[k].all; return a ? `${sgn(a.med)}${a.lo !== undefined ? ` (90 % ${sgn(a.lo)}..${sgn(a.hi)})` : ""} over ${a.n} packets` : "no shared packets"; };
+    const has = p.snr.all || p.rssi.all;
+    out.push(panel(`${p.a.toUpperCase()} VS ${p.b.toUpperCase()} (SAME PACKETS)`, legend([[`${p.a} - ${p.b}`, ca]]),
+      has ? [chart(Object.assign({ label: `${p.a} vs ${p.b} (SNR)`, yfmt: (v) => sgn(v).replace(" dB", ""), hlines: equal, series: ser("snr") }, base)),
+        el("div", { class: "section sub" }, "RSSI"),
+        chart(Object.assign({ label: `${p.a} vs ${p.b} (RSSI)`, yfmt: (v) => sgn(v).replace(" dB", ""), hlines: equal, series: ser("rssi") }, base))]
+        : none(`No packet in this window was heard directly by both ${p.a} and ${p.b}.`),
+      note(`Packets both homes heard directly, matched by packet id. Above zero: ${p.a} heard them stronger. Median per ${per} with a 90 % ` +
+        `band from ${P.boot} resamples of the packets; dotted below ${P.pair_min_n} packets. Window: SNR ${summ("snr")}, RSSI ${summ("rssi")}.`)));
+  }
+
+  // Raw percentiles (PR #682), collapsed.
   const has = (k) => names.some((n) => sg.per_home[n][k].some((v) => v));
+  const unit = { snr: " dB", rssi: " dBm", margin: " dB" };
   const ser = (k) => names.flatMap((n) => {
     const b = sg.per_home[n][k], col = homeColor(n);
     const f = (v) => fmtN(v) + unit[k];
@@ -1417,20 +1480,16 @@ function signalPanels(sg, names, days, marks) {
       { name: n, color: col, kind: "line", tips, weak: b.map((v) => !!v && !ok(v)),
         pts: sg.x.map((x, i) => [x, b[i] ? b[i].med : null]) }];
   });
-  const leg = () => legend(names.map((n) => [n, homeColor(n)]));
-  const ch = (label, k) => chart({ label, linOnly: true, xfmt: xf, step: sg.step, x0: sg.x[0], x1: sg.x[sg.x.length - 1],
-    vlines: marks, yfmt: (v) => fmtN(v), series: ser(k) });
-  const none = (t) => el("div", { class: "empty small" }, t);
-  const per = sg.step === 300 ? "5 minutes" : sg.step === 3600 ? "hour" : "day";
-  const note = `Packets heard directly (0 hops, not over the LAN). Median per ${per} with the p10-p90 band; dotted where a bucket has fewer than ${sg.min_n} samples.`;
-  out.push(panel("RECEIVED SNR (DIRECT, dB)", leg(),
-    has("snr") ? ch("Received SNR (direct)", "snr") : none("No directly heard packets with SNR in this window."),
-    el("div", { class: "meta" }, note)));
-  out.push(panel("RECEIVED RSSI (DIRECT, dBm)", leg(),
-    has("rssi") ? ch("Received RSSI (direct)", "rssi") : none("No directly heard packets with RSSI in this window.")));
-  out.push(panel("MARGIN OVER NOISE (dB)", leg(),
-    has("margin") ? ch("Margin over noise", "margin") : none("No direct packets in buckets with a noise reading."),
-    el("div", { class: "meta" }, "Median of RSSI minus the noise floor the same home node reported for the same bucket.")));
+  const ch = (label, k) => chart(Object.assign({ label, yfmt: (v) => fmtN(v), series: ser(k) }, base));
+  const raw = el("details", { class: "raw", open: !!S.rawSignal }, el("summary", { class: "section" }, "RAW RECEIVED SIGNAL (DIRECT)"),
+    note(`All packets heard directly (0 hops, not over the LAN) pooled per ${per}: median with the p10-p90 band, dotted below ${sg.min_n} samples. ` +
+      "Moves when the mix of heard nodes changes; use the charts above to compare days."),
+    panel("RECEIVED SNR (DIRECT, dB)", leg(), has("snr") ? ch("Received SNR (direct)", "snr") : none("No directly heard packets with SNR in this window.")),
+    panel("RECEIVED RSSI (DIRECT, dBm)", leg(), has("rssi") ? ch("Received RSSI (direct)", "rssi") : none("No directly heard packets with RSSI in this window.")),
+    panel("MARGIN OVER NOISE (dB)", leg(), has("margin") ? ch("Margin over noise", "margin") : none("No direct packets in buckets with a noise reading."),
+      note("Median of RSSI minus the noise floor the same home node reported for the same bucket.")));
+  raw.addEventListener("toggle", () => { S.rawSignal = raw.open; if (raw.open) drawVisibleCharts(raw); });
+  out.push(raw);
   return out;
 }
 
@@ -1449,7 +1508,7 @@ function logTicks(vmax) {
   return out.sort((a, b) => a - b);
 }
 
-// opts: { series: [{ name, color, kind: "line"|"bar"|"band"|"dash", pts: [[x, y]] | [[x, lo, hi]],
+// opts: { series: [{ name, color, kind: "line"|"bar"|"band"|"dash"|"dots", pts: [[x, y]] | [[x, lo, hi]],
 //     tips: [text per point] (optional hover text), weak: [bool per point] (line: drawn dotted) }],
 //   x0, x1, xfmt, yfmt, ymin, ymax, hlines: [{ y, label, color }],
 //   vlines: [{ x, label, color }], h, stacked, log, W }
@@ -1540,6 +1599,13 @@ function chartSvg(opts) {
         const yt = Math.round(Y(hi));
         bars.append(lazyTip(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, Math.round(Y(lo)) - yt), fill: s.color }),
           () => (s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(lo)}..${fmtN(hi)}`)));
+      });
+    } else if (s.kind === "dots") {
+      // Unconnected points (raw bucket estimates under a smoothed line).
+      s.pts.forEach(([x, y], i) => {
+        if (y === null || y === undefined) return;
+        plot.append(lazyTip(svg("circle", { cx: X(x).toFixed(1), cy: Y(y).toFixed(1), r: 2, fill: s.color }),
+          () => (s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(y)}`)));
       });
     } else if (s.kind === "dash") {
       // Straight dashed segment from pts[0] to pts[1] (a projection).

@@ -3703,7 +3703,7 @@ def signal_step(days):
     return 300 if days <= 1 else 3600 if days <= 30 else 86400
 
 
-def homes_signal(store, names, days, now, step=None):
+def homes_signal(store, names, days, now, step=None, model=True):
     """Received SNR / RSSI of packets each home node heard directly (no
     hops, not bridged over the LAN), and RSSI margin over the noise floor.
 
@@ -3713,15 +3713,18 @@ def homes_signal(store, names, days, now, step=None):
     are None. Margin uses the noise_avg the same home node reported for
     the same bucket (home_stats for 5-minute buckets, home_hourly
     otherwise), so a bucket without a noise reading has no margin.
+    `model` holds signal_model() for the same buckets.
 
     5-minute buckets are used only when at least half of the non-empty
     ones reach SIGNAL_MIN_N samples; otherwise the day is drawn hourly."""
     if step is None:
         step = signal_step(days)
         if step == 300:
-            fine = homes_signal(store, names, days, now, 300)
+            fine = homes_signal(store, names, days, now, 300, model=False)
             got = [v["n"] for h in fine["per_home"].values() for v in h["rssi"] + h["snr"] if v]
             if got and 2 * sum(n >= SIGNAL_MIN_N for n in got) >= len(got):
+                if model:
+                    fine["model"] = signal_model(store, names, days, now, 300)
                 return fine
             step = 3600
     b0 = (now - days * 86400) // step * step
@@ -3774,8 +3777,337 @@ def homes_signal(store, names, days, now, step=None):
                 floor = nz[0] / nz[1]
                 out["margin"][i] = stats([r - floor for r, _ in smp if r is not None])
         per[n] = out
-    return {"step": step, "x": [b + step for b in starts], "min_n": SIGNAL_MIN_N, "per_home": per}
+    return {"step": step, "x": [b + step for b in starts], "min_n": SIGNAL_MIN_N, "per_home": per,
+            "model": signal_model(store, names, days, now, step) if model else None}
 
+
+# ---------------------------------------------------------------------------
+# Signal model: "reception vs normal" and home-vs-home differences.
+#
+# The raw percentiles above mix up three things: which nodes happened to
+# talk in a bucket (a weak node showing up pulls the median down), how
+# chatty each node is (one node sending 50 packets outweighs ten that
+# sent one), and how many samples there are. The model removes the first
+# two by comparing every packet with what the same home normally hears
+# from the same node, and shows the third as a confidence band.
+#
+#   baseline(home, node, bucket)  median of the node's samples at that
+#       home in the MODEL_BASE_DAYS before the bucket starts (the bucket
+#       itself is never part of its own baseline). Nodes with fewer than
+#       MODEL_BASE_MIN samples there are left out of that bucket.
+#   node deviation  median over the node's samples in the bucket of
+#       (value - baseline): one number per node, however chatty.
+#   bucket estimate  weighted mean of the node deviations, weight
+#       min(sqrt(samples), MODEL_W_CAP), so a busy node counts a bit more
+#       but cannot dominate.
+#   band  5th..95th percentile of MODEL_BOOT bootstrap estimates that
+#       resample the nodes with replacement (90 % interval). Buckets with
+#       fewer than MODEL_MIN_NODES nodes get no band.
+#   smooth  local-level Kalman filter + RTS smoother over the buckets.
+#       Process noise MODEL_Q_PER_H dB^2 per hour of bucket; measurement
+#       variance from the bootstrap band, or MODEL_NODE_SD^2 / nodes for
+#       buckets without one, so sparse buckets lean on their neighbours
+#       and dense ones dominate.
+#
+# A lasting change (new antenna) shows at full size for the first days
+# and then fades as it becomes part of the trailing baseline; the
+# home-vs-home chart, which needs no baseline, keeps showing it.
+
+MODEL_BASE_DAYS = 7
+MODEL_BASE_MIN = 5
+MODEL_W_CAP = 3.0
+MODEL_BOOT = 200
+MODEL_MIN_NODES = 3
+MODEL_Q_PER_H = 0.25
+MODEL_NODE_SD = 4.0
+# Home-vs-home: buckets with fewer matched packets than this get no band.
+PAIR_MIN_N = 3
+
+_BOOT_IDX = {}
+_BOOT_MEMO = collections.OrderedDict()
+_BOOT_MEMO_MAX = 50000
+
+
+def _boot_rows(m):
+    """MODEL_BOOT resampling index rows for m items, seeded by m so the
+    band is the same on every request."""
+    rows = _BOOT_IDX.get(m)
+    if rows is None:
+        import random
+        rnd = random.Random(0x5A17 + m)
+        rows = _BOOT_IDX[m] = [[int(rnd.random() * m) for _ in range(m)] for _ in range(MODEL_BOOT)]
+        if len(_BOOT_IDX) > 512:
+            _BOOT_IDX.clear()
+    return rows
+
+
+def _boot_band(kind, vals, wts=None):
+    """(lo, hi) 5th / 95th percentile of the bootstrap distribution of the
+    weighted mean (kind "mean") or the median (kind "med") of vals.
+    Memoised on the inputs: past buckets do not change between requests."""
+    key = (kind, tuple(vals), tuple(wts) if wts else None)
+    hit = _BOOT_MEMO.get(key)
+    if hit is not None:
+        return hit
+    m = len(vals)
+    rows = _boot_rows(m)
+    if kind == "mean":
+        wd = [v * w for v, w in zip(vals, wts)]
+        g1, g2 = wd.__getitem__, wts.__getitem__
+        est = sorted(sum(map(g1, r)) / sum(map(g2, r)) for r in rows)
+    else:
+        g = vals.__getitem__
+        h = m // 2
+        if m % 2:
+            est = sorted(sorted(map(g, r))[h] for r in rows)
+        else:
+            est = []
+            for r in rows:
+                s = sorted(map(g, r))
+                est.append((s[h - 1] + s[h]) / 2)
+            est.sort()
+    out = (est[int(0.05 * (MODEL_BOOT - 1))], est[int(math.ceil(0.95 * (MODEL_BOOT - 1)))])
+    _BOOT_MEMO[key] = out
+    if len(_BOOT_MEMO) > _BOOT_MEMO_MAX:
+        _BOOT_MEMO.popitem(last=False)
+    return out
+
+
+def kalman_smooth(est, var, q):
+    """Local-level Kalman filter plus Rauch-Tung-Striebel smoother.
+    est[i] is a measurement (None = missing) with variance var[i]; q is
+    the process variance per step. Returns the smoothed level per index,
+    None before the first and after the last measurement."""
+    n = len(est)
+    idx = [i for i in range(n) if est[i] is not None]
+    if not idx:
+        return [None] * n
+    first, last = idx[0], idx[-1]
+    xf, pf, xp, pp = [0.0] * n, [0.0] * n, [0.0] * n, [0.0] * n
+    x, p = est[first], var[first]
+    for i in range(first, last + 1):
+        if i > first:
+            p += q
+        xp[i], pp[i] = x, p
+        if est[i] is not None:
+            k = p / (p + var[i])
+            x += k * (est[i] - x)
+            p *= 1 - k
+        xf[i], pf[i] = x, p
+    out = [None] * n
+    xs = xf[last]
+    out[last] = xs
+    for i in range(last - 1, first - 1, -1):
+        c = pf[i] / pp[i + 1] if pp[i + 1] else 0.0
+        xs = xf[i] + c * (xs - xp[i + 1])
+        out[i] = xs
+    return [None if v is None else round(v, 2) for v in out]
+
+
+def _direct_samples(store, names, t0, t1):
+    """Direct samples with t0 <= received < t1 as tuples
+    (home, received, node id, packet id, rssi, snr). Node id is the mesh
+    key for ADVERTs, the sender for channel messages and the peer key for
+    DMs; packet id is the same at every home that heard the packet."""
+    w, wa = homes_sql("o.observer", names)
+    w2, wa2 = homes_sql("s.node", names)
+    with store.lock:
+        cur = store.db.cursor()
+        cur.row_factory = None
+        return cur.execute(
+            "SELECT o.observer, o.received, o.key, o.key || ':' || o.adv_ts, o.rssi, o.snr FROM node_obs o"
+            " WHERE o.received >= ? AND o.received < ?" + w + " AND o.hops = 0 AND COALESCE(o.via_lan, 0) = 0"
+            " AND (o.rssi IS NOT NULL OR o.snr IS NOT NULL)"
+            " UNION ALL SELECT s.node, s.received,"
+            " CASE WHEN e.type = 'dm' THEN 'dm:' || COALESCE(e.peer_key, '') ELSE 'ch:' || COALESCE(e.sender, '') END,"
+            " 'ev:' || s.ev, s.rssi, s.snr FROM sightings s JOIN events e ON e.rowid = s.ev"
+            " WHERE s.received >= ? AND s.received < ?" + w2 + " AND s.hops = 0 AND e.type IN ('chan', 'dm')"
+            " AND (s.rssi IS NOT NULL OR s.snr IS NOT NULL)",
+            (t0, t1) + wa + (t0, t1) + wa2).fetchall()
+
+
+def _model_span(store, homes, pairs, step, s0, s1):
+    """Per-bucket model inputs for the buckets starting s0..s1 (inclusive):
+    ({home: {start: (nodes heard, [(snr dev, weight)], [(rssi dev, weight)])}},
+     {(a, b): {start: ([snr a - b], [rssi a - b])}})."""
+    nb = (s1 - s0) // step + 1
+    base_s = MODEL_BASE_DAYS * 86400
+    sel = sorted(set(homes) | {h for p in pairs for h in p})
+    rows = _direct_samples(store, sel, s0 - (base_s if homes else 0), s1 + step)
+    tracks = {}
+    for h, t, node, _, rssi, snr in rows:
+        if h in homes:
+            tracks.setdefault((h, node), []).append((t, rssi, snr))
+    heard = {h: [0] * nb for h in homes}
+    devs = {h: {"snr": [[] for _ in range(nb)], "rssi": [[] for _ in range(nb)]} for h in homes}
+    for (h, node), tr in tracks.items():
+        tr.sort()
+        times = [x[0] for x in tr]
+        by_b = {}
+        for k, x in enumerate(tr):
+            i = (x[0] - s0) // step
+            if i >= 0:
+                by_b.setdefault(i, []).append(k)
+        for i in by_b:
+            heard[h][i] += 1
+        for mi, metric in ((2, "snr"), (1, "rssi")):
+            # Sliding sorted window of the trailing baseline samples: each
+            # sample is inserted and removed once as the buckets advance.
+            win, lo, hi = [], 0, 0
+            out = devs[h][metric]
+            for i in sorted(by_b):
+                bs = s0 + i * step
+                nlo = bisect.bisect_left(times, bs - base_s)
+                nhi = bisect.bisect_left(times, bs)
+                for k in range(hi, nhi):
+                    if tr[k][mi] is not None:
+                        bisect.insort(win, tr[k][mi])
+                for k in range(lo, nlo):
+                    if tr[k][mi] is not None:
+                        del win[bisect.bisect_left(win, tr[k][mi])]
+                lo, hi = nlo, nhi
+                m = len(win)
+                if m < MODEL_BASE_MIN:
+                    continue
+                cur = [tr[k][mi] for k in by_b[i] if tr[k][mi] is not None]
+                if not cur:
+                    continue
+                base = win[m // 2] if m % 2 else (win[m // 2 - 1] + win[m // 2]) / 2.0
+                out[i].append((round(_median([v - base for v in cur]), 2),
+                               min(math.sqrt(len(cur)), MODEL_W_CAP)))
+    hres = {h: {s0 + i * step: (heard[h][i], devs[h]["snr"][i], devs[h]["rssi"][i]) for i in range(nb)}
+            for h in homes}
+    pres = {}
+    if pairs:
+        pk = {}
+        for h, t, node, pid, rssi, snr in rows:
+            if t >= s0:
+                pk.setdefault(h, {}).setdefault(pid, (t, rssi, snr))
+        for a, b in pairs:
+            d = {s0 + i * step: ([], []) for i in range(nb)}
+            pb = pk.get(b, {})
+            for pid, (t, ra, sa) in pk.get(a, {}).items():
+                o = pb.get(pid)
+                if o is None:
+                    continue
+                c = d[s0 + (min(t, o[0]) - s0) // step * step]
+                if sa is not None and o[2] is not None:
+                    c[0].append(round(sa - o[2], 2))
+                if ra is not None and o[1] is not None:
+                    c[1].append(round(ra - o[1], 2))
+            pres[(a, b)] = d
+    return hres, pres
+
+
+# Closed buckets never change (received is the hub clock at ingest), so
+# their model inputs are cached per store: only the open bucket and any
+# never-seen ones are computed per request.
+MODEL_GRACE = 120
+_MODEL_CACHE_MAX = 100000
+
+
+def signal_model(store, names, days, now, step):
+    """Reception vs normal per home node, nodes heard directly, and the
+    differences between the first selected home and each other one; see
+    the comment block above. Bucket starts match homes_signal's."""
+    b0 = (now - days * 86400) // step * step
+    starts = list(range(b0, now // step * step + step, step))
+    nb = len(starts)
+    cache = store.__dict__.setdefault("_model_cache", {})
+    if len(cache) > _MODEL_CACHE_MAX:
+        cache.clear()
+    pairs = [(names[0], b) for b in names[1:]]
+    keys = [("h", h) for h in names] + [("p",) + p for p in pairs]
+    missing = [s for s in starts if any((k, step, s) not in cache for k in keys)]
+    got = {}
+    z = 1.645
+    if missing:
+        hres, pres = _model_span(store, names, pairs, step, missing[0], missing[-1])
+        for k in keys:
+            res = hres[k[1]] if k[0] == "h" else pres[k[1:]]
+            for st, v in res.items():
+                got[(k, step, st)] = v
+                if st + step + MODEL_GRACE <= now:
+                    cache[(k, step, st)] = v
+
+    def cell(k, st):
+        v = got.get((k, step, st))
+        return v if v is not None else cache[(k, step, st)]
+
+    def derived(k, st, fn):
+        """fn(cell) for one bucket, kept with the cached closed buckets."""
+        ck = (k, step, st, "d")
+        v = cache.get(ck)
+        if v is None:
+            v = fn(cell(k, st))
+            if st + step + MODEL_GRACE <= now:
+                cache[ck] = v
+        return v
+
+    def home_cell(c):
+        res = [c[0]]
+        for ci in (1, 2):
+            dv = sorted(c[ci])
+            if not dv:
+                res.append(None)
+                continue
+            vals = [d for d, _ in dv]
+            wts = [w for _, w in dv]
+            m = len(vals)
+            est = round(sum(v * w for v, w in dv) / sum(wts), 2)
+            if m >= MODEL_MIN_NODES:
+                a, b = _boot_band("mean", vals, wts)
+                res.append((est, round(a, 2), round(b, 2), m, max(((b - a) / (2 * z)) ** 2, 0.05)))
+            else:
+                res.append((est, None, None, m, MODEL_NODE_SD ** 2 / m))
+        return res
+
+    def pair_cell(c):
+        res = []
+        for ci in (0, 1):
+            v = sorted(c[ci])
+            if not v:
+                res.append(None)
+            elif len(v) >= PAIR_MIN_N:
+                x, y = _boot_band("med", v)
+                res.append((round(_median(v), 2), round(x, 2), round(y, 2), len(v), v))
+            else:
+                res.append((round(_median(v), 2), None, None, len(v), v))
+        return res
+
+    q = MODEL_Q_PER_H * step / 3600.0
+    per = {}
+    for h in names:
+        cells = [derived(("h", h), st, home_cell) for st in starts]
+        out = {"nodes": [c[0] for c in cells]}
+        for ci, metric in ((1, "snr"), (2, "rssi")):
+            col = [c[ci] or (None, None, None, 0, 0.0) for c in cells]
+            est = [c[0] for c in col]
+            var = [c[4] for c in col]
+            out[metric] = {"est": est, "lo": [c[1] for c in col], "hi": [c[2] for c in col],
+                           "n": [c[3] for c in col], "smooth": kalman_smooth(est, var, q)}
+        per[h] = out
+
+    pout = []
+    for a, b in pairs:
+        cells = [derived(("p", a, b), st, pair_cell) for st in starts]
+        res = {"a": a, "b": b}
+        for ci, metric in ((0, "snr"), (1, "rssi")):
+            col = [c[ci] or (None, None, None, 0, ()) for c in cells]
+            tot = sorted(v for c in col for v in c[4])
+            summ = None
+            if tot:
+                summ = {"med": round(_median(tot), 2), "n": len(tot)}
+                if len(tot) >= PAIR_MIN_N:
+                    x, y = _boot_band("med", tot)
+                    summ["lo"], summ["hi"] = round(x, 2), round(y, 2)
+            res[metric] = {"med": [c[0] for c in col], "lo": [c[1] for c in col], "hi": [c[2] for c in col],
+                           "n": [c[3] for c in col], "all": summ}
+        pout.append(res)
+    return {"per_home": per, "pairs": pout,
+            "params": {"base_days": MODEL_BASE_DAYS, "base_min": MODEL_BASE_MIN, "w_cap": MODEL_W_CAP,
+                       "boot": MODEL_BOOT, "min_nodes": MODEL_MIN_NODES, "q_per_h": MODEL_Q_PER_H,
+                       "node_sd": MODEL_NODE_SD, "pair_min_n": PAIR_MIN_N}}
 
 # ---------------------------------------------------------------------------
 # Antenna / placement change reports
