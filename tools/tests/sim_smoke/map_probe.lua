@@ -9,7 +9,8 @@ ez.system.set_timer(3000, function()
     local fails = {}
     local function check(ok, what) if not ok then fails[#fails + 1] = what end end
     local def = ez.storage.get_pref(require('util.map_prefs').DEFAULT_KEY, '')
-    check(def == '/sd/maps/greenwich.tdmap', 'default=' .. def)
+    check(def == '/sd/maps/greenwich.tdmap', 'default=' .. def .. ' size='
+        .. tostring(ez.storage.file_size('/sd/maps/greenwich.tdmap')))
     local st = (s.peek() or {})._state or {}
     check(st.archive ~= nil, 'archive not loaded')
     check(st.error == nil, 'error=' .. tostring(st.error))
