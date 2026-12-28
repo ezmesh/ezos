@@ -411,7 +411,17 @@ void joinChannel() {
     // Hashtag channel: the key is derived from the name itself.
     g_channelJoined = LuaRuntime::instance().executeString(
         "local ch = require('services.channels')\n"
-        "if ch.join and not (ch.is_joined and ch.is_joined('#demo')) then ch.join('#demo', '#demo') end",
+        "if ch.join and not (ch.is_joined and ch.is_joined('#demo')) then ch.join('#demo', '#demo') end\n"
+        // Make the bundled Greenwich map (tools/sim/data/sd/maps) the Map
+        // screen's default, unless the user already picked another one,
+        // and start it at zoom 13 on the park (where the nodes and the GPS
+        // loop are) instead of the whole archive at zoom 12.
+        "local mp = require('util.map_prefs')\n"
+        "local gw = '/sd/maps/greenwich.tdmap'\n"
+        "if ez.storage.get_pref(mp.DEFAULT_KEY, '') == '' and (ez.storage.file_size(gw) or 0) > 0 then\n"
+        "  ez.storage.set_pref(mp.DEFAULT_KEY, gw)\n"
+        "  if not mp.get_view(gw) then mp.set_view(gw, '51.4769,-0.0005,13') end\n"
+        "end",
         "demo");
 }
 
