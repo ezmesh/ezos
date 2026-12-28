@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "lua/lua_bindings.h"
 #include "lua/lua_runtime.h"
 #include "mesh/identity.h"
 #include "mesh/meshcore.h"
@@ -415,6 +416,34 @@ void joinChannel() {
         "demo");
 }
 
+// Make the bundled Greenwich map (tools/sim/data/sd/maps) the Map screen's
+// default, unless the user already picked another one, and start it at
+// zoom 13 on the park (where the nodes and the GPS loop are) instead of
+// the whole archive at zoom 12. Retried about once a second for the first
+// minute, because the SD card may not be mounted yet on the first try;
+// the Lua sets _G.__demo_map_seeded once it has decided either way.
+void seedMap() {
+    static bool done = false;
+    static uint32_t nextTry = 0;
+    static int tries = 0;
+    lua_State* L = LuaRuntime::instance().getState();
+    if (done || !L || millis() < nextTry) return;
+    nextTry = millis() + 1000;
+    LuaRuntime::instance().executeString(
+        "local mp = require('util.map_prefs')\n"
+        "local gw = '/sd/maps/greenwich.tdmap'\n"
+        "if ez.storage.get_pref(mp.DEFAULT_KEY, '') ~= '' then _G.__demo_map_seeded = true return end\n"
+        "if (ez.storage.file_size(gw) or 0) <= 0 then return end\n"
+        "ez.storage.set_pref(mp.DEFAULT_KEY, gw)\n"
+        "if not mp.get_view(gw) then mp.set_view(gw, '51.4769,-0.0005,13') end\n"
+        "print('[demo] default map: ' .. gw)\n"
+        "_G.__demo_map_seeded = true",
+        "demo");
+    lua_getglobal(L, "__demo_map_seeded");
+    done = lua_toboolean(L, -1) || ++tries >= 60;
+    lua_pop(L, 1);
+}
+
 }  // namespace
 
 void enable() {
@@ -448,6 +477,7 @@ void tick() {
         Serial.println("[demo] demo world running: 12 nodes, #demo channel, GPS, battery");
     }
     if (g_demoMs > 2500) joinChannel();
+    seedMap();
 
     if (!g_paused) {
         if (g_demoMs >= nextAdvert) {

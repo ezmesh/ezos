@@ -1823,6 +1823,13 @@ python make_map.py custom local.pmtiles \
 python make_map.py inspect netherlands.tdmap
 ```
 
+`tdmap.py` also reads the Protomaps basemap schema (`adapt_protomaps`
+maps its layer/`kind` names onto OpenMapTiles), so a small extract from
+`pmtiles extract https://build.protomaps.com/<date>.pmtiles` works
+without Docker. The simulator's demo map
+(`tools/sim/data/sd/maps/greenwich.tdmap`, OSM/ODbL) was built that way;
+the commands are in the README next to it.
+
 Copy `.tdmap` files to `/sd/maps/`. The Map app's loader
 (`screens/tools/map_loader.lua`) lists every archive there; "Set as
 default" via the M-key actions menu skips the picker on subsequent

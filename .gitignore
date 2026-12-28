@@ -28,6 +28,9 @@ venv/
 *.osm.pbf
 *.pmtiles
 *.tdmap
+# The simulator's small demo map (~350 KB, OSM/ODbL) is committed on purpose;
+# see tools/sim/data/sd/maps/README.md.
+!tools/sim/data/sd/maps/greenwich.tdmap
 tools/maps/*.checkpoint
 
 # Screenshots

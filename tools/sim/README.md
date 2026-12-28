@@ -158,6 +158,11 @@ simulator with a made-up neighbourhood, implemented in
   nodes, and a noise floor around -117 dBm (-104 dBm when busy).
 - GPS: NMEA on Serial1 walking a 20-minute loop. Battery: a 40-minute
   cycle between 95 % and 35 %. Wi-Fi reports a connection to `ezOS-Demo`.
+- Map: `data/sd/maps/greenwich.tdmap` (zoom 12-15, about 300 KB) covers
+  the nodes and the GPS loop. The demo sets it as the default map when
+  none is set, so the Map opens on Greenwich with the nodes and the
+  moving GPS position. Map data (c) OpenStreetMap contributors, under the
+  ODbL; how it was built is in `data/sd/maps/README.md`.
 
 `--demo-speed N` runs the schedule N times faster (the page's Speed x5).
 The page's buttons call `sim_web_demo()` (pause, speed, busy radio, DM
@@ -216,7 +221,7 @@ now). `tools/tests/sim_smoke/demo.sh` checks that all of it arrives.
 | USB mass storage, SD format | Refused. |
 | Battery | Reads full, never charging. |
 | Keyboard matrix | `readRawMatrix` reports nothing held; key remaps are accepted but not applied. |
-| Map | Needs a `.tdmap` in the SD directory (`maps/`), as on the device. |
+| Map | Reads `.tdmap` archives from the SD directory (`maps/`), as on the device. `data/sd/maps/greenwich.tdmap` is bundled (map data (c) OpenStreetMap contributors, ODbL). |
 | WiFi remote | Disabled; use `--remote-pty`. |
 
 The sample SD card is deliberately small. Copy more into `data/sd/` (web,
