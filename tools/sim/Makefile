@@ -102,10 +102,14 @@ WEB := build/web
 EMCC ?= emcc
 EMXX ?= em++
 W_PORTS := -sUSE_SDL=2 -sUSE_ZLIB=1
-W_FLAGS := -O2 $(COMMON_DEFS) $(W_PORTS) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm
+# -O2 at link time also runs wasm-opt; without -g the output carries no
+# debug info or names. Use W_OPT=-Os for a smaller, slower build. The prefix
+# map keeps the build machine's paths out of assert() messages.
+W_OPT ?= -O2
+W_FLAGS := $(W_OPT) -ffile-prefix-map=$(ROOT)/= $(COMMON_DEFS) $(W_PORTS) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm
 W_LINK := $(W_PORTS) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -sALLOW_MEMORY_GROWTH=1 \
     -sINITIAL_MEMORY=64MB -sSTACK_SIZE=1MB -lidbfs.js \
-    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,callMain -sEXPORTED_FUNCTIONS=_main,_sim_web_key \
+    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,callMain,ccall -sEXPORTED_FUNCTIONS=_main,_sim_web_key,_sim_web_lua,_sim_web_demo \
     --preload-file data/sd@/sim/sd --preload-file data/fs@/sim/fs-seed
 
 # objects for a build dir $(1), compilers $(2) $(3), flags $(4)

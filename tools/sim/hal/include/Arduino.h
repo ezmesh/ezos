@@ -73,8 +73,10 @@ inline void digitalWrite(int, int) {}
 inline int digitalRead(int pin) { return pin == 0 ? HIGH : LOW; }
 // The only analog input the firmware reads is the battery divider on GPIO4;
 // 2150 is what a full cell reads (100 % in ez.system.get_battery_percent).
-inline int analogRead(int pin) { return pin == 4 ? 2150 : 0; }
-inline uint32_t analogReadMilliVolts(int) { return 0; }
+// Pin 4 is the battery divider: full unless the demo world is running
+// (arduino_host.cpp).
+int analogRead(int pin);
+uint32_t analogReadMilliVolts(int pin);
 inline void analogReadResolution(int) {}
 inline void analogSetAttenuation(int) {}
 inline void analogWrite(int, int) {}
@@ -128,15 +130,15 @@ public:
     static bool isPlugged() { return true; }
     static bool isConnected() { return true; }
 };
-// Second UART (GPS). Never receives anything in the simulator.
+// Second UART (GPS). Receives NMEA only while the demo world runs.
 class HardwareSerial : public Stream {
 public:
-    explicit HardwareSerial(int = 0) {}
+    explicit HardwareSerial(int port = 0) : _port(port) {}
     void begin(unsigned long, uint32_t = 0, int = -1, int = -1, bool = false, unsigned long = 0) {}
     void end() {}
     void setRxBufferSize(size_t) {}
-    int available() override { return 0; }
-    int read() override { return -1; }
+    int available() override;
+    int read() override;
     int peek() override { return -1; }
     size_t write(uint8_t) override { return 1; }
     size_t write(const uint8_t*, size_t n) override { return n; }
@@ -145,6 +147,9 @@ public:
     int availableForWrite() { return 256; }
     operator bool() const { return true; }
     void updateBaudRate(unsigned long) {}
+
+private:
+    int _port;
 };
 extern HardwareSerial Serial1;
 extern HardwareSerial Serial2;

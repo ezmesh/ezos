@@ -1,6 +1,7 @@
 // Simulator implementation of the Arduino core and ESP-IDF system calls
 // declared in hal/include: clock, delays, Serial, the ESP object, the RNG
 // and the fake app partition.
+#include "sim_demo.h"
 #include <Arduino.h>
 #include <WiFi.h>
 #include <SPI.h>
@@ -94,6 +95,16 @@ long random(long lo, long hi) { return hi <= lo ? lo : lo + random(hi - lo); }
 
 HostSerial Serial;
 HardwareSerial Serial1(1);
+int HardwareSerial::available() { return sim::demo::uartAvailable(_port); }
+int HardwareSerial::read() { return sim::demo::uartRead(_port); }
+int analogRead(int pin) {
+    if (pin != 4) return 0;
+    return sim::demo::enabled() ? sim::demo::batteryRaw() : 2150;
+}
+uint32_t analogReadMilliVolts(int pin) {
+    // The bindings double this for the 2:1 divider.
+    return pin == 4 ? uint32_t(analogRead(4) * 3300 / 4095) : 0;
+}
 HardwareSerial Serial2(2);
 
 int HostSerial::available() { return (int)sim::serialRx().size(); }
