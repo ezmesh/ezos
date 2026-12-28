@@ -230,3 +230,8 @@ button.link.red { color: var(--red); }
   /* Four report columns fit a phone at the small size. */
   #hs-changes .grid-t, #hs-changes .kv { font-size: var(--fs-s); line-height: 16px; }
 }
+/* Save / error notice from toast() in app.js. */
+.toast { position: fixed; right: 16px; bottom: 40px; z-index: 50; padding: 8px 14px; max-width: 420px;
+  background: var(--s2); border: 2px solid var(--accent); color: var(--text); display: none; cursor: pointer; }
+.toast.show { display: block; }
+.toast.err { border-color: var(--red); color: var(--red); }

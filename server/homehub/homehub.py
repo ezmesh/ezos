@@ -2804,7 +2804,8 @@ ALERT_TYPES = {
     "reboot":    ("Home node rebooted", True, {}, False),
     "batt_low":  ("Battery low", True, {"pct": (20, 1, 99)}, True),
     "batt_crit": ("Battery critical", True, {"pct": (10, 1, 99)}, True),
-    "on_batt":   ("On battery (power lost)", True, {}, True),
+    "on_batt":   ("On battery (power lost)", True,
+                  {"reports": (3, 1, 12), "rearm_min": (120, 0, 1440), "hold_mv": (4000, 0, 4400)}, True),
     "firmware":  ("Firmware updated / OTA failed", True, {}, False),
     "mailbox":   ("Mailbox: DM stored while away", False, {}, False),
     "mention":   ("DM to a home identity / mention", False, {}, False),
@@ -2825,6 +2826,9 @@ ALERT_GLOBAL = {"cooldown_min": (30, 0, 1440), "quiet_start": ("", None, None), 
 ALERT_COOLDOWN = {"spam": 6 * 3600}
 ALERT_MIN_GAP = {"spam": 86400}
 ALERT_LOG_KEEP = 1000
+# on_batt: a cell above hold_mv whose voltage fell by less than this over
+# the last `reports` stats reports is treated as still on a charger.
+ON_BATT_DROP_MV = 10
 EVENTS_PER_TICK = 5        # mention / new-repeater alerts sent per evaluation
 REPEATER_KNOWN_DAYS = 7    # rpt_lost: only repeaters heard for at least this long
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -3090,8 +3094,9 @@ class Alerter:
     def _blocked(self, now, g):
         return in_quiet(now, g["quiet_start"], g["quiet_end"])
 
-    def cond(self, typ, subject, active, title, fields=(), resolved_title=None, now=None, g=None):
-        """Level-triggered alert `typ` for `subject`."""
+    def cond(self, typ, subject, active, title, fields=(), resolved_title=None, now=None, g=None, cooldown=None):
+        """Level-triggered alert `typ` for `subject`. `cooldown` (seconds)
+        overrides the global / per-type hold-back after a resolve."""
         now = int(now if now is not None else time.time())
         g = g or self.settings()["global"]
         key = "%s:%s" % (typ, subject)
@@ -3105,7 +3110,8 @@ class Alerter:
             if st["notified"]:
                 return
             why = None
-            if st["cleared"] and now - st["cleared"] < ALERT_COOLDOWN.get(typ, g["cooldown_min"] * 60):
+            cd = cooldown if cooldown is not None else ALERT_COOLDOWN.get(typ, g["cooldown_min"] * 60)
+            if st["cleared"] and now - st["cleared"] < cd:
                 why = "cooldown"
             elif st["last_sent"] and now - st["last_sent"] < ALERT_MIN_GAP.get(typ, 0):
                 why = "cooldown"
@@ -3255,11 +3261,37 @@ class Alerter:
                           [("Battery", "%d%%" % pct), ("Threshold", "%d%%" % lim), ("Charge", chg)],
                           "%s battery back to %d%%" % (n, pct), now, g)
             if T["on_batt"]["enabled"]:
-                was_powered = self.store.q("SELECT 1 FROM home_stats WHERE node=? AND batt_chg IN ('charging','full')"
-                                           " AND received >= ? LIMIT 1", (n, now - 7 * 86400))
-                self.cond("on_batt", n, chg == "discharging" and bool(was_powered),
-                          "%s is on battery (external power lost)" % n, [("Battery", "%d%%" % pct)],
-                          "%s has external power again" % n, now, g)
+                self._on_batt(n, now, g, T["on_batt"]["params"])
+
+    def _on_batt(self, n, now, g, prm):
+        """on_batt for node `n`. The home node derives the charge state
+        from the battery voltage trend, which wobbles when a charger holds
+        a full cell (powerbank, solar), so: the state must hold for
+        `reports` consecutive stats reports before it fires and before it
+        resolves, a resolve is followed by `rearm_min` minutes in which it
+        cannot fire again, and a cell still at >= `hold_mv` that has not
+        dropped over those reports does not count as power lost."""
+        need = prm["reports"]
+        rows = self.store.q("SELECT batt_chg, batt_mv FROM home_stats WHERE node=? AND batt_pct IS NOT NULL"
+                            " AND received >= ? ORDER BY t DESC LIMIT ?", (n, now - 3600, need))
+        if len(rows) < need:
+            return
+        st = self._state("on_batt:" + n)
+        was_active = bool(st and st["active"])
+        dis = [r["batt_chg"] == "discharging" for r in rows]
+        if was_active:
+            active = any(dis)                   # resolves only after `need` reports off battery
+        else:
+            mv = [r["batt_mv"] for r in rows if isinstance(r["batt_mv"], (int, float))]
+            held = (prm["hold_mv"] > 0 and len(mv) == need and min(mv) >= prm["hold_mv"]
+                    and mv[-1] - mv[0] < ON_BATT_DROP_MV)     # rows are newest first
+            active = all(dis) and not held and bool(self.store.q(
+                "SELECT 1 FROM home_stats WHERE node=? AND batt_chg IN ('charging','full')"
+                " AND received >= ? LIMIT 1", (n, now - 7 * 86400)))
+        pct = self.store.q("SELECT batt_pct FROM home_stats WHERE node=? AND batt_pct IS NOT NULL"
+                           " ORDER BY t DESC LIMIT 1", (n,))[0]["batt_pct"]
+        self.cond("on_batt", n, active, "%s is on battery (external power lost)" % n, [("Battery", "%d%%" % pct)],
+                  "%s has external power again" % n, now, g, cooldown=prm["rearm_min"] * 60)
 
     def _mailbox(self, now, g, T):
         # Needs firmware that reports "mbox": {"n": stored, "away": bool} in
