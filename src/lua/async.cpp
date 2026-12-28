@@ -289,6 +289,12 @@ void AsyncIO::workerTask(void* param) {
                                    // xQueueSend sites avoids missing the
                                    // ones spread across storage_bindings.
 
+            // Full clock for the length of the job; see holdFast().
+            struct FastClock {
+                FastClock() { loop_pacer::holdFast(true); }
+                ~FastClock() { loop_pacer::holdFast(false); }
+            } fastClock;
+
             Result result;
             result.type = req.type;
             result.coroRef = req.coroRef;

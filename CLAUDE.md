@@ -862,6 +862,12 @@ MHz for 500 ms after a Lua pass that did work (key, frame, continuous
 screen) and back to 80 MHz before blocking. `ez.bench.loop_stats()`
 reports `low_clock_pct` and `clock_switches`, `ez.bench.pm_dump()` the
 esp_pm locks and time per mode.
+Work on another task gets no boost by itself: the `async_io` worker
+wraps every job in `loop_pacer::holdFast(true/false)`, which keeps the
+max at 240 MHz while held. At 80 MHz a TLS handshake there takes more
+than 5 s without yielding and the task watchdog (idle task, core 0)
+resets the device. Any new long computation off the loop task needs the
+same hold.
 
 Auto light sleep (issue #309 step 3, pref `light_sleep`, default **on**,
 Settings > Power > Light sleep when idle): tickless idle + esp_pm

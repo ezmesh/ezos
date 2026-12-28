@@ -90,6 +90,7 @@ static bool g_scaling = false;
 static Stats g_stats{};
 void begin() {}
 void wake() { g_work = true; }
+void holdFast(bool) {}
 void wait(uint32_t) {}
 void recordPass(uint32_t busy_us, uint32_t waited_us, bool ranLua) {
     g_stats.passes++;

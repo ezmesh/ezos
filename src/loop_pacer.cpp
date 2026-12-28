@@ -16,6 +16,7 @@
 #include "audio/mic.h"
 #include "hal/usb_serial_jtag_ll.h"
 #include "util/log.h"
+#include <atomic>
 
 extern Radio* radio;
 extern Keyboard* keyboard;
@@ -34,6 +35,8 @@ static bool s_scaling = true;
 static bool s_low = false;
 static int64_t s_lowSinceUs = 0;
 static uint32_t s_boostUntil = 0;
+// Background tasks that asked for the high clock (holdFast).
+static std::atomic<int> s_fastHold{0};
 
 // esp_pm_configure() succeeded at begin(); otherwise the clock stays at
 // whatever the bootloader left (240 MHz) and setLow() only keeps stats.
@@ -356,6 +359,16 @@ void boost() {
     setLow(false);
 }
 
+void holdFast(bool on) {
+    if (on) {
+        s_fastHold.fetch_add(1);
+        // The clock is switched by the loop task; get it out of its wait.
+        wake();
+    } else {
+        s_fastHold.fetch_sub(1);
+    }
+}
+
 void setScaling(bool on) {
     s_scaling = on;
     if (!on) setLow(false);
@@ -435,7 +448,11 @@ void wait(uint32_t ms) {
     // Bytes that arrived during the pass already sent a notification;
     // checking here as well covers data queued before begin().
     if (Serial.available() > 0) return;
-    if (s_scaling && int32_t(millis() - s_boostUntil) >= 0) setLow(true);
+    if (s_fastHold.load() > 0) {
+        setLow(false);
+    } else if (s_scaling && int32_t(millis() - s_boostUntil) >= 0) {
+        setLow(true);
+    }
     const int64_t startUs = esp_timer_get_time();
     if (HWCDC::isPlugged()) {
         s_usbSeenMs = millis();

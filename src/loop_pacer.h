@@ -76,6 +76,14 @@ constexpr uint32_t kLowMhz = 80;
 constexpr uint32_t kBoostMs = 500;
 void boost();
 
+// Keep the CPU clock at kHighMhz while a background task computes
+// (counted; every true needs one false). For work that runs outside the
+// loop task and so gets no boost of its own: a TLS handshake on the
+// async_io worker takes over 5 s at kLowMhz, long enough to starve the
+// idle task into the task watchdog. Safe from any task; the loop task
+// applies it on its next pass, which holdFast() requests.
+void holdFast(bool on);
+
 // Switch clock scaling on or off (pref `cpu_idle_low`, default on). Off
 // keeps the CPU at kHighMhz.
 void setScaling(bool on);
