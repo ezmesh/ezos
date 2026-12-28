@@ -181,6 +181,39 @@ class HubTest(unittest.TestCase):
 
     # ------------------------------------------------------------------
 
+    def test_alert_settings_round_trip(self):
+        # What Settings > Discord alerts sends: every type plus global.
+        self.login()
+        code, j = self.ui("GET", "/api/alerts")
+        self.assertEqual(code, 200)
+        orig = j["types"]["summary"]["enabled"]
+        body = {"global": j["global"], "types": {t: {"enabled": v["enabled"], "params": v["params"]}
+                                                 for t, v in j["types"].items()}}
+        body["types"]["on_batt"]["enabled"] = False
+        body["types"]["summary"]["enabled"] = not orig
+        code, j = self.ui("POST", "/api/alerts/settings", body)
+        self.assertEqual(code, 200)
+        self.assertFalse(j["types"]["on_batt"]["enabled"])
+        code, j = self.ui("GET", "/api/alerts")
+        self.assertFalse(j["types"]["on_batt"]["enabled"])
+        self.assertEqual(j["types"]["summary"]["enabled"], not orig)
+        row = self.store.q("SELECT enabled FROM alert_settings WHERE type='on_batt'")[0]
+        self.assertEqual(row["enabled"], 0)
+        # A rejected save says why and changes nothing.
+        code, j = self.ui("POST", "/api/alerts/settings", {"types": {"on_batt": {"enabled": True, "params": {"reports": 99}}}})
+        self.assertEqual(code, 400)
+        self.assertIn("on_batt.reports", j["error"])
+        self.assertFalse(self.ui("GET", "/api/alerts")[1]["types"]["on_batt"]["enabled"])
+        self.assertEqual(self.ui("POST", "/api/alerts/settings", body, csrf=False)[0], 403)
+        self.ui("POST", "/api/alerts/settings", {"types": {"on_batt": {"enabled": True}, "summary": {"enabled": orig}}})
+
+    def test_ui_post_clears_response_cache(self):
+        self.login()
+        self.ui("GET", "/api/channels")
+        self.assertTrue(self.hub.rcache.items)
+        self.ui("POST", "/api/alerts/settings", {"types": {"busy": {"enabled": True}}})
+        self.assertFalse(self.hub.rcache.items)
+
     def test_changes_crud(self):
         self.login()
         t = int(time.time()) - 3600
@@ -1479,6 +1512,62 @@ class AlertTest(unittest.TestCase):
         self.assertFalse(s["types"]["spam"]["enabled"])
         self.assertEqual(s["types"]["spam"]["params"]["count"], 30)
 
+    def stat(self, t, chg, mv, pct=79, node="home-a"):
+        self.store.q("INSERT INTO home_stats (node, boot, up, t, dur, received, batt_pct, batt_mv, batt_chg)"
+                     " VALUES (?,1,?,?,300,?,?,?,?)", (node, t, t, t, pct, mv, chg))
+
+    def on_batt_run(self, seq, start):
+        """Feeds (charge, mV) reports 5 min apart, evaluating after each;
+        returns the on_batt titles posted."""
+        t = start
+        for chg, mv in seq:
+            self.stat(t, chg, mv)
+            self.al._battery(t, self.al.settings()["global"], self.al.settings()["types"])
+            t += 300
+        return [x for x in self.titles() if "battery" in x or "power" in x]
+
+    def test_on_batt_flapping_full_cell_is_quiet(self):
+        # home-b, 2026-12-28 03:00-06:30: a powerbank holds the cell near
+        # 4.0 V and the firmware's trend flips discharging/unknown.
+        self.hook()
+        start = self.now - 86400
+        self.stat(start - 600, "charging", 4150)
+        seq = ([("unknown", 4018)] * 3 + [("discharging", 4008)] * 4 + [("discharging", 4003)]
+               + [("unknown", 4003), ("unknown", 4008), ("discharging", 4003)] + [("unknown", 4008)] * 5
+               + [("discharging", 4003), ("unknown", 4008)] * 3 + [("discharging", 4008)] * 2)
+        self.assertEqual(self.on_batt_run(seq, start), [])
+
+    def test_on_batt_needs_consecutive_reports_and_rearms(self):
+        self.hook()
+        self.al.update_settings({"types": {"on_batt": {"params": {"hold_mv": 0}}}})
+        start = self.now - 86400
+        self.stat(start - 600, "charging", 4150)
+        # Two discharging reports with a blip between: nothing.
+        self.assertEqual(self.on_batt_run([("discharging", 3950), ("unknown", 3950), ("discharging", 3940),
+                                           ("discharging", 3930)], start), [])
+        # Third in a row fires; one "unknown" in between does not resolve.
+        t = start + 4 * 300
+        got = self.on_batt_run([("discharging", 3920), ("unknown", 3920), ("discharging", 3910)], t)
+        self.assertEqual(got, ["home-a is on battery (external power lost)"])
+        t += 3 * 300
+        got = self.on_batt_run([("charging", 4000)] * 3, t)
+        self.assertEqual(got[-1], "Resolved: home-a has external power again")
+        # Back on battery 30 min later: held back by the 2 h re-arm...
+        t += 3 * 300 + 1800
+        self.assertEqual(len(self.on_batt_run([("discharging", 3900)] * 6, t)), 2)
+        # ...and sent once the re-arm is over while still on battery.
+        t += 6 * 300
+        got = self.on_batt_run([("discharging", 3800)] * 20, t)
+        self.assertEqual(len(got), 3)
+        self.assertEqual(got[-1], "home-a is on battery (external power lost)")
+
+    def test_on_batt_real_loss_above_hold_still_fires_when_dropping(self):
+        self.hook()
+        start = self.now - 86400
+        self.stat(start - 600, "full", 4180)
+        got = self.on_batt_run([("discharging", 4120), ("discharging", 4090), ("discharging", 4060)], start)
+        self.assertEqual(got, ["home-a is on battery (external power lost)"])
+
     def test_spam_wave_calm(self):
         self.hook()
         self.al.update_settings({"types": {"spam": {"enabled": True}}})
@@ -1540,6 +1629,7 @@ class AlertTest(unittest.TestCase):
         self.store.ingest("home-a", [stats_event(up=300, ts=self.now - 600, batt_mv=3700, batt_pct=50, batt_chg="charging"),
                                      stats_event(up=600, ts=self.now - 300, batt_mv=3500, batt_pct=8, batt_chg="discharging")])
         self.al.disk_usage = lambda p: type("U", (), {"total": 100, "free": 5})()
+        self.al.update_settings({"types": {"on_batt": {"params": {"reports": 1}}}})
         self.al.evaluate(self.now)
         t = self.titles()
         self.assertIn("home-a battery low: 8%", t)
