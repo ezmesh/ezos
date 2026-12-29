@@ -1536,7 +1536,7 @@ def main():
         generate_bus_markdown(all_bus_messages, func_index, bus_index, modules),
         anchors=bus_anchors)
     manual_index = generate_shell_guide_index(settings_categories, modules, menu_categories)
-    guide_links = ["## Device guides", "", "The hand-written manual also ships on your device for offline reading.", ""]
+    guide_links = ["## Device guides", "", "These guides also ship on your device for offline reading.", ""]
     for guide in sorted((project_root / "lua/docs/manual").rglob("*.md")):
         if guide.name == "index.md":
             continue
