@@ -30,9 +30,9 @@ in [Diagnostics](diagnostics.md), measures the link to one contact.
 ## GPS and maps
 
 **No GPS fix.** The receiver needs open sky. Indoors it often finds
-nothing. The first fix after a long time off can take minutes. In Menu
-> Settings > GPS, check that GPS is not set to Off. The status bar shows
-GPS in amber while it searches.
+nothing. The first fix after a long time off can take minutes. In
+Menu > Settings > GPS, check that GPS is not set to Off. The status
+bar shows GPS in amber while it searches.
 
 **The SD card is not read.** Take the card out and put it back in. A
 blank or exFAT card does not work until the T-Deck formats it: open
@@ -83,8 +83,8 @@ and clear the setting with the remote tool, for example:
 python tools/remote/ez_remote.py /dev/ttyACM0 -e "ez.storage.remove_pref('touch_off')"
 ```
 
-Then restart. See "Recovery over USB" in
-[Accessibility and broken inputs](accessibility.md).
+Then restart. See "Recover over USB" in
+[Broken keys](settings/broken-keys.md).
 
 ## Home node
 

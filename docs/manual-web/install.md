@@ -80,10 +80,10 @@ With the console: pick the release and choose **App only** under
 ## Prepare an SD card
 
 ezOS reads cards with a FAT file system. A card it cannot read, such
-as a new exFAT card, can be formatted on the device: open Menu > Apps
-> Files, press Alt+M and choose **Format SD card**. The item is only
-there while a card is inserted that cannot be read. Formatting erases
-the card.
+as a new exFAT card, can be formatted on the device: open
+Menu > Apps > Files, press Alt+M and choose **Format SD card**. The
+item is only there while a card is inserted that cannot be read.
+Formatting erases the card.
 
 Map files go in a folder named `maps` at the top of the card. See
 [Get maps onto the SD card](offline-maps.md).

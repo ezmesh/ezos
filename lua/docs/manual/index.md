@@ -15,18 +15,25 @@ simulator that runs in a browser are at
   [First boot](first-boot.md) and
   [Find your way around](basics.md).
 - To send a message: [Your first message](first-message.md) walks
-  through it. [Messages](messages.md) and [Contacts](contacts.md)
-  have the details.
+  through it. [Messages](messages.md), [Channels](channels.md) and
+  [Contacts](contacts.md) have the details.
 - To use the map: [Get maps onto the SD card](offline-maps.md), then
   [Maps](maps.md).
+- To add apps: [Install apps](install-apps.md).
 - To change how the device behaves: [Settings](settings.md).
-- When something does not work: [Diagnostics](diagnostics.md).
-- To write your own screen or app:
-  [Building an ezui screen](ezui.md).
+- To understand hops, floods and regions:
+  [How the mesh works](mesh-basics.md). The
+  [Glossary](glossary.md) explains single words.
+- To keep messages while you are away:
+  [What a home node does](home-node/overview.md).
+- When something does not work:
+  [Troubleshooting](troubleshooting.md).
+- To write your own screen:
+  [Write a screen on the device](dev-on-device.md).
 
-To install or update ezOS from a computer, open
-[ezme.sh/console](https://ezme.sh/console/) in Chrome or Edge and
-connect the T-Deck with a USB cable.
+Some pages are on the website only, because you read them at a
+computer: installing ezOS, the home node command reference and the
+developer guides. They are at ezme.sh/manual.
 
 ## Reading on the device
 

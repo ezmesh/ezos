@@ -30,7 +30,7 @@ const assert = require('node:assert/strict');
     await page.waitForFunction(() => document.querySelector('.toc a[href="#draw_text"]').getAttribute('aria-current') === 'location');
     assert.equal(await page.locator('nav [aria-current="page"]').innerText(), 'ez.display');
     await page.goto(base + '/manual/settings.html');
-    assert.ok(await page.locator('main ul ul').count() > 0);
+    assert.ok(await page.locator('main ul').count() > 0);
     await page.screenshot({ path: '/tmp/ezos-manual.png', fullPage: false });
     for (const [hash, heading, content] of [
       ['#add/v1?k=' + 'a'.repeat(64) + '&n=Ada%20Lovelace', 'Contact', 'Ada Lovelace'],

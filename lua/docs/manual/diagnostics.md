@@ -52,8 +52,8 @@ sends the pings writes each ping with its position to a file in
 the T-Deck charged. **Also record track** records a GPS track too.
 
 The lines under the buttons show the GPS state. A ping without a fresh
-fix is logged without a position. How to read and upload the log is on
-the coverage page of the manual.
+fix is logged without a position. [Coverage](coverage.md) explains how
+to read and upload the log.
 
 ## Wi-Fi test
 

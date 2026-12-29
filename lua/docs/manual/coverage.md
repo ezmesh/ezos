@@ -80,7 +80,7 @@ Alt+M in Map and choose "Upload coverage log...", then pick a log.
 The first time, the T-Deck asks for the hub address, for example
 `http://192.168.1.10:8080`, and for the hub upload token. The token is
 in the file `coverage.token` that the hub creates when you set it up.
-See the home hub guide for both.
+See [Home hub](home-hub.md) for both.
 
 The message "Coverage log uploaded" shows the number of rows and how
 many were hidden near home. The hub removes the position of every

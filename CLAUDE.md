@@ -2245,7 +2245,8 @@ Prose, `@param name description`, `@return description`, `@payload` and
 Document exported aliases and returned object methods too; omit private/local
 helpers and underscore-prefixed test seams. Keep comments alongside API changes.
 The site groups these modules separately from C++ bindings. Guides live in
-`lua/docs/manual/ezui.md` and `lua/docs/manual/lua-modules.md`. CI verifies
+`docs/manual-web/ezui.md` and `docs/manual-web/lua-modules.md` (web only);
+the tutorial is `docs/manual-web/first-app.md`. CI verifies
 public-function and emitted-event annotation coverage.
 
 Fenced code is highlighted at build time with Markdown codehilite/Pygments
@@ -2331,6 +2332,16 @@ Source-of-truth split:
 - `docs/manual-web/` -- hand-authored guides that are published on the
   site only (too long or too host-bound for firmware). Same page-id
   namespace and TOC as the embedded pages.
+- Manual conventions: one kind of page per file (tutorial, how-to,
+  reference or explanation); the H1 is the name used in the menu or
+  the goal; a link label is the exact H1 of its target, because the
+  device reader underlines links but cannot follow them; "Back (the
+  back-arrow key)", "Wi-Fi", "advert", "direct message (DM)", "Key
+  lock", "battery tier"; menu paths as `Menu > Settings > Radio`.
+  Developer detail (wire formats, Lua APIs, host commands) goes in
+  `docs/manual-web/`, not in the embedded user pages.
+  `tools/tests/manual_toc.py` enforces the TOC, ASCII, the link
+  labels, H2-only headings and a 125-line limit for embedded pages.
 - `docs/manual/` and `docs/api/` -- auto-generated, git-ignored. The
   Markdown there is meant to be copied to SD for on-device reference
   reading; it holds only generated references, not the embedded guides.

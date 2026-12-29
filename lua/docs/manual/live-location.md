@@ -43,7 +43,8 @@ your pin. If that message gets lost, the pin expires by itself. Back
 (the back-arrow key) leaves the screen without stopping. Sharing
 stops by itself when the chosen time is over.
 
-In Frugal power mode the interval doubles.
+In the Frugal battery tier the interval doubles. See
+[Power](settings/power.md).
 
 ## See other people's positions
 

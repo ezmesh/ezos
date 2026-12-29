@@ -74,8 +74,8 @@ Alt+M lists:
 
 ## Limits
 
-Backspace deletes one character. On an empty input, Back (the
-back-arrow key) leaves the Calculator. An error keeps the expression
+Back (the back-arrow key) deletes one character. On an empty input
+it leaves the Calculator. An error keeps the expression
 so you can correct it, and leaves `ans` unchanged.
 
 The last 50 expressions are kept until you close the Calculator. An

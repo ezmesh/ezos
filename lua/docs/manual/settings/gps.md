@@ -44,7 +44,7 @@ Clock sync has three modes.
 - Hourly: every hour, for up to 2 minutes.
 
 The sync is skipped when internet time set the clock in the last
-2 hours, and it only runs in the Normal power tier. Sync clock now,
+2 hours, and it only runs in the Normal battery tier. Sync clock now,
 at the bottom of the screen, sets the clock from the current GPS
 time.
 

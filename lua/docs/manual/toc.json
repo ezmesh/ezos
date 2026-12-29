@@ -38,10 +38,12 @@
                 "home-hub", "home-hub-setup", "repeater", "spam-filter"] },
 
     { "title": "Troubleshooting",
-      "pages": ["troubleshooting", "diagnostics", "radio-monitor"] },
+      "pages": ["troubleshooting", "diagnostics", "radio-monitor",
+                "battery-log"] },
 
     { "title": "Developer guides", "section": "Developers",
       "pages": ["first-app", "ezui", "lua-modules", "packages", "simulator",
-                "remote-control", "dev-on-device", "customization"] }
+                "remote-control", "dev-on-device", "customization",
+                "share-links"] }
   ]
 }

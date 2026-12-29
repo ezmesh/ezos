@@ -25,7 +25,7 @@ Numbers and most symbols are Alt + a letter.
 
 If the trackball does not work, turn on keyboard navigation (W A S D)
 in Settings > Accessibility. See
-[Accessibility and broken inputs](accessibility.md).
+[Broken keys](settings/broken-keys.md).
 
 ## Notifications
 

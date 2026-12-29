@@ -72,7 +72,7 @@ can use another one, called Reach in the menus.
 A repeater is a node, usually fixed and placed high, that passes
 packets on. You do not connect to a repeater, and it cannot read your
 DMs or private channels. A T-Deck repeats only if you turn that on,
-see [Charging repeater](repeater.md).
+see [Repeater](repeater.md).
 
 A room server is a fixed node that hosts a group chat. In ezOS you
 join it like a channel, with the room's name and the password from
