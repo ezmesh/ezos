@@ -1127,9 +1127,12 @@ function mapWidget() {
     btn("+", "Zoom in", () => zoomAt(1, w / 2, h / 2)), btn("-", "Zoom out", () => zoomAt(-1, w / 2, h / 2)),
     btn("Fit", "Fit to nodes", () => fit()));
   const attr = el("div", { class: "mapattr meta" });
-  if (tpl) attr.append(tpl.includes("openstreetmap.org")
+  let tplHost = "";
+  try { tplHost = new URL(tpl.replace(/\{s\}/, "a").replace(/[{}]/g, "")).hostname; } catch (e) { tplHost = ""; }
+  const isOsm = tplHost === "openstreetmap.org" || tplHost.endsWith(".openstreetmap.org");
+  if (tpl) attr.append(isOsm
     ? el("a", { href: "https://www.openstreetmap.org/copyright", target: "_blank", rel: "noopener" }, "\u00a9 OpenStreetMap contributors")
-    : "Map tiles: " + new URL(tpl.replace(/\{s\}/, "a").replace(/[{}]/g, "")).host);
+    : "Map tiles: " + (tplHost || "custom"));
   root.append(tiles, cv, ctl, attr, tipEl);
   const g = cv.getContext("2d");
   const imgs = new Map();

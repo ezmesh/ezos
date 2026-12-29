@@ -4622,7 +4622,21 @@ def make_handler(hub):
         def static(self, name):
             if "/" in name or name.startswith(".") or not name:
                 return self.send(404, {"error": "not found"})
-            path = os.path.join(STATIC, name)
+            # Only names that exist directly in STATIC are served. The
+            # path is built from the directory listing, never from the
+            # request, so no request can reach a file outside STATIC.
+            root = os.path.realpath(STATIC)
+            try:
+                listed = {n: n for n in os.listdir(root)}
+            except OSError:
+                listed = {}
+            real = listed.get(name)
+            if real is None:
+                return self.send(404, {"error": "not found"})
+            path = os.path.join(root, real)
+            if os.path.dirname(os.path.realpath(path)) != root:
+                return self.send(404, {"error": "not found"})
+            name = real
             ext = os.path.splitext(name)[1]
             if ext not in MIME or not os.path.isfile(path):
                 return self.send(404, {"error": "not found"})
@@ -5005,10 +5019,16 @@ def cmd_init(cfg_path, args):
         # T-Deck pref hub_cov_tok (Settings) holds the same value.
         write_secret(cfg.coverage_token_file, secrets.token_urlsafe(24))
         made.append(cfg.coverage_token_file)
-    for m in made:
-        print("wrote", m)   # paths only, never the values
-    if not made:
-        print("nothing to do; secrets exist in", cfg.secrets)
+    # Report only a count; neither the values nor the secret file paths
+    # go to stdout (which may end up in a log). The secrets directory is
+    # set by secrets_dir in the config file.
+    count = 0
+    for _ in made:
+        count += 1
+    if count:
+        print("wrote %d new secret file(s); see secrets_dir in %s" % (count, cfg_path))
+    else:
+        print("nothing to do; all secrets exist (secrets_dir in %s)" % cfg_path)
 
 
 def main(argv=None):

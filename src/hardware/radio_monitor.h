@@ -105,7 +105,7 @@ private:
         if (pos >= len) return false;
         unsigned width = (data[pos] >> 6) + 1, count = data[pos] & 63;
         if (width > 3 || width * count > 64) return false;
-        size_t payload_at = pos + 1 + width * count;
+        size_t payload_at = pos + 1 + (size_t)width * count;
         if (payload_at > len) return false;
         size_t payload = len - payload_at;
         return payload <= 184 && payload >= minPayload((data[0] >> 2) & 15);
