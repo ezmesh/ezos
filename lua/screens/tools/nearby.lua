@@ -98,7 +98,7 @@ function S:build(state)
     local st = link.status()
     rows[#rows + 1] = ui.paragraph(state.status or
         ("Listening on channel " .. tostring(st.channel)
-         .. ". Open Nearby on the other device."), { color = "MUTED" })
+         .. ". Open Swap contacts on the other device."), { color = "MUTED" })
     local list = link.nearby()
     if #list == 0 then
         rows[#rows + 1] = ui.empty_state({ icon = "wifi", title = "No devices yet",

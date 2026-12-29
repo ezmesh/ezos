@@ -64,8 +64,9 @@ function Privacy:build(state)
 
     content[#content + 1] = ui.setting_help(
         "The recipient's device always confirms delivery. The "
-        .. "square on your sent message turns accent when it is "
-        .. "delivered, or amber if no confirmation arrives in time.")
+        .. "word under your sent message changes to \"delivered\" "
+        .. "when it is confirmed, or to \"no ack\" (amber) if no "
+        .. "confirmation arrives in time.")
 
     local sel = 3
     for i, v in ipairs(LATE_DAYS) do if v == state.late_days then sel = i end end
