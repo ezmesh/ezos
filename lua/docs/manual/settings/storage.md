@@ -1,79 +1,77 @@
-# Settings -- Storage
+# Storage
 
-Settings > Storage shows how much space is used on the internal
-flash and on the SD card, what uses it, and how much memory is free.
+Menu > Settings > Storage shows how much space is used on the
+internal flash and on the SD card, what uses it, and how to free
+some.
 
-## Overview
+## Read the overview
 
-One line per pool, with the share in use:
+The Overview section has one line per store, with the share in use.
 
 - Firmware: the size of the running firmware and of its slot.
-- Flash files (LittleFS): files on the internal flash.
+- Internal files: files on the internal flash.
 - SD card, when one is inserted.
-- Settings store (NVS): entries used of the 20 KB settings area that
-  holds preferences, contacts, keys and Wi-Fi networks.
-- Internal RAM and PSRAM: free memory, the share used and the largest
-  free block. Low internal RAM (under ~20 KB) can make Wi-Fi and TLS
-  downloads fail.
-- Lua heap: memory used by the apps and screens.
+- Settings: the small store that holds settings, contacts, keys and
+  the Wi-Fi network.
+- Internal RAM and PSRAM: free memory and the largest free block.
+  With less than about 20 KB of internal RAM free, Wi-Fi downloads
+  can fail.
+- Lua heap: memory used by apps and screens.
 
-## What uses the space
-
-For internal flash and, when one is inserted, the SD card:
+Below that, for the internal flash and for the SD card:
 
 - Used, total and free space.
-- DM history, channel history (one line per channel), maps, GPS
-  tracks, apps (packages), logs, the node store, and everything else.
-- The largest folders, with their share of the used space.
+- The space taken by direct message history, channel history (one
+  line per channel), maps, GPS tracks, apps, logs, the node list
+  and everything else.
+- The largest folders.
 
-The numbers come from a scan that runs in the background the first
-time you open the screen. Choose Rescan to measure again.
+The numbers come from a scan that runs in the background when you
+open the screen. "Measuring storage..." shows while it runs. Select
+Rescan to measure again.
 
 ## When the flash is full
 
-The device keeps 16 KB of the internal flash free. When a save would
-use that reserve, it fails with an error and nothing is written; the
-device keeps running. Free space by deleting files in Files,
-clearing the cache or clearing history, or move files to the SD card.
+The device keeps 16 KB of the internal flash free. A save that
+would use that reserve fails with an error and writes nothing. The
+device keeps running. To free space, delete files in Files, clear
+the cache, clear history, or move files to the SD card.
 
-## Clearing the cache
+## Clear the cache
 
-Clear cache deletes /fs/cache. Older firmware kept a decoded copy of
-every wallpaper you ever picked there (about 150 KB each); the
-current firmware decodes the wallpaper in memory instead and removes
-the old copies once at startup. Nothing you made is stored there.
+Clear cache deletes temporary files, such as decoded wallpapers
+left by older firmware. Nothing you made is stored there.
 
-## Clearing history
+## Clear message history
 
-- Clear DM history deletes every direct message, on flash and on the
-  SD card. Not possible while the identity is locked.
-- Clear <channel> deletes the messages of that channel.
+- Clear DM history deletes every direct message, on the flash and
+  on the SD card. The row reads Locked until you have entered your
+  identity passphrase.
+- Clear, followed by a channel name, deletes the messages of that
+  channel.
 
 Both ask first. Deleted messages cannot be brought back.
 
-## Saved message history
+If the SD card is out while you clear or leave a channel, its older
+copy stays on the card. Clear again with the card inserted.
 
-Messages are kept across reboots in encrypted files:
+## Which messages are saved
 
 - Direct messages are saved by default.
-- Channels are saved only when you turn it on: answer Save when asked
-  after joining a channel, or use Save history in the channel's
+- A channel is saved only when you turn it on: answer Save when
+  asked after joining, or turn on Save history in the channel's
   settings (Alt+M in the channel, then Settings). #Public is not
   saved unless you turn it on.
 
-The newest 50 messages of each conversation stay on the internal
-flash. With an SD card inserted, a longer archive goes to the card:
-up to 500 messages per DM conversation and up to the channel's
-history limit for channels. Removing the card is safe: the flash
-copy keeps working, and the next time the card is inserted the
-messages from both are combined.
+The newest 50 messages of each conversation are kept on the
+internal flash. With an SD card, a longer history goes to the card:
+up to 500 messages per direct conversation, and up to the channel's
+history limit for a channel. You can take the card out at any time.
+The flash copy keeps working, and both are combined when the card is
+back.
 
-The files are encrypted with a key derived from your identity key.
-Someone who takes the SD card cannot read them, and they cannot be
-read on another device. If you protect the identity with a
-passphrase (Settings > Identity passphrase), saved messages appear only after
-you unlock.
-
-Removing the SD card while a channel is cleared or left can leave
-the older copy on the card; clear it again with the card inserted to
-remove it there too.
+Saved messages are encrypted with a key made from your identity
+key. Someone who takes the SD card cannot read them, and another
+device cannot read them either. If you set an
+[Identity passphrase](security.md), saved messages appear only
+after you unlock.

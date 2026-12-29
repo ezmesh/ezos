@@ -7,30 +7,34 @@
       "caption": "Use Left/Right to select an operator; Up/Down recalls expressions."
     }
   ],
-  "manual/settings.md": [
+  "manual/settings/display.md": [
     {
       "file": "display.png",
-      "after": "</h2>",
+      "after": "</p>",
       "alt": "Display settings showing accent, text size, animated wallpaper, dark mode and brightness controls",
-      "caption": "Display groups theme options above the backlight controls."
-    },
+      "caption": "Theme options at the top of Display, with the backlight sliders below."
+    }
+  ],
+  "manual/settings/gps.md": [
     {
       "file": "gps.png",
-      "after": "<h2 id=\"gps\">GPS<a class=\"anchor\" href=\"#gps\" aria-label=\"Link to section: GPS\">#</a></h2>",
+      "after": "</p>",
       "alt": "GPS settings on the T-Deck",
-      "caption": "The GPS panel groups its related controls."
-    },
+      "caption": "Power and clock sync at the top of the GPS screen."
+    }
+  ],
+  "manual/settings/sound-time-keyboard.md": [
     {
       "file": "sound.png",
       "after": "<h2 id=\"sound\">Sound<a class=\"anchor\" href=\"#sound\" aria-label=\"Link to section: Sound\">#</a></h2>",
       "alt": "Sound settings on the T-Deck",
-      "caption": "The Sound panel groups its related controls."
+      "caption": "UI sounds and the volume slider on the Sound screen."
     },
     {
       "file": "keyboard.png",
       "after": "<h2 id=\"keyboard\">Keyboard<a class=\"anchor\" href=\"#keyboard\" aria-label=\"Link to section: Keyboard\">#</a></h2>",
       "alt": "Keyboard settings on the T-Deck",
-      "caption": "The Keyboard panel groups its related controls."
+      "caption": "Key repeat and the trackball mode on the Keyboard screen."
     }
   ],
   "manual/settings/index.md": [

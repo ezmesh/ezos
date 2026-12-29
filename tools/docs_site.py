@@ -66,7 +66,8 @@ def navigation_group(url):
 SIM_LINKS = {
     "manual/basics.md": ("desktop", "Try the Desktop in the simulator"),
     "manual/first-message.md": ("contacts", "Do this tutorial in the simulator"),
-    "manual/settings.md": ("settings", "Try Settings in the simulator"),
+    "manual/settings/display.md": ("settings", "Try Display settings in the simulator"),
+    "manual/settings/radio.md": ("radio", "Try Radio settings in the simulator"),
     "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
     "manual/simulator.md": ("desktop", "Open the browser simulator"),
     "manual/clock.md": ("clock", "Try the Clock in the simulator"),
