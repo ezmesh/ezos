@@ -46,7 +46,9 @@ _G.ez = lenient({
     system = lenient({
         millis = function() return 1000 end,
         get_time_unix = function() return 1700000000 end,
-        set_timer = function() return 1 end,
+        -- Short one-shots (the 200 ms ACK delay) run at once; the save and
+        -- sweep timers are left unfired.
+        set_timer = function(ms, fn) if ms <= 200 then fn() end return 1 end,
         set_interval = function() return 1 end,
     }),
     identity = lenient({ history_available = function() return false end }),

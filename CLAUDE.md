@@ -2803,7 +2803,10 @@ port 5002, type 0xE2; callbacks get `via` as third argument,
   live-location carriers are shown as ordinary text.
 
 - ACK timing: the receive path queues the ACK before anything is written
-  to flash. Decrypt candidates come in two tiers (`candidates_for`):
+  to flash, 200 ms after the message (`ACK_DELAY_MS`, upstream
+  `TXT_ACK_DELAY`): the sender needs that long to get back into receive.
+  HMAC and AES for DMs run in place (`ez.crypto.*`), not on the AsyncIO
+  worker, which HTTP requests can occupy for seconds. Decrypt candidates come in two tiers (`candidates_for`):
   contacts and known conversations first, the node list
   (`ez.mesh.get_nodes()`, 50-150 ms for 128 nodes) only when none of those
   verifies. The retry sweep gives an expired wait one 250 ms grace period

@@ -719,6 +719,17 @@ end
 -- return path when we have one, fall back to FLOOD otherwise. A flaky
 -- FLOOD ACK in the reverse direction would otherwise cause the sender
 -- to evict its (good) forward-path cache when retries time out.
+-- Wait before an ACK or PATH_RETURN goes on air (upstream TXT_ACK_DELAY,
+-- BaseChatMesh.cpp). The sender's radio is back in receive only after its
+-- loop has handled TX_DONE, which takes 80-180 ms on a T-Deck that is busy
+-- drawing; an ACK sent 20 ms after the message arrived was transmitted
+-- into that gap and never heard (2 of 40 DMs measured).
+local ACK_DELAY_MS = 200
+local function queue_reply(pkt)
+    if not ez.system.set_timer then ez.mesh.queue_send(pkt) return end
+    ez.system.set_timer(ACK_DELAY_MS, function() ez.mesh.queue_send(pkt) end)
+end
+
 function send_ack(ack_hash, sender_pub_hex)
     if not ez.mesh.is_initialized() then return end
     if not ack_hash or #ack_hash ~= ACK_HASH_SIZE then return end
@@ -730,7 +741,7 @@ function send_ack(ack_hash, sender_pub_hex)
     local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path, rp and rp.hash_size,
         sender_pub_hex and scope_arg(sender_pub_hex) or nil)
     if pkt then
-        ez.mesh.queue_send(pkt)
+        queue_reply(pkt)
     end
 end
 
@@ -776,7 +787,7 @@ local function send_path_return(sender_pub_hex, enc, inbound_path, hash_size, ac
     local pkt = ez.mesh.build_packet(ROUTE_FLOOD, PAYLOAD_PATH, payload, nil, nil,
         scope_arg(sender_pub_hex))
     if pkt then
-        ez.mesh.queue_send(pkt)
+        queue_reply(pkt)
     end
 end
 
