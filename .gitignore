@@ -28,6 +28,9 @@ venv/
 *.osm.pbf
 *.pmtiles
 *.tdmap
+# The simulator's small demo map (~350 KB, OSM/ODbL) is committed on purpose;
+# see tools/sim/data/sd/maps/README.md.
+!tools/sim/data/sd/maps/greenwich.tdmap
 tools/maps/*.checkpoint
 
 # Screenshots
@@ -42,6 +45,7 @@ node_modules/
 # carry the release version and would go stale on every release commit.
 /docs/api/
 /docs/manual/
+/docs/packages/
 /docs/assets/
 /docs/index.html
 /docs/CNAME
@@ -54,6 +58,7 @@ node_modules/
 # build` in console/; output goes here and is uploaded as part of the
 # Pages artifact alongside the manual/API reference).
 /docs/console/
+/docs/sim/
 /console/node_modules/
 /console/dist/
 
@@ -76,3 +81,21 @@ src/generated/contour_tables.h
 
 # .ezpkg archives produced by tools/pkg/build_pkg.py
 build/packages/
+
+# ESP-IDF (framework = arduino, espidf): generated per-env sdkconfig and
+# components fetched by the IDF component manager. sdkconfig.defaults and
+# dependencies.lock are the checked-in sources.
+sdkconfig.t-deck-plus
+sdkconfig.t-deck-plus-sdcard
+sdkconfig.heltec_v3_home
+managed_components/
+
+# Local flash usage report (tools/size/size_report.py); CI keeps the
+# baseline on the rolling-test release instead of in git.
+/docs/size/
+
+# Simulator build outputs and default state directory
+tools/sim/build/
+tools/sim/web/dist/
+tools/sim/sim-data/
+sim-data/

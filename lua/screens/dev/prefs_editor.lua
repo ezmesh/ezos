@@ -27,6 +27,10 @@ local MISSING = "\0__MISSING__"
 local function read_display_value(key)
     local v = ez.storage.get_pref(key, MISSING)
     if v == MISSING then return "(unset)" end
+    -- Secret prefs show a fixed-width mask (not one '*' per byte, which
+    -- would leak the length) so the list, screenshots and the remote
+    -- --text capture never contain the value.
+    if registry.is_secret(key) then return "******** (secret)" end
     if type(v) == "boolean" then return v and "true" or "false" end
     if type(v) == "number" then return tostring(v) end
     if type(v) == "string" then
@@ -121,6 +125,7 @@ function Detail:build(state)
                 title = "Edit " .. entry.key,
                 message = message,
                 value = current_raw,
+                password = registry.is_secret(entry.key),
             }, function(v)
                 local ok, err = write_value(entry, v)
                 if not ok then
@@ -157,6 +162,7 @@ function Detail:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Pref", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 
@@ -212,6 +218,7 @@ function Editor:build(state)
                     title = key_name,
                     message = "Initial string value:",
                     value = "",
+                    password = registry.is_secret(key_name),
                 }, function(val)
                     ez.storage.set_pref(key_name, val or "")
                     self:set_state({})
@@ -245,8 +252,9 @@ function Editor:build(state)
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Prefs Editor", { back = true }),
+        ui.title_bar("Prefs editor", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, items)),
+        ui.hint_bar({ { "enter", "open" }, { "back", "back" } }),
     })
 end
 

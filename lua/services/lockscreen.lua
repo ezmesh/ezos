@@ -20,12 +20,11 @@
 -- wrap (50_000 rather than 100_000) because the lockscreen is hit on
 -- every wake -- balancing user friction against attacker cost.
 --
--- Failure backoff is persisted: `lock_fail_count` increments on each
--- wrong attempt, `lock_until` records the millis() (synthesised from
--- wall clock + boot offset) at which retries are allowed again. The
--- "wait" is in ms-since-boot; on reboot we re-arm but the user is
--- still on cooldown -- exact retry timing resets but the count
--- doesn't, so a power-cycle attack doesn't bypass the rate limit.
+-- Failure backoff is persisted: `lock_fail_n` increments on each
+-- wrong attempt, `lock_until_ms` records the millis() at which retries
+-- are allowed again. millis() restarts at 0 on every boot, so
+-- arm_at_boot() restarts the full wait for the saved fail count:
+-- rebooting never shortens the wait for the next attempt.
 --
 -- Prefs (all <= 15 chars to dodge NVS truncation):
 --   lock_mode      "off" | "pin" | "passphrase"  default "off"
@@ -84,6 +83,14 @@ local function backoff_for(fail_count)
     return FAIL_BACKOFF_MS[idx]
 end
 
+-- Mirrors the lock state into the remote-control protocol, which
+-- refuses commands while locked (see ez.remote.set_session_locked).
+local function sync_remote()
+    if ez and ez.remote and ez.remote.set_session_locked then
+        pcall(ez.remote.set_session_locked, _locked or false)
+    end
+end
+
 local function now_ms()
     return (ez and ez.system and ez.system.millis and ez.system.millis()) or 0
 end
@@ -125,22 +132,23 @@ local function hex_to_blob(h)
     return (h:gsub("%x%x", function(cc) return string.char(tonumber(cc, 16)) end))
 end
 
--- Mini PBKDF2-SHA256 in Lua over the existing C++ ez.crypto.hmac_sha256
--- binding. We don't depend on the (newer) ez.crypto.pbkdf2_sha256
--- binding because this service ships independently of the identity-
--- wrap PR. Each HMAC call is microseconds in C++; 50_000 iterations
--- finish in well under a second even with Lua loop overhead.
+-- PBKDF2-HMAC-SHA256, dkLen = 32 (one block), password as the HMAC
+-- key. ez.crypto.pbkdf2_sha256 runs it in C++ on the SHA peripheral
+-- (~8.5 us per iteration, so 50,000 iterations take ~0.45 s). Secrets
+-- stored by older firmware were derived by a Lua loop over
+-- ez.crypto.hmac_sha256 that computes this same standard value, so they
+-- still verify (tools/tests/pbkdf2 checks the two agree). The Lua loop
+-- stays only as a fallback for firmware without the binding: it takes
+-- minutes on the device and blocks the main loop the whole time.
 local function xor_bytes(a, b)
     local out = {}
     for i = 1, #a do out[i] = string.char(a:byte(i) ~ b:byte(i)) end
     return table.concat(out)
 end
 
-local function hash_input(input, salt, iters)
+local function hash_input_lua(input, salt, iters)
     if not (ez and ez.crypto and ez.crypto.hmac_sha256) then return nil end
-    -- PBKDF2-SHA256 with dkLen <= hLen, so we only need block index 1.
-    local block_idx = "\x00\x00\x00\x01"
-    local u = ez.crypto.hmac_sha256(input, salt .. block_idx)
+    local u = ez.crypto.hmac_sha256(input, salt .. "\x00\x00\x00\x01")
     if not u then return nil end
     local t = u
     for _ = 2, iters do
@@ -148,9 +156,16 @@ local function hash_input(input, salt, iters)
         if not u then return nil end
         t = xor_bytes(t, u)
     end
-    -- HASH_LEN matches hLen for SHA-256, so the first block IS the
-    -- output. Truncate defensively in case HASH_LEN ever shrinks.
     return t:sub(1, HASH_LEN)
+end
+
+local function hash_input(input, salt, iters)
+    if ez and ez.crypto and ez.crypto.pbkdf2_sha256 then
+        local ok, out = pcall(ez.crypto.pbkdf2_sha256, input, salt, iters, HASH_LEN)
+        if ok and type(out) == "string" and #out == HASH_LEN then return out end
+        return nil
+    end
+    return hash_input_lua(input, salt, iters)
 end
 
 -- Constant-time equality (Lua string `==` is short-circuiting; this
@@ -167,6 +182,8 @@ end
 
 -- ---- Public API ----
 
+--- Return pin, passphrase or off from saved preferences.
+--- @function get_mode()
 function lockscreen.get_mode()
     if not (ez and ez.storage and ez.storage.get_pref) then return "off" end
     local m = ez.storage.get_pref(PREF_MODE, "off")
@@ -174,16 +191,21 @@ function lockscreen.get_mode()
     return m
 end
 
+--- Return whether a configured lock mode has a stored credential.
+--- @function is_armed()
 function lockscreen.is_armed()
     return lockscreen.get_mode() ~= "off"
 end
 
+--- Return whether the lockscreen currently overlays the UI.
+--- @function is_locked()
 function lockscreen.is_locked()
     return _locked
 end
 
--- How many ms remain on the current cooldown, or 0 if retries are
--- allowed right now.
+--- How many ms remain on the current cooldown, or 0 if retries are
+--- allowed right now.
+--- @function cooldown_remaining()
 function lockscreen.cooldown_remaining()
     local until_ms = get_until_ms()
     if until_ms <= 0 then return 0 end
@@ -192,12 +214,15 @@ function lockscreen.cooldown_remaining()
     return rem
 end
 
+--- Return the persisted failed-unlock attempt count.
+--- @function fail_count()
 function lockscreen.fail_count()
     return get_fails()
 end
 
--- Wipe the persisted secret + clear the mode pref + reset the fail
--- counter. Used by the Settings screen's "Off" toggle.
+--- Wipe the persisted secret + clear the mode pref + reset the fail
+--- counter. Used by the Settings screen's "Off" toggle.
+--- @function clear()
 function lockscreen.clear()
     if ez and ez.storage and ez.storage.set_pref then
         ez.storage.set_pref(PREF_MODE,   "off")
@@ -207,11 +232,13 @@ function lockscreen.clear()
     end
     _locked = false
     _ever_unlocked = false
+    sync_remote()
 end
 
--- Set up the lockscreen. `mode` is "pin" or "passphrase", `secret` is
--- the user-typed PIN / passphrase. Hashes the secret with a fresh
--- random salt and stores the wrapped form.
+--- Set up the lockscreen. `mode` is "pin" or "passphrase", `secret` is
+--- the user-typed PIN / passphrase. Hashes the secret with a fresh
+--- random salt and stores the wrapped form.
+--- @function setup(mode, secret)
 function lockscreen.setup(mode, secret)
     if mode ~= "pin" and mode ~= "passphrase" then return false, "bad mode" end
     if type(secret) ~= "string" or secret == "" then return false, "secret required" end
@@ -242,10 +269,11 @@ function lockscreen.setup(mode, secret)
     return true
 end
 
--- Attempt to unlock with `input`. Returns true on success; false +
--- reason on failure. Increments the persisted fail counter on
--- failure and pushes the cooldown forward according to the backoff
--- ladder.
+--- Attempt to unlock with `input`. Returns true on success; false +
+--- reason on failure. Increments the persisted fail counter on
+--- failure and pushes the cooldown forward according to the backoff
+--- ladder.
+--- @function try_unlock(input)
 function lockscreen.try_unlock(input)
     if lockscreen.cooldown_remaining() > 0 then
         return false, "cooldown"
@@ -266,6 +294,7 @@ function lockscreen.try_unlock(input)
         set_until_ms(0)
         _locked = false
         _ever_unlocked = true
+        sync_remote()
         if ez and ez.bus and ez.bus.post then
             ez.bus.post("lockscreen/unlocked", {})
         end
@@ -279,32 +308,114 @@ function lockscreen.try_unlock(input)
     return false, "wrong"
 end
 
--- Clear only the cooldown deadline; leaves the fail count intact.
--- Called from boot.lua so a power-cycle resets the retry-wait timer
--- (the millis() snapshot stored in NVS would otherwise overshoot
--- enormously after a reboot, where millis() rolls back to 0) without
--- letting the user wipe the failure history.
-function lockscreen.reset_cooldown()
-    set_until_ms(0)
+--- Boot-time arm: marks the session locked (without pushing the
+--- screen; boot.lua does that once the UI runs) and restarts the retry
+--- wait for the saved fail count. The saved deadline is a millis()
+--- value from the previous boot, so it cannot be compared with this
+--- boot's clock. Call as early in boot as possible so a later boot
+--- error leaves the session locked rather than open.
+--- @function arm_at_boot()
+function lockscreen.arm_at_boot()
+    if not lockscreen.is_armed() then
+        sync_remote()
+        return false
+    end
+    local fails = get_fails()
+    set_until_ms(fails > 0 and (now_ms() + backoff_for(fails)) or 0)
+    _locked = true
+    sync_remote()
+    return true
 end
 
--- Lock the session. No-op when not armed. Idempotent.
+--- Unlock request from the USB remote-control UNLOCK command. Goes
+--- through the same checks and backoff as typing on the device:
+--- the session lockscreen first, then the identity passphrase screen
+--- if it is on top. An empty secret only reports the state.
+--- Returns ok, status where status is "unlocked", "pending",
+--- "locked:session", "locked:identity", "cooldown", "busy" or "wrong".
+--- @function remote_unlock(secret)
+function lockscreen.remote_unlock(secret)
+    local screen = require("ezui.screen")
+    local function identity_locked()
+        return ez.identity and ez.identity.is_locked and ez.identity.is_locked() or false
+    end
+    if type(secret) ~= "string" then secret = "" end
+
+    if _locked then
+        if secret == "" then return false, "locked:session" end
+        local ok, err = lockscreen.try_unlock(secret)
+        if not ok then
+            if err == "cooldown" then return false, "cooldown" end
+            return false, "wrong"
+        end
+        local LS = package.loaded["screens.tools.lockscreen"]
+        local top = screen.peek()
+        if LS and top and top._def == LS then screen.pop() end
+        -- The PIN check blocks the loop for a long time; count the unlock
+        -- as input so the idle ladder does not lock again straight away.
+        if screen.notify_input then screen.notify_input() end
+        if identity_locked() then return false, "locked:identity" end
+        return true, "unlocked"
+    end
+
+    if identity_locked() then
+        local PP = package.loaded["screens.onboarding.passphrase"]
+        local top = screen.peek()
+        local st = top and top._state
+        if secret == "" or not (PP and top._def == PP and st and st.mode == "unlock") then
+            return false, "locked:identity"
+        end
+        if st.busy then return false, "busy" end
+        if (st.lockout_until or 0) > now_ms() then return false, "cooldown" end
+        st.pass = secret
+        top:_try(st)
+        return true, "pending"
+    end
+    return true, "unlocked"
+end
+
+--- Lock the session. No-op when not armed. Idempotent.
+--- @function lock()
 function lockscreen.lock()
     if not lockscreen.is_armed() then return end
     if _locked then return end
     _locked = true
+    sync_remote()
     if ez and ez.bus and ez.bus.post then
         ez.bus.post("lockscreen/locked", {})
     end
 end
 
--- Called by boot.lua / the idle ladder to arm the lockscreen on boot
--- or after the screensaver fires. Locks unconditionally when the
--- mode is set; safe to call repeatedly.
+--- Called by boot.lua / the idle ladder to arm the lockscreen on boot
+--- or after the screensaver fires. Locks unconditionally when the
+--- mode is set; safe to call repeatedly.
+--- @function maybe_lock(reason)
 function lockscreen.maybe_lock(reason)
     if lockscreen.is_armed() then
         lockscreen.lock()
     end
 end
+
+
+--- @pref lock_mode
+--- off (default), pin or passphrase.
+
+--- @pref lock_secret
+--- Hex-encoded credential-verification blob; never display or log.
+
+--- @pref lock_fail_n
+--- Decimal failed-attempt count, default 0.
+
+--- @pref lock_until_ms
+--- Decimal cooldown deadline in monotonic milliseconds; restarted from
+--- the fail count on boot.
+
+--- @bus lockscreen/locked
+--- Lockscreen engaged.
+--- @payload {}
+
+--- @bus lockscreen/unlocked
+--- Credential accepted and lockscreen released.
+--- @payload {}
 
 return lockscreen

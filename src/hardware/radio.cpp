@@ -5,46 +5,8 @@
 #include <cstring>
 
 // Static member initialization
-volatile bool Radio::_rxFlag = false;
-volatile bool Radio::_txDone = false;
-
-void applyRadioProfile(RadioConfig& cfg, RadioProfile profile) {
-    cfg.profile = profile;
-    switch (profile) {
-        case RadioProfile::MESHTASTIC:
-            // Meshtastic "LongFast" default channel preset. Matches the
-            // out-of-the-box config for stock Meshtastic firmware.
-            cfg.bandwidth        = 250.0f;
-            cfg.spreadingFactor  = 11;
-            cfg.codingRate       = 5;     // 4/5
-            cfg.syncWord         = 0x2B;  // LORA_PRIVATE_SYNCWORD per Meshtastic
-            cfg.preambleLength   = 16;
-            break;
-        case RadioProfile::MESHCORE:
-        default:
-            cfg.bandwidth        = LORA_BW_DEFAULT;
-            cfg.spreadingFactor  = LORA_SF_DEFAULT;
-            cfg.codingRate       = LORA_CR_DEFAULT;
-            cfg.syncWord         = LORA_SYNC_DEFAULT;
-            cfg.preambleLength   = LORA_PREAMBLE_DEFAULT;
-            break;
-    }
-}
-
-const char* radioProfileName(RadioProfile profile) {
-    switch (profile) {
-        case RadioProfile::MESHTASTIC: return "meshtastic";
-        case RadioProfile::MESHCORE:
-        default:                       return "meshcore";
-    }
-}
-
-bool radioProfileFromName(const char* name, RadioProfile& out) {
-    if (!name) return false;
-    if (strcmp(name, "meshcore")   == 0) { out = RadioProfile::MESHCORE;   return true; }
-    if (strcmp(name, "meshtastic") == 0) { out = RadioProfile::MESHTASTIC; return true; }
-    return false;
-}
+volatile bool Radio::_irqFlag = false;
+void (*volatile Radio::_irqHook)() = nullptr;
 
 // Interrupt service routine for radio events (RX complete or TX complete)
 // RadioLib 8 takes frequencies and bandwidths as integer Hz. Rounding in
@@ -69,16 +31,21 @@ static RadioLibTCXOVoltage_t tcxoVoltageFromFloat(float v) {
 #endif
 
 void IRAM_ATTR Radio::onInterrupt() {
-    // This ISR fires for both RX and TX completion
-    // We use _transmitting flag to determine which event occurred
-    if (_txDone == false) {
-        // Could be TX done or RX - set both flags, main loop will sort it out
-        _txDone = true;
-    }
-    _rxFlag = true;
+    // DIO1 carries TX_DONE while a transmit is in flight and RX_DONE /
+    // CRC_ERR otherwise. The ISR cannot read the IRQ status (that is an
+    // SPI transaction on the bus shared with the display and SD card), so
+    // it only latches one flag; the loop task tells the two apart with
+    // _transmitting: checkTxComplete() consumes the flag while TX is in
+    // flight and available()/receive() ignore it until TX is finished.
+    _irqFlag = true;
+    if (_irqHook) _irqHook();
 }
 
 Radio::Radio() {
+}
+
+void Radio::recheckIrqPin() {
+    if (_initialized && digitalRead(LORA_IRQ) == HIGH && !_irqFlag) onInterrupt();
 }
 
 Radio::~Radio() {
@@ -161,6 +128,20 @@ bool Radio::init(const RadioConfig& config) {
     state = _radio->setDio2AsRfSwitch(true);
     if (state != RADIOLIB_ERR_NONE) {
         Serial.printf("Failed to set DIO2 as RF switch: %d\n", state);
+    }
+
+    // Match upstream MeshCore's lilygo_tdeck and heltec_v3 variants
+    // (SX126X_CURRENT_LIMIT=140, SX126X_RX_BOOSTED_GAIN=1 applied in
+    // CustomSX1262::std_init): 140 mA OCP so the PA isn't clipped at
+    // 22 dBm, and boosted LNA gain for ~3 dB better RX sensitivity at
+    // ~2 mA extra RX current.
+    state = _radio->setCurrentLimit(140);
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("Failed to set current limit: %d\n", state);
+    }
+    state = _radio->setRxBoostedGainMode(true);
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("Failed to set RX boosted gain: %d\n", state);
     }
 
     // Set regulator mode to DC-DC for better efficiency
@@ -261,6 +242,15 @@ RadioResult Radio::setSpreadingFactor(uint8_t sf) {
     int state = _radio->setSpreadingFactor(sf);
     if (state == RADIOLIB_ERR_NONE) {
         _config.spreadingFactor = sf;
+        // Upstream re-derives the preamble whenever SF changes
+        // (CustomSX1262Wrapper::setParams -> updatePreamble). Meshtastic
+        // keeps its fixed 16.
+        if (_config.profile == RadioProfile::MESHCORE) {
+            uint16_t pre = meshcorePreambleForSF(sf);
+            if (_radio->setPreambleLength(pre) == RADIOLIB_ERR_NONE) {
+                _config.preambleLength = pre;
+            }
+        }
     }
     reArmAfterSetter();
     return translateStatus(state);
@@ -355,6 +345,10 @@ RadioResult Radio::setProfile(RadioProfile profile) {
     _config.profile = profile;
     _suppressAutoRestart = false;
 
+    // Frames still queued were built for the previous protocol; sent now
+    // they would go out with the wrong modulation and sync word.
+    _txQueue.clear();
+
     // Re-arm RX with the new params; callers expect the radio to keep
     // listening across a profile switch.
     startReceive();
@@ -407,12 +401,13 @@ RadioResult Radio::send(const uint8_t* data, size_t len) {
     if (!_initialized) return RadioResult::ERROR_INIT;
     if (len == 0 || len > 255) return RadioResult::ERROR_PARAM;
     if (_transmitting) return RadioResult::ERROR_BUSY;
+    // A latched DIO1 here is an unread RX_DONE. Starting TX would reuse
+    // the flag for TX_DONE and drop that frame, so let receive() run first.
+    if (_irqFlag) return RadioResult::ERROR_BUSY;
 
     _transmitting = true;
     _receiving = false;
-    _txDone = false;
-
-    // Use non-blocking startTransmit - ISR will set _txDone when complete
+    // Non-blocking startTransmit; the ISR latches _irqFlag on TX_DONE
     int state = _radio->startTransmit(const_cast<uint8_t*>(data), len);
 
     if (state != RADIOLIB_ERR_NONE) {
@@ -421,25 +416,54 @@ RadioResult Radio::send(const uint8_t* data, size_t len) {
         return translateStatus(state);
     }
 
+    _txAirtime = _radio->getTimeOnAir(len);
+    _txStartMs = millis();
     return RadioResult::OK;
 }
 
 bool Radio::checkTxComplete() {
     if (!_transmitting) return true;  // Not transmitting
 
-    if (_txDone) {
+    if (_irqFlag) {
         // TX completed via interrupt
+        _irqFlag = false;
         _radio->finishTransmit();
         _transmitting = false;
-        _txDone = false;
         _lastTxTime = millis();
+        monitor.packet(_lastTxTime, _txAirtime, true);
+        // Charge the measured airtime, as upstream Dispatcher::loop().
+        budgetStart();
+        _budget.charge(_lastTxTime, _lastTxTime - _txStartMs);
+        return true;
+    }
+
+    // TX watchdog. _transmitting only clears on the TX_DONE interrupt;
+    // if that edge is lost the radio would stay "transmitting" forever,
+    // with the queue stalled and RX off. Give up after twice the
+    // expected airtime plus a margin (upstream Dispatcher does the
+    // same), put the chip back in standby and let the caller restart RX.
+    uint32_t limitMs = (_txAirtime / 1000) * 2 + 1000;
+    if (millis() - _txStartMs > limitMs) {
+        Serial.printf("[Radio] TX timeout after %u ms, resetting\n",
+                      (unsigned)(millis() - _txStartMs));
+        _radio->finishTransmit();
+        _transmitting = false;
+        _lastTxTime = millis();
+        budgetStart();
+        _budget.charge(_lastTxTime, _txAirtime / 1000);
         return true;
     }
 
     return false;  // Still transmitting
 }
 
-RadioResult Radio::queueSend(const uint8_t* data, size_t len) {
+void Radio::cancelRelays() {
+    for (auto it = _txQueue.begin(); it != _txQueue.end();) {
+        if (it->relay) it = _txQueue.erase(it); else ++it;
+    }
+}
+
+RadioResult Radio::queueSend(const uint8_t* data, size_t len, bool relay, uint8_t priority) {
     if (!_initialized) return RadioResult::ERROR_INIT;
     if (len == 0 || len > 255) return RadioResult::ERROR_PARAM;
 
@@ -452,12 +476,20 @@ RadioResult Radio::queueSend(const uint8_t* data, size_t len) {
     memcpy(pkt.data, data, len);
     pkt.len = len;
     pkt.queuedAt = millis();
+    pkt.relay = relay;
+    pkt.priority = priority;
 
     _txQueue.push_back(pkt);
     return RadioResult::OK;
 }
 
 void Radio::processQueue() {
+    monitor.advance(millis());
+    if (_initialized && _receiving && !_transmitting && !_irqFlag && millis() - _noiseAt >= 1000) {
+        _noiseAt = millis();
+        float dbm = _radio->getRSSI(false);
+        if (isfinite(dbm) && dbm < 0 && dbm >= -200) monitor.noise(_noiseAt, dbm);
+    }
     // Check if previous TX completed
     if (_transmitting) {
         if (checkTxComplete()) {
@@ -468,6 +500,8 @@ void Radio::processQueue() {
     }
 
     if (_txQueue.empty()) return;
+    // An RX frame is waiting to be read; send() would refuse anyway.
+    if (_irqFlag) return;
 
     uint32_t now = millis();
 
@@ -476,28 +510,55 @@ void Radio::processQueue() {
         return;
     }
 
-    // Send the next packet (non-blocking)
-    QueuedTxPacket& pkt = _txQueue.front();
+    // Duty cycle: wait until the airtime budget covers half a max-size packet.
+    budgetStart();
+    if (!_budget.canSend(now, getEstAirtimeFor(255))) return;
 
-    RadioResult result = send(pkt.data, pkt.len);
-    if (result == RadioResult::OK) {
-        // Packet transmission started, remove from queue
-        _txQueue.pop_front();
-    } else {
+    // Listen before talk, as upstream Dispatcher::checkSend() does: while
+    // a packet is coming in, retry every 200 ms; after 4 s of continuous
+    // activity assume the chip is stuck and send anyway.
+    if ((int32_t)(now - _busyRetryAt) < 0) return;
+    if (isReceivingPacket()) {
+        if (_busySince == 0) _busySince = now ? now : 1;
+        if (now - _busySince <= BUSY_MAX_MS) {
+            _busyRetryAt = now + BUSY_RETRY_MS;
+            return;
+        }
+        Serial.println("[Radio] Channel busy for 4 s, sending anyway");
+    }
+    _busySince = 0;
+
+    // Send the lowest-priority-value packet, oldest first among equals.
+    auto best = _txQueue.begin();
+    for (auto it = _txQueue.begin(); it != _txQueue.end(); ++it) {
+        if (it->priority < best->priority) best = it;
+    }
+
+    RadioResult result = send(best->data, best->len);
+    if (result != RadioResult::OK) {
         // On error, still remove to prevent infinite retry
         Serial.printf("[Radio] Queue send failed, dropping packet\n");
-        _txQueue.pop_front();
     }
+    _txQueue.erase(best);
 }
 
 RadioResult Radio::startReceive() {
     if (!_initialized) return RadioResult::ERROR_INIT;
 
-    _rxFlag = false;
+    _irqFlag = false;
     _receiving = true;
     _transmitting = false;
 
-    int state = _radio->startReceive();
+    // Enable the PREAMBLE_DETECTED status bit (not routed to DIO1, so it
+    // never raises an interrupt) so isReceivingPacket() can see a packet
+    // that has started but not finished. Same call as upstream
+    // CustomSX1262::startReceive().
+    updateRxActivityTimeouts();
+    _activityAt = 0;
+    _headerSeen = false;
+    int state = _radio->startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF,
+        RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED),
+        RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
 
     if (state != RADIOLIB_ERR_NONE) {
         _receiving = false;
@@ -509,7 +570,9 @@ RadioResult Radio::startReceive() {
 }
 
 bool Radio::available() {
-    return _rxFlag;
+    // While transmitting, the latched DIO1 flag is our own TX_DONE and
+    // belongs to checkTxComplete(), not to the receive path.
+    return _irqFlag && !_transmitting;
 }
 
 int Radio::receive(uint8_t* buffer, size_t maxLen) {
@@ -519,9 +582,9 @@ int Radio::receive(uint8_t* buffer, size_t maxLen) {
 
 int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
     if (!_initialized) return -1;
-    if (!_rxFlag) return 0;
+    if (!_irqFlag || _transmitting) return 0;
 
-    _rxFlag = false;
+    _irqFlag = false;
 
     // Read received data
     size_t len = _radio->getPacketLength();
@@ -537,10 +600,15 @@ int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
     int state = _radio->readData(buffer, len);
 
     if (state != RADIOLIB_ERR_NONE) {
+        if (state == RADIOLIB_ERR_CRC_MISMATCH) monitor.crc_errors++;
+        else monitor.rx_errors++;
         Serial.printf("Read data failed with code: %d\n", state);
         startReceive();  // Restart reception
         return -1;
     }
+
+    monitor.packet(millis(), _radio->getTimeOnAir(len), false);
+    if (_config.profile == RadioProfile::MESHCORE) monitor.classify(buffer, len);
 
     // Get packet metadata
     _lastRssi = _radio->getRSSI();
@@ -554,6 +622,73 @@ int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
     startReceive();
 
     return static_cast<int>(len);
+}
+
+// Port of upstream RadioLibWrapper::calcMaxPacketMillis(): airtime of the
+// preamble + sync word + header, and of the largest payload at the
+// highest coding rate. Bounds how long a detected preamble or header
+// may keep isReceivingPacket() true before we treat it as a false hit.
+void Radio::updateRxActivityTimeouts() {
+    uint8_t sf = _config.spreadingFactor;
+    float bw = _config.bandwidth;
+    if (sf < 5 || sf > 12 || !(bw > 0.0f)) return;
+    uint32_t tsym_us = ((uint32_t)10000 << sf) / (uint32_t)(bw * 10);
+    uint32_t sfCoeff1_x4 = (sf == 5 || sf == 6) ? 25 : 17;
+    uint32_t preamble_us =
+        (((uint32_t)(_config.preambleLength + 8) * 4 + sfCoeff1_x4) * tsym_us) / 4;
+    uint32_t total_us = _radio->getTimeOnAir(255);
+    uint32_t payload_us = total_us > preamble_us ? total_us - preamble_us
+                                                 : 4000 - preamble_us;
+    uint8_t cr = _config.codingRate;
+    if (cr >= 5 && cr < 8) payload_us = (payload_us * 8) / cr;
+    _preambleMillis = (preamble_us + 999) / 1000;
+    _maxPayloadMillis = (payload_us + 999) / 1000;
+}
+
+uint32_t Radio::getEstAirtimeFor(size_t len) {
+    if (!_initialized || !_radio) return 0;
+    return (uint32_t)(_radio->getTimeOnAir(len) / 1000);
+}
+
+bool Radio::isReceivingPacket() {
+    if (!_initialized || !_receiving || _transmitting) return false;
+    const uint32_t clearMask = RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED |
+        RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_HEADER_ERR |
+        RADIOLIB_SX126X_IRQ_SYNC_WORD_VALID;
+    uint32_t irq = _radio->getIrqFlags();
+    bool preamble = irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED;
+    bool header   = irq & RADIOLIB_SX126X_IRQ_HEADER_VALID;
+    bool hdrErr   = irq & RADIOLIB_SX126X_IRQ_HEADER_ERR;
+    uint32_t now = millis();
+    if (hdrErr) {
+        _radio->clearIrqFlags(clearMask);
+        _activityAt = 0; _headerSeen = false;
+        return false;
+    }
+    if (!header && _headerSeen) {
+        _activityAt = 0; _headerSeen = false;
+        return false;
+    }
+    if (header) {
+        if (!_headerSeen) { _headerSeen = true; _activityAt = now; }
+        if (now - _activityAt > _maxPayloadMillis) {
+            _radio->clearIrqFlags(clearMask);
+            _activityAt = 0; _headerSeen = false;
+            return false;
+        }
+        return true;
+    }
+    if (preamble) {
+        if (_activityAt == 0) _activityAt = now ? now : 1;
+        if (now - _activityAt > _preambleMillis) {
+            _radio->clearIrqFlags(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
+            _activityAt = 0;
+            return false;
+        }
+        return true;
+    }
+    _activityAt = 0; _headerSeen = false;
+    return false;
 }
 
 bool Radio::isBusy() const {

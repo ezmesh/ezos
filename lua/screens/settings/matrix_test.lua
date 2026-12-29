@@ -10,7 +10,7 @@ local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 local dl = require("ezui.dl")
 
-local Matrix = { title = "Key Matrix" }
+local Matrix = { title = "Key matrix" }
 
 local COLS = 5
 local ROWS = 7
@@ -81,9 +81,9 @@ end
 
 function Matrix:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Key Matrix", { back = true }),
+        ui.title_bar("Key matrix", { back = true }),
         { type = "matrix_view", grow = 1 },
-        ui.hint_bar({ { "enter", "quit" }, { "back", "quit" } }),
+        ui.hint_bar({ { "back", "quit" } }),
     })
 end
 
@@ -91,8 +91,7 @@ function Matrix:on_enter()
     -- The shell already runs in raw mode; on_enter is a no-op now, but
     -- we still confirm and stash the result so the widget's "raw not
     -- supported" error message fires if something flipped us back.
-    raw_ok = (ez.keyboard.get_mode() == "raw")
-         or ez.keyboard.set_mode("raw")
+    raw_ok = ez.keyboard.is_raw() or ez.keyboard.engage_raw()
 end
 
 function Matrix:on_exit()

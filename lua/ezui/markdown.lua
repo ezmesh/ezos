@@ -9,7 +9,7 @@
 --   **bold** __bold__      → bold run
 --   ***both***             → bold + italic
 --   `inline code`          → mono (bitmap Spleen), for visual contrast
---   [label](url)           → underlined run (no link navigation yet)
+--   `[label](url)`           → underlined run (no link navigation yet)
 --   ```fenced code```      → block code in mono, background-tinted
 --   > quote                → left-bar + indented rich_text
 --   - item / * item        → bulleted lists
@@ -817,8 +817,9 @@ local RENDERERS = {
     olist   = function(b, o) return render_list(b, o, true)  end,
 }
 
--- Public entry: render a markdown source string into a single node (a
--- vbox of child blocks) ready to drop under a ui.scroll().
+--- Public entry: render a markdown source string into a single node (a
+--- vbox of child blocks) ready to drop under a ui.scroll().
+--- @function render(source, opts)
 function M.render(source, opts)
     opts = opts or {}
     opts.font = opts.font or "ark12"

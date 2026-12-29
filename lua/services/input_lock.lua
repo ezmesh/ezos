@@ -19,10 +19,14 @@ local M = {}
 
 local locked = false
 
+--- Return the in-memory keyboard/touch lock state. Boot starts unlocked.
+--- @function is_locked()
 function M.is_locked()
     return locked
 end
 
+--- Set new_locked as a boolean; emit input_lock/changed only on a real transition.
+--- @function set(new_locked)
 function M.set(new_locked)
     new_locked = new_locked and true or false
     if new_locked == locked then return end
@@ -35,8 +39,15 @@ function M.set(new_locked)
     end
 end
 
+--- Invert the current input lock state.
+--- @function toggle()
 function M.toggle()
     M.set(not locked)
 end
+
+
+--- @bus input_lock/changed
+--- Input lock transitioned.
+--- @payload {locked=boolean}
 
 return M

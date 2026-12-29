@@ -39,16 +39,19 @@ export const TZ_POSIX_PREF = "tz_posix";
 export const NODE_NAME_PREF = "nodename";
 
 export const PREFS: PrefDef[] = [
+    { key: "repeat_mode", type: "string", default: "off", options: ["off", "charging", "always"], description: "Mesh repeater power gate" },
     // Display
     { key: "screen_bright", type: "int32", default: 200, min: 10, max: 255,
       description: "LCD backlight brightness" },
     { key: "kb_backlight",  type: "int32", default: 0, min: 0, max: 255,
       description: "Keyboard backlight brightness" },
+    { key: "kb_bl_secs",    type: "int32", default: 10, min: 0, max: 600,
+      description: "Keyboard backlight off after N s without input (0 = stay lit)" },
     { key: "accent_color",  type: "int32", default: 0,
       description: "Accent colour (RGB565, 0 = Mint)" },
     { key: "text_size",     type: "string", default: "normal",
-      options: ["normal", "large"],
-      description: "UI text size (Display > Text size)" },
+      options: ["normal", "large", "xlarge"],
+      description: "UI text size (Accessibility > Text size)" },
 
     // Wallpaper
     { key: "wallpaper",      type: "string", default: "synthwave",
@@ -59,20 +62,30 @@ export const PREFS: PrefDef[] = [
       description: "Master audio volume" },
     { key: "ui_sounds_on",   type: "int8",  default: 1, min: 0, max: 1,
       description: "UI feedback sounds" },
+    { key: "notif_snd",      type: "int8",  default: 1, min: 0, max: 1,
+      description: "Notification sounds (DM, mention, channel message)" },
 
     // GPS
     { key: "gps_enabled",    type: "int8",   default: 0, min: 0, max: 1,
       description: "GPS receiver power" },
+    { key: "gps_mode",       type: "string", default: "demand",
+      options: ["demand", "always"],
+      description: "GPS power while enabled (on demand / always on)" },
     { key: "gps_sync_mode",  type: "string", default: "auto",
       options: ["auto", "manual", "off"],
       description: "GPS clock-sync mode" },
 
     // NTP
-    { key: "ntp_on",         type: "int8",   default: 0, min: 0, max: 1,
+    { key: "ntp_on",         type: "int8",   default: 1, min: 0, max: 1,
       description: "SNTP client enabled" },
     { key: "ntp_preset",     type: "string", default: "pool",
       options: ["pool", "google", "cloudflare", "nist", "windows", "custom"],
       description: "NTP server preset" },
+
+    // Saved channel history (lua/services/channels.lua, ch_p_<name>).
+    // Only #Public has a fixed key; other channels are opted in on device.
+    { key: "ch_p__Public",   type: "string", default: "0", options: ["0", "1"],
+      description: "Save #Public history encrypted across reboots" },
 
     // Accessibility / hardware-defect input fallbacks
     // (lua/services/accessibility.lua). key_map is validated separately by
@@ -92,6 +105,12 @@ export const PREFS: PrefDef[] = [
       description: "High-contrast colours" },
     { key: "focus_strong",   type: "int8",   default: 0, min: 0, max: 1,
       description: "Outline the focused control" },
+    { key: "input_guard",    type: "int8",   default: 0, min: 0, max: 1,
+      description: "Ignore chattering / stuck keyboard keys" },
+    { key: "osk_on",         type: "int8",   default: 0, min: 0, max: 1,
+      description: "On-screen action palette (Shift+Alt+O)" },
+    { key: "focus_detail",   type: "int8",   default: 0, min: 0, max: 1,
+      description: "Enlarged readout of the focused control" },
     { key: "toast_secs",     type: "int32",  default: -1, min: -1, max: 600,
       description: "Toast duration (-1 default, 0 until dismissed)" },
 
@@ -99,6 +118,9 @@ export const PREFS: PrefDef[] = [
     { key: "touch_mode",     type: "string", default: "direct",
       options: ["direct", "mouse"],
       description: "Touch input style" },
+    { key: "scroll_fling",   type: "string", default: "1",
+      options: ["0", "1"],
+      description: "Momentum scrolling after a touch swipe" },
 
     // Theme (used by the map renderer; also consumed by the on-device
     // theme system as a hint of what the user last picked).
@@ -107,12 +129,41 @@ export const PREFS: PrefDef[] = [
 
     // Onboarding-controlled prefs that don't appear in prefs_registry but
     // are written by the onboarding screens directly.
-    { key: "radio_freq_mhz", type: "string", default: "868",
+    { key: "radio_freq_mhz", type: "string", default: "869.618",
       description: "LoRa carrier frequency (MHz)" },
+    // Radio modulation, path hash size and flood scope
+    // (lua/services/radio_params.lua). Defaults are the Dutch MeshCore set.
+    { key: "radio_bw",       type: "string", default: "62.5",
+      options: ["7.8", "10.4", "15.6", "20.8", "31.25", "41.7", "62.5", "125", "250", "500"],
+      description: "LoRa bandwidth (kHz)" },
+    { key: "radio_sf",       type: "string", default: "7",
+      options: ["5", "6", "7", "8", "9", "10", "11", "12"],
+      description: "LoRa spreading factor" },
+    { key: "radio_cr",       type: "string", default: "5",
+      options: ["5", "6", "7", "8"],
+      description: "LoRa coding rate (4/x)" },
+    { key: "radio_profile",  type: "string", default: "meshcore",
+      options: ["meshcore", "meshtastic"],
+      description: "Air protocol the radio is tuned to (use Tools > Meshtastic to switch)" },
+    { key: "mt_region",      type: "string", default: "EU_868",
+      description: "Meshtastic region (frequency band)" },
+    { key: "mt_preset",      type: "string", default: "LongFast",
+      description: "Meshtastic modem preset" },
+    { key: "mt_channels",    type: "string", default: "",
+      description: "Meshtastic channels: name|base64 key;... (first = primary)" },
+    { key: "path_hash",      type: "string", default: "2",
+      options: ["1", "2", "3"],
+      description: "Path hash bytes per hop for packets we originate" },
+    { key: "region",         type: "string", default: "nl",
+      description: "Default flood scope (MeshCore region); * = unscoped" },
+    { key: "move_mode",      type: "string", default: "auto",
+      options: ["auto", "on", "off"],
+      description: "Moving mode: skip stale DM routes while travelling (auto = GPS)" },
+    { key: "mesh_time",      type: "string", default: "clock",
+      options: ["clock", "counter"],
+      description: "On-air timestamps: wall clock when set, or counter only" },
     { key: "tx_throttle_ms", type: "int32", default: 400, min: 50, max: 2000,
       description: "Tx queue drain interval (ms)" },
-    { key: "callsign",       type: "string", default: "",
-      description: "User callsign (optional)" },
 
     // WiFi (set by lua/screens/settings/wifi_settings.lua, consumed by
     // lua/boot.lua's auto-connect at line 548).
@@ -120,19 +171,31 @@ export const PREFS: PrefDef[] = [
       description: "WiFi SSID for auto-connect at boot" },
     { key: "wifi_password",  type: "string", default: "",
       description: "WiFi password for auto-connect at boot" },
+    { key: "dev_mode",       type: "string", default: "0", options: ["0", "1"],
+      description: "Developer mode: show the Diagnostics and Dev menu tabs" },
+    { key: "ble_on",         type: "string", default: "0", options: ["0", "1"],
+      description: "Bluetooth link for the MeshCore phone apps (1 = on; takes effect at boot)" },
+    { key: "wifi_idle_off",  type: "int32", default: 0, min: 0, max: 1440,
+      description: "Minutes without a network user before WiFi turns off (0 = never)" },
+    { key: "wifi_modem_slp", type: "string", default: "0", options: ["0", "1"],
+      description: "WiFi power saving: the radio dozes between beacons while nothing uses the network (1 = on)" },
 ];
 
 export const PREF_BY_KEY: Map<string, PrefDef> = new Map(
     PREFS.map((p) => [p.key, p]),
 );
 
-// Region presets mirror lua/screens/onboarding/region.lua.
-export const REGIONS: Array<{ id: string; label: string; freq: string }> = [
-    { id: "EU", label: "Europe (868 MHz)", freq: "869.525" },
-    { id: "US", label: "North America (915 MHz)", freq: "915" },
-    { id: "AS", label: "Asia (433 MHz)", freq: "433.175" },
-    { id: "AU", label: "Australia / NZ (915 MHz)", freq: "917" },
-];
+// Radio presets (frequency, BW, SF, CR, path hash, region) live in
+// ./radio_presets.ts, mirroring lua/services/radio_presets.lua.
+
+// Region names: mirrors scope::validName in src/mesh/region_scope.h.
+export function validateRegion(v: string): string | null {
+    const name = v.startsWith("#") ? v.slice(1) : v;
+    if (v === "*" || v === "") return null;
+    if (name.length === 0 || name.length > 29) return "1..29 characters";
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) return "letters, digits, - and _ only";
+    return null;
+}
 
 export const TX_THROTTLES: Array<{ ms: number; label: string }> = [
     { ms: 200, label: "Fast (200 ms)" },
@@ -174,7 +237,7 @@ export const ACCENT_PRESETS: Array<{ label: string; rgb565: number }> = [
 // character; <dst> is one printable character or a target name.
 export const KEY_MAP_TARGETS = [
     "ENTER", "BACK", "UP", "DOWN", "LEFT", "RIGHT",
-    "SPACE", "ALT", "SHIFT", "MENU", "NEXT", "PREV",
+    "SPACE", "ALT", "SHIFT", "SYM", "MENU", "NEXT", "PREV", "PALETTE",
 ] as const;
 export const KEY_MAP_MAX_ENTRIES = 32;
 export const KEY_MAP_MAX_LEN = 200;

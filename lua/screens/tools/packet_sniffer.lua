@@ -22,7 +22,7 @@ local ui    = require("ezui")
 local node  = require("ezui.node")
 local theme = require("ezui.theme")
 
-local Sniffer = { title = "Packet Sniffer" }
+local Sniffer = { title = "Packet sniffer" }
 
 local MAX_ENTRIES = 60
 
@@ -105,9 +105,10 @@ if not node.handler("packet_sniffer_view") then
                     d.fill_rect(x, row_y, w, row_h, theme.color("S2"))
                 end
                 local line1 = string.format(
-                    "%-8s  %-7s  RSSI %3d  %3dB",
+                    "%-8s %-7s h%d%s RSSI %3d %3dB",
                     payload_label(e.payload_type),
                     route_label(e.route_type),
+                    e.hash_size or 1, (e.scope_code or 0) ~= 0 and "s" or " ",
                     math.floor(e.rssi or 0),
                     e.size or 0)
                 d.draw_text(x + 6, row_y + 1, line1, theme.color("TEXT"))
@@ -117,11 +118,11 @@ if not node.handler("packet_sniffer_view") then
             end
 
             if #entries == 0 then
-                local msg = "Waiting for packets..."
-                local mw = theme.text_width(msg)
-                d.draw_text(x + (w - mw) // 2,
-                    y + h // 2 - tfh // 2, msg,
-                    theme.color("MUTED"))
+                local hdr_h = fh + 6
+                require("ezui.node").handler("empty_state").draw(
+                    { icon = "radio", title = "Waiting for packets",
+                      body = "Every packet the radio hears shows up here." },
+                    d, x, y + hdr_h, w, h - hdr_h)
             end
         end,
     })
@@ -131,7 +132,10 @@ function Sniffer.initial_state()
     return {}
 end
 
-function Sniffer:on_enter()
+function Sniffer:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     self._view = self._view or { type = "packet_sniffer_view", grow = 1 }
     self._view.entries = {}
     self._view.total   = 0
@@ -142,6 +146,8 @@ function Sniffer:on_enter()
         local entry = {
             ms           = ez.system.millis(),
             route_type   = data.route_type or 0,
+            hash_size    = data.path_hash_size or 1,
+            scope_code   = data.transport_code or 0,
             payload_type = data.payload_type or 0,
             rssi         = data.rssi or 0,
             snr          = data.snr or 0,
@@ -162,7 +168,7 @@ end
 
 function Sniffer:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Packet Sniffer", { back = true }),
+        ui.title_bar("Packet sniffer", { back = true }),
         self._view,
         ui.hint_bar({ { "C", "clear" }, { "back", "back" } }),
     })
@@ -174,12 +180,23 @@ function Sniffer:handle_key(key)
     end
     -- `c` clears the list so the user can mark a baseline.
     if key.character == "c" or key.character == "C" then
-        self._view.entries = {}
-        self._view.total   = 0
-        require("ezui.screen").invalidate()
+        self:clear()
         return "handled"
     end
     return nil
+end
+
+function Sniffer:clear()
+    self._view.entries = {}
+    self._view.total   = 0
+    require("ezui.screen").invalidate()
+end
+
+-- Actions sheet (Alt+M or the top bar "more" icon).
+function Sniffer:menu()
+    return {
+        { title = "Clear list", key = "c", on_press = function() self:clear() end },
+    }
 end
 
 return Sniffer

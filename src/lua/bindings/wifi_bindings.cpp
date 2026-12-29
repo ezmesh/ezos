@@ -9,6 +9,12 @@
 #include <WiFiServer.h>
 #include <WiFiClient.h>
 #include <esp_wifi.h>
+#include <esp_netif.h>
+#include <esp_netif_net_stack.h>
+#include <lwip/etharp.h>
+#include <lwip/netif.h>
+#include "bus_bindings.h"
+#include "espnow_bindings.h"
 
 // @module ez.wifi
 // @brief WiFi connectivity for network access
@@ -34,20 +40,43 @@ static bool apActive = false;
 // Scan results cache
 static int lastScanCount = 0;
 
+// WiFi power save.
+//
+// WIFI_PS_NONE keeps the receiver on all the time (about 65 mA on the
+// meter). WIFI_PS_MIN_MODEM lets the modem doze between the access point's
+// DTIM beacons; frames for us are buffered by the access point and fetched
+// after the beacon that announces them, so nothing is lost, it only
+// arrives up to one DTIM period (typically 100..300 ms) later.
+//
+// History: modem sleep was the Arduino default and was switched off in May
+// 2026 after chat hangs and a WiFi-disconnect-after-OTA pattern. On a weak
+// link a dozing station can miss the access point's deauth frame and keep
+// believing it is associated; every request then runs into its timeout.
+// Two things changed since. services.wifi_power only asks for modem sleep
+// while nothing is using the network (it keeps WIFI_PS_NONE while a claim
+// is held and for a while after user input), and it checks the link with
+// ez.wifi.gateway_probe_start() / gateway_reachable() while dozing and
+// reconnects when the gateway stops answering. Default here is off; the
+// service turns it on from pref `wifi_modem_slp`.
+static bool modemSleepWanted = false;
+
+static void applyPowerSave() {
+    if (!wifiInitialized) return;
+    // WiFi.setSleep() also stores the mode, so Arduino's STA start (which
+    // applies its stored mode) does not undo it on a reconnect.
+    WiFi.setSleep(modemSleepWanted ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+}
+
 static void ensureWifiInit() {
     if (!wifiInitialized) {
         WiFi.mode(WIFI_STA);
         WiFi.setAutoReconnect(true);
 
-        // Disable modem sleep. The Arduino-ESP32 default
-        // (WIFI_PS_MIN_MODEM) leaves the radio dozing between beacons,
-        // which on a weak link silently misses deauth frames and
-        // strands the device thinking it's still associated.
-        // Disabling power-save costs ~80 mA but fixes both chat
-        // hangs and the WiFi-disconnect-after-OTA pattern we hit on
-        // bench.
-        WiFi.setSleep(false);
-        esp_wifi_set_ps(WIFI_PS_NONE);
+        wifiInitialized = true;
+        // Power save as last requested through ez.wifi.set_modem_sleep()
+        // (off unless services.wifi_power turned it on); see
+        // modemSleepWanted above for why the Arduino default is not used.
+        applyPowerSave();
 
         // Max TX power (~19.5 dBm). The default on Arduino-ESP32 is
         // sometimes lower depending on board, and our T-Deck antenna
@@ -56,9 +85,23 @@ static void ensureWifiInit() {
         // packet loss.
         WiFi.setTxPower(WIFI_POWER_19_5dBm);
 
-        wifiInitialized = true;
-        Serial.println("[WiFi] Initialized in STA mode (power-save off, TX max)");
+        Serial.printf("[WiFi] Initialized in STA mode (modem sleep %s, TX max)\n",
+                      modemSleepWanted ? "on" : "off");
     }
+}
+
+bool wifiRadioEnsureOn() {
+    if (wifiInitialized) return false;
+    ensureWifiInit();
+    return true;
+}
+
+void wifiRadioOffIfUnused() {
+    if (!wifiInitialized || apActive || connecting) return;
+    if (WiFi.status() == WL_CONNECTED) return;
+    WiFi.mode(WIFI_OFF);
+    wifiInitialized = false;
+    Serial.println("[WiFi] Radio off (ESP-NOW done)");
 }
 
 // Pick the wifi_mode_t that matches the combination of STA / AP flags we
@@ -522,6 +565,7 @@ LUA_FUNCTION(l_wifi_set_power) {
     if (enabled) {
         ensureWifiInit();
     } else if (wifiInitialized) {
+        espnow_link::shutdown();
         WiFi.disconnect();
         WiFi.mode(WIFI_OFF);
         wifiInitialized = false;
@@ -530,6 +574,130 @@ LUA_FUNCTION(l_wifi_set_power) {
     }
 
     return 0;
+}
+
+// @lua ez.wifi.set_modem_sleep(enabled)
+// @brief Let the WiFi modem doze between beacons, or keep it awake
+// @description true selects WIFI_PS_MIN_MODEM: the receiver sleeps between
+// the access point's DTIM beacons, which saves roughly 40-60 mA while
+// connected and idle; incoming frames arrive up to one DTIM period later.
+// false selects WIFI_PS_NONE (receiver always on, lowest latency). The
+// setting survives ez.wifi.set_power() cycles and reconnects, not a
+// reboot. services.wifi_power owns this switch (pref `wifi_modem_slp`):
+// it keeps the modem awake while anything holds a network claim.
+// @param enabled  true for modem sleep, false for always-on
+// @example
+// ez.wifi.set_modem_sleep(true)
+// @end
+LUA_FUNCTION(l_wifi_set_modem_sleep) {
+    LUA_CHECK_ARGC(L, 1);
+    modemSleepWanted = lua_toboolean(L, 1);
+    applyPowerSave();
+    return 0;
+}
+
+// @lua ez.wifi.get_modem_sleep() -> boolean
+// @brief Whether WiFi modem sleep is in effect
+// @description Reads the driver's power-save mode while the radio is on;
+// with the radio off it returns the mode that will be applied when it
+// starts.
+// @return true when the modem dozes between beacons
+// @example
+// print(ez.wifi.get_modem_sleep())
+// @end
+LUA_FUNCTION(l_wifi_get_modem_sleep) {
+    wifi_ps_type_t ps = WIFI_PS_NONE;
+    if (wifiInitialized && esp_wifi_get_ps(&ps) == ESP_OK) {
+        lua_pushboolean(L, ps != WIFI_PS_NONE);
+    } else {
+        lua_pushboolean(L, modemSleepWanted);
+    }
+    return 1;
+}
+
+// Gateway ARP probe, run on the lwIP thread (esp_netif_tcpip_exec).
+// start: forget every ARP entry of the station interface and ask for the
+// gateway's address again. check: is the gateway back in the ARP table?
+// The entry can only return through a fresh reply from the gateway, so
+// "found" proves a round trip over the WiFi link since the start call. A
+// gateway always answers ARP (IP would not work otherwise), which is why
+// this is used instead of a ping that a router may drop.
+struct GatewayProbe {
+    bool start;
+    bool found;
+};
+
+static esp_err_t gatewayProbeOnTcpip(void* ctx) {
+    GatewayProbe* p = static_cast<GatewayProbe*>(ctx);
+    esp_netif_t* en = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (!en) return ESP_FAIL;
+    struct netif* nif = static_cast<struct netif*>(esp_netif_get_netif_impl(en));
+    if (!nif) return ESP_FAIL;
+    const ip4_addr_t* gw = netif_ip4_gw(nif);
+    if (!gw || ip4_addr_isany(gw)) return ESP_FAIL;
+    if (p->start) {
+        etharp_cleanup_netif(nif);
+        return etharp_request(nif, gw) == ERR_OK ? ESP_OK : ESP_FAIL;
+    }
+    struct eth_addr* eth = nullptr;
+    const ip4_addr_t* ip = nullptr;
+    p->found = etharp_find_addr(nif, gw, &eth, &ip) >= 0;
+    return ESP_OK;
+}
+
+// @lua ez.wifi.gateway_probe_start() -> boolean
+// @brief Start a link check: ask the gateway for its hardware address again
+// @description Clears the station interface's ARP table and sends an ARP
+// request for the gateway. Call ez.wifi.gateway_reachable() a few seconds
+// later: true there means the gateway answered since this call, so frames
+// really travel both ways. Sending the request also makes an access point
+// that silently dropped the station answer with a deauth, which starts
+// the normal reconnect. Packets sent right after the call wait for the
+// ARP reply (a few ms on a healthy link).
+// @return true when the request was sent, false when not connected
+// @example
+// if ez.wifi.gateway_probe_start() then
+//     ez.system.set_timer(3000, function() print(ez.wifi.gateway_reachable()) end)
+// end
+// @end
+LUA_FUNCTION(l_wifi_gateway_probe_start) {
+    GatewayProbe p = { true, false };
+    bool ok = wifiInitialized && WiFi.status() == WL_CONNECTED
+        && esp_netif_tcpip_exec(gatewayProbeOnTcpip, &p) == ESP_OK;
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+// @lua ez.wifi.gateway_reachable() -> boolean
+// @brief Whether the gateway's hardware address is known (see gateway_probe_start)
+// @return true when the gateway is in the ARP table, false otherwise or when not connected
+// @example
+// print(ez.wifi.gateway_reachable())
+// @end
+LUA_FUNCTION(l_wifi_gateway_reachable) {
+    GatewayProbe p = { false, false };
+    bool ok = wifiInitialized && WiFi.status() == WL_CONNECTED
+        && esp_netif_tcpip_exec(gatewayProbeOnTcpip, &p) == ESP_OK;
+    lua_pushboolean(L, ok && p.found);
+    return 1;
+}
+
+// @lua ez.wifi.reconnect() -> boolean
+// @brief Drop the association and connect to the same network again
+// @description Used by services.wifi_power when the link check fails: the
+// station is associated on paper but the gateway no longer answers.
+// @return true when a reconnect was started
+// @example
+// ez.wifi.reconnect()
+// @end
+LUA_FUNCTION(l_wifi_reconnect) {
+    bool ok = wifiInitialized && WiFi.reconnect();
+    if (ok) {
+        connecting = true;
+        connectStartTime = millis();
+    }
+    lua_pushboolean(L, ok);
+    return 1;
 }
 
 // @lua ez.wifi.is_enabled() -> boolean
@@ -710,10 +878,44 @@ static uint16_t echoPort = 0;
 // internal .bss compared to the default 512.
 static uint8_t echoBuf[128];
 
+// WiFi link events arrive on the ESP event task, where posting to the Lua
+// message bus is unsafe. The handler only raises a flag; wifiPostLinkChange()
+// runs on the loop task and posts wifi/connected or wifi/disconnected when
+// the link state differs from the last one posted. Auto-reconnect retries
+// therefore produce no repeated disconnect events.
+static volatile bool linkDirty = false;
+static bool linkPosted = false;
+
+static void onWifiEvent(arduino_event_id_t event) {
+    if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP ||
+        event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED ||
+        event == ARDUINO_EVENT_WIFI_STA_STOP) {
+        linkDirty = true;
+    }
+}
+
+static void wifiPostLinkChange() {
+    if (!linkDirty) return;
+    linkDirty = false;
+    bool up = wifiInitialized && WiFi.status() == WL_CONNECTED;
+    if (up == linkPosted) return;
+    linkPosted = up;
+    MessageBus::instance().postTable(up ? "wifi/connected" : "wifi/disconnected",
+        [up](lua_State* L) {
+            lua_newtable(L);
+            if (up) {
+                lua_pushstring(L, WiFi.localIP().toString().c_str());
+                lua_setfield(L, -2, "ip");
+            }
+        });
+}
+
 // Called from the main loop to drain any pending datagrams on the echo
 // server and mirror them back to their sender. Cheap when idle (a single
 // parsePacket() poll that returns 0).
 void wifiUdpPump() {
+    wifiPostLinkChange();
+    espnow_link::pump();
     if (!echoActive) return;
     int pktSize = echoServer.parsePacket();
     if (pktSize <= 0) return;
@@ -726,6 +928,14 @@ void wifiUdpPump() {
     echoServer.write(echoBuf, n);
     echoServer.endPacket();
 }
+
+// @bus wifi/connected
+// @brief Station link came up and has an IP address
+// @payload { ip: string }
+
+// @bus wifi/disconnected
+// @brief Station link was lost or WiFi was switched off
+// @payload {}
 
 // @lua ez.wifi.udp_echo_start(port) -> boolean
 // @brief Start a UDP echo server
@@ -935,7 +1145,7 @@ LUA_FUNCTION(l_wifi_tcp_serve_blob) {
 // side closes the connection (or max_bytes is reached, or the idle
 // timeout expires), returns the accumulated bytes. Used by the WiFi
 // file transfer to pull a file from the peer. Returns nil on any
-// failure (connect, idle timeout, overflow).
+// failure (connect, idle timeout, or more than max_bytes received).
 // @param ip Target IP address
 // @param port Target port
 // @param max_bytes Safety cap on received bytes (default 1048576 / 1 MB)
@@ -975,14 +1185,21 @@ LUA_FUNCTION(l_wifi_tcp_fetch_blob) {
     uint32_t last_rx = millis();
 
     while (true) {
-        if (total >= max_bytes) {
-            Serial.printf("[WiFi] tcp_fetch_blob: max_bytes %u reached\n",
+        // Reading one byte past max_bytes tells an oversized blob apart
+        // from one of exactly max_bytes; an oversized blob is a failure,
+        // never a truncated success.
+        if (total > max_bytes) {
+            Serial.printf("[WiFi] tcp_fetch_blob: larger than max_bytes %u\n",
                 (unsigned)max_bytes);
-            break;
+            client.stop();
+            lua_pushnil(L);
+            return 1;
         }
         int avail = client.available();
         if (avail > 0) {
+            size_t room = max_bytes + 1 - total;
             int cap = (int)sizeof(rx);
+            if ((size_t)cap > room) cap = (int)room;
             int want = avail > cap ? cap : avail;
             int n = client.read(rx, want);
             if (n > 0) {
@@ -1032,6 +1249,11 @@ static const luaL_Reg wifi_funcs[] = {
     {"get_dns",        l_wifi_get_dns},
     {"set_power",      l_wifi_set_power},
     {"is_enabled",     l_wifi_is_enabled},
+    {"set_modem_sleep", l_wifi_set_modem_sleep},
+    {"get_modem_sleep", l_wifi_get_modem_sleep},
+    {"gateway_probe_start", l_wifi_gateway_probe_start},
+    {"gateway_reachable", l_wifi_gateway_reachable},
+    {"reconnect",      l_wifi_reconnect},
     {"start_ap",             l_wifi_start_ap},
     {"stop_ap",              l_wifi_stop_ap},
     {"is_ap_active",         l_wifi_is_ap_active},
@@ -1048,5 +1270,6 @@ static const luaL_Reg wifi_funcs[] = {
 // Register the wifi module
 void registerWifiModule(lua_State* L) {
     lua_register_module(L, "wifi", wifi_funcs);
+    WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t) { onWifiEvent(event); });
     Serial.println("[LuaRuntime] Registered ez.wifi");
 }

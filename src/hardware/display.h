@@ -24,77 +24,15 @@
 #define EZ_DISP_SPI_MHZ 80
 #endif
 
-// LovyanGFX display configuration for T-Deck Plus (ST7789)
-class LGFX : public lgfx::LGFX_Device {
-    lgfx::Panel_ST7789 _panel_instance;
-    lgfx::Bus_SPI _bus_instance;
-    lgfx::Light_PWM _light_instance;
-
-public:
-    LGFX() {
-        // SPI bus configuration
-        {
-            auto cfg = _bus_instance.config();
-            cfg.spi_host = SPI2_HOST;
-            cfg.spi_mode = 0;
-            cfg.freq_write = 40000000;
-            cfg.freq_read = 16000000;
-            cfg.spi_3wire = false;
-            cfg.use_lock = true;
-            cfg.dma_channel = SPI_DMA_CH_AUTO;
-            cfg.pin_sclk = TFT_SCLK;
-            cfg.pin_mosi = TFT_MOSI;
-            cfg.pin_miso = TFT_MISO;
-            cfg.pin_dc = TFT_DC;
-            _bus_instance.config(cfg);
-            _panel_instance.setBus(&_bus_instance);
-        }
-
-        // Panel configuration for T-Deck Plus (ST7789 320x240)
-        {
-            auto cfg = _panel_instance.config();
-            cfg.pin_cs = TFT_CS;
-            cfg.pin_rst = -1;           // No hardware reset (controlled by power)
-            cfg.pin_busy = -1;
-            cfg.memory_width = 240;     // ST7789 native width
-            cfg.memory_height = 320;    // ST7789 native height
-            cfg.panel_width = 240;      // Visible width (before rotation)
-            cfg.panel_height = 320;     // Visible height (before rotation)
-            cfg.offset_x = 0;
-            cfg.offset_y = 0;
-            cfg.offset_rotation = 0;
-            cfg.dummy_read_pixel = 8;
-            cfg.dummy_read_bits = 1;
-            cfg.readable = false;       // ST7789 read can be problematic
-            cfg.invert = true;          // ST7789 needs color inversion
-            cfg.rgb_order = false;      // BGR order
-            cfg.dlen_16bit = false;
-            cfg.bus_shared = true;      // Shared SPI with LoRa
-            _panel_instance.config(cfg);
-        }
-
-        // Backlight configuration
-        {
-            auto cfg = _light_instance.config();
-            cfg.pin_bl = TFT_BL;
-            cfg.invert = false;
-            cfg.freq = 1000;            // Lower frequency for stability
-            cfg.pwm_channel = 7;
-            _light_instance.config(cfg);
-            _panel_instance.setLight(&_light_instance);
-        }
-
-        setPanel(&_panel_instance);
-    }
-
-    // Change the SPI write clock. Must be called before init(): Bus_SPI
-    // computes its clock divider in init() from this config value.
-    void setWriteFreq(uint32_t hz) {
-        auto cfg = _bus_instance.config();
-        cfg.freq_write = hz;
-        _bus_instance.config(cfg);
-    }
-};
+// The LGFX device class: the T-Deck's ST7789 on SPI (display_panel.h).
+// A build for other hardware (the simulator) names its own header with
+// -DEZ_DISPLAY_PANEL_HEADER; it must define a class LGFX with
+// setWriteFreq() and init() whose landscape size, after setRotation(1),
+// is the size the UI is laid out for.
+#ifndef EZ_DISPLAY_PANEL_HEADER
+#define EZ_DISPLAY_PANEL_HEADER "display_panel.h"
+#endif
+#include EZ_DISPLAY_PANEL_HEADER
 
 // Color definitions (RGB565)
 namespace Colors {
@@ -272,6 +210,10 @@ public:
     void clear();
     void flush();
     void setBrightness(uint8_t level);  // 0-255
+    // Panel sleep: DISPOFF + SLPIN (on) or SLPOUT + DISPON (off). The
+    // ST7789 keeps its frame memory while asleep.
+    void setPanelSleep(bool on);
+    bool panelAsleep() const { return _panelAsleep; }
 
     // SPI write clock: the MHz value requested (pref/build flag) and the
     // clock actually produced by the APB/n divider.
@@ -298,6 +240,7 @@ public:
     bool dirtyFlushEnabled() const { return _dirtyEnabled; }
     void setDirtyFlush(bool on);
     void invalidateFlush() { _shadowValid = false; }
+    bool _panelAsleep = false;
 
     // DMA flushing: rows are copied from the PSRAM sprite into two
     // internal DMA-capable bounce buffers; while one is on the wire the
@@ -351,6 +294,8 @@ public:
     // Dithered fill for simulating transparency (checkerboard pattern)
     // density: 0-100, percentage of pixels filled (50 = checkerboard)
     void fillRectDithered(int x, int y, int w, int h, uint16_t color, int density = 50);
+    // Blend a solid colour over the sprite: out = color*alpha + dst*(255-alpha).
+    void fillRectAlpha(int x, int y, int w, int h, uint16_t color, uint8_t alpha);
 
     // Line pattern fills for simulating transparency
     // spacing: 2 = every other line (50%), 3 = every 3rd line (33%), etc.
@@ -380,10 +325,12 @@ public:
     void drawBitmapTransparent(int x, int y, int w, int h, const uint16_t* data, uint16_t transparentColor);
 
     // Dimensions
-    int getWidth() const { return TFT_WIDTH; }
-    int getHeight() const { return TFT_HEIGHT; }
-    int getCols() const { return TFT_WIDTH / _fontWidth; }
-    int getRows() const { return TFT_HEIGHT / _fontHeight; }
+    // Panel size in landscape, read from the LGFX device at init():
+    // TFT_WIDTH x TFT_HEIGHT on the T-Deck, any size in the simulator.
+    int getWidth() const { return _width; }
+    int getHeight() const { return _height; }
+    int getCols() const { return _width / _fontWidth; }
+    int getRows() const { return _height / _fontHeight; }
     int getFontWidth() const { return _fontWidth; }
     int getFontHeight() const { return _fontHeight; }
 
@@ -395,11 +342,26 @@ public:
     FontStyle getFontStyle() const { return _fontStyle; }
     static const char* getFontSizeName(FontSize size);
     // Switch the word/mono font table between Normal and Large text.
-    void setTextLarge(bool large);
-    bool isTextLarge() const { return _textLarge; }
+    void setTextStep(int step);
+    int textStep() const { return _textStep; }
 
-    // Text measurement (UTF-8 aware)
+    // Text measurement (UTF-8 aware). Emoji count as emojiSize() each, the
+    // same advance drawText uses, so measuring always matches drawing.
     int textWidth(const char* text);
+
+    // Emoji drawn inline by drawText (segmentation in src/util/emoji_text.h,
+    // glyphs from tools/gen_emoji.py). The glyph is square: 12 px next to the
+    // 10..13 px fonts, 16 px next to 16 px fonts, 12 px at 2x (24) next to
+    // 24 px fonts, then multiplied by the emoji scale.
+    int emojiSize() const;
+    // Integer emoji scale 1..3 (emoji-only chat messages). Text glyphs are
+    // not scaled. Callers set it around one draw/measure and reset it to 1.
+    void setEmojiScale(int scale);
+    int emojiScale() const { return _emojiScale; }
+    // Number of emoji when `text` holds only emoji and whitespace, else 0.
+    int emojiOnlyCount(const char* text);
+    // Does the active text font draw `cp` itself (font glyphs win over emoji)?
+    bool fontHasGlyph(uint32_t cp) const;
 
     // Screenshot capture (saves current buffer to BMP file)
     bool saveScreenshot(const char* path);
@@ -436,11 +398,22 @@ private:
     FontStyle _fontStyle = FontStyle::REGULAR;
     int _fontWidth = 8;
     int _fontHeight = 16;
+    int _width = TFT_WIDTH;
+    int _height = TFT_HEIGHT;
     // Proportional word font active (Ark Pixel); bold is then drawn twice.
     bool _proportional = false;
     bool _fakeBold = false;
     // Display > Text size = Large: word fonts one step up, Spleen 8x16 mono.
-    bool _textLarge = false;
+    int _textStep = 0;
+    // Active GFX font, for fontHasGlyph(); emoji scale for setEmojiScale().
+    const lgfx::GFXfont* _gfxFont = nullptr;
+    int _emojiScale = 1;
+
+    static bool fontHasCb(uint32_t cp, void* ctx);
+    static int textRunWidthCb(const char* s, size_t len, void* ctx);
+    void drawEmoji(int x, int y, uint32_t cp, uint16_t color);
+    int textRunWidth(const char* s, size_t len);
+    int drawTextRun(int x, int y, const char* s, size_t len, uint16_t color);
 
     void drawBoxChar(int x, int y, char boxChar, uint16_t color);
 

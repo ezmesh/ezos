@@ -33,10 +33,11 @@ local function extension_of(path)
     return ext:lower()
 end
 
--- Register an app. Later calls with the same id replace an earlier
--- registration (handy during hot-reload development); otherwise the
--- new app is appended to the order, so the first app registered for
--- a given extension wins default_for().
+--- Register an app. Later calls with the same id replace an earlier
+--- registration (handy during hot-reload development); otherwise the
+--- new app is appended to the order, so the first app registered for
+--- a given extension wins default_for().
+--- @function register(app)
 function M.register(app)
     assert(type(app) == "table", "apps.register: expected table")
     assert(app.id and app.open, "apps.register: id and open are required")
@@ -50,14 +51,16 @@ function M.register(app)
     apps[#apps + 1] = app
 end
 
--- All apps in registration order. Returned by reference — treat as
--- read-only.
+--- All apps in registration order. Returned by reference — treat as
+--- read-only.
+--- @function list()
 function M.list()
     return apps
 end
 
--- Return the list of apps that declare support for this path's
--- extension, in registration order.
+--- Return the list of apps that declare support for this path's
+--- extension, in registration order.
+--- @function handlers_for(path)
 function M.handlers_for(path)
     local ext = extension_of(path)
     if not ext then return {} end
@@ -75,15 +78,17 @@ function M.handlers_for(path)
     return out
 end
 
--- First registered app for this extension, or nil if none match.
+--- First registered app for this extension, or nil if none match.
+--- @function default_for(path)
 function M.default_for(path)
     local list = M.handlers_for(path)
     return list[1]
 end
 
--- Convenience: ask the default handler to open a path. Returns true if
--- an app was found and asked to open; the caller can fall back to its
--- own UI (e.g. an action menu) when this returns false.
+--- Convenience: ask the default handler to open a path. Returns true if
+--- an app was found and asked to open; the caller can fall back to its
+--- own UI (e.g. an action menu) when this returns false.
+--- @function open(path)
 function M.open(path)
     local app = M.default_for(path)
     if not app then return false end

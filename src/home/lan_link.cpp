@@ -1,5 +1,7 @@
 #include "lan_link.h"
 
+#include "../mesh/spam_filter.h"
+
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -12,6 +14,8 @@
 #include "../util/ez_crypto.h"
 #include "link_proto.h"
 #include "mailbox.h"
+#include "mesh_link.h"
+#include "mesh_link_proto.h"
 
 namespace lanlink {
 namespace {
@@ -38,9 +42,14 @@ constexpr uint32_t kRateInPerSec = 3;
 constexpr uint32_t kRateInBurst = 15;
 constexpr uint32_t kRateOutPerSec = 3;
 constexpr uint32_t kRateOutBurst = 15;
-// Sequence numbers are reserved in NVS in blocks so a reboot never reuses
-// one: the next boot starts after the last reserved block.
-constexpr uint32_t kSeqBlock = 1024;
+// NVS keys of the v1 link (sequence reservation, replay floors). v2 keeps
+// sequence and replay state per session in RAM; begin() deletes these.
+constexpr const char* kOldKeys[] = {"link_seq", "link_rp"};
+// Boot counter carried in HELLO so peers only ever adopt a newer session.
+constexpr const char* kBootKey = "link_boot";
+// HELLO answers to bootstrap / stale-session frames, all peers together.
+constexpr uint32_t kReplyPerSec = 2;
+constexpr uint32_t kReplyBurst = 4;
 
 struct Peer {
     bool used = false;
@@ -53,7 +62,7 @@ struct Peer {
     char name[MAX_NODE_NAME + 1] = {};
     uint32_t lastRx = 0;      // millis of last authenticated frame (0 = never)
     uint32_t lastListed = 0;  // millis of last mDNS sighting
-    ezlink::ReplayWindow replay;
+    ezlink::PeerSession session;
     ezlink::TokenBucket inBucket{kRateInPerSec, kRateInBurst};
     ezlink::TokenBucket outBucket{kRateOutPerSec, kRateOutBurst};
     uint32_t rxPackets = 0;
@@ -66,12 +75,24 @@ WiFiUDP g_udp;
 bool g_started = false;
 bool g_haveKey = false;
 uint8_t g_key[32];
+// Key for mailbox frames over the mesh (mesh_link_proto.h), derived from
+// the same secret with another label.
+uint8_t g_meshKey[32];
+// Test switch `link lanoff on`: behave as if the LAN were down (no frames
+// sent, every received frame ignored). RAM only, so a reboot clears it.
+bool g_lanOff = false;
 uint8_t g_selfId[ezlink::kIdLen];
-uint32_t g_seq = 0;
-uint32_t g_seqReservedUntil = 0;
+// This boot's session; generated in start(), once WiFi is up, because the
+// hardware RNG is only fully seeded after the radio started.
+uint8_t g_session[ezlink::kSessionLen];
+uint32_t g_boot = 0;
+uint32_t g_seq = 0;  // last sequence number sent in this session
+uint32_t g_packetsSent = 0;  // packet frames sent, all peers
 uint32_t g_lastHello = 0;
 uint32_t g_badFrames = 0;
 uint32_t g_replayed = 0;
+uint32_t g_rejected = 0;  // wrong receiver, stale or old session
+ezlink::TokenBucket g_replyBucket{kReplyPerSec, kReplyBurst};
 Peer g_peers[kMaxPeers];
 
 // mDNS results handed from the discovery task to loop().
@@ -101,29 +122,23 @@ void loadKey() {
         prefs.end();
     }
     g_haveKey = secret.length() >= kMinSecretLen &&
-                ezlink::deriveKey(hmac, (const uint8_t*)secret.c_str(), secret.length(), g_key);
+                ezlink::deriveKey(hmac, (const uint8_t*)secret.c_str(), secret.length(), g_key) &&
+                ezmlink::deriveKey(hmac, (const uint8_t*)secret.c_str(), secret.length(), g_meshKey);
     secret = String();  // drop our copy of the secret
 }
 
-uint32_t nextSeq() {
-    if (g_seq >= g_seqReservedUntil) {
-        Preferences prefs;
-        if (prefs.begin(kNs, false)) {
-            g_seqReservedUntil = g_seq + kSeqBlock;
-            prefs.putUInt("link_seq", g_seqReservedUntil);
-            prefs.end();
-        }
-    }
-    return g_seq++;
-}
-
-void loadSeq() {
+// Increments the persisted boot counter once per boot. If NVS fails the
+// counter stays as it was, and peers that saw this node before refuse the
+// new session until they reboot themselves.
+void loadBoot() {
     Preferences prefs;
-    if (prefs.begin(kNs, true)) {
-        g_seq = prefs.getUInt("link_seq", 0);
-        prefs.end();
+    if (!prefs.begin(kNs, false)) return;
+    g_boot = prefs.getUInt(kBootKey, 0) + 1;
+    prefs.putUInt(kBootKey, g_boot);
+    for (const char* k : kOldKeys) {
+        if (prefs.isKey(k)) prefs.remove(k);
     }
-    g_seqReservedUntil = g_seq;  // first nextSeq() reserves a fresh block
+    prefs.end();
 }
 
 Peer* findById(const uint8_t* id) {
@@ -160,22 +175,42 @@ Peer* addPeer(const IPAddress& ip, uint16_t port) {
     return slot;
 }
 
-void sendFrame(Peer& p, uint8_t type, const uint8_t* payload, size_t len) {
+// Sends one frame to ip:port. receiver / receiverSession null = bootstrap.
+void sendRaw(const IPAddress& ip, uint16_t port, uint8_t type, const uint8_t* receiver,
+             const uint8_t* receiverSession, const uint8_t* payload, size_t len) {
+    if (g_lanOff) return;
+    ezlink::Header h{type, g_selfId, receiver, g_session, receiverSession, ++g_seq};
     uint8_t buf[ezlink::kMaxFrame];
-    size_t n = ezlink::encode(hmac, g_key, type, g_selfId, nextSeq(), payload, len, buf, sizeof(buf));
+    size_t n = ezlink::encode(hmac, g_key, h, payload, len, buf, sizeof(buf));
     if (n == 0) return;
-    g_udp.beginPacket(p.ip, p.port);
+    g_udp.beginPacket(ip, port);
     g_udp.write(buf, n);
     g_udp.endPacket();
 }
 
-void sendHello(Peer& p) {
-    uint8_t payload[32 + MAX_NODE_NAME];
+// Data frames go only to peers whose session we adopted.
+void sendFrame(Peer& p, uint8_t type, const uint8_t* payload, size_t len) {
+    if (!p.idKnown || !p.session.adopted()) return;
+    sendRaw(p.ip, p.port, type, p.id, p.session.session(), payload, len);
+}
+
+void sendHelloRaw(const IPAddress& ip, uint16_t port, const uint8_t* receiver,
+                  const uint8_t* receiverSession) {
+    uint8_t payload[ezlink::kHelloMinLen + MAX_NODE_NAME];
     memcpy(payload, g_mesh->getIdentity().getPublicKey(), 32);
+    for (int i = 0; i < 4; i++) payload[32 + i] = (uint8_t)(g_boot >> (8 * i));
     const char* name = g_mesh->getIdentity().getNodeName();
     size_t nl = strnlen(name, MAX_NODE_NAME);
-    memcpy(payload + 32, name, nl);
-    sendFrame(p, ezlink::kTypeHello, payload, 32 + nl);
+    memcpy(payload + ezlink::kHelloMinLen, name, nl);
+    sendRaw(ip, port, ezlink::kTypeHello, receiver, receiverSession, payload,
+            ezlink::kHelloMinLen + nl);
+}
+
+// Addressed HELLO once the peer's session is known, bootstrap otherwise.
+void sendHello(Peer& p) {
+    bool addressed = p.idKnown && p.session.adopted();
+    sendHelloRaw(p.ip, p.port, addressed ? p.id : nullptr,
+                 addressed ? p.session.session() : nullptr);
 }
 
 void sendPacketTo(Peer& p, const uint8_t* raw, size_t len, float rssi, float snr, uint8_t flags) {
@@ -193,6 +228,7 @@ void sendPacketTo(Peer& p, const uint8_t* raw, size_t len, float rssi, float snr
     memcpy(payload + ezlink::kPacketMetaLen, raw, len);
     sendFrame(p, ezlink::kTypePacket, payload, ezlink::kPacketMetaLen + len);
     p.txPackets++;
+    g_packetsSent++;
 }
 
 // MeshCore hook: first sighting of a packet over RF.
@@ -205,6 +241,9 @@ void onRfHeard(const uint8_t* raw, size_t len, const MeshPacket& pkt, const RxMe
         // and a full path can't take another hop.
         if (pkt.getPayloadType() == PayloadType::RAW_CUSTOM) return;
         if (pkt.pathLen + pkt.pathHashSize > MAX_PATH_SIZE) return;
+        // Channel messages whose sender matches a spam name rule are not
+        // repeated here, so peers need not repeat them either.
+        if (spam::instance().nameRuleHit(pkt) >= 0) return;
         for (auto& p : g_peers) {
             if (p.used && live(p, now)) sendPacketTo(p, raw, len, meta.rssi, meta.snr, 0);
         }
@@ -242,6 +281,7 @@ void onLocalTx(const uint8_t* raw, size_t len) {
 }
 
 void handleDatagram(const uint8_t* buf, size_t len, const IPAddress& from, uint16_t fromPort) {
+    if (g_lanOff) return;
     ezlink::Frame f;
     if (ezlink::decode(hmac, g_key, buf, len, f) != ezlink::Decode::Ok) {
         g_badFrames++;
@@ -250,38 +290,62 @@ void handleDatagram(const uint8_t* buf, size_t len, const IPAddress& from, uint1
     if (memcmp(f.sender, g_selfId, ezlink::kIdLen) == 0) return;  // our own echo
 
     Peer* p = findById(f.sender);
-    if (!p) p = findByAddr(from, fromPort);
+    if (!p) {
+        // An mDNS entry at this address whose id is still unknown; a slot
+        // already bound to another id is left alone.
+        p = findByAddr(from, fromPort);
+        if (p && p->idKnown) p = nullptr;
+    }
     if (!p) p = addPeer(from, fromPort);
     if (!p) return;
     if (!p->idKnown) {
         memcpy(p->id, f.sender, ezlink::kIdLen);
         p->idKnown = true;
     }
-    if (!p->replay.accept(f.seq)) {
+    uint32_t now = millis();
+    ezlink::Accept verdict = p->session.check(f, g_selfId, g_session);
+    if (verdict == ezlink::Accept::Bootstrap || verdict == ezlink::Accept::StaleSession) {
+        // The sender does not know this boot's session yet. Answer at the
+        // address the frame came from, without moving the peer there: the
+        // frame may be a recording, and only an adopted HELLO moves a peer.
+        if (g_replyBucket.take(now)) sendHelloRaw(from, fromPort, f.sender, f.senderSession);
+        return;
+    }
+    if (verdict == ezlink::Accept::Replay) {
         g_replayed++;
         return;
     }
-    uint32_t now = millis();
+    if (verdict != ezlink::Accept::Ok) {
+        g_rejected++;
+        return;
+    }
     bool wasLive = live(*p, now);
-    p->ip = from;
-    p->port = fromPort;
+    // Only a HELLO moves a known peer to a new address, so a frame
+    // re-sent from elsewhere cannot redirect our traffic.
+    if (f.type == ezlink::kTypeHello) {
+        p->ip = from;
+        p->port = fromPort;
+    }
     p->lastRx = now;
 
     if (f.type == ezlink::kTypeHello) {
-        if (f.payloadLen < 32 || memcmp(f.payload, f.sender, ezlink::kIdLen) != 0) return;
+        if (memcmp(f.payload, f.sender, ezlink::kIdLen) != 0) return;
         memcpy(p->pub, f.payload, 32);
-        size_t nl = f.payloadLen - 32;
+        size_t nl = f.payloadLen - ezlink::kHelloMinLen;
         if (nl > MAX_NODE_NAME) nl = MAX_NODE_NAME;
         for (size_t i = 0; i < nl; i++) {
-            char c = (char)f.payload[32 + i];
+            char c = (char)f.payload[ezlink::kHelloMinLen + i];
             p->name[i] = (c >= 0x20 && c <= 0x7E) ? c : '?';
         }
         p->name[nl] = '\0';
-        if (!p->helloSeen || !wasLive) {
+        bool up = !p->helloSeen || !wasLive;
+        p->helloSeen = true;
+        meshlink::onLanHello(p->pub);
+        if (up) {
             Serial.printf("link peer up %s %s\n", p->ip.toString().c_str(), p->name);
             sendHello(*p);  // answer at once so the other side goes live too
+            meshlink::onLanPeerUp(p->pub);
         }
-        p->helloSeen = true;
         return;
     }
     if (f.type == ezlink::kTypeMboxPut || f.type == ezlink::kTypeMboxDel) {
@@ -291,6 +355,15 @@ void handleDatagram(const uint8_t* buf, size_t len, const IPAddress& from, uint1
         }
         if (f.type == ezlink::kTypeMboxPut) mailbox::onPeerPut(f.payload, f.payloadLen);
         else mailbox::onPeerDel(f.payload, f.payloadLen);
+        return;
+    }
+    if (f.type == ezlink::kTypeMboxIds) {
+        if (!p->helloSeen) return;
+        if (!p->inBucket.take(now)) {
+            p->dropped++;
+            return;
+        }
+        meshlink::onLanIds(p->pub, f.payload, f.payloadLen);
         return;
     }
     if (f.type != ezlink::kTypePacket || f.payloadLen <= ezlink::kPacketMetaLen) return;
@@ -359,6 +432,8 @@ void mergeMdns() {
 
 void start() {
     if (g_started) return;
+    esp_fill_random(g_session, sizeof(g_session));
+    g_seq = 0;
     g_udp.begin(kUdpPort);
     char host[24];
     char shortId[8];
@@ -367,7 +442,7 @@ void start() {
     if (MDNS.begin(host)) {
         MDNS.addService("ezhome", "tcp", kUdpPort);
         MDNS.addServiceTxt("ezhome", "tcp", "transport", "udp");
-        MDNS.addServiceTxt("ezhome", "tcp", "v", "1");
+        MDNS.addServiceTxt("ezhome", "tcp", "v", "2");
         if (!g_mdnsTask) {
             xTaskCreatePinnedToCore(mdnsTask, "ezhome_mdns", 4096, nullptr, 1, &g_mdnsTask, 0);
         }
@@ -384,7 +459,7 @@ void begin(MeshCore* mesh) {
     g_mesh = mesh;
     memcpy(g_selfId, mesh->getIdentity().getPublicKey(), ezlink::kIdLen);
     loadKey();
-    loadSeq();
+    loadBoot();
     mesh->setRfHeardHook(onRfHeard);
     mesh->setLocalTxHook(onLocalTx);
     Serial.printf("link %s\n", g_haveKey ? "secret set" : "off (use: link <secret>)");
@@ -435,9 +510,9 @@ bool setSecret(const String& secret) {
     if (!ok) return false;
     loadKey();
     // Peers keyed under the old secret can't talk to us any more; start
-    // their replay windows afresh under the new key.
+    // their sessions afresh under the new key.
     for (auto& p : g_peers) {
-        p.replay.reset();
+        p.session.reset();
         p.lastRx = 0;
         p.helloSeen = false;
     }
@@ -451,6 +526,50 @@ void shareMailbox(uint8_t type, const uint8_t* payload, size_t len) {
     for (auto& p : g_peers) {
         if (p.used && live(p, now)) sendFrame(p, type, payload, len);
     }
+}
+
+bool sendToPeer(const uint8_t pub[32], uint8_t type, const uint8_t* payload, size_t len) {
+    if (!g_started || !g_haveKey || g_lanOff) return false;
+    uint32_t now = millis();
+    for (auto& p : g_peers) {
+        if (p.used && p.helloSeen && live(p, now) && memcmp(p.pub, pub, 32) == 0) {
+            if (!p.idKnown || !p.session.adopted()) return false;
+            sendFrame(p, type, payload, len);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool peerInfo(const uint8_t pub[32], PeerInfo& out) {
+    uint32_t now = millis();
+    for (const auto& p : g_peers) {
+        if (p.used && p.helloSeen && memcmp(p.pub, pub, 32) == 0) {
+            out.lastRx = p.lastRx;
+            out.lastListed = p.lastListed;
+            out.live = live(p, now) && !g_lanOff;
+            out.name = p.name;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool usable() { return g_haveKey && !g_lanOff && WiFi.status() == WL_CONNECTED; }
+
+void setLanOff(bool on) {
+    g_lanOff = on;
+    if (!on) g_lastHello = 0;  // say hello at once so peers go live again
+}
+
+bool lanOff() { return g_lanOff; }
+
+uint32_t bootCounter() { return g_boot; }
+
+bool meshKey(uint8_t out[32]) {
+    if (!g_haveKey) return false;
+    memcpy(out, g_meshKey, 32);
+    return true;
 }
 
 bool enabled() { return g_haveKey; }
@@ -472,9 +591,9 @@ void printDetails() {
         Serial.println("link off");
         return;
     }
-    Serial.printf("link udp=%u started=%s live=%u bad=%lu replay=%lu lan_rx=%lu suppressed=%lu expired=%lu\n",
+    Serial.printf("link udp=%u started=%s live=%u bad=%lu replay=%lu rejected=%lu lan_rx=%lu suppressed=%lu expired=%lu\n",
                   (unsigned)kUdpPort, g_started ? "yes" : "no", (unsigned)livePeers(),
-                  (unsigned long)g_badFrames, (unsigned long)g_replayed,
+                  (unsigned long)g_badFrames, (unsigned long)g_replayed, (unsigned long)g_rejected,
                   (unsigned long)g_mesh->getLanRxCount(),
                   (unsigned long)g_mesh->getLanSuppressedCount(),
                   (unsigned long)g_mesh->getLanExpiredCount());
@@ -489,5 +608,7 @@ void printDetails() {
                       (unsigned long)p.dropped);
     }
 }
+
+uint32_t packetsSent() { return g_packetsSent; }
 
 }  // namespace lanlink

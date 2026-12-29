@@ -2,14 +2,15 @@
 // for the current state, with callbacks back into the controller.
 
 import { el } from "./dom";
+import { RADIO_PRESETS, presetFor } from "../nvs/radio_presets";
 import {
-    REGIONS,
     TX_THROTTLES,
     TIMEZONES,
     ACCENT_PRESETS,
     KEY_MAP_MAX_LEN,
     KEY_MAP_TARGETS,
     validateKeyMap,
+    PREF_BY_KEY,
 } from "../nvs/schema";
 import type { AppState, Variant, WizardValues } from "./state";
 import { describeInputRoutes } from "./state";
@@ -298,27 +299,28 @@ export function renderWizard(s: AppState): HTMLElement {
         maxlength: 32,
         placeholder: "e.g. Alice's T-Deck",
     });
-    const callsign = el("input", {
-        type: "text",
-        id: "f-callsign",
-        value: w.callsign,
-        maxlength: 16,
-        placeholder: "(optional)",
-    });
-    const region = el(
-        "select",
-        { id: "f-region" },
-        REGIONS.map((r) =>
-            el(
-                "option",
-                {
-                    value: r.freq,
-                    selected: w.radio_freq_mhz === r.freq,
-                },
-                [r.label],
-            ),
+    const curPreset = presetFor(w);
+    const preset = el("select", { id: "f-preset" }, [
+        el("option", { value: "custom", selected: curPreset === null }, ["Custom"]),
+        ...RADIO_PRESETS.map((r) =>
+            el("option", { value: r.id, selected: curPreset === r.id }, [
+                `${r.label} - ${r.freq} MHz, BW ${r.bw}, SF${r.sf}, CR 4/${r.cr}`,
+            ]),
         ),
-    );
+    ]);
+    const opt = (id: string, values: string[], cur: string, fmt: (v: string) => string) =>
+        el("select", { id }, values.map((v) => el("option", { value: v, selected: v === cur }, [fmt(v)])));
+    const bw = opt("f-bw", PREF_BY_KEY.get("radio_bw")!.options!, w.radio_bw, (v) => `${v} kHz`);
+    const sf = opt("f-sf", ["7", "8", "9", "10", "11", "12"], w.radio_sf, (v) => `SF${v}`);
+    const cr = opt("f-cr", ["5", "6", "7", "8"], w.radio_cr, (v) => `4/${v}`);
+    const pathHash = opt("f-pathhash", ["1", "2", "3"], w.path_hash, (v) => `${v} byte${v === "1" ? "" : "s"}`);
+    const regionScope = el("input", {
+        type: "text",
+        id: "f-scope",
+        value: w.region,
+        maxlength: 30,
+        placeholder: "(empty = unscoped)",
+    });
     const throttle = el(
         "select",
         { id: "f-throttle" },
@@ -386,8 +388,9 @@ export function renderWizard(s: AppState): HTMLElement {
         "select",
         { id: "f-textsize" },
         [
-            el("option", { value: "normal", selected: w.text_size !== "large" }, ["Normal"]),
+            el("option", { value: "normal", selected: w.text_size !== "large" && w.text_size !== "xlarge" }, ["Normal"]),
             el("option", { value: "large", selected: w.text_size === "large" }, ["Large"]),
+            el("option", { value: "xlarge", selected: w.text_size === "xlarge" }, ["Extra large"]),
         ],
     );
     const bright = el("input", {
@@ -421,13 +424,21 @@ export function renderWizard(s: AppState): HTMLElement {
                 nodename,
                 "Shown to other mesh users. ASCII, 32 chars max.",
             ),
-            field("Callsign", callsign, "Optional. ASCII, 16 chars max."),
         ]),
         section("Mesh radio", [
             field(
-                "Region",
-                region,
-                "Sets the LoRa carrier frequency. Picking the wrong region is illegal in most countries.",
+                "Preset",
+                preset,
+                "Suggested settings from the official MeshCore tool (config.meshcore.io). Pick the one your local community uses; the wrong band can be illegal in your country. Editing a value below switches this to Custom.",
+            ),
+            field("Bandwidth", bw),
+            field("Spreading factor", sf),
+            field("Coding rate", cr, "All nodes in a mesh must share bandwidth, SF and CR."),
+            field("Path hash size", pathHash, "Bytes per hop in paths this node originates."),
+            field(
+                "Flood region",
+                regionScope,
+                "MeshCore region scope for floods, e.g. nl. Repeaters only forward regions they carry.",
             ),
             field(
                 "TX throttle",
@@ -529,7 +540,7 @@ function renderAccessibility(w: WizardValues): HTMLElement {
         field(
             "Remap keys",
             keyMap,
-            `Space-separated key=target pairs, for dead keys. Target is a character or one of ${KEY_MAP_TARGETS.join(" ")}. ALT / SHIFT latch for the next key.`,
+            `Space-separated key=target pairs, for dead keys. Target is a character or one of ${KEY_MAP_TARGETS.join(" ")}. ALT / SHIFT / SYM latch for the next key.`,
         ),
         el("div", { class: "hint", id: "key-map-error" }, [
             validateKeyMap(w.key_map.trim()) ?? "",
@@ -537,6 +548,9 @@ function renderAccessibility(w: WizardValues): HTMLElement {
         checkbox("f-sticky", w.sticky_mods === 1, "Sticky Shift / Alt / Sym (tap instead of hold)"),
         checkbox("f-contrast", w.hi_contrast === 1, "High contrast colours"),
         checkbox("f-focus", w.focus_strong === 1, "Strong focus outline"),
+        checkbox("f-detail", w.focus_detail === 1, "Large readout of the focused control"),
+        checkbox("f-guard", w.input_guard === 1, "Ignore chattering / stuck keys"),
+        checkbox("f-osk", w.osk_on === 1, "On-screen action palette (Shift+Alt+O)"),
         field("Notification popups", toast),
         el("div", { class: "banner", id: "a11y-summary" }, [describeInputRoutes(w)]),
     ]);

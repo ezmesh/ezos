@@ -16,15 +16,29 @@ local contacts_svc = require("services.contacts")
 local replay = require("services.dm_replay")
 
 local dm = {}
+local chat_ascii = require("util.chat_ascii")
 
 -- Constants
-local MAX_HISTORY = 50
+-- Messages kept per conversation: FLASH_HISTORY on internal flash (and
+-- in RAM without an SD card), SD_HISTORY on the SD archive and in RAM
+-- while a card is mounted. See services/history_store.
+local FLASH_HISTORY = 50
+local SD_HISTORY = 500
+local function max_history()
+    if ez.storage.is_sd_available and ez.storage.is_sd_available() then
+        return SD_HISTORY
+    end
+    return FLASH_HISTORY
+end
 local MAX_TEXT = 120
 local HEADER_SIZE = 2   -- dest_hash(1) + src_hash(1)
 local MAC_SIZE = 2
 local PAYLOAD_TXT_MSG = 2
 local PAYLOAD_ACK = 3
+local PAYLOAD_RESPONSE = 1
 local PAYLOAD_PATH = 8
+local dm_wire = require("services.dm_wire")
+local PAYLOAD_MULTIPART = dm_wire.PAYLOAD_MULTIPART
 
 local ROUTE_FLOOD = 1
 local ROUTE_DIRECT = 2
@@ -52,8 +66,48 @@ local function late_ack_window_s()
     local d = tonumber(ez.storage.get_pref("late_ack_days", "7")) or 7
     return math.max(1, d) * 86400
 end
-local ACK_TIMEOUT = 15000     -- Give up after 15 seconds with no ACK
-local SAVE_PATH = "/fs/dm_history.json"
+-- Per-attempt ACK wait is computed from airtime and hop count like
+-- upstream (services.dm_wire.ack_timeout_ms); this is the fallback when
+-- the radio config is unavailable.
+local ACK_TIMEOUT_FALLBACK = 15000
+
+-- Estimated ACK wait for a TXT_MSG of `pkt_len` bytes sent direct over
+-- `hops` hops, or flooded.
+local pending_acks = {}     -- { [id] = { pub_key_hex, text, attempt, sent_at, msg_ref, expected_ack, used_direct, timeout_ms } }
+
+-- Estimated millis() at which the TXT_MSGs we queued so far have left
+-- the radio. A burst of sends queues back to back, so the ACK wait of
+-- each one starts only after the packets ahead of it.
+local tx_free_at = nil
+
+-- `backlog` = earlier unacknowledged messages to the same peer, which it
+-- has to decrypt and answer first.
+local function ack_timeout_for(pkt_len, direct, hops, backlog)
+    local cfg = ez.radio and ez.radio.get_config and ez.radio.get_config()
+    if not cfg then return ACK_TIMEOUT_FALLBACK end
+    local air = dm_wire.airtime_ms(pkt_len, cfg)
+    local now = ez.system.millis()
+    local start = now
+    if tx_free_at and tx_free_at - now > 0 then start = tx_free_at end
+    tx_free_at = start + air + dm_wire.TX_GAP_MS
+    local reply_ms = dm_wire.airtime_ms(40, cfg) + dm_wire.REPLY_SLOT_EXTRA_MS
+    return dm_wire.burst_timeout_ms(dm_wire.ack_timeout_ms(air, direct, hops),
+        start - now, backlog, reply_ms)
+end
+
+-- Unacknowledged sends to `pub_key_hex`, not counting `except`.
+local function inflight_to(pub_key_hex, except)
+    local n = 0
+    for _, p in pairs(pending_acks) do
+        if p.pub_key_hex == pub_key_hex and p ~= except then n = n + 1 end
+    end
+    return n
+end
+-- Plaintext history written by firmware before the encrypted store;
+-- migrated into it once and then deleted.
+local LEGACY_PATH = "/fs/dm_history.json"
+local STORE = "dm"
+local history_store = require("services.history_store")
 local SAVE_DELAY = 2000       -- Debounce: write at most every 2 seconds
 
 -- Wait between an auto-advert and the follow-up TXT_MSG when sending
@@ -66,6 +120,26 @@ local SAVE_DELAY = 2000       -- Debounce: write at most every 2 seconds
 -- so we hold the TXT_MSG back until the rebroadcast cycle has settled.
 local POST_ADVERT_WAIT_MS = 2500
 
+-- Auto-adverts (first-contact DMs and their retries) are FLOOD adverts that
+-- every repeater re-broadcasts. A burst of DMs to a peer that has not yet
+-- proven it knows us used to send one per message and per retry; one
+-- advert per this interval is enough to teach the peer our key.
+local AUTO_ADVERT_MIN_GAP_MS = 60000
+local last_auto_advert_ms = nil
+
+-- Sends an auto-advert unless one went out within AUTO_ADVERT_MIN_GAP_MS.
+-- Returns true when an advert was queued, so the caller waits for it.
+local function auto_advert()
+    if not ez.mesh.send_announce then return false end
+    local now = ez.system.millis()
+    if last_auto_advert_ms and now - last_auto_advert_ms < AUTO_ADVERT_MIN_GAP_MS then
+        return false
+    end
+    last_auto_advert_ms = now
+    ez.mesh.send_announce()
+    return true
+end
+
 -- Pending-ciphertext cap and TTL. If the sender never advertises and
 -- never gets added as a contact, we drop the ciphertext after this
 -- window so a hostile peer can't pin a growing buffer on us. 48 h is
@@ -77,6 +151,16 @@ local PENDING_SWEEP_MS    = 5 * 60 * 1000        -- prune every 5 minutes
 local conversations = {}   -- { [pub_key_hex] = { messages... } }
 local unread = {}           -- { [pub_key_hex] = count }
 local secret_cache = {}     -- { [pub_key_hex] = { secret, key } }
+local secret_cache_n = 0
+-- Bounds on state a non-contact can create: cached shared secrets and
+-- open conversations. Contacts are never dropped by these caps.
+local SECRET_CACHE_MAX = 96
+local MAX_STRANGER_CONVS = 32
+-- Contact lookup that ignores hex case (conversation keys are upper case).
+local function is_contact_key(k)
+    return contacts_svc.is_contact(k) or contacts_svc.is_contact(k:upper())
+        or contacts_svc.is_contact(k:lower())
+end
 -- Return-path cache, populated when we decrypt a PATH_RETURN from a
 -- peer. Lets us send subsequent DMs as ROUTE_DIRECT instead of FLOOD,
 -- which cuts airtime significantly on multi-hop meshes. In-memory only:
@@ -91,7 +175,25 @@ local return_paths = {}
 -- after expiry falls back to FLOOD, which produces a fresh PATH_RETURN.
 local RETURN_PATH_TTL_MS    = 24 * 3600 * 1000
 local RETURN_PATH_SWEEP_MS  = 15 * 60 * 1000
-local pending_acks = {}     -- { [id] = { pub_key_hex, text, attempt, sent_at, msg_ref, expected_ack, used_direct } }
+
+-- Moving mode: while the user travels, a cached path is only used if it
+-- was learned nearby and recently (util/motion_policy.route). Returns the
+-- cached entry when it may be used for a DIRECT send, nil otherwise.
+local motion_policy = require("util.motion_policy")
+local function usable_path(pub_key_hex)
+    local rp = return_paths[pub_key_hex]
+    if not rp then return nil end
+    local ok, motion = pcall(require, "services.motion")
+    if not ok or not motion.route_context then return rp end
+    if motion_policy.route(rp, motion.route_context()) == "direct" then return rp end
+    return nil
+end
+
+-- Position stored with a newly learned path, or nil without a GPS fix.
+local function path_position()
+    local ok, motion = pcall(require, "services.motion")
+    return ok and motion.position and motion.position() or nil
+end
 -- TXT_MSG packets whose sender pubkey wasn't known at arrival. Retried
 -- when a signature-verified ADVERT or a contact add gives us a matching
 -- pubkey. Caps, TTL, try-once bookkeeping and plaintext validation live
@@ -147,8 +249,17 @@ local function get_enc_key(pub_key_hex)
     local secret = async_x25519_shared_secret(pub_key)
     if not secret then return nil end
 
+    if secret_cache_n >= SECRET_CACHE_MAX then
+        for k in pairs(secret_cache) do
+            if not is_contact_key(k) then
+                secret_cache[k] = nil
+                secret_cache_n = secret_cache_n - 1
+            end
+        end
+    end
     local result = { secret = secret, key = secret:sub(1, 16) }
     secret_cache[pub_key_hex] = result
+    secret_cache_n = secret_cache_n + 1
     return result
 end
 
@@ -180,7 +291,9 @@ end
 -- Persistence
 -- =========================================================================
 
-local function do_save()
+-- Snapshot of the persisted fields of every conversation, plus the
+-- unread counts, in the shape history_store saves.
+local function snapshot()
     local data = { conversations = {}, unread = {} }
     for key, msgs in pairs(conversations) do
         local saved = {}
@@ -227,10 +340,14 @@ local function do_save()
             data.unread[key] = count
         end
     end
-    local json = ez.storage.json_encode(data)
-    if json then
-        ez.storage.write_file(SAVE_PATH, json)
-    end
+    return data
+end
+
+local function do_save()
+    if not history_store.is_loaded(STORE) then return end
+    local data = snapshot()
+    history_store.save(STORE, data.conversations, { unread = data.unread },
+                       FLASH_HISTORY)
 end
 
 local function schedule_save()
@@ -246,34 +363,73 @@ local function schedule_save()
     end
 end
 
-local function load_history()
-    if not ez.storage.exists(SAVE_PATH) then return end
-    local json = ez.storage.read_file(SAVE_PATH)
-    if not json or #json == 0 then return end
-    local data, err = ez.storage.json_decode(json)
-    if not data then
-        ez.log("[DM] Failed to load history: " .. (err or "unknown"))
+-- Merge decoded { conversations, unread } into the live tables. Saved
+-- messages go before any that arrived while history was locked.
+local function apply_loaded(convs, unread_in)
+    for key, msgs in pairs(convs or {}) do
+        local list = {}
+        for _, msg in ipairs(msgs) do
+            if not msg.is_self then chat_ascii.message(msg) end
+            if msg.status == "pending" then
+                msg.status = "unconfirmed"
+            end
+            list[#list + 1] = msg
+        end
+        for _, msg in ipairs(conversations[key] or {}) do
+            list[#list + 1] = msg
+        end
+        conversations[key] = list
+    end
+    for key, count in pairs(unread_in or {}) do
+        unread[key] = (unread[key] or 0) + count
+    end
+end
+
+-- Move the plaintext history of older firmware into the encrypted
+-- store. The plaintext is deleted only after the sealed copy was read
+-- back and holds the same number of messages.
+local function migrate_legacy()
+    if not ez.storage.exists(LEGACY_PATH) then return end
+    local json = ez.storage.read_file(LEGACY_PATH)
+    local data = json and #json > 0 and ez.storage.json_decode(json)
+    if type(data) ~= "table" then
+        ez.log("[DM] Legacy history unreadable; left in place")
         return
     end
-    if data.conversations then
-        for key, msgs in pairs(data.conversations) do
-            conversations[key] = {}
-            for _, msg in ipairs(msgs) do
-                if msg.status == "pending" then
-                    msg.status = "unconfirmed"
-                end
-                conversations[key][#conversations[key] + 1] = msg
-            end
-        end
+    local function count(convs)
+        local n = 0
+        for _, msgs in pairs(convs or {}) do n = n + #msgs end
+        return n
     end
-    if data.unread then
-        for key, count in pairs(data.unread) do
-            unread[key] = count
-        end
+    local want = count(data.conversations)
+    apply_loaded(data.conversations, data.unread)
+    do_save()
+    local check = history_store.load(STORE)
+    local have = check and count(check.lists) or -1
+    if have >= want then
+        ez.storage.remove(LEGACY_PATH)
+        ez.log("[DM] Migrated " .. want .. " messages to encrypted history")
+    else
+        ez.log("[DM] Migration check failed (" .. have .. "/" .. want
+            .. "); plaintext kept")
     end
+end
+
+-- Load the encrypted history. A no-op while the identity is locked;
+-- services/identity_lock posts identity/unlocked and we retry then.
+local function load_history()
+    if history_store.is_loaded(STORE) then return end
+    local data, err = history_store.load(STORE)
+    if not data then
+        ez.log("[DM] History not loaded: " .. tostring(err))
+        return
+    end
+    apply_loaded(data.lists, data.extra and data.extra.unread)
+    migrate_legacy()
     local count = 0
     for _ in pairs(conversations) do count = count + 1 end
     ez.log("[DM] Loaded " .. count .. " conversations from storage")
+    ez.bus.post("dm/history_loaded", count)
 end
 
 -- ---------------------------------------------------------------------------
@@ -293,6 +449,7 @@ end
 -- declaration so it's visible before the packet handler closes over it.
 local store_message  -- defined below
 local classify_inbound_protocol  -- defined below
+local send_ack  -- defined below; a nil call here aborted the retry loop (#438)
 local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
     local enc = get_enc_key(candidate_pub_key_hex)
     if not enc then return false end
@@ -308,9 +465,8 @@ local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
     -- Replay guard (#188): a stashed copy of something we already
     -- accepted, or older than the peer's replay floor, is dropped.
     if replay.check(candidate_pub_key_hex, plaintext) ~= "new" then
-        pending_ciphertexts[id] = nil
-        pending_count = pending_count - 1
-        ez.bus.post("dm/pending", { count = pending_count })
+        dm_pending.remove(pending, id)
+        ez.bus.post("dm/pending", { count = pending.count })
         return true
     end
 
@@ -318,12 +474,7 @@ local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
     local sender_name = (contact and contact.name)
                          or candidate_pub_key_hex:sub(1, 8)
 
-    -- Same meta-payload intercept as the live RX path. A retroactive
-    -- reaction still updates the reactions store but never surfaces as
-    -- a bubble.
-    local reactions = require("services.reactions")
-    local handled = reactions.try_handle_inbound(
-        candidate_pub_key_hex, text, sender_name)
+    local handled = false
 
     if not handled then
         local msg = {
@@ -433,8 +584,28 @@ classify_inbound_protocol = function(msg)
     end
 end
 
+-- Drop the least recently active non-contact conversations so at most
+-- MAX_STRANGER_CONVS - 1 remain, making room for one more.
+local function trim_stranger_conversations()
+    local strangers = {}
+    for k, h in pairs(conversations) do
+        if not is_contact_key(k) then
+            local last = h[#h]
+            strangers[#strangers + 1] = { k = k, t = last and last.timestamp or 0 }
+        end
+    end
+    if #strangers < MAX_STRANGER_CONVS then return end
+    table.sort(strangers, function(a, b) return a.t < b.t end)
+    for i = 1, #strangers - MAX_STRANGER_CONVS + 1 do
+        conversations[strangers[i].k] = nil
+        unread[strangers[i].k] = nil
+    end
+end
+
 store_message = function(pub_key_hex, msg)
+    if not msg.is_self then chat_ascii.message(msg) end
     if not conversations[pub_key_hex] then
+        if not is_contact_key(pub_key_hex) then trim_stranger_conversations() end
         conversations[pub_key_hex] = {}
     end
     local h = conversations[pub_key_hex]
@@ -454,12 +625,47 @@ store_message = function(pub_key_hex, msg)
     msg.count = 1
     fold_signal(msg, msg)
     h[#h + 1] = msg
-    while #h > MAX_HISTORY do
+    while #h > max_history() do
         table.remove(h, 1)
     end
     schedule_save()
     return msg
 end
+
+-- Per-contact flood scope for DMs that go out as FLOOD (no known path),
+-- plus the PATH_RETURN / ACK floods sent back to that contact. Stored as
+-- pref dm_s_<first 8 hex of pubkey> (13 chars, under NVS's 15) in the
+-- util.flood_scope form: unset/"" = default region, "*" = unscoped,
+-- otherwise a region list whose first entry is used on air. DIRECT
+-- packets carry no scope.
+local function scope_pref_key(pub_key_hex)
+    return "dm_s_" .. tostring(pub_key_hex or ""):sub(1, 8):lower()
+end
+--- Return the contact's stored DM flood scope ("" = default region, "*" = unscoped, or region list).
+--- @function get_scope(pub_key_hex)
+function dm.get_scope(pub_key_hex)
+    if not pub_key_hex or #pub_key_hex < 8 then return "" end
+    local v = ez.storage.get_pref(scope_pref_key(pub_key_hex), "")
+    return type(v) == "string" and v or ""
+end
+--- Persist the contact's DM flood scope. Returns false for an invalid region name.
+--- @function set_scope(pub_key_hex, scope)
+function dm.set_scope(pub_key_hex, scope)
+    if not pub_key_hex or #pub_key_hex < 8 then return false end
+    local v = require("util.flood_scope").normalize(scope, ez.mesh.region_valid)
+    if not v then return false end
+    if v == "" and ez.storage.remove_pref then
+        ez.storage.remove_pref(scope_pref_key(pub_key_hex))
+    else
+        ez.storage.set_pref(scope_pref_key(pub_key_hex), v)
+    end
+    return true
+end
+-- build_packet scope argument for floods to this contact (nil = default).
+local function scope_arg(pub_key_hex)
+    return require("util.flood_scope").to_arg(dm.get_scope(pub_key_hex))
+end
+
 
 -- Send a MeshCore-protocol ACK packet to confirm receipt of a TXT_MSG
 -- that arrived via DIRECT (path already known). Payload is exactly the
@@ -470,13 +676,16 @@ end
 -- return path when we have one, fall back to FLOOD otherwise. A flaky
 -- FLOOD ACK in the reverse direction would otherwise cause the sender
 -- to evict its (good) forward-path cache when retries time out.
-local function send_ack(ack_hash, sender_pub_hex)
+function send_ack(ack_hash, sender_pub_hex)
     if not ez.mesh.is_initialized() then return end
     if not ack_hash or #ack_hash ~= ACK_HASH_SIZE then return end
-    local rp = sender_pub_hex and return_paths[sender_pub_hex]
+    local rp = sender_pub_hex and usable_path(sender_pub_hex)
     local path = rp and rp.bytes
-    local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path, rp and rp.hash_size)
+    -- An empty cached path means a direct neighbour: a zero-hop DIRECT,
+    -- as upstream sends to a contact with out_path_len 0.
+    local route = path and ROUTE_DIRECT or ROUTE_FLOOD
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path, rp and rp.hash_size,
+        sender_pub_hex and scope_arg(sender_pub_hex) or nil)
     if pkt then
         ez.mesh.queue_send(pkt)
     end
@@ -521,7 +730,8 @@ local function send_path_return(sender_pub_hex, enc, inbound_path, hash_size, ac
     local dest_hash = sender_pub:byte(1)
     local payload = string.char(dest_hash) .. string.char(our_hash) .. encrypted
 
-    local pkt = ez.mesh.build_packet(ROUTE_FLOOD, PAYLOAD_PATH, payload)
+    local pkt = ez.mesh.build_packet(ROUTE_FLOOD, PAYLOAD_PATH, payload, nil, nil,
+        scope_arg(sender_pub_hex))
     if pkt then
         ez.mesh.queue_send(pkt)
     end
@@ -533,20 +743,26 @@ end
 -- recipient, the packet goes out as ROUTE_DIRECT with that path;
 -- otherwise FLOOD. Returns (ok, used_direct) so the caller can tag the
 -- pending-ack entry — stale cached paths are dropped on ACK timeout.
-local function build_and_queue_txt_msg(pub_key_hex, encrypted)
+-- `force_flood` ignores the cached return path, for the final retry.
+local function build_and_queue_txt_msg(pub_key_hex, encrypted, force_flood)
     local pub_key = hex_to_bytes(pub_key_hex)
     local dest_hash = pub_key:byte(1)
     local our_hash = ez.mesh.get_path_hash()
     local payload = string.char(dest_hash) .. string.char(our_hash) .. encrypted
 
-    local rp = return_paths[pub_key_hex]
+    local rp = not force_flood and usable_path(pub_key_hex) or nil
     local path = rp and rp.bytes
-    local route = (path and #path > 0) and ROUTE_DIRECT or ROUTE_FLOOD
-    local pkt = ez.mesh.build_packet(route, PAYLOAD_TXT_MSG, payload, path, rp and rp.hash_size)
+    -- An empty cached path means a direct neighbour: a zero-hop DIRECT,
+    -- as upstream sends to a contact with out_path_len 0.
+    local route = path and ROUTE_DIRECT or ROUTE_FLOOD
+    local pkt = ez.mesh.build_packet(route, PAYLOAD_TXT_MSG, payload, path, rp and rp.hash_size,
+        scope_arg(pub_key_hex))
     if not pkt then return false end
 
     local ok = ez.mesh.queue_send(pkt)
-    return ok, route == ROUTE_DIRECT
+    local hops = 0
+    if path and rp then hops = #path // (rp.hash_size or 1) end
+    return ok, route == ROUTE_DIRECT, hops, #pkt
 end
 
 -- `wire_ts` is the epoch second the caller wants embedded in the inner
@@ -557,15 +773,9 @@ end
 -- (legacy non-receipt sites); receipt-bearing sends MUST pass a value
 -- or read receipts won't match.
 local function build_inner(text, attempt, wire_ts)
-    local timestamp = wire_ts or 0
-    if not wire_ts then
-        if ez.system.get_time_unix then
-            timestamp = ez.system.get_time_unix() or 0
-        elseif ez.system.get_time then
-            local t = ez.system.get_time()
-            if t and t.epoch then timestamp = t.epoch end
-        end
-    end
+    -- ez.mesh.wire_time(): unique, strictly increasing, never 0 while
+    -- the clock is unset (see src/mesh/wire_clock.h).
+    local timestamp = wire_ts or ez.mesh.wire_time()
     -- Lower 2 bits of flags = attempt number
     local flags = math.min(attempt or 0, 3)
     return pack_u32le(timestamp) .. string.char(flags) .. text
@@ -579,19 +789,21 @@ end
 --   used_direct — true if the packet went out via ROUTE_DIRECT using a
 --                 cached return path; the caller tags pending_acks so
 --                 an ACK timeout can drop the stale path.
-local function transmit(pub_key_hex, text, attempt, wire_ts)
+-- `force_flood` sends FLOOD even when a return path is cached.
+local function transmit(pub_key_hex, text, attempt, wire_ts, entry, force_flood)
     local enc = get_enc_key(pub_key_hex)
     if not enc then return false end
     local inner = build_inner(text, attempt, wire_ts)
     local encrypted = encrypt_then_mac(enc.secret, enc.key, inner)
     if not encrypted then return false end
-    local ok, used_direct = build_and_queue_txt_msg(pub_key_hex, encrypted)
+    local ok, used_direct, hops, pkt_len = build_and_queue_txt_msg(pub_key_hex, encrypted, force_flood)
     if not ok then return false end
     -- The ACK hash is keyed by OUR pubkey — the receiver will do the
     -- same hash with the same key (which it knows from our identity)
     -- and send the 4 bytes back.
     local expected_ack = compute_ack_hash(inner, ez.mesh.get_public_key())
-    return true, expected_ack, used_direct
+    return true, expected_ack, used_direct,
+        ack_timeout_for(pkt_len, used_direct, hops, inflight_to(pub_key_hex, entry))
 end
 
 -- =========================================================================
@@ -674,7 +886,10 @@ local function process_late_ack(ack_hash)
         for i = #msgs, 1, -1 do
             local m = msgs[i]
             if m.acks then
-                local expired = now > 1577836800 and (m.wire_ts or 0) > 0
+                -- Counter-mode wire_ts values (mesh_time = counter) are
+                -- not epochs, so only compare real epochs against now.
+                local expired = now > 1577836800
+                    and (m.wire_ts or 0) > 1577836800
                     and now - m.wire_ts > window
                 local open = m.status == "unconfirmed" or m.status == "pending"
                 if expired or not open then
@@ -739,11 +954,102 @@ local function norm_key(hex)
     return hex
 end
 
+--- Load history/replay state and install receive and retry handlers. Called once at boot.
+--- @function init()
+-- Hidden meta payloads that share the DM channel: read receipts (#113),
+-- reactions (#112) and live-location carriers (#264), received as ezOS
+-- META requests (services/mesh_req). Returns true when `text` was one of
+-- them.
+local function handle_meta(peer_hex, sender_name, text)
+    local sharing_svc = require("services.sharing")
+    local share = sharing_svc.parse(text)
+    local handled_as_meta = false
+
+    if share and share.kind == "ack"
+            and share.ack_kind == sharing_svc.ACK_READ then
+        -- Match the hash against the outbound
+        -- bubbles in this conversation.
+        local hist = conversations[peer_hex]
+        if hist then
+            local self_pub = ez.mesh.get_public_key_hex()
+            local self_pk = self_pub and hex_to_bytes(self_pub)
+            if self_pk then
+                for _, m in ipairs(hist) do
+                    if m.is_self then
+                        -- Hash against the wire (epoch) timestamp the
+                        -- receiver saw, not the local millis() display
+                        -- value. Fall back to `timestamp` for any
+                        -- bubble stored before this fix landed.
+                        local ts = math.floor((m.wire_ts and m.wire_ts > 0
+                            and m.wire_ts) or m.timestamp or 0)
+                        -- Low 32 bits as on the wire (see compute_msg_hash).
+                        local tsb = string.pack("<I4", ts & 0xFFFFFFFF)
+                        local d = ez.crypto.sha256(
+                            self_pk .. tsb .. (m.text or ""))
+                        if d and d:sub(1, 4) == share.msg_hash then
+                            m.status = "read"
+                            ez.bus.post("dm/status", {
+                                pub_key_hex = peer_hex,
+                                status = "read",
+                            })
+                            schedule_save()
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        handled_as_meta = true
+    end
+
+    if not handled_as_meta then
+        local reactions = require("services.reactions")
+        if reactions.try_handle_inbound(
+                peer_hex, text, sender_name) then
+            handled_as_meta = true
+        end
+    end
+
+    if not handled_as_meta then
+        handled_as_meta = require("services.live_location").receive(text, {
+            key = peer_hex, name = sender_name,
+        })
+    end
+    return handled_as_meta
+end
+
+-- One-shot 1 s timer that drives ack_sweep while pending_acks is
+-- non-empty.
+local sweep_timer = nil
+local ack_sweep  -- assigned in dm.init
+local function arm_ack_sweep()
+    if sweep_timer or not ack_sweep or next(pending_acks) == nil then return end
+    sweep_timer = ez.system.set_timer(1000, function()
+        sweep_timer = nil
+        ack_sweep()
+    end)
+end
+
 function dm.init()
     if initialized then return end
     initialized = true
 
     load_history()
+    ez.bus.subscribe("identity/unlocked", function() load_history() end)
+    -- A card that appears gets the archive merged and written at once.
+    ez.bus.subscribe("storage/sd_changed", function(_, d)
+        if d and d.present then schedule_save() end
+    end)
+
+    -- Hidden meta carriers sent as ezOS META requests (services/mesh_req).
+    -- mesh_req verified the MAC; no reply, delivery is best effort.
+    local mesh_req = require("services.mesh_req")
+    mesh_req.register(mesh_req.TYPE.META, function(peer_hex, data, meta)
+        local contact = contacts_svc.get(peer_hex)
+        local name = (contact and contact.name) or meta.name or peer_hex:sub(1, 8)
+        handle_meta(peer_hex, name, data)
+        return nil
+    end)
 
     -- Subscribe to all incoming packets
     ez.bus.subscribe("mesh/packet", function(topic, pkt)
@@ -758,8 +1064,18 @@ function dm.init()
         -- ack hash the original sender computed over its own inner
         -- plaintext keyed by its own pubkey. Match by exact bytewise
         -- compare against each pending_acks entry's expected_ack.
-        if pkt.payload_type == PAYLOAD_ACK and #pkt.payload == ACK_HASH_SIZE then
-            process_ack_hash(pkt.payload)
+        -- Stock MeshCore v1.19 sends 6-byte ACKs (hash + extended
+        -- attempt + random byte); only the first 4 bytes are the hash.
+        if pkt.payload_type == PAYLOAD_ACK then
+            local h = dm_wire.ack_hash_from_payload(pkt.payload)
+            if h then process_ack_hash(h) end
+            return
+        end
+        -- MULTIPART carrying an ACK (stock sendAckTo with extra ACK
+        -- transmits): [remaining:4|type:4][ack...].
+        if pkt.payload_type == PAYLOAD_MULTIPART then
+            local h = dm_wire.ack_hash_from_multipart(pkt.payload)
+            if h then process_ack_hash(h) end
             return
         end
 
@@ -792,10 +1108,16 @@ function dm.init()
                             local path_bytes_len = hop_count * hash_size
                             if #data >= 1 + path_bytes_len then
                                 local path_bytes = data:sub(2, 1 + path_bytes_len)
+                                local here = path_position()
                                 return_paths[cand.pub_key_hex] = {
                                     bytes = path_bytes,
                                     hash_size = hash_size,
                                     learned_at_ms = ez.system.millis(),
+                                    -- Where we were when the path was
+                                    -- learned; moving mode compares it
+                                    -- with the current position.
+                                    lat = here and here.lat,
+                                    lon = here and here.lon,
                                 }
                                 -- Optional embedded sub-payload
                                 local after = 1 + path_bytes_len
@@ -805,6 +1127,15 @@ function dm.init()
                                     if extra_type == PAYLOAD_ACK
                                             and #extra >= ACK_HASH_SIZE then
                                         process_ack_hash(extra:sub(1, ACK_HASH_SIZE))
+                                    elseif (extra_type & 0x0F) == PAYLOAD_RESPONSE then
+                                        -- An answer to one of our REQs
+                                        -- (services/mesh_req), embedded
+                                        -- like upstream createPathReturn.
+                                        require("services.mesh_req").on_path_response(
+                                            cand.pub_key_hex, extra, {
+                                                rssi = pkt.rssi, snr = pkt.snr,
+                                                hop_count = pkt.hop_count,
+                                            })
                                     end
                                 end
                                 return
@@ -845,15 +1176,30 @@ function dm.init()
                 local enc = get_enc_key(candidate.pub_key_hex)
                 if enc then
                     local plaintext = mac_then_decrypt(enc.secret, enc.key, encrypted)
-                    if plaintext then
-                        plaintext = plaintext:gsub("\0+$", "")
-
-                        if #plaintext >= 6 then
-                            local b1, b2, b3, b4 = plaintext:byte(1, 4)
-                            local msg_timestamp = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
-                            local _flags = plaintext:byte(5)
-                            local text = plaintext:sub(6)
-
+                    local inner = plaintext and dm_wire.parse_inner(plaintext)
+                    if inner then
+                        -- MAC verified with this candidate: it is the
+                        -- sender, whatever the payload turns out to be.
+                        local msg_timestamp = inner.timestamp
+                        local text = inner.text
+                        local owner = dm_wire.ack_key_owner(inner.txt_type)
+                        -- ACK hash input: header + text up to the first
+                        -- NUL, keyed by the sender's pubkey for PLAIN and
+                        -- our own for SIGNED_PLAIN (BaseChatMesh.cpp
+                        -- :256, :309). CLI replies get no ACK.
+                        local function ack_hash_for()
+                            local key = (owner == "self") and ez.mesh.get_public_key()
+                                or hex_to_bytes(candidate.pub_key_hex)
+                            if not owner or not key then return nil end
+                            return compute_ack_hash(inner.hashed, key)
+                        end
+                        if inner.txt_type ~= dm_wire.TXT_PLAIN
+                                and inner.txt_type ~= dm_wire.TXT_SIGNED_PLAIN then
+                            ez.log("[DM] Ignored txt_type " .. inner.txt_type
+                                .. " from " .. candidate.pub_key_hex:sub(1, 8))
+                            return
+                        end
+                        do
                             if #text > 0 then
                                 -- Replay guard (#188). A duplicate is a
                                 -- sender retry or a replayed capture:
@@ -863,86 +1209,17 @@ function dm.init()
                                 local verdict = replay.check(candidate.pub_key_hex, plaintext)
                                 if verdict ~= "new" then
                                     if verdict == "dup" then
-                                        local spub = hex_to_bytes(candidate.pub_key_hex)
-                                        if spub then
-                                            send_ack(compute_ack_hash(plaintext, spub),
-                                                candidate.pub_key_hex)
-                                        end
+                                        local h = ack_hash_for()
+                                        if h then send_ack(h, candidate.pub_key_hex) end
                                     else
                                         ez.log("[DM] Dropped stale DM from "
                                             .. candidate.pub_key_hex:sub(1, 8))
                                     end
                                     return
                                 end
-                                -- Meta-payloads piggyback on TXT_MSG so they
-                                -- inherit flood routing + ACKs but shouldn't
-                                -- surface as visible chat bubbles. Two such
-                                -- payloads currently peel off here:
-                                --   * read-receipt URIs (#113): flip the
-                                --     matching outbound bubble's status to
-                                --     "read" and skip the store.
-                                --   * reactions (#112): fold into the
-                                --     reactions store via try_handle_inbound
-                                --     and skip the store.
-                                -- The original TXT_MSG still gets ACK'd
-                                -- below so the sender's pending_acks entry
-                                -- clears -- meta payloads are layered on
-                                -- top of delivery, not a replacement for it.
                                 local sender_name = candidate.name
                                     or candidate.pub_key_hex:sub(1, 8)
-                                local sharing_svc = require("services.sharing")
-                                local share = sharing_svc.parse(text)
-                                local handled_as_meta = false
-
-                                if share and share.kind == "ack"
-                                        and share.ack_kind == sharing_svc.ACK_READ then
-                                    -- Match the hash against the outbound
-                                    -- bubbles in this conversation.
-                                    local hist = conversations[candidate.pub_key_hex]
-                                    if hist then
-                                        local self_pub = ez.mesh.get_public_key_hex()
-                                        local self_pk = self_pub and hex_to_bytes(self_pub)
-                                        if self_pk then
-                                            for _, m in ipairs(hist) do
-                                                if m.is_self then
-                                                    -- Hash against the wire (epoch) timestamp the
-                                                    -- receiver saw, not the local millis() display
-                                                    -- value. Fall back to `timestamp` for any
-                                                    -- bubble stored before this fix landed.
-                                                    local ts = math.floor((m.wire_ts and m.wire_ts > 0
-                                                        and m.wire_ts) or m.timestamp or 0)
-                                                    if ts < 0 then ts = ts + 0x100000000 end
-                                                    local tsb = string.char(ts & 0xFF,
-                                                        (ts >> 8) & 0xFF,
-                                                        (ts >> 16) & 0xFF,
-                                                        (ts >> 24) & 0xFF)
-                                                    local d = ez.crypto.sha256(
-                                                        self_pk .. tsb .. (m.text or ""))
-                                                    if d and d:sub(1, 4) == share.msg_hash then
-                                                        m.status = "read"
-                                                        ez.bus.post("dm/status", {
-                                                            pub_key_hex = candidate.pub_key_hex,
-                                                            status = "read",
-                                                        })
-                                                        schedule_save()
-                                                        break
-                                                    end
-                                                end
-                                            end
-                                        end
-                                    end
-                                    handled_as_meta = true
-                                end
-
-                                if not handled_as_meta then
-                                    local reactions = require("services.reactions")
-                                    if reactions.try_handle_inbound(
-                                            candidate.pub_key_hex, text, sender_name) then
-                                        handled_as_meta = true
-                                    end
-                                end
-
-                                if not handled_as_meta then
+                                do
                                     local msg = {
                                         sender_key = candidate.pub_key_hex,
                                         sender_name = sender_name,
@@ -989,10 +1266,9 @@ function dm.init()
                                 -- through the hop chain we received.
                                 -- For DIRECT (already has a path),
                                 -- a plain 4-byte ACK is enough.
-                                local sender_pub = hex_to_bytes(candidate.pub_key_hex)
-                                if sender_pub then
-                                    local ack_hash = compute_ack_hash(plaintext, sender_pub)
-                                    if pkt.route_type == ROUTE_FLOOD then
+                                local ack_hash = ack_hash_for()
+                                if ack_hash then
+                                    if pkt.route_type == ROUTE_FLOOD or pkt.route_type == 0 then  -- 0 = TRANSPORT_FLOOD (scoped)
                                         send_path_return(
                                             candidate.pub_key_hex,
                                             enc,
@@ -1070,12 +1346,14 @@ function dm.init()
         end
     end)
 
-    -- Retry timer: check pending messages every 5 seconds
-    ez.system.set_interval(5000, function()
+    -- Retry sweep: per-attempt timeouts are a few seconds on direct
+    -- routes, so it runs every second, but only while sends are in
+    -- flight (arm_ack_sweep); an idle device keeps no timer.
+    ack_sweep = function()
         local now = ez.system.millis()
         for id, pending in pairs(pending_acks) do
             local elapsed = now - pending.sent_at
-            if elapsed >= ACK_TIMEOUT then
+            if elapsed >= (pending.timeout_ms or ACK_TIMEOUT_FALLBACK) then
                 if pending.attempt < MAX_RETRIES then
                     -- Retry. If the peer still hasn't proven knowledge
                     -- of our pubkey, each retry also sends an advert —
@@ -1104,15 +1382,25 @@ function dm.init()
                     local pending_wire_ts = pending.wire_ts
                     local entry = pending
                     local need_advert = not contacts_svc.is_known_by(pk)
+                    -- The last attempt floods when the earlier ones went
+                    -- DIRECT: a stale cached path would otherwise make
+                    -- every attempt fail the same way. The PATH_RETURN
+                    -- for a flooded DM re-learns the current path.
+                    local flood_last = att >= MAX_RETRIES and pending.used_direct
                     spawn(function()
-                        if need_advert and ez.mesh.send_announce then
-                            ez.mesh.send_announce()
+                        if need_advert and auto_advert() then
                             wait_ms(POST_ADVERT_WAIT_MS)
                         end
-                        local ok, new_ack, direct = transmit(pk, txt, att, pending_wire_ts)
+                        local ok, new_ack, direct, tmo = transmit(pk, txt, att, pending_wire_ts, entry, flood_last)
+                        -- Time the ACK wait from the actual transmit,
+                        -- after any advert gap.
+                        entry.sent_at = ez.system.millis()
                         if ok and new_ack then
                             entry.expected_ack = new_ack
-                            entry.used_direct = direct
+                            -- Stays true after a flooded last attempt so a
+                            -- final timeout still evicts the stale path.
+                            entry.used_direct = direct or flood_last
+                            entry.timeout_ms = tmo
                             remember_ack(entry.msg_ref, new_ack)
                         end
                     end)
@@ -1140,21 +1428,25 @@ function dm.init()
                 end
             end
         end
-    end)
+        sweep_timer = nil
+        arm_ack_sweep()
+    end
 
     ez.log("[DM] Service initialized")
 end
 
+--- Queue a private text message to a hexadecimal public key. Truncates to the transport text limit. Transmission runs asynchronously.
+--- @param opts Optional {meta=true} sends the text as a hidden ezOS META request (no history, no ACK retry); protocol tags a service carrier ("ack" = read receipt, also sent as META). on_success() runs after the radio accepts the packet (not after delivery).
+--- @return true when queued, false for empty text or an uninitialized mesh; observe dm/status for delivery.
+--- @function send(pub_key_hex, text, opts)
 function dm.send(pub_key_hex, text, opts)
     pub_key_hex = norm_key(pub_key_hex)
     if not text or #text == 0 then return false end
     if #text > MAX_TEXT then text = text:sub(1, MAX_TEXT) end
     if not ez.mesh.is_initialized() then return false end
-    -- opts.meta = true sends without producing a visible bubble or
-    -- queueing an ACK retry. Used by services.reactions to ship its
-    -- rxn/v1 URL through the same crypto + flood path as a regular
-    -- DM while the receiver's try_handle_inbound suppresses display
-    -- on its side.
+    -- opts.meta = true (reactions, live location) and protocol = "ack"
+    -- (read receipts) send the text as an ezOS META request instead of a
+    -- TXT_MSG: no local bubble, no ACK retry.
     local meta = opts and opts.meta == true
 
     -- Create the local bubble FIRST and notify the UI so the chat
@@ -1168,13 +1460,7 @@ function dm.send(pub_key_hex, text, opts)
     -- reaction match paths both hash against `wire_ts` so the digest
     -- agrees across peers; the millis-based `timestamp` is kept for
     -- ordering / display / dedup.
-    local wire_ts = 0
-    if ez.system.get_time_unix then
-        wire_ts = ez.system.get_time_unix() or 0
-    elseif ez.system.get_time then
-        local t = ez.system.get_time()
-        wire_ts = (t and t.epoch) or 0
-    end
+    local wire_ts = ez.mesh.wire_time()
     local protocol = opts and opts.protocol or nil
     local msg = {
         sender_key  = ez.mesh.get_public_key_hex(),
@@ -1190,11 +1476,8 @@ function dm.send(pub_key_hex, text, opts)
         -- intent signal instead of guessing from the text.
         protocol    = protocol,
     }
-    -- Read-receipt acks (`opts.protocol == "ack"`) and reaction meta
-    -- carriers (`opts.meta == true`) both ride the same crypto / flood
-    -- path as a normal DM but produce no visible local bubble; skip
-    -- storage + bus post entirely so the sender's own conversation
-    -- isn't littered with one outgoing URL per inbound interaction.
+    -- Meta carriers produce no visible local bubble; skip storage + bus
+    -- post so the sender's conversation isn't littered with them.
     local stored
     if protocol == "ack" or meta then
         stored = msg
@@ -1215,13 +1498,30 @@ function dm.send(pub_key_hex, text, opts)
         -- POST_ADVERT_WAIT_MS for the airtime/rebroadcast math.
         if contacts_svc.is_contact(pub_key_hex)
                 and not contacts_svc.is_known_by(pub_key_hex) then
-            if ez.mesh.send_announce then
-                ez.mesh.send_announce()
+            if auto_advert() then
                 wait_ms(POST_ADVERT_WAIT_MS)
             end
         end
 
-        local sent, expected_ack, used_direct = transmit(pub_key_hex, text, 0, wire_ts)
+        -- Hidden carriers (reactions, read receipts, live location) go
+        -- out as an ezOS META request: MeshCore REQ is relayed like a DM
+        -- but never shown as a chat message by stock clients. Peers whose
+        -- capability probe found no ezOS are skipped (no airtime wasted);
+        -- unknown peers get the request plus a background probe.
+        if meta or protocol == "ack" then
+            local caps = require("services.peer_caps")
+            local support = caps.supports(pub_key_hex, "META")
+            if support == nil then caps.ensure(pub_key_hex) end
+            if support == false or #text > 170 then return end
+            local mesh_req = require("services.mesh_req")
+            local ok = mesh_req.request(pub_key_hex, mesh_req.TYPE.META, text)
+            if ok and opts and type(opts.on_success) == "function" then
+                pcall(opts.on_success)
+            end
+            return
+        end
+
+        local sent, expected_ack, used_direct, timeout_ms = transmit(pub_key_hex, text, 0, wire_ts)
         if not sent then
             if stored then
                 stored.status = "failed"
@@ -1243,11 +1543,6 @@ function dm.send(pub_key_hex, text, opts)
             pcall(opts.on_success)
         end
 
-        -- Meta sends (reactions) and ack carriers (read-receipts): no
-        -- bubble to update, no ACK retry queued. The radio took the
-        -- packet; that's all we report.
-        if meta or protocol == "ack" then return end
-
         local ack_setting = contacts_svc.is_ack_enabled(pub_key_hex)
         if ack_setting == false then
             stored.status = "sent"
@@ -1266,9 +1561,11 @@ function dm.send(pub_key_hex, text, opts)
                 msg_ref      = stored,
                 expected_ack = expected_ack,
                 used_direct  = used_direct,
+                timeout_ms   = timeout_ms,
                 wire_ts      = wire_ts,
             }
             remember_ack(stored, expected_ack)
+            arm_ack_sweep()
         end
     end)
 
@@ -1277,16 +1574,38 @@ function dm.send(pub_key_hex, text, opts)
     return true
 end
 
+--- Return the live message history array for the peer (empty when absent).
+--- @function get_history(pub_key_hex)
 function dm.get_history(pub_key_hex)
     pub_key_hex = norm_key(pub_key_hex)
     return conversations[pub_key_hex] or {}
 end
 
+--- Delete every saved conversation (RAM, flash and SD). Returns true
+--- when the empty store was written; false while history is locked.
+--- @function clear_all_history()
+function dm.clear_all_history()
+    if not history_store.is_loaded(STORE) then return false end
+    conversations = {}
+    unread = {}
+    local ok = history_store.clear(STORE)
+    ez.bus.post("dm/history_cleared", true)
+    return ok
+end
+
+--- True once the encrypted history was loaded (false while locked).
+--- @function history_loaded()
+function dm.history_loaded() return history_store.is_loaded(STORE) end
+
+--- Return the peer unread message count.
+--- @function get_unread(pub_key_hex)
 function dm.get_unread(pub_key_hex)
     pub_key_hex = norm_key(pub_key_hex)
     return unread[pub_key_hex] or 0
 end
 
+--- Delete one message at a one-based history index and schedule persistence. Returns nil, including when not found.
+--- @function delete_message(pub_key_hex, index)
 function dm.delete_message(pub_key_hex, index)
     pub_key_hex = norm_key(pub_key_hex)
     local h = conversations[pub_key_hex]
@@ -1329,9 +1648,10 @@ local function maybe_send_read_receipts(pub_key_hex)
         local pk = ez.crypto.hex_to_bytes(sender_pub_hex)
         if not pk or #pk ~= 32 then return nil end
         local ts = math.floor(timestamp or 0)
-        if ts < 0 then ts = ts + 0x100000000 end
-        local ts_bytes = string.char(ts & 0xFF, (ts >> 8) & 0xFF,
-                                     (ts >> 16) & 0xFF, (ts >> 24) & 0xFF)
+        -- Low 32 bits: `& 0xFFFFFFFF` is a no-op on the device's 32-bit
+        -- integers and masks on 64-bit host Lua (0x100000000 wraps to 0
+        -- on the device, so the old `ts + 0x100000000` did nothing).
+        local ts_bytes = string.pack("<I4", ts & 0xFFFFFFFF)
         local digest = ez.crypto.sha256(pk .. ts_bytes .. (text or ""))
         return digest and digest:sub(1, 4) or nil
     end
@@ -1365,6 +1685,8 @@ local function maybe_send_read_receipts(pub_key_hex)
     end
 end
 
+--- Clear the peer unread count and send enabled read receipts for eligible incoming messages.
+--- @function mark_read(pub_key_hex)
 function dm.mark_read(pub_key_hex)
     pub_key_hex = norm_key(pub_key_hex)
     if (unread[pub_key_hex] or 0) > 0 then
@@ -1379,6 +1701,8 @@ function dm.mark_read(pub_key_hex)
     maybe_send_read_receipts(pub_key_hex)
 end
 
+--- Return the sum of unread counts across conversations.
+--- @function get_total_unread()
 function dm.get_total_unread()
     local total = 0
     for _, count in pairs(unread) do
@@ -1387,19 +1711,21 @@ function dm.get_total_unread()
     return total
 end
 
--- Number of encrypted DMs we received but couldn't decrypt because the
--- sender was unknown at arrival time. These are not readable until an
--- ADVERT or contact add reveals the sender's pubkey, at which point they
--- auto-promote into the normal conversation store.
+--- Number of encrypted DMs we received but couldn't decrypt because the
+--- sender was unknown at arrival time. These are not readable until an
+--- ADVERT or contact add reveals the sender's pubkey, at which point they
+--- auto-promote into the normal conversation store.
+--- @function get_pending_count()
 function dm.get_pending_count()
     return pending.count
 end
 
--- Return-path diagnostics: a snapshot of every cached ROUTE_DIRECT
--- path. Each entry has the contact's pub_key_hex, their display name
--- (from the contact list, or the 8-char pubkey prefix if they aren't a
--- contact), the hop count, a human-readable hex-string view of the
--- path, and how long ago the path was learned in milliseconds.
+--- Return-path diagnostics: a snapshot of every cached ROUTE_DIRECT
+--- path. Each entry has the contact's pub_key_hex, their display name
+--- (from the contact list, or the 8-char pubkey prefix if they aren't a
+--- contact), the hop count, a human-readable hex-string view of the
+--- path, and how long ago the path was learned in milliseconds.
+--- @function get_return_paths()
 function dm.get_return_paths()
     local out = {}
     local now = ez.system.millis()
@@ -1421,21 +1747,25 @@ function dm.get_return_paths()
     return out
 end
 
--- Force-drop the cached return path for a peer — handy when testing or
--- when a user wants to manually force the next DM back to FLOOD.
+--- Force-drop the cached return path for a peer — handy when testing or
+--- when a user wants to manually force the next DM back to FLOOD.
+--- @function clear_return_path(pub_key_hex)
 function dm.clear_return_path(pub_key_hex)
     pub_key_hex = norm_key(pub_key_hex)
     return_paths[pub_key_hex] = nil
 end
 
--- Raw-bytes accessor for sibling services (custom_packets) that want
--- to route their own datagrams through the same cached path. Returns
--- the byte string for ez.mesh.build_packet's `path` argument plus the
--- per-hop hash size for its `path_hash_size` argument, or nil if no
--- path is cached.
-function dm.get_return_path_bytes(pub_key_hex)
+--- Raw-bytes accessor for sibling services (custom_packets) that want
+--- to route their own datagrams through the same cached path. Returns
+--- the byte string for ez.mesh.build_packet's `path` argument plus the
+--- per-hop hash size for its `path_hash_size` argument, or nil if no
+--- path is cached or moving mode says the cached path is too old or was
+--- learned too far away (the caller should flood instead). Pass
+--- `raw = true` to get the cached path regardless (display only).
+--- @function get_return_path_bytes(pub_key_hex, raw)
+function dm.get_return_path_bytes(pub_key_hex, raw)
     pub_key_hex = norm_key(pub_key_hex)
-    local rp = return_paths[pub_key_hex]
+    local rp = raw and return_paths[pub_key_hex] or usable_path(pub_key_hex)
     if not rp then return nil end
     return rp.bytes, rp.hash_size or 1
 end
@@ -1453,10 +1783,11 @@ dm._internal = {
     build_candidates = build_candidates,
 }
 
--- Group the pending buffer by src_hash for UI display. Returns a list of
--- { src_hash, count, latest_ms } sorted by most recent first. The src_hash
--- is a single byte — far from unique across the mesh, but it's the only
--- identifying info we have before decryption.
+--- Group the pending buffer by src_hash for UI display. Returns a list of
+--- { src_hash, count, latest_ms } sorted by most recent first. The src_hash
+--- is a single byte — far from unique across the mesh, but it's the only
+--- identifying info we have before decryption.
+--- @function get_pending_summary()
 function dm.get_pending_summary()
     local buckets = {}
     for _, p in pairs(pending.entries) do
@@ -1476,11 +1807,12 @@ function dm.get_pending_summary()
     return out
 end
 
--- Get list of conversations with last message info, sorted by recency.
--- Signal-test pingpong DMs (sharing kind "sigt") are protocol traffic;
--- they're skipped here so an active test doesn't yank the contact to
--- the top of the chat list every ping cycle or replace the real last
--- message with a "https://ezme.sh/#sigt/..." preview.
+--- Get list of conversations with last message info, sorted by recency.
+--- Signal-test pingpong DMs (sharing kind "sigt") are protocol traffic;
+--- they're skipped here so an active test doesn't yank the contact to
+--- the top of the chat list every ping cycle or replace the real last
+--- message with a "https://ezme.sh/#sigt/..." preview.
+--- @function get_conversations()
 function dm.get_conversations()
     local sharing = require("services.sharing")
     local result = {}
@@ -1505,6 +1837,48 @@ function dm.get_conversations()
     end
     table.sort(result, function(a, b) return a.last_time > b.last_time end)
     return result
+end
+
+
+--- @pref late_ack_days
+--- String days, default 7; acceptance window for late delivery receipts.
+
+--- @bus dm/history_loaded
+--- Encrypted DM history was loaded (at boot or after identity unlock).
+--- @payload Number of conversations
+
+--- @bus dm/history_cleared
+--- All DM history was deleted from Settings > Storage.
+--- @payload true
+
+--- @bus dm/pending
+--- Undecryptable inbox count changed.
+--- @payload {count}
+
+--- @bus dm/message
+--- Visible inbound or outbound message stored.
+--- @payload Message record: sender_key, sender_name, text, timestamp, is_self, status; wire_ts and transport metadata when available
+
+--- @bus dm/status
+--- Delivery or read status changed.
+--- @payload {pub_key_hex, status, attempt?}; other fields depend on transition
+
+--- @pref send_read_rcpt
+--- Global read-receipt opt-in, string 0/1, default 0. Independent of delivery ACK tracking.
+
+
+--- Write pending DM history now instead of after the save delay. Used
+--- before power off.
+--- @function flush_pending()
+function dm.flush_pending()
+    if save_timer then
+        ez.system.cancel_timer(save_timer)
+        save_timer = nil
+    end
+    if save_dirty then
+        save_dirty = false
+        do_save()
+    end
 end
 
 return dm

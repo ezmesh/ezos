@@ -13,7 +13,8 @@ import {
 import { fetchReleases, pickImages, isSigned, type Release } from "../github/releases";
 import { makeState, buildSeedValues, describeInputRoutes, type AppState, type Variant } from "./state";
 import { encodeNvsImage } from "../nvs/encoder";
-import { validateKeyMap } from "../nvs/schema";
+import { validateKeyMap, validateRegion } from "../nvs/schema";
+import { RADIO_PRESETS, presetPrefs } from "../nvs/radio_presets";
 import {
     Flasher,
     downloadBinary,
@@ -223,9 +224,23 @@ export class App {
         };
 
         bindText("#f-nodename", "nodename");
-        bindText("#f-callsign", "callsign");
-        bindSelect("#f-region", "radio_freq_mhz");
         bindSelect("#f-throttle", "tx_throttle_ms", true);
+        bindSelect("#f-bw", "radio_bw");
+        bindSelect("#f-sf", "radio_sf");
+        bindSelect("#f-cr", "radio_cr");
+        bindSelect("#f-pathhash", "path_hash");
+        this.root.querySelector<HTMLInputElement>("#f-scope")?.addEventListener("input", (e) => {
+            const input = e.target as HTMLInputElement;
+            const err = validateRegion(input.value.trim());
+            input.setCustomValidity(err ?? "");
+            if (!err) w.region = input.value.trim();
+        });
+        this.root.querySelector<HTMLSelectElement>("#f-preset")?.addEventListener("change", (e) => {
+            const p = RADIO_PRESETS.find((r) => r.id === (e.target as HTMLSelectElement).value);
+            if (!p) return; // "Custom" keeps the current values
+            Object.assign(w, presetPrefs(p));
+            this.render();
+        });
         bindText("#f-wifi-ssid", "wifi_ssid");
         bindText("#f-wifi-pass", "wifi_password");
         bindSelect("#f-tz", "tz_posix");
@@ -256,6 +271,9 @@ export class App {
         bindCheck("#f-sticky", "sticky_mods");
         bindCheck("#f-contrast", "hi_contrast");
         bindCheck("#f-focus", "focus_strong");
+        bindCheck("#f-guard", "input_guard");
+        bindCheck("#f-osk", "osk_on");
+        bindCheck("#f-detail", "focus_detail");
         bindSelect("#f-toast", "toast_secs", true);
         for (const id of ["#f-touch-off", "#f-tb-off", "#f-nav-keys", "#f-key-map", "#f-sticky"]) {
             this.root.querySelector(id)?.addEventListener("input", refreshA11y);

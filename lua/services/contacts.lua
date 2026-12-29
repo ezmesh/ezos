@@ -133,6 +133,8 @@ end
 -- Public API
 -- =========================================================================
 
+--- Load contacts and subscribe to signature-verified node discoveries for name updates. Called once at boot.
+--- @function init()
 function contacts.init()
     if initialized then return end
     initialized = true
@@ -156,6 +158,8 @@ function contacts.init()
     ez.log("[Contacts] Loaded " .. contacts.count() .. " contact(s)")
 end
 
+--- Add or update a contact by hexadecimal public key, name and optional notes. Maximum 64 contacts; return boolean success.
+--- @function add(pub_key_hex, name, notes)
 function contacts.add(pub_key_hex, name, notes)
     if not pub_key_hex or #pub_key_hex ~= 64 then return false end
     if contacts.count() >= MAX_CONTACTS and not store[pub_key_hex] then
@@ -175,6 +179,8 @@ function contacts.add(pub_key_hex, name, notes)
     return true
 end
 
+--- Remove the matching contact and persist the list; return boolean success.
+--- @function remove(pub_key_hex)
 function contacts.remove(pub_key_hex)
     if not store[pub_key_hex] then return false end
     store[pub_key_hex] = nil
@@ -183,6 +189,8 @@ function contacts.remove(pub_key_hex)
     return true
 end
 
+--- Update name/notes/ack_enabled fields on an existing contact and persist; return boolean success.
+--- @function update(pub_key_hex, fields)
 function contacts.update(pub_key_hex, fields)
     local c = store[pub_key_hex]
     if not c then return false end
@@ -194,6 +202,8 @@ function contacts.update(pub_key_hex, fields)
     return true
 end
 
+--- Persist whether outgoing DMs to this contact should wait/retry for delivery ACKs; return boolean success.
+--- @function set_ack_enabled(pub_key_hex, enabled)
 function contacts.set_ack_enabled(pub_key_hex, enabled)
     local c = store[pub_key_hex]
     if not c then return false end
@@ -203,17 +213,20 @@ function contacts.set_ack_enabled(pub_key_hex, enabled)
     return true
 end
 
+--- Return the delivery-ACK policy (nil when absent or unconfigured; false disables outgoing ACK retries).
+--- @function is_ack_enabled(pub_key_hex)
 function contacts.is_ack_enabled(pub_key_hex)
     local c = store[pub_key_hex]
     if not c then return nil end
     return c.ack_enabled
 end
 
--- Mark whether the peer has proven they hold our pubkey. `true` is set
--- when we get proof (ACK or decrypted DM); `false` is used to reset the
--- state when delivery seems to have failed, so the next dm.send will
--- re-send an ADVERT alongside the message. Returns true if the value
--- actually changed — used by callers to gate a persist-and-notify.
+--- Mark whether the peer has proven they hold our pubkey. `true` is set
+--- when we get proof (ACK or decrypted DM); `false` is used to reset the
+--- state when delivery seems to have failed, so the next dm.send will
+--- re-send an ADVERT alongside the message. Returns true if the value
+--- actually changed — used by callers to gate a persist-and-notify.
+--- @function set_known_by(pub_key_hex, known)
 function contacts.set_known_by(pub_key_hex, known)
     local c = store[pub_key_hex]
     if not c then return false end
@@ -225,20 +238,28 @@ function contacts.set_known_by(pub_key_hex, known)
     return true
 end
 
+--- Return whether the peer has demonstrated it knows our public key, or nil if not a contact.
+--- @function is_known_by(pub_key_hex)
 function contacts.is_known_by(pub_key_hex)
     local c = store[pub_key_hex]
     if not c then return nil end
     return c.known_by and true or false
 end
 
+--- Return the live contact record for pub_key_hex or nil.
+--- @function get(pub_key_hex)
 function contacts.get(pub_key_hex)
     return store[pub_key_hex]
 end
 
+--- Return whether pub_key_hex is in the saved contact list.
+--- @function is_contact(pub_key_hex)
 function contacts.is_contact(pub_key_hex)
     return store[pub_key_hex] ~= nil
 end
 
+--- Return an array of contacts whose public key starts with numeric path_hash.
+--- @function find_by_hash(path_hash)
 function contacts.find_by_hash(path_hash)
     local results = {}
     for _, c in pairs(store) do
@@ -249,6 +270,8 @@ function contacts.find_by_hash(path_hash)
     return results
 end
 
+--- Return contacts as an array sorted by name (Lua string ordering).
+--- @function get_all()
 function contacts.get_all()
     local list = {}
     for _, c in pairs(store) do
@@ -258,10 +281,26 @@ function contacts.get_all()
     return list
 end
 
+--- Return the number of saved contacts.
+--- @function count()
 function contacts.count()
     local n = 0
     for _ in pairs(store) do n = n + 1 end
     return n
 end
+
+
+--- @pref contacts_v2
+--- Active bank and chunk count; commit pointer for escaped contact records.
+
+--- @pref ct2_<bank><n>
+--- 3000-byte staged contact chunks; bank a/b and one-based chunk number.
+
+--- @pref contacts_v1
+--- Legacy read-only migration source; removed after successful v2 save.
+
+--- @bus contacts/changed
+--- A contact was added, removed, edited or renamed after verified discovery.
+--- @payload Public-key hex string
 
 return contacts

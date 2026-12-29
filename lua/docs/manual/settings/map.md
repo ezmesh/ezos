@@ -1,7 +1,7 @@
-# Settings -- Map
+# Settings -- Map settings
 
-Settings -- Map controls which peers the offline map screen draws
-on top of the tile data. The sub-screen lives at Settings -- Map.
+System -- Map settings controls which peers the offline map screen draws
+on top of the tile data. The sub-screen lives at System -- Map settings.
 
 Changes apply on back-out -- no service restart, no map reload.
 Each toggle persists to NVS, so picks survive reboots.

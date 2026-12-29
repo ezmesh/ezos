@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ezOS simulator</title>
+<meta name="description" content="Run ezOS, the T-Deck Plus mesh OS, in your browser.">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<style>
+  :root { --ink: #0b0f10; --s1: #121a19; --line: #22302d; --text: #c9d4d2; --muted: #8a9995; --accent: #7fe3c4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--ink); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+  header, main, footer { max-width: 1060px; margin: 0 auto; padding: 0 16px; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; padding-top: 16px; }
+  header h1 { font-size: 20px; margin: 0; }
+  header nav { display: flex; gap: 14px; margin-left: auto; }
+  a { color: var(--accent); }
+  #build { color: var(--muted); font-size: 13px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 20px; margin-top: 14px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .stage { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+  #screen { background: #000; border: 1px solid var(--line); border-radius: 6px; padding: 8px; line-height: 0; }
+  /* The canvas is the device's own pixel grid: scale by whole numbers
+     only, with no smoothing, so every pixel stays square. */
+  canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; outline: none; }
+  #progress { width: 320px; max-width: 100%; height: 6px; margin-top: 10px; accent-color: var(--accent); }
+  #status { margin: 6px 0; color: var(--accent); min-height: 1.5em; font-size: 14px; text-align: center; }
+  aside section, .panel { background: var(--s1); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
+  aside h2, .panel h2 { font-size: 14px; margin: 0 0 8px; color: var(--text); text-transform: uppercase; letter-spacing: .04em; }
+  aside p, aside li { color: var(--muted); font-size: 14px; }
+  aside ul { margin: 0; padding-left: 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  td { padding: 3px 0; vertical-align: top; color: var(--muted); }
+  td:first-child { white-space: nowrap; padding-right: 10px; color: var(--text); }
+  kbd { border: 1px solid #3a4a46; border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font: 12px ui-monospace, monospace; color: var(--text); }
+  button { background: #1b2725; color: var(--text); border: 1px solid #3a4a46; border-radius: 6px; padding: 7px 10px; font: inherit; font-size: 14px; cursor: pointer; touch-action: manipulation; }
+  button:hover { border-color: var(--accent); }
+  button[aria-pressed="true"] { background: var(--accent); color: var(--ink); border-color: var(--accent); }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; }
+  #keys { margin-top: 12px; width: 100%; max-width: 480px; }
+  #keys .row { justify-content: center; margin-bottom: 6px; }
+  #keys button { min-width: 48px; }
+  #type { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+  footer { color: var(--muted); font-size: 13px; padding-bottom: 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ezOS simulator</h1>
+  <span id="build">local build</span>
+  <nav><a href="/manual/">Manual</a><a href="/console/">Flash a T-Deck</a><a href="/">ezme.sh</a></nav>
+</header>
+<main>
+  <div class="stage">
+    <div id="screen"><canvas id="canvas" width="320" height="240" tabindex="0" aria-label="ezOS screen. Click to focus, then type." oncontextmenu="event.preventDefault()"></canvas></div>
+    <progress id="progress" max="1" value="0"></progress>
+    <div id="status" role="status">Loading...</div>
+    <div id="keys" aria-label="T-Deck keys">
+      <div class="row">
+        <button data-special="1" aria-label="Trackball up">&uarr;</button>
+      </div>
+      <div class="row">
+        <button data-special="3" aria-label="Trackball left">&larr;</button>
+        <button data-special="5">Enter</button>
+        <button data-special="4" aria-label="Trackball right">&rarr;</button>
+      </div>
+      <div class="row">
+        <button data-special="2" aria-label="Trackball down">&darr;</button>
+      </div>
+      <div class="row">
+        <button data-special="8">Back</button>
+        <button id="alt" aria-pressed="false">Alt</button>
+        <button id="shift" aria-pressed="false">Shift</button>
+        <button id="typebtn">Type...</button>
+        <button data-char=" ">Space</button>
+      </div>
+      <input id="type" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Text for the simulator">
+    </div>
+  </div>
+  <aside>
+    <section class="panel" id="demo">
+      <h2>Demo world</h2>
+      <div class="row">
+        <button id="pause" aria-pressed="false">Pause</button>
+        <button id="speed" aria-pressed="false">Speed x5</button>
+        <button id="busy" aria-pressed="false">Busy radio</button>
+        <button id="poke">Send me a message</button>
+      </div>
+    </section>
+    <section>
+      <h2>Keys</h2>
+      <table>
+        <tr><td>Letters, digits</td><td>type normally</td></tr>
+        <tr><td><kbd>Left Alt</kbd> + key</td><td>T-Deck <b>alt</b> (shortcuts, numbers)</td></tr>
+        <tr><td><kbd>Shift</kbd></td><td>shift</td></tr>
+        <tr><td><kbd>Backspace</kbd></td><td>Back (the back-arrow key)</td></tr>
+        <tr><td>Arrow keys</td><td>trackball</td></tr>
+        <tr><td><kbd>Enter</kbd></td><td>Enter / trackball click</td></tr>
+        <tr><td>Mouse</td><td>touch screen</td></tr>
+      </table>
+      <p>The device has no Ctrl, Esc or Tab. <kbd>Alt</kbd>+<kbd>M</kbd> opens a screen's actions menu. The <b>sym</b> layer is ordinary punctuation on your keyboard.</p>
+    </section>
+    <section>
+      <h2>What is simulated</h2>
+      <ul>
+        <li>The real firmware and Lua UI, compiled to WebAssembly.</li>
+        <li>No real radio: the 12 neighbours, the <b>#demo</b> channel, the demo contact Juniper and the overheard traffic are made up and stay in this page.</li>
+        <li>GPS walks a loop in Greenwich Park; the battery cycles; Wi-Fi shows a fictional network. HTTP, Bluetooth, audio and OTA are off.</li>
+        <li>The Map opens on a small bundled map of Greenwich (zoom 12-15). Map data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.</li>
+        <li>Each browser gets a fresh identity. Settings and files stay in this browser (IndexedDB); <a href="?reset=1">start over</a>.</li>
+      </ul>
+    </section>
+  </aside>
+</main>
+<footer>
+  <p>Read the <a href="/manual/">manual</a> for what each screen does. A phone works with the key strip, but a desktop keyboard is easier.</p>
+</footer>
+<script>
+  const params = new URLSearchParams(location.search);
+  const statusEl = document.getElementById('status');
+  const progressEl = document.getElementById('progress');
+  const canvas = document.getElementById('canvas');
+  const args = ['--fs-dir', '/sim/idb/fs', '--sd-dir', '/sim/sd', '--nvs', '/sim/idb/nvs.txt',
+                '--data', '/sim/tmp', '--zoom', '1'];
+  const size = /^(\d{2,4})x(\d{2,4})$/.exec(params.get('size') || '');
+  const W = size ? +size[1] : 320, H = size ? +size[2] : 240;
+  if (size) args.push('--size', W + 'x' + H);
+  if (params.get('nosd')) args.push('--no-sd');
+  if (params.get('demo') !== '0') args.push('--demo');
+
+  // Screens ?screen= may open, by short name. Only screens that work
+  // without hardware and cannot change anything outside the simulator.
+  const SCREENS = {
+    desktop: null,
+    menu: 'screens.menu',
+    calculator: 'screens.apps.calculator',
+    contacts: 'screens.chat.contacts',
+    messages: 'screens.chat.messages',
+    settings: 'screens.settings.display_settings',
+    radio: 'screens.settings.radio_settings',
+    clock: 'screens.tools.clock',
+    'radio-monitor': 'screens.tools.radio_monitor',
+    'packet-sniffer': 'screens.tools.packet_sniffer',
+    nearby: 'screens.tools.nearby',
+    help: 'screens.tools.help',
+    paint: 'screens.apps.paint',
+    snake: 'screens.games.snake',
+    tetris: 'screens.games.tetris',
+  };
+
+  // Largest whole-number scale that fits the column and the window.
+  function fit() {
+    const avail = Math.min(document.querySelector('.stage').clientWidth - 18, 4 * W);
+    const k = Math.max(1, Math.min(Math.floor(avail / W), Math.floor((innerHeight - 160) / H) || 1));
+    canvas.style.setProperty('width', (W * k) + 'px', 'important');
+    canvas.style.setProperty('height', (H * k) + 'px', 'important');
+  }
+  addEventListener('resize', fit);
+  fit();
+
+  fetch('build.json').then((r) => r.ok ? r.json() : null).then((b) => {
+    if (b && b.sha) document.getElementById('build').textContent =
+      'Build ' + b.sha.slice(0, 7) + (b.channel ? ' (' + b.channel + ')' : '') + (b.version ? ', v' + b.version : '');
+  }).catch(() => {});
+
+  function copyTree(FS, from, to) {
+    try { FS.mkdir(to); } catch (e) {}
+    for (const name of FS.readdir(from)) {
+      if (name === '.' || name === '..') continue;
+      const src = from + '/' + name, dst = to + '/' + name;
+      if (FS.isDir(FS.stat(src).mode)) copyTree(FS, src, dst);
+      else FS.writeFile(dst, FS.readFile(src));
+    }
+  }
+  function removeTree(FS, p) {
+    for (const n of FS.readdir(p)) {
+      if (n === '.' || n === '..') continue;
+      const c = p + '/' + n;
+      if (FS.isDir(FS.stat(c).mode)) removeTree(FS, c); else FS.unlink(c);
+    }
+    FS.rmdir(p);
+  }
+
+  let running = false;
+  function key(ch, special) {
+    if (!running) return;
+    const alt = document.getElementById('alt'), shift = document.getElementById('shift');
+    const a = alt.getAttribute('aria-pressed') === 'true', s = shift.getAttribute('aria-pressed') === 'true';
+    Module.ccall('sim_web_key', null, ['number', 'number', 'number', 'number'],
+                 [special ? 0 : ch.charCodeAt(0), special || 0, s ? 1 : 0, a ? 1 : 0]);
+    // Alt and Shift latch for one key, like the device's sticky modifiers.
+    alt.setAttribute('aria-pressed', 'false');
+    shift.setAttribute('aria-pressed', 'false');
+  }
+  function lua(code) {
+    return running && Module.ccall('sim_web_lua', 'number', ['string'], [code]) === 1;
+  }
+  function demo(cmd, arg) { if (running) Module.ccall('sim_web_demo', null, ['number', 'number'], [cmd, arg || 0]); }
+
+  for (const b of document.querySelectorAll('#keys [data-special], #keys [data-char]')) {
+    b.addEventListener('click', () => { key(b.dataset.char || '', +(b.dataset.special || 0)); });
+  }
+  for (const id of ['alt', 'shift']) {
+    const b = document.getElementById(id);
+    b.addEventListener('click', () => b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')));
+  }
+  const typeEl = document.getElementById('type');
+  document.getElementById('typebtn').addEventListener('click', () => typeEl.focus());
+  // Phone keyboards report text through input events, not key codes.
+  typeEl.addEventListener('beforeinput', (e) => {
+    if (e.inputType === 'deleteContentBackward') { key('', 8); e.preventDefault(); }
+    else if (e.inputType === 'insertLineBreak') { key('', 5); e.preventDefault(); }
+  });
+  typeEl.addEventListener('input', () => { for (const ch of typeEl.value) key(ch, 0); typeEl.value = ''; });
+  typeEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { key('', 5); e.preventDefault(); } });
+
+  function toggle(id, on, off) {
+    const b = document.getElementById(id);
+    b.addEventListener('click', () => {
+      const now = b.getAttribute('aria-pressed') !== 'true';
+      b.setAttribute('aria-pressed', String(now));
+      (now ? on : off)();
+    });
+  }
+  toggle('pause', () => demo(0), () => demo(1));
+  toggle('speed', () => demo(2, 5), () => demo(2, 1));
+  toggle('busy', () => demo(3, 1), () => demo(3, 0));
+  document.getElementById('poke').addEventListener('click', () => demo(4));
+  if (params.get('demo') === '0') document.getElementById('demo').hidden = true;
+
+  // Opens ?screen= once the UI loop has started (boot.lua sets main_loop).
+  function openScreen() {
+    const mod = SCREENS[params.get('screen')];
+    if (!mod) return;
+    const code = "assert(_G.main_loop, 'booting')\n" +
+      "local s = require('ezui.screen')\n" +
+      "local def = require('" + mod + "')\n" +
+      "s.push(s.create(def, def.initial_state and def.initial_state() or {}))";
+    let tries = 0;
+    const timer = setInterval(() => { if (lua(code) || ++tries > 40) clearInterval(timer); }, 500);
+  }
+
+  var Module = {
+    canvas: canvas,
+    noInitialRun: true,
+    print: (t) => console.log(t),
+    printErr: (t) => console.warn(t),
+    setStatus: (t) => {
+      const m = /\((\d+(?:\.\d+)?)\/(\d+)\)/.exec(t);
+      if (m) { progressEl.max = +m[2]; progressEl.value = +m[1]; }
+      if (t) statusEl.textContent = t.replace(/\(\d.*\)/, '').trim();
+    },
+    monitorRunDependencies: (left) => { if (!left) progressEl.value = progressEl.max; },
+    // Called by the simulator after it writes NVS: flush IndexedDB.
+    simSync: () => { Module.FS.syncfs(false, (err) => { if (err) console.warn('IDBFS sync', err); }); },
+    onRuntimeInitialized: () => {
+      const FS = Module.FS;
+      FS.mkdir('/sim/idb');
+      FS.mount(Module.IDBFS, {}, '/sim/idb');
+      FS.syncfs(true, (err) => {
+        if (err) console.warn('IDBFS load', err);
+        if (params.get('reset')) {
+          for (const n of FS.readdir('/sim/idb')) {
+            if (n !== '.' && n !== '..') {
+              const p = '/sim/idb/' + n;
+              if (FS.isDir(FS.stat(p).mode)) removeTree(FS, p); else FS.unlink(p);
+            }
+          }
+        }
+        let fresh = false;
+        try { FS.stat('/sim/idb/fs'); } catch (e) { fresh = true; }
+        if (fresh) {
+          copyTree(FS, '/sim/fs-seed', '/sim/idb/fs');
+          // Skip the first-run wizard so visitors land on the Desktop. The
+          // identity is still generated fresh on this first boot.
+          if (params.get('onboarding') !== '1') FS.writeFile('/sim/idb/nvs.txt', 'lua_storage onboarded 8 31\n');
+        }
+        progressEl.hidden = true;
+        statusEl.textContent = 'Running. ' + (fresh ? 'Fresh state.' : 'Restored saved state.') + ' Click the screen to type.';
+        canvas.focus();
+        running = true;
+        Module.callMain(args);
+        fit();
+        openScreen();
+      });
+      // /fs writes do not go through NVS; flush them every few seconds too.
+      setInterval(Module.simSync, 5000);
+      addEventListener('beforeunload', Module.simSync);
+    },
+  };
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

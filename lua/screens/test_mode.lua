@@ -15,6 +15,7 @@ local TestMode = {
     title           = "Test Mode",
     fullscreen      = true,
     granular_scroll = false,
+    no_restore      = true,
 }
 
 function TestMode.initial_state()

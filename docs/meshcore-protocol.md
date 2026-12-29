@@ -12,7 +12,7 @@ MeshCore is a LoRa-based mesh networking protocol designed for off-grid text com
 
 ### Header Format
 
-```
+```text
 [flags:1][path:variable][payload:variable]
 ```
 
@@ -43,7 +43,7 @@ MeshCore is a LoRa-based mesh networking protocol designed for off-grid text com
 
 For named channels, the 16-byte AES key is derived from the channel name:
 
-```
+```text
 key = SHA256(channel_name)[0:16]
 ```
 
@@ -56,7 +56,7 @@ key = SHA256(channel_name)[0:16]
 
 The `#Public` channel uses a well-known key shared across all MeshCore devices:
 
-```
+```text
 8b 33 87 e9 c5 cd ea 6a c9 e5 ed ba a1 15 cd 72
 ```
 
@@ -66,7 +66,7 @@ Base64: `izOH6cXN6mrJ5edbqhUNcg==`
 
 Each channel has a 1-byte hash used to quickly identify which channel a message belongs to:
 
-```
+```text
 channel_hash = SHA256(key)[0]
 ```
 
@@ -76,7 +76,7 @@ channel_hash = SHA256(key)[0]
 
 ### GRP_TXT Payload Format
 
-```
+```text
 [channel_hash:1][MAC:2][ciphertext:variable]
 ```
 
@@ -92,7 +92,7 @@ channel_hash = SHA256(key)[0]
 
 ### Decrypted Payload Format
 
-```
+```text
 [timestamp:4][flags:1][sender_name: message\0]
 ```
 
@@ -102,7 +102,7 @@ channel_hash = SHA256(key)[0]
 - `message`: Null-terminated string
 
 **Example decrypted payload:**
-```
+```text
 AB CD EF 12 00 N o d e - 1 2 3 4 : H e l l o \0
 [timestamp ] [f] [sender_name ]   [message     ]
 ```
@@ -115,7 +115,7 @@ AB CD EF 12 00 N o d e - 1 2 3 4 : H e l l o \0
 
 Each node has a 1-byte path hash used in packet paths for loop detection:
 
-```
+```text
 path_hash = first byte of node identifier
 ```
 
@@ -211,7 +211,7 @@ To avoid collisions, nodes wait a random delay before rebroadcasting:
 
 ### Example GRP_TXT Packet (Encrypted)
 
-```
+```text
 RX 57 bytes, RSSI:-104
 Raw: 15 66 6B 18 FB A8 BE D8 EE C1 6B AF 78 CE 0A ...
 
@@ -229,7 +229,7 @@ Parsed:
 
 ### Example Decrypted Message
 
-```
+```text
 Channel: #test
 Sender hash: 0x66
 Decrypted: "Node-1234: Hello everyone"

@@ -14,12 +14,20 @@ import os
 import re
 import sys
 import subprocess
+import zlib
 
 from pathlib import Path
 
-# Size limits for warnings
-SIZE_WARNING_THRESHOLD = 800 * 1024  # 800KB
-SIZE_ERROR_THRESHOLD = 1024 * 1024   # 1MB
+# Budget for everything this script embeds (Lua bytecode + markdown docs),
+# applied to the deflated bytes that actually land in flash. It is a soft
+# guard against runaway growth, not a hardware limit: the hard bound is the
+# 4 MB app slot, enforced by the PlatformIO size check and the size gate in
+# pr-build.yml (tools/size/size_report.py, which also reports per-folder
+# deltas). The inflated bytes are loaded into PSRAM one module at a time,
+# so the total does not matter for RAM. Keep LUA_LIMIT_* in
+# tools/size/size_report.py in step.
+SIZE_WARNING_THRESHOLD = 700 * 1024
+SIZE_ERROR_THRESHOLD = 768 * 1024
 
 # Lua source directory (relative to project root)
 LUA_SOURCE_DIR = "lua"
@@ -142,6 +150,34 @@ def strip_lua_source(source: str) -> str:
 # Bytecode compilation
 # ---------------------------------------------------------------------------
 
+def _luac_is_32bit(luac: str) -> bool:
+    """True when luac emits bytecode for 4-byte lua_Integer/lua_Number.
+
+    The firmware VM is built with LUA_32BITS; a stock 64-bit luac 5.4
+    also reports "5.4" but its chunks fail to load on the device. The
+    Lua 5.4 chunk header stores Instruction, lua_Integer and lua_Number
+    sizes at byte offsets 12, 13 and 14.
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, 'probe.lua')
+        out = os.path.join(tmp, 'probe.luac')
+        with open(src, 'w') as f:
+            f.write('return 1\n')
+        try:
+            subprocess.run([luac, '-s', '-o', out, src], check=True,
+                           capture_output=True, timeout=5)
+            with open(out, 'rb') as f:
+                header = f.read(15)
+        except (subprocess.SubprocessError, OSError):
+            return False
+    if len(header) < 15 or header[13] != 4 or header[14] != 4:
+        print(f"*** {luac} is not a LUA_32BITS build "
+              f"(lua_Integer {header[13] if len(header) > 13 else '?'} bytes)")
+        return False
+    return True
+
+
 def find_luac(project_root: Path) -> str:
     """Find the Lua 5.4 bytecode compiler (32-bit, matching ESP32 config).
 
@@ -160,7 +196,7 @@ def find_luac(project_root: Path) -> str:
     if local_luac.exists() and os.access(str(local_luac), os.X_OK):
         try:
             out = subprocess.run([str(local_luac), '-v'], capture_output=True, text=True, timeout=5)
-            if '5.4' in (out.stdout + out.stderr):
+            if '5.4' in (out.stdout + out.stderr) and _luac_is_32bit(str(local_luac)):
                 return str(local_luac)
         except (subprocess.TimeoutExpired, OSError):
             pass
@@ -178,31 +214,33 @@ def find_luac(project_root: Path) -> str:
     sys.exit(1)
 
 
+class EmbedError(Exception):
+    """A Lua script could not be compiled or embedded."""
+
+
 def compile_to_bytecode(luac_path: str, source: str, chunk_name: str) -> bytes:
-    """Compile Lua source to bytecode using luac. Returns bytecode or None."""
+    """Compile Lua source to bytecode with luac.
+
+    Raises EmbedError when luac fails, times out or cannot be started, so a
+    syntax error stops the build instead of being reported and skipped.
+    """
     import tempfile
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.lua', delete=False) as src_f:
+        src_f.write(source)
+        src_path = src_f.name
+    out_path = src_path + '.out'
     try:
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.lua', delete=False) as src_f:
-            src_f.write(source)
-            src_path = src_f.name
-
-        out_path = src_path + '.out'
-        result = subprocess.run(
-            [luac_path, '-s', '-o', out_path, src_path],
-            capture_output=True, text=True, timeout=10
-        )
-
-        if result.returncode == 0 and os.path.exists(out_path):
-            bytecode = Path(out_path).read_bytes()
-            return bytecode
-        else:
-            err = result.stderr.strip()
-            if err:
-                print(f"    luac warning for {chunk_name}: {err}")
-            return None
-    except (subprocess.TimeoutExpired, OSError) as e:
-        print(f"    luac error for {chunk_name}: {e}")
-        return None
+        try:
+            result = subprocess.run(
+                [luac_path, '-s', '-o', out_path, src_path],
+                capture_output=True, text=True, timeout=10
+            )
+        except (subprocess.TimeoutExpired, OSError) as e:
+            raise EmbedError(f"luac failed for {chunk_name}: {e}") from e
+        if result.returncode != 0 or not os.path.exists(out_path):
+            err = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
+            raise EmbedError(f"luac failed for {chunk_name}: {err}")
+        return Path(out_path).read_bytes()
     finally:
         for p in [src_path, out_path]:
             try:
@@ -224,6 +262,114 @@ def escape_bytes_for_c(data: bytes) -> str:
         chunk = data[i:i+16]
         parts.append(','.join(f'0x{b:02x}' for b in chunk))
     return ','.join(parts)
+
+
+def deflate_raw(data: bytes, zdict: bytes = None) -> bytes:
+    """Raw deflate (no zlib header), level 9, as inflated by src/util/ez_inflate.
+
+    With `zdict`, the stream is compressed as if `zdict` came right before
+    the data, so back-references can point into it. The decoder has to
+    place the same dictionary bytes in front of its output buffer
+    (ez_inflate::inflate_alloc_dict).
+    """
+    if zdict:
+        c = zlib.compressobj(9, zlib.DEFLATED, -15, 9, zdict=zdict)
+    else:
+        c = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
+    return c.compress(data) + c.flush()
+
+
+# ---------------------------------------------------------------------------
+# Shared deflate dictionary (issue #390)
+# ---------------------------------------------------------------------------
+
+# Deflate back-references reach at most 32 KB back, so a larger
+# dictionary could not be used.
+DICT_SIZE = 32 * 1024
+# Segment length and d-mer length for train_dictionary(). 128/8 gave the
+# smallest total on the tree at the time (k=32..256 were all within 3 KB).
+DICT_SEGMENT = 128
+DICT_DMER = 8
+# Set EZ_LUA_DICT=0 in the environment to embed plain per-module streams
+# (no dictionary), e.g. to bisect a load failure. The runtime handles both.
+USE_DICT = os.environ.get("EZ_LUA_DICT", "1") != "0"
+
+
+def train_dictionary(samples: list, dict_size: int = DICT_SIZE,
+                     k: int = DICT_SEGMENT, d: int = DICT_DMER) -> bytes:
+    """Pick a shared deflate dictionary from `samples` (a simplified COVER).
+
+    Every d-byte substring (d-mer) is weighted by the number of modules it
+    appears in, minus one, so bytes unique to one module count for
+    nothing. The concatenated samples are cut into dict_size / k epochs;
+    from each epoch the k-byte segment whose distinct d-mers have the
+    highest total weight is taken, and the d-mers it covers drop to weight
+    0 so later segments do not repeat them. Segments are ordered by score,
+    best last: deflate codes short distances more cheaply, and the end of
+    the dictionary sits right in front of the module being inflated.
+
+    Deterministic for the same input, so rebuilds are reproducible.
+    """
+    weight = {}
+    for s in samples:
+        for m in {s[i:i + d] for i in range(len(s) - d + 1)}:
+            weight[m] = weight.get(m, 0) + 1
+    for m in weight:
+        weight[m] -= 1
+
+    data = b"".join(samples)
+    n = len(data)
+    epoch = max(k, n // max(1, dict_size // k))
+    segs = []
+    for start in range(0, max(0, n - k), epoch):
+        end = min(n, start + epoch)
+        best, best_pos = 0, -1
+        window = {}
+        score = 0
+        for i in range(start, end - d + 1):
+            m = data[i:i + d]
+            c = window.get(m, 0)
+            if c == 0:
+                score += weight.get(m, 0)
+            window[m] = c + 1
+            j = i - (k - d + 1)
+            if j >= start:
+                o = data[j:j + d]
+                window[o] -= 1
+                if window[o] == 0:
+                    score -= weight.get(o, 0)
+            if j >= start - 1 and score > best:
+                best, best_pos = score, i - (k - d)
+        if best_pos >= 0:
+            seg = data[best_pos:best_pos + k]
+            for t in range(k - d + 1):
+                weight[seg[t:t + d]] = 0
+            segs.append((best, seg))
+    segs.sort(key=lambda x: x[0])
+    return b"".join(seg for _, seg in segs)[-dict_size:]
+
+
+# C++ shared by both generated files: look an entry up by path and inflate it.
+LOOKUP_TEMPLATE = """
+static long find_{kind}(const char* path) {{
+    if (!path) return -1;
+    for (size_t i = 0; i < {count}; i++) {{
+        if (strcmp({table}[i].path, path) == 0) return (long)i;
+    }}
+    return -1;
+}}
+
+bool has_{kind}(const char* path) {{ return find_{kind}(path) >= 0; }}
+
+char* load_{kind}(const char* path, size_t* out_size) {{
+    long i = find_{kind}(path);
+    if (out_size) *out_size = 0;
+    if (i < 0) return nullptr;
+    char* buf = {inflate};
+    if (buf && out_size) *out_size = {table}[i].size;
+    return buf;
+}}
+"""
 
 
 def generate_var_name(path: str) -> str:
@@ -275,78 +421,83 @@ def find_doc_files(project_root: Path) -> list:
     return docs
 
 
-def generate_embedded_scripts_cpp(script_data: list, output_path: Path) -> int:
-    """Generate the C++ file with embedded scripts. Returns total embedded size."""
+def generate_embedded_scripts_cpp(script_data: list, output_path: Path) -> tuple:
+    """Generate the C++ file with deflated scripts.
+
+    Returns (inflated_total, deflated_total, dict_csize) in bytes;
+    deflated_total includes the deflated dictionary.
+    """
     total_size = 0
+    total_csize = 0
+    zdict = train_dictionary([b for _, b in script_data]) if USE_DICT else b""
+    dict_packed = deflate_raw(zdict) if zdict else b""
 
     lines = [
         "// AUTO-GENERATED FILE - DO NOT EDIT",
         "// Generated by scripts/embed_lua_scripts.py",
         "//",
-        f"// Total embedded Lua scripts: {len(script_data)}",
+        "",
         "",
         '#include "embedded_lua_scripts.h"',
+        '#include "../util/ez_inflate.h"',
+        '#include <cstdint>',
         '#include <cstring>',
         "",
         "namespace embedded_lua {",
         "",
     ]
 
+    # Shared dictionary, stored deflated. ez_inflate keeps one inflated
+    # copy in PSRAM after the first dictionary-coded load.
+    lines.append(f"// Shared deflate dictionary: {len(zdict)} bytes, {len(dict_packed)} deflated")
+    if zdict:
+        lines.append(f"static const uint8_t lua_dict[] = {{{escape_bytes_for_c(dict_packed)}}};")
+    else:
+        lines.append("static const uint8_t lua_dict[] = {0};")
+    lines.append(f"static const ez_inflate::Dictionary dict = {{lua_dict, {len(dict_packed)}, {len(zdict)}}};")
+    lines.append("")
+    total_csize += len(dict_packed)
+
     entries = []
     for virtual_path, content in script_data:
         var_name = generate_var_name(virtual_path)
+        packed = deflate_raw(content, zdict)
         total_size += len(content)
-        lines.append(f"// {virtual_path} ({len(content)} bytes)")
-        byte_data = escape_bytes_for_c(content)
-        lines.append(f'static const char {var_name}[] = {{{byte_data}}};')
+        total_csize += len(packed)
+        lines.append(f"// {virtual_path} ({len(content)} bytes, {len(packed)} deflated)")
+        lines.append(f'static const uint8_t {var_name}[] = {{{escape_bytes_for_c(packed)}}};')
         lines.append("")
-        entries.append((virtual_path, var_name, len(content)))
+        entries.append((virtual_path, var_name, len(packed), len(content), 1 if zdict else 0))
 
-    # Update header comment with total size
-    lines[3] = f"// Total embedded size: {total_size:,} bytes ({total_size/1024:.1f} KB)"
+    lines[3] = f"// Embedded scripts: {len(script_data)}, {total_size:,} bytes inflated"
+    lines[4] = f"// Deflated (in flash): {total_csize:,} bytes ({total_csize/1024:.1f} KB)"
 
-    lines.append("// Lookup table")
     lines.append("static const struct {")
     lines.append("    const char* path;")
-    lines.append("    const char* content;")
-    lines.append("    size_t size;")
+    lines.append("    const uint8_t* data;")
+    lines.append("    size_t csize;  // deflated bytes in flash")
+    lines.append("    size_t size;   // inflated bytecode size")
+    lines.append("    uint8_t dict;  // format: 1 = coded against `dict`, 0 = plain stream")
     lines.append("} scripts[] = {")
-
-    for virtual_path, var_name, size in entries:
-        lines.append(f'    {{"{virtual_path}", {var_name}, {size}}},')
-
+    for virtual_path, var_name, csize, size, has_dict in entries:
+        lines.append(f'    {{"{virtual_path}", {var_name}, {csize}, {size}, {has_dict}}},')
     lines.append("};")
-    lines.append("")
     lines.append(f"static const size_t script_count = {len(entries)};")
-    lines.append("")
-
+    lines.append(LOOKUP_TEMPLATE.format(
+        kind="script", table="scripts", count="script_count",
+        inflate="scripts[i].dict\n"
+                "        ? ez_inflate::inflate_alloc_dict(scripts[i].data, scripts[i].csize, scripts[i].size, dict)\n"
+                "        : ez_inflate::inflate_alloc(scripts[i].data, scripts[i].csize, scripts[i].size)"))
     lines.extend([
-        "const char* get_script(const char* path, size_t* out_size) {",
-        "    for (size_t i = 0; i < script_count; i++) {",
-        "        if (strcmp(scripts[i].path, path) == 0) {",
-        "            if (out_size) *out_size = scripts[i].size;",
-        "            return scripts[i].content;",
-        "        }",
-        "    }",
-        "    return nullptr;",
-        "}",
-        "",
-        "size_t get_script_count() {",
-        f"    return {len(entries)};",
-        "}",
-        "",
-        "size_t get_total_size() {",
-        f"    return {total_size};",
-        "}",
+        "size_t get_script_count() { return script_count; }",
+        f"size_t get_total_size() {{ return {total_size}; }}",
         "",
         "const char* get_script_path(size_t index) {",
-        "    if (index >= script_count) return nullptr;",
-        "    return scripts[index].path;",
+        "    return index < script_count ? scripts[index].path : nullptr;",
         "}",
         "",
         "size_t get_script_size(size_t index) {",
-        "    if (index >= script_count) return 0;",
-        "    return scripts[index].size;",
+        "    return index < script_count ? scripts[index].size : 0;",
         "}",
         "",
         "} // namespace embedded_lua",
@@ -354,7 +505,7 @@ def generate_embedded_scripts_cpp(script_data: list, output_path: Path) -> int:
     ])
 
     output_path.write_text('\n'.join(lines))
-    return total_size
+    return total_size, total_csize, len(dict_packed)
 
 
 def generate_header(output_path: Path):
@@ -369,20 +520,24 @@ def generate_header(output_path: Path):
         "",
         "namespace embedded_lua {",
         "",
-        f"// Get embedded script content by path (e.g., \"{VIRTUAL_PREFIX}/boot.lua\")",
-        "// Returns nullptr if not found, sets out_size if provided",
-        "const char* get_script(const char* path, size_t* out_size = nullptr);",
+        f"// Inflate an embedded script by path (e.g. \"{VIRTUAL_PREFIX}boot.lua\") into a",
+        "// new NUL-terminated PSRAM buffer the caller releases with free().",
+        "// Returns nullptr if not found or out of memory.",
+        "char* load_script(const char* path, size_t* out_size = nullptr);",
+        "",
+        "// True if an embedded script exists at path (no inflate).",
+        "bool has_script(const char* path);",
         "",
         "// Get total number of embedded scripts",
         "size_t get_script_count();",
         "",
-        "// Get total size of all embedded scripts in bytes",
+        "// Total inflated size of all embedded scripts in bytes",
         "size_t get_total_size();",
         "",
         "// Get script path by index (0 to get_script_count()-1)",
         "const char* get_script_path(size_t index);",
         "",
-        "// Get script size by index",
+        "// Inflated script size by index",
         "size_t get_script_size(size_t index);",
         "",
         "} // namespace embedded_lua",
@@ -404,8 +559,11 @@ def generate_docs_header(output_path: Path):
         "namespace embedded_docs {",
         "",
         f"// Get embedded doc content by path (e.g., \"{DOC_VIRTUAL_PREFIX}manual/getting-started.md\")",
-        "// Returns nullptr if not found, sets out_size if provided.",
-        "const char* get_doc(const char* path, size_t* out_size = nullptr);",
+        "// Inflated into a new NUL-terminated PSRAM buffer; release with free().",
+        "// Returns nullptr if not found or out of memory.",
+        "char* load_doc(const char* path, size_t* out_size = nullptr);",
+        "",
+        "bool has_doc(const char* path);",
         "",
         "// Get total number of embedded docs",
         "size_t get_doc_count();",
@@ -413,7 +571,7 @@ def generate_docs_header(output_path: Path):
         "// Get doc path by index (0..get_doc_count()-1)",
         "const char* get_doc_path(size_t index);",
         "",
-        "// Get doc size by index",
+        "// Inflated doc size by index",
         "size_t get_doc_size(size_t index);",
         "",
         "} // namespace embedded_docs",
@@ -422,17 +580,20 @@ def generate_docs_header(output_path: Path):
     output_path.write_text('\n'.join(lines))
 
 
-def generate_embedded_docs_cpp(doc_data: list, output_path: Path) -> int:
-    """Generate the embedded_docs.cpp file. Returns total embedded size."""
+def generate_embedded_docs_cpp(doc_data: list, output_path: Path) -> tuple:
+    """Generate embedded_docs.cpp. Returns (inflated_total, deflated_total)."""
     total_size = 0
+    total_csize = 0
 
     lines = [
         "// AUTO-GENERATED FILE - DO NOT EDIT",
         "// Generated by scripts/embed_lua_scripts.py",
         "//",
-        f"// Total embedded docs: {len(doc_data)}",
+        "",
         "",
         '#include "embedded_docs.h"',
+        '#include "../util/ez_inflate.h"',
+        '#include <cstdint>',
         '#include <cstring>',
         "",
         "namespace embedded_docs {",
@@ -443,46 +604,39 @@ def generate_embedded_docs_cpp(doc_data: list, output_path: Path) -> int:
     for virtual_path, content in doc_data:
         var_name = "doc_" + ''.join(
             c if c.isalnum() else '_' for c in virtual_path.lstrip(DOC_VIRTUAL_PREFIX))
+        packed = deflate_raw(content)
         total_size += len(content)
-        lines.append(f"// {virtual_path} ({len(content)} bytes)")
-        lines.append(f'static const char {var_name}[] = {{{escape_bytes_for_c(content)}}};')
+        total_csize += len(packed)
+        lines.append(f"// {virtual_path} ({len(content)} bytes, {len(packed)} deflated)")
+        lines.append(f'static const uint8_t {var_name}[] = {{{escape_bytes_for_c(packed)}}};')
         lines.append("")
-        entries.append((virtual_path, var_name, len(content)))
+        entries.append((virtual_path, var_name, len(packed), len(content)))
 
-    lines[3] = f"// Total embedded doc size: {total_size:,} bytes ({total_size/1024:.1f} KB)"
+    lines[3] = f"// Embedded docs: {len(doc_data)}, {total_size:,} bytes inflated"
+    lines[4] = f"// Deflated (in flash): {total_csize:,} bytes ({total_csize/1024:.1f} KB)"
 
     lines.append("static const struct {")
     lines.append("    const char* path;")
-    lines.append("    const char* content;")
+    lines.append("    const uint8_t* data;")
+    lines.append("    size_t csize;")
     lines.append("    size_t size;")
     lines.append("} docs[] = {")
-    for virtual_path, var_name, size in entries:
-        lines.append(f'    {{"{virtual_path}", {var_name}, {size}}},')
+    for virtual_path, var_name, csize, size in entries:
+        lines.append(f'    {{"{virtual_path}", {var_name}, {csize}, {size}}},')
     lines.append("};")
-    lines.append("")
     lines.append(f"static const size_t doc_count_v = {len(entries)};")
-    lines.append("")
+    lines.append(LOOKUP_TEMPLATE.format(
+        kind="doc", table="docs", count="doc_count_v",
+        inflate="ez_inflate::inflate_alloc(docs[i].data, docs[i].csize, docs[i].size)"))
     lines.extend([
-        "const char* get_doc(const char* path, size_t* out_size) {",
-        "    for (size_t i = 0; i < doc_count_v; i++) {",
-        "        if (strcmp(docs[i].path, path) == 0) {",
-        "            if (out_size) *out_size = docs[i].size;",
-        "            return docs[i].content;",
-        "        }",
-        "    }",
-        "    return nullptr;",
-        "}",
-        "",
         "size_t get_doc_count() { return doc_count_v; }",
         "",
         "const char* get_doc_path(size_t index) {",
-        "    if (index >= doc_count_v) return nullptr;",
-        "    return docs[index].path;",
+        "    return index < doc_count_v ? docs[index].path : nullptr;",
         "}",
         "",
         "size_t get_doc_size(size_t index) {",
-        "    if (index >= doc_count_v) return 0;",
-        "    return docs[index].size;",
+        "    return index < doc_count_v ? docs[index].size : 0;",
         "}",
         "",
         "} // namespace embedded_docs",
@@ -490,7 +644,7 @@ def generate_embedded_docs_cpp(doc_data: list, output_path: Path) -> int:
     ])
 
     output_path.write_text('\n'.join(lines))
-    return total_size
+    return total_size, total_csize
 
 
 def embed_doc_files(project_root: Path) -> int:
@@ -508,7 +662,8 @@ def embed_doc_files(project_root: Path) -> int:
             "// No embedded docs found\n"
             '#include "embedded_docs.h"\n'
             "namespace embedded_docs {\n"
-            "const char* get_doc(const char*, size_t*) { return nullptr; }\n"
+            "char* load_doc(const char*, size_t* n) { if (n) *n = 0; return nullptr; }\n"
+            "bool has_doc(const char*) { return false; }\n"
             "size_t get_doc_count() { return 0; }\n"
             "const char* get_doc_path(size_t) { return nullptr; }\n"
             "size_t get_doc_size(size_t) { return 0; }\n"
@@ -525,20 +680,54 @@ def embed_doc_files(project_root: Path) -> int:
         doc_data.append((virtual_path, raw))
 
     generate_docs_header(output_h)
-    total_size = generate_embedded_docs_cpp(doc_data, output_cpp)
+    _, total_csize = generate_embedded_docs_cpp(doc_data, output_cpp)
     print(f"  Doc raw size: {raw_size:,} bytes ({raw_size/1024:.1f} KB)")
-    print(f"  Doc embedded size: {total_size:,} bytes ({total_size/1024:.1f} KB)")
-    return 0
+    print(f"  Doc embedded size (deflated): {total_csize:,} bytes ({total_csize/1024:.1f} KB)")
+    return total_csize
+
+
+def generated_outputs(project_root: Path) -> list:
+    """Generated C++ sources the firmware build compiles."""
+    lua_dir = project_root / "src" / "lua"
+    return [lua_dir / "embedded_lua_scripts.cpp", lua_dir / "embedded_docs.cpp"]
 
 
 def embed_lua_scripts(project_root: Path) -> int:
-    """Main embedding function. Returns 0 on success, 1 on error."""
+    """Embed lua/ into the firmware sources. Returns 0 on success, 1 on error.
+
+    On any failure (luac error, budget overrun, exception) the generated
+    .cpp files are deleted before returning or re-raising. A build that
+    ignored the failure would then stop at a missing source instead of
+    quietly linking the Lua from the previous successful run.
+    """
+    try:
+        result = _embed_lua_scripts(project_root)
+    except BaseException as e:
+        _remove_outputs(project_root)
+        if isinstance(e, EmbedError):
+            print(f"\n*** ERROR: {e} ***")
+            return 1
+        raise
+    if result != 0:
+        _remove_outputs(project_root)
+    return result
+
+
+def _remove_outputs(project_root: Path):
+    for path in generated_outputs(project_root):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _embed_lua_scripts(project_root: Path) -> int:
     src_dir = project_root / "src"
     output_cpp = src_dir / "lua" / "embedded_lua_scripts.cpp"
     output_h = src_dir / "lua" / "embedded_lua_scripts.h"
 
     # Embed docs first so a doc-only edit still surfaces in the build output.
-    embed_doc_files(project_root)
+    docs_size = embed_doc_files(project_root)
 
     scripts = find_lua_scripts(project_root)
 
@@ -550,7 +739,8 @@ def embed_lua_scripts(project_root: Path) -> int:
             "// No Lua scripts found\n"
             '#include "embedded_lua_scripts.h"\n'
             "namespace embedded_lua {\n"
-            "const char* get_script(const char*, size_t*) { return nullptr; }\n"
+            "char* load_script(const char*, size_t* n) { if (n) *n = 0; return nullptr; }\n"
+            "bool has_script(const char*) { return false; }\n"
             "size_t get_script_count() { return 0; }\n"
             "size_t get_total_size() { return 0; }\n"
             "const char* get_script_path(size_t) { return nullptr; }\n"
@@ -577,19 +767,20 @@ def embed_lua_scripts(project_root: Path) -> int:
 
         # Compile to bytecode
         bytecode = compile_to_bytecode(luac, stripped, virtual_path)
-        if bytecode is None:
-            print(f"\n*** ERROR: Bytecode compilation failed for {virtual_path} ***")
-            return 1
-
         script_data.append((virtual_path, bytecode))
 
     generate_header(output_h)
-    total_size = generate_embedded_scripts_cpp(script_data, output_cpp)
+    bytecode_size, total_size, dict_csize = generate_embedded_scripts_cpp(script_data, output_cpp)
+    plain_size = sum(len(deflate_raw(b)) for _, b in script_data)
 
     pct_saved = ((source_size - total_size) / source_size * 100) if source_size > 0 else 0
     print(f"  Source size: {source_size:,} bytes ({source_size/1024:.1f} KB)")
-    print(f"  Embedded size: {total_size:,} bytes ({total_size/1024:.1f} KB)")
-    print(f"  Saved: {source_size - total_size:,} bytes ({pct_saved:.0f}%)")
+    print(f"  Bytecode size: {bytecode_size:,} bytes ({bytecode_size/1024:.1f} KB)")
+    print(f"  Embedded size (deflated): {total_size:,} bytes ({total_size/1024:.1f} KB)")
+    if dict_csize:
+        print(f"    incl. shared dictionary {dict_csize/1024:.1f} KB; plain per-module "
+              f"streams would be {plain_size/1024:.1f} KB (saves {(plain_size - total_size)/1024:.1f} KB)")
+    print(f"  Saved vs source: {source_size - total_size:,} bytes ({pct_saved:.0f}%)")
     print(f"  Output: {output_cpp}")
 
     # Largest modules by embedded bytecode size, to decide which apps
@@ -599,45 +790,35 @@ def embed_lua_scripts(project_root: Path) -> int:
     for virtual_path, bytecode in largest:
         print(f"    {len(bytecode)/1024:7.1f} KB  {virtual_path}")
 
-    # Size warnings
-    if total_size > SIZE_ERROR_THRESHOLD:
-        print(f"\n*** ERROR: Embedded scripts exceed {SIZE_ERROR_THRESHOLD/1024:.0f}KB limit! ***")
-        print(f"    Current size: {total_size/1024:.1f}KB")
+    # Budget: Lua and docs together.
+    embedded = total_size + docs_size
+    print(f"  Embedded total (Lua {total_size/1024:.1f} KB + docs {docs_size/1024:.1f} KB): "
+          f"{embedded/1024:.1f} KB of the {SIZE_ERROR_THRESHOLD/1024:.0f} KB budget")
+    if embedded > SIZE_ERROR_THRESHOLD:
+        print(f"\n*** ERROR: Embedded Lua + docs exceed the {SIZE_ERROR_THRESHOLD/1024:.0f}KB budget! ***")
+        print(f"    Current size: {embedded/1024:.1f}KB")
         return 1
-    elif total_size > SIZE_WARNING_THRESHOLD:
-        pct = (total_size / SIZE_ERROR_THRESHOLD) * 100
-        print(f"\n*** WARNING: Embedded scripts at {pct:.0f}% of {SIZE_ERROR_THRESHOLD/1024:.0f}KB limit ***")
-        print(f"    Current size: {total_size/1024:.1f}KB")
-        print(f"    Remaining: {(SIZE_ERROR_THRESHOLD - total_size)/1024:.1f}KB")
+    elif embedded > SIZE_WARNING_THRESHOLD:
+        pct = (embedded / SIZE_ERROR_THRESHOLD) * 100
+        print(f"\n*** WARNING: Embedded Lua + docs at {pct:.0f}% of the {SIZE_ERROR_THRESHOLD/1024:.0f}KB budget ***")
+        print(f"    Remaining: {(SIZE_ERROR_THRESHOLD - embedded)/1024:.1f}KB")
 
     return 0
 
 
-# PlatformIO pre-build hook
+# PlatformIO pre-build hook. `Import` only exists when SCons runs this file;
+# catch exactly that NameError so every real failure below still stops the
+# build.
 try:
-    Import("env")
+    Import("env")  # noqa: F821
+except NameError:
+    env = None
 
+if env is not None:
     cpp_defines = env.get("CPPDEFINES", [])
     build_flags = env.get("BUILD_FLAGS", [])
 
-    version = env.GetProjectOption("custom_version") or "0.0.0"
-    env.Append(CPPDEFINES=[("EZOS_VERSION", env.StringifyMacro(version))])
-
-    # Optional: short build identifier (e.g. git SHA) supplied by CI via
-    # the EZOS_BUILD_SHA env var. Used by the firmware-update screen to
-    # tell the running build apart from the latest rolling-main release.
-    build_sha = os.environ.get("EZOS_BUILD_SHA", "").strip()
-    if build_sha:
-        env.Append(CPPDEFINES=[("EZOS_BUILD_SHA", env.StringifyMacro(build_sha))])
-
-    # Optional: ISO 8601 build timestamp. Same value the CI release
-    # workflow embeds in manifest.json, so the firmware-update screen
-    # can spot a manifest that's older than the running firmware
-    # (signature-only trust models are vulnerable to downgrade replay
-    # by a MITM serving an older but legitimately-signed manifest).
-    build_at = os.environ.get("EZOS_BUILD_AT", "").strip()
-    if build_at:
-        env.Append(CPPDEFINES=[("EZOS_BUILD_AT", env.StringifyMacro(build_at))])
+    # EZOS_VERSION / EZOS_BUILD_SHA / EZOS_BUILD_AT: scripts/build_version.py
 
     skip_embedding = False
     for d in cpp_defines:
@@ -656,13 +837,11 @@ try:
         print("NO_EMBEDDED_SCRIPTS defined - skipping script embedding")
     else:
         project_dir = Path(env.get("PROJECT_DIR", "."))
-        result = embed_lua_scripts(project_dir)
-        if result != 0:
+        if embed_lua_scripts(project_dir) != 0:
             env.Exit(1)
-
-except Exception as e:
-    print(f"Note: Not running under PlatformIO ({e})")
-    pass
+            # env.Exit raises SystemExit; make sure a stub that returns
+            # still fails.
+            raise SystemExit(1)
 
 
 def main():

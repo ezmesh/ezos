@@ -147,7 +147,12 @@ not increment on the second send.
 
 ---
 
-### F-03 — GRP_TXT sender_name and text not ASCII-sanitized  [severity: P2] [status: open]
+### F-03 — GRP_TXT sender_name and text not ASCII-sanitized  [severity: P2] [status: fixed]
+
+**Resolution:** Channel and inbound DM history sanitize decoded sender names
+and text byte-for-byte before storage and message events. Conversion follows
+room-relay parsing to preserve binary headers; ACK/replay inputs stay original.
+No C++ binding changes.
 
 **Location:** `lua/services/channels.lua:454-462` (outer parse) and
 `lua/services/channels.lua:497-512` (text + sender_name flow into
@@ -599,7 +604,7 @@ Ordered by severity then by category for easy issue-creation:
 
 - [x] F-01 — Unbounded `MeshCore::_nodes` vector (P1)
 - [ ] F-02 — DM replay accepted once the peer sends any other message (P1)
-- [ ] F-03 — GRP_TXT sender_name and text not ASCII-sanitized (P2)
+- [x] F-03 — GRP_TXT sender_name and text not ASCII-sanitized (P2)
 - [x] F-04 — Unbounded `_pendingRebroadcasts` queue (P2)
 - [x] F-05 — `apply_full_url` SHA-256 verification is optional at the binding (P2)
 - [x] F-06 — `mesh/packet` bus surfaces unauthenticated ADVERTs (P2) -- fixed in #192: `NodeInfo.sigValid` / `sig_valid`, unsigned ADVERTs can't rewrite known identities, `mesh/packet` carries `authenticated = false`

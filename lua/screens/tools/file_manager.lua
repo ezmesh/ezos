@@ -407,6 +407,37 @@ local function prompt_name(title, default, callback)
     screen_mod.push(inst)
 end
 
+-- Ask before deleting: the action is irreversible and the menu row is
+-- one tap away from Rename/Send. The "Delete" label makes the sheet's
+-- OK button red. A full_path ending in "/" is a directory: those go
+-- through rmdir (remove() only unlinks files), which fails unless the
+-- directory is empty, so a failure is reported instead of silently
+-- leaving the entry in place.
+local function confirm_delete(mgr, path, full_path, label)
+    require("ezui.dialog").confirm({
+        title        = "Delete " .. label .. "?",
+        message      = "This cannot be undone.",
+        ok_label     = "Delete",
+        cancel_label = "Back",
+    }, function()
+        local is_dir = full_path:sub(-1) == "/"
+        local ok
+        if is_dir then
+            ok = ez.storage.rmdir(full_path:sub(1, -2))
+        else
+            ok = ez.storage.remove(full_path)
+        end
+        if not ok then
+            require("services.notifications").post({
+                title  = "Delete failed",
+                body   = is_dir and "Is the folder empty?" or nil,
+                source = "system",
+            })
+        end
+        mgr:set_state({ path = path })
+    end)
+end
+
 -- Context menu for a file entry
 local function show_file_menu(mgr, path, file)
     local full_path = path .. file.name
@@ -502,9 +533,8 @@ local function show_file_menu(mgr, path, file)
             title = "Delete",
             subtitle = "Remove this file",
             on_press = function()
-                ez.storage.remove(full_path)
                 screen_mod.pop()
-                mgr:set_state({ path = path })
+                confirm_delete(mgr, path, full_path, file.name)
             end,
         })
 
@@ -561,9 +591,8 @@ local function show_dir_menu(mgr, path, dir_name)
             title = "Delete",
             subtitle = "Directory must be empty",
             on_press = function()
-                ez.storage.remove(full_path)
                 screen_mod.pop()
-                mgr:set_state({ path = path })
+                confirm_delete(mgr, path, full_path, dir_name .. "/")
             end,
         })
 
@@ -619,17 +648,7 @@ local function build_list_content(self, path, files)
         })
     end
 
-    -- New folder action
-    content_items[#content_items + 1] = ui.list_item({
-        title = "New folder",
-        icon = "folder",
-        on_press = function()
-            prompt_name("New Folder", "", function(name)
-                ez.storage.mkdir(path .. name)
-                self:set_state({ path = path })
-            end)
-        end,
-    })
+    -- "New folder" lives in the Alt+M menu.
 
     if files then
         for _, f in ipairs(files) do
@@ -828,8 +847,8 @@ function FileMgr:build(state)
     end
 
     items[#items + 1] = ui.hint_bar({
-        { "enter", "open" }, { "M", "actions" },
-        { "S", is_fs and "SD" or "flash" }, { "back", "up" },
+        { "enter", "open" }, { "Alt+M", "actions" },
+        { "S", is_fs and "SD card" or "flash" }, { "back", "up" },
     })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
@@ -841,6 +860,20 @@ local function clear_preview()
     preview_w       = nil
     preview_h       = nil
     preview_loading = false
+end
+
+-- UI restore hooks (services.ui_restore, issue #384): the open
+-- directory. The focused row comes back from the saved focus index.
+function FileMgr.save_state(inst)
+    local p = inst._state and inst._state.path
+    if type(p) == "string" then return { path = p } end
+    return nil
+end
+
+function FileMgr.restore_state(inst, t)
+    if type(t.path) == "string" and t.path:sub(-1) == "/" and ez.storage.exists(t.path) then
+        inst:set_state({ path = t.path })
+    end
 end
 
 function FileMgr:on_enter()
@@ -925,6 +958,26 @@ function FileMgr:menu()
     local armed_here = armed and armed_path == path
 
     local items = {}
+
+    -- Letter shortcuts first: M (actions for the focused file) and S
+    -- (switch storage), so trackball and touch users reach them too.
+    local cur = focus_mod.current()
+    if cur and cur._file_path then
+        local fname = cur._file_path:sub(#path + 1)
+        items[#items + 1] = {
+            title = "File actions...",
+            subtitle = fname,
+            key = "m",
+            on_press = function()
+                show_file_menu(self, path, { name = fname, size = 0, is_dir = false })
+            end,
+        }
+    end
+    items[#items + 1] = {
+        title = path:sub(1, 4) == "/fs/" and "Switch to SD card" or "Switch to internal flash",
+        key = "s",
+        on_press = function() self:handle_key({ character = "s" }) end,
+    }
 
     items[#items + 1] = {
         title    = view == "grid" and "Switch to list view"
@@ -1028,7 +1081,9 @@ function FileMgr:handle_key(key)
 
     -- M: show the actions menu for the focused item (primary way to reach
     -- rename/delete/wallpaper for images, since ENTER now opens the viewer).
-    if key.character == "m" then
+    -- Bare M only: Alt+M opens the screen's actions sheet (FileMgr:menu),
+    -- which lists "File actions..." for touch and trackball users.
+    if key.character == "m" and not key.alt then
         local n = focus_mod.current()
         if n and n._file_path then
             local p = self._state.path or "/fs/"

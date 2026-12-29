@@ -5,7 +5,10 @@
 #include "../../config.h"
 #include "../../audio/synth.h"
 #include "../../audio/mic.h"
+#include "../../audio/voice.h"
+#include "../../audio/adpcm.h"
 #include "bus_bindings.h"
+#include "../../hardware/sd_manager.h"
 #include <Arduino.h>
 #include <driver/i2s_std.h>
 #include <cmath>
@@ -32,7 +35,6 @@ static constexpr int SAMPLE_RATE_PCM = 22050;  // PCM files are at 22050Hz
 static constexpr int AMPLITUDE = 16000;
 
 // Audio state
-static TaskHandle_t audioTaskHandle = nullptr;
 static volatile bool audioRunning = false;
 static volatile uint32_t audioFrequency = 440;
 static volatile bool i2sInitialized = false;
@@ -43,7 +45,7 @@ static volatile uint8_t audioVolume = 100;  // 0-100 volume level
 // What the audio task should be doing each iteration.
 // `Off` parks the task; blocking play_wav/play_mp3/play_sample set this so
 // the task doesn't race the calling thread on the I2S bus.
-enum class AudioMode : uint8_t { Off = 0, Tone = 1, Sample = 2, Synth = 3 };
+enum class AudioMode : uint8_t { Off = 0, Tone = 1, Sample = 2, Synth = 3, Voice = 4 };
 static volatile AudioMode audioMode = AudioMode::Off;
 
 // `ensureAudioTask` exposed forward so synth bindings can hand off to
@@ -54,7 +56,8 @@ extern "C" void ezAudioEnsureTask();
 // it directly, but expose narrow C-linkage shims so the synth bindings
 // (and any future audio source) can flip the active source without a
 // shared header.
-extern "C" void ezAudioSetSynthMode() { audioMode = AudioMode::Synth; }
+static void audioKick();
+extern "C" void ezAudioSetSynthMode() { audioMode = AudioMode::Synth; audioKick(); }
 extern "C" void ezAudioSetOffMode()   { audioMode = AudioMode::Off;   }
 
 // Async sample playback state, populated by play_preloaded_async and drained
@@ -63,9 +66,59 @@ static const int16_t* asyncSampleData = nullptr;
 static volatile size_t asyncSampleLen = 0;
 static volatile size_t asyncSamplePos = 0;
 static volatile uint32_t asyncSampleRate = 22050;
+// Guards asyncSampleData/Len/Pos/Rate. The audio task holds it while it
+// copies one chunk out of the sample (never across the I2S write), and
+// unload() takes it before detaching and freeing a sample, so the task
+// can never read a buffer that has been freed.
+static SemaphoreHandle_t s_sampleMutex = nullptr;
+
+// The TX channel is only enabled while audio is being written (issue #309,
+// step 3): an enabled I2S channel holds an APB_FREQ_MAX power lock, which
+// keeps the chip out of light sleep. i2sWrite() enables it on demand; the
+// audio task disables it after kI2sIdleMs without writes. s_i2sMutex keeps
+// a disable from racing a write from a blocking play_* call.
+static SemaphoreHandle_t s_i2sMutex = nullptr;
+static volatile bool s_i2sEnabled = false;
+static volatile uint32_t s_i2sLastUse = 0;
+static constexpr uint32_t kI2sIdleMs = 1000;
+
+static esp_err_t i2sWrite(const void* buf, size_t len, size_t* written, TickType_t timeout) {
+    xSemaphoreTake(s_i2sMutex, portMAX_DELAY);
+    if (!s_i2sEnabled && i2s_channel_enable(i2sTx) == ESP_OK) s_i2sEnabled = true;
+    esp_err_t err = i2s_channel_write(i2sTx, buf, len, written, timeout);
+    s_i2sLastUse = millis();
+    xSemaphoreGive(s_i2sMutex);
+    return err;
+}
+
+// For the loop pacer: an enabled channel blocks light sleep, so the long
+// sleep waits are pointless while this is true.
+bool audioOutputActive() { return s_i2sEnabled; }
+
+// Disable the channel once it has been idle for kI2sIdleMs. Returns true
+// when the channel is (now) disabled.
+static bool i2sIdleOff() {
+    if (!s_i2sEnabled) return true;
+    if (millis() - s_i2sLastUse < kI2sIdleMs) return false;
+    xSemaphoreTake(s_i2sMutex, portMAX_DELAY);
+    if (s_i2sEnabled && millis() - s_i2sLastUse >= kI2sIdleMs) {
+        if (i2s_channel_disable(i2sTx) == ESP_OK) s_i2sEnabled = false;
+    }
+    xSemaphoreGive(s_i2sMutex);
+    return !s_i2sEnabled;
+}
+
+static TaskHandle_t audioTaskHandle = nullptr;
+// Wake the audio task after switching audioMode away from Off: while the
+// channel is disabled and the mode is Off it blocks without a timeout.
+static void audioKick() {
+    if (audioTaskHandle) xTaskNotifyGive(audioTaskHandle);
+}
 
 static bool initI2S() {
     if (i2sInitialized) return true;
+    if (!s_i2sMutex) s_i2sMutex = xSemaphoreCreateMutex();
+    if (!s_sampleMutex) s_sampleMutex = xSemaphoreCreateMutex();
 
     // auto_clear: feed silence when the DMA ring underruns so a stalled
     // writer produces quiet rather than a looping buzz.
@@ -97,6 +150,10 @@ static bool initI2S() {
 
     err = i2s_channel_init_std_mode(i2sTx, &std_cfg);
     if (err == ESP_OK) err = i2s_channel_enable(i2sTx);
+    if (err == ESP_OK) {
+        s_i2sEnabled = true;
+        s_i2sLastUse = millis();
+    }
     if (err != ESP_OK) {
         Serial.printf("[Audio] I2S init failed: %d\n", err);
         i2s_del_channel(i2sTx);
@@ -140,47 +197,54 @@ static void audioTask(void* param) {
             }
 
             size_t bytes_written;
-            i2s_channel_write(i2sTx, samples, sizeof(samples), &bytes_written, portMAX_DELAY);
+            i2sWrite(samples, sizeof(samples), &bytes_written, portMAX_DELAY);
         } else if (mode == AudioMode::Sample) {
+            float volumeScale = audioVolume / 100.0f;
+            int16_t up[256];
+            size_t outBytes = 0;
+            bool done = false;
+
+            xSemaphoreTake(s_sampleMutex, portMAX_DELAY);
             if (!asyncSampleData || asyncSamplePos >= asyncSampleLen) {
-                audioMode = AudioMode::Off;
-                int16_t silence[256] = {0};
-                size_t written;
-                i2s_channel_write(i2sTx, silence, sizeof(silence), &written, 10);
+                done = true;
+            } else {
+                size_t remain = asyncSampleLen - asyncSamplePos;
+                if (asyncSampleRate == SAMPLE_RATE) {
+                    size_t chunk = remain < 256 ? remain : 256;
+                    for (size_t i = 0; i < chunk; i++) {
+                        up[i] = (int16_t)(asyncSampleData[asyncSamplePos + i] * volumeScale);
+                    }
+                    asyncSamplePos += chunk;
+                    outBytes = chunk * 2;
+                } else {
+                    // 22050Hz source -- duplicate each sample for 2x upsample to 44100Hz.
+                    size_t chunk = remain < 128 ? remain : 128;
+                    for (size_t i = 0; i < chunk; i++) {
+                        int16_t v = (int16_t)(asyncSampleData[asyncSamplePos + i] * volumeScale);
+                        up[i * 2] = v;
+                        up[i * 2 + 1] = v;
+                    }
+                    asyncSamplePos += chunk;
+                    outBytes = chunk * 4;
+                }
+            }
+            xSemaphoreGive(s_sampleMutex);
+
+            size_t written;
+            if (done) {
+                if (audioMode == AudioMode::Sample) audioMode = AudioMode::Off;
+                memset(up, 0, sizeof(up));
+                i2sWrite(up, sizeof(up), &written, 10);
                 continue;
             }
-
-            float volumeScale = audioVolume / 100.0f;
-            size_t remain = asyncSampleLen - asyncSamplePos;
-
-            if (asyncSampleRate == SAMPLE_RATE) {
-                size_t chunk = remain < 256 ? remain : 256;
-                for (size_t i = 0; i < chunk; i++) {
-                    samples[i] = (int16_t)(asyncSampleData[asyncSamplePos + i] * volumeScale);
-                }
-                asyncSamplePos += chunk;
-                size_t written;
-                i2s_channel_write(i2sTx, samples, chunk * 2, &written, portMAX_DELAY);
-            } else {
-                // 22050Hz source — duplicate each sample for 2x upsample to 44100Hz.
-                size_t chunk = remain < 128 ? remain : 128;
-                int16_t up[256];
-                for (size_t i = 0; i < chunk; i++) {
-                    int16_t s = (int16_t)(asyncSampleData[asyncSamplePos + i] * volumeScale);
-                    up[i * 2] = s;
-                    up[i * 2 + 1] = s;
-                }
-                asyncSamplePos += chunk;
-                size_t written;
-                i2s_channel_write(i2sTx, up, chunk * 4, &written, portMAX_DELAY);
-            }
+            i2sWrite(up, outBytes, &written, portMAX_DELAY);
         } else if (mode == AudioMode::Synth) {
             // Render directly into the I2S DMA chunk and push it.
             // synth::g manages voice state internally; this branch
             // doesn't touch any audio_bindings state.
             synth::g.render(samples, 256);
             size_t written;
-            i2s_channel_write(i2sTx, samples, sizeof(samples), &written, portMAX_DELAY);
+            i2sWrite(samples, sizeof(samples), &written, portMAX_DELAY);
 
             // Auto-park: if every voice has gone Idle since the last
             // buffer (e.g. a one-shot SFX finished its release), drop
@@ -190,8 +254,21 @@ static void audioTask(void* param) {
             if (!synth::g.any_active()) {
                 audioMode = AudioMode::Off;
             }
+        } else if (mode == AudioMode::Voice) {
+            // Push-to-talk playback (audio/voice.cpp). render() returns
+            // false once the talk spurt has played out.
+            bool more = ezos::voice::render(samples, 256, SAMPLE_RATE, audioVolume);
+            size_t written;
+            i2sWrite(samples, sizeof(samples), &written, portMAX_DELAY);
+            if (!more && audioMode == AudioMode::Voice) audioMode = AudioMode::Off;
         } else {
-            vTaskDelay(10 / portTICK_PERIOD_MS);
+            // Idle (or a beep between pulses). Poll every 10 ms while the
+            // channel is still enabled or a mode is set; once Off with the
+            // channel disabled, sleep until audioKick().
+            bool off = i2sIdleOff();
+            TickType_t wait = (off && audioMode == AudioMode::Off)
+                ? portMAX_DELAY : pdMS_TO_TICKS(10);
+            ulTaskNotifyTake(pdTRUE, wait);
         }
     }
 }
@@ -225,10 +302,10 @@ static void stopAudio() {
     audioMode = AudioMode::Off;
     asyncSamplePos = asyncSampleLen;
 
-    if (i2sInitialized) {
+    if (i2sInitialized && s_i2sEnabled) {
         int16_t silence[256] = {0};
         size_t bytes_written;
-        i2s_channel_write(i2sTx, silence, sizeof(silence), &bytes_written, 10);
+        i2sWrite(silence, sizeof(silence), &bytes_written, 10);
     }
 }
 
@@ -263,6 +340,7 @@ LUA_FUNCTION(l_audio_play_tone) {
     toneHasDuration = true;
     audioRunning = true;
     audioMode = AudioMode::Tone;
+    audioKick();
 
     lua_pushboolean(L, true);
     return 1;
@@ -328,6 +406,7 @@ LUA_FUNCTION(l_audio_beep) {
 
     ensureAudioTask();
     audioMode = AudioMode::Tone;
+    audioKick();
 
     for (int i = 0; i < count; i++) {
         audioFrequency = frequency;
@@ -391,6 +470,7 @@ LUA_FUNCTION(l_audio_start) {
     toneHasDuration = false;
     audioRunning = true;
     audioMode = AudioMode::Tone;
+    audioKick();
     return 0;
 }
 
@@ -488,7 +568,7 @@ LUA_FUNCTION(l_audio_play_sample) {
 
         // Write to I2S
         size_t bytesWritten;
-        i2s_channel_write(i2sTx, playBuf, samplesRead * 4, &bytesWritten, portMAX_DELAY);
+        i2sWrite(playBuf, samplesRead * 4, &bytesWritten, portMAX_DELAY);
     }
 
     file.close();
@@ -496,7 +576,7 @@ LUA_FUNCTION(l_audio_play_sample) {
     // Write silence to flush
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
+    i2sWrite(silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -518,6 +598,18 @@ struct WavHeader {
 };
 
 // Parse WAV file header and find data chunk
+// Holds the shared SD mutex for the rest of a scope when `on` is set.
+// Playback and preload from /sd read the card on the Lua task while the
+// AsyncIO worker may use it from the other core; every SD access has to
+// be serialised through SDManager's lock.
+struct SdScopeLock {
+    bool on;
+    explicit SdScopeLock(bool enable) : on(enable) { if (on) SDManager::lock(); }
+    ~SdScopeLock() { if (on) SDManager::unlock(); }
+    SdScopeLock(const SdScopeLock&) = delete;
+    SdScopeLock& operator=(const SdScopeLock&) = delete;
+};
+
 static bool parseWavHeader(File& file, WavHeader& header, uint32_t& dataSize) {
     // Read RIFF header
     if (file.read((uint8_t*)&header, sizeof(WavHeader)) != sizeof(WavHeader)) {
@@ -548,24 +640,41 @@ static bool parseWavHeader(File& file, WavHeader& header, uint32_t& dataSize) {
         return false;
     }
 
-    // Skip any extra format bytes
-    if (header.fmtSize > 16) {
-        file.seek(file.position() + header.fmtSize - 16);
+    // Players divide by the channel count and resample by the rate, so
+    // both must be in the range the playback loops are written for.
+    if (header.numChannels != 1 && header.numChannels != 2) {
+        Serial.printf("[Audio] Unsupported channel count: %u\n", header.numChannels);
+        return false;
     }
+    if (header.sampleRate < 8000 || header.sampleRate > 96000) {
+        Serial.printf("[Audio] Unsupported sample rate: %u\n", (unsigned)header.sampleRate);
+        return false;
+    }
+
+    // Chunk offsets are checked against the file size so a bogus size can
+    // neither seek backwards (wrapping) nor past the end.
+    const uint64_t fileSize = file.size();
+    if (header.fmtSize < 16 || 20ull + header.fmtSize > fileSize) {
+        Serial.println("[Audio] Invalid WAV: bad fmt chunk size");
+        return false;
+    }
+    if (header.fmtSize > 16 && !file.seek(20 + header.fmtSize)) return false;
 
     // Find data chunk
     char chunkId[4];
     uint32_t chunkSize;
-    while (file.available()) {
+    for (int chunks = 0; chunks < 64 && file.available(); chunks++) {
         if (file.read((uint8_t*)chunkId, 4) != 4) return false;
         if (file.read((uint8_t*)&chunkSize, 4) != 4) return false;
 
         if (memcmp(chunkId, "data", 4) == 0) {
-            dataSize = chunkSize;
+            uint64_t avail = fileSize - file.position();
+            dataSize = chunkSize > avail ? (uint32_t)avail : chunkSize;
             return true;
         }
-        // Skip unknown chunks
-        file.seek(file.position() + chunkSize);
+        // Skip unknown chunks (RIFF pads odd sizes to even).
+        uint64_t next = (uint64_t)file.position() + chunkSize + (chunkSize & 1);
+        if (next > fileSize || !file.seek((uint32_t)next)) break;
     }
 
     Serial.println("[Audio] Invalid WAV: no data chunk found");
@@ -602,6 +711,7 @@ LUA_FUNCTION(l_audio_play_wav) {
     // Determine file source (SD card or LittleFS)
     File file;
     bool useSD = (strncmp(filename, "/sd/", 4) == 0);
+    SdScopeLock sdLock(useSD);
 
     if (useSD) {
         file = SD.open(filename + 3);  // Skip "/sd" prefix
@@ -707,7 +817,7 @@ LUA_FUNCTION(l_audio_play_wav) {
         // Write to I2S
         if (playPos > 0) {
             size_t bytesWritten;
-            i2s_channel_write(i2sTx, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2sWrite(playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
         }
     }
 
@@ -716,7 +826,7 @@ LUA_FUNCTION(l_audio_play_wav) {
     // Flush with silence
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
+    i2sWrite(silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -753,6 +863,18 @@ static int findFreePreloadSlot() {
 // Free a preloaded sample
 static void freePreloadedSample(int index) {
     if (index >= 0 && index < MAX_PRELOADED && preloadedSamples[index].valid) {
+        // Detach the sample from the async player before freeing it. With
+        // the mutex held the audio task is not inside a chunk copy, and
+        // once asyncSampleData is cleared it will not start another one.
+        // The mutex only exists once initI2S() ran; before that the audio
+        // task has never started and cannot be reading the buffer.
+        if (s_sampleMutex) xSemaphoreTake(s_sampleMutex, portMAX_DELAY);
+        if (asyncSampleData == preloadedSamples[index].samples) {
+            asyncSampleData = nullptr;
+            asyncSampleLen = 0;
+            asyncSamplePos = 0;
+        }
+        if (s_sampleMutex) xSemaphoreGive(s_sampleMutex);
         if (preloadedSamples[index].samples) {
             free(preloadedSamples[index].samples);
             preloadedSamples[index].samples = nullptr;
@@ -776,7 +898,7 @@ static void mp3DataCallback(MP3FrameInfo& info, short* pcm_buffer, size_t len, v
                 scaledBuf[i] = (int16_t)(pcm_buffer[i] * volumeScale);
             }
             size_t bytesWritten;
-            i2s_channel_write(i2sTx, scaledBuf, len * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2sWrite(scaledBuf, len * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
             free(scaledBuf);
         }
     } else {
@@ -803,7 +925,7 @@ static void mp3DataCallback(MP3FrameInfo& info, short* pcm_buffer, size_t len, v
 
         if (playPos > 0) {
             size_t bytesWritten;
-            i2s_channel_write(i2sTx, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2sWrite(playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
         }
     }
 }
@@ -838,6 +960,7 @@ LUA_FUNCTION(l_audio_play_mp3) {
 
     // Determine file source
     bool useSD = (strncmp(filename, "/sd/", 4) == 0);
+    SdScopeLock sdLock(useSD);
 
     if (useSD) {
         mp3File = SD.open(filename + 3);
@@ -882,7 +1005,7 @@ LUA_FUNCTION(l_audio_play_mp3) {
     // Flush with silence
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
+    i2sWrite(silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -959,6 +1082,7 @@ LUA_FUNCTION(l_audio_preload) {
 
     // Determine file source and format
     bool useSD = (strncmp(filename, "/sd/", 4) == 0);
+    SdScopeLock sdLock(useSD);
     File file;
 
     if (useSD) {
@@ -1114,14 +1238,14 @@ LUA_FUNCTION(l_audio_play_preloaded) {
 
         if (playPos > 0) {
             size_t bytesWritten;
-            i2s_channel_write(i2sTx, playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2sWrite(playBuf, playPos * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
         }
     }
 
     // Flush with silence
     int16_t silence[256] = {0};
     size_t bytesWritten;
-    i2s_channel_write(i2sTx, silence, sizeof(silence), &bytesWritten, 10);
+    i2sWrite(silence, sizeof(silence), &bytesWritten, 10);
 
     lua_pushboolean(L, true);
     return 1;
@@ -1159,12 +1283,15 @@ LUA_FUNCTION(l_audio_play_preloaded_async) {
     ensureAudioTask();
 
     PreloadedSample& s = preloadedSamples[slot];
+    xSemaphoreTake(s_sampleMutex, portMAX_DELAY);
     asyncSampleData = s.samples;
     asyncSampleLen = s.sampleCount;
     asyncSamplePos = 0;
     asyncSampleRate = s.sampleRate;
+    xSemaphoreGive(s_sampleMutex);
     audioRunning = false;
     audioMode = AudioMode::Sample;
+    audioKick();
 
     lua_pushboolean(L, true);
     return 1;
@@ -1174,7 +1301,9 @@ LUA_FUNCTION(l_audio_play_preloaded_async) {
 // @brief Free a preloaded audio sample
 // @description Releases the memory used by a preloaded sample. Call this when
 // the sound is no longer needed to free PSRAM for other uses. After unloading,
-// the handle is invalid and cannot be played.
+// the handle is invalid and cannot be played. If the sample is currently
+// playing through play_preloaded_async(), playback stops first; unloading
+// a playing sample is safe.
 // @param handle Handle returned by preload()
 // @example
 // local click = ez.audio.preload("click.wav")
@@ -1352,6 +1481,186 @@ LUA_FUNCTION(l_audio_record_buffer) {
     return 1;
 }
 
+// ---- Voice (push-to-talk, #260) ----
+
+// @module ez.voice
+// @brief Live voice stream for push-to-talk
+// @description
+// Low-level halves of the push-to-talk path. Capture: tx_start() powers the
+// ES7210 mic codec up and buffers 16 kHz mono; tx_read() returns one IMA
+// ADPCM frame at a time. Playback: rx_push() decodes received frames into
+// a jitter buffer that the speaker task plays at 44.1 kHz. Transport and
+// encryption are up to the caller (services/ptt.lua uses the ESP-NOW
+// local link). Frame format: [predictor:2 LE][step index:1][4-bit codes,
+// low nibble first]; 640 samples (40 ms) = 323 bytes.
+// @end
+
+static uint32_t s_voice_tx_frames = 0;
+static ezos::adpcm::State s_voice_enc;
+
+// @lua ez.voice.tx_start(opts) -> boolean
+// @brief Power the mic up and start buffering 16 kHz audio
+// @description Fails while a recording runs or the mic is missing.
+// Call tx_stop() when the talk key is released: the codec is powered
+// down again there.
+// @param opts Optional table: gain_db (0..36, default 24), test_tone_hz
+// (replace mic samples with a sine, for automated tests)
+// @return true when capture started
+// @example
+// if ez.voice.tx_start({ gain_db = 24 }) then talking = true end
+// @end
+LUA_FUNCTION(l_voice_tx_start) {
+    ezos::mic::RecordOpts opts{16000, 16, 24};
+    uint16_t tone = 0;
+    if (lua_istable(L, 1)) {
+        lua_getfield(L, 1, "gain_db");
+        if (lua_isnumber(L, -1)) opts.gain_db = (uint8_t)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 1, "test_tone_hz");
+        if (lua_isnumber(L, -1)) tone = (uint16_t)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+    }
+    if (tone > 7900) tone = 7900;
+    s_voice_enc = ezos::adpcm::State{};
+    s_voice_tx_frames = 0;
+    lua_pushboolean(L, ezos::mic::stream_start(opts, tone));
+    return 1;
+}
+
+// @lua ez.voice.tx_read(samples) -> string|nil
+// @brief Encode the next frame of captured audio
+// @param samples Samples per frame, even, 2..1024 (default 640 = 40 ms)
+// @return ADPCM frame, or nil until enough audio is buffered
+// @example
+// local f = ez.voice.tx_read()
+// while f do send(f); f = ez.voice.tx_read() end
+// @end
+LUA_FUNCTION(l_voice_tx_read) {
+    lua_Integer n = luaL_optinteger(L, 1, 640);
+    if (n < 2 || n > 1024 || (n & 1)) return luaL_error(L, "samples: even, 2..1024");
+    static int16_t pcm[1024];
+    static uint8_t out[3 + 512];
+    if (!ezos::mic::stream_read(pcm, (size_t)n)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    size_t len = ezos::adpcm::encode(s_voice_enc, pcm, (size_t)n, out);
+    s_voice_tx_frames++;
+    lua_pushlstring(L, (const char*)out, len);
+    return 1;
+}
+
+// @lua ez.voice.tx_stop()
+// @brief Stop capture and power the mic codec down
+// @example
+// ez.voice.tx_stop()
+// @end
+LUA_FUNCTION(l_voice_tx_stop) {
+    ezos::mic::stream_stop();
+    return 0;
+}
+
+// @lua ez.voice.rx_push(seq, frame) -> boolean
+// @brief Queue a received frame for playback
+// @description Decodes into the jitter buffer and starts the speaker task.
+// Playback begins once 160 ms is buffered. Frames older than the last one
+// are dropped; gaps of up to 4 frames are filled with silence.
+// @param seq Sender's 16-bit frame counter
+// @param frame ADPCM frame from tx_read()
+// @return false when the frame was dropped (late or malformed)
+// @example
+// ez.voice.rx_push(seq, payload:sub(4))
+// @end
+LUA_FUNCTION(l_voice_rx_push) {
+    lua_Integer seq = luaL_checkinteger(L, 1);
+    size_t len = 0;
+    const char* f = luaL_checklstring(L, 2, &len);
+    bool ok = ezos::voice::push_frame((uint16_t)seq, (const uint8_t*)f, len);
+    if (ok && audioMode != AudioMode::Voice) {
+        ensureAudioTask();
+        audioMode = AudioMode::Voice;
+        audioKick();
+    }
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+// @lua ez.voice.rx_end()
+// @brief The talker released: play out the buffer, then stop
+// @example
+// ez.voice.rx_end()
+// @end
+LUA_FUNCTION(l_voice_rx_end) {
+    ezos::voice::end_spurt();
+    return 0;
+}
+
+// @lua ez.voice.rx_reset()
+// @brief Drop buffered audio and stop playback now
+// @example
+// ez.voice.rx_reset()
+// @end
+LUA_FUNCTION(l_voice_rx_reset) {
+    ezos::voice::reset();
+    return 0;
+}
+
+// @lua ez.voice.stats(reset) -> table
+// @brief Stream counters
+// @param reset Optional; true clears the receive counters after reading
+// @return {rx_frames, lost, late, underruns, dropped_ms, buffered_ms,
+// playing, tx_active, tx_frames, tx_overruns}
+// @example
+// local s = ez.voice.stats()
+// print(s.lost, s.underruns)
+// @end
+LUA_FUNCTION(l_voice_stats) {
+    auto s = ezos::voice::stats();
+    if (lua_toboolean(L, 1)) ezos::voice::reset_stats();
+    lua_createtable(L, 0, 10);
+    lua_pushinteger(L, s.frames);      lua_setfield(L, -2, "rx_frames");
+    lua_pushinteger(L, s.lost);        lua_setfield(L, -2, "lost");
+    lua_pushinteger(L, s.late);        lua_setfield(L, -2, "late");
+    lua_pushinteger(L, s.underruns);   lua_setfield(L, -2, "underruns");
+    lua_pushinteger(L, s.dropped_ms);  lua_setfield(L, -2, "dropped_ms");
+    lua_pushinteger(L, s.buffered_ms); lua_setfield(L, -2, "buffered_ms");
+    lua_pushboolean(L, s.playing);     lua_setfield(L, -2, "playing");
+    lua_pushboolean(L, ezos::mic::stream_active()); lua_setfield(L, -2, "tx_active");
+    lua_pushinteger(L, s_voice_tx_frames); lua_setfield(L, -2, "tx_frames");
+    lua_pushinteger(L, ezos::mic::stream_overruns()); lua_setfield(L, -2, "tx_overruns");
+    return 1;
+}
+
+// @lua ez.voice.decode(frame) -> string|nil
+// @brief Decode one ADPCM frame to 16-bit little-endian PCM
+// @description For tests and analysis; playback goes through rx_push().
+// @param frame ADPCM frame
+// @return PCM bytes, or nil when malformed
+// @example
+// local pcm = ez.voice.decode(frame)
+// @end
+LUA_FUNCTION(l_voice_decode) {
+    size_t len = 0;
+    const char* f = luaL_checklstring(L, 1, &len);
+    static int16_t pcm[2048];
+    size_t n = ezos::adpcm::decode((const uint8_t*)f, len, pcm, 2048);
+    if (!n) { lua_pushnil(L); return 1; }
+    lua_pushlstring(L, (const char*)pcm, n * 2);
+    return 1;
+}
+
+static const luaL_Reg voice_funcs[] = {
+    {"tx_start", l_voice_tx_start},
+    {"tx_read",  l_voice_tx_read},
+    {"tx_stop",  l_voice_tx_stop},
+    {"rx_push",  l_voice_rx_push},
+    {"rx_end",   l_voice_rx_end},
+    {"rx_reset", l_voice_rx_reset},
+    {"stats",    l_voice_stats},
+    {"decode",   l_voice_decode},
+    {nullptr, nullptr}
+};
+
 // Function table for ez.audio
 static const luaL_Reg audio_funcs[] = {
     {"play",          l_audio_play},
@@ -1378,12 +1687,21 @@ static const luaL_Reg audio_funcs[] = {
     {nullptr, nullptr}
 };
 
+// @bus audio/recording_stopped
+// @brief Posted when a recording ended on its own, not via stop_record()
+// @payload string: "overflow" (5-minute cap) or "write_error" (SD write failed)
+
 // Register the audio module
 void registerAudioModule(lua_State* L) {
     lua_register_module(L, "audio", audio_funcs);
+    lua_register_module(L, "voice", voice_funcs);
+
+    // The ES7210 mic codec idles in its power-on state until something
+    // records; power it down now (every recording ends the same way).
+    ezos::mic::power_down();
 
     // The capture task self-terminates when it hits the 5-minute
-    // safety cap; it can't finalise the WAV / I2S itself without
+    // safety cap or an SD write fails; it can't finalise the WAV / I2S itself without
     // racing the Lua main loop. It posts "audio/recording_overflow"
     // instead, and we handle the teardown here on the main loop --
     // same code path the user-facing stop_record() takes, so both
@@ -1392,15 +1710,29 @@ void registerAudioModule(lua_State* L) {
     // leave is_recording() pinned at true and the WAV header
     // un-patched until reboot.
     MessageBus::instance().subscribeCpp("audio/recording_overflow",
-        [](lua_State*, const std::string&) {
+        [](lua_State*, const std::string& reason) {
             if (!g_record_session) return;
             uint32_t bytes = 0;
             ezos::mic::stop_recording(g_record_session, &bytes);
             g_record_session = nullptr;
             // Post a second event so any Lua screen showing a
             // "Recording... N s" indicator can refresh its UI.
-            MessageBus::instance().post("audio/recording_stopped", "overflow");
+            MessageBus::instance().post("audio/recording_stopped",
+                reason == "write_error" ? "write_error" : "overflow");
         });
 
     Serial.println("[LuaRuntime] Registered ez.audio");
+}
+
+// Power-off quiesce (power_off.cpp): stop async playback, synth and
+// push-to-talk output, close the mic stream and finalise an open
+// recording so its WAV header is written before SD is unmounted. Runs
+// on the loop task, the same task that owns g_record_session.
+extern "C" void ezAudioQuiesce() {
+    stopAudio();
+    if (g_record_session) {
+        ezos::mic::stop_recording(g_record_session, nullptr);
+        g_record_session = nullptr;
+    }
+    ezos::mic::stream_stop();
 }

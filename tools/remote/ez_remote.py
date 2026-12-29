@@ -2,7 +2,8 @@
 """
 ezOS Remote Control Client
 
-A command-line tool for controlling ezOS over USB serial.
+A command-line tool for controlling ezOS over USB serial, or over WiFi
+with --ip (see ez_remote_wifi.py; pair first with --pair).
 Supports screenshot capture, keyboard input injection, screen queries, log access,
 and Lua code execution.
 
@@ -25,6 +26,7 @@ import struct
 import argparse
 import sys
 import json
+import os
 
 
 class EzRemote:
@@ -42,6 +44,7 @@ class EzRemote:
     CMD_FILE_WRITE = 0x09
     CMD_FILE_READ = 0x0A
     CMD_WRITE_AT = 0x0B
+    CMD_UNLOCK = 0x0C
 
     # Response status
     STATUS_OK = 0x00
@@ -69,9 +72,20 @@ class EzRemote:
     MOD_ALT = 0x04
     MOD_FN = 0x08
 
-    def __init__(self, port, baudrate=921600, timeout=5):
-        """Open serial connection to T-Deck."""
-        self.ser = serial.Serial(port, baudrate, timeout=timeout)
+    def __init__(self, port, baudrate=921600, timeout=5, key_path=None):
+        """Open a connection to the T-Deck.
+
+        `port` is a serial device, or a WiFi target ("192.168.1.20",
+        "tcp:host[:port]") for the paired, encrypted WiFi remote.
+        """
+        import ez_remote_wifi as wifi
+        if wifi.is_address(port):
+            host, tcp_port = wifi.split_address(port)
+            self.ser = wifi.WifiTransport(host, tcp_port, timeout=timeout,
+                                          key_path=key_path or wifi.DEFAULT_KEY)
+        else:
+            self.ser = serial.Serial(port, baudrate, timeout=timeout)
+        self.framed = isinstance(self.ser, serial.Serial)
         # Flush any pending data
         self.ser.reset_input_buffer()
         self.ser.reset_output_buffer()
@@ -81,14 +95,36 @@ class EzRemote:
         if self.ser and self.ser.is_open:
             self.ser.close()
 
+    # Framed responses (issue #460). A request whose command byte has
+    # FRAMED_BIT set is answered as
+    #   [0xEB 0x90][STATUS:1][LEN:4 LE][DATA:LEN][CRC16:2 LE]
+    # where the CRC is CRC-16/CCITT-FALSE over STATUS..DATA. Log lines
+    # and other serial noise can then never be mistaken for a response.
+    # Firmware without framing answers "Unknown command" in the legacy
+    # format; the tool then drops back to legacy framing and resends.
+    # Only used on USB serial: the WiFi transport has its own framing.
+    FRAMED_BIT = 0x80
+    FRAME_MAGIC = b'\xEB\x90'
+    _LEGACY_UNKNOWN = b'\x01\x0f\x00\x00\x00Unknown command'
+
+    # Largest request payload the device accepts (RequestParser::PAYLOAD_CAP).
+    PAYLOAD_CAP = 16384
+
     def send_command(self, cmd, payload=b''):
         """Send a command with optional payload."""
+        if len(payload) > self.PAYLOAD_CAP:
+            raise ValueError(
+                f"payload of {len(payload)} bytes exceeds the device limit of "
+                f"{self.PAYLOAD_CAP}")
+        self._last_request = (cmd, payload)
+        if getattr(self, 'framed', False):
+            cmd |= self.FRAMED_BIT
         # Clear any pending input (log output, noise) that could corrupt response parsing
         self.ser.reset_input_buffer()
         header = struct.pack('<BH', cmd, len(payload))
         data = header + payload
         # Pace large sends to avoid overrunning the ESP32's 256-byte serial RX buffer
-        if len(data) > 256:
+        if len(data) > 256 and isinstance(self.ser, serial.Serial):
             import time
             CHUNK = 128
             for i in range(0, len(data), CHUNK):
@@ -99,8 +135,60 @@ class EzRemote:
             self.ser.write(data)
             self.ser.flush()
 
+    def _read_exact(self, n, what):
+        data = bytearray()
+        while len(data) < n:
+            chunk = self.ser.read(min(n - len(data), 4096))
+            if not chunk:
+                raise TimeoutError(f"Timeout reading {what} (got {len(data)}/{n})")
+            data.extend(chunk)
+        return bytes(data)
+
+    def _read_framed(self, max_payload):
+        """Scan for a framed response; returns (status, data) or None when
+        the device answered in legacy format that it does not know framing."""
+        import binascii
+        MAX_NOISE = 256 * 1024
+        window = bytearray()
+        prev = None
+        for _ in range(MAX_NOISE):
+            b = self.ser.read(1)
+            if not b:
+                raise TimeoutError("Timeout waiting for response")
+            if prev == 0xEB and b[0] == 0x90:
+                head = self._read_exact(5, "response header")
+                status = head[0]
+                length = struct.unpack('<I', head[1:])[0]
+                if status in (0x00, 0x01) and length <= max_payload:
+                    data = self._read_exact(length, "payload")
+                    crc = struct.unpack('<H', self._read_exact(2, "CRC"))[0]
+                    if binascii.crc_hqx(head + data, 0xFFFF) != crc:
+                        raise IOError("response CRC mismatch")
+                    return status, data
+                prev = None
+                continue
+            prev = b[0]
+            window += b
+            if len(window) > len(self._LEGACY_UNKNOWN):
+                del window[0]
+            if bytes(window) == self._LEGACY_UNKNOWN:
+                return None
+        raise TimeoutError("No framed response found")
+
     def read_response(self, max_payload=512 * 1024):
-        """Read response from T-Deck, skipping non-protocol serial noise.
+        """Read the response to the last command (framed or legacy)."""
+        if getattr(self, 'framed', False):
+            r = self._read_framed(max_payload)
+            if r is not None:
+                return r
+            # Older firmware: switch to legacy framing and resend.
+            self.framed = False
+            cmd, payload = self._last_request
+            self.send_command(cmd, payload)
+        return self._read_legacy(max_payload)
+
+    def _read_legacy(self, max_payload=512 * 1024):
+        """Read a legacy response, skipping non-protocol serial noise.
 
         Protocol: [STATUS:1][LEN:4 little-endian][DATA:LEN]
 
@@ -177,6 +265,28 @@ class EzRemote:
         self.send_command(self.CMD_PING)
         status, data = self.read_response()
         return status == self.STATUS_OK and data == b'PONG'
+
+    def unlock(self, secret=b''):
+        """Send UNLOCK. Empty secret only asks for the lock state.
+
+        Returns (ok, status) where status is the device's reply, e.g.
+        "unlocked", "pending", "locked:session", "locked:identity",
+        "cooldown" or "wrong". While the device is locked every other
+        command except PING and SCREEN_INFO is refused.
+        """
+        if isinstance(secret, str):
+            secret = secret.encode('utf-8')
+        old_timeout = self.ser.timeout
+        # The PIN check runs PBKDF2 (50,000 iterations) in C++ on the
+        # device, under a second; the margin covers a passphrase check
+        # (100,000) and a busy main loop.
+        self.ser.timeout = max(old_timeout, 15)
+        try:
+            self.send_command(self.CMD_UNLOCK, secret)
+            status, data = self.read_response()
+        finally:
+            self.ser.timeout = old_timeout
+        return status == self.STATUS_OK, data.decode('utf-8', 'replace')
 
     def screenshot(self):
         """Capture screenshot as BMP and return PIL Image."""
@@ -295,6 +405,13 @@ class EzRemote:
         path_bytes = device_path.encode('utf-8')
         if isinstance(data, str):
             data = data.encode('utf-8')
+        # One request carries at most PAYLOAD_CAP bytes; larger files go
+        # out as a WRITE_FILE for the first part and WRITE_AT for the rest.
+        first = self.PAYLOAD_CAP - 2 - len(path_bytes)
+        if len(data) > first:
+            written = self.file_write(device_path, data[:first])
+            written += self.write_at(device_path, first, data[first:])
+            return written
         payload = struct.pack('<H', len(path_bytes)) + path_bytes + data
         old_timeout = self.ser.timeout
         self.ser.timeout = max(old_timeout, 10)
@@ -338,6 +455,10 @@ class EzRemote:
         path_bytes = device_path.encode('utf-8')
         if isinstance(data, str):
             data = data.encode('utf-8')
+        step = self.PAYLOAD_CAP - 2 - len(path_bytes) - 4
+        if len(data) > step:
+            return sum(self.write_at(device_path, offset + i, data[i:i + step])
+                       for i in range(0, len(data), step))
         payload = (struct.pack('<H', len(path_bytes)) + path_bytes +
                    struct.pack('<I', offset) + data)
         old_timeout = self.ser.timeout
@@ -395,10 +516,30 @@ Examples:
   %(prog)s /dev/ttyACM0 -e "1+1"           Execute Lua and print result
   %(prog)s /dev/ttyACM0 -e "Debug.memory()"  Call debug function
   %(prog)s /dev/ttyACM0 -f script.lua      Execute Lua file
+
+WiFi (Settings > Remote control on the device must be on):
+  %(prog)s --keygen                        Create ~/.config/ezremote/key.json
+  %(prog)s --ip 192.168.1.20 --pair        Pair (after "Pair a host" on the device)
+  %(prog)s --ip 192.168.1.20 -s shot.png   Any command, over WiFi
+  EZ_REMOTE_PORT=192.168.1.20 pytest tools/remote/tests   Test suite over WiFi
         """
     )
 
-    parser.add_argument('port', help='Serial port (e.g., /dev/ttyACM0)')
+    parser.add_argument('port', nargs='?',
+                        help='Serial port (e.g., /dev/ttyACM0), or a WiFi address')
+    parser.add_argument('--ip', metavar='ADDR',
+                        help='Connect over WiFi to ADDR[:PORT] (default port 5003)')
+    parser.add_argument('--pair', action='store_true',
+                        help='Pair this host with the device over WiFi (needs --ip)')
+    parser.add_argument('--keygen', action='store_true',
+                        help='Create the WiFi host key file and print its public key')
+    parser.add_argument('--key-file', metavar='FILE',
+                        help='WiFi host key file (default ~/.config/ezremote/key.json)')
+    parser.add_argument('--unlock', action='store_true',
+                        help='Unlock the lockscreen / identity lock (USB only). '
+                             'Reads the PIN or passphrase from $EZ_UNLOCK or a prompt')
+    parser.add_argument('--lock-status', action='store_true',
+                        help='Print whether the device is locked')
     parser.add_argument('-s', '--screenshot', metavar='FILE',
                         help='Save screenshot to file (PNG or BMP)')
     parser.add_argument('--crop', metavar='X,Y,W,H',
@@ -444,13 +585,64 @@ Examples:
 
     args = parser.parse_args()
 
+    import ez_remote_wifi as wifi
+    key_path = args.key_file or wifi.DEFAULT_KEY
+    if args.keygen:
+        try:
+            pub = wifi.keygen(key_path)
+        except FileExistsError as e:
+            print(f"{e}; delete it first to make a new key", file=sys.stderr)
+            return 1
+        print(f"wrote {key_path}\npubkey {pub.hex()}")
+        return 0
+    port = f"tcp:{args.ip}" if args.ip else args.port
+    if not port:
+        parser.error("give a serial port or --ip")
+    if args.pair:
+        if not args.ip:
+            parser.error("--pair needs --ip")
+        if not os.path.exists(key_path):
+            wifi.keygen(key_path)
+            print(f"created host key {key_path}")
+        host, tcp_port = wifi.split_address(port)
+        try:
+            t = wifi.WifiTransport(host, tcp_port, timeout=args.timeout,
+                                   key_path=key_path, mode=wifi.MODE_PAIR)
+        except (OSError, wifi.WifiError) as e:
+            print(f"Pairing failed: {e}", file=sys.stderr)
+            return 1
+        try:
+            ok = t.pair(on_code=lambda c: print(
+                f"Code {c}: accept on the device if it shows the same code..."))
+        except (OSError, wifi.WifiError) as e:
+            print(f"Pairing failed: {e}", file=sys.stderr)
+            return 1
+        finally:
+            t.close()
+        print("Paired" if ok else "Rejected or timed out")
+        return 0 if ok else 1
+
     try:
-        remote = EzRemote(args.port, args.baudrate, args.timeout)
+        remote = EzRemote(port, args.baudrate, args.timeout, key_path=key_path)
     except serial.SerialException as e:
         print(f"Error opening serial port: {e}", file=sys.stderr)
         return 1
+    except (OSError, wifi.WifiError) as e:
+        print(f"WiFi connection failed: {e}", file=sys.stderr)
+        return 1
 
     try:
+        if args.unlock or args.lock_status:
+            secret = ''
+            if args.unlock:
+                secret = os.environ.get('EZ_UNLOCK')
+                if secret is None:
+                    import getpass
+                    secret = getpass.getpass('PIN / passphrase: ')
+            ok, state = remote.unlock(secret)
+            print(state)
+            return 0 if ok else 1
+
         if args.screenshot:
             print(f"Taking screenshot...")
             img = remote.screenshot()
@@ -613,7 +805,6 @@ Examples:
                 print("\nMonitor stopped.")
 
         elif args.reload:
-            import os
 
             for filepath in args.reload:
                 # Resolve module name: lua/screens/settings/settings.lua -> screens.settings.settings

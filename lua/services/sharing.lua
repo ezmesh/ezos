@@ -3,14 +3,17 @@
 -- text bubbles, and provides the receive-side parser + redeem flow.
 --
 -- URL formats:
+--
+-- ```text
 --   https://ezme.sh/#add/v1?k=<64-hex pubkey>&n=<urlencoded name>
---   https://ezme.sh/#join/v1?t=<base64url(nonce8 || aes128_ecb(secret, blob))>
+--   https://ezme.sh/#join/v2?t=<base64url(nonce8 || expiry4 || aes128_ecb(k_enc, blob) || tag8)>
 --   https://ezme.sh/#time/v1?t=<unix>
 --   https://ezme.sh/#rxn/v1?h=<8-hex msg_hash>&e=<emoji_index>
 --   https://ezme.sh/#gps/v1?lat=<e6>&lon=<e6>&n=<urlencoded label>    (channel)
 --   https://ezme.sh/#gps/v1?t=<base64url(nonce8 || aes128_ecb(secret, blob))> (DM)
 --   https://ezme.sh/#cal/v1?ts=<unix>&dur=<secs>&n=<title>[&lat=<e6>&lon=<e6>]
 --   https://ezme.sh/#sigt/v1?k=<P|R>&n=<nonce hex>
+-- ```
 --
 -- The fragment-only design means non-ezOS receivers see a normal
 -- clickable link; the ezme.sh landing page reads location.hash
@@ -28,16 +31,24 @@
 -- share kind is "sigt" out of conversations and previews so the
 -- pingpong doesn't clutter the user's chat history.
 --
--- Channel invites are encrypted to the recipient's identity using the
--- same X25519 shared secret the DM service uses, so a leaked URL is
--- useless to anyone other than the intended recipient. There's no
--- single-use nonce check on top of that -- it added no real security
--- (the encryption already gates "who can read this") and traded UX
--- away: joining and later leaving the channel made the bubble look
--- dead, even though the user would happily rejoin via the same
--- (still valid) password. The 8-byte nonce field stays in the wire
--- format so each invite encrypts to different ciphertext, but the
--- receive side doesn't track redemption.
+-- Channel invites (join/v2) are encrypted and authenticated with keys
+-- derived from the X25519 shared secret the DM service uses:
+--
+--   k_enc = HMAC-SHA256(secret, "ezinv2-enc" || nonce)[1..16]
+--   k_mac = HMAC-SHA256(secret, "ezinv2-mac")
+--   tag   = HMAC-SHA256(k_mac, "ezinv2" || issuer_pub || target_pub
+--                        || nonce || expiry || ciphertext)[1..8]
+--
+-- The tag binds the token to the issuer, the invited recipient, the
+-- channel (inside the ciphertext), the expiry and the hardware-random
+-- nonce. Naming both pubkeys in order stops a recipient from reflecting
+-- an invite back to its issuer, since the ECDH secret itself is
+-- symmetric. A MAC is used instead of an Ed25519 signature because a
+-- 64-byte signature does not fit next to the channel name and password
+-- in one 120-byte DM, and only the recipient needs to verify the token.
+-- An invite is single-use: accepting it records its nonce until the
+-- expiry passes (see INVITE_USED_PATH). join/v1 tokens (no MAC, no
+-- expiry) are recognised only to tell the user to ask for a new one.
 --
 -- Contact shares carry the sender's-known pubkey in plaintext; pubkeys
 -- are public-by-design (every advert puts them on the air), so wrapping
@@ -47,7 +58,8 @@ local sharing = {}
 
 local URL_PREFIX = "https://ezme.sh/#"
 local CONTACT_VERB = "add/v1"
-local INVITE_VERB = "join/v1"
+local INVITE_VERB = "join/v2"
+local INVITE_V1_VERB = "join/v1"
 local TIME_VERB = "time/v1"
 local ACK_VERB = "ack/v1"
 local REACTION_VERB = "rxn/v1"
@@ -76,6 +88,18 @@ local PUBKEY_HEX_LEN = 64
 -- MAX_TEXT (120). Sender-side validation refuses encodes that would
 -- exceed it -- better a clear failure than a silently-truncated URL.
 local INVITE_BODY_MAX = 48
+
+-- join/v2 token layout: nonce(8) || expiry(4 LE) || ciphertext || tag(8).
+local INVITE_TAG_SIZE = 8
+local INVITE_EXPIRY_SIZE = 4
+--- Lifetime of a channel invite in seconds (7 days).
+sharing.INVITE_TTL = 7 * 24 * 3600
+-- Redeemed invite nonces, one "<nonce hex> <expiry unix>" per line.
+-- Entries are pruned once their expiry passes; capped at INVITE_USED_MAX.
+local INVITE_USED_PATH = "/fs/inv_used.txt"
+local INVITE_USED_MAX = 64
+--- Text shown for a join/v1 invite, which this firmware no longer accepts.
+sharing.INVITE_V1_MESSAGE = "Invite from older ezOS, ask for a new one"
 
 -- cal/v1 limits. Title is sanitized to printable ASCII (fonts are
 -- ASCII-only) and truncated so the full URL fits in DM's MAX_TEXT=120
@@ -144,13 +168,9 @@ local function hex_to_bytes(hex)
     return ez.crypto.hex_to_bytes(hex)
 end
 
--- Build the 8-byte nonce that prefixes the ciphertext. Since we no
--- longer track redemption, the only job is to make repeat invites for
--- the same channel produce different tokens (otherwise re-sharing the
--- same channel would emit byte-identical URLs and chat dedup would
--- collapse them). esp_fill_random gives us 8 hardware-seeded bytes
--- directly, so the prior SHA-256 wrap of millis() + math.random + our
--- pubkey is no longer needed.
+-- 8 hardware-random bytes (esp_fill_random). Used as the invite's
+-- single-use id and to derive its per-invite AES key, and as a salt for
+-- encrypted GPS shares.
 local function random_nonce()
     return ez.crypto.random_bytes(NONCE_SIZE)
 end
@@ -159,14 +179,15 @@ end
 -- Public API
 -- =========================================================================
 
--- Kept as a no-op so existing boot.lua / call sites remain valid.
--- Earlier revisions loaded a persisted nonce-redemption set; that's
--- gone now (see header).
+--- Kept as a no-op so existing boot.lua / call sites remain valid. The
+--- redeemed-invite set is read from INVITE_USED_PATH on demand.
+--- @function init()
 function sharing.init()
 end
 
--- Encode a contact pubkey + display name into a share URL. No
--- encryption: the pubkey is broadcast in every ADVERT anyway.
+--- Encode a contact pubkey + display name into a share URL. No
+--- encryption: the pubkey is broadcast in every ADVERT anyway.
+--- @function encode_contact(pub_key_hex, name)
 function sharing.encode_contact(pub_key_hex, name)
     if not pub_key_hex or #pub_key_hex ~= PUBKEY_HEX_LEN then return nil end
     local url = URL_PREFIX .. CONTACT_VERB .. "?k=" .. pub_key_hex:lower()
@@ -176,16 +197,69 @@ function sharing.encode_contact(pub_key_hex, name)
     return url
 end
 
--- Encode a channel name + password into an invite URL targeted at a
--- specific recipient. Returns the URL on success, or (nil, "reason")
--- on failure (recipient unknown, channel too long, no shared secret).
---
--- The encrypted token = nonce(8) || AES-128-ECB(secret_with_recipient,
--- [name_len:1][name][pwd_len:1][password] padded to 16 bytes). Anyone
--- who picks up the URL but doesn't share an ECDH secret with the
--- sender (i.e. anyone other than the intended recipient) cannot
--- decrypt the token.
-function sharing.encode_channel_invite(recipient_pub_key_hex, channel_name, channel_password)
+-- Leading byte of the invite password slot when it carries a raw
+-- 16-byte channel key instead of a password.
+local RAW_KEY_MARK = "\0"
+
+-- Unix time, or 0 when the clock is unset (before 2020).
+local function now_unix()
+    local t = ez.system.get_time_unix and ez.system.get_time_unix() or 0
+    if not t or t < 1577836800 then return 0 end
+    return t
+end
+
+local function u32le(n)
+    return string.char(n & 0xFF, (n >> 8) & 0xFF, (n >> 16) & 0xFF, (n >> 24) & 0xFF)
+end
+
+local function read_u32le(s, i)
+    local a, b, c, d = s:byte(i, i + 3)
+    return a | (b << 8) | (c << 16) | (d << 24)
+end
+
+-- Derive the per-invite AES key and the MAC tag input key from the
+-- 32-byte ECDH secret. See the file header for the construction.
+local function invite_keys(secret, nonce)
+    local k_enc = ez.crypto.hmac_sha256(secret, "ezinv2-enc" .. nonce)
+    local k_mac = ez.crypto.hmac_sha256(secret, "ezinv2-mac")
+    if not k_enc or not k_mac then return nil end
+    return k_enc:sub(1, 16), k_mac
+end
+
+local function invite_tag(k_mac, issuer_pub, target_pub, nonce, expiry_bytes, ciphertext)
+    local mac = ez.crypto.hmac_sha256(k_mac, "ezinv2" .. issuer_pub .. target_pub
+        .. nonce .. expiry_bytes .. ciphertext)
+    return mac and mac:sub(1, INVITE_TAG_SIZE)
+end
+
+-- Constant-time comparison of two equal-length strings.
+local function same_bytes(a, b)
+    if type(a) ~= "string" or type(b) ~= "string" or #a ~= #b then return false end
+    local diff = 0
+    for i = 1, #a do diff = diff | (a:byte(i) ~ b:byte(i)) end
+    return diff == 0
+end
+
+--- Encode a channel name + password into a join/v2 invite URL for one
+--- recipient. Returns the URL on success, or (nil, "reason") on failure
+--- (recipient unknown, channel too long, no shared secret, clock unset).
+---
+--- Body = [name_len:1][name][pwd_len:1][password], zero-padded to 16
+--- bytes and AES-128-ECB encrypted under a per-nonce key; the token is
+--- nonce(8) || expiry(4 LE) || ciphertext || tag(8). The invite expires
+--- `sharing.INVITE_TTL` seconds after the sender's clock, so the clock
+--- must be set before sending.
+---
+--- Raw-key channels (joined by their 128-bit key, no password) pass
+--- `raw_key` (16 bytes) instead of a password. The password slot then
+--- carries 0x00 followed by the key: a typed password never contains a
+--- NUL byte, so decode_channel_invite can tell the two apart.
+--- @function encode_channel_invite(recipient_pub_key_hex, channel_name, channel_password, raw_key)
+function sharing.encode_channel_invite(recipient_pub_key_hex, channel_name, channel_password, raw_key)
+    if (not channel_password or channel_password == "")
+            and type(raw_key) == "string" and #raw_key == 16 then
+        channel_password = RAW_KEY_MARK .. raw_key
+    end
     if not recipient_pub_key_hex or #recipient_pub_key_hex ~= PUBKEY_HEX_LEN then
         return nil, "invalid recipient"
     end
@@ -202,6 +276,9 @@ function sharing.encode_channel_invite(recipient_pub_key_hex, channel_name, chan
         return nil, "name + password too long for one URL"
     end
 
+    local now = now_unix()
+    if now == 0 then return nil, "set the clock before sending invites" end
+
     -- Pad to AES-128 block boundary with zero bytes; the redeemer
     -- recovers the exact lengths from the embedded length prefixes,
     -- so trailing zero bytes are unambiguous.
@@ -210,26 +287,35 @@ function sharing.encode_channel_invite(recipient_pub_key_hex, channel_name, chan
 
     local recipient_pub = hex_to_bytes(recipient_pub_key_hex)
     if not recipient_pub or #recipient_pub ~= 32 then return nil, "bad recipient key" end
+    local issuer_pub = hex_to_bytes(ez.mesh.get_public_key_hex() or "")
+    if not issuer_pub or #issuer_pub ~= 32 then return nil, "own key unavailable" end
 
     local secret = ez.mesh.calc_shared_secret(recipient_pub)
     if not secret or #secret ~= 32 then return nil, "shared secret unavailable" end
-    local key = secret:sub(1, 16)
-
-    local ciphertext = ez.crypto.aes128_ecb_encrypt(key, body)
-    if not ciphertext then return nil, "encrypt failed" end
 
     local nonce = random_nonce()
-    local token = base64url_encode(nonce .. ciphertext)
+    if not nonce or #nonce ~= NONCE_SIZE then return nil, "random source failed" end
+    local k_enc, k_mac = invite_keys(secret, nonce)
+    if not k_enc then return nil, "key derivation failed" end
+
+    local ciphertext = ez.crypto.aes128_ecb_encrypt(k_enc, body)
+    if not ciphertext then return nil, "encrypt failed" end
+
+    local expiry = u32le(now + sharing.INVITE_TTL)
+    local tag = invite_tag(k_mac, issuer_pub, recipient_pub, nonce, expiry, ciphertext)
+    if not tag then return nil, "mac failed" end
+    local token = base64url_encode(nonce .. expiry .. ciphertext .. tag)
     return URL_PREFIX .. INVITE_VERB .. "?t=" .. token
 end
 
--- Encode a reaction into a share URL. `msg_hash` is the raw 4-byte
--- digest produced by services.reactions.compute_msg_hash (hex-encoded
--- inline so the URL is plain ASCII), `emoji_index` is a 1..255 small
--- integer indexing into the reactions palette. Reaction URLs ride
--- inside a normal DM TXT_MSG to inherit flood routing, retries, and
--- ACKs; the receive side intercepts them in services.direct_messages
--- before the bubble lands in conversation history.
+--- Encode a reaction into a share URL. `msg_hash` is the raw 4-byte
+--- digest produced by services.reactions.compute_msg_hash (hex-encoded
+--- inline so the URL is plain ASCII), `emoji_index` is a 1..255 small
+--- integer indexing into the reactions palette. Reaction URLs ride
+--- inside a normal DM TXT_MSG to inherit flood routing, retries, and
+--- ACKs; the receive side intercepts them in services.direct_messages
+--- before the bubble lands in conversation history.
+--- @function encode_reaction(msg_hash, emoji_index)
 function sharing.encode_reaction(msg_hash, emoji_index)
     if not msg_hash or #msg_hash ~= 4 then return nil end
     if type(emoji_index) ~= "number"
@@ -244,11 +330,12 @@ function sharing.encode_reaction(msg_hash, emoji_index)
         .. "&e=" .. tostring(emoji_index)
 end
 
--- Encode a signal-test ping or reply. `kind` is "P" (ping) or "R"
--- (reply); nonce is the short hex string the tester uses to correlate
--- send to receive. The result rides through the normal DM path as
--- regular text but is recognised by the chat screens (and filtered
--- out of conversation views) via sharing.parse.
+--- Encode a signal-test ping or reply. `kind` is "P" (ping) or "R"
+--- (reply); nonce is the short hex string the tester uses to correlate
+--- send to receive. The result rides through the normal DM path as
+--- regular text but is recognised by the chat screens (and filtered
+--- out of conversation views) via sharing.parse.
+--- @function encode_sigt(kind, nonce)
 function sharing.encode_sigt(kind, nonce)
     if kind ~= "P" and kind ~= "R" then return nil, "bad kind" end
     if not nonce or nonce == "" then return nil, "missing nonce" end
@@ -258,18 +345,20 @@ function sharing.encode_sigt(kind, nonce)
     return URL_PREFIX .. SIGT_VERB .. "?k=" .. kind .. "&n=" .. nonce
 end
 
--- Encode the current unix time into a share URL.
+--- Encode the current unix time into a share URL.
+--- @function encode_time()
 function sharing.encode_time()
     local ts = ez.system.get_time_unix()
     if not ts or ts == 0 then return nil, "clock not set" end
     return URL_PREFIX .. TIME_VERB .. "?t=" .. tostring(ts)
 end
 
--- Encode a delivery / read ACK URI. `msg_hash` is the 4-byte tag the
--- reactions service uses (sha256([sender_pub:32][timestamp:4 LE][text])
--- truncated). `kind` is sharing.ACK_DELIVERED or sharing.ACK_READ.
--- Wrapped in base64url so a non-ezOS receiver sees a normal clickable
--- link in their chat history instead of mystery bytes.
+--- Encode a delivery / read ACK URI. `msg_hash` is the 4-byte tag the
+--- reactions service uses (sha256([sender_pub:32][timestamp:4 LE][text])
+--- truncated). `kind` is sharing.ACK_DELIVERED or sharing.ACK_READ.
+--- Wrapped in base64url so a non-ezOS receiver sees a normal clickable
+--- link in their chat history instead of mystery bytes.
+--- @function encode_ack(msg_hash, kind)
 function sharing.encode_ack(msg_hash, kind)
     if not msg_hash or #msg_hash ~= 4 then return nil, "bad hash" end
     if kind ~= ACK_KIND_DELIVERED and kind ~= ACK_KIND_READ then
@@ -298,6 +387,8 @@ local function to_e6(v)
     return math.floor(v * 1e6 + 0.5)
 end
 
+--- Build a public-coordinate GPS share URL for decimal lat/lon and optional label. Return URL or nil, error.
+--- @function encode_gps_channel(lat, lon, label)
 function sharing.encode_gps_channel(lat, lon, label)
     if type(lat) ~= "number" or type(lon) ~= "number" then
         return nil, "missing coords"
@@ -321,19 +412,20 @@ end
 -- exact label length from the embedded prefix, so trailing zero bytes
 -- are unambiguous.
 local function pack_i32_le(v)
-    v = v or 0
-    if v < 0 then v = v + 0x100000000 end
-    return string.char(v & 0xFF, (v >> 8) & 0xFF,
-                       (v >> 16) & 0xFF, (v >> 24) & 0xFF)
+    -- Low 32 bits as unsigned: `& 0xFFFFFFFF` is a no-op on the device's
+    -- 32-bit integers and masks on 64-bit host Lua, so negative values
+    -- and values above 2^31 both encode their two's-complement bits.
+    return string.pack("<I4", (v or 0) & 0xFFFFFFFF)
 end
 
 local function unpack_i32_le(s, o)
-    local b1, b2, b3, b4 = s:byte(o, o + 3)
-    local v = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
-    if v >= 0x80000000 then v = v - 0x100000000 end
-    return v
+    -- "<i4" is signed on both integer widths. The old `v - 0x100000000`
+    -- only worked on the device by accident (the literal wraps to 0).
+    return (string.unpack("<i4", s, o))
 end
 
+--- Build a recipient-sealed GPS share URL for hexadecimal recipient key, decimal lat/lon and optional label. Must run in a coroutine. Return URL or nil, error.
+--- @function encode_gps_dm(recipient_pub_key_hex, lat, lon, label)
 function sharing.encode_gps_dm(recipient_pub_key_hex, lat, lon, label)
     if not recipient_pub_key_hex or #recipient_pub_key_hex ~= PUBKEY_HEX_LEN then
         return nil, "invalid recipient"
@@ -385,14 +477,15 @@ local function cal_sanitize_title(s)
     return s
 end
 
--- Encode an event/meetup share URL. ts is the unix start time, dur is
--- the duration in seconds (capped at 24h), title is required, lat/lon
--- are optional decimal degrees. Returns (url, nil) or (nil, reason).
---
--- The URL fits inside DM's MAX_TEXT=120 even at worst case: the prefix
--- and fixed keys take ~50 bytes, ts/dur up to ~25, lat/lon up to ~28,
--- leaving room for CAL_TITLE_MAX (32) ASCII title bytes (no
--- percent-encoding overhead because we restrict charset upstream).
+--- Encode an event/meetup share URL. ts is the unix start time, dur is
+--- the duration in seconds (capped at 24h), title is required, lat/lon
+--- are optional decimal degrees. Returns (url, nil) or (nil, reason).
+---
+--- The URL fits inside DM's MAX_TEXT=120 even at worst case: the prefix
+--- and fixed keys take ~50 bytes, ts/dur up to ~25, lat/lon up to ~28,
+--- leaving room for CAL_TITLE_MAX (32) ASCII title bytes (no
+--- percent-encoding overhead because we restrict charset upstream).
+--- @function encode_cal(ts, dur, title, lat, lon)
 function sharing.encode_cal(ts, dur, title, lat, lon)
     ts = tonumber(ts)
     dur = tonumber(dur)
@@ -426,17 +519,19 @@ function sharing.encode_cal(ts, dur, title, lat, lon)
     return URL_PREFIX .. CAL_VERB .. "?" .. table.concat(parts, "&")
 end
 
--- Parse arbitrary text and return a structured share descriptor if it
--- contains a recognised share URL, or nil otherwise. Looks for the
--- URL prefix anywhere in the text -- bubbles can have leading words
--- (e.g. "look at this https://ezme.sh/#...") and we still detect.
---
--- Returned shape:
---   { kind = "contact", pub_key_hex = "...", name = "..." }
---   { kind = "channel_invite", token = "<base64url>" }
---   { kind = "time", timestamp = <unix_ts> }
---   { kind = "cal", timestamp, duration, title, lat?, lon? }
---   { kind = "sigt", sigt_kind = "P"|"R", nonce = "..." }
+--- Parse arbitrary text and return a structured share descriptor if it
+--- contains a recognised share URL, or nil otherwise. Looks for the
+--- URL prefix anywhere in the text -- bubbles can have leading words
+--- (e.g. "look at this https://ezme.sh/#...") and we still detect.
+---
+--- Returned shape:
+---   { kind = "contact", pub_key_hex = "...", name = "..." }
+---   { kind = "channel_invite", token = "<base64url>" }      (join/v2)
+---   { kind = "channel_invite_v1" }                          (refused)
+---   { kind = "time", timestamp = <unix_ts> }
+---   { kind = "cal", timestamp, duration, title, lat?, lon? }
+---   { kind = "sigt", sigt_kind = "P"|"R", nonce = "..." }
+--- @function parse(text)
 function sharing.parse(text)
     if not text or #text == 0 then return nil end
 
@@ -459,6 +554,10 @@ function sharing.parse(text)
             kind = "channel_invite",
             token = params.t,
         }
+    elseif verb == INVITE_V1_VERB then
+        -- Unauthenticated legacy format: surfaced only so the UI can
+        -- explain why it cannot be accepted.
+        return { kind = "channel_invite_v1" }
     elseif verb == TIME_VERB then
         local ts = tonumber(params.t)
         if not ts or ts < 1577836800 then return nil end  -- before 2020
@@ -555,19 +654,25 @@ function sharing.parse(text)
         local n = params.n
         if (k ~= "P" and k ~= "R") or not n or n == "" then return nil end
         if not n:match("^[A-Za-z0-9]+$") then return nil end
+        -- r / s / h: how the responder heard the ping (RSSI dBm, SNR x10,
+        -- hops). Sent by ezOS home nodes; absent from T-Deck replies.
         return {
             kind = "sigt",
             sigt_kind = k,
             nonce = n,
+            up_rssi = tonumber(params.r),
+            up_snr = tonumber(params.s) and tonumber(params.s) / 10 or nil,
+            up_hops = tonumber(params.h),
         }
     end
     return nil
 end
 
--- Decrypt an encrypted GPS share token from a known sender. Returns
--- { lat, lon, label } on success or (nil, "reason") on failure. Sender
--- key must match the recipient passed to encode_gps_dm so the same
--- shared secret resolves.
+--- Decrypt an encrypted GPS share token from a known sender. Returns
+--- { lat, lon, label } on success or (nil, "reason") on failure. Sender
+--- key must match the recipient passed to encode_gps_dm so the same
+--- shared secret resolves.
+--- @function decode_gps_dm(token, sender_pub_key_hex)
 function sharing.decode_gps_dm(token, sender_pub_key_hex)
     if not token or not sender_pub_key_hex
         or #sender_pub_key_hex ~= PUBKEY_HEX_LEN then
@@ -609,53 +714,114 @@ function sharing.decode_gps_dm(token, sender_pub_key_hex)
     return { lat = lat, lon = lon, label = label }
 end
 
--- True when a DM message is a protocol carrier that should not appear
--- in user-facing chat views. Currently only signal-test pings/replies
--- qualify; other share kinds (contact, channel invite, time) are
--- meant for the user to see as a card-style bubble.
---
--- This reads a stamped `msg.protocol` flag rather than re-parsing the
--- text every time. Stamping happens at the DM seam
--- (services/direct_messages.lua) under a scope predicate: the
--- signal_test service must be active (i.e. the signal-test screen is
--- open) for the recogniser to fire. That closes the silent-send
--- vector earlier revisions opened up -- a peer who hand-types
--- "https://ezme.sh/#sigt/v1?..." outside of an active test now
--- surfaces as a normal chat bubble (notification, unread badge,
--- conversation preview) because nothing stamped the flag. Legacy
--- "[SIGT]P/R <nonce>" history entries left over from before the URL
--- switch likewise show up as plain bubbles; users can delete them or
--- run the test screen's `p` shortcut to purge in bulk.
+--- True when a DM message is a protocol carrier that should not appear
+--- in user-facing chat views. Currently only signal-test pings/replies
+--- qualify; other share kinds (contact, channel invite, time) are
+--- meant for the user to see as a card-style bubble.
+---
+--- This reads a stamped `msg.protocol` flag rather than re-parsing the
+--- text every time. Stamping happens at the DM seam
+--- (services/direct_messages.lua) under a scope predicate: the
+--- signal_test service must be active (i.e. the signal-test screen is
+--- open) for the recogniser to fire. That closes the silent-send
+--- vector earlier revisions opened up -- a peer who hand-types
+--- "https://ezme.sh/#sigt/v1?..." outside of an active test now
+--- surfaces as a normal chat bubble (notification, unread badge,
+--- conversation preview) because nothing stamped the flag. Legacy
+--- "[SIGT]P/R <nonce>" history entries left over from before the URL
+--- switch likewise show up as plain bubbles; users can delete them or
+--- run the test screen's `p` shortcut to purge in bulk.
+--- @function is_protocol_message(msg)
 function sharing.is_protocol_message(msg)
     return msg ~= nil and msg.protocol == "sigt"
 end
 
--- Decrypt a channel-invite token from a known sender. Returns the
--- recovered { name, password } on success, or (nil, "reason") on
--- cryptographic failure (bad pubkey, MAC fail, malformed plaintext).
--- The 8-byte nonce in the wire format is consumed but not exposed:
--- it exists to make every invite produce different ciphertext, not
--- to gate redemption.
+-- Load the redeemed-nonce table, dropping entries whose expiry passed.
+local function load_used(now)
+    local used, n = {}, 0
+    local data = require("util.atomic_file").read(INVITE_USED_PATH)
+    for hex, exp in (data or ""):gmatch("(%x+) (%d+)") do
+        exp = tonumber(exp)
+        if exp and (now == 0 or exp > now) and n < INVITE_USED_MAX then
+            used[hex:lower()] = exp; n = n + 1
+        end
+    end
+    return used
+end
+
+--- True when the invite with this nonce (hex) was already accepted on
+--- this device.
+--- @function is_invite_used(nonce_hex)
+function sharing.is_invite_used(nonce_hex)
+    if type(nonce_hex) ~= "string" then return false end
+    return load_used(now_unix())[nonce_hex:lower()] ~= nil
+end
+
+--- Record a decoded invite as accepted so the same token is refused
+--- afterwards. Keeps at most 64 unexpired entries, dropping the ones
+--- closest to expiry first. Returns true when the record was written.
+--- @function mark_invite_used(invite)
+function sharing.mark_invite_used(invite)
+    if type(invite) ~= "table" or type(invite.nonce_hex) ~= "string" then return false end
+    local now = now_unix()
+    local used = load_used(now)
+    used[invite.nonce_hex:lower()] = invite.expires or (now + sharing.INVITE_TTL)
+    local list = {}
+    for hex, exp in pairs(used) do list[#list + 1] = { hex, exp } end
+    table.sort(list, function(x, y) return x[2] > y[2] end)
+    local lines = {}
+    for i = 1, math.min(#list, INVITE_USED_MAX) do
+        lines[i] = list[i][1] .. " " .. list[i][2]
+    end
+    return require("util.atomic_file").write(INVITE_USED_PATH, table.concat(lines, "\n") .. "\n")
+end
+
+--- Verify and decrypt a join/v2 channel-invite token from `sender_pub_key_hex`
+--- addressed to this device. Returns { name, password } (or { name, key }
+--- for a raw-key channel, key = 16 bytes) plus `nonce_hex` and `expires`
+--- (unix) on success, or (nil, "reason") when the token is malformed,
+--- the tag does not verify (forged, altered, or meant for someone else),
+--- the invite expired, it was already accepted here, or the clock is
+--- unset so expiry cannot be checked. Call mark_invite_used() after the
+--- user accepts it.
+--- @function decode_channel_invite(token, sender_pub_key_hex)
 function sharing.decode_channel_invite(token, sender_pub_key_hex)
     if not token or not sender_pub_key_hex or #sender_pub_key_hex ~= PUBKEY_HEX_LEN then
         return nil, "bad input"
     end
 
     local raw = base64url_decode(token)
-    if not raw or #raw < NONCE_SIZE + AES_BLOCK_SIZE then return nil, "token too short" end
-    if (#raw - NONCE_SIZE) % AES_BLOCK_SIZE ~= 0 then return nil, "token misaligned" end
+    local overhead = NONCE_SIZE + INVITE_EXPIRY_SIZE + INVITE_TAG_SIZE
+    if not raw or #raw < overhead + AES_BLOCK_SIZE then return nil, "token too short" end
+    if (#raw - overhead) % AES_BLOCK_SIZE ~= 0 then return nil, "token misaligned" end
 
-    -- Skip the nonce -- it's a uniqueness salt, not a redeem token.
-    local ciphertext = raw:sub(NONCE_SIZE + 1)
+    local nonce = raw:sub(1, NONCE_SIZE)
+    local expiry_bytes = raw:sub(NONCE_SIZE + 1, NONCE_SIZE + INVITE_EXPIRY_SIZE)
+    local ciphertext = raw:sub(NONCE_SIZE + INVITE_EXPIRY_SIZE + 1, #raw - INVITE_TAG_SIZE)
+    local tag = raw:sub(#raw - INVITE_TAG_SIZE + 1)
 
     local sender_pub = hex_to_bytes(sender_pub_key_hex)
     if not sender_pub or #sender_pub ~= 32 then return nil, "bad sender key" end
+    local own_pub = hex_to_bytes(ez.mesh.get_public_key_hex() or "")
+    if not own_pub or #own_pub ~= 32 then return nil, "own key unavailable" end
 
     local secret = ez.mesh.calc_shared_secret(sender_pub)
     if not secret or #secret ~= 32 then return nil, "no shared secret" end
-    local key = secret:sub(1, 16)
+    local k_enc, k_mac = invite_keys(secret, nonce)
+    if not k_enc then return nil, "key derivation failed" end
 
-    local plaintext = ez.crypto.aes128_ecb_decrypt(key, ciphertext)
+    local expect = invite_tag(k_mac, sender_pub, own_pub, nonce, expiry_bytes, ciphertext)
+    if not same_bytes(expect, tag) then return nil, "invalid invite" end
+
+    local expires = read_u32le(expiry_bytes, 1)
+    local now = now_unix()
+    if now == 0 then return nil, "clock not set" end
+    if now >= expires then return nil, "invite expired" end
+
+    local nonce_hex = ez.crypto.bytes_to_hex(nonce):lower()
+    if sharing.is_invite_used(nonce_hex) then return nil, "invite already used" end
+
+    local plaintext = ez.crypto.aes128_ecb_decrypt(k_enc, ciphertext)
     if not plaintext or #plaintext < 2 then return nil, "decrypt failed" end
 
     local name_len = plaintext:byte(1)
@@ -669,7 +835,21 @@ function sharing.decode_channel_invite(token, sender_pub_key_hex)
     end
     local password = plaintext:sub(3 + name_len, 2 + name_len + pwd_len)
 
-    return { name = name, password = password }
+    local out = { name = name, nonce_hex = nonce_hex, expires = expires }
+    if password:sub(1, 1) == RAW_KEY_MARK then
+        if #password ~= 17 then return nil, "malformed key" end
+        out.key = password:sub(2)
+    else
+        out.password = password
+    end
+    return out
 end
+
+
+--- @field ACK_DELIVERED
+--- Delivery receipt kind constant.
+
+--- @field ACK_READ
+--- Read receipt kind constant.
 
 return sharing

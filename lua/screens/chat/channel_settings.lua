@@ -6,9 +6,10 @@ local ui            = require("ezui")
 local screen_mod    = require("ezui.screen")
 local channels_svc  = require("services.channels")
 
-local ChannelSettings = { title = "Channel" }
+local ChannelSettings = { title = "Channel settings" }
 
-local HISTORY_LABELS = { "None", "50",  "200", "500", "1000" }
+local HISTORY_LABELS = { "Keep no messages", "Keep last 50 messages", "Keep last 200 messages",
+    "Keep last 500 messages", "Keep last 1000 messages" }
 local HISTORY_VALUES = { 0,      50,    200,   500,   1000 }
 
 local NOTIFY_LABELS  = { "All messages", "Mentions only", "None" }
@@ -30,6 +31,8 @@ function ChannelSettings.initial_state(channel_name)
         hist_idx   = index_of(HISTORY_VALUES, hist),
         notify_idx = index_of(NOTIFY_VALUES,  mode),
         hidden     = info.hidden and true or false,
+        saved      = channels_svc.is_history_saved(channel_name),
+        scope      = channels_svc.get_scope(channel_name),
     }
 end
 
@@ -54,9 +57,34 @@ function ChannelSettings:build(state)
         }))
     content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
         ui.text_widget(
-            "Number of messages to keep in memory for this channel. "
+            "Number of messages to keep for this channel. "
             .. "Older messages are dropped.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.toggle("Save history", state.saved, {
+            on_change = function(v)
+                if not channels_svc.set_history_saved(channel, v) then
+                    v = false
+                end
+                self:set_state({ saved = v })
+            end,
+        }))
+    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+        ui.text_widget(
+            "Keep messages after a reboot, encrypted on the device "
+            .. "(and on the SD card when one is inserted). Off: "
+            .. "messages are lost at reboot.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        ui.button("Clear history", {
+            on_press = function()
+                require("ezui.dialog").confirm({
+                    title = "Clear history?",
+                    message = "Delete all messages of " .. channel .. "?",
+                    ok_label = "Delete",
+                }, function() channels_svc.clear_history(channel) end)
+            end,
+        }))
 
     -- ---- Notifications ----
     content[#content + 1] = ui.section_label("Notifications")
@@ -75,6 +103,55 @@ function ChannelSettings:build(state)
             .. "from Settings -> Notifications) as a substring of "
             .. "the message text.",
             { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+
+    -- ---- Reach (MeshCore flood scope) ----
+    local picker = require("screens.chat.scope_picker")
+    content[#content + 1] = ui.section_label("Reach")
+    content[#content + 1] = ui.list_item({
+        title = "Region",
+        subtitle = picker.label(state.scope),
+        on_press = function()
+            picker.open(state.scope, function(v)
+                return channels_svc.set_scope(channel, v)
+            end, function()
+                self:set_state({ scope = channels_svc.get_scope(channel) })
+            end)
+        end,
+    })
+    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+        ui.text_widget(require("util.flood_scope").HELP
+            .. " Pick Everywhere for channels that cross a border.",
+            { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+
+    -- ---- Key ----
+    -- The raw 128-bit key in the 32-hex-digit form stock MeshCore apps
+    -- and meshcore-cli use, so other apps can join an ezOS channel.
+    local key_hex = channels_svc.get_key_hex(channel)
+    if key_hex then
+        local info = channels_svc.get_info(channel) or {}
+        content[#content + 1] = ui.section_label("Channel key")
+        content[#content + 1] = ui.padding({ 2, 8, 2, 8 },
+            ui.text_widget(require("util.channel_key").grouped(key_hex),
+                { color = "TEXT", font = "mono" }))
+        content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+            ui.text_widget(
+                (info.raw_key and "Joined by key. " or "Derived from the password. ")
+                .. "Enter these 32 hex digits as the channel key in the "
+                .. "MeshCore app or on another ezOS device to join.",
+                { wrap = true, color = "TEXT_MUTED", font = "ark10" }))
+        -- Same QR the MeshCore app shows for a channel, so a phone can
+        -- scan it instead of typing the key.
+        local url = require("util.channel_key").to_url(channel, key_hex,
+            channels_svc.get_scope(channel))
+        if url then
+            content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
+                ui.button("Show share QR", {
+                    on_press = function()
+                        require("screens.chat.contact_qr").open_url(url, "Channel QR")
+                    end,
+                }))
+        end
+    end
 
     -- ---- Hide ----
     content[#content + 1] = ui.padding({ 8, 6, 2, 6 },
@@ -102,7 +179,7 @@ function ChannelSettings:build(state)
 
     return ui.vbox({ gap = 0, bg = "INK" }, {
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
-        ui.hint_bar({ { "enter", "change" }, { "back", "back" } }),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
 end
 

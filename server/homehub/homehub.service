@@ -1,0 +1,29 @@
+[Unit]
+Description=ezOS home hub (home node log server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=homehub
+Group=homehub
+ExecStart=/usr/bin/python3 /opt/homehub/homehub.py -c /etc/homehub/homehub.ini serve
+Restart=on-failure
+RestartSec=5
+# Memory guard for a 1 GB Pi; the hub uses ~20 MB.
+MemoryMax=128M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/homehub
+StateDirectory=homehub
+StateDirectoryMode=0700
+UMask=0077
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

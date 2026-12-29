@@ -1,5 +1,10 @@
 -- Run from the repository root: lua tools/tests/gps_track.lua
 package.path = 'lua/?.lua;' .. package.path
+-- Expected distance is computed in floats: (count-1)*6371000 overflows a
+-- 32-bit integer. Distances are summed in the interpreter's float type: LUA_32BITS (the
+-- firmware) accumulates in single precision, so allow a relative error
+-- there and require near-exact sums with doubles.
+local TOL = (string.pack("n", 0):len() == 4) and 1e-3 or 0
 package.loaded['services.gps'] = {}
 local data, fail
 local header = 'EZTRK1' .. string.pack('<BBI4B', 1, 0, 1000, 0)
@@ -32,8 +37,8 @@ for _, count in ipairs({0, 1, 2, 1024, 1025, 80659, 80660}) do
             assert(loaded.points[#loaded.points].ts_unix == 1000 + math.min(count, 65535))
             assert(loaded.points[1].alt == -10 and loaded.points[1].hdop == 1.5)
             assert(stats.duration_s == math.min(count, 65535) - 1)
-            local expected = (count - 1) * 6371000 * math.pi / 180 / 1e6
-            assert(math.abs(stats.total_m - expected) < 0.00001)
+            local expected = (count - 1.0) * 6371000.0 * math.pi / 180 / 1e6
+            assert(math.abs(stats.total_m - expected) < 0.00001 + expected * TOL, stats.total_m .. " vs " .. expected)
         else
             assert(#loaded.points == 0 and stats.duration_s == 0)
         end

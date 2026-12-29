@@ -77,6 +77,15 @@ local function build_share_actions(msg, sender_pub_key_hex)
         return out
     end
 
+    if share.kind == "channel_invite_v1" then
+        out[#out + 1] = ui.list_item({
+            title = "Channel invite (cannot open)",
+            subtitle = sharing_svc.INVITE_V1_MESSAGE,
+            disabled = true,
+        })
+        return out
+    end
+
     if share.kind == "channel_invite" then
         if msg.is_self then
             out[#out + 1] = ui.list_item({
@@ -105,9 +114,7 @@ local function build_share_actions(msg, sender_pub_key_hex)
                 title = "Already in channel '" .. invite.name .. "'",
                 disabled = true,
             })
-            -- Don't burn the nonce on a no-op accept; user might still
-            -- want to redeem on a different device with the same
-            -- identity.
+            -- Don't burn the nonce on a no-op accept.
             return out
         end
 
@@ -122,8 +129,16 @@ local function build_share_actions(msg, sender_pub_key_hex)
                     ok_label = "Join",
                     cancel_label = "Cancel",
                 }, function()
-                    channels_svc.join(invite.name, invite.password)
+                    if invite.key then
+                        channels_svc.join_with_key(invite.name, invite.key)
+                    else
+                        channels_svc.join(invite.name, invite.password)
+                    end
+                    -- join/v2 invites are single-use: the same token is
+                    -- refused from now on, even after leaving the channel.
+                    sharing_svc.mark_invite_used(invite)
                     screen_mod.pop()
+                    require("screens.chat.ask_save_history").ask(invite.name)
                 end)
             end,
         })
@@ -134,7 +149,8 @@ local function build_share_actions(msg, sender_pub_key_hex)
 end
 
 -- Context menu shown when pressing Enter on a chat bubble
-local function show_context_menu(self, key, msg, msg_index)
+local function show_context_menu(self, key, msg, msg_index, visible, vi)
+    local conv = self
     local MenuDef = { title = "Message" }
 
     function MenuDef:build(state)
@@ -159,6 +175,19 @@ local function show_context_menu(self, key, msg, msg_index)
         for _, item in ipairs(time_share.build_actions(msg)) do
             actions[#actions + 1] = item
         end
+
+        -- `@[Name]` mentions: jump to that sender's previous message in
+        -- this conversation, or open a DM with another contact.
+        local my_name = ez.mesh.get_node_name and ez.mesh.get_node_name()
+        local peer = contacts_svc.get(key)
+        local peer_name = peer and peer.name
+        chat.mention_actions(actions, msg, {
+            inst = conv, msgs = visible, index = vi, dm_key = key,
+            sender_of = function(m)
+                if m.is_self then return my_name end
+                return peer_name
+            end,
+        })
 
         -- React to this message. Picker pops itself before invoking
         -- reactions.send, so the user lands back on this conversation
@@ -207,53 +236,38 @@ local function show_context_menu(self, key, msg, msg_index)
 
         if msg.is_self then
             actions[#actions + 1] = ui.list_item({
-                title = "Status: " .. (msg.status or "sent"),
+                title = "Status: " .. (require("util.chat_time").status(msg.status)),
                 disabled = true,
             })
         end
 
-        if not msg.is_self then
-            local sender_name = msg.sender_name or "?"
-            local count = msg.count or 1
-            -- See channel_chat.lua for the rationale on the count > 1
-            -- branch -- mirrored here so DM bubbles get the same
-            -- repeat-count + RSSI/hops/SNR ranges when the same DM was
-            -- relayed by multiple repeaters.
-            if count > 1 then
+        -- Time and signal details. The bubbles show neither the sender
+        -- (the top bar names the peer) nor RSSI (issue #493).
+        for _, row in ipairs(chat.detail_rows(msg)) do
+            actions[#actions + 1] = ui.list_item({
+                title = row.title, subtitle = row.subtitle, disabled = true,
+            })
+        end
+        if not msg.is_self and (msg.count or 1) > 1 then
+            actions[#actions + 1] = ui.list_item({
+                title = "Heard " .. msg.count .. " times", disabled = true,
+            })
+            if msg.rssi_min and msg.rssi_max then
                 actions[#actions + 1] = ui.list_item({
-                    title = "From: " .. sender_name
-                        .. " (" .. count .. " repeats)",
+                    title = string.format("RSSI: %d..%d dBm",
+                        math.floor(msg.rssi_min), math.floor(msg.rssi_max)),
                     disabled = true,
                 })
-                if msg.rssi_min and msg.rssi_max then
-                    actions[#actions + 1] = ui.list_item({
-                        title = string.format("RSSI: %d..%d dBm",
-                            math.floor(msg.rssi_min),
-                            math.floor(msg.rssi_max)),
-                        disabled = true,
-                    })
-                end
-                if msg.hops_min and msg.hops_max then
-                    actions[#actions + 1] = ui.list_item({
-                        title = string.format("Hops: %d..%d",
-                            msg.hops_min, msg.hops_max),
-                        disabled = true,
-                    })
-                end
-                if msg.snr_min and msg.snr_max then
-                    actions[#actions + 1] = ui.list_item({
-                        title = string.format("SNR:  %.1f..%.1f dB",
-                            msg.snr_min, msg.snr_max),
-                        disabled = true,
-                    })
-                end
-            else
-                local rssi_str = msg.rssi and
-                    string.format("%d dBm", math.floor(msg.rssi))
-                    or "unknown"
+            end
+            if msg.hops_min and msg.hops_max then
                 actions[#actions + 1] = ui.list_item({
-                    title = "From: " .. sender_name,
-                    subtitle = "Signal: " .. rssi_str,
+                    title = string.format("Hops: %d..%d", msg.hops_min, msg.hops_max),
+                    disabled = true,
+                })
+            end
+            if msg.snr_min and msg.snr_max then
+                actions[#actions + 1] = ui.list_item({
+                    title = string.format("SNR: %.1f..%.1f dB", msg.snr_min, msg.snr_max),
                     disabled = true,
                 })
             end
@@ -368,6 +382,15 @@ function DMConversation:_share_for_message(msg, sender_pub_key_hex)
         }
     end
 
+    if share.kind == "channel_invite_v1" then
+        return {
+            kind_label = "CHANNEL INVITE",
+            title = "(cannot open)",
+            action_hint = sharing_svc.INVITE_V1_MESSAGE,
+            disabled = true,
+        }
+    end
+
     if share.kind == "channel_invite" then
         if msg.is_self then
             return {
@@ -398,6 +421,9 @@ function DMConversation:_share_for_message(msg, sender_pub_key_hex)
         local hint, disabled
         if channels_svc.is_joined(cached.name) then
             hint = "Already joined"
+            disabled = true
+        elseif sharing_svc.is_invite_used(cached.nonce_hex) then
+            hint = "Invite already used"
             disabled = true
         else
             hint = "Tap to join"
@@ -450,7 +476,7 @@ function DMConversation:build(state)
         -- context menu uses the same dispatch.)
         local self_pub = ez.mesh.get_public_key_hex()
         content_items[#content_items + 1] = { type = "spacer", h = 2, grow = 0 }
-        for vi, msg in ipairs(visible_msgs) do
+        local nodes = chat.message_nodes(visible_msgs, function(msg, vi)
             local share_sender = msg.is_self and self_pub or key
             local target_sender = msg.is_self and self_pub or key
             local target_hash = reactions_svc.compute_msg_hash(
@@ -464,16 +490,17 @@ function DMConversation:build(state)
             -- Preserve the real history index for the context menu's
             -- delete action; SIGT entries change the mapping.
             local orig_index = visible_indexes[vi]
-            content_items[#content_items + 1] = {
+            return {
                 type = "chat_bubble",
                 msg = msg,
                 share = self:_share_for_message(msg, share_sender),
                 reactions = reaction_list,
                 on_press = function()
-                    show_context_menu(self, key, msg, orig_index)
+                    show_context_menu(self, key, msg, orig_index, visible_msgs, vi)
                 end,
             }
-        end
+        end)
+        for _, nd in ipairs(nodes) do content_items[#content_items + 1] = nd end
     end
 
     local content = ui.vbox({ gap = 0 }, content_items)
@@ -482,10 +509,15 @@ function DMConversation:build(state)
 
     -- Text input bar at bottom
     items[#items + 1] = ui.divider()
-    items[#items + 1] = ui.padding({ 3, 4, 3, 4 },
+    items[#items + 1] = ui.padding({ 2, 4, 2, 4 },
         ui.text_input({
             value = state.input or "",
-            placeholder = "Message",
+            -- Name the recipient so the destination is explicit (#499).
+            -- A non-default reach is shown so a pinned region or
+            -- Everywhere is not forgotten (Alt+M -> Reach).
+            placeholder = "Message " .. chat.ascii_title(name)
+                .. ((dm_svc.get_scope(key) ~= "")
+                    and (" | " .. chat.reach_tag(dm_svc.get_scope(key))) or ""),
             on_change = function(val)
                 state.input = val
             end,
@@ -498,6 +530,7 @@ function DMConversation:build(state)
             end,
         })
     )
+    items[#items + 1] = chat.hints()
 
     return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
@@ -537,7 +570,17 @@ end
 -- encryption / ACK / retry path as a normal message bubble.
 function DMConversation:menu()
     local key = self._state.contact_key or ""
-    local items = {}
+    local items = { chat.emoji_menu_item(self) }
+
+    items[#items + 1] = {
+        title = "Reach: " .. require("screens.chat.scope_picker").label(dm_svc.get_scope(key)),
+        subtitle = "Region for messages sent without a known route",
+        on_press = function()
+            require("screens.chat.scope_picker").open(dm_svc.get_scope(key),
+                function(v) return dm_svc.set_scope(key, v) end,
+                function() self:set_state({}) end)
+        end,
+    }
 
     items[#items + 1] = {
         title = "Share a contact...",
@@ -573,8 +616,7 @@ function DMConversation:menu()
                 -- pointless (every device is already on it). Hidden
                 -- channels are still listed -- the user opted in by
                 -- joining them, so making them shareable is fine.
-                local info = channels_svc.get_info(ch.name)
-                if info and info.password and info.password ~= "" then
+                if channels_svc.is_private(ch.name) then
                     picker[#picker + 1] = {
                         title = ch.name,
                         subtitle = "Invite to this private channel",
@@ -585,7 +627,8 @@ function DMConversation:menu()
             push_picker("Invite to channel", picker, function(channel_name)
                 local info = channels_svc.get_info(channel_name)
                 if not info then return end
-                local url, err = sharing_svc.encode_channel_invite(key, channel_name, info.password)
+                local url, err = sharing_svc.encode_channel_invite(key, channel_name, info.password,
+                    info.raw_key and info.key or nil)
                 if url then
                     dm_svc.send(key, url)
                 else
@@ -631,6 +674,12 @@ function DMConversation:menu()
             local loc = gps_svc.get_location()
             if loc and loc.valid then
                 lat, lon = loc.lat, loc.lon
+            elseif gps_svc.is_enabled() and not gps_svc.holding("share") then
+                -- The receiver sleeps until something needs it (#327): wake it
+                -- for up to 2 min rather than silently sending the home point.
+                -- A retry while it is still searching falls back to home.
+                gps_svc.request_fix("share")
+                why = "GPS is starting, try again when it has a fix"
             else
                 local hlat = tonumber(ez.storage.get_pref("adv_home_lat", ""))
                 local hlon = tonumber(ez.storage.get_pref("adv_home_lon", ""))
@@ -683,6 +732,18 @@ function DMConversation:menu()
     return items
 end
 
+-- UI restore hooks (services.ui_restore, issue #384): the unsent
+-- draft. Draft hooks keep it in RTC memory only, never in flash.
+function DMConversation.save_draft(inst)
+    local d = inst._state and inst._state.input
+    if type(d) == "string" and d ~= "" then return { input = d:sub(1, 400) } end
+    return nil
+end
+
+function DMConversation.restore_draft(inst, t)
+    if type(t.input) == "string" then inst:set_state({ input = t.input }) end
+end
+
 function DMConversation:on_enter()
     local key = self._state.contact_key or ""
     dm_svc.mark_read(key)
@@ -698,18 +759,22 @@ function DMConversation:on_enter()
     -- zero setup keystrokes. Focus the last focusable node (the text
     -- input, since chat bubbles precede it in the tree) and flip the
     -- global edit flag so keystrokes route into the input immediately.
-    local focus_mod = require("ezui.focus")
-    if #focus_mod.chain > 0 then
-        focus_mod.index = #focus_mod.chain
-        focus_mod._update_marks()
-        focus_mod.enter_edit()
-    end
+    -- Returning from "Go to last message from <Name>" in a bubble
+    -- menu: land on that bubble instead.
+    if not chat.apply_jump(self) then
+        local focus_mod = require("ezui.focus")
+        if #focus_mod.chain > 0 then
+            focus_mod.index = #focus_mod.chain
+            focus_mod._update_marks()
+            focus_mod.enter_edit()
+        end
 
-    -- Snap the scroll to the most recent message. The initial rebuild
-    -- above populated self._tree; reach into it directly because the
-    -- scroll-offset persistence mechanism would otherwise preserve any
-    -- stale offset from a previous screen instance.
-    stick_to_bottom(self)
+        -- Snap the scroll to the most recent message. The initial rebuild
+        -- above populated self._tree; reach into it directly because the
+        -- scroll-offset persistence mechanism would otherwise preserve any
+        -- stale offset from a previous screen instance.
+        stick_to_bottom(self)
+    end
 
     -- set_state({}) would normally do here, but it defers the rebuild
     -- when focus.editing is true (so widgets with internal state -- our
@@ -777,6 +842,23 @@ function DMConversation:handle_key(key)
     if not focus_mod.editing then
         if key.special == "BACKSPACE" or key.special == "ESCAPE" then
             return "pop"
+        end
+        -- Typing while a bubble (or the idle compose box) is focused
+        -- jumps back into the compose box and types the character, so
+        -- moving UP to a bubble never costs the user a keystroke
+        -- (issue #490). The compose box is the last focusable node.
+        if key.character and not key.alt and #focus_mod.chain > 0 then
+            local input = focus_mod.chain[#focus_mod.chain]
+            if input.type == "text_input" then
+                focus_mod.index = #focus_mod.chain
+                focus_mod._update_marks()
+                focus_mod.enter_edit()
+                input._cursor = #(input.value or "")
+                local handler = require("ezui.node").handler("text_input")
+                handler.on_key(input, key)
+                require("ezui.screen").invalidate()
+                return "handled"
+            end
         end
     end
     return nil

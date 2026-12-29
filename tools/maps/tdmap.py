@@ -454,6 +454,94 @@ def _decompress_tile(data: bytes) -> bytes:
     return data
 
 
+# Protomaps basemap kinds that render as park (F.PARK).
+_PROTOMAPS_PARK_KINDS = {"park", "grass", "forest", "wood", "meadow",
+                         "nature_reserve", "garden", "village_green",
+                         "recreation_ground", "playground", "golf_course"}
+
+# Protomaps road ``kind`` -> OpenMapTiles ``class`` when ``kind_detail``
+# (the raw OSM highway tag) is missing or not in ROAD_STYLE.
+_PROTOMAPS_ROAD_KIND = {"highway": "motorway", "major_road": "primary",
+                        "medium_road": "tertiary", "minor_road": "residential",
+                        "path": "path", "other": "service"}
+
+
+def adapt_protomaps(decoded: dict) -> dict:
+    """Rewrite a tile in the Protomaps basemap schema (layers ``earth``,
+    ``water``, ``landuse``, ``roads``, ``buildings``, ``places``; feature
+    type in ``kind`` / ``kind_detail``) into the OpenMapTiles layer and
+    ``class`` names the renderer and label extractor read. Tiles already
+    in OpenMapTiles form (planetiler output) are returned unchanged:
+    the adapter only fires when a ``roads`` or ``buildings`` layer is
+    present, names OpenMapTiles never uses.
+    """
+    if "roads" not in decoded and "buildings" not in decoded and "places" not in decoded:
+        return decoded
+    out = dict(decoded)
+
+    def _layer_like(src: dict, features: list) -> dict:
+        layer = {k: v for k, v in src.items() if k != "features"}
+        layer["features"] = features
+        return layer
+
+    def _with_class(feature: dict, cls: str) -> dict:
+        props = dict(feature.get("properties", {}))
+        props["class"] = cls
+        return {**feature, "properties": props}
+
+    if "landuse" in decoded:
+        feats = []
+        for f in decoded["landuse"].get("features", []):
+            kind = f.get("properties", {}).get("kind", "")
+            if kind in _PROTOMAPS_PARK_KINDS:
+                feats.append(_with_class(f, "park"))
+        out["landuse"] = _layer_like(decoded["landuse"], feats)
+
+    if "buildings" in decoded:
+        out["building"] = decoded["buildings"]
+
+    if "roads" in decoded:
+        feats = []
+        for f in decoded["roads"].get("features", []):
+            props = f.get("properties", {})
+            kind = props.get("kind", "")
+            detail = props.get("kind_detail", "")
+            if kind == "rail":
+                feats.append(_with_class(f, "rail"))
+            elif detail in ROAD_STYLE:
+                feats.append(_with_class(f, detail))
+            elif kind in _PROTOMAPS_ROAD_KIND:
+                feats.append(_with_class(f, _PROTOMAPS_ROAD_KIND[kind]))
+        out["transportation"] = _layer_like(decoded["roads"], feats)
+
+    if "water" in decoded:
+        lines = [f for f in decoded["water"].get("features", [])
+                 if f.get("geometry", {}).get("type") in ("LineString", "MultiLineString")]
+        if lines:
+            out["waterway"] = _layer_like(decoded["water"], lines)
+
+    if "places" in decoded:
+        feats = []
+        for f in decoded["places"].get("features", []):
+            props = f.get("properties", {})
+            kind = props.get("kind", "")
+            if kind == "locality":
+                cls = props.get("kind_detail") or "village"
+            elif kind in ("neighbourhood", "macrohood"):
+                cls = "suburb"
+            else:
+                continue
+            feats.append(_with_class(f, cls))
+        out["place"] = _layer_like(decoded["places"], feats)
+
+    return out
+
+
+def _decode_mvt(data: bytes) -> dict:
+    """Decode an MVT tile and normalise it to the OpenMapTiles schema."""
+    return adapt_protomaps(mvt.decode(data, default_options={"y_coord_down": True}))
+
+
 def _get_layer(decoded: dict, name: str) -> Optional[dict]:
     return decoded.get(name)
 
@@ -550,7 +638,7 @@ def render_vector_tile(tile_data: bytes, zoom: int, tile_x: int = 0, tile_y: int
     """
     try:
         data = _decompress_tile(tile_data)
-        decoded = mvt.decode(data, default_options={"y_coord_down": True})
+        decoded = _decode_mvt(data)
     except Exception:
         if land_mask and land_mask.is_land_tile(zoom, tile_x, tile_y):
             return Image.new("L", (TILE_SIZE, TILE_SIZE), F.LAND)
@@ -566,8 +654,7 @@ def render_vector_tile(tile_data: bytes, zoom: int, tile_x: int = 0, tile_y: int
     if neighbour_tiles:
         for (dx, dy), raw in neighbour_tiles.items():
             try:
-                nd = mvt.decode(_decompress_tile(raw),
-                                default_options={"y_coord_down": True})
+                nd = _decode_mvt(_decompress_tile(raw))
             except Exception:
                 continue
             neighbour_decoded.append((dx * extent, dy * extent, nd))
@@ -764,7 +851,7 @@ def extract_labels(tile_data: bytes, zoom: int, tile_x: int, tile_y: int) -> Lis
 
     try:
         data = _decompress_tile(tile_data)
-        decoded = mvt.decode(data, default_options={"y_coord_down": True})
+        decoded = _decode_mvt(data)
     except Exception:
         return labels
 

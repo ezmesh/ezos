@@ -9,6 +9,9 @@
  * @lua ez.http
  */
 
+#include "json_codec.h"
+#include "../../util/deferred_handoff.h"
+#include "../../loop_pacer.h"
 #include "http_bindings.h"
 #include "../../util/log.h"
 #include "../async.h"
@@ -27,6 +30,7 @@ extern "C" {
 #include <lualib.h>
 #include <lauxlib.h>
 }
+#include "../lua_protect.h"
 
 namespace http_bindings {
 
@@ -214,6 +218,13 @@ static bool initModule() {
  * Performs an async HTTP request. Must be called from a coroutine (use spawn()).
  * Yields until the request completes. Supports GET, POST, PUT, DELETE, PATCH, HEAD.
  *
+ * https:// URLs verify the server certificate: the chain must lead to a
+ * root in the built-in public CA bundle and the certificate must match
+ * the host name. Self-signed and private-CA servers are refused with
+ * error "connect failed (network or certificate)"; use http:// for LAN
+ * endpoints. Validity dates are not checked, since the clock may be
+ * unset right after boot.
+ *
  * @param url string URL to request (http:// or https://)
  * @param options table|nil Optional settings:
  *   - method: string HTTP method (default "GET")
@@ -245,6 +256,9 @@ static bool initModule() {
  * end)
  */
 static int l_fetch(lua_State* L) {
+    if (!lua_isyieldable(L)) {
+        return luaL_error(L, "ez.http requests must be called from a coroutine");
+    }
     if (!initModule()) {
         lua_pushnil(L);
         lua_pushstring(L, "HTTP module not initialized");
@@ -331,12 +345,26 @@ static int l_fetch(lua_State* L) {
         if (lua_isstring(L, -1)) {
             size_t bodyLen;
             const char* body = lua_tolstring(L, -1, &bodyLen);
-            if (bodyLen > 0 && bodyLen <= MAX_BODY_LEN) {
+            if (bodyLen > MAX_BODY_LEN) {
+                // Refuse instead of silently sending the request without
+                // its body.
+                lua_pop(L, 1);
+                free(preq);
+                lua_pushnil(L);
+                lua_pushstring(L, "request body too large (max 32 KB)");
+                return 2;
+            }
+            if (bodyLen > 0) {
                 req.body = (char*)malloc(bodyLen);
-                if (req.body) {
-                    memcpy(req.body, body, bodyLen);
-                    req.bodyLen = bodyLen;
+                if (!req.body) {
+                    lua_pop(L, 1);
+                    free(preq);
+                    lua_pushnil(L);
+                    lua_pushstring(L, "out of memory");
+                    return 2;
                 }
+                memcpy(req.body, body, bodyLen);
+                req.bodyLen = bodyLen;
             }
         }
         lua_pop(L, 1);
@@ -423,16 +451,12 @@ static int l_post(lua_State* L) {
     lua_setfield(L, -2, "Content-Type");
     lua_setfield(L, -2, "headers");
 
-    // Call fetch with url and options. Capture the top before the call
-    // so we can return only the values fetch pushed — using lua_gettop()
-    // directly would also return the original args still on the stack.
-    int top_before_call = lua_gettop(L);
-    lua_pushcfunction(L, l_fetch);
-    lua_pushstring(L, url);
-    lua_pushvalue(L, -3);  // options table
-    lua_call(L, 2, LUA_MULTRET);
-
-    return lua_gettop(L) - top_before_call;
+    // Rearrange the stack to (url, options) and tail into l_fetch in
+    // the same C frame. l_fetch yields the calling coroutine; calling it
+    // through lua_call would yield across a C call boundary and fail.
+    lua_replace(L, 2);
+    lua_settop(L, 2);
+    return l_fetch(L);
 }
 
 /**
@@ -440,7 +464,6 @@ static int l_post(lua_State* L) {
  * @brief POST a Lua table as JSON
  *
  * Encodes a Lua table to JSON and POSTs it with Content-Type: application/json.
- * Requires json_encode global function to be available.
  * Must be called from a coroutine.
  *
  * @param url string URL to request
@@ -462,25 +485,20 @@ static int l_post_json(lua_State* L) {
     const char* url = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TTABLE);
 
-    // Convert table to JSON using json_encode global
-    lua_getglobal(L, "json_encode");
-    if (!lua_isfunction(L, -1)) {
-        lua_pop(L, 1);
-        lua_pushnil(L);
-        lua_pushstring(L, "json_encode not available");
-        return 2;
-    }
+    // Encode with the same codec as ez.storage.json_encode.
+    lua_pushcfunction(L, luaJsonEncode);
     lua_pushvalue(L, 2);
     lua_call(L, 1, 1);
-
-    const char* jsonBody = lua_tostring(L, -1);
-    if (!jsonBody) {
+    if (!lua_isstring(L, -1)) {
         lua_pushnil(L);
         lua_pushstring(L, "Failed to encode JSON");
         return 2;
     }
 
-    // Call post with JSON content type
+    // Stack becomes (url, json, content_type) for l_post.
+    lua_replace(L, 2);
+    lua_settop(L, 2);
+    lua_pushstring(L, "application/json");
     return l_post(L);
 }
 
@@ -501,8 +519,10 @@ static int l_post_json(lua_State* L) {
 //
 // Threading: AsyncWebServer fires handlers on the AsyncTCP worker
 // task. Lua is single-threaded so we can't call the user's callback
-// from there directly. We queue a stack-local LuaServeReq and BLOCK
+// from there directly. We queue a heap-allocated LuaServeReq and BLOCK
 // the worker until update() (Lua main thread) fills in the response.
+// If the main loop has not picked it up within 10 s the worker gives
+// up and the main loop frees it later (DeferredHandoff).
 // The AsyncTCP worker then sends the response synchronously.
 //
 // Bodies are passed through as Lua strings on both sides, so binary
@@ -513,11 +533,10 @@ static int l_post_json(lua_State* L) {
 static AsyncWebServer* g_serveServer = nullptr;
 static int g_serverCallbackRef = LUA_NOREF;
 
-struct LuaServeReq {
-    AsyncWebServerRequest* req;
+struct LuaServeReq : DeferredHandoff {
+    AsyncWebServerRequest* req = nullptr;
     String body;
-    volatile bool done;
-    int status;
+    int status = 0;
     String content_type;
     String response_body;
 };
@@ -536,29 +555,14 @@ static const char* http_method_name(int m) {
     }
 }
 
-// Called from update() on the Lua main thread. Builds the request
-// table, calls the user's callback, fills d->status etc, flips done.
-static void dispatchLuaServeOnMain(LuaServeReq* d) {
-    if (!d) return;
-    auto fill_error = [&](int code, const String& msg) {
-        d->status = code;
-        d->content_type = "text/plain";
-        d->response_body = msg;
-        d->done = true;
-    };
-    if (g_serverCallbackRef == LUA_NOREF) { fill_error(500, "no handler"); return; }
-    lua_State* L = mainState;
-    if (!L)                                { fill_error(500, "no Lua"); return; }
-    AsyncWebServerRequest* req = d->req;
-    if (!req)                              { fill_error(500, "no request"); return; }
-
+// Builds the request table for the Lua serve handler and calls it,
+// leaving its three results. Runs under lua_protect::call() so an
+// allocation failure (a 64 KB body on a full heap) becomes a 500 reply
+// instead of an unhandled Lua error.
+static void callServeHandler(lua_State* L, void* ud) {
+    LuaServeReq* dd = static_cast<LuaServeReq*>(ud);
+    AsyncWebServerRequest* req = dd->req;
     lua_rawgeti(L, LUA_REGISTRYINDEX, g_serverCallbackRef);
-    if (!lua_isfunction(L, -1)) {
-        lua_pop(L, 1);
-        fill_error(500, "handler gone");
-        return;
-    }
-
     lua_newtable(L);
     lua_pushstring(L, req->url().c_str());
     lua_setfield(L, -2, "uri");
@@ -605,12 +609,49 @@ static void dispatchLuaServeOnMain(LuaServeReq* d) {
     }
     lua_setfield(L, -2, "args");
 
-    if (d->body.length() > 0) {
-        lua_pushlstring(L, d->body.c_str(), d->body.length());
+    if (dd->body.length() > 0) {
+        lua_pushlstring(L, dd->body.c_str(), dd->body.length());
         lua_setfield(L, -2, "body");
     }
 
-    if (lua_pcall(L, 1, 3, 0) != LUA_OK) {
+    lua_call(L, 1, 3);
+}
+
+// Called from update() on the Lua main thread. Builds the request
+// table, calls the user's callback, fills d->status etc, flips done.
+static void dispatchLuaServeOnMainClaimed(LuaServeReq* d);
+
+static void dispatchLuaServeOnMain(LuaServeReq* d) {
+    if (!d) return;
+    // The handler gave up waiting: the request object is gone, only our
+    // copy is left to free.
+    if (!d->claim()) { delete d; return; }
+    dispatchLuaServeOnMainClaimed(d);
+}
+
+static void dispatchLuaServeOnMainClaimed(LuaServeReq* d) {
+    auto fill_error = [&](int code, const String& msg) {
+        d->status = code;
+        d->content_type = "text/plain";
+        d->response_body = msg;
+        d->complete();
+    };
+    if (g_serverCallbackRef == LUA_NOREF) { fill_error(500, "no handler"); return; }
+    lua_State* L = mainState;
+    if (!L)                                { fill_error(500, "no Lua"); return; }
+    AsyncWebServerRequest* req = d->req;
+    if (!req)                              { fill_error(500, "no request"); return; }
+
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_serverCallbackRef);
+    if (!lua_isfunction(L, -1)) {
+        lua_pop(L, 1);
+        fill_error(500, "handler gone");
+        return;
+    }
+
+    lua_pop(L, 1);
+
+    if (lua_protect::call(L, callServeHandler, d, 3) != LUA_OK) {
         const char* err = lua_tostring(L, -1);
         fill_error(500, String("handler error: ") + (err ? err : "unknown"));
         lua_pop(L, 1);
@@ -631,7 +672,7 @@ static void dispatchLuaServeOnMain(LuaServeReq* d) {
         d->response_body = "";
     }
     lua_pop(L, 3);
-    d->done = true;
+    d->complete();
 }
 
 // Body accumulator hung off AsyncWebServerRequest::_tempObject. The
@@ -664,37 +705,33 @@ static void serve_body_cb(AsyncWebServerRequest* req, uint8_t* data,
 }
 
 // Catch-all completion handler. Pulls the accumulated body off
-// _tempObject, queues a stack LuaServeReq, blocks on the main thread
+// _tempObject, queues a heap LuaServeReq, blocks on the main thread
 // filling it in, sends the response.
 static void serve_dispatch_handler(AsyncWebServerRequest* req) {
     auto* b = (ServeBodyBuf*)req->_tempObject;
 
-    LuaServeReq d;
-    d.req = req;
-    d.done = false;
-    d.status = 0;
+    LuaServeReq* p = new LuaServeReq();
+    p->req = req;
     if (b && b->len > 0) {
-        d.body.concat(b->data, b->len);
+        p->body.concat(b->data, b->len);
     }
 
-    LuaServeReq* p = &d;
     if (!g_lua_serve_q || xQueueSend(g_lua_serve_q, &p, 0) != pdTRUE) {
+        delete p;
         req->send(500, "text/plain", "queue full");
         return;
     }
-    // 10 s ceiling so a wedged main loop can't hold the AsyncTCP task
-    // forever. /lua serve handlers are dev-only; the bound is fine.
-    uint32_t deadline = millis() + 10000;
-    while (!d.done && millis() < deadline) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-    if (!d.done) {
+    // 10 s ceiling on queue time so a wedged main loop can't hold the
+    // AsyncTCP task forever. Once the main loop has claimed the request
+    // the handler waits for it to finish, since it reads `req`.
+    if (!p->waitOrAbandon(10000)) {
         req->send(500, "text/plain", "main loop timeout");
         return;
     }
 
-    int code = d.status > 0 ? d.status : 200;
-    req->send(code, d.content_type, d.response_body);
+    int code = p->status > 0 ? p->status : 200;
+    req->send(code, p->content_type, p->response_body);
+    delete p;
 }
 
 static int l_serve_start(lua_State* L) {
@@ -807,12 +844,48 @@ void registerBindings(lua_State* L) {
     LOG("HTTP", "Bindings registered (client + server, worker shared)");
 }
 
+// Pushes the response table for a finished ez.http request. Runs under
+// lua_protect::call() on the main state: the body can be large, and an
+// unprotected allocation failure here would abort the firmware.
+static void pushResponseTable(lua_State* L, void* ud) {
+    const HttpResponse& resp = *static_cast<const HttpResponse*>(ud);
+    lua_newtable(L);
+
+    lua_pushboolean(L, resp.success);
+    lua_setfield(L, -2, "ok");
+
+    if (resp.success) {
+        lua_pushinteger(L, resp.statusCode);
+        lua_setfield(L, -2, "status");
+
+        // Body
+        if (resp.body && resp.bodyLen > 0) {
+            lua_pushlstring(L, resp.body, resp.bodyLen);
+        } else {
+            lua_pushstring(L, "");
+        }
+        lua_setfield(L, -2, "body");
+
+        // Headers table
+        lua_newtable(L);
+        for (size_t i = 0; i < resp.headerCount; i++) {
+            lua_pushstring(L, resp.headers[i][1]);
+            lua_setfield(L, -2, resp.headers[i][0]);
+        }
+        lua_setfield(L, -2, "headers");
+    } else {
+        lua_pushstring(L, resp.errorMsg ? resp.errorMsg : "Unknown error");
+        lua_setfield(L, -2, "error");
+    }
+}
+
 void update(lua_State* L) {
     // Drain Lua-callback requests from the AsyncWebServer side so the
     // Lua callback runs on this thread, not the AsyncTCP task.
     if (g_lua_serve_q) {
         LuaServeReq* d = nullptr;
         while (xQueueReceive(g_lua_serve_q, &d, 0) == pdTRUE) {
+            loop_pacer::noteWork();
             dispatchLuaServeOnMain(d);
         }
     }
@@ -821,6 +894,7 @@ void update(lua_State* L) {
 
     HttpResponse* presp = nullptr;
     while (xQueueReceive(responseQueue, &presp, 0) == pdTRUE) {
+        loop_pacer::noteWork();
         if (!presp) continue;
         HttpResponse& resp = *presp;
         if (resp.coroRef == LUA_NOREF) {
@@ -836,39 +910,27 @@ void update(lua_State* L) {
         lua_pop(L, 1);
 
         if (co) {
-            // Build response table
-            lua_newtable(co);
-
-            lua_pushboolean(co, resp.success);
-            lua_setfield(co, -2, "ok");
-
-            if (resp.success) {
-                lua_pushinteger(co, resp.statusCode);
-                lua_setfield(co, -2, "status");
-
-                // Body
-                if (resp.body && resp.bodyLen > 0) {
-                    lua_pushlstring(co, resp.body, resp.bodyLen);
+            // Build the response table on the main state under pcall and
+            // move it over; if that fails the coroutine gets nil, "out of
+            // memory" instead.
+            int nargs = 0;
+            if (lua_protect::call(L, pushResponseTable, &resp, 1) == LUA_OK) {
+                if (lua_protect::moveTo(L, co, 1)) {
+                    nargs = 1;
                 } else {
-                    lua_pushstring(co, "");
+                    lua_pop(L, 1);
+                    nargs = lua_protect::pushOutOfMemory(L, co);
                 }
-                lua_setfield(co, -2, "body");
-
-                // Headers table
-                lua_newtable(co);
-                for (size_t i = 0; i < resp.headerCount; i++) {
-                    lua_pushstring(co, resp.headers[i][1]);
-                    lua_setfield(co, -2, resp.headers[i][0]);
-                }
-                lua_setfield(co, -2, "headers");
             } else {
-                lua_pushstring(co, resp.errorMsg ? resp.errorMsg : "Unknown error");
-                lua_setfield(co, -2, "error");
+                LOG("HTTP", "Response (%u bytes) not delivered: %s",
+                    (unsigned)resp.bodyLen, lua_tostring(L, -1));
+                lua_pop(L, 1);
+                nargs = lua_protect::pushOutOfMemory(L, co);
             }
 
             // Resume coroutine with response table
             int nresults = 0;
-            int status = lua_resume(co, L, 1, &nresults);
+            int status = lua_resume(co, L, nargs, &nresults);
             if (status != LUA_OK && status != LUA_YIELD) {
                 const char* errMsg = lua_tostring(co, -1);
                 LOG("HTTP", "Coroutine error: %s", errMsg ? errMsg : "unknown");

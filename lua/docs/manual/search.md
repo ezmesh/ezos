@@ -2,7 +2,7 @@
 
 Cross-cutting Search hunts contacts, channels, DM history, channel
 history, and settings panels for a substring of the query. Open it
-from More -> Tools -> Search.
+from Menu > Tools > Search.
 
 ## Using it
 

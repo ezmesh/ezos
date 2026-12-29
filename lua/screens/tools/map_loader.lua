@@ -1,8 +1,9 @@
--- Map loader: pick a .tdmap archive from /sd/maps before opening the viewer.
+-- Map loader: choose initial bounds; the viewer combines all /sd/maps archives.
 --
 -- Behavior:
 --   * If a default archive pref is set, on_enter immediately replaces this
 --     screen with the map viewer for that archive.
+--   * With exactly one archive in /sd/maps/, opens that one directly.
 --   * Otherwise, lists every .tdmap under /sd/maps/. Enter opens; M shows
 --     per-row actions (Open / Set as default / Clear default).
 --
@@ -114,7 +115,9 @@ function Loader:on_enter()
         return
     end
 
-    local default_path = ez.storage.get_pref(DEFAULT_PREF, "")
+    -- skip_default: opened from the Map screen's error view, where the
+    -- default archive just failed; auto-opening it again would loop.
+    local default_path = not state.skip_default and ez.storage.get_pref(DEFAULT_PREF, "")
     if default_path and default_path ~= "" then
         local size = ez.storage.file_size(default_path)
         if size and size > 0 then
@@ -147,6 +150,14 @@ function Loader:on_enter()
         end
     end
     table.sort(archives, function(a, b) return a.name < b.name end)
+    -- One archive is no choice at all: open it directly (issue #542).
+    -- Not after a failed open (skip_default), where the user needs the
+    -- picker to see what is there.
+    if #archives == 1 and not state.skip_default then
+        state.auto_loaded = true
+        open_map(archives[1].path)
+        return
+    end
     self:set_state({ archives = archives, scan_error = nil })
 end
 
@@ -202,14 +213,16 @@ function Loader:build(state)
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows))
 
-    items[#items + 1] = ui.hint_bar({ { "enter", "open" }, { "M", "actions" },
+    items[#items + 1] = ui.hint_bar({ { "enter", "start here" }, { "Alt+M", "actions" },
         { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end
 
 function Loader:handle_key(key)
-    if key.character == "m" or key.character == "M" then
+    -- Bare M opens the focused archive's actions directly; Alt+M (and
+    -- the top bar "more" icon) go through Loader:menu below.
+    if (key.character == "m" or key.character == "M") and not key.alt then
         local focus_mod = require("ezui.focus")
         local n = focus_mod.current()
         if n and n._archive_path then
@@ -218,6 +231,27 @@ function Loader:handle_key(key)
         end
     end
     return nil
+end
+
+-- Actions sheet (Alt+M or the top bar "more" icon): the focused
+-- archive's actions, the same ones bare M opens as a page.
+function Loader:menu()
+    local n = require("ezui.focus").current()
+    if not (n and n._archive_path) then return nil end
+    local path = n._archive_path
+    local me = self
+    local is_default = ez.storage.get_pref(DEFAULT_PREF, "") == path
+    return {
+        { title = "Open", subtitle = n._archive_name,
+          on_press = function() open_map(path) end },
+        { title = is_default and "Clear default" or "Set as default",
+          subtitle = is_default and "Always show picker on entry"
+                     or "Skip picker next time",
+          on_press = function()
+              ez.storage.set_pref(DEFAULT_PREF, is_default and "" or path)
+              me:set_state({})
+          end },
+    }
 end
 
 return Loader

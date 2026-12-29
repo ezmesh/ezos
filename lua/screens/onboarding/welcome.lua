@@ -1,6 +1,7 @@
--- Onboarding step 1 of 5 — welcome.
+-- Onboarding step 1 -- welcome.
 --
--- One screen of prose. ENTER advances. BACKSPACE/ESC are deliberately
+-- One screen of prose and a Begin button (ENTER or a tap advances).
+-- BACKSPACE/ESC are deliberately
 -- suppressed: until the user commits the required steps, this screen
 -- guards the desktop from being reached.
 
@@ -9,18 +10,18 @@ local M   = require("screens.onboarding")
 
 local PATH = "screens.onboarding.welcome"
 
-local Welcome = { title = "Welcome" }
+local Welcome = { title = "Welcome", no_restore = true, no_back = true }
 
 function Welcome:build(state)
     local body =
         "ezOS is the firmware on this T-Deck. It speaks MeshCore, a " ..
         "long-range encrypted radio mesh -- your messages hop from " ..
         "device to device without needing the internet.\n\n" ..
-        "The next few screens set the must-haves: your node name, the " ..
-        "radio band you're in, your timezone, and your colour scheme. " ..
+        "The next few screens show how the keyboard works, then set " ..
+        "the must-haves: your node name, where you are, your timezone, " ..
+        "your colours and battery use. " ..
         "Nothing here is irreversible -- you can change every setting " ..
-        "later from the Settings menu.\n\n" ..
-        "Press ENTER to begin."
+        "later from the Settings menu."
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Welcome", { right = M.progress_label(PATH) }),
@@ -31,6 +32,15 @@ function Welcome:build(state)
                         { color = "ACCENT", font = "ark12" }),
                     ui.text_widget(body,
                         { color = "TEXT", font = "ark12", wrap = true }),
+                    -- A button (not just ENTER) so first run can be
+                    -- started by touch alone (issue #524). It is the only
+                    -- focusable node, so ENTER and the trackball click
+                    -- activate it too.
+                    ui.padding({ 6, 0, 0, 0 },
+                        ui.button("Begin", {
+                            on_press = function() M.advance(PATH) end,
+                        })
+                    ),
                 })
             )
         ),

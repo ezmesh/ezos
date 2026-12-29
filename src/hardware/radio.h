@@ -4,7 +4,10 @@
 #include <cstddef>
 #include <deque>
 #include <RadioLib.h>
+#include "radio_monitor.h"
+#include "../mesh/airtime_budget.h"
 #include "../config.h"
+#include "radio_profile.h"
 
 // Radio operation result codes
 enum class RadioResult {
@@ -20,42 +23,16 @@ enum class RadioResult {
     NO_DATA
 };
 
-// Air-protocol profile. Selects LoRa modulation parameters and sync word
-// so the radio can listen to either a MeshCore mesh or a Meshtastic mesh.
-// The chip is single-tuner so only one profile is active at a time;
-// switching is a hard re-tune. Frequency is orthogonal and selected by
-// the user via the band picker (see lua/screens/settings/radio_settings.lua).
-enum class RadioProfile {
-    MESHCORE = 0,    // Default: SF8 / BW62.5 / CR4/8 / sync 0x12
-    MESHTASTIC = 1,  // Meshtastic "LongFast" preset: SF11 / BW250 / CR4/5 / sync 0x2B
-};
-
 // Queued packet for transmission
 struct QueuedTxPacket {
     uint8_t data[256];
     size_t len;
+    bool relay = false;
+    // Lower is sent first (upstream Dispatcher priorities): 0 = own packets
+    // and DIRECT forwards, FLOOD repeats use their hop count.
+    uint8_t priority = 0;
     uint32_t queuedAt;  // When packet was queued (for stats/debugging)
 };
-
-// Radio configuration structure
-struct RadioConfig {
-    float frequency = LORA_FREQ_DEFAULT;       // MHz
-    float bandwidth = LORA_BW_DEFAULT;         // kHz
-    uint8_t spreadingFactor = LORA_SF_DEFAULT;
-    uint8_t codingRate = LORA_CR_DEFAULT;
-    uint8_t syncWord = LORA_SYNC_DEFAULT;
-    int8_t txPower = LORA_POWER_DEFAULT;       // dBm
-    uint16_t preambleLength = LORA_PREAMBLE_DEFAULT;
-    RadioProfile profile = RadioProfile::MESHCORE;
-};
-
-// Apply a profile's modulation params to a config, leaving frequency
-// and txPower untouched (those are user/region choices, not protocol).
-void applyRadioProfile(RadioConfig& cfg, RadioProfile profile);
-
-// Convert profile <-> name for prefs / Lua bindings.
-const char* radioProfileName(RadioProfile profile);
-bool        radioProfileFromName(const char* name, RadioProfile& out);
 
 // Received packet metadata
 struct RxMetadata {
@@ -66,6 +43,7 @@ struct RxMetadata {
 
 class Radio {
 public:
+    RadioMonitor monitor;
     Radio();
     ~Radio();
 
@@ -102,7 +80,18 @@ public:
     RadioResult send(const uint8_t* data, size_t len);
 
     // Queued transmission (non-blocking, respects throttle)
-    RadioResult queueSend(const uint8_t* data, size_t len);
+    RadioResult queueSend(const uint8_t* data, size_t len, bool relay = false,
+                          uint8_t priority = 0);
+
+    // Duty-cycle limiter (airtime_budget.h, upstream Dispatcher). Every
+    // queued transmission waits for budget; duty = 1 / (1 + factor).
+    // Default kDefaultAirtimeFactor = 9 (10 %, the ETSI limit of the
+    // 869.4-869.65 MHz sub-band MeshCore EU/NL uses). Not persisted here.
+    static constexpr float kDefaultAirtimeFactor = 9.0f;
+    void setAirtimeFactor(float factor) { budgetStart(); _budget.setFactor(factor); }
+    float getAirtimeFactor() { budgetStart(); return _budget.factor(); }
+    uint32_t getTxBudgetMs() { budgetStart(); return _budget.remaining(); }
+    void cancelRelays();
 
     // Process the transmit queue and TX completion (call from main loop)
     void processQueue();
@@ -142,6 +131,27 @@ public:
     bool isReceiving() const { return _receiving; }
     bool isBusy() const;
 
+    // True while the chip reports an incoming packet in progress: a
+    // preamble was detected (held for at most one preamble airtime) or a
+    // valid header was received (held for at most one max-size payload
+    // airtime). Port of upstream MeshCore's CustomSX1262::isReceiving();
+    // processQueue() defers a queued TX while this is true.
+    bool isReceivingPacket();
+
+    // Estimated airtime in ms of a `len`-byte packet at the current
+    // modulation (upstream RadioLibWrapper::getEstAirtimeFor). 0 before init.
+    uint32_t getEstAirtimeFor(size_t len);
+
+    // Raise the DIO1 flag by hand when the pin is high. Light sleep
+    // (loop_pacer) wakes on the DIO1 level, and the edge that would have
+    // fired onInterrupt() can be lost while the CPU sleeps.
+    void recheckIrqPin();
+
+    // Optional function called from the DIO1 ISR (after the flags are
+    // set), e.g. to wake a task blocked until the next radio event. Must
+    // be IRAM-safe (IRAM_ATTR, ISR-safe FreeRTOS calls only).
+    static void setIrqHook(void (*hook)()) { _irqHook = hook; }
+
     // Sleep/wake
     RadioResult sleep();
     RadioResult wake();
@@ -175,6 +185,22 @@ private:
     // for the full reasoning.
     void reArmAfterSetter();
 
+    uint32_t _noiseAt = 0, _txAirtime = 0;
+
+    // Pre-TX busy check state (see isReceivingPacket / processQueue).
+    // Timeouts are recomputed in startReceive() from the current
+    // modulation; the initial values are upstream's defaults.
+    uint32_t _preambleMillis = 66;
+    uint32_t _maxPayloadMillis = 3934;
+    uint32_t _activityAt = 0;
+    bool _headerSeen = false;
+    // millis() when the current run of busy deferrals began, 0 if none.
+    uint32_t _busySince = 0;
+    // Upstream Dispatcher::getCADFailRetryDelay / getCADFailMaxDuration.
+    static constexpr uint32_t BUSY_RETRY_MS = 200;
+    static constexpr uint32_t BUSY_MAX_MS = 4000;
+    uint32_t _busyRetryAt = 0;
+    void updateRxActivityTimeouts();
     float _lastRssi = 0;
     float _lastSnr = 0;
 
@@ -188,15 +214,22 @@ private:
     // packet -- see lua/services/direct_messages.lua dm.send.
     static constexpr uint32_t TX_THROTTLE_DEFAULT_MS = 200;
     std::deque<QueuedTxPacket> _txQueue;
+    relay::AirtimeBudget _budget;
+    bool _budgetStarted = false;
+    uint32_t _txStartMs = 0;
+    void budgetStart() {
+        if (!_budgetStarted) { _budget.begin(millis(), kDefaultAirtimeFactor); _budgetStarted = true; }
+    }
     uint32_t _lastTxTime = 0;
     uint32_t _throttleIntervalMs = TX_THROTTLE_DEFAULT_MS;
 
-    // Interrupt flag (set by ISR)
-    static volatile bool _rxFlag;
-    static volatile bool _txDone;
+    // DIO1 latch set by the ISR. Meaning depends on _transmitting:
+    // TX_DONE while a transmit is in flight, RX/CRC event otherwise.
+    static volatile bool _irqFlag;
 
     // ISR callback
     static void onInterrupt();
+    static void (*volatile _irqHook)();
 
     // Convert RadioLib status to RadioResult
     RadioResult translateStatus(int status);

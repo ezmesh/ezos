@@ -146,7 +146,13 @@ function Touch.initial_state()
     return {}
 end
 
-function Touch:on_enter()
+function Touch:on_enter(resumed)
+    -- The trails and subscriptions survive an overlay; only the
+    -- snapshot tick that on_leave stopped is restarted.
+    if resumed then
+        self:_start_tick()
+        return
+    end
     self._diag = {
         type     = "touch_diag",
         snapshot = {},
@@ -172,21 +178,21 @@ function Touch:on_enter()
     local function on_down(_, data)
         if type(data) ~= "table" then return end
         local ti = require("ezui.touch_input")
-        if ti.is_locked() or ti.is_wake_event() then return end
+        if ti.blocked(me) then return end
         add_trail(data.id, data.x, data.y)
         require("ezui.screen").invalidate()
     end
     local function on_move(_, data)
         if type(data) ~= "table" then return end
         local ti = require("ezui.touch_input")
-        if ti.is_locked() or ti.is_wake_event() then return end
+        if ti.blocked(me) then return end
         add_trail(data.id, data.x, data.y)
         require("ezui.screen").invalidate()
     end
     local function on_up(_, data)
         if type(data) ~= "table" then return end
         local ti = require("ezui.touch_input")
-        if ti.is_locked() or ti.is_wake_event() then return end
+        if ti.blocked(me) then return end
         -- Keep the trail visible briefly after release. We just stop
         -- adding new samples; the trail fades the next time the same
         -- track id is reused for a new contact.
@@ -199,10 +205,23 @@ function Touch:on_enter()
 
     -- Tick at ~30 FPS to repoll snapshot. The bus events drive the
     -- trail; the snapshot drives the live discs.
+    self:_start_tick()
+end
+
+function Touch:_start_tick()
+    if self._tick then return end
+    local me = self
     self._tick = ez.system.set_interval(33, function()
         me._diag.snapshot = ez.touch.read() or {}
         require("ezui.screen").invalidate()
     end)
+end
+
+function Touch:on_leave()
+    if self._tick then
+        ez.system.cancel_timer(self._tick)
+        self._tick = nil
+    end
 end
 
 function Touch:on_exit()
@@ -211,7 +230,7 @@ function Touch:on_exit()
         self._subs = nil
     end
     if self._tick then
-        ez.system.clear_interval(self._tick)
+        ez.system.cancel_timer(self._tick)
         self._tick = nil
     end
     self._diag = nil

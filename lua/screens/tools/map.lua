@@ -10,6 +10,7 @@ local gps_svc     = require("services.gps")
 local gps_track   = require("services.gps_track")
 local contacts    = require("services.contacts")
 local link_quality = require("services.link_quality")
+local coverage_log = require("services.coverage_log")
 
 -- Peer visibility prefs. Defaults intentionally favour "show nearby
 -- infrastructure + my contacts, but not strangers" -- see issue #125.
@@ -23,6 +24,10 @@ local PEER_PREF_STALE     = "map_peer_stale" -- include 24h-7d old peers
 -- map stays uncluttered for users who don't care; the M-key menu turns
 -- it on. NVS key <= 15 chars.
 local COVERAGE_PREF = "map_coverage"
+
+-- Cached mesh peer list for the overlays (see gather_peers below).
+-- Kept up here so on_enter can drop it after the peer prefs changed.
+local _peers = { list = nil, ms = 0, dirty = false, sub = nil }
 
 -- Staleness thresholds (seconds since the peer's last ADVERT).
 local STALE_DIM_AGE = 24 * 60 * 60      -- 24h: dim
@@ -78,8 +83,48 @@ function Map.initial_state(archive_path)
     }
 end
 
+-- UI restore hooks (services.ui_restore, issue #384): centre, zoom
+-- and the label layer. Applied before the archive finishes loading, so
+-- used_saved_view keeps the loader from snapping to the archive bounds.
+function Map.save_state(inst)
+    local s = inst._state
+    if not s or type(s.center_lat) ~= "number" then return nil end
+    return { lat = s.center_lat, lon = s.center_lon, zoom = s.zoom,
+             labels = s.show_labels ~= false, follow = s.follow_gps == true }
+end
+
+function Map.restore_state(inst, t)
+    if type(t.lat) ~= "number" or type(t.lon) ~= "number" or type(t.zoom) ~= "number" then return end
+    inst:set_state({ center_lat = t.lat, center_lon = t.lon, zoom = t.zoom,
+                     show_labels = t.labels ~= false, follow_gps = t.follow == true,
+                     used_saved_view = true })
+end
+
+-- How long the archive open may take before the screen gives up.
+local OPEN_TIMEOUT_MS = 10000
+-- Error text for "no archive at all", so build() can show the empty state.
+local NO_ARCHIVE = "No map archives found"
+
+-- Open every archive under /sd/maps (plus `path`). Returns nil and
+-- NO_ARCHIVE when neither `path` nor any .tdmap in /sd/maps exists, so
+-- the caller does not wait on reads of a file that is not there.
+local function open_archives(path)
+    local any = ez.storage.exists(path)
+    if not any then
+        for _, f in ipairs(ez.storage.list_dir("/sd/maps") or {}) do
+            if not f.is_dir and f.name:lower():match("%.tdmap$") then any = true; break end
+        end
+    end
+    if not any then return nil, NO_ARCHIVE end
+    return map_archive.open_all(path)
+end
+
 function Map:on_enter()
     local inst = self
+    -- Power the receiver while the map is open (released in on_exit).
+    gps_svc.acquire("map")
+    -- Peer prefs may have changed in Settings while we were away.
+    _peers.list = nil
 
     -- Tap-to-recenter and drag-to-pan are handled inside the map_view
     -- widget itself (on_touch_down / on_touch_drag / on_touch_up). The
@@ -92,10 +137,23 @@ function Map:on_enter()
     -- async.task wraps spawn with begin()/done() so the status-bar
     -- spinner reflects this load and clears even if something errors.
     local async = require("ezui.async")
+    -- The open must always resolve: a missing SD card or archive, a
+    -- raised error inside the task, or an open that never returns all
+    -- end in the "No map" / error view instead of an endless spinner.
+    local settle = require("ezui.load_state").watchdog(OPEN_TIMEOUT_MS, function()
+        if inst._map_exited then return end
+        inst:set_state({ loading = false, error = "Timed out opening the map archive" })
+    end)
     async.task(function()
-        local arc, err = map_archive.open(path)
+        local ok, arc, err = pcall(open_archives, path)
+        if not ok then arc, err = nil, tostring(arc) end
+        if inst._map_exited or not settle() then
+            if arc then arc:close() end
+            return
+        end
         if not arc then
-            inst:set_state({ loading = false, error = err or "failed to open archive" })
+            inst:set_state({ loading = false, error = err or "failed to open archive",
+                             no_archive = err == NO_ARCHIVE })
             return
         end
         -- Clamp the restored zoom against this archive's bounds.
@@ -132,11 +190,19 @@ function Map:on_enter()
 end
 
 function Map:on_exit()
+    self._map_exited = true
+    gps_svc.release("map")
     local s = self._state
     if s.archive then
-        map_prefs.set_view(s.archive_path, string.format(
-            "%.6f,%.6f,%d", s.center_lat or 0, s.center_lon or 0, s.zoom or DEFAULT_VIEW.zoom))
-        s.archive:close()
+        -- Leaving the map must never raise: a screen created without
+        -- initial_state() has no archive_path (on_enter falls back to
+        -- the default archive), and saving the view is best effort.
+        local path = s.archive_path or "/sd/maps/world.tdmap"
+        local ok, err = pcall(map_prefs.set_view, path, string.format(
+            "%.6f,%.6f,%d", tonumber(s.center_lat) or 0, tonumber(s.center_lon) or 0,
+            math.tointeger(s.zoom) or DEFAULT_VIEW.zoom))
+        if not ok then ez.log("[map] saving view failed: " .. tostring(err)) end
+        pcall(s.archive.close, s.archive)
         s.archive = nil
     end
 end
@@ -147,7 +213,8 @@ end
 -- polyline tail extends in step with the recorder's sampling cadence.
 function Map:update()
     local s = self._state
-    if gps_track.is_active() then
+    if gps_track.is_active() or require("services.navigation").target()
+        or require("services.live_location").accept_incoming() then
         local now = ez.system.millis()
         if (now - (self._last_track_tick or 0)) > 1000 then
             self._last_track_tick = now
@@ -174,7 +241,8 @@ function Map:handle_key(key)
     -- Zoom / labels. ezui.focus only routes arrow keys to the focused widget;
     -- character keys fall through to the screen, so zoom lives here rather
     -- than inside map_view's on_key (where it never gets called).
-    if ch == "+" or ch == "=" or key.special == "PAGE_UP" then
+    -- Bare i / o zoom too: + and - need the sym layer on the device.
+    if ch == "+" or ch == "=" or ch == "i" or ch == "I" or key.special == "PAGE_UP" then
         local arc = s.archive
         if arc then
             local z = math.min((s.zoom or 0) + 1, arc.header.max_zoom)
@@ -185,7 +253,7 @@ function Map:handle_key(key)
         end
         return "handled"
     end
-    if ch == "-" or ch == "_" or key.special == "PAGE_DOWN" then
+    if ch == "-" or ch == "_" or ch == "o" or ch == "O" or key.special == "PAGE_DOWN" then
         local arc = s.archive
         if arc then
             local z = math.max((s.zoom or 0) - 1, arc.header.min_zoom)
@@ -285,7 +353,111 @@ end
 
 function Map:menu()
     local notifications = require("services.notifications")
+    local nav = require("services.navigation")
+    local Nav = require("screens.tools.navigation")
     local items = {}
+    items[#items + 1] = {
+        title = "Live location",
+        subtitle = "Start or stop sharing with selected recipients",
+        on_press = function()
+            local def = require("screens.tools.live_location")
+            screen_mod.push(screen_mod.create(def, def.initial_state()))
+        end,
+    }
+
+    -- Parity with the +, -, L and H shortcuts: those need the punctuation
+    -- layer or Page keys the device does not have.
+    local function set_zoom(delta)
+        local st, arc = self._state, self._state.archive
+        if not arc then return end
+        local z = math.max(arc.header.min_zoom,
+            math.min((st.zoom or 0) + delta, arc.header.max_zoom))
+        if z ~= st.zoom then
+            arc:invalidate_missing()
+            self:set_state({ zoom = z })
+        end
+    end
+    items[#items + 1] = { title = "Zoom in", key = "i", on_press = function() set_zoom(1) end }
+    items[#items + 1] = { title = "Zoom out", key = "o", on_press = function() set_zoom(-1) end }
+    items[#items + 1] = {
+        title = string.format("Centre %.4f, %.4f", self._state.center_lat or 0, self._state.center_lon or 0),
+        subtitle = "Coordinates of the map centre",
+        disabled = true,
+    }
+    items[#items + 1] = {
+        title = "Map settings",
+        subtitle = "Peer pins, staleness",
+        on_press = function()
+            local def = require("screens.settings.map_settings")
+            screen_mod.push(screen_mod.create(def, def.initial_state and def.initial_state() or {}))
+        end,
+    }
+    items[#items + 1] = {
+        title = (self._state.show_labels ~= false) and "Hide labels" or "Show labels",
+        key = "l",
+        on_press = function()
+            self:set_state({ show_labels = not (self._state.show_labels ~= false) })
+        end,
+    }
+    items[#items + 1] = { title = "Centre on my position", key = "h", on_press = function()
+        local loc = gps_svc.get_location()
+        if loc and loc.valid then
+            self:set_state({ center_lat = loc.lat, center_lon = loc.lon })
+        else
+            notifications.post({ title = "No GPS fix", source = "system" })
+        end
+    end }
+    -- G and T replay through handle_key so the key and menu paths match.
+    items[#items + 1] = {
+        title = self._state.follow_gps and "Stop following GPS" or "Follow GPS",
+        key = "g",
+        on_press = function() self:handle_key({ character = "g" }) end,
+    }
+    items[#items + 1] = {
+        title = (theme.name == "light") and "Dark map" or "Light map",
+        subtitle = "Switches the system theme",
+        key = "t",
+        on_press = function() self:handle_key({ character = "t" }) end,
+    }
+
+    local function point() return {lat=self._state.center_lat,lon=self._state.center_lon,name="Map point"} end
+    local function save(p)
+        if not nav.valid(p) then notifications.post({title="No position to save",source="system"}); return end
+        require("ezui.dialog").prompt({title="Waypoint name",value="Waypoint"},function(name)
+            local ok,err=nav.save(p,name)
+            notifications.post({title=ok and "Waypoint saved" or "Save failed",body=err,source="system"})
+        end)
+    end
+    items[#items+1]={title="Navigate to this point",on_press=function() Nav.open(point()) end}
+    items[#items+1]={title="Save this point",on_press=function() save(point()) end}
+    items[#items+1]={title="Save GPS position",on_press=function()
+        local p=gps_svc.get_location(); save(nav.fresh(p) and p or nil)
+    end}
+    items[#items+1]={title="Navigate to waypoint...",on_press=function()
+        local list,err=nav.waypoints()
+        if not list then notifications.post({title="Cannot read waypoints",body=err,source="system"}); return end
+        local entries={}
+        for _,p in ipairs(list) do entries[#entries+1]={title=p.name,value=p} end
+        push_destination_picker("Waypoints",entries,Nav.open)
+    end}
+    items[#items+1]={title="Navigate to contact...",on_press=function()
+        local entries={}
+        for _,n in ipairs(ez.mesh.get_nodes() or {}) do
+            if n.has_location and n.pub_key_hex and contacts.is_contact(n.pub_key_hex) and nav.valid(n) then
+                entries[#entries+1]={title=nav.name(n.name),subtitle="Last known position",value={lat=n.lat,lon=n.lon,name=n.name}}
+            end
+        end
+        push_destination_picker("Contact positions",entries,Nav.open)
+    end}
+    local recording=gps_track.current()
+    if recording and recording.start_point then
+        local p=recording.start_point
+        items[#items+1]={title="Back to start",on_press=function() Nav.open({lat=p.lat,lon=p.lon,name="Track start"}) end}
+    end
+    if nav.target() then
+        items[#items+1]={title="Show navigation",on_press=function() Nav.open() end}
+        items[#items+1]={title="Stop navigation",on_press=function() nav.stop(); self:set_state({}) end}
+    end
 
     items[#items + 1] = {
         title    = "Set as broadcast home",
@@ -388,6 +560,98 @@ function Map:menu()
             screen_mod.push(screen_mod.create(Viewer, Viewer.initial_state()))
         end,
     }
+
+    -- ---- Coverage logs (services/coverage_log) ----
+    items[#items + 1] = {
+        title    = "Coverage log...",
+        subtitle = "Show a saved signal test / walk log",
+        on_press = function()
+            local logs = coverage_log.list()
+            if #logs == 0 then
+                notifications.post({ title = "No coverage logs",
+                    body = "Run a Signal test with Log coverage on, or a Coverage walk.",
+                    source = "system" })
+                return
+            end
+            local map_self = self
+            local opts = {}
+            for _, lg in ipairs(logs) do
+                opts[#opts + 1] = { title = lg.name, value = lg.path,
+                    subtitle = string.format("%d KB", math.ceil(lg.size / 1024)) }
+            end
+            push_destination_picker("Coverage logs", opts, function(path)
+                local pts, err = coverage_log.load(path)
+                if not pts then
+                    notifications.post({ title = "Cannot open log", body = err, source = "system" })
+                    return
+                end
+                local upd = { walk_points = pts }
+                if pts[1] then
+                    upd.center_lat, upd.center_lon, upd.follow_gps = pts[1].lat, pts[1].lon, false
+                end
+                map_self:set_state(upd)
+            end)
+        end,
+    }
+    items[#items + 1] = {
+        title    = "Upload coverage log...",
+        subtitle = "Send a log to your home hub over Wi-Fi",
+        on_press = function()
+            local logs = coverage_log.list()
+            if #logs == 0 then
+                notifications.post({ title = "No coverage logs", source = "system" })
+                return
+            end
+            local dialog = require("ezui.dialog")
+            local function send(path)
+                spawn(function()
+                    local res, err = coverage_log.upload(path)
+                    notifications.post({
+                        title = res and "Coverage log uploaded" or "Upload failed",
+                        body = res and string.format("%s rows, %s hidden near home",
+                                tostring(res.rows or "?"), tostring(res.stripped or 0))
+                            or tostring(err),
+                        source = "system",
+                    })
+                end)
+            end
+            local function pick()
+                local opts = {}
+                for _, lg in ipairs(logs) do
+                    opts[#opts + 1] = { title = lg.name, value = lg.path,
+                        subtitle = string.format("%d KB", math.ceil(lg.size / 1024)) }
+                end
+                push_destination_picker("Upload to hub", opts, send)
+            end
+            -- Ask for the hub address and token the first time.
+            local function need_token()
+                if ez.storage.get_pref("hub_cov_tok", "") ~= "" then return pick() end
+                dialog.prompt({ title = "Hub upload token",
+                    message = "From coverage.token in the hub's secrets_dir",
+                    password = true }, function(v)
+                    if v and v ~= "" then
+                        ez.storage.set_pref("hub_cov_tok", v)
+                        pick()
+                    end
+                end)
+            end
+            if ez.storage.get_pref("hub_url", "") ~= "" then return need_token() end
+            dialog.prompt({ title = "Home hub address",
+                placeholder = "http://192.168.1.10:8080" }, function(v)
+                if v and v:match("^https?://") then
+                    ez.storage.set_pref("hub_url", v)
+                    need_token()
+                end
+            end)
+        end,
+    }
+    if self._state.walk_points then
+        items[#items + 1] = {
+            title = "Hide saved log",
+            subtitle = "Back to the running or last test",
+            on_press = function() self:set_state({ walk_points = false }) end,
+        }
+    end
 
     -- ---- Observed coverage overlay (issue #121) ----
     local coverage_on = pref_on(COVERAGE_PREF, false)
@@ -539,13 +803,13 @@ local function draw_arrow(d, ax, ay, dx, dy, size, fill_color, outline_color)
                     math.floor(b2x), math.floor(b2y), outline_color)
 end
 
--- ASCII-sanitize a peer-originated string. Built-in bitmap fonts only
--- cover 0x20..0x7E (see CLAUDE.md). Mirror notifications.lua's policy
+-- ASCII-sanitize a peer-originated string, keeping drawable emoji.
+-- Built-in bitmap fonts only cover 0x20..0x7E (see CLAUDE.md). Mirror notifications.lua's policy
 -- of replacing the offending byte with '?' rather than dropping it, so
 -- the truncation length stays predictable.
 local function ascii_safe(s)
     if type(s) ~= "string" then return "" end
-    return (s:gsub("[^\32-\126]", "?"))
+    return require("util.charset").display(s)
 end
 
 -- Build the list of peers to draw, filtered by the user's visibility
@@ -554,7 +818,19 @@ end
 -- `stale` is true when 24h < age < 7d AND the "show stale" pref is on.
 -- Sorted infrastructure-last so room/repeater pins occlude chat pins
 -- when they overlap (infrastructure is the more useful sighting).
-local function gather_peers()
+-- Mesh nodes with a usable location, filtered by the peer prefs.
+-- ez.mesh.get_nodes() builds a table per known node (up to 128) and the
+-- filter reads four prefs from NVS: measured at 85-330 ms on the
+-- device. The peers and coverage overlays both called it on every
+-- frame, which made panning crawl. Node positions only change on an
+-- ADVERT, so the filtered list is cached and rebuilt when a
+-- mesh/node_discovered event marked it dirty (at most every
+-- NODE_REFRESH_MS) or when it is NODE_MAX_AGE_MS old (ages and
+-- contact changes). Live-location peers are cheap and merged fresh.
+local NODE_REFRESH_MS = 5000
+local NODE_MAX_AGE_MS = 30000
+
+local function gather_mesh_peers()
     local show_infra   = pref_on(PEER_PREF_REPEATERS, true)
     local show_contact = pref_on(PEER_PREF_CONTACTS,  true)
     local show_all     = pref_on(PEER_PREF_ALL_CHAT,  false)
@@ -596,6 +872,35 @@ local function gather_peers()
     return out
 end
 
+local function gather_peers()
+    if not _peers.sub and ez.bus and ez.bus.subscribe then
+        _peers.sub = ez.bus.subscribe("mesh/node_discovered", function()
+            _peers.dirty = true
+        end)
+    end
+    local now = ez.system.millis()
+    local age = now - _peers.ms
+    if not _peers.list or age >= NODE_MAX_AGE_MS
+            or (_peers.dirty and age >= NODE_REFRESH_MS) then
+        _peers.list = gather_mesh_peers()
+        _peers.ms = now
+        _peers.dirty = false
+    end
+    local node_list = _peers.list
+    local live = require("services.live_location").peers()
+    if #live == 0 then return node_list end
+    local live_keys = {}
+    for _, p in ipairs(live) do if p.pub_key_hex then live_keys[p.pub_key_hex] = true end end
+    local out = {}
+    for _, p in ipairs(node_list) do
+        if not (p.pub_key_hex and live_keys[p.pub_key_hex]) then out[#out + 1] = p end
+    end
+    for _, p in ipairs(live) do out[#out + 1] = p end
+    -- Chat first, infrastructure last -- the more important pin paints on top.
+    table.sort(out, function(a, b) return (a.role or 0) < (b.role or 0) end)
+    return out
+end
+
 -- Draw a single peer pin. Shape depends on role; tone depends on
 -- staleness so the user can tell at a glance which peers are fresh.
 local function draw_peer_pin(d, px, py, peer, ink, halo)
@@ -615,49 +920,144 @@ local function draw_peer_pin(d, px, py, peer, ink, halo)
     end
 end
 
+-- Peer names drawn per frame (issue #540). Names are only drawn for
+-- contacts and live-location peers plus the NEAREST_NAMES other peers
+-- closest to the view centre; the rest show a pin only.
+local MAX_PEER_NAMES = 8
+local NEAREST_NAMES  = 5
+-- Pins whose projected positions fall in the same CLUSTER_PX square
+-- collapse into one pin with a count, so a city with dozens of nodes
+-- reads as "23" instead of a solid blob.
+local CLUSTER_PX = 14
+
+local function boxes_overlap(ax, ay, aw, ah, b)
+    return not (ax + aw < b[1] or ax > b[1] + b[3] or ay + ah < b[2] or ay > b[2] + b[4])
+end
+
 -- Peer overlay: pins for every peer with a recent ADVERT location.
+-- `label_rects` holds the screen rects of the place names map_view drew
+-- this frame; peer names that would cover one are skipped.
 local function make_peers_overlay()
-    return function(d, x, y, w, h, project)
+    -- Peer names and cluster counts keep the Normal font size under Large
+    -- text, like the map's place names (theme.with_fixed_text).
+    local function draw(d, x, y, w, h, project, label_rects)
         local peers = gather_peers()
         if #peers == 0 then return end
 
         local text_ink  = theme.color("TEXT")
         local muted_ink = theme.color("TEXT_MUTED")
         local accent    = theme.color("ACCENT")
+        local deep      = theme.color("ACCENT_DEEP")
         local bg        = theme.color("BG")
+        local cx, cy    = x + w / 2, y + h / 2
 
+        -- Bucket visible peers into clusters.
+        local cells, order = {}, {}
         for _, peer in ipairs(peers) do
             local px, py = project(peer.lat, peer.lon)
-            if px >= x - 6 and px <= x + w + 5 and py >= y - 6 and py <= y + h + 5 then
-                local ink  = peer.stale and muted_ink or accent
-                local halo = peer.stale and bg        or text_ink
-                draw_peer_pin(d, px, py, peer, ink, halo)
+            if px and py and px >= x - 6 and px <= x + w + 5
+                    and py >= y - 6 and py <= y + h + 5 then
+                local key = math.floor(px / CLUSTER_PX) * 4096 + math.floor(py / CLUSTER_PX)
+                local c = cells[key]
+                if not c then
+                    c = { list = {} }
+                    cells[key] = c
+                    order[#order + 1] = c
+                end
+                c.list[#c.list + 1] = { peer = peer, px = px, py = py }
+            end
+        end
 
+        local singles = {}
+        for _, c in ipairs(order) do
+            if #c.list == 1 then
+                local e = c.list[1]
+                local peer = e.peer
+                local is_contact = peer.live_age ~= nil or (peer.pub_key_hex
+                    and contacts.is_contact(peer.pub_key_hex)) or false
+                local ink  = peer.stale and muted_ink or (is_contact and accent or deep)
+                local halo = peer.stale and bg or text_ink
+                draw_peer_pin(d, e.px, e.py, peer, ink, halo)
                 if peer.name ~= "" then
-                    -- Truncate to ~10 chars per spec; the small font keeps
-                    -- labels from crowding the pin at typical zooms.
-                    local label = peer.name
-                    if #label > 10 then label = label:sub(1, 10) end
-                    theme.set_font("ark10")
-                    local tw = theme.text_width(label)
-                    local lx = math.floor(px - tw / 2)
-                    local ly = math.floor(py + 6)
-                    if lx + tw > x and lx < x + w and ly < y + h then
-                        -- 4-direction halo so the name stays legible on
-                        -- any tile color, matching map_view's label style.
-                        local label_ink  = peer.stale and muted_ink or text_ink
-                        local label_halo = bg
-                        d.draw_text(lx - 1, ly,     label, label_halo)
-                        d.draw_text(lx + 1, ly,     label, label_halo)
-                        d.draw_text(lx,     ly - 1, label, label_halo)
-                        d.draw_text(lx,     ly + 1, label, label_halo)
-                        d.draw_text(lx,     ly,     label, label_ink)
+                    e.is_contact = is_contact
+                    e.dist = (e.px - cx) ^ 2 + (e.py - cy) ^ 2
+                    singles[#singles + 1] = e
+                end
+            else
+                -- Cluster: one pin at the mean position with the count.
+                local sx, sy, any_contact = 0, 0, false
+                for _, e in ipairs(c.list) do
+                    sx, sy = sx + e.px, sy + e.py
+                    if e.peer.pub_key_hex and contacts.is_contact(e.peer.pub_key_hex) then
+                        any_contact = true
                     end
-                    theme.set_font("medium")
+                end
+                local mx = math.floor(sx / #c.list)
+                local my = math.floor(sy / #c.list)
+                local label = tostring(#c.list)
+                theme.set_font("ark10")
+                local tw = theme.text_width(label)
+                local bw = math.max(11, tw + 5)
+                local fill = any_contact and accent or deep
+                d.fill_rect(mx - bw // 2, my - 5, bw, 11, fill)
+                d.draw_rect(mx - bw // 2 - 1, my - 6, bw + 2, 13, bg)
+                d.draw_text(mx - tw // 2, my - theme.font_height() // 2,
+                    label, theme.color("ACCENT_INK"))
+                theme.set_font("medium")
+            end
+        end
+
+        -- Contacts first, then the rest by distance from the centre.
+        table.sort(singles, function(a, b)
+            if a.is_contact ~= b.is_contact then return a.is_contact end
+            return a.dist < b.dist
+        end)
+        local name_boxes = {}
+        local others = 0
+        theme.set_font("ark10")
+        local lh = theme.font_height()
+        for _, e in ipairs(singles) do
+            if #name_boxes >= MAX_PEER_NAMES then break end
+            local peer = e.peer
+            local allowed = e.is_contact
+            if not allowed and others < NEAREST_NAMES then
+                allowed = true
+                others = others + 1
+            end
+            if allowed then
+                local label = require("util.charset").ascii(peer.name)
+                if #label > 10 then label = label:sub(1, 10) end
+                if peer.live_age then
+                    label = label .. (peer.channel and " group " or " live ") .. math.floor(peer.live_age/60) .. "m"
+                end
+                local tw = theme.text_width(label)
+                local lx = math.floor(e.px - tw / 2)
+                local ly = math.floor(e.py + 6)
+                local free = lx + tw > x and lx < x + w and ly < y + h
+                for i = 1, #name_boxes do
+                    if not free then break end
+                    if boxes_overlap(lx, ly, tw, lh, name_boxes[i]) then free = false end
+                end
+                for i = 1, #(label_rects or {}) do
+                    if not free then break end
+                    if boxes_overlap(lx, ly, tw, lh, label_rects[i]) then free = false end
+                end
+                if free then
+                    name_boxes[#name_boxes + 1] = { lx, ly, tw, lh }
+                    -- 4-direction halo so the name stays legible on
+                    -- any tile color, matching map_view's label style.
+                    local label_ink = peer.stale and muted_ink or text_ink
+                    d.draw_text(lx - 1, ly,     label, bg)
+                    d.draw_text(lx + 1, ly,     label, bg)
+                    d.draw_text(lx,     ly - 1, label, bg)
+                    d.draw_text(lx,     ly + 1, label, bg)
+                    d.draw_text(lx,     ly,     label, label_ink)
                 end
             end
         end
+        theme.set_font("medium")
     end
+    return function(...) return theme.with_fixed_text(draw, ...) end
 end
 
 -- Draw a stippled (dashed / dotted) circle outline. The display
@@ -810,6 +1210,41 @@ local function make_track_overlay(pts, opts)
     end
 end
 
+-- Coverage log points (services/coverage_log): one square per probe.
+-- Accent = reply with no repeater in between (0 hops), amber = reply
+-- through repeaters, red = no reply. At one spot the better result wins:
+-- a direct reply is drawn over a relayed one, any reply over a miss.
+-- `pts` is a saved log; nil draws the running or last log (live dots).
+local function point_kind(p)
+    if not p.ok then return "miss" end
+    return (p.hops or 0) == 0 and "direct" or "mesh"
+end
+
+local function make_walk_overlay(pts)
+    return function(d, x, y, w, h, project)
+        local list = pts or coverage_log.live_points()
+        if not list or #list == 0 then return end
+        local col = {
+            direct = theme.color("ACCENT"), mesh = theme.color("AMBER"),
+            miss = theme.color("RED"), halo = theme.color("BG"),
+        }
+        for pass = 1, 3 do
+            for _, p in ipairs(list) do
+                local kind = point_kind(p)
+                local rank = kind == "miss" and 1 or (kind == "mesh" and 2 or 3)
+                if rank == pass then
+                    local px, py = project(p.lat, p.lon)
+                    if px and py and px >= x - 3 and px <= x + w + 2 and py >= y - 3 and py <= y + h + 2 then
+                        local ix, iy = math.floor(px), math.floor(py)
+                        d.fill_rect(ix - 3, iy - 3, 7, 7, col.halo)
+                        d.fill_rect(ix - 2, iy - 2, 5, 5, col[kind])
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- GPS overlay: user-position dot when visible, edge arrow when off-screen.
 -- Nothing if GPS is disabled in settings or no fix is available.
 local function make_gps_overlay()
@@ -839,6 +1274,50 @@ local function make_gps_overlay()
     end
 end
 
+-- Scale bar for the status strip: the longest 1/2/5 x 10^n distance
+-- that fits in SCALE_MAX_PX at the current zoom and latitude (Web
+-- Mercator ground resolution, TILE_SIZE px per tile).
+local SCALE_MAX_PX = 60
+
+local function nice_scale(lat, zoom)
+    local tile = map_archive.TILE_SIZE or 256
+    local mpp = 40075016.686 * math.cos(math.rad(lat or 0)) / (tile * 2 ^ (zoom or 0))
+    if mpp <= 0 then return nil end
+    local max_m = mpp * SCALE_MAX_PX
+    local p = 10 ^ math.floor(math.log(max_m, 10))
+    local m = p
+    for _, f in ipairs({ 5, 2, 1 }) do
+        if f * p <= max_m then m = f * p; break end
+    end
+    local label = m >= 1000 and (string.format("%g", m / 1000) .. " km")
+        or (string.format("%g", m) .. " m")
+    return math.max(4, math.floor(m / mpp + 0.5)), label
+end
+
+local node_mod = require("ezui.node")
+if not node_mod.handler("map_scale") then
+    node_mod.register("map_scale", {
+        measure = function(n, max_w, max_h)
+            theme.set_font("mono")
+            local h = theme.font_height()
+            theme.set_font("medium")
+            return SCALE_MAX_PX + 60, h
+        end,
+        draw = function(n, d, x, y, w, h)
+            local px, label = nice_scale(n.lat, n.zoom)
+            if not px then return end
+            local ink = theme.color("TEXT")
+            local by = y + h - 3
+            d.fill_rect(x, by, px, 2, ink)
+            d.fill_rect(x, by - 4, 2, 6, ink)
+            d.fill_rect(x + px - 2, by - 4, 2, 6, ink)
+            theme.set_font("mono")
+            d.draw_text(x + px + 4, y + (h - theme.font_height()) // 2, label, theme.color("MUTED"))
+            theme.set_font("medium")
+        end,
+    })
+end
+
 function Map:build(state)
     -- "No archive, no error" means the async open() hasn't resolved yet,
     -- regardless of whether the loading flag got seeded. Treat both as
@@ -846,42 +1325,43 @@ function Map:build(state)
     -- ui.push_screen without initial_state) still see a spinner instead
     -- of the map_view's bare "No map archive loaded" placeholder.
     local path = state.archive_path or "/sd/maps/world.tdmap"
+    local ls = require("ezui.load_state")
     if state.loading or (not state.archive and not state.error) then
         return ui.vbox({ gap = 0 }, {
             ui.title_bar("Map", { back = true }),
-            ui.padding({ 60, 20, 20, 20 },
-                ui.hbox({ gap = 8 }, {
-                    { type = "spinner", size = 16 },
-                    ui.text_widget("Loading " .. path .. "...", { color = "TEXT_SEC" }),
-                })
-            ),
+            ls.view({ kind = "loading", title = "Opening " .. (path:match("[^/]+$") or path) .. "..." }),
+            ui.hint_bar({ { "back", "back" } }),
         })
     end
 
     if state.error then
+        local actions = {
+            { label = "Choose map", on_press = function()
+                local sm = require("ezui.screen")
+                sm.replace(sm.create(require("screens.tools.map_loader"), { skip_default = true }))
+            end },
+            { label = "Help", on_press = function()
+                require("screens.tools.help").open_doc("Maps", "@manual/maps.md")
+            end },
+        }
         return ui.vbox({ gap = 0 }, {
             ui.title_bar("Map", { back = true }),
-            ui.padding({ 20, 16, 16, 16 },
-                ui.text_widget("Could not open map:\n" .. tostring(state.error), {
-                    wrap = true, color = "ERROR",
-                })
-            ),
-            ui.padding({ 12, 16, 16, 16 },
-                ui.text_widget(
-                    "Could not open " .. path .. ".",
-                    { wrap = true, color = "TEXT_MUTED" })
-            ),
+            ls.view({
+                kind  = state.no_archive and "empty" or "error",
+                icon  = "map",
+                title = state.no_archive and "No map on the SD card" or "Could not open map",
+                body  = state.no_archive and "Copy a .tdmap file to /sd/maps/"
+                        or tostring(state.error),
+                actions = actions,
+            }),
+            ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
         })
     end
 
-    -- Status strip: coords, zoom, and GPS follow indicator. The REC
-    -- badge appears whenever a track recording session is active so
-    -- the user has constant visual confirmation -- compensates for
-    -- not having a global indicator outside the map screen.
-    local segments = {
-        string.format("%.4f,%.4f", state.center_lat or 0, state.center_lon or 0),
-        "Z" .. tostring(state.zoom or 0),
-    }
+    -- Status strip: scale bar, zoom level, then the GPS follow and REC
+    -- badges. The REC badge stays visible for the whole recording
+    -- session since there is no global indicator outside the map.
+    -- Centre coordinates moved to the Alt+M menu (issue #541).
     local badges = {}
     if state.follow_gps then badges[#badges + 1] = ui.badge("GPS") end
     if gps_track.is_active() then
@@ -904,19 +1384,27 @@ function Map:build(state)
             local coverage_fn = make_coverage_overlay()
             local peers_fn    = make_peers_overlay()
             local gps_fn      = make_gps_overlay()
+            local walk_fn     = make_walk_overlay(state.walk_points)
             -- state.track_overlay is set by track_viewer; the live
             -- in-progress polyline is read fresh every frame via
             -- gps_track.live_points() so newly captured points
             -- appear without a state rebuild.
             local viewer_pts = state.track_overlay
             local viewer_fn  = viewer_pts and make_track_overlay(viewer_pts) or nil
-            return function(d, x, y, w, h, project)
+            return function(d, x, y, w, h, project, label_rects)
                 coverage_fn(d, x, y, w, h, project)
-                peers_fn(d, x, y, w, h, project)
+                peers_fn(d, x, y, w, h, project, label_rects)
                 if viewer_fn then viewer_fn(d, x, y, w, h, project) end
+                walk_fn(d, x, y, w, h, project)
                 local live_pts = gps_track.live_points()
                 if live_pts and #live_pts > 0 then
                     make_track_overlay(live_pts)(d, x, y, w, h, project)
+                end
+                local nav=require("services.navigation")
+                local dest=nav.target()
+                local loc=gps_svc.get_location()
+                if dest and nav.fresh(loc) then
+                    make_track_overlay({loc,dest},{color_token="AMBER"})(d,x,y,w,h,project)
                 end
                 gps_fn(d, x, y, w, h, project)
             end
@@ -926,28 +1414,36 @@ function Map:build(state)
             -- anyway and a set_state here would force tree rebuilds at
             -- trackball rate. The status strip catches up on the next
             -- rebuild triggered by a zoom/theme/label change.
+            local zoom_changed = state.zoom ~= z
             state.center_lat = lat
             state.center_lon = lon
             state.zoom = z
             -- Panning breaks follow-mode: the user is taking over.
             if state.follow_gps then state.follow_gps = false end
+            -- A pinch zoom changes the level from inside the widget;
+            -- rebuild so the status strip's Z readout follows.
+            if zoom_changed then self:set_state({}) end
         end,
     })
 
+    local strip = { { type = "map_scale", lat = state.center_lat or 0, zoom = state.zoom or 0 },
+        ui.text_widget("Z" .. tostring(state.zoom or 0), { font = "mono", color = "MUTED" }) }
+    for _, b in ipairs(badges) do strip[#strip + 1] = b end
+    -- Coverage legend while probe dots are on the map.
+    local dots = state.walk_points or coverage_log.live_points()
+    if dots and #dots > 0 then
+        strip[#strip + 1] = ui.text_widget("0hop", { font = "mono", color = "ACCENT" })
+        strip[#strip + 1] = ui.text_widget("relay", { font = "mono", color = "AMBER" })
+        strip[#strip + 1] = ui.text_widget("lost", { font = "mono", color = "RED" })
+    end
     return ui.vbox({ gap = 0 }, {
         ui.title_bar("Map", { back = true }),
         mv_node,
-        -- Status strip: machine data in mono (ASCII separators, since
-        -- Spleen 8x16 in Large text has no middle dot), badges after it.
-        ui.padding({ 2, 8, 2, 8 },
-            ui.hbox({ gap = 6 }, (function()
-                local row = { ui.text_widget(table.concat(segments, " | "), {
-                    font = "mono", color = "MUTED",
-                }) }
-                for _, b in ipairs(badges) do row[#row + 1] = b end
-                return row
-            end)())
-        ),
+        ui.padding({ 2, 8, 2, 8 }, ui.hbox({ gap = 8 }, strip)),
+        -- Map keys. Hints that do not fit (Large text) move into the
+        -- Alt+M menu; the full list is in the Maps manual page.
+        ui.hint_bar({ { "i/o", "zoom" }, { "g", "follow GPS", "GPS" },
+            { "l", "labels" }, { "back", "back" } }),
     })
 end
 

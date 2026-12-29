@@ -1,15 +1,55 @@
 -- Sudoku: Classic 9x9 number puzzle
 -- Arrow keys to move, 1-9 to place, 0/Delete to clear, R to restart, Q to quit.
+-- Touch: tap a cell to select it, then a key in the side digit strip.
 
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
+local dl = require("ezui.dl")
 
-local Sudoku = { title = "Sudoku", fullscreen = true }
+local Sudoku = { title = "Sudoku", fixed_text = true, fullscreen = true }
 
-local CELL = 22
-local GRID_X = 61  -- (320 - 9*22) / 2
-local GRID_Y = 28
+-- Board sizing. The grid starts GRID_Y px down (below the title) and
+-- must end 4 px above the hint bar. Each side of the grid keeps
+-- SIDE_RESERVE px for the touch digit strip. CELL is the largest size
+-- up to 22 px that satisfies both, so 320x240 keeps its 22 px cells
+-- (grid 198 px, left edge at x = 61) and smaller panels shrink the
+-- grid. The grid is centred horizontally; the leftover is background.
+local SCREEN_W, SCREEN_H = theme.SCREEN_W, theme.SCREEN_H
+local GRID_Y = 22
+local SIDE_RESERVE = 61
+local CELL = math.max(8, math.min(22,
+    math.floor((SCREEN_H - GRID_Y - theme.METRICS.normal.HINT_H - 4) / 9),
+    math.floor((SCREEN_W - 2 * SIDE_RESERVE) / 9)))
+local GRID_X = math.floor((SCREEN_W - 9 * CELL) / 2)
+-- Digits use the "small" font while cells are big enough for it and
+-- drop to "tiny" on shrunken grids; DIGIT_DY is the 4 px top inset of
+-- the 22 px cell scaled to the actual cell.
+local DIGIT_FONT = CELL >= 18 and "small" or "tiny"
+local DIGIT_DY = math.floor(4 * CELL / 22)
+
+-- Touch digit strip (issue #548): two columns of five keys in the side
+-- margins beside the grid, 1-5 on the left and 6-9 plus Clear on the
+-- right, so a cell can be filled by touch without opening the menu.
+-- The keys sit 9 px outside the grid edges; five KEY_STEPs span the
+-- grid height plus 2 px (40 px steps at the 22 px cell), and each key
+-- leaves a 6 px gap to the next.
+local KEY_W = math.min(44, SIDE_RESERVE - 17)
+local KEY_STEP = math.floor((9 * CELL + 2) / 5)
+local KEY_H = KEY_STEP - 6
+local KEY_LEFT_X = GRID_X - 9 - KEY_W
+local KEY_RIGHT_X = GRID_X + 9 * CELL + 9
+local KEY_Y = GRID_Y + 2
+
+-- Returns the strip key at slot i (1..10): x, y and the character it
+-- types ("0" = clear, same as the keyboard shortcut).
+local function strip_key(i)
+    local col = math.floor((i - 1) / 5)
+    local row = (i - 1) % 5
+    local x = col == 0 and KEY_LEFT_X or KEY_RIGHT_X
+    local ch = i == 10 and "0" or tostring(i)
+    return x, KEY_Y + row * KEY_STEP, ch
+end
 
 local board = {}    -- board[r][c] = number (0 = empty)
 local given = {}    -- given[r][c] = true if pre-filled
@@ -154,19 +194,16 @@ end
 -- Register custom drawing handler for the Sudoku board
 if not node_mod.handler("sudoku_view") then
     node_mod.register("sudoku_view", {
-        measure = function(n, max_w, max_h) return 320, 240 end,
+        measure = function(n, max_w, max_h) return SCREEN_W, SCREEN_H end,
         draw = function(n, d, x, y, w, h)
             local floor = math.floor
-            d.fill_rect(x, y, 320, 240, rgb(25, 25, 35))
+            d.fill_rect(x, y, SCREEN_W, SCREEN_H, rgb(25, 25, 35))
 
             -- Title bar
             theme.set_font("small")
             local title = solved and "SOLVED!" or "Sudoku"
             local tc = solved and rgb(50, 220, 50) or rgb(220, 220, 220)
-            d.draw_text(x + floor((320 - theme.text_width(title)) / 2), y + 4, title, tc)
-            theme.set_font("ark10")
-            d.draw_text(x + 4, y + 6, "R:new", rgb(120, 120, 120))
-            d.draw_text(x + 280, y + 6, "Q:quit", rgb(120, 120, 120))
+            d.draw_text(x + floor((SCREEN_W - theme.text_width(title)) / 2), y + 4, title, tc)
 
             local gx = x + GRID_X
             local gy = y + GRID_Y
@@ -192,7 +229,7 @@ if not node_mod.handler("sudoku_view") then
 
                     -- Draw the number if the cell is not empty
                     if board[r][c] ~= 0 then
-                        theme.set_font("small")
+                        theme.set_font(DIGIT_FONT)
                         local txt = tostring(board[r][c])
                         local tw = theme.text_width(txt)
                         local nc
@@ -203,7 +240,7 @@ if not node_mod.handler("sudoku_view") then
                         else
                             nc = rgb(100, 160, 255)
                         end
-                        d.draw_text(cx + floor((CELL - tw) / 2), cy + 4, txt, nc)
+                        d.draw_text(cx + floor((CELL - tw) / 2), cy + DIGIT_DY, txt, nc)
                     end
                 end
             end
@@ -225,18 +262,36 @@ if not node_mod.handler("sudoku_view") then
                 end
             end
 
-            -- Cursor highlight (yellow double border around selected cell)
+            -- Cursor highlight (accent double border around selected cell)
             if not solved then
                 local cx = gx + (cursor_c - 1) * CELL
                 local cy = gy + (cursor_r - 1) * CELL
-                d.draw_rect(cx, cy, CELL, CELL, rgb(255, 220, 50))
-                d.draw_rect(cx + 1, cy + 1, CELL - 2, CELL - 2, rgb(255, 220, 50))
+                local acc = theme.color("ACCENT")
+                d.draw_rect(cx, cy, CELL, CELL, acc)
+                d.draw_rect(cx + 1, cy + 1, CELL - 2, CELL - 2, acc)
             end
 
-            -- Bottom hint text
-            theme.set_font("ark10")
-            local hint = solved and "R for new puzzle" or "1-9:place  0:clear"
-            d.draw_text(x + floor((320 - theme.text_width(hint)) / 2), y + 228, hint, rgb(100, 100, 110))
+            -- Touch digit strip
+            for i = 1, 10 do
+                local kx, ky, ch = strip_key(i)
+                d.fill_rect(x + kx, y + ky, KEY_W, KEY_H, rgb(45, 45, 60))
+                d.draw_rect(x + kx, y + ky, KEY_W, KEY_H, rgb(90, 90, 110))
+                local label = ch == "0" and "Clr" or ch
+                theme.set_font(ch == "0" and "ark10" or "small")
+                local tw = theme.text_width(label)
+                local th = theme.font_height()
+                d.draw_text(x + kx + floor((KEY_W - tw) / 2), y + ky + floor((KEY_H - th) / 2),
+                    label, ch == "0" and rgb(220, 140, 140) or rgb(100, 160, 255))
+            end
+
+            -- Hint bar on the bottom edge (the grid ends above it).
+            if solved then
+                dl.draw_bottom_hints(d, x, y, SCREEN_W, SCREEN_H,
+                    { { "r", "new puzzle", "new" }, { "back", "quit" } })
+            else
+                dl.draw_bottom_hints(d, x, y, SCREEN_W, SCREEN_H, { { "1-9", "place" },
+                    { "0", "clear" }, { "r", "new" }, { "back", "quit" } })
+            end
         end,
     })
 end
@@ -245,16 +300,54 @@ function Sudoku:build(state)
     return { type = "sudoku_view" }
 end
 
-function Sudoku:on_enter()
-    generate()
+-- Map a tap to a grid cell (r, c) or a strip key character. Mirrors the
+-- GRID_X/GRID_Y/CELL and strip_key() geometry used by the draw handler.
+local function hit(sx, sy)
+    local c = math.floor((sx - GRID_X) / CELL) + 1
+    local r = math.floor((sy - GRID_Y) / CELL) + 1
+    if sx >= GRID_X and sy >= GRID_Y and r >= 1 and r <= 9 and c >= 1 and c <= 9 then
+        return r, c
+    end
+    for i = 1, 10 do
+        local kx, ky, ch = strip_key(i)
+        if sx >= kx and sx < kx + KEY_W and sy >= ky and sy < ky + KEY_H then
+            return nil, nil, ch
+        end
+    end
 end
 
-function Sudoku:update()
-    screen_mod.invalidate()
+function Sudoku:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress instead of starting a new one.
+    -- The tap subscription below lives until on_exit.
+    if resumed then return end
+    generate()
+    local me = self
+    local ti = require("ezui.touch_input")
+    self._sub_tap = ez.bus.subscribe("touch/tap", function(_, data)
+        -- blocked(): the bus still delivers taps while a dialog or menu
+        -- sheet covers this screen (issue #456).
+        if ti.blocked(me) or type(data) ~= "table" then return end
+        local r, c, ch = hit(data.x, data.y)
+        if r and not solved then
+            cursor_r, cursor_c = r, c
+        elseif ch then
+            me:handle_key({ character = ch })
+        else
+            return
+        end
+        screen_mod.invalidate()
+    end)
 end
+
+function Sudoku:on_exit()
+    if self._sub_tap then ez.bus.unsubscribe(self._sub_tap) end
+    self._sub_tap = nil
+end
+
 
 function Sudoku:handle_key(key)
-    if key.character == "q" or key.special == "ESCAPE" then return "pop" end
+    if key.character == "q" or (key.special == "ESCAPE" or key.special == "BACKSPACE") then return "pop" end
     if key.character == "r" then
         generate()
         return "handled"
@@ -271,13 +364,37 @@ function Sudoku:handle_key(key)
             update_conflicts()
             check_solved()
         end
-    elseif key.character == "0" or key.special == "DELETE" or key.special == "BACKSPACE" then
+    elseif key.character == "0" or key.special == "DELETE" then
         if not given[cursor_r][cursor_c] then
             board[cursor_r][cursor_c] = 0
             update_conflicts()
         end
     end
     return "handled"
+end
+
+-- Actions sheet (Alt+M, or hold the top-right corner on touch). Lists
+-- the letter and digit shortcuts so trackball and touch players can
+-- fill the selected cell without the keyboard's alt layer.
+function Sudoku:menu()
+    local me = self
+    local function press(ch)
+        return function()
+            me:handle_key({ character = ch })
+            require("ezui.screen").invalidate()
+        end
+    end
+    local items = {
+        { title = "New puzzle", key = "r", on_press = press("r") },
+    }
+    if not solved then
+        for d = 1, 9 do
+            local ch = tostring(d)
+            items[#items + 1] = { title = "Place " .. ch, key = ch, on_press = press(ch) }
+        end
+        items[#items + 1] = { title = "Clear cell", key = "0", on_press = press("0") }
+    end
+    return items
 end
 
 return Sudoku

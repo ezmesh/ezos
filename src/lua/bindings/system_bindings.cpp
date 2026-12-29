@@ -6,18 +6,29 @@
 #include "../embedded_scripts.h"
 #include "../../hardware/usb_msc.h"
 #include "../../util/log.h"
+#include "../../loop_pacer.h"
 #include "ota_bindings.h"
+#include "timer_bindings.h"
+#include "../../power_off.h"
 #include <Arduino.h>
+#include "../../util/charging_trend.h"
+static ChargingTrend chargingTrend;
 #include "../../config.h"
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <esp_system.h>
 #include <esp_core_dump.h>
 #include <esp_ota_ops.h>
+#include <esp_app_desc.h>
+#include <esp_rom_crc.h>
+#include <esp_attr.h>
 #include <esp_sleep.h>
 #include <esp_mac.h>
+#include <esp_image_format.h>
+#include <nvs.h>
 #include <LittleFS.h>
 #include <SD.h>
+#include <Preferences.h>
 #include <sys/time.h>
 
 // @module ez.system
@@ -88,30 +99,13 @@
 
 // =============================================================================
 
-// Timer entry for scheduled callbacks
-struct TimerEntry {
-    int callbackRef;     // Registry reference to Lua callback
-    uint32_t interval;   // Interval in ms (0 for one-shot)
-    uint32_t nextTrigger;
-    bool active;
-};
+// Timers and defer() live in timer_bindings.cpp so the host binding tests
+// (tools/tests/bindings) can build them without the hardware headers this
+// file needs.
 
-// Simple timer pool (limited number of active timers)
-static constexpr int MAX_TIMERS = 16;
-static TimerEntry timers[MAX_TIMERS];
-static int nextTimerId = 1;
-// timerLuaState uses LUA_STATE macro (main state) to avoid dangling pointers
-// when timers are registered from coroutines that later get garbage collected.
-// Previously this stored the registering coroutine's lua_State* which would
-// become invalid after the coroutine was collected.
+// Defined at the end of this file.
+void sampleChargingTrend();
 
-// Deferred coroutine queue - coroutines yielded via defer() are resumed next frame
-static constexpr int MAX_DEFERRED = 16;
-static int deferredCoroutines[MAX_DEFERRED];
-static int deferredCount = 0;
-
-// Forward declarations
-void processLuaTimers();
 
 // @lua ez.system.millis() -> integer
 // @brief Returns milliseconds since boot
@@ -148,142 +142,6 @@ LUA_FUNCTION(l_system_delay) {
         delay(ms);
     }
     return 0;
-}
-
-// @lua ez.system.set_timer(ms, callback) -> integer
-// @brief Schedule a one-shot callback
-// @param ms Delay before callback fires
-// @param callback Function to call
-// @return Timer ID for cancellation
-// @example
-// ez.system.set_timer(1000, function() print("Done!") end)
-// @end
-LUA_FUNCTION(l_system_set_timer) {
-    LUA_CHECK_ARGC(L, 2);
-    int ms = luaL_checkinteger(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-
-    // Find free timer slot
-    int slot = -1;
-    for (int i = 0; i < MAX_TIMERS; i++) {
-        if (!timers[i].active) {
-            slot = i;
-            break;
-        }
-    }
-
-    if (slot < 0) {
-        return luaL_error(L, "No free timer slots");
-    }
-
-    // Store callback in registry
-    lua_pushvalue(L, 2);
-    int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-
-    // Set up timer
-    timers[slot].callbackRef = ref;
-    timers[slot].interval = 0;  // One-shot
-    timers[slot].nextTrigger = millis() + ms;
-    timers[slot].active = true;
-
-    // Return timer ID (slot + base)
-    int timerId = nextTimerId++;
-    lua_pushinteger(L, timerId);
-    return 1;
-}
-
-// @lua ez.system.set_interval(ms, callback) -> integer
-// @brief Schedule a repeating callback
-// @param ms Interval between calls (minimum 10ms)
-// @param callback Function to call repeatedly
-// @return Timer ID for cancellation
-// @example
-// local id = ez.system.set_interval(1000, function() print("tick") end)
-// @end
-LUA_FUNCTION(l_system_set_interval) {
-    LUA_CHECK_ARGC(L, 2);
-    int ms = luaL_checkinteger(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-
-    if (ms < 10) {
-        return luaL_error(L, "Interval must be >= 10ms");
-    }
-
-    // Find free timer slot
-    int slot = -1;
-    for (int i = 0; i < MAX_TIMERS; i++) {
-        if (!timers[i].active) {
-            slot = i;
-            break;
-        }
-    }
-
-    if (slot < 0) {
-        return luaL_error(L, "No free timer slots");
-    }
-
-    // Store callback in registry
-    lua_pushvalue(L, 2);
-    int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-
-    // Set up repeating timer
-    timers[slot].callbackRef = ref;
-    timers[slot].interval = ms;
-    timers[slot].nextTrigger = millis() + ms;
-    timers[slot].active = true;
-
-    lua_pushinteger(L, slot);
-    return 1;
-}
-
-// @lua ez.system.cancel_timer(timer_id)
-// @brief Cancel a scheduled timer
-// @description Stops a one-shot or repeating timer before it fires. Use the ID
-// returned by set_timer() or set_interval(). Safe to call with an already-expired
-// timer ID.
-// @param timer_id ID returned by set_timer or set_interval
-// @example
-// local id = ez.system.set_interval(1000, tick)
-// -- Later...
-// ez.system.cancel_timer(id)  -- Stop the interval
-// @end
-LUA_FUNCTION(l_system_cancel_timer) {
-    LUA_CHECK_ARGC(L, 1);
-    int slot = luaL_checkinteger(L, 1);
-
-    if (slot >= 0 && slot < MAX_TIMERS && timers[slot].active) {
-        luaL_unref(L, LUA_REGISTRYINDEX, timers[slot].callbackRef);
-        timers[slot].active = false;
-    }
-
-    return 0;
-}
-
-// @lua defer()
-// @brief Yield the current coroutine and resume it on the next frame
-// @description Cooperative yield for coroutines. The coroutine is suspended and
-// automatically resumed on the next main loop iteration, after async I/O
-// completions are processed. Enables polling patterns and parallel async work.
-// Must be called from within a coroutine (spawn/async context).
-// @example
-// -- Wait for a condition without blocking
-// while not ready do defer() end
-// @end
-LUA_FUNCTION(l_defer) {
-    if (!lua_isyieldable(L)) {
-        return luaL_error(L, "defer() must be called from a coroutine");
-    }
-
-    if (deferredCount >= MAX_DEFERRED) {
-        return luaL_error(L, "defer queue full");
-    }
-
-    // Store coroutine reference for resumption on next frame
-    lua_pushthread(L);
-    int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
-    deferredCoroutines[deferredCount++] = coroRef;
-
-    return lua_yield(L, 0);
 }
 
 // @lua ez.system.get_battery_percent() -> integer
@@ -330,24 +188,53 @@ LUA_FUNCTION(l_system_get_battery_voltage) {
     return 1;
 }
 
+// @lua ez.system.get_battery_mv() -> integer
+// @brief Get calibrated battery voltage in millivolts
+// @description Reads the battery ADC pin through analogReadMilliVolts(), which
+// applies the chip's eFuse ADC calibration, and doubles it for the board's
+// 2:1 divider. More accurate than get_battery_voltage() (raw ADC scaled by
+// 3.3 V) and meant for logging discharge curves, e.g. services.battery_log.
+// @return Battery voltage in millivolts
+// @example
+// print("Battery:", ez.system.get_battery_mv(), "mV")
+// @end
+LUA_FUNCTION(l_system_get_battery_mv) {
+    lua_pushinteger(L, (lua_Integer)analogReadMilliVolts(4) * 2);
+    return 1;
+}
+
+// @lua ez.system.usb_connected() -> boolean
+// @brief True while a USB host is attached to the USB port
+// @description HWCDC::isPlugged(): true while the USB host sends start-of-frame
+// packets, i.e. the port is enumerated by a computer or powered hub, whether
+// or not a program has it open. A plain USB charger does not count.
+// services.battery_log logs it so a run's unplug moment can be found.
+// @return true when a USB host is connected
+// @example
+// if ez.system.usb_connected() then print("on USB") end
+// @end
+LUA_FUNCTION(l_system_usb_connected) {
+    lua_pushboolean(L, HWCDC::isPlugged());
+    return 1;
+}
+
 // @lua ez.system.is_charging() -> boolean
-// @brief Check if device is likely charging (USB power connected)
-// @description Estimates charging state from battery voltage. When USB power is
-// connected the charge IC pushes voltage above ~4.1V; a LiPo on battery drops
-// below that within seconds. This is a heuristic -- no dedicated charge status
-// pin is wired to the ESP32 on the T-Deck Plus.
-// @return true if voltage suggests USB power is connected
+// @brief Return the shared voltage-trend charging estimate
+// @description Samples every 30 seconds; requires >=4.1 V and a flat/rising
+// three-minute window (15 mV noise tolerance). A falling trend disables charging.
+// Startup confirmation takes three minutes. This is not a USB power sensor;
+// a full unplugged battery can still look like charging.
+// @return Shared charging estimate used by power policy and status indicator
 // @example
 // if ez.system.is_charging() then
 //     print("Plugged in")
 // end
 // @end
+// For the loop pacer's USB link recovery: the same estimate, read from C++.
+bool systemIsCharging() { return chargingTrend.charging(); }
+
 LUA_FUNCTION(l_system_is_charging) {
-    int raw = analogRead(BATTERY_ADC);
-    float voltage = (raw / 4095.0f) * 3.3f * BATTERY_DIVIDER_RATIO;
-    // 4.1V threshold: a fully charged LiPo is 4.2V under charge,
-    // and drops to ~4.05V within seconds after USB disconnect.
-    lua_pushboolean(L, voltage >= 4.1f);
+    lua_pushboolean(L, chargingTrend.charging());
     return 1;
 }
 
@@ -363,6 +250,83 @@ LUA_FUNCTION(l_system_is_charging) {
 // @end
 LUA_FUNCTION(l_system_get_free_heap) {
     lua_pushinteger(L, ESP.getFreeHeap());
+    return 1;
+}
+
+namespace {
+void set_int(lua_State* L, const char* k, lua_Integer v) {
+    lua_pushinteger(L, v);
+    lua_setfield(L, -2, k);
+}
+
+// Push { free, total, largest, min_free } for one heap capability set.
+void push_heap(lua_State* L, uint32_t caps) {
+    lua_newtable(L);
+    set_int(L, "free", heap_caps_get_free_size(caps));
+    set_int(L, "total", heap_caps_get_total_size(caps));
+    set_int(L, "largest", heap_caps_get_largest_free_block(caps));
+    set_int(L, "min_free", heap_caps_get_minimum_free_size(caps));
+}
+
+// Size of the running app image. esp_image_verify walks every segment,
+// so the result is computed once and cached (the image cannot change
+// while it runs).
+uint32_t running_image_size(const esp_partition_t* part) {
+    static uint32_t cached = 0;
+    if (cached || !part) return cached;
+    esp_image_metadata_t meta = {};
+    const esp_partition_pos_t pos = { part->address, part->size };
+    if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &meta) == ESP_OK) {
+        cached = meta.image_len;
+    }
+    return cached;
+}
+}  // namespace
+
+// @lua ez.system.get_memory_info() -> table
+// @brief Memory and flash usage overview for Settings > Storage
+// @description Returns one table with:
+// `internal` and `dma` (internal 8-bit / DMA-capable RAM), `psram` -- each
+// `{ free, total, largest, min_free }` in bytes (`largest` = biggest single
+// free block, `min_free` = low-water mark since boot);
+// `app` -- `{ label, slot_size, image_size }` for the running OTA slot
+// (image_size is 0 if the image could not be measured; the first call
+// reads the whole image, later calls are cached);
+// `nvs` -- `{ used, free, total, namespaces }` in 32-byte entries from
+// nvs_get_stats() for the default "nvs" partition, or nil on error.
+// @return Table described above
+// @example
+// local m = ez.system.get_memory_info()
+// print(m.internal.free, m.internal.largest, m.nvs.used .. "/" .. m.nvs.total)
+// @end
+LUA_FUNCTION(l_system_get_memory_info) {
+    lua_newtable(L);
+    push_heap(L, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    lua_setfield(L, -2, "internal");
+    push_heap(L, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    lua_setfield(L, -2, "dma");
+    push_heap(L, MALLOC_CAP_SPIRAM);
+    lua_setfield(L, -2, "psram");
+
+    const esp_partition_t* part = esp_ota_get_running_partition();
+    lua_newtable(L);
+    if (part) {
+        lua_pushstring(L, part->label);
+        lua_setfield(L, -2, "label");
+        set_int(L, "slot_size", part->size);
+        set_int(L, "image_size", running_image_size(part));
+    }
+    lua_setfield(L, -2, "app");
+
+    nvs_stats_t st = {};
+    if (nvs_get_stats(NULL, &st) == ESP_OK) {
+        lua_newtable(L);
+        set_int(L, "used", st.used_entries);
+        set_int(L, "free", st.free_entries);
+        set_int(L, "total", st.total_entries);
+        set_int(L, "namespaces", st.namespace_count);
+        lua_setfield(L, -2, "nvs");
+    }
     return 1;
 }
 
@@ -462,6 +426,98 @@ LUA_FUNCTION(l_system_get_reset_reason) {
     }
     lua_pushstring(L, name);
     return 1;
+}
+
+// @lua ez.system.firmware_id() -> string
+// @brief Short identifier of the running firmware image
+// @description Leading hex characters of the app ELF SHA-256 that
+// ESP-IDF embeds in every image (CONFIG_APP_RETRIEVE_LEN_ELF_SHA of
+// them, 9 on the current core). Changes with every rebuild, including
+// local builds without EZOS_BUILD_SHA, so it tells "same firmware as the
+// last boot" from "new firmware". The UI restore service uses it to skip
+// restoring a saved screen stack on the first boot after a flash or OTA.
+// @return Short lowercase hex string
+// @end
+LUA_FUNCTION(l_system_firmware_id) {
+    char buf[17] = {0};
+    esp_app_get_elf_sha256(buf, sizeof(buf));
+    lua_pushstring(L, buf);
+    return 1;
+}
+
+// RTC stash: a small buffer in RTC slow memory that the bootloader and
+// startup code leave untouched (RTC_NOINIT_ATTR). It survives software
+// resets, panics and watchdog resets, and usually brownouts, but not a
+// power cut, the power switch or an EN/reset-button reset. Each write
+// stores magic, length, CRC32 and the firmware ELF hash; get() returns
+// nil when any of them does not match, so garbage after power-up or a
+// stash from other firmware is never handed to Lua.
+static constexpr uint32_t kRtcStashMagic = 0x45535453;  // "STSE"
+static constexpr size_t kRtcStashCap = 1536;
+struct RtcStash {
+    uint32_t magic;
+    uint32_t len;
+    uint32_t crc;
+    char fw[12];
+    char data[kRtcStashCap];
+};
+RTC_NOINIT_ATTR static RtcStash s_rtcStash;
+
+static uint32_t rtcStashCrc() {
+    uint32_t c = esp_rom_crc32_le(0, (const uint8_t*)s_rtcStash.fw, sizeof(s_rtcStash.fw));
+    return esp_rom_crc32_le(c, (const uint8_t*)s_rtcStash.data, s_rtcStash.len);
+}
+
+// @lua ez.system.rtc_stash_set(data) -> bool
+// @brief Keep a string in RTC memory across a crash or watchdog reset
+// @description Stores up to 1536 bytes in RTC no-init memory. Nothing
+// is written to flash. The content survives panics, watchdog resets and
+// ez.system.restart(), usually a brownout, but not a power cut, the
+// power switch or the reset button. Used by services.ui_restore.
+// @param data  String, at most 1536 bytes
+// @return true when stored, false when too long
+// @end
+LUA_FUNCTION(l_system_rtc_stash_set) {
+    size_t len = 0;
+    const char* d = luaL_checklstring(L, 1, &len);
+    if (len > kRtcStashCap) { lua_pushboolean(L, false); return 1; }
+    s_rtcStash.magic = 0;
+    memset(s_rtcStash.fw, 0, sizeof(s_rtcStash.fw));
+    esp_app_get_elf_sha256(s_rtcStash.fw, sizeof(s_rtcStash.fw));
+    memcpy(s_rtcStash.data, d, len);
+    s_rtcStash.len = len;
+    s_rtcStash.crc = rtcStashCrc();
+    s_rtcStash.magic = kRtcStashMagic;
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+// @lua ez.system.rtc_stash_get() -> string|nil
+// @brief Read the string kept by rtc_stash_set
+// @description Returns nil after a power-up, when the CRC does not
+// match, or when the stash was written by a different firmware image.
+// @return The stored string, or nil
+// @end
+LUA_FUNCTION(l_system_rtc_stash_get) {
+    char fw[12] = {0};
+    esp_app_get_elf_sha256(fw, sizeof(fw));
+    if (s_rtcStash.magic != kRtcStashMagic || s_rtcStash.len > kRtcStashCap
+            || memcmp(fw, s_rtcStash.fw, sizeof(fw)) != 0
+            || rtcStashCrc() != s_rtcStash.crc) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushlstring(L, s_rtcStash.data, s_rtcStash.len);
+    return 1;
+}
+
+// @lua ez.system.rtc_stash_clear() -> nil
+// @brief Forget the string kept by rtc_stash_set
+// @end
+LUA_FUNCTION(l_system_rtc_stash_clear) {
+    s_rtcStash.magic = 0;
+    s_rtcStash.len = 0;
+    return 0;
 }
 
 // @lua ez.system.coredump_status() -> { present: bool, size: int, error: string|nil }
@@ -658,7 +714,7 @@ LUA_FUNCTION(l_system_set_time) {
     int second = luaL_checkinteger(L, 6);
 
     // Validate input ranges
-    if (year < 2020 || year > 2100 ||
+    if (year < 2020 || year > 2037 ||  // 2037: Lua os.time() is 32-bit
         month < 1 || month > 12 ||
         day < 1 || day > 31 ||
         hour < 0 || hour > 23 ||
@@ -1051,6 +1107,60 @@ LUA_FUNCTION(l_system_get_firmware_info) {
     return 1;
 }
 
+// @lua ez.system.set_cpu_scaling(on)
+// @brief Let the CPU drop to 80 MHz while the main loop idles
+// @description On (the default), the loop runs at 240 MHz while it reads
+// input, draws or runs a continuous screen and for 500 ms after, and drops
+// to 80 MHz before it blocks waiting for the next deadline. The switch
+// goes through esp_pm dynamic frequency scaling (max clock 240 or 80, min
+// 80): any core idles at 80 MHz either way. Off keeps the max at 240 MHz.
+// Peripheral clocks (SPI, I2C, UART, USB, WiFi) do not change.
+// services.power applies the `cpu_idle_low` pref through this at boot.
+// @param on  true to scale the clock, false to pin 240 MHz
+// @example
+// ez.system.set_cpu_scaling(false)
+// @end
+LUA_FUNCTION(l_system_set_cpu_scaling) {
+    loop_pacer::setScaling(lua_toboolean(L, 1));
+    return 0;
+}
+
+// @lua ez.system.set_light_sleep(allowed, max_wait_ms)
+// @brief Allow automatic light sleep between main-loop deadlines
+// @description Called by ezui.screen while the `light_sleep` pref is on,
+// GPS is off and no wakelock is held; the screen may be on. Inside the
+// window the chip light-sleeps whenever both cores idle, except while USB
+// is connected to a host, WiFi is on, the radio is transmitting or audio
+// is playing. Wake sources: timer, SX1262 DIO1, touch INT (while the touch
+// controller is awake), trackball. The keyboard has no interrupt line; its
+// scan task samples the matrix every 20 ms (50 ms when max_wait_ms is
+// 1000, the panel-off value) and wakes the loop when a key is queued.
+// The loop itself waits until the next Lua deadline or timer, at most
+// max_wait_ms; while the chip cannot sleep the wait is capped at 20 ms
+// (100 ms for the panel-off value) so polled inputs stay responsive.
+// @param allowed  true inside an allowed window, false to stop sleeping
+// @param max_wait_ms  Longest single wait (10..1000, default 100): 100 with the panel on, 1000 with it off
+// @example
+// ez.system.set_light_sleep(true, 100)
+// @end
+LUA_FUNCTION(l_system_set_light_sleep) {
+    lua_Integer maxMs = luaL_optinteger(L, 2, loop_pacer::kPanelOnWaitMs);
+    if (maxMs < 0) maxMs = 0;
+    loop_pacer::setLightSleepWindow(lua_toboolean(L, 1), uint32_t(maxMs));
+    return 0;
+}
+
+// @lua ez.system.get_cpu_mhz() -> integer
+// @brief Current CPU clock in MHz
+// @return 80 or 240 (other values only if set elsewhere)
+// @example
+// print(ez.system.get_cpu_mhz())
+// @end
+LUA_FUNCTION(l_system_get_cpu_mhz) {
+    lua_pushinteger(L, getCpuFrequencyMhz());
+    return 1;
+}
+
 // Global loop delay setting (accessed by main.cpp)
 uint32_t g_loopDelayMs = 0;
 
@@ -1083,96 +1193,55 @@ LUA_FUNCTION(l_system_get_loop_delay) {
     return 1;
 }
 
-// @lua ez.system.yield(ms)
-// @brief Yield execution to allow C++ background tasks to run
-// @description Temporarily yields execution to allow background C++ tasks (radio,
-// GPS, timers) to run. Also processes Lua timers. Essential in custom main loops
-// to prevent watchdog timeouts and keep mesh networking responsive.
-// @param ms Optional sleep time in milliseconds (default 1, max 100)
+// @lua ez.system.power_off(wake_seconds) -> false, string
+// @brief Power the device off: peripheral rail cut + deep sleep
+// @description Refuses while an OTA download or flash write runs and then
+// returns false plus the reason (see power_off_blocker()). Otherwise it
+// stops audio and finalises an open recording, lets an in-flight LoRa
+// frame finish, waits for queued async file I/O, saves the node list,
+// puts the LoRa radio, GPS (UBX backup),
+// panel and keyboard backlight to sleep, unmounts SD (under the SD lock)
+// and LittleFS, drives BOARD_POWERON (GPIO10) low to cut the peripheral
+// rail and enters deep sleep. Does not return on success. Holding the trackball click for about a second
+// powers the device on again (a cold boot); a shorter press goes straight
+// back to sleep. Lua callers should use services.power_off.run(), which
+// also stops a GPS track and flushes the log first. USB serial disappears
+// while off.
+// @param wake_seconds Optional timer wake in seconds (test hook; 0 or nil = click only)
 // @example
-// while game_running do
-//     update_game()
-//     render_game()
-//     ez.system.yield(10)  -- Give background tasks time to run
-// end
+// ez.system.power_off(10)  -- off, back on after 10 s
 // @end
-LUA_FUNCTION(l_system_yield) {
-    int ms = luaL_optinteger(L, 1, 1);
-    if (ms < 0) ms = 0;
-    if (ms > 100) ms = 100;  // Cap to prevent long blocks
-
-    // Process timers while yielding
-    processLuaTimers();
-
-    // Small delay to yield to other tasks
-    if (ms > 0) {
-        delay(ms);
-    } else {
-        yield();  // Arduino yield for watchdog
-    }
-
-    return 0;
+LUA_FUNCTION(l_system_power_off) {
+    lua_Integer secs = luaL_optinteger(L, 1, 0);
+    if (secs < 0) secs = 0;
+    if (secs > 86400) secs = 86400;
+    const char* why = powerOffNow((uint32_t)secs);
+    lua_pushboolean(L, false);
+    lua_pushstring(L, why ? why : "power off failed");
+    return 2;
 }
 
-// @lua ez.system.deep_sleep(seconds)
-// @brief Enter deep sleep mode, device will reboot on wake
-// @description Deep sleep is the lowest power mode (~10µA). The CPU and most RAM
-// are powered off, so all program state is lost. When the device wakes (via timer
-// or GPIO), it performs a full reboot and starts from setup().
-// Use this for long idle periods (hours/days) where you want maximum battery life.
-// For shorter pauses where you need to preserve state, use light_sleep() instead.
-// @param seconds Sleep duration (0 = indefinite, wake on GPIO only)
-LUA_FUNCTION(l_system_deep_sleep) {
-    int seconds = luaL_optinteger(L, 1, 0);
-
-    // Configure timer wake source if duration specified
-    if (seconds > 0) {
-        esp_sleep_enable_timer_wakeup((uint64_t)seconds * 1000000ULL);
-    }
-
-    // Configure GPIO wake source (trackball button on GPIO 0)
-    esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
-
-    LOG("System", "Entering deep sleep...");
-    Serial.flush();
-
-    // Enter deep sleep - does not return, device reboots on wake
-    esp_deep_sleep_start();
-
-    return 0;  // Never reached
+// @lua ez.system.power_off_blocker() -> string|nil
+// @brief Why power off must wait, or nil when it is safe
+// @description Returns a short reason ("update in progress") while an OTA
+// download or flash write is running; a rail cut then would leave the
+// firmware or bootloader half-written. services.power_off checks this
+// before saving state.
+// @return Reason string, or nil
+// @example
+// local why = ez.system.power_off_blocker()
+// if why then print("cannot power off: " .. why) end
+// @end
+LUA_FUNCTION(l_system_power_off_blocker) {
+    const char* why = powerOffBlocker();
+    if (why) lua_pushstring(L, why); else lua_pushnil(L);
+    return 1;
 }
 
-// @lua ez.system.light_sleep(seconds) -> string
-// @brief Enter light sleep mode, execution continues on wake
-// @param seconds Sleep duration (0 = indefinite, wake on GPIO only)
-// @return Wake reason: "timer", "gpio", or "unknown"
-LUA_FUNCTION(l_system_light_sleep) {
-    int seconds = luaL_optinteger(L, 1, 0);
-
-    // Configure timer wake source if duration specified
-    if (seconds > 0) {
-        esp_sleep_enable_timer_wakeup((uint64_t)seconds * 1000000ULL);
-    }
-
-    // Configure GPIO wake source (trackball button on GPIO 0)
-    esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
-
-    // Enter light sleep - blocks until wake
-    esp_err_t err = esp_light_sleep_start();
-
-    if (err != ESP_OK) {
-        lua_pushstring(L, "error");
-        return 1;
-    }
-
-    // Return wake reason
-    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
-    switch (cause) {
-        case ESP_SLEEP_WAKEUP_TIMER: lua_pushstring(L, "timer"); break;
-        case ESP_SLEEP_WAKEUP_EXT0:  lua_pushstring(L, "gpio"); break;
-        case ESP_SLEEP_WAKEUP_EXT1:  lua_pushstring(L, "gpio"); break;
-        default:                      lua_pushstring(L, "unknown"); break;
-    }
+// @lua ez.system.was_powered_off() -> boolean
+// @brief True when this boot is a wake from ez.system.power_off()
+LUA_FUNCTION(l_system_was_powered_off) {
+    lua_pushboolean(L, powerOffWasOff());
     return 1;
 }
 
@@ -1228,14 +1297,14 @@ static const luaL_Reg system_funcs[] = {
     {"stats", l_system_stats},
     {"millis",             l_system_millis},
     {"delay",              l_system_delay},
-    {"set_timer",          l_system_set_timer},
-    {"set_interval",       l_system_set_interval},
-    {"cancel_timer",       l_system_cancel_timer},
     {"get_battery_percent", l_system_get_battery_percent},
     {"get_battery_voltage", l_system_get_battery_voltage},
+    {"get_battery_mv",     l_system_get_battery_mv},
+    {"usb_connected",      l_system_usb_connected},
     {"is_charging",        l_system_is_charging},
     {"get_free_heap",      l_system_get_free_heap},
     {"get_free_psram",     l_system_get_free_psram},
+    {"get_memory_info",    l_system_get_memory_info},
     {"get_total_heap",     l_system_get_total_heap},
     {"get_total_psram",    l_system_get_total_psram},
     {"restart",            l_system_restart},
@@ -1263,14 +1332,21 @@ static const luaL_Reg system_funcs[] = {
     {"get_firmware_info",  l_system_get_firmware_info},
     {"drain_logs",         l_system_drain_logs},
     {"get_reset_reason",   l_system_get_reset_reason},
+    {"firmware_id",        l_system_firmware_id},
+    {"rtc_stash_set",      l_system_rtc_stash_set},
+    {"rtc_stash_get",      l_system_rtc_stash_get},
+    {"rtc_stash_clear",    l_system_rtc_stash_clear},
     {"coredump_status",    l_system_coredump_status},
     {"clear_coredump",     l_system_clear_coredump},
-    {"yield",              l_system_yield},
     {"set_loop_delay",     l_system_set_loop_delay},
+    {"set_cpu_scaling",    l_system_set_cpu_scaling},
+    {"get_cpu_mhz",        l_system_get_cpu_mhz},
+    {"set_light_sleep",    l_system_set_light_sleep},
     {"get_loop_delay",     l_system_get_loop_delay},
     // Power management
-    {"deep_sleep",         l_system_deep_sleep},
-    {"light_sleep",        l_system_light_sleep},
+    {"power_off",          l_system_power_off},
+    {"power_off_blocker",  l_system_power_off_blocker},
+    {"was_powered_off",    l_system_was_powered_off},
     {"get_wake_reason",    l_system_get_wake_reason},
     {"get_mac_address",    l_system_get_mac_address},
     {nullptr, nullptr}
@@ -1279,12 +1355,29 @@ static const luaL_Reg system_funcs[] = {
 // Register the system module
 // Load a file from filesystem (checks SD card first, then LittleFS)
 // Returns true if successful, false otherwise (with error on stack)
+// SD scripts take part in require()/dofile only when the user turned on
+// pref `dev_sd_lua` (Settings -> Developer). An SD card can be written on
+// any computer, so by default only internal flash is trusted.
+static bool sdScriptsAllowed() {
+    Preferences prefs;
+    if (!prefs.begin("lua_storage", true)) return false;
+    bool on = false;
+    if (prefs.isKey("dev_sd_lua")) {
+        PreferenceType t = prefs.getType("dev_sd_lua");
+        if (t == PT_STR) on = prefs.getString("dev_sd_lua", "") == "1";
+        else if (t == PT_U8) on = prefs.getBool("dev_sd_lua", false);
+        else if (t == PT_I32) on = prefs.getInt("dev_sd_lua", 0) != 0;
+    }
+    prefs.end();
+    return on;
+}
+
 static bool loadScriptFile(lua_State* L, const char* path) {
     File file;
 
-    // Check SD card first (allows overriding built-in scripts)
-    // SD paths are the same as LittleFS paths
-    if (SD.exists(path)) {
+    // SD first when allowed (lets a developer override LittleFS scripts).
+    // SD paths are the same as LittleFS paths.
+    if (sdScriptsAllowed() && SD.exists(path)) {
         file = SD.open(path, "r");
         if (file) {
             LOG("Lua", "Loading from SD: %s", path);
@@ -1313,7 +1406,8 @@ static bool loadScriptFile(lua_State* L, const char* path) {
     buffer[size] = '\0';
     file.close();
 
-    int status = luaL_loadbuffer(L, buffer, size, path);
+    // Source only: precompiled chunks can corrupt the VM.
+    int status = luaL_loadbufferx(L, buffer, size, path, "t");
     free(buffer);
 
     if (status != LUA_OK) {
@@ -1324,10 +1418,9 @@ static bool loadScriptFile(lua_State* L, const char* path) {
 
 // Try loading an embedded script by path, return 2 on success (loader + path on stack)
 static int tryEmbedded(lua_State* L, const char* path) {
-    size_t size = 0;
-    const char* data = embedded_lua::get_script(path, &size);
-    if (data != nullptr) {
-        int status = luaL_loadbuffer(L, data, size, path);
+    embedded_lua::EmbeddedScript script(path);
+    if (script) {
+        int status = luaL_loadbuffer(L, script.data, script.size, path);
         if (status == LUA_OK) {
             lua_pushstring(L, path);
             return 2;
@@ -1412,11 +1505,8 @@ void registerSystemModule(lua_State* L) {
     lua_setfield(L, -2, "log");
     lua_pop(L, 1);
 
-    // Register defer() as a global function (coroutine next-tick yield/resume)
-    lua_register(L, "defer", l_defer);
-
-    // Initialize deferred coroutine queue
-    deferredCount = 0;
+    // ez.system.set_timer / set_interval / cancel_timer and the global defer()
+    registerTimerFunctions(L);
 
     // Override global dofile with our custom version (checks SD first, then LittleFS)
     lua_pushcfunction(L, l_dofile_script);
@@ -1445,64 +1535,18 @@ void registerSystemModule(lua_State* L) {
     LOG("LuaRuntime", "Registered ez.system");
 }
 
-// Process pending timers and deferred coroutines (called from LuaRuntime::update())
-void processLuaTimers() {
-    lua_State* L = LUA_STATE;
-    if (L == nullptr) return;
-
-    uint32_t now = millis();
-
-    for (int i = 0; i < MAX_TIMERS; i++) {
-        if (!timers[i].active) continue;
-
-        if (now >= timers[i].nextTrigger) {
-            // Get callback from registry
-            lua_rawgeti(L, LUA_REGISTRYINDEX, timers[i].callbackRef);
-
-            // Call callback with no arguments
-            if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-                LOG("Lua Timer", "Error: %s", lua_tostring(L, -1));
-                lua_pop(L, 1);
-            }
-
-            // Handle one-shot vs interval
-            if (timers[i].interval == 0) {
-                // One-shot: deactivate
-                luaL_unref(L, LUA_REGISTRYINDEX, timers[i].callbackRef);
-                timers[i].active = false;
-            } else {
-                // Interval: reschedule
-                timers[i].nextTrigger = now + timers[i].interval;
-            }
-        }
-    }
-
-    // Resume deferred coroutines (from defer() calls)
-    if (deferredCount > 0) {
-        int count = deferredCount;
-        // Copy and reset before resuming (coroutines may defer again)
-        int refs[MAX_DEFERRED];
-        for (int i = 0; i < count; i++) {
-            refs[i] = deferredCoroutines[i];
-        }
-        deferredCount = 0;
-
-        for (int i = 0; i < count; i++) {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, refs[i]);
-            lua_State* co = lua_tothread(L, -1);
-            lua_pop(L, 1);
-
-            if (co) {
-                int nresults = 0;
-                int status = lua_resume(co, L, 0, &nresults);
-                if (status != LUA_OK && status != LUA_YIELD) {
-                    const char* err = lua_tostring(co, -1);
-                    LOG("Defer", "Coroutine error: %s", err ? err : "unknown");
-                    lua_pop(co, 1);
-                }
-            }
-
-            luaL_unref(L, LUA_REGISTRYINDEX, refs[i]);
-        }
+// Feeds the charging detector one averaged battery reading every 30 s.
+// Called on every LuaRuntime::update() pass,
+// right before the timers run.
+void sampleChargingTrend() {
+    static uint32_t lastChargeSample = 0;
+    static bool sampled = false;
+    const uint32_t chargeNow = millis();
+    if (!sampled || uint32_t(chargeNow - lastChargeSample) >= 30000) {
+        sampled = true;
+        lastChargeSample = chargeNow;
+        unsigned total = 0;
+        for (int i = 0; i < 16; ++i) total += analogRead(BATTERY_ADC);
+        chargingTrend.update(chargeNow, (total / (16.0f * 4095.0f)) * 3.3f * BATTERY_DIVIDER_RATIO);
     }
 }

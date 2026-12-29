@@ -55,6 +55,37 @@ namespace {
     // While false, update() and read() discard every sample.
     bool g_enabled = true;
 
+    // Set by ez.touch.set_sleep(): the UI wants the controller asleep
+    // (panel off). A disabled touchscreen (g_enabled false) sleeps too.
+    bool g_sleepWanted = false;
+
+    // Poll gating. The GT911 raises INT for every new sample, so the I2C
+    // status read (0.6 ms) is only made when INT fired, while a contact
+    // is tracked or shortly after one, and otherwise at a slow safety
+    // rate. An unread sample stays latched in the controller, so a missed
+    // INT delays a touch by at most kSafetyPollMs and never drops it.
+    constexpr uint32_t kSafetyPollMs = 100;
+    constexpr uint32_t kActiveHoldMs = 250;
+    uint32_t g_lastPollMs = 0;
+    uint32_t g_lastSampleMs = 0;
+    bool g_everSampled = false;
+    // Diagnostics for ez.touch.stats().
+    uint32_t g_polls = 0;         // I2C status reads made by update()
+    uint32_t g_samples = 0;       // polls that returned a fresh sample
+    uint32_t g_safetySamples = 0; // samples found without INT having fired
+
+    // Apply the wanted sleep state to the controller.
+    void applySleep() {
+        if (touch == nullptr || !touch->ready()) return;
+        bool want = g_sleepWanted || !g_enabled;
+        if (want && !touch->asleep()) {
+            for (size_t s = 0; s < MAX_TRACKED; ++s) g_prev[s].id = -1;
+            touch->sleep();
+        } else if (!want && touch->asleep()) {
+            touch->wake();
+        }
+    }
+
     void postPoint(const char* topic, const Touch::Point& p) {
         MessageBus::instance().postTable(topic, [p](lua_State* L) {
             lua_createtable(L, 0, 4);
@@ -93,9 +124,33 @@ void update() {
     // process zero points and emit phantom touch/up events while a
     // finger was still pressed, chopping a single drag into a long
     // sequence of rapid down/up pairs.
+    if (touch->asleep()) {
+        // Completes a wake once the controller has settled; no I2C
+        // traffic while it sleeps.
+        touch->service();
+        // A sleep request that arrived while the wake was still settling
+        // could not be carried out then; do it now that the wake is done.
+        if (!touch->asleep()) applySleep();
+        return;
+    }
+    const uint32_t now = millis();
+    const bool irq = touch->takeIrq();
+    bool tracking = false;
+    for (size_t s = 0; s < MAX_TRACKED; ++s) {
+        if (g_prev[s].id >= 0) { tracking = true; break; }
+    }
+    const bool recent = g_everSampled && now - g_lastSampleMs < kActiveHoldMs;
+    if (!irq && !tracking && !recent && now - g_lastPollMs < kSafetyPollMs) return;
+    g_lastPollMs = now;
+    g_polls++;
+
     Touch::Point pts[Touch::MAX_POINTS];
     int n = touch->read(pts);
     if (n < 0) return;
+    g_samples++;
+    if (!irq && !tracking && !recent) g_safetySamples++;
+    g_lastSampleMs = now;
+    g_everSampled = true;
 
     if (!g_enabled) {
         // Keep reading so the controller's sample-ready flag is cleared,
@@ -216,7 +271,60 @@ LUA_FUNCTION(l_touch_set_enabled) {
     if (!g_enabled) {
         for (size_t s = 0; s < MAX_TRACKED; ++s) g_prev[s].id = -1;
     }
+    // A disabled touchscreen has nothing to scan for: keep the controller
+    // asleep (about 3 mA) until touch is enabled again.
+    applySleep();
     return 0;
+}
+
+// @lua ez.touch.set_sleep(sleep) -> boolean
+// @brief Put the touch controller to sleep or wake it
+// @description Called by ezui.screen when the panel turns off and on.
+// Asleep, the GT911 stops scanning (about 3 mA less) and a touch neither
+// produces events nor wakes the device; keys and the trackball do. Waking
+// takes about 50 ms, after which touch events resume. A touchscreen
+// disabled with ez.touch.set_enabled(false) stays asleep regardless.
+// @param sleep  true to sleep, false to wake
+// @return true when the controller is now asleep (or waking was not needed)
+// @example
+// ez.touch.set_sleep(true)   -- panel off
+// ez.touch.set_sleep(false)  -- panel back on
+// @end
+LUA_FUNCTION(l_touch_set_sleep) {
+    LUA_CHECK_ARGC(L, 1);
+    g_sleepWanted = lua_toboolean(L, 1);
+    applySleep();
+    lua_pushboolean(L, touch != nullptr && touch->ready() && touch->asleep());
+    return 1;
+}
+
+// @lua ez.touch.stats() -> table
+// @brief Touch controller state and poll counters (diagnostics)
+// @description `asleep` is true while the controller sleeps or is still
+// waking. `irqs` counts INT interrupts, `polls` the I2C status reads made
+// by the main loop, `samples` the polls that returned touch data and
+// `safety_samples` the samples found by the 100 ms safety poll without an
+// interrupt (should stay near 0; a growing number means INT is not
+// arriving). `wake_retries` / `wake_failures` count wakes that needed a
+// second pulse or after which the controller did not answer.
+// @return { asleep, enabled, irqs, polls, samples, safety_samples, wake_retries, wake_failures, int_idle }
+// @example
+// local s = ez.touch.stats()
+// print(s.asleep, s.irqs, s.polls)
+// @end
+LUA_FUNCTION(l_touch_stats) {
+    lua_createtable(L, 0, 9);
+    const bool ok = touch != nullptr && touch->ready();
+    lua_pushboolean(L, ok && touch->asleep());            lua_setfield(L, -2, "asleep");
+    lua_pushboolean(L, g_enabled);                        lua_setfield(L, -2, "enabled");
+    lua_pushinteger(L, ok ? touch->irqCount() : 0);       lua_setfield(L, -2, "irqs");
+    lua_pushinteger(L, g_polls);                          lua_setfield(L, -2, "polls");
+    lua_pushinteger(L, g_samples);                        lua_setfield(L, -2, "samples");
+    lua_pushinteger(L, g_safetySamples);                  lua_setfield(L, -2, "safety_samples");
+    lua_pushinteger(L, ok ? touch->wakeRetries() : 0);    lua_setfield(L, -2, "wake_retries");
+    lua_pushinteger(L, ok ? touch->wakeFailures() : 0);   lua_setfield(L, -2, "wake_failures");
+    lua_pushinteger(L, ok ? touch->intIdleLevel() : 0);   lua_setfield(L, -2, "int_idle");
+    return 1;
 }
 
 // @lua ez.touch.is_enabled() -> boolean
@@ -249,12 +357,14 @@ LUA_FUNCTION(l_touch_is_enabled) {
 // end
 // @end
 LUA_FUNCTION(l_touch_read) {
-    if (touch == nullptr || !touch->ready() || !g_enabled) {
+    if (touch == nullptr || !touch->ready() || !g_enabled || touch->asleep()) {
         lua_createtable(L, 0, 0);
         return 1;
     }
     Touch::Point pts[Touch::MAX_POINTS];
-    uint8_t n = touch->read(pts);
+    // read() returns -1 when no fresh sample is queued.
+    int got = touch->read(pts);
+    uint8_t n = got > 0 ? uint8_t(got) : 0;
     lua_createtable(L, n, 0);
     for (uint8_t i = 0; i < n; ++i) {
         lua_createtable(L, 0, 4);
@@ -286,6 +396,8 @@ static const luaL_Reg touch_funcs[] = {
     {"read",             l_touch_read},
     {"set_enabled",      l_touch_set_enabled},
     {"is_enabled",       l_touch_is_enabled},
+    {"set_sleep",        l_touch_set_sleep},
+    {"stats",            l_touch_stats},
     {nullptr, nullptr}
 };
 

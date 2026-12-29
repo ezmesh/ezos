@@ -21,6 +21,7 @@ local node_mod   = require("ezui.node")
 local theme      = require("ezui.theme")
 local screen_mod = require("ezui.screen")
 local highscores = require("engine.highscores")
+local game_hints = require("ezui.game_hints")
 
 -- Forward-declare the difficulty so the hs_key() closure below can
 -- capture it as an upvalue. Without this declaration, `difficulty`
@@ -40,7 +41,7 @@ local function hs_key()
     return HS_KEYS[difficulty] or HS_KEYS.hard
 end
 
-local Game = { title = "Tetris", fullscreen = true }
+local Game = { title = "Tetris", fixed_text = true, fullscreen = true }
 
 local floor = math.floor
 local function rgb(r, g, b) return ez.display.rgb(r, g, b) end
@@ -49,18 +50,29 @@ local function rgb(r, g, b) return ez.display.rgb(r, g, b) end
 -- Geometry
 ---------------------------------------------------------------------------
 
-local SW, SH = 320, 240
+local SW, SH = theme.SCREEN_W, theme.SCREEN_H
 local COLS, ROWS = 10, 20
-local CELL = 11                      -- cell size in pixels (10×20 board = 110×220)
+-- Cell size: 11 px on the 320x240 T-Deck (10x20 board = 110x220). Smaller
+-- panels use the largest size <= 11 that keeps the 20 rows inside the
+-- panel with a 20 px vertical margin and leaves at least 60 px beside
+-- the board for the HUD column. Never below 4 px.
+local CELL = math.max(4, math.min(11, floor((SH - 20) / ROWS),
+                                     floor((SW - 60) / COLS)))
 local BOARD_W = COLS * CELL
 local BOARD_H = ROWS * CELL
--- Play board centred on the screen. HUD is tucked into the empty
--- column on the right; there's symmetric margin on the left of the
--- board so the focal point of the screen is the playfield itself.
+-- Play board centred horizontally. The free vertical space is split
+-- 60/40 above/below (12 px top, 8 px bottom on 320x240) to match the
+-- original layout.
 local BOARD_X = floor((SW - BOARD_W) / 2)
-local BOARD_Y = 12
+local BOARD_Y = floor((SH - BOARD_H) * 3 / 5)
 local HUD_GAP = 10
 local HUD_X   = BOARD_X + BOARD_W + HUD_GAP
+-- The single right-hand HUD column needs ~192 px of height (three stat
+-- pairs, the NEXT preview and the status line). On shorter panels the
+-- score/level/lines stats move to a column left of the board and the
+-- right column keeps only NEXT and the status line.
+local HUD_SPLIT = SH < 200
+local STATS_X = HUD_SPLIT and math.max(2, BOARD_X - HUD_GAP - 50) or HUD_X
 
 ---------------------------------------------------------------------------
 -- Pieces. Each tetromino is listed as 4 rotations of 4 cells. Cells are
@@ -487,34 +499,40 @@ end
 
 local function draw_hud(d)
     theme.set_font("ark12")
-    d.draw_text(HUD_X, 10, "SCORE", TEXT_DIM)
+    d.draw_text(STATS_X, 10, "SCORE", TEXT_DIM)
     theme.set_font("ark12", "bold")
-    d.draw_text(HUD_X, 22, tostring(score), TEXT_MAIN)
+    d.draw_text(STATS_X, 22, tostring(score), TEXT_MAIN)
 
     theme.set_font("ark12")
-    d.draw_text(HUD_X, 46, "LEVEL", TEXT_DIM)
+    d.draw_text(STATS_X, 46, "LEVEL", TEXT_DIM)
     theme.set_font("ark12", "bold")
-    d.draw_text(HUD_X, 58, tostring(level + 1), TEXT_MAIN)
+    d.draw_text(STATS_X, 58, tostring(level + 1), TEXT_MAIN)
 
     theme.set_font("ark12")
-    d.draw_text(HUD_X, 82, "LINES", TEXT_DIM)
+    d.draw_text(STATS_X, 82, "LINES", TEXT_DIM)
     theme.set_font("ark12", "bold")
-    d.draw_text(HUD_X, 94, tostring(lines), TEXT_MAIN)
+    d.draw_text(STATS_X, 94, tostring(lines), TEXT_MAIN)
 
+    -- In the split layout NEXT moves to the top of the right column.
+    local next_y = HUD_SPLIT and 10 or 118
     theme.set_font("ark12")
-    d.draw_text(HUD_X, 118, "NEXT", TEXT_DIM)
-    draw_next_preview(d, HUD_X, 130)
+    d.draw_text(HUD_X, next_y, "NEXT", TEXT_DIM)
+    draw_next_preview(d, HUD_X, next_y + 12)
 
     if status_text and status_text ~= "" then
         theme.set_font("ark10")
-        d.draw_text(HUD_X, 182, status_text, TEXT_DIM)
+        local status_y = HUD_SPLIT and (next_y + 12 + 4 * CELL + 6) or 182
+        d.draw_text(HUD_X, status_y, status_text, TEXT_DIM)
     end
 end
 
 local function draw_over(d)
     -- Semi-transparent-ish overlay by simply drawing a solid panel.
-    local panel_x, panel_y = 36, 44
-    local panel_w, panel_h = SW - 72, SH - 80
+    -- 36 px side margins; the top margin is 44 px on 240 px tall panels
+    -- and shrinks proportionally on shorter ones. Height leaves a bottom
+    -- margin 8 px smaller than the top one (36 px on 320x240).
+    local panel_x, panel_y = 36, math.min(44, floor(SH * 44 / 240))
+    local panel_w, panel_h = SW - 72, SH - 2 * panel_y + 8
     d.fill_rect(panel_x, panel_y, panel_w, panel_h, rgb(10, 10, 20))
     d.draw_rect(panel_x, panel_y, panel_w, panel_h, FRAME)
 
@@ -524,7 +542,7 @@ local function draw_over(d)
     d.draw_text(floor((SW - tw) / 2), panel_y + 8, title, rgb(240, 120, 120))
 
     theme.set_font("ark12")
-    local sub = string.format("%d pts  ·  %d lines", score, lines)
+    local sub = string.format("%d pts  |  %d lines", score, lines)
     local sw = theme.text_width(sub)
     d.draw_text(floor((SW - sw) / 2), panel_y + 28, sub, TEXT_MAIN)
 
@@ -536,13 +554,10 @@ local function draw_over(d)
         return string.format("%d.  %6d   %d lines", i, h.score, h.extra)
     end)
     for i, line in ipairs(rows) do
+        -- Stop once a row would cross the panel's bottom edge.
+        if panel_y + 62 + i * 12 > panel_y + panel_h then break end
         d.draw_text(panel_x + 12, panel_y + 62 + (i - 1) * 12, line, TEXT_MAIN)
     end
-
-    theme.set_font("ark10")
-    local hint = "R: retry | Q: menu"
-    local hw = theme.text_width(hint)
-    d.draw_text(floor((SW - hw) / 2), panel_y + panel_h - 14, hint, TEXT_DIM)
 end
 
 local function render(d)
@@ -551,7 +566,15 @@ local function render(d)
     draw_ghost(d)
     draw_current_piece(d)
     draw_hud(d)
-    if game_state == "over" then draw_over(d) end
+    if game_state == "over" then
+        draw_over(d)
+        game_hints.draw(d, 0, 0, SW, SH,
+            { { "r", "retry" }, { "back", "menu" } }, true)
+    else
+        -- Controls for a few seconds after a game starts (reset_world).
+        game_hints.draw(d, 0, 0, SW, SH, { { "lr", "move" }, { "up", "rotate" },
+            { "down", "drop" }, { "enter", "hard drop", "slam" }, { "back", "menu" } })
+    end
 end
 
 if not node_mod.handler("tetris_view") then
@@ -582,6 +605,7 @@ local function reset_world()
     drop_timer = drop_interval_for_level(level)
     soft_drop_until = 0
     status_text = (difficulty == "easy") and "Easy" or "Hard"
+    game_hints.arm()
     game_state = "playing"
 end
 
@@ -597,11 +621,13 @@ function Game:build(_state)
             difficulty = diff
             reset_world()
             self:set_state({})
+            if self._tick then ez.system.cancel_timer(self._tick) end
+            self._resume_tick = function()
+                tick()
+                screen_mod.invalidate()
+            end
             self._tick = ez.system.set_interval(math.floor(1000/30),
-                function()
-                    tick()
-                    screen_mod.invalidate()
-                end)
+                self._resume_tick)
         end
 
         return ui.vbox({ gap = 0, bg = "BG" }, {
@@ -636,23 +662,33 @@ function Game:build(_state)
                     ui.push_screen("$screens/games/tetris_leaderboard.lua")
                 end })
             ),
-            ui.padding({ 6, 20, 0, 20 },
-                ui.text_widget(
-                    "LEFT/RIGHT move | UP rotate | DOWN soft drop | SPACE hard drop | Q back",
-                    { font = "ark10", color = "TEXT_MUTED",
-                      text_align = "center", wrap = true })
-            ),
+            ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
         })
     end
     return { type = "tetris_view" }
 end
 
-function Game:on_enter()
+function Game:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress and restart the tick on_leave
+    -- paused.
+    if resumed then
+        if game_state ~= "menu" and not self._tick and self._resume_tick then
+            self._tick = ez.system.set_interval(math.floor(1000/30),
+                self._resume_tick)
+        end
+        return
+    end
     -- engine.highscores caches per-key lists internally; no explicit
     -- load call needed here.
     game_state = "menu"
     status_text = ""
     math.randomseed(ez.system.millis())
+end
+
+-- Pause while covered: pieces must not keep falling under a dialog.
+function Game:on_leave()
+    if self._tick then ez.system.cancel_timer(self._tick); self._tick = nil end
 end
 
 function Game:on_exit()
@@ -695,6 +731,19 @@ function Game:handle_key(key)
     end
     if c == " " or s == "ENTER" then hard_drop(); return "handled" end
     return nil
+end
+
+-- Actions sheet (Alt+M, or hold the top-right corner on touch). R and M
+-- only act on the game-over screen, so they are listed only there.
+function Game:menu()
+    if game_state ~= "over" then return nil end
+    local me = self
+    return {
+        { title = "Play again", key = "r",
+          on_press = function() me:handle_key({ character = "r" }) end },
+        { title = "Back to title", key = "m",
+          on_press = function() me:handle_key({ character = "m" }) end },
+    }
 end
 
 return Game

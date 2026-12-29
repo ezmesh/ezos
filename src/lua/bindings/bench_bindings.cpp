@@ -27,9 +27,18 @@
 // @end
 
 #include "bench_bindings.h"
+#include "../../hardware/contour_field.h"
+#include <esp_heap_caps.h>
+#include "esp_pm.h"
+#include <stdio.h>
 #include "../lua_bindings.h"
+#include "../../loop_pacer.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "../../boot_splash.h"
 #include "../../boot_profile.h"
+#include "../embedded_scripts.h"
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -154,6 +163,25 @@ void scenario_sha256_1k() {
     asm volatile("" :: "r"(hash[0]));
 }
 
+// Contour wallpaper field generator (contour_field.cpp) into PSRAM buffers
+// allocated once, i.e. the boot-time cost without the allocation.
+struct ContourFixture {
+    uint32_t* out = nullptr;
+    float* scratch = nullptr;
+};
+ContourFixture g_contour;
+
+void ensureContourFixture() {
+    if (!g_contour.out)
+        g_contour.out = (uint32_t*)heap_caps_malloc(4 * contour_field::W * contour_field::H, MALLOC_CAP_SPIRAM);
+    if (!g_contour.scratch)
+        g_contour.scratch = (float*)heap_caps_malloc(sizeof(float) * contour_field::kScratchFloats, MALLOC_CAP_SPIRAM);
+}
+
+void scenario_contour_field() {
+    if (g_contour.out && g_contour.scratch) contour_field::generate(g_contour.out, g_contour.scratch);
+}
+
 struct Scenario {
     const char* name;
     const char* description;
@@ -161,10 +189,27 @@ struct Scenario {
     void (*run)();
 };
 
+// Embedded Lua inflate (issue #390): the per-require cost of
+// embedded_lua::load_script() without luaL_loadbuffer. "inflate_screen" is a
+// typical module, "all" inflates every embedded module once.
+void scenario_lua_inflate_one() {
+    free(embedded_lua::load_script("$ezui/screen.lua"));
+}
+
+void scenario_lua_inflate_all() {
+    for (size_t i = 0; i < embedded_lua::get_script_count(); i++)
+        free(embedded_lua::load_script(embedded_lua::get_script_path(i)));
+}
+
+void noSetup() {}
+
 const Scenario kScenarios[] = {
+    {"lua.inflate_screen",       "Inflate embedded $ezui/screen.lua",   noSetup,              scenario_lua_inflate_one},
+    {"lua.inflate_all",          "Inflate every embedded Lua module",   noSetup,              scenario_lua_inflate_all},
     {"crypto.ed25519_sign",      "Ed25519 sign of a 64-byte payload",   ensureEd25519Fixture, scenario_ed25519_sign},
     {"crypto.ed25519_verify",    "Ed25519 verify of a 64-byte payload", ensureEd25519Fixture, scenario_ed25519_verify},
     {"crypto.aes_decrypt_128_ecb", "AES-128-ECB decrypt of 256 bytes",  ensureAesFixture,     scenario_aes_decrypt},
+    {"display.contour_field",    "Contour wallpaper field generation (PSRAM)", ensureContourFixture, scenario_contour_field},
     {"crypto.sha256_1k",         "SHA-256 of a 1 KiB buffer",           ensureShaFixture,     scenario_sha256_1k},
 };
 const size_t kScenarioCount = sizeof(kScenarios) / sizeof(kScenarios[0]);
@@ -411,7 +456,168 @@ LUA_FUNCTION(l_bench_boot_profile) {
     return 1;
 }
 
+// Idle-task run time per core at the last loop_stats reset, so busy %
+// covers every task (radio, WiFi, async I/O), not only the loop task.
+static uint32_t s_idleRunAtReset[2] = {0, 0};
+
+static uint32_t idleRunTime(int core) {
+    return (uint32_t)ulTaskGetIdleRunTimeCounterForCore(core);
+}
+
+// @lua ez.bench.loop_stats(reset) -> table
+// @brief Main-loop pacing counters since the last reset (test-only)
+// @description Counts loop() passes and the time each pass spent working
+// versus blocked in the idle wait (issue #308), plus per-core CPU busy
+// percent from the FreeRTOS idle-task run time. Pass true to reset after
+// reading. The run-time counter is 32-bit microseconds, so keep windows
+// under an hour.
+// @param reset  true to reset the counters after reading
+// @return { window_ms, passes, passes_per_s, waits, busy_ms, waited_ms,
+//   lua_passes, sleeps, light_sleeps, slept_pct, ls_block_usb/wifi/radio/pin/tbpoll, ls_block_lock (sleep waits kept short because a driver blocks sleep), usb_reattach (D+ re-attach pulses), ls_last_pin, wake_timer/gpio/other, sleep_asked_ms, scaling, low_clock_pct, clock_switches, pm_errors, skip_bus, skip_timer, loop_busy_pct, cpu0_busy_pct, cpu1_busy_pct, cpu_mhz, pacing,
+//   sections = { remote, gps, touch, runtime, net, keys, lua, arm, kb_scan } (busy ms per part of loop(); arm and kb_scan run outside busy_ms) }
+// @end
+LUA_FUNCTION(l_bench_loop_stats) {
+    bool reset = lua_toboolean(L, 1);
+    loop_pacer::Stats st = loop_pacer::stats();
+    int64_t nowUs = esp_timer_get_time();
+    double windowUs = double(nowUs - (int64_t)st.since_us);
+    if (windowUs < 1) windowUs = 1;
+    lua_newtable(L);
+    lua_pushinteger(L, (lua_Integer)(windowUs / 1000)); lua_setfield(L, -2, "window_ms");
+    lua_pushinteger(L, st.passes); lua_setfield(L, -2, "passes");
+    lua_pushnumber(L, st.passes * 1e6 / windowUs); lua_setfield(L, -2, "passes_per_s");
+    lua_pushinteger(L, st.waits); lua_setfield(L, -2, "waits");
+    lua_pushinteger(L, st.lua_passes); lua_setfield(L, -2, "lua_passes");
+    lua_pushinteger(L, st.skip_bus); lua_setfield(L, -2, "skip_bus");
+    lua_pushinteger(L, st.skip_timer); lua_setfield(L, -2, "skip_timer");
+    lua_pushinteger(L, (lua_Integer)(st.busy_us / 1000)); lua_setfield(L, -2, "busy_ms");
+    lua_pushinteger(L, (lua_Integer)(st.waited_us / 1000)); lua_setfield(L, -2, "waited_ms");
+    lua_pushnumber(L, 100.0 * double(st.busy_us) / windowUs); lua_setfield(L, -2, "loop_busy_pct");
+    for (int c = 0; c < 2; c++) {
+        uint32_t idle = idleRunTime(c) - s_idleRunAtReset[c];
+        double busy = 100.0 * (1.0 - double(idle) / windowUs);
+        if (busy < 0) busy = 0;
+        lua_pushnumber(L, busy);
+        lua_setfield(L, -2, c == 0 ? "cpu0_busy_pct" : "cpu1_busy_pct");
+    }
+    lua_pushinteger(L, getCpuFrequencyMhz()); lua_setfield(L, -2, "cpu_mhz");
+    lua_pushboolean(L, loop_pacer::enabled()); lua_setfield(L, -2, "pacing");
+    lua_pushboolean(L, loop_pacer::scaling()); lua_setfield(L, -2, "scaling");
+    lua_pushnumber(L, 100.0 * double(st.low_us) / windowUs); lua_setfield(L, -2, "low_clock_pct");
+    lua_pushinteger(L, st.switches); lua_setfield(L, -2, "clock_switches");
+    lua_pushinteger(L, st.pm_errors); lua_setfield(L, -2, "pm_errors");
+    lua_pushinteger(L, st.sleeps); lua_setfield(L, -2, "sleeps");
+    lua_pushinteger(L, st.light_sleeps); lua_setfield(L, -2, "light_sleeps");
+    lua_pushinteger(L, st.ls_usb); lua_setfield(L, -2, "ls_block_usb");
+    lua_pushinteger(L, st.ls_wifi); lua_setfield(L, -2, "ls_block_wifi");
+    lua_pushinteger(L, st.ls_radio); lua_setfield(L, -2, "ls_block_radio");
+    lua_pushinteger(L, st.ls_pin); lua_setfield(L, -2, "ls_block_pin");
+    lua_pushinteger(L, st.ls_tbpoll); lua_setfield(L, -2, "ls_block_tbpoll");
+    lua_pushinteger(L, st.ls_lock); lua_setfield(L, -2, "ls_block_lock");
+    lua_pushinteger(L, st.usb_reattach); lua_setfield(L, -2, "usb_reattach");
+    lua_pushinteger(L, st.ls_last_pin); lua_setfield(L, -2, "ls_last_pin");
+    lua_pushinteger(L, st.wake_timer); lua_setfield(L, -2, "wake_timer");
+    lua_pushinteger(L, st.wake_gpio); lua_setfield(L, -2, "wake_gpio");
+    lua_pushinteger(L, st.wake_other); lua_setfield(L, -2, "wake_other");
+    lua_pushinteger(L, st.last_other_cause); lua_setfield(L, -2, "last_other_cause");
+    lua_pushinteger(L, st.sleep_errors); lua_setfield(L, -2, "sleep_errors");
+    lua_pushinteger(L, st.last_sleep_err); lua_setfield(L, -2, "last_sleep_err");
+    lua_pushinteger(L, (lua_Integer)(st.asked_us / 1000)); lua_setfield(L, -2, "sleep_asked_ms");
+    lua_pushnumber(L, 100.0 * double(st.slept_us) / windowUs); lua_setfield(L, -2, "slept_pct");
+    // Busy ms per loop() section over the window.
+    lua_newtable(L);
+    for (uint8_t i = 0; i < loop_pacer::kSectionCount; i++) {
+        lua_pushnumber(L, double(st.section_us[i]) / 1000.0);
+        lua_setfield(L, -2, loop_pacer::sectionName(i));
+    }
+    lua_setfield(L, -2, "sections");
+    if (reset) {
+        loop_pacer::resetStats();
+        for (int c = 0; c < 2; c++) s_idleRunAtReset[c] = idleRunTime(c);
+    }
+    return 1;
+}
+
+// @lua ez.bench.loop_pacing(on) -> boolean
+// @brief Switch main-loop pacing on or off (test-only, not persisted)
+// @description Off restores the old spin loop so before/after numbers can
+// be taken on one build. Returns the new state; no argument just reads it.
+// @param on  true to pace (default at boot), false to spin
+// @return Whether pacing is on
+// @end
+LUA_FUNCTION(l_bench_loop_pacing) {
+    if (!lua_isnoneornil(L, 1)) loop_pacer::setEnabled(lua_toboolean(L, 1));
+    lua_pushboolean(L, loop_pacer::enabled());
+    return 1;
+}
+
+// @lua ez.bench.micros() -> integer
+// @brief Microseconds since boot (esp_timer), for profiling Lua (test-only)
+// @return Microseconds since boot
+// @end
+LUA_FUNCTION(l_bench_micros) {
+    lua_pushinteger(L, (lua_Integer)esp_timer_get_time());
+    return 1;
+}
+
+// @lua ez.bench.usb_reattach()
+// @brief Make the USB host see the device unplug and replug
+// @description Test hook for the recovery loop_pacer runs by itself when
+// light sleep made the host give up on the serial port: D+ is pulled low
+// for 100 ms, then released. The serial port disappears on the host for a
+// moment and comes back; the call returns before that happens.
+// @end
+LUA_FUNCTION(l_bench_usb_reattach) {
+    loop_pacer::usbReattachNow();
+    return 0;
+}
+
+// @lua ez.bench.light_sleep_ignore_usb(ms)
+// @brief Treat USB as disconnected for ms milliseconds (test-only)
+// @description Lets the light-sleep path run while the remote tool is
+// attached. The USB link stops while the CPU sleeps and the host may give
+// up on the port, so keep it short. If the host is gone when the time is
+// over (or after a call with 0), the firmware pulls D+ low for 100 ms,
+// which makes the host enumerate the device again.
+// @param ms  Duration, capped at 30000
+// @end
+LUA_FUNCTION(l_bench_light_sleep_ignore_usb) {
+    lua_Integer ms = luaL_checkinteger(L, 1);
+    if (ms < 0) ms = 0;
+    if (ms > 30000) ms = 30000;
+    loop_pacer::ignoreUsbFor(uint32_t(ms));
+    return 0;
+}
+
+// @lua ez.bench.pm_dump() -> string
+// @brief esp_pm lock and time-in-mode report (test-only)
+// @description Text from esp_pm_dump_locks(): every power-management lock
+// with its holder count and, with CONFIG_PM_PROFILING, how long the chip
+// spent in each mode (CPU_MAX / APB_MAX / APB_MIN / sleep) since boot.
+// @return The report, or an error string if it could not be captured
+// @end
+LUA_FUNCTION(l_bench_pm_dump) {
+    char* buf = nullptr;
+    size_t len = 0;
+    FILE* f = open_memstream(&buf, &len);
+    if (!f) {
+        lua_pushstring(L, "open_memstream failed");
+        return 1;
+    }
+    esp_pm_dump_locks(f);
+    fclose(f);
+    lua_pushlstring(L, buf ? buf : "", len);
+    free(buf);
+    return 1;
+}
+
 static const luaL_Reg bench_funcs[] = {
+    {"pm_dump",      l_bench_pm_dump},
+    {"light_sleep_ignore_usb", l_bench_light_sleep_ignore_usb},
+    {"usb_reattach",           l_bench_usb_reattach},
+    {"micros",       l_bench_micros},
+    {"loop_stats",   l_bench_loop_stats},
+    {"loop_pacing",  l_bench_loop_pacing},
     {"list",         l_bench_list},
     {"run",          l_bench_run},
     {"run_all",      l_bench_run_all},

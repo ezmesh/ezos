@@ -31,11 +31,19 @@ local M = {}
 M.PKG_API        = 1
 M.SUPPORT_WINDOW = 1
 
--- Ed25519 public key (hex) of the package store. Packages whose
+-- Ed25519 public key (hex) of the package store (issue #206 phase 2).
+-- The firmware copy (ez.crypto.store_pubkey, src/store_pubkey.cpp) is
+-- used when present; this constant is the fallback for firmware that
+-- predates the binding and must stay identical to it. Packages whose
 -- manifest.sig verifies against it install without the sideload gate.
--- nil until the store key ceremony (issue #206 phase 2) has run; while
--- nil, every package is treated as unsigned.
-M.STORE_PUBKEY_HEX = nil
+M.STORE_PUBKEY_HEX = "36b05e452ce80ce8bea5f61c4e3ed0e495fe04ea2e91d6cf4f685a2b6a0ef61b"
+
+-- Development builds (-DEZ_STORE_DEV=1, see ez.crypto.store_pubkey)
+-- read a replacement store key from this pref. Release builds ignore it.
+M.DEV_KEY_PREF   = "pkg_dev_key"
+-- Signed store indexes cached by services.package_store, one per
+-- channel; consulted here for revocations.
+M.STORE_CACHE_DIR = "/fs/pkg/store"
 
 M.REGISTRY_PATH  = "/fs/pkg/index.json"
 M.INBOX_DIR      = "/sd/pkg/inbox"
@@ -47,6 +55,7 @@ local ROOTS = { fs = "/fs/pkg", sd = "/sd/pkg" }
 
 local registry      -- cached { [id] = record }, loaded on first use
 local searcher_installed = false
+local file_hashes  -- defined below; used by install_file
 
 -- ---------------------------------------------------------------------
 -- Filesystem helpers
@@ -98,16 +107,39 @@ end
 -- Registry
 -- ---------------------------------------------------------------------
 
+-- A registry record is used without further checks by install_dir(),
+-- launch_problem() and list_launchable(), so a hand-edited or corrupt
+-- index.json is filtered here: a record that fails is dropped (and the
+-- package can be reinstalled) instead of breaking every later caller.
+local function valid_record(rec)
+    if type(rec) ~= "table" then return false end
+    local ezpkg = require("util.ezpkg")
+    if type(rec.id) ~= "string" or not rec.id:match("^[a-z0-9_]+$") or #rec.id > 12
+            or ezpkg.RESERVED_IDS[rec.id] then
+        return false
+    end
+    if rec.location ~= nil and not ROOTS[rec.location] then return false end
+    if type(rec.api) ~= "number" then return false end
+    if type(rec.entry) ~= "string" then return false end
+    for _, k in ipairs({ "name", "summary", "icon", "category", "version" }) do
+        if rec[k] ~= nil and type(rec[k]) ~= "string" then return false end
+    end
+    if rec.files ~= nil and type(rec.files) ~= "table" then return false end
+    return true
+end
+
 local function load_registry()
     if registry then return registry end
     registry = {}
-    if ez.storage.exists(M.REGISTRY_PATH) then
-        local raw = ez.storage.read_file(M.REGISTRY_PATH)
+    local raw = require("util.atomic_file").read(M.REGISTRY_PATH)
+    if raw then
         local ok, doc = pcall(ez.storage.json_decode, raw or "")
         if ok and type(doc) == "table" and type(doc.packages) == "table" then
             for _, rec in pairs(doc.packages) do
-                if type(rec) == "table" and type(rec.id) == "string" then
+                if valid_record(rec) then
                     registry[rec.id] = rec
+                else
+                    ez.log("[packages] dropping malformed registry record")
                 end
             end
         else
@@ -125,19 +157,20 @@ local function save_registry()
     table.sort(list, function(a, b) return a.id < b.id end)
     local text = ez.storage.json_encode({ format = 1, packages = list })
     if not text or not mkdir_p(ROOTS.fs) then return false end
-    local tmp = M.REGISTRY_PATH .. ".tmp"
-    if not ez.storage.write_file(tmp, text) then return false end
-    if ez.storage.exists(M.REGISTRY_PATH) then ez.storage.remove(M.REGISTRY_PATH) end
-    return ez.storage.rename(tmp, M.REGISTRY_PATH)
+    return require("util.atomic_file").write(M.REGISTRY_PATH, text)
 end
 
--- Drop cached state; the next call reloads index.json. Used by tests
--- and after an external tool rewrote the registry.
+--- Drop cached state; the next call reloads index.json. Used by tests
+--- and after an external tool rewrote the registry.
+--- @function reset_cache()
 function M.reset_cache() registry = nil end
 
+--- Return the installed registry record for package id or nil.
+--- @function get(id)
 function M.get(id) return load_registry()[id] end
 
--- Installed packages sorted by name.
+--- Installed packages sorted by name.
+--- @function list()
 function M.list()
     local out = {}
     for _, rec in pairs(load_registry()) do out[#out + 1] = rec end
@@ -145,30 +178,87 @@ function M.list()
     return out
 end
 
+--- Return the filesystem installation root for registry record rec.
+--- @function install_dir(rec)
 function M.install_dir(rec) return ROOTS[rec.location or "fs"] .. "/" .. rec.id end
 
 -- ---------------------------------------------------------------------
 -- Prefs / environment
 -- ---------------------------------------------------------------------
 
+--- Return whether unsigned package sideloading is enabled.
+--- @function sideload_enabled()
 function M.sideload_enabled()
     return ez.storage.get_pref(M.SIDELOAD_PREF, "0") == "1"
 end
 
+--- Persist boolean on as the unsigned-sideload preference.
+--- @function set_sideload(on)
 function M.set_sideload(on)
     ez.storage.set_pref(M.SIDELOAD_PREF, on and "1" or "0")
 end
 
--- Running firmware version ("0.0.113"), or nil on builds without one.
+--- Running firmware version ("0.0.113"), or nil on builds without one.
+--- @function firmware_version()
 function M.firmware_version()
     local ok, info = pcall(ez.system.get_firmware_info)
     if ok and type(info) == "table" then return info.version end
     return nil
 end
 
-local function store_pubkey()
+--- True on development builds that accept a replacement store key and
+--- index URL from prefs (ez.crypto.store_pubkey's second value).
+--- @function dev_build()
+function M.dev_build()
+    if not (ez.crypto and ez.crypto.store_pubkey) then return false end
+    local _, dev = ez.crypto.store_pubkey()
+    return dev == true
+end
+
+--- 32-byte store public key this device trusts, or nil.
+--- @function store_pubkey()
+function M.store_pubkey()
+    if M.dev_build() then
+        local hex = ez.storage.get_pref(M.DEV_KEY_PREF, "")
+        if type(hex) == "string" and #hex == 64 and not hex:find("[^0-9a-fA-F]") then
+            return ez.crypto.hex_to_bytes(hex)
+        end
+    end
+    if ez.crypto and ez.crypto.store_pubkey then
+        local pub = ez.crypto.store_pubkey()
+        if pub then return pub end
+    end
     if not M.STORE_PUBKEY_HEX then return nil end
     return ez.crypto.hex_to_bytes(M.STORE_PUBKEY_HEX)
+end
+local store_pubkey = M.store_pubkey
+
+--- Revocation entry for (id, version, manifest_sha256) from any cached
+--- signed store index, or nil. Each cached index is re-verified against
+--- the store key before it is trusted, so editing the cache can not
+--- un-revoke anything (and an unverifiable cache is ignored).
+--- @function revoked(id, version, manifest_sha256)
+function M.revoked(id, version, manifest_sha256)
+    local pub = store_pubkey()
+    if not pub or not ez.storage.exists(M.STORE_CACHE_DIR) then return nil end
+    local si = require("util.store_index")
+    for _, e in ipairs(ez.storage.list_dir(M.STORE_CACHE_DIR) or {}) do
+        local name = (e.name or ""):match("[^/]+$") or ""
+        local ch = name:match("^([a-z]+)%.json$")
+        if ch then
+            local base = M.STORE_CACHE_DIR .. "/" .. name
+            local raw, sig = ez.storage.read_file(base), ez.storage.read_file(base .. ".sig")
+            local doc = raw and sig and si.verify(raw, sig, pub, ch, {
+                verify = ez.crypto.ed25519_verify, decode = ez.storage.json_decode })
+            local r = doc and si.revoked(doc, id, version, manifest_sha256)
+            if r then return r end
+        end
+    end
+    return nil
+end
+
+local function sha256_hex(data)
+    return ez.crypto.bytes_to_hex(ez.crypto.sha256(data)):lower()
 end
 
 -- Reasons a manifest cannot run on this firmware, or nil.
@@ -189,12 +279,13 @@ end
 -- Inspect / install / uninstall
 -- ---------------------------------------------------------------------
 
--- Read an archive and report what installing it would mean, without
--- writing anything. Returns info or nil, reason:
---   { path, manifest, trust = "signed"|"unsigned", existing = record|nil,
---     problem = string|nil, downgrade = bool, replaces_signed = bool }
--- `problem` is a hard blocker (incompatible); the other flags need an
--- explicit confirmation from the user.
+--- Read an archive and report what installing it would mean, without
+--- writing anything. Returns info or nil, reason:
+---   { path, manifest, trust = "signed"|"unsigned", existing = record|nil,
+---     problem = string|nil, downgrade = bool, replaces_signed = bool }
+--- `problem` is a hard blocker (incompatible); the other flags need an
+--- explicit confirmation from the user.
+--- @function inspect_file(path)
 function M.inspect_file(path)
     local pkg, manifest, mbytes, sig = ezpkg.inspect(path)
     if not pkg then return nil, manifest end
@@ -208,6 +299,12 @@ function M.inspect_file(path)
         manifest_bytes = mbytes, sig = sig, trust = trust,
         existing = existing, problem = compat_problem(manifest),
     }
+    info.manifest_sha256 = sha256_hex(mbytes)
+    local rv = M.revoked(manifest.id, manifest.version, info.manifest_sha256)
+    if rv then
+        info.problem = "version " .. manifest.version .. " was withdrawn from the store"
+            .. (type(rv.reason) == "string" and (": " .. rv.reason) or "")
+    end
     if existing then
         info.downgrade = ezpkg.compare_versions(manifest.version, existing.version) == -1
         info.replaces_signed = existing.signed and trust ~= "signed" or false
@@ -224,14 +321,17 @@ local function unload_modules(id)
     end
 end
 
--- Install an .ezpkg. opts:
---   source         "sideload" | "store" | "console" | "peer" (registry tag)
---   allow_unsigned true once the user confirmed an unsigned install
---   allow_replace  true once the user confirmed a downgrade or replacing
---                  a signed package with an unsigned one
---   location       "fs" | "sd" (default: fs unless install_size is large)
--- Returns the registry record, or nil, reason. On any failure the
--- previously installed version (if any) is left in place.
+--- Install an .ezpkg. opts:
+---   source         "sideload" | "store" | "console" | "peer" (registry tag)
+---   allow_unsigned true once the user confirmed an unsigned install
+---   allow_replace  true once the user confirmed a downgrade or replacing
+---                  a signed package with an unsigned one
+---   location       "fs" | "sd" (default: fs unless install_size is large)
+---   manifest_sha256 expected manifest digest (store index); mismatch refuses
+---   require_signed true to refuse anything without a valid store signature
+--- Returns the registry record, or nil, reason. On any failure the
+--- previously installed version (if any) is left in place.
+--- @function install_file(path, opts)
 function M.install_file(path, opts)
     opts = opts or {}
     local info, err = M.inspect_file(path)
@@ -239,6 +339,12 @@ function M.install_file(path, opts)
     local m = info.manifest
 
     if info.problem then return nil, info.problem end
+    if opts.manifest_sha256 and opts.manifest_sha256:lower() ~= info.manifest_sha256 then
+        return nil, "package does not match the store index"
+    end
+    if opts.require_signed and info.trust ~= "signed" then
+        return nil, "store package is not signed"
+    end
     if info.trust ~= "signed" then
         if not M.sideload_enabled() then
             return nil, "unsigned package: enable sideloading in Settings -> Apps"
@@ -313,6 +419,8 @@ function M.install_file(path, opts)
         api = m.api, min_firmware = m.min_firmware, category = m.category,
         icon = m.icon, entry = m.entry, permissions = m.permissions,
         location = loc, signed = info.trust == "signed",
+        manifest_sha256 = info.manifest_sha256,
+        files = file_hashes(m),
         source = opts.source or (info.trust == "signed" and "store" or "sideload"),
         installed_at = ez.system.get_time_unix and ez.system.get_time_unix() or 0,
     }
@@ -333,9 +441,10 @@ function M.install_file(path, opts)
     return rec
 end
 
--- Remove an installed package and its registry entry. Prefs are left
--- alone (packages namespace theirs as pk_<id>... and highscores are
--- keyed by game id, so a reinstall picks them up again).
+--- Remove an installed package and its registry entry. Prefs are left
+--- alone (packages namespace theirs as pk_<id>... and highscores are
+--- keyed by game id, so a reinstall picks them up again).
+--- @function uninstall(id)
 function M.uninstall(id)
     local reg = load_registry()
     local rec = reg[id]
@@ -354,7 +463,8 @@ function M.uninstall(id)
     return true
 end
 
--- .ezpkg files waiting in the SD inbox: { {name, path, size}... }.
+--- .ezpkg files waiting in the SD inbox: { {name, path, size}... }.
+--- @function list_inbox()
 function M.list_inbox()
     local out = {}
     if not location_available("sd") or not ez.storage.exists(M.INBOX_DIR) then return out end
@@ -372,7 +482,28 @@ end
 -- Loader
 -- ---------------------------------------------------------------------
 
--- Why a package cannot be launched right now, or nil.
+-- path -> lowercase sha256 hex for every file in a manifest.
+file_hashes = function(m)
+    local out = {}
+    for _, f in ipairs(m.files or {}) do out[f.path] = f.sha256:lower() end
+    return out
+end
+
+-- Expected sha256 of a file in an installed package. The registry lives
+-- on internal flash, so a copy made at install time is what an SD-side
+-- file is checked against; records from before that fall back to the
+-- installed manifest.json.
+local function expected_hash(rec, rel)
+    if rec.files then return rec.files[rel] end
+    local raw = ez.storage.read_file(M.install_dir(rec) .. "/" .. ezpkg.MANIFEST)
+    if not raw then return nil end
+    local ok, m = pcall(ez.storage.json_decode, raw)
+    if not ok or type(m) ~= "table" then return nil end
+    return file_hashes(m)[rel]
+end
+
+--- Why a package cannot be launched right now, or nil.
+--- @function launch_problem(rec)
 function M.launch_problem(rec)
     if not location_available(rec.location) then return "unavailable (SD missing)" end
     if rec.api > M.PKG_API then return "needs newer firmware" end
@@ -400,13 +531,21 @@ local function searcher(modname)
     end
     local src = ez.storage.read_file(path)
     if not src then return "\n\tcannot read '" .. path .. "'" end
+    -- Re-check the file against its install-time hash on every load: an
+    -- SD card can be edited elsewhere after the package was installed.
+    local want = expected_hash(rec, rel)
+    local got = ez.crypto.bytes_to_hex(ez.crypto.sha256(src)):lower()
+    if not want or got ~= want then
+        error("package '" .. id .. "' file " .. rel .. " was modified since install; reinstall it")
+    end
     local chunk, err = load(src, "@" .. path, "t")
     if not chunk then error("error loading module '" .. modname .. "':\n\t" .. err) end
     return chunk, path
 end
 M._searcher = searcher
 
--- Register the pkg.* searcher (idempotent). Runs at boot.
+--- Register the pkg.* searcher (idempotent). Runs at boot.
+--- @function init()
 function M.init()
     if not searcher_installed then
         table.insert(package.searchers, 2, searcher)
@@ -425,8 +564,9 @@ function M.init()
     end
 end
 
--- Menu entries for installed packages:
---   { id, title, subtitle, icon, category, mod = "pkg:<id>", problem }
+--- Menu entries for installed packages:
+---   { id, title, subtitle, icon, category, mod = "pkg:<id>", problem }
+--- @function list_launchable()
 function M.list_launchable()
     local out = {}
     for _, rec in ipairs(M.list()) do
@@ -446,8 +586,9 @@ function M.list_launchable()
     return out
 end
 
--- Require a package's entry module and push it as a screen.
--- Returns true, or nil, reason (the caller shows the reason).
+--- Require a package's entry module and push it as a screen.
+--- Returns true, or nil, reason (the caller shows the reason).
+--- @function launch(id)
 function M.launch(id)
     local rec = load_registry()[id]
     if not rec then return nil, "not installed" end
@@ -464,5 +605,16 @@ function M.launch(id)
     if not ok2 then return nil, tostring(err) end
     return true
 end
+
+
+--- @pref pkg_sideload
+--- String 0/1, default 0; permit unsigned sideloads.
+
+--- @pref pkg_dev_key
+--- 64 hex digits; replacement store key, read only by -DEZ_STORE_DEV=1 builds.
+
+--- @bus packages/changed
+--- Package installed or uninstalled.
+--- @payload {id}
 
 return M

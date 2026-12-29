@@ -87,6 +87,10 @@ public:
 private:
     AsyncIO() = default;
 
+    // Pushes the Lua value for a finished request (a const Result*);
+    // run through lua_protect::call() by processResults().
+    static void pushResult(lua_State* L, void* ud);
+
     enum class OpType : uint8_t {
         // File I/O
         READ,

@@ -1,5 +1,9 @@
 #pragma once
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+
 #include <cstdint>
 #include <Wire.h>
 #include "../config.h"
@@ -26,10 +30,20 @@ enum class SpecialKey : uint8_t {
     MIC         // Microphone key
 };
 
-// Keyboard input mode
-enum class KeyboardMode : uint8_t {
-    NORMAL = 0,  // Keyboard firmware processes keys, sends character codes
-    RAW = 1      // Keyboard sends raw matrix state, host processes keys
+// Physical-key remap entry. The key at (col, row) produces `kind`
+// instead of its own character. Applied inside the matrix scan, before
+// layer/character translation, so a dead Enter/Back/Alt/Shift/Sym can be
+// recovered by a surviving key. The modifier kinds latch one-shot.
+struct KeyRemap {
+    enum Kind : uint8_t { CHAR = 0, ENTER, BACK, SHIFT, ALT, SYM };
+    uint8_t col = 0;
+    uint8_t row = 0;
+    Kind kind = CHAR;
+    char ch = 0;  // replacement character when kind == CHAR
+
+    bool isModifier() const { return kind == SHIFT || kind == ALT || kind == SYM; }
+    // Bit in Keyboard::getLatchedModifiers(): 1 = shift, 2 = alt, 4 = sym.
+    uint8_t modBit() const { return kind == SHIFT ? 1 : kind == ALT ? 2 : kind == SYM ? 4 : 0; }
 };
 
 // Trackball input mode
@@ -47,9 +61,11 @@ struct KeyEvent {
     bool alt;               // Alt modifier held
     bool fn;                // Fn modifier held
     bool valid;             // Whether this is a valid key event
+    bool repeat;            // Synthesised by key repeat while a key is held
 
     KeyEvent() : character(0), special(SpecialKey::NONE),
-                 shift(false), ctrl(false), alt(false), fn(false), valid(false) {}
+                 shift(false), ctrl(false), alt(false), fn(false), valid(false),
+                 repeat(false) {}
 
     // Check if this is a printable character
     bool isPrintable() const {
@@ -114,11 +130,9 @@ public:
     // Blocking read with timeout (returns invalid if timeout)
     KeyEvent readBlocking(uint32_t timeoutMs = 0);  // 0 = wait forever
 
-    // Get raw key code (for debugging)
-    uint8_t readRaw();
-
     // Inject a synthetic key event (for remote control)
-    void injectEvent(const KeyEvent& event);
+    // Returns false when the inject queue is full and the event was dropped.
+    bool injectEvent(const KeyEvent& event);
 
     // Check if keyboard interrupt pin indicates key activity (for wake detection)
     // Returns true if a key press is detected via hardware interrupt pin
@@ -130,11 +144,21 @@ public:
     bool isAltHeld() const { return _altHeld; }
     bool isFnHeld() const { return _fnHeld; }
 
-    // Keyboard mode (normal vs raw)
-    KeyboardMode getMode() const { return _mode; }
-    bool setMode(KeyboardMode mode);
+    // Switch the keyboard controller into raw-matrix mode. The keyboard is
+    // only supported in raw mode: key events are derived on the host from
+    // the matrix. Returns false if the controller NAKs the command (the
+    // C3 sometimes does within ~200 ms of cold boot, so callers retry).
+    bool engageRaw();
+    bool isRawEngaged() const { return _rawEngaged; }
 
-    // Raw mode functions - only valid when mode is RAW
+    // Physical-key remapping (accessibility fallback for dead keys).
+    // `src` is any character printed on the surviving key (either layer,
+    // case-insensitive). Returns false if the key does not exist, is a
+    // modifier, or the table is full.
+    static constexpr uint8_t MAX_REMAPS = 32;
+    void clearKeyMap();
+    bool addKeyRemap(char src, KeyRemap::Kind kind, char dstChar);
+
     // T-Deck keyboard is 5 columns × 7 rows
     // Space is at [0][5], Mic is at [0][6]
     static constexpr uint8_t MATRIX_COLS = 5;
@@ -174,6 +198,14 @@ public:
     // Trackball input mode (polling vs interrupt)
     TrackballMode getTrackballMode() const { return _trackballMode; }
     void setTrackballMode(TrackballMode mode);
+    // Polling mode only (no-ops in interrupt mode): stop the 1 ms
+    // direction-pin sampler for the length of a light-sleep wait and start
+    // it again afterwards. A timer that fires every millisecond leaves the
+    // chip no time to sleep; during the wait the direction pins are armed
+    // as GPIO wake sources instead (loop_pacer sleepWait), so the first
+    // step still ends the wait and is counted on resume.
+    void pauseTrackballPoll();
+    void resumeTrackballPoll();
 
     // millis() of the last directional/click event produced by the
     // trackball. 0 if none yet. Used by the touch bridge to gate a
@@ -199,6 +231,26 @@ public:
     // Bitmask of currently latched modifiers: 1 = shift, 2 = alt, 4 = sym.
     uint8_t getLatchedModifiers() const { return _latched; }
 
+    // Input guard (opt-in fault filter). A key that registers more than
+    // GUARD_MAX_EDGES presses within GUARD_WINDOW_MS (contact chatter /
+    // ghost key) is ignored for GUARD_QUARANTINE_MS; a key held longer
+    // than GUARD_STUCK_MS stops auto-repeating. Quarantine lapses on its
+    // own and can be cleared with resetGuard(). Only matrix keys are
+    // guarded: the trackball has its own enable switch, and the last
+    // usable input is never disabled silently.
+    static constexpr uint32_t GUARD_WINDOW_MS = 1000;
+    static constexpr uint8_t  GUARD_MAX_EDGES = 8;
+    static constexpr uint32_t GUARD_QUARANTINE_MS = 30000;
+    static constexpr uint32_t GUARD_STUCK_MS = 10000;
+    void setInputGuard(bool enabled);
+    bool getInputGuard() const { return _guard; }
+    // Total number of times the guard tripped since boot / reset.
+    uint16_t getGuardTrips() const { return _guardTrips; }
+    // Fill `out` with the printable base-layer char (or '?') of each
+    // currently quarantined or stuck key; returns the count (max `cap`).
+    uint8_t getGuardedKeys(char* out, uint8_t cap) const;
+    void resetGuard();
+
     // Key repeat settings
     bool getKeyRepeatEnabled() const { return _keyRepeatEnabled; }
     void setKeyRepeatEnabled(bool enabled) { _keyRepeatEnabled = enabled; }
@@ -219,8 +271,24 @@ private:
     bool _trackballFound = false;
     uint8_t _trackballAddr = 0;
 
-    // Keyboard mode
-    KeyboardMode _mode = KeyboardMode::NORMAL;
+    bool _rawEngaged = false;
+
+    struct GuardCell {
+        uint32_t winStart = 0;
+        uint32_t quarantineUntil = 0;
+        uint32_t downSince = 0;
+        uint8_t edges = 0;
+        bool stuck = false;
+    };
+    bool _guard = false;
+    uint16_t _guardTrips = 0;
+    GuardCell _guardCells[MATRIX_COLS][MATRIX_ROWS];
+
+    KeyRemap _remap[MAX_REMAPS];
+    uint8_t _remapCount = 0;
+    static bool findPosition(char c, uint8_t& col, uint8_t& row);
+    bool guardRejectsEdge(uint8_t col, uint8_t row);
+    const KeyRemap* findRemap(uint8_t col, uint8_t row) const;
 
     // Cached raw matrix state (updated on each read in raw mode)
     uint8_t _rawMatrix[MATRIX_COLS] = {0};
@@ -293,19 +361,33 @@ private:
     // FIFO of press events produced by a single matrix scan. One scan
     // can produce multiple presses (e.g. chord of Backspace + 'a'), but
     // read() returns one event per call; the rest wait here.
-    static constexpr size_t MATRIX_EVENT_QUEUE = 8;
+    // Sized for a burst of taps that arrive while the loop task is busy
+    // with a long frame; the scan task fills it, read() drains it.
+    static constexpr size_t MATRIX_EVENT_QUEUE = 32;
     KeyEvent _eventQueue[MATRIX_EVENT_QUEUE];
     uint8_t _eventHead = 0;
     uint8_t _eventTail = 0;
 
-    // Convert raw keycode to KeyEvent (legacy inject-queue path only).
-    KeyEvent translateKeycode(uint8_t code);
-
-    // Handle modifier key updates (legacy).
-    void updateModifiers(uint8_t code, bool pressed);
-
     // Read and process trackball.
     KeyEvent readTrackball();
+
+    // Background matrix scanning. A press shorter than one loop() pass
+    // (a long frame can take 50+ ms) used to be missed entirely, and two
+    // quick taps of the same key merged into one, because the matrix was
+    // only sampled once per pass. The scan task samples it every
+    // kScanPeriodMs instead (longer inside a light-sleep window, see
+    // scanTaskEntry) and queues the edges for read().
+    // _stateMtx guards the scan state (_prevMatrix, modifiers, latch,
+    // guard cells, remaps, repeat tracking) and _eventQueue between the
+    // scan task and the loop task.
+    static constexpr uint32_t kScanPeriodMs = 10;
+    static constexpr uint32_t kScanPeriodIdleMs = 50;
+    SemaphoreHandle_t _stateMtx = nullptr;
+    TaskHandle_t _scanTask = nullptr;
+    void startScanTask();
+    // Samples the trackball click pin; true when a click was just queued.
+    bool sampleClick();
+    static void scanTaskEntry(void* arg);
 
     // Scan the matrix, update modifier state, and queue rising-edge
     // events into _eventQueue. Called from read() whenever the queue

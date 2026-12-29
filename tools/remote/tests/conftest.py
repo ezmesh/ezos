@@ -63,7 +63,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 def _port_available(port: str) -> bool:
-    return os.path.exists(port)
+    # A WiFi address (EZ_REMOTE_PORT=192.168.1.20 or tcp:host[:port]) is
+    # tried directly; the ping below skips the suite if it does not answer.
+    from ez_remote_wifi import is_address
+    return is_address(port) or os.path.exists(port)
 
 
 @pytest.fixture(scope="session")

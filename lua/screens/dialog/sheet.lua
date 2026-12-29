@@ -2,9 +2,9 @@
 --
 -- A dialog is pushed as a full screen, but it is drawn as a sheet over
 -- the screen that pushed it: the caller's last node tree and top bar are
--- redrawn, dimmed with the 1-pixel checker (dl.checker), and the dialog
+-- redrawn, dimmed with a translucent black backdrop (dl.dim), and the dialog
 -- content sits in a stepped-corner S1 panel anchored above the key-hint
--- bar. Nothing is alpha-blended. Dialog screens set `fullscreen = true`
+-- bar, casting a soft shadow upward. Dialog screens set `fullscreen = true`
 -- so the sheet owns the whole 320x240 area.
 --
 -- Usage from a screen's build():
@@ -14,7 +14,7 @@
 -- `content_node` is a normal ezui node (vbox of text, buttons, ...);
 -- focusable children inside it still join the focus chain because the
 -- sheet exposes it as its only child. `hints` is a hint-bar list such as
--- { { "enter", "choose" }, { "back", "cancel" } }.
+-- { { "enter", "select" }, { "back", "cancel" } }.
 
 local theme = require("ezui.theme")
 local node  = require("ezui.node")
@@ -33,13 +33,27 @@ local function draw_backdrop(d, w, h)
     d.fill_rect(0, 0, w, h, dl.c("INK"))
     if under and under._tree then
         local ax, ay, aw, ah = screen.content_area(under)
-        node.draw(under._tree, d, ax, ay, aw, ah)
+        -- Mark the backdrop as drawn for `under`, so its top bar does not
+        -- register a back target for the sheet (screen.note_tree_back).
+        local prev_inst = screen._drawing_inst
+        screen._drawing_inst = under
+        -- Dark-wallpaper screens (Desktop) keep the dark palette, as
+        -- they do in screen.render, so the backdrop matches what was shown.
+        if under._def and under._def.dark_surface then
+            theme.with_palette("dark", node.draw, under._tree, d, ax, ay, aw, ah)
+        else
+            node.draw(under._tree, d, ax, ay, aw, ah)
+        end
         if not (under._def and under._def.fullscreen) then
             screen._draw_status_bar(d, under.title, false, nil)
         end
+        screen._drawing_inst = prev_inst
         d.clear_clip_rect()
     end
-    dl.checker(d, 0, 0, w, h, dl.c("INK"))
+    -- The dimmed screen's hint bar is not live; drop its tap targets.
+    dl._hint_hits = {}
+    dl._hint_overflow = {}
+    dl.dim(d, 0, 0, w, h)
 end
 
 if not node.handler("dl_sheet") then
@@ -52,7 +66,10 @@ if not node.handler("dl_sheet") then
             local hint_h = n.hints and theme.M.HINT_H or 0
             local content = n.children and n.children[1]
             local sw = w - MARGIN * 2
-            local max_ch = h - hint_h - MARGIN * 2 - PAD * 2 - theme.M.TOP_H
+            -- A tall sheet may also cover the caller's top bar, so long
+            -- content (quick settings in Large text) is not cut short.
+            local top_gap = n.tall and 0 or theme.M.TOP_H
+            local max_ch = h - hint_h - MARGIN * 2 - PAD * 2 - top_gap
             local ch = 0
             if content then
                 local _
@@ -67,6 +84,7 @@ if not node.handler("dl_sheet") then
             local sh = ch + PAD * 2
             local sx = x + MARGIN
             local sy = y + h - hint_h - MARGIN - sh
+            dl.shadow(d, sx, sy, sw, sh, 5, 5, true)
             dl.ring(d, sx, sy, sw, sh, 5, dl.c("LINE"), dl.c("S1"), 1)
             if content then
                 node.draw(content, d, sx + PAD, sy + PAD, sw - PAD * 2, ch)
@@ -78,8 +96,10 @@ if not node.handler("dl_sheet") then
     })
 end
 
-function sheet.wrap(content, hints)
-    return { type = "dl_sheet", children = { content }, hints = hints }
+--- opts.tall: let the sheet grow over the caller's top bar.
+function sheet.wrap(content, hints, opts)
+    return { type = "dl_sheet", children = { content }, hints = hints,
+             tall = opts and opts.tall or nil }
 end
 
 return sheet

@@ -26,8 +26,9 @@ local function board_section(label, key)
         }),
     }
     for _, line in ipairs(rows) do
+        -- Scores are a table: mono keeps the rank and score columns aligned.
         children[#children + 1] = ui.text_widget(line, {
-            font = "ark12", color = "TEXT",
+            font = "mono", color = "TEXT",
         })
     end
     return ui.padding({ 6, 12, 4, 12 },
@@ -35,6 +36,13 @@ local function board_section(label, key)
 end
 
 function Screen:build(_state)
+    if #highscores.get(HS_KEYS.easy) == 0 and #highscores.get(HS_KEYS.hard) == 0 then
+        return ui.vbox({ gap = 0, bg = "BG" }, {
+            ui.title_bar("Tetris scores", { back = true }),
+            ui.empty_state({ icon = "blocks", title = "No scores yet",
+                body = "Finish a game of Tetris to get on the board.", grow = 1 }),
+        })
+    end
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Tetris scores", { back = true }),
         ui.scroll({ grow = 1 },
@@ -43,6 +51,7 @@ function Screen:build(_state)
                 board_section("HARD", HS_KEYS.hard),
             })
         ),
+        ui.hint_bar({ { "back", "back" } }),
     })
 end
 

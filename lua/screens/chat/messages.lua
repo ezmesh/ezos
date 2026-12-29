@@ -54,7 +54,7 @@ local function unread_totals()
     return dm_total, ch_total
 end
 
-local HINTS = { { "enter", "open" }, { "N", "new" }, { "M", "actions" } }
+local HINTS = { { "enter", "open" }, { "N", "new" }, { "Alt+M", "actions" } }
 
 function Messages:build(state)
     local items = {}
@@ -87,22 +87,20 @@ function Messages:build(state)
         end
         local convos = state.known_only and known_convos or all_convos
 
-        -- Filter toggle, only when it would change the list.
-        if #all_convos > 0 and (unknown_count > 0 or state.known_only) then
-            content_items[#content_items + 1] = ui.toggle("Known contacts only",
-                state.known_only and true or false, {
-                    on_change = function(v)
-                        ez.storage.set_pref(PREF_DM_KNOWN_ONLY, v and "1" or "0")
-                        self:set_state({ known_only = v, scroll = 0 })
-                    end,
-                })
+        -- The "Known contacts only" filter lives in the Alt+M menu; when
+        -- it hides anything, say so in one muted line instead.
+        if state.known_only and unknown_count > 0 and #convos > 0 then
+            content_items[#content_items + 1] = ui.padding({ 4, 8, 2, 8 },
+                ui.text_widget("Contacts only | " .. unknown_count .. " hidden (Alt+M)", {
+                    color = "TEXT_MUTED", font = "ark10",
+                }))
         end
 
         if #convos == 0 then
             local title, body
             if state.known_only and unknown_count > 0 then
                 title = "No messages from contacts"
-                body = "Turn the filter off to see " .. unknown_count .. " more"
+                body = "Alt+M > Show all senders to see " .. unknown_count .. " more"
             else
                 title = "No conversations yet"
                 body = "Press N to pick a contact"
@@ -194,9 +192,13 @@ end
 function Messages.menu(inst)
     local tab = (inst._state and inst._state.tab) or 1
     local list = {
+        -- N is the shortcut for whichever of these matches the open tab.
+        -- menu-keys: n
         { title = "New message", subtitle = "Pick a contact",
+          key = tab == 1 and "n" or nil,
           on_press = function() push("screens.chat.contacts") end },
-        { title = "Join channel", on_press = function() push("screens.chat.channel_add") end },
+        { title = "Join channel", key = tab == 2 and "n" or nil,
+          on_press = function() push("screens.chat.channel_add") end },
     }
     if tab == 1 then
         list[#list + 1] = {

@@ -41,6 +41,12 @@ struct MicSession;
 // (e.g. unpopulated board, wiring fault).
 bool probe();
 
+// Power the ES7210 down (analog front end, ADCs, clocks). No-op while a
+// recording or capture is active. Called once at boot so the codec does
+// not idle in its power-on state; every recording ends with the same
+// power-down.
+void power_down();
+
 // Start streaming PCM to `wav_path`. Path is a real filesystem path
 // (e.g. "/recordings/clip.wav" on the SD card mount). Returns the
 // session handle on success, nullptr if anything failed (I2C nack,
@@ -61,6 +67,24 @@ bool is_recording();
 // size in bytes into *out_size. Returns nullptr on error.
 int16_t* capture_buffer(uint32_t duration_ms, const RecordOpts& opts,
                         size_t* out_size);
+
+// ---- Live stream (push-to-talk, #260) ----
+// Captures 16 kHz mono into a 1 s PSRAM ring that the caller drains with
+// stream_read(). The codec is powered up by stream_start() and down again
+// by stream_stop(). Excludes recordings: start fails while one runs.
+//
+// tone_hz > 0 replaces the mic samples with a sine of that frequency
+// (amplitude ~8000) after each I2S read, so the timing is the real
+// capture clock. It is a test hook for checking the voice path end to
+// end without anyone speaking.
+bool stream_start(const RecordOpts& opts, uint16_t tone_hz);
+// Copies exactly n samples when at least n are buffered; returns false
+// (and copies nothing) otherwise.
+bool stream_read(int16_t* out, size_t n);
+void stream_stop();
+bool stream_active();
+// Samples dropped because the ring was full (reader too slow).
+uint32_t stream_overruns();
 
 }  // namespace mic
 }  // namespace ezos

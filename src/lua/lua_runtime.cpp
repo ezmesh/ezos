@@ -37,16 +37,22 @@ void registerDocsModule(lua_State* L);
 #include "bindings/gps_bindings.h"
 // WiFi module
 void registerWifiModule(lua_State* L);
+void registerEspNowModule(lua_State* L);
+void registerBleModule(lua_State* L);
+void registerCompanionModule(lua_State* L);
+void registerMeshtasticModule(lua_State* L);
 // Net module (generic TCP + UDP sockets)
 void registerNetModule(lua_State* L);
 // Message bus module
 #include "bindings/bus_bindings.h"
+#include "bindings/timer_bindings.h"
 // HTTP module
 #include "bindings/http_bindings.h"
 // OTA module (firmware update push server + rollback helpers)
 #include "bindings/ota_bindings.h"
 // NTP module (SNTP client wrapper)
 #include "bindings/ntp_bindings.h"
+#include "bindings/remote_bindings.h"
 // Touch module (GT911 capacitive panel)
 #include "bindings/touch_bindings.h"
 // JPEG / PNG encode bindings + header peek helpers
@@ -74,6 +80,12 @@ void* LuaRuntime::luaAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
             self->_memoryUsed -= osize;
             heap_caps_free(ptr);
         }
+        return nullptr;
+    }
+
+    // Test-only ceiling (ez.debug.lua_mem_limit): refuse growth past it.
+    if (self->_memoryLimit && nsize > osize &&
+        self->_memoryUsed - (ptr ? osize : 0) + nsize > self->_memoryLimit) {
         return nullptr;
     }
 
@@ -223,6 +235,10 @@ void LuaRuntime::registerAllModules() {
 
     // WiFi module
     registerWifiModule(_state);
+    registerEspNowModule(_state);
+    registerBleModule(_state);
+    registerCompanionModule(_state);
+    registerMeshtasticModule(_state);
 
     // Net module (socket-style TCP + UDP)
     registerNetModule(_state);
@@ -235,6 +251,9 @@ void LuaRuntime::registerAllModules() {
 
     // NTP module (SNTP client wrapper)
     ntp_bindings::registerBindings(_state);
+
+    // Remote control over WiFi (listener, pairing, paired hosts)
+    remote_bindings::registerBindings(_state);
 
     // Touch module (GT911). Bus events are dispatched by
     // touch_bindings::update() called from the main loop.
@@ -304,10 +323,9 @@ bool LuaRuntime::executeFile(const char* path) {
 
     // Handle $ prefix: embedded system scripts (instant, no I/O)
     if (path[0] == '$') {
-        size_t size = 0;
-        const char* embedded = embedded_lua::get_script(path, &size);
-        if (embedded != nullptr) {
-            return executeBuffer(embedded, size, path);
+        embedded_lua::EmbeddedScript embedded(path);
+        if (embedded) {
+            return executeBuffer(embedded.data, embedded.size, path, "b");
         }
         char err[128];
         snprintf(err, sizeof(err), "System script not found: %s", path);
@@ -375,10 +393,9 @@ bool LuaRuntime::executeFile(const char* path) {
     // Handle explicit /img/ path
     if (strncmp(path, "/img/", 5) == 0) {
         const char* embeddedPath = path + 4;  // Strip "/img"
-        size_t size = 0;
-        const char* embedded = embedded_lua::get_script(embeddedPath, &size);
-        if (embedded != nullptr) {
-            return executeBuffer(embedded, size, path);
+        embedded_lua::EmbeddedScript embedded(embeddedPath);
+        if (embedded) {
+            return executeBuffer(embedded.data, embedded.size, path, "b");
         }
         char err[128];
         snprintf(err, sizeof(err), "Embedded script not found: %s", path);
@@ -431,10 +448,9 @@ bool LuaRuntime::executeFile(const char* path) {
         }
 
         // 3. Fall back to embedded
-        size_t size = 0;
-        const char* embedded = embedded_lua::get_script(path, &size);
-        if (embedded != nullptr) {
-            return executeBuffer(embedded, size, path);
+        embedded_lua::EmbeddedScript embedded(path);
+        if (embedded) {
+            return executeBuffer(embedded.data, embedded.size, path, "b");
         }
     }
 
@@ -445,7 +461,8 @@ bool LuaRuntime::executeFile(const char* path) {
     return false;
 }
 
-bool LuaRuntime::executeBuffer(const char* buffer, size_t size, const char* name) {
+bool LuaRuntime::executeBuffer(const char* buffer, size_t size, const char* name,
+                               const char* mode) {
     if (_state == nullptr) {
         reportError("Lua not initialized");
         return false;
@@ -456,7 +473,7 @@ bool LuaRuntime::executeBuffer(const char* buffer, size_t size, const char* name
     int errfunc = lua_gettop(_state);
 
     // Load the script from buffer
-    int status = luaL_loadbuffer(_state, buffer, size, name);
+    int status = luaL_loadbufferx(_state, buffer, size, name, mode);
     if (status != LUA_OK) {
         const char* err = lua_tostring(_state, -1);
         reportError(err ? err : "Load error");
@@ -502,6 +519,30 @@ bool LuaRuntime::callGlobalFunction(const char* name) {
 
     lua_remove(_state, errfunc);
     return true;
+}
+
+uint32_t LuaRuntime::callGlobalFunctionIdleMs(const char* name) {
+    if (_state == nullptr) return 0;
+    lua_pushcfunction(_state, errorHandler);
+    int errfunc = lua_gettop(_state);
+    lua_getglobal(_state, name);
+    if (!lua_isfunction(_state, -1)) {
+        lua_pop(_state, 2);
+        return 0;
+    }
+    if (lua_pcall(_state, 0, 1, errfunc) != LUA_OK) {
+        const char* err = lua_tostring(_state, -1);
+        reportError(err ? err : "Call error");
+        lua_pop(_state, 2);
+        return 0;
+    }
+    uint32_t ms = 0;
+    if (lua_isnumber(_state, -1)) {
+        lua_Integer v = lua_tointeger(_state, -1);
+        if (v > 0) ms = v > 60000 ? 60000 : uint32_t(v);
+    }
+    lua_pop(_state, 2);
+    return ms;
 }
 
 bool LuaRuntime::callTableMethod(int tableRef, const char* method) {
@@ -598,11 +639,13 @@ void LuaRuntime::releaseRef(int ref) {
     luaL_unref(_state, LUA_REGISTRYINDEX, ref);
 }
 
-// Forward declaration for timer processing
-extern void processLuaTimers();
+// Defined in system_bindings.cpp; samples the battery for the charging detector.
+extern void sampleChargingTrend();
 
 void LuaRuntime::update() {
     if (_state == nullptr) return;
+
+    sampleChargingTrend();
 
     // Process pending timers
     processLuaTimers();

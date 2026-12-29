@@ -3,6 +3,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Accept only dates the system clock can hold and Lua's 32-bit os.time()
+// can represent (2024..2037: lua_Integer is 32-bit, so 2038-01-19 is the end), with in-range month/day/time fields.
+static bool plausibleDateTime(int year, int month, int day, int hour, int minute, int second) {
+    return year >= 2024 && year <= 2037 && month >= 1 && month <= 12 &&
+           day >= 1 && day <= 31 && hour >= 0 && hour <= 23 &&
+           minute >= 0 && minute <= 59 && second >= 0 && second <= 60;
+}
+
+
 GPS::GPS()
     : _gsvSatsInViewGp(_gps, "GPGSV", 3),
       _gsaFixModeGp(_gps, "GPGSA", 2),
@@ -26,6 +35,7 @@ bool GPS::init() {
     delay(100);
 
     _initialized = true;
+    _initMs = millis();
     Serial.println("[GPS] Initialized on Serial1 (TX=43, RX=44) at 38400 baud");
 
     return true;
@@ -33,6 +43,24 @@ bool GPS::init() {
 
 void GPS::update() {
     if (!_initialized || !_serial) return;
+
+    // Drain a pending database restore as the UART TX buffer has room.
+    while (_restorePos < _restoreLen) {
+        int room = _serial->availableForWrite();
+        if (room <= 0) break;
+        size_t n = _restoreLen - _restorePos;
+        if (n > (size_t)room) n = (size_t)room;
+        _serial->write(_restoreBuf + _restorePos, n);
+        _restorePos += n;
+    }
+
+    // A dump is complete once the frames stop for a second (the receiver
+    // sends them back to back), or failed when none came within 5 s.
+    if (_dbdState == 1) {
+        uint32_t now = millis();
+        if (_dbdLastFrameMs == 0 && now - _dbdStartMs > 5000) _dbdState = 3;
+        else if (_dbdLastFrameMs != 0 && now - _dbdLastFrameMs > 1000) _dbdState = 2;
+    }
 
     // Read all available data from GPS. Each byte goes through
     // feedByte(), which routes UBX binary frames into the UBX state
@@ -44,6 +72,9 @@ void GPS::update() {
     }
 
     // Update cached location if valid
+    if (_gps.location.isValid() && _gps.location.isUpdated() && _ttffMs == 0) {
+        _ttffMs = millis() - _initMs;
+    }
     if (_gps.location.isValid() && _gps.location.isUpdated()) {
         _validLocation = true;
         _latitude = _gps.location.lat();
@@ -78,7 +109,8 @@ void GPS::update() {
     // year before accepting the fields — otherwise callers see
     // `time.valid` true with obviously-nonsense values.
     if (_gps.time.isValid() && _gps.date.isValid() && _gps.time.isUpdated()
-            && _gps.date.year() >= 2024) {
+            && plausibleDateTime(_gps.date.year(), _gps.date.month(), _gps.date.day(),
+                                 _gps.time.hour(), _gps.time.minute(), _gps.time.second())) {
         _validTime = true;
         _hour = _gps.time.hour();
         _minute = _gps.time.minute();
@@ -107,7 +139,10 @@ uint32_t GPS::getTimeAge() const {
 }
 
 bool GPS::syncSystemTime() {
-    if (!_validTime || _year < 2024) {
+    // Re-check the range: a corrupted sentence once set the clock to
+    // year 50916, after which os.time() overflowed Lua's 32-bit integers
+    // and threw inside boot, leaving the device on the splash.
+    if (!_validTime || !plausibleDateTime(_year, _month, _day, _hour, _minute, _second)) {
         return false;
     }
 
@@ -261,6 +296,13 @@ void GPS::feedByte(uint8_t b) {
                     ckB += ckA;
                 }
                 if (ckA == _ubxBuf[6 + len] && ckB == _ubxBuf[7 + len]) {
+                    if (_dbdState == 1 && _ubxBuf[2] == 0x13 && _ubxBuf[3] == 0x80) {
+                        if (_dbdLen + total <= DBD_CAP) {
+                            memcpy(_dbdBuf + _dbdLen, _ubxBuf, total);
+                            _dbdLen += total;
+                        }
+                        _dbdLastFrameMs = millis();
+                    }
                     handleUbxFrame(_ubxBuf[2], _ubxBuf[3], &_ubxBuf[6], len);
                 }
                 _ubxIdx = 0;
@@ -357,6 +399,11 @@ void GPS::handleUbxFrame(uint8_t cls, uint8_t id, const uint8_t* payload, uint16
         _hasAck       = true;
         return;
     }
+    // MGA-ACK-DATA0: [type:1 1=accepted][version][infoCode][msgId]...
+    if (cls == 0x13 && id == 0x60 && len >= 4) {
+        if (payload[0] == 1) _mgaAcked++; else _mgaNaked++;
+        return;
+    }
     // MON-VER: 30B sw + 10B hw, both null-terminated, plus optional
     // 30B extension blocks we ignore.
     if (cls == 0x0A && id == 0x04 && len >= 40) {
@@ -380,6 +427,96 @@ void GPS::handleUbxFrame(uint8_t cls, uint8_t id, const uint8_t* payload, uint16
         }
         return;
     }
+}
+
+bool GPS::startDatabaseDump() {
+    if (!_initialized || _dbdState == 1) return false;
+    if (!_dbdBuf) _dbdBuf = (uint8_t*)ps_malloc(DBD_CAP);
+    if (!_dbdBuf) return false;
+    _dbdLen = 0;
+    _dbdStartMs = millis();
+    _dbdLastFrameMs = 0;
+    _dbdState = 1;
+    return sendUbx(0x13, 0x80, nullptr, 0);  // UBX-MGA-DBD poll
+}
+
+size_t GPS::takeDatabaseDump(uint8_t* out, size_t cap) {
+    size_t n = 0;
+    if (_dbdState == 2 && _dbdBuf) {
+        n = _dbdLen < cap ? _dbdLen : cap;
+        memcpy(out, _dbdBuf, n);
+    }
+    _dbdState = 0;
+    _dbdLen = 0;
+    return n;
+}
+
+bool GPS::restoreDatabase(const uint8_t* frames, size_t len) {
+    if (!_initialized || len == 0 || len > DBD_CAP) return false;
+    // Only whole, checksummed MGA-DBD frames go to the receiver.
+    for (size_t i = 0; i < len;) {
+        if (len - i < 8 || frames[i] != 0xB5 || frames[i + 1] != 0x62 ||
+            frames[i + 2] != 0x13 || frames[i + 3] != 0x80) return false;
+        size_t total = 8 + (frames[i + 4] | (frames[i + 5] << 8));
+        if (i + total > len) return false;
+        uint8_t ckA = 0, ckB = 0;
+        for (size_t k = i + 2; k < i + total - 2; k++) { ckA += frames[k]; ckB += ckA; }
+        if (ckA != frames[i + total - 2] || ckB != frames[i + total - 1]) return false;
+        i += total;
+    }
+    if (!_restoreBuf) _restoreBuf = (uint8_t*)ps_malloc(DBD_CAP);
+    if (!_restoreBuf) return false;
+    // CFG-VALSET (RAM layer) CFG-NAVSPG-ACKAIDING = 1, so every frame
+    // gets an MGA-ACK and the caller can see whether the data was taken.
+    const uint8_t ackAiding[] = { 0x00, 0x01, 0x00, 0x00,
+                                  0x25, 0x00, 0x11, 0x10, 0x01 };
+    sendUbx(0x06, 0x8A, ackAiding, sizeof(ackAiding));
+    _serial->flush();
+    delay(50);
+    memcpy(_restoreBuf, frames, len);
+    _restoreLen = len;
+    _restorePos = 0;
+    _mgaAcked = _mgaNaked = 0;
+    return true;
+}
+
+bool GPS::setPower(bool on) {
+    if (!_initialized || !_serial) return false;
+    if (on) {
+        // Any RX edge wakes the receiver from software backup; the bytes
+        // themselves are discarded. Then give it time to boot before the
+        // caller sends anything that must be understood.
+        static const uint8_t wake[16] = {
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+        _serial->write(wake, sizeof(wake));
+        _serial->flush();
+        delay(100);
+        _poweredOn = true;
+        _powerChangedMs = millis();
+        // Time to first fix is measured from this power-up.
+        _initMs = _powerChangedMs;
+        _ttffMs = 0;
+        // Time cached before backup is stale; wait for a fresh sentence.
+        _validTime = false;
+        return true;
+    }
+    // UBX-RXM-PMREQ (16-byte form): version 0, 3 reserved, duration 0
+    // (indefinite), flags bit 1 = backup, wakeupSources bit 3 = UART RX.
+    // The receiver does not acknowledge PMREQ.
+    const uint8_t pmreq[16] = {
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00,
+        0x08, 0x00, 0x00, 0x00 };
+    // Never cut a database restore short.
+    if (_restorePos < _restoreLen) return false;
+    if (!sendUbx(0x02, 0x41, pmreq, sizeof(pmreq))) return false;
+    _poweredOn = false;
+    _powerChangedMs = millis();
+    // A half-received frame would be completed by garbage after wake.
+    _ubxIdx = 0;
+    return true;
 }
 
 bool GPS::sendUbx(uint8_t cls, uint8_t id, const uint8_t* payload, uint16_t len) {

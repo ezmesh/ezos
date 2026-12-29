@@ -204,7 +204,7 @@ The remote control uses a simple binary protocol over USB serial at 921600 baud.
 
 ### Request Format
 
-```
+```text
 [CMD:1][LEN:2][PAYLOAD:LEN]
 ```
 
@@ -214,7 +214,7 @@ The remote control uses a simple binary protocol over USB serial at 921600 baud.
 
 ### Response Format
 
-```
+```text
 [STATUS:1][LEN:2][DATA:LEN]
 ```
 

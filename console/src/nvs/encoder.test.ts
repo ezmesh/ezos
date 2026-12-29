@@ -10,7 +10,7 @@
 
 import { encodeNvsImage, __internal } from "./encoder";
 import { crc32 } from "./crc32";
-import { validateKeyMap } from "./schema";
+import { validateKeyMap, validateRegion } from "./schema";
 import { makeState, buildSeedValues } from "../ui/state";
 
 let failures = 0;
@@ -41,7 +41,12 @@ function readKey(buf: Uint8Array, off: number): string {
 const img = encodeNvsImage({
     onboarded: "1",
     nodename: "Alice",
-    radio_freq_mhz: "869.525",
+    radio_freq_mhz: "869.618",
+    radio_bw: "62.5",
+    radio_sf: "7",
+    radio_cr: "5",
+    path_hash: "2",
+    region: "nl",
     tx_throttle_ms: 400,
     wifi_ssid: "Home",
     wifi_password: "secret123",
@@ -173,6 +178,9 @@ assert(findEntryIn(imgNoSsid, "wifi_ssid") === -1, "empty wifi_ssid is omitted")
     assert(threw, "toast_secs below -1 is rejected");
 
     assert(validateKeyMap("") === null, "empty key_map is valid");
+    assert(validateRegion("nl-zh") === null, "region nl-zh is valid");
+    assert(validateRegion("*") === null, "region * (unscoped) is valid");
+    assert(validateRegion("nl zh") !== null, "region with a space is invalid");
     assert(validateKeyMap("v1 ==x $=next") === null, "key_map '=' source and lowercase target");
     assert(validateKeyMap("ab") !== null, "key_map token without '=' is invalid");
     assert(validateKeyMap("a=") !== null, "key_map token without target is invalid");

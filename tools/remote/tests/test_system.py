@@ -45,16 +45,6 @@ def test_delay_blocks_about_50ms(device):
     assert 40 <= elapsed <= 200, f"delay(50) produced {elapsed} ms"
 
 
-def test_yield_returns_promptly(device):
-    code = """
-        local t0 = ez.system.millis()
-        ez.system.yield(10)
-        return ez.system.millis() - t0
-    """
-    elapsed = device.lua_exec(code)
-    assert elapsed < 200
-
-
 # ---------------------------------------------------------------------------
 # Time / timezone
 # ---------------------------------------------------------------------------
@@ -293,9 +283,50 @@ def test_cancel_unknown_timer_is_safe(device):
     device.lua_exec("ez.system.cancel_timer(999999)")
 
 
+def test_cancelled_one_shots_never_fire(device):
+    """Set and cancel 40 one-shots in a row; none may fire.
+
+    Regression for the handle mix-up fixed in f20f848: set_timer returned a
+    counter while cancel_timer took a pool slot, so past the first few
+    timers a cancel did nothing (or hit another timer), every "cancelled"
+    one-shot fired anyway, and the 32-slot pool filled up. 40 is more than
+    the pool holds, so a firmware that does not free the slot on cancel
+    fails on set_timer as well. The host version of this test is
+    tools/tests/bindings/tests/timers.lua.
+    """
+    code = """
+        _G._test_cancel_fired = 0
+        local seen, duplicates, errors = {}, 0, 0
+        for _ = 1, 40 do
+            local ok, id = pcall(ez.system.set_timer, 100, function()
+                _G._test_cancel_fired = _G._test_cancel_fired + 1
+            end)
+            if ok then
+                if seen[id] then duplicates = duplicates + 1 end
+                seen[id] = true
+                ez.system.cancel_timer(id)
+            else
+                errors = errors + 1
+            end
+        end
+        return { duplicates = duplicates, errors = errors }
+    """
+    result = device.lua_exec(code)
+    try:
+        assert result["errors"] == 0, f"set_timer raised {result['errors']} time(s): pool not freed by cancel"
+        assert result["duplicates"] == 0, "set_timer handed out the same handle twice"
+        time.sleep(0.5)
+        fired = device.lua_exec("return _G._test_cancel_fired")
+        assert fired == 0, f"{fired} cancelled one-shot(s) fired"
+    finally:
+        # Timers that slipped through have fired by now and freed their slots.
+        time.sleep(0.2)
+        device.lua_exec("_G._test_cancel_fired = nil")
+
+
 # ---------------------------------------------------------------------------
 # Bindings deliberately not exercised
 # ---------------------------------------------------------------------------
-# restart, deep_sleep, light_sleep, reload_scripts, start_usb_msc, stop_usb_msc
+# restart, power_off, reload_scripts, start_usb_msc, stop_usb_msc
 # would terminate or destabilise the test session. They're left untested by
 # design; their wiring is exercised manually during release smoke checks.

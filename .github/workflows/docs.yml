@@ -8,56 +8,78 @@ on:
       - 'src/lua/bindings/**'
       - 'src/hardware/**'
       - 'tools/generate_lua_docs.py'
+      - 'tools/lua_module_docs.py'
+      - 'lua/ezui/**'
+      - 'lua/services/**'
+      - 'lua/engine/**'
+      - 'lua/util/**'
       - 'tools/docs_site.py'
       - 'tools/docs_site/**'
       - 'tools/requirements-docs.txt'
       - 'tools/check_docs_links.py'
       - 'tools/tests/docs_site*'
       - 'lua/docs/manual/**'
-      - 'lua/services/prefs_registry.lua'
       - 'lua/screens/menu.lua'
       - 'package.json'
       - 'CHANGELOG.md'
       - 'docs/**'
       - 'console/**'
+      - 'tools/pkg/**'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
       - 'src/lua/bindings/**'
       - 'src/hardware/**'
       - 'tools/generate_lua_docs.py'
+      - 'tools/lua_module_docs.py'
+      - 'lua/ezui/**'
+      - 'lua/services/**'
+      - 'lua/engine/**'
+      - 'lua/util/**'
       - 'tools/docs_site.py'
       - 'tools/docs_site/**'
       - 'tools/requirements-docs.txt'
       - 'tools/check_docs_links.py'
       - 'tools/tests/docs_site*'
       - 'lua/docs/manual/**'
-      - 'lua/services/prefs_registry.lua'
       - 'lua/screens/menu.lua'
       - 'package.json'
       - 'CHANGELOG.md'
       - 'docs/**'
       - 'console/**'
+      - 'tools/pkg/**'
       - '.github/workflows/docs.yml'
   # Release commits from main-artifacts.yml are [skip ci], so the push
   # trigger never sees the bumped package.json / CHANGELOG.md. Rebuild once
   # the release workflow finishes so the header shows the new version.
+  # The Test Branch Artifacts run refreshes the test App Store channel
+  # (docs/packages/test/), which is only published from its release.
   workflow_run:
-    workflows: ['Main Branch Artifacts']
+    workflows: ['Main Branch Artifacts', 'Test Branch Artifacts']
     types: [completed]
-    branches: [main]
+    branches: [main, test]
+  # Manual run: rebuilds and deploys, but only when dispatched on main.
+  # Dispatching another branch builds and checks links without deploying.
   workflow_dispatch:
 
+# Build only reads the repository; the Pages/OIDC grants live on the
+# deploy job so PR builds and the build step never hold them.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # Push and workflow_run deploys of main share one group, so a later run
 # supersedes an earlier one instead of racing it. github.ref is the default
 # branch for workflow_run events.
+env:
+  # Same library pins and emsdk release as .github/workflows/sim.yml.
+  SIM_LIBS: >-
+    -l fischer-simon/Esp32Lua@5.4.7 -l bblanchon/ArduinoJson@7.4.3
+    -l lovyan03/LovyanGFX@1.3.2 -l rweather/Crypto@0.4.0
+    -l mikalhart/TinyGPSPlus@1.1.0 -l bitbank2/JPEGENC@1.1.0 -l bitbank2/PNGenc@1.4.0
+  EMSDK_VERSION: 7.0.5
+
 concurrency:
-  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: pages-${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && 'main' || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -81,7 +103,7 @@ jobs:
         run: python -m pip install -r tools/requirements-docs.txt
 
       - name: Test Markdown rendering
-        run: python -m unittest discover -s tools/tests -p 'docs_site_test.py'
+        run: python -m unittest discover -s tools/tests -p 'docs_site*test.py'
 
       - name: Generate Lua API documentation
         run: python tools/generate_lua_docs.py
@@ -99,26 +121,101 @@ jobs:
           npm ci
           npm run build
 
+      # App Store channels (issue #206): the publish jobs of
+      # main-artifacts.yml / test-artifacts.yml sign the packages and
+      # index with STORE_SIGNING_PRIVKEY and attach them to rolling-main /
+      # rolling-test. This job holds no secret: it downloads those assets,
+      # verifies them against the public key in src/store_pubkey.cpp and
+      # stages only verified files under docs/packages/<channel>/. A
+      # channel that is missing or fails verification is left out (with
+      # an error annotation) so it can not block the docs deploy.
+      - name: Install PyNaCl
+        run: python -m pip install --require-hashes -r tools/ota/requirements-publish.txt
+
+      - name: Fetch and verify App Store channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          for ch in main test; do
+            tmp="$RUNNER_TEMP/store-$ch"
+            rm -rf "$tmp" && mkdir -p "$tmp"
+            if ! gh release download "rolling-$ch" -R "$GITHUB_REPOSITORY" -D "$tmp" \
+                -p 'store-index.json' -p 'store-index.json.sig' -p '*-*.ezpkg' \
+                || [ ! -f "$tmp/store-index.json" ]; then
+              echo "::warning::rolling-$ch has no App Store assets yet; skipping the $ch channel"
+              continue
+            fi
+            mv "$tmp/store-index.json" "$tmp/index.json"
+            mv "$tmp/store-index.json.sig" "$tmp/index.json.sig"
+            if ! python tools/pkg/verify_store.py "$tmp" --channel "$ch" \
+                --base-url "https://ezme.sh/packages/$ch" --stage "docs/packages/$ch"; then
+              rm -rf "docs/packages/$ch"
+              echo "::error::App Store channel $ch failed verification; not published"
+            fi
+          done
+
+      # The browser simulator at /sim/: tools/sim built with Emscripten
+      # (-O2, no debug info), with the page from tools/sim/web/shell.html.
+      - name: Cache emsdk
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ env.EMSDK_VERSION }}-v1
+
+      - name: Install emsdk
+        run: |
+          if [ ! -x ~/emsdk/emsdk ]; then
+            git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          fi
+          ~/emsdk/emsdk install "$EMSDK_VERSION"
+          ~/emsdk/emsdk activate "$EMSDK_VERSION"
+
+      - name: Build web simulator
+        run: |
+          pip install platformio==6.2.0
+          mkdir -p "$RUNNER_TEMP/libdeps"
+          pio pkg install --storage-dir "$RUNNER_TEMP/libdeps" $SIM_LIBS
+          . ~/emsdk/emsdk_env.sh
+          make -C tools/sim -j"$(nproc)" web LIBDEPS="$RUNNER_TEMP/libdeps"
+          mkdir -p docs/sim
+          cp tools/sim/web/dist/index.html tools/sim/web/dist/index.js \
+             tools/sim/web/dist/index.wasm tools/sim/web/dist/index.data docs/sim/
+          channel=main
+          [ "${{ github.event_name }}" = pull_request ] && channel=preview
+          version=$(python -c "import json; print(json.load(open('package.json'))['version'])")
+          printf '{"sha":"%s","channel":"%s","version":"%s"}\n' "$(git rev-parse HEAD)" "$channel" "$version" > docs/sim/build.json
+          for f in docs/sim/*; do
+            printf '%-24s %9d bytes, gzip %9d\n' "$f" "$(wc -c <"$f")" "$(gzip -9c "$f" | wc -c)"
+          done
+
       - name: Check documentation links
-        run: python tools/check_docs_links.py
+        run: >-
+          python tools/check_docs_links.py
+          --require sim/index.html --require sim/index.js --require sim/index.wasm
+          --require sim/index.data --require sim/build.json
 
       - name: Setup Pages
-        if: (github.event_name == 'push' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/configure-pages@1f0c5cde4bc74cd7e1254d0cb4de8d49e9068c7d # v4.0.0
 
       - name: Upload artifact
-        if: (github.event_name == 'push' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: docs
 
   deploy:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: build
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     steps:
       - name: Deploy to GitHub Pages
         id: deployment

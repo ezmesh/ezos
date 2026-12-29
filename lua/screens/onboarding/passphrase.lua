@@ -13,7 +13,13 @@
 local ui   = require("ezui")
 local lock = require("services.identity_lock")
 
-local Passphrase = { title = "Passphrase" }
+local Passphrase = { title = "Passphrase", no_restore = true }
+
+-- Back cancels only when the caller passed on_cancel; the boot-time
+-- unlock screen has nowhere to go back to, so it shows no chevron.
+function Passphrase.no_back(inst)
+    return not (inst._state and inst._state.on_cancel)
+end
 
 local FAIL_BACKOFF_MS = { 1000, 2000, 4000, 8000, 16000, 32000, 60000 }
 
@@ -48,7 +54,7 @@ local function header_text(mode)
     if mode == "set"    then return "Set passphrase"   end
     if mode == "change" then return "Change passphrase" end
     if mode == "remove" then return "Remove passphrase" end
-    return "Unlock identity"
+    return "Identity passphrase"
 end
 
 local function intro_text(mode)
@@ -90,6 +96,7 @@ function Passphrase:build(state)
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_input({
                 value = state.old_pass or "",
+                password = true,
                 placeholder = "",
                 on_change = function(v) state.old_pass = v end,
             }))
@@ -98,11 +105,12 @@ function Passphrase:build(state)
     if state.mode ~= "remove" then
         local label = state.mode == "unlock" and "Passphrase" or "New passphrase"
         content[#content + 1] = ui.padding({ 6, 8, 2, 8 },
-            ui.text_widget(label,
-                { font = "ark12", color = "TEXT_SEC" }))
+            ui.text_widget(label:upper(),
+                { font = "ark12", color = "ACCENT" }))
         content[#content + 1] = ui.padding({ 0, 8, 4, 8 },
             ui.text_input({
                 value = state.pass or "",
+                password = true,
                 placeholder = "",
                 on_change = function(v) state.pass = v end,
             }))
@@ -110,11 +118,12 @@ function Passphrase:build(state)
 
     if state.mode == "set" or state.mode == "change" then
         content[#content + 1] = ui.padding({ 4, 8, 2, 8 },
-            ui.text_widget("Confirm",
-                { font = "ark12", color = "TEXT_SEC" }))
+            ui.text_widget("CONFIRM",
+                { font = "ark12", color = "ACCENT" }))
         content[#content + 1] = ui.padding({ 0, 8, 6, 8 },
             ui.text_input({
                 value = state.confirm or "",
+                password = true,
                 placeholder = "",
                 on_change = function(v) state.confirm = v end,
             }))
@@ -163,35 +172,53 @@ function Passphrase:build(state)
                      state.on_cancel and { back = true } or nil),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar(state.on_cancel
-            and { { "enter", "confirm" }, { "back", "cancel" } }
-            or { { "enter", "confirm" } }),
+            and { { "enter", "ok" }, { "back", "cancel" } }
+            or { { "enter", "ok" } }),
     })
 end
 
 function Passphrase:_try(state)
     local mode = state.mode
-    state.busy = true
-    self:set_state({ busy = true, message = "Working...", is_error = false })
+    if (mode == "set" and state.pass == "") then
+        self:set_state({ busy = false, message = "Passphrase required",
+                         is_error = true })
+        return
+    end
+    if (mode == "set" or mode == "change") and #state.pass < lock.MIN_LEN then
+        self:set_state({ busy = false, is_error = true, message =
+            "Use at least " .. lock.MIN_LEN .. " characters" })
+        return
+    end
+    if (mode == "set" or mode == "change") and state.pass ~= state.confirm then
+        self:set_state({ busy = false, message = mode == "set"
+            and "Passphrases don't match" or "New passphrases don't match",
+            is_error = true })
+        return
+    end
 
+    -- The KDF blocks the Lua loop for about a second (100k PBKDF2
+    -- iterations), so show the busy message first and run the crypto
+    -- from a timer once that frame has been drawn.
+    state.busy = true
+    self:set_state({ busy = true, is_error = false,
+        message = mode == "unlock" and "Unlocking..." or "Working..." })
+    ez.system.set_timer(60, function()
+        -- A Lua error must not leave the screen stuck on "Working...".
+        local ok, err = pcall(self._run, self, state)
+        if not ok then
+            self:set_state({ busy = false, message = tostring(err),
+                             is_error = true, pass = "", confirm = "",
+                             old_pass = "" })
+        end
+    end)
+end
+
+function Passphrase:_run(state)
+    local mode = state.mode
     local ok, err
     if mode == "set" then
-        if state.pass == "" then
-            self:set_state({ busy = false, message = "Passphrase required",
-                             is_error = true })
-            return
-        end
-        if state.pass ~= state.confirm then
-            self:set_state({ busy = false, message = "Passphrases don't match",
-                             is_error = true })
-            return
-        end
         ok, err = lock.wrap(state.pass)
     elseif mode == "change" then
-        if state.pass ~= state.confirm then
-            self:set_state({ busy = false, message = "New passphrases don't match",
-                             is_error = true })
-            return
-        end
         ok, err = lock.change(state.old_pass, state.pass)
     elseif mode == "remove" then
         ok, err = lock.remove(state.old_pass)

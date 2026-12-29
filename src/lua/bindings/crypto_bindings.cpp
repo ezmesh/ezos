@@ -19,6 +19,10 @@
 // mbedTLS includes
 #include "mbedtls/base64.h"
 #include "../../util/ez_crypto.h"
+#include "../../store_pubkey.h"
+#if defined(ESP_PLATFORM)
+#include "../../loop_pacer.h"
+#endif
 
 // Ed25519 from rweather/Crypto -- already linked for MeshCore identity.
 #include <Ed25519.h>
@@ -242,13 +246,14 @@ LUA_FUNCTION(l_crypto_random_bytes) {
 // result is uniformly distributed across the inclusive range. Use for
 // any id / nonce / dedup value where math.random's weak seeding could
 // hand a peer a guessable token. min and max must both be non-negative
-// 64-bit values with min <= max.
+// integers with min <= max. Lua integers are 32-bit in this build
+// (LUA_32BITS), so max is at most 0x7FFFFFFF.
 // @param min Lower bound (inclusive)
 // @param max Upper bound (inclusive)
 // @return Random integer in [min, max], or nil + error on invalid args
 // @example
 // local xfer_id = ez.crypto.random_int(1, 0x7FFFFFFF)
-// local seq    = ez.crypto.random_int(0, 0xFFFFFFFF)
+// local seq    = ez.crypto.random_int(0, 0xFFFF)
 // @end
 LUA_FUNCTION(l_crypto_random_int) {
     LUA_CHECK_ARGC(L, 2);
@@ -259,9 +264,8 @@ LUA_FUNCTION(l_crypto_random_int) {
         lua_pushstring(L, "min must be >= 0 and <= max");
         return 2;
     }
-    // Unsigned range so we can express up to 2^63 - 1 without sign
-    // surprises. Lua 5.4 integers are 64 bits in our build (LUA_32BITS=1
-    // for luac, but the runtime is 64-bit-aware), so lo/hi already fit.
+    // Compute the range in uint64 so hi - lo + 1 cannot overflow. Lua
+    // integers are 32-bit here (LUA_32BITS), so lo/hi fit in int32.
     uint64_t range = (uint64_t)(hi - lo) + 1ULL;
     if (range == 0ULL) {
         // hi - lo overflowed: caller asked for the entire uint64 space.
@@ -545,13 +549,42 @@ static int l_crypto_ed25519_verify(lua_State* L) {
     return 1;
 }
 
+// @lua ez.crypto.store_pubkey() -> string|nil, boolean
+// @brief Return the embedded Ed25519 package store signing pubkey
+// @description
+// Returns the 32-byte public key the firmware trusts for the package
+// store: the signed index (index.json.sig) and each store package's
+// manifest.sig are verified against it. This is a different key from
+// the OTA key (`ez.ota.signing_pubkey`). Returns nil when the build has
+// no key configured, in which case every package counts as unsigned.
+// The second value is true only in development builds made with
+// -DEZ_STORE_DEV=1; services.packages then lets the prefs pkg_dev_key
+// and pkg_dev_url replace the key and index URL for local testing.
+// Release builds always return false and ignore those prefs.
+// @return 32-byte raw pubkey string or nil, and the dev-build flag
+// @example
+// local pub = ez.crypto.store_pubkey()
+// if pub and ez.crypto.ed25519_verify(pub, index_text, sig) then ... end
+// @end
+static int l_crypto_store_pubkey(lua_State* L) {
+    if (store_signing_configured()) {
+        lua_pushlstring(L, (const char*)kStoreSigningPubkey, STORE_SIGNING_PUBKEY_SIZE);
+    } else {
+        lua_pushnil(L);
+    }
+    lua_pushboolean(L, store_dev_build() ? 1 : 0);
+    return 2;
+}
+
 // @lua ez.crypto.pbkdf2_sha256(password, salt, iterations, length) -> string
 // @brief PBKDF2 key derivation with HMAC-SHA256
 // @description Derives a key from a passphrase using PBKDF2 with HMAC-SHA256
 // as the underlying PRF. Used to wrap the identity private key behind a user
 // passphrase (issue #118). Iteration count is picked at the call site to
 // trade unlock latency against brute-force resistance -- on the ESP32-S3,
-// 100,000 iterations is ~1 s. Salt should be at least 16 random bytes.
+// 100,000 iterations take about 0.85 s. Runs to completion in one call on the
+// calling task (yielding a tick every 2048 iterations), so the Lua loop is
+// blocked for that time. Salt should be at least 16 random bytes.
 // @param password Passphrase (any length, treated as UTF-8 bytes)
 // @param salt Per-key random salt (>= 1 byte; recommended 16-32 bytes)
 // @param iterations PBKDF2 iteration count (>= 1)
@@ -587,6 +620,14 @@ LUA_FUNCTION(l_crypto_pbkdf2_sha256) {
     }
 
     uint8_t* out = static_cast<uint8_t*>(lua_newuserdata(L, length));
+
+#if defined(ESP_PLATFORM)
+    // Clock scaling may have dropped the max to 80 MHz (e.g. when called
+    // from a timer or the remote tool with no input). The pacer only
+    // lowers it again in its wait(), which can't run during this call,
+    // so one boost keeps the whole derivation at 240 MHz (3x faster).
+    loop_pacer::boost();
+#endif
 
     bool ok = ezcrypto::pbkdf2Sha256(reinterpret_cast<const uint8_t*>(password), pwLen, reinterpret_cast<const uint8_t*>(salt), saltLen,
                                      static_cast<uint32_t>(iterations), out, length);
@@ -756,6 +797,7 @@ static const luaL_Reg crypto_funcs[] = {
     {"base64_encode",       l_crypto_base64_encode},
     {"base64_decode",       l_crypto_base64_decode},
     {"ed25519_verify",      l_crypto_ed25519_verify},
+    {"store_pubkey",        l_crypto_store_pubkey},
     {nullptr, nullptr}
 };
 

@@ -34,7 +34,8 @@ local function dbm(rssi)
     return "\u{2212}" .. tostring(math.abs(math.floor(rssi or 0))) .. " dBm"
 end
 
-local DOT = " \u{00B7} "
+-- Inline metadata separator, same as dl.meta().
+local DOT = " | "
 
 -- Network row per the Wi-Fi board: icon tile, name over a mono detail
 -- line, and a signal badge (or a short mono value) on the right.
@@ -90,7 +91,7 @@ node_mod.register("wifi_inert", {
     end,
 })
 
--- Forget confirmation: 1 px checker dim over the screen and a bottom
+-- Forget confirmation: translucent dim (dl.dim) over the screen and a bottom
 -- sheet with Cancel / Forget. Left/Right move between the buttons;
 -- Enter presses; Backspace (handled by the screen) cancels.
 node_mod.register("wifi_forget_sheet", {
@@ -99,7 +100,7 @@ node_mod.register("wifi_forget_sheet", {
         return max_w, max_h
     end,
     draw = function(n, d, x, y, w, h)
-        dl.checker(d, x, y, w, h, dl.c("INK"))
+        dl.dim(d, x, y, w, h)
         dl.font("dialog")
         local tfh = theme.font_height()
         dl.font("sec")
@@ -107,6 +108,7 @@ node_mod.register("wifi_forget_sheet", {
         local bh = theme.M.BTN_H
         local sh = 10 + tfh + 4 + sfh + 12 + bh + 10
         local sy = y + h - sh
+        dl.shadow(d, x, sy, w, sh + 6, 5, 5, true)
         dl.ring(d, x, sy, w, sh + 6, 5, dl.c("LINE"), dl.c("S1"), 1)
         local tx = x + 12
         dl.font("dialog")
@@ -131,7 +133,7 @@ node_mod.register("wifi_forget_sheet", {
             if (n.sel or 1) == i then
                 dl.focus_box(d, bx, by, bw, bh, 2)
             else
-                dl.ring(d, bx, by, bw, bh, 2, dl.c("LINE"), dl.c("S1"), 1)
+                dl.control(d, bx, by, bw, bh, 2)
             end
             dl.font("title")
             local col = i == 2 and dl.c("RED") or dl.c("TEXT")
@@ -290,7 +292,8 @@ local function tap_network(self, net)
         dialog.prompt({
             title       = net.ssid,
             message     = "Password",
-            placeholder = "WiFi password",
+            password    = true,
+            placeholder = "Wi-Fi password",
         }, function(pwd) connect_to(self, net.ssid, pwd) end)
     else
         connect_to(self, net.ssid, "")
@@ -312,7 +315,7 @@ function WiFi:build(state)
 
     if state.connected then
         local word, tone = rssi_word(state.rssi)
-        content[#content + 1] = ui.section_label("Connected")
+        content[#content + 1] = ui.section("Connected")
         content[#content + 1] = {
             type  = "wifi_net_row",
             icon  = "wifi",
@@ -320,6 +323,51 @@ function WiFi:build(state)
             sub   = state.ip .. DOT .. dbm(state.rssi),
             badge = word, tone = tone,
         }
+    else
+        content[#content + 1] = ui.section("Not connected")
+        local saved = ez.storage.get_pref(PREF_SSID, "")
+        if saved and saved ~= "" then
+            content[#content + 1] = ui.setting_help("Last used: " .. dl.ascii(saved))
+        end
+    end
+
+    if state.message then
+        content[#content + 1] = ui.setting_help(dl.ascii(state.message))
+    end
+
+    -- Idle power-off (services.wifi_power): a dropdown like the other
+    -- one-of-N settings, with the explanation as help text below.
+    local wp = require("services.wifi_power")
+    local idle_labels, idle_cur = {}, 1
+    for i, v in ipairs(wp.CHOICES) do
+        idle_labels[i] = v <= 0 and "Never turn off when idle"
+            or ("Turn off after " .. wp.label(v) .. " idle")
+        if v == wp.minutes() then idle_cur = i end
+    end
+    content[#content + 1] = ui.setting_row(ui.dropdown(idle_labels, {
+        value = idle_cur,
+        on_change = function(idx)
+            wp.set_minutes(wp.CHOICES[idx])
+            self:set_state({})
+        end,
+    }))
+    content[#content + 1] = ui.setting_help("Saves battery; it reconnects when needed.")
+
+    -- Modem sleep (services.wifi_power, pref wifi_modem_slp).
+    content[#content + 1] = ui.setting_row(ui.toggle("Wi-Fi power saving", wp.modem_sleep_enabled(), {
+        on_change = function(v)
+            wp.set_modem_sleep(v)
+            self:set_state({})
+        end,
+    }), { gap = 4 })
+    content[#content + 1] = ui.setting_help(
+        "Lets the Wi-Fi radio doze while nothing uses the network. " ..
+        "Turn it off if the connection becomes unreliable or the " ..
+        "device restarts by itself.")
+
+    -- Forget sits below the other rows, away from the network row, so
+    -- a stray Enter on the connected network does not land on it.
+    if state.connected then
         content[#content + 1] = ui.list_item({
             title       = "Forget network...",
             icon        = "trash",
@@ -327,24 +375,9 @@ function WiFi:build(state)
             no_chevron  = true,
             on_press    = function() self:set_state({ forget = true }) end,
         })
-    else
-        content[#content + 1] = ui.section_label("Not connected")
-        local saved = ez.storage.get_pref(PREF_SSID, "")
-        if saved and saved ~= "" then
-            content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-                ui.text_widget("Last used: " .. dl.ascii(saved),
-                    { color = "MUTED", font = "ark10" }))
-        end
     end
 
-    if state.message then
-        content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-            ui.text_widget(dl.ascii(state.message), {
-                color = "MUTED", font = "ark10", wrap = true,
-            }))
-    end
-
-    content[#content + 1] = ui.section_label("Networks",
+    content[#content + 1] = ui.section("Networks",
         state.networks and { count = #state.networks } or nil)
     content[#content + 1] = ui.list_item({
         title    = state.scanning and "Scanning..." or "Scan for networks",
@@ -356,9 +389,7 @@ function WiFi:build(state)
 
     if state.networks then
         if #state.networks == 0 then
-            content[#content + 1] = ui.padding({ 4, 8, 4, 8 },
-                ui.text_widget("No networks found",
-                    { color = "MUTED", font = "ark10" }))
+            content[#content + 1] = ui.setting_help("No networks found")
         else
             for _, net in ipairs(state.networks) do
                 local here = state.connected and net.ssid == state.ssid
@@ -378,7 +409,7 @@ function WiFi:build(state)
 
     local body = ui.vbox({ gap = 0, bg = "BG" }, {
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
-        ui.hint_bar({ { "enter", "choose" }, { "back", state.forget and "cancel" or "back" } }),
+        ui.hint_bar({ { "enter", "select" }, { "back", state.forget and "cancel" or "back" } }),
     })
     if not state.forget then return body end
 
@@ -398,7 +429,13 @@ function WiFi:build(state)
     })
 end
 
+function WiFi:on_enter()
+    -- Opening WiFi settings reconnects after an idle power-off.
+    require("services.wifi_power").need("wifi_screen")
+end
+
 function WiFi:on_exit()
+    require("services.wifi_power").release("wifi_screen")
     -- Cancel an in-flight scan poll so we don't keep ticking after
     -- the user has navigated away.
     if self._scan_timer then

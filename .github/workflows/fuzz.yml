@@ -10,7 +10,9 @@ on:
       - 'src/remote/**'
       - 'src/util/**'
       - 'src/lua/**'
+      - 'src/fonts/emoji_glyphs.*'
       - 'tools/fuzz/**'
+      - 'tools/host/**'
       - '.github/workflows/fuzz.yml'
   schedule:
     - cron: '17 3 * * 1'
@@ -35,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [packet, advert, node_store, remote, rle, lua_bindings]
+        target: [packet, advert, node_store, remote, remote_wifi, rle, datagram, meshtastic, emoji_text, lua_bindings]
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '600' }}
     timeout-minutes: 45
@@ -58,7 +60,7 @@ jobs:
       # libraries are fetched, not the ESP32 toolchain.
       - name: Fetch Lua and ArduinoJson sources
         run: |
-          pip install platformio
+          pip install platformio==6.2.0
           mkdir -p "$RUNNER_TEMP/libdeps"
           pio pkg install --storage-dir "$RUNNER_TEMP/libdeps" \
             -l "fischer-simon/Esp32Lua@^5.4.7" -l "bblanchon/ArduinoJson@^7.0.0"

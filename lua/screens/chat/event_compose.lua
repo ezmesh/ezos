@@ -160,6 +160,7 @@ function EventCompose:build(state)
         }))
 
     items[#items + 1] = ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, form))
+    items[#items + 1] = ui.hint_bar({ { "enter", "edit" }, { "back", "back" } })
     return ui.vbox({ gap = 0, bg = "INK" }, items)
 end
 
@@ -194,7 +195,9 @@ function EventCompose:_submit()
     if s.use_gps then
         local loc = gps_svc.get_location()
         if not loc or not loc.valid then
-            self:set_state({ error = "No GPS fix - disable to send without coords" })
+            -- Wake the receiver (it sleeps until needed, #327).
+            gps_svc.request_fix("share")
+            self:set_state({ error = "No GPS fix yet (GPS starting) - retry, or disable to send without coords" })
             return
         end
         lat = loc.lat

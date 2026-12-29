@@ -5,7 +5,7 @@ firmware. A package is a single `.ezpkg` file. Installed apps show up
 in the Menu next to the built-in ones, on the tab their package asks
 for (Games, Tools, ...; anything else goes to Apps).
 
-Open it from Menu -> System -> Apps.
+Open it from Menu > Settings > Apps.
 
 ## Installed apps
 
@@ -21,16 +21,25 @@ Press Enter on an app for its details, **Open** and **Uninstall**.
 Uninstalling removes the app's files. Saved high scores and settings
 stay, so reinstalling brings them back.
 
+## Get more apps
+
+Opens the App Store: signed apps over Wi-Fi, for your firmware release
+channel. See the Everyday apps guide for its keys and list.
+
 ## Install from SD
 
 1. On a computer, copy the `.ezpkg` file to `/pkg/inbox/` on the SD
    card.
-2. Put the card in the T-Deck and open Apps -> Install from SD.
+2. Put the card in the T-Deck and open Apps > Install from SD.
 3. Pick the file. The confirmation screen shows the name, version,
    size, what the app says it uses, and whether it is signed.
 4. Choose **Install**.
 
 You can also open an `.ezpkg` file from the Files app.
+
+Packages built from this repository (for example `wasteland.ezpkg` and
+`shooter.ezpkg`) are attached to every ezOS release on GitHub. They are
+signed by the ezOS store, so they install with sideloading off.
 
 Before checking anything, the installer verifies every file against
 the checksums in the package. If something fails, the previously
@@ -38,7 +47,8 @@ installed version stays as it was.
 
 ## Allow sideloading
 
-Packages that are not signed by the ezOS store install only when
+Store apps are signed and do not need this setting. Packages that are
+not signed by the ezOS store install only when
 **Allow sideloading** is on. It is off by default, so a file that
 happens to be on an SD card cannot install itself.
 

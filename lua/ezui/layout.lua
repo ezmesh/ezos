@@ -54,22 +54,41 @@ node.register("vbox", {
         end
 
         if n.children then
+            -- A trailing hint bar is anchored to the bottom edge (#510):
+            -- it is drawn last at y + h - its height, and the children
+            -- above it are clipped to the space that is left, so content
+            -- taller than the screen can no longer push the bar off it.
+            local kids = n.children
+            local pin = kids[#kids]
+            if not (pin and pin.type == "dl_hint_bar") then pin = nil end
+            local pin_h = pin and (pin._h or theme.M.HINT_H) or 0
+            local body_h = h - pin_h
+            local count = pin and #kids - 1 or #kids
+
             -- Calculate total fixed height and count grow children
             local total_fixed = 0
             local total_grow = 0
-            for i, child in ipairs(n.children) do
+            for i = 1, count do
+                local child = kids[i]
                 if child.grow and child.grow > 0 then
                     total_grow = total_grow + child.grow
                 else
                     total_fixed = total_fixed + (child._h or 0)
                 end
-                if i < #n.children then total_fixed = total_fixed + gap end
+                if i < count then total_fixed = total_fixed + gap end
             end
 
-            local avail = h - pt - pb - total_fixed
+            local avail = body_h - pt - pb - total_fixed
+            local overflow = avail < 0
+            -- Pixels the children overran by (read by tools/tests/hint_bar.lua).
+            n._overflow = overflow and -avail or nil
             if avail < 0 then avail = 0 end
+            if pin and overflow then
+                d.set_clip_rect(x, y, w, math.max(0, body_h))
+            end
 
-            for i, child in ipairs(n.children) do
+            for i = 1, count do
+                local child = kids[i]
                 local ch
                 if child.grow and child.grow > 0 and total_grow > 0 then
                     ch = math.floor(avail * child.grow / total_grow)
@@ -93,6 +112,10 @@ node.register("vbox", {
 
                 node.draw(child, d, cx, cy, cw, ch)
                 cy = cy + ch + gap
+            end
+            if pin then
+                if overflow then d.clear_clip_rect() end
+                node.draw(pin, d, x, y + h - pin_h, w, pin_h)
             end
         end
     end,
@@ -239,6 +262,11 @@ node.register("padding", {
 -- Scroll: scrollable viewport with clip rect
 -- ---------------------------------------------------------------------------
 
+-- Height of the fade over the bottom edge of a scroll that has more
+-- content below, and the scrollbar width.
+local SCROLL_FADE_H = 10
+local SCROLLBAR_W = 3
+
 node.register("scroll", {
     measure = function(n, max_w, max_h)
         -- Measure content at unlimited height to find total content height
@@ -257,7 +285,9 @@ node.register("scroll", {
         local offset = n.scroll_offset or 0
         local content_h = n._content_h or 0
 
-        -- Clamp scroll offset
+        -- Clamp scroll offset. _view_h records the drawn viewport height,
+        -- which can be smaller than the measured _h a vbox offered.
+        n._view_h = h
         local max_scroll = content_h - h
         if max_scroll < 0 then max_scroll = 0 end
         if offset > max_scroll then offset = max_scroll end
@@ -292,6 +322,7 @@ node.register("scroll", {
                 row_y = row_y + ch + gap
             end
         end
+        n._clip_top = clip_top   -- read by touch_input's viewport check
         d.set_clip_rect(x, y + clip_top, w, h - clip_top)
         if child then
             local ok, err = pcall(node.draw, child, d, x, y - offset, w, content_h)
@@ -303,14 +334,32 @@ node.register("scroll", {
 
         -- Draw scrollbar if content overflows
         if content_h > h then
-            -- 2 px scrollbar: LINE track, MUTED thumb. No edge shadows;
-            -- the design draws nothing alpha-blended.
-            local bar_x = x + w - 2
+            -- More content below: fade the partly visible last row into
+            -- the background so it reads as "keeps going" rather than as
+            -- a half-drawn glyph. Not drawn at the end of the list.
+            local fade_y = y + h - SCROLL_FADE_H
+            -- Never fade over the focused row: focus scrolling can park it
+            -- flush with the bottom edge.
+            local f = package.loaded["ezui.focus"]
+            f = f and f.current and f.current()
+            local covers_focus = f and f._scroll_parent == n and f._y and f._h
+                and f._y + f._h > fade_y
+            if offset < max_scroll and h > SCROLL_FADE_H * 3 and d.fill_rect_alpha
+                    and not covers_focus then
+                local bg = theme.color(n.bg or "BG")
+                for i = 0, SCROLL_FADE_H - 1 do
+                    local a = math.floor(60 + 180 * i / (SCROLL_FADE_H - 1))
+                    d.fill_rect_alpha(x, fade_y + i, w, 1, bg, a)
+                end
+            end
+            -- 3 px scrollbar: LINE track, MUTED thumb.
+            local bw = SCROLLBAR_W
+            local bar_x = x + w - bw
             local bar_h = h
             local thumb_h = math.max(8, math.floor(h * h / content_h))
             local thumb_y = y + math.floor(offset * (bar_h - thumb_h) / max_scroll)
-            d.fill_rect(bar_x, y, 2, bar_h, theme.color("SCROLLBAR"))
-            d.fill_rect(bar_x, thumb_y, 2, thumb_h, theme.color("SCROLLBAR_T"))
+            d.fill_rect(bar_x, y, bw, bar_h, theme.color("SCROLLBAR"))
+            d.fill_rect(bar_x, thumb_y, bw, thumb_h, theme.color("SCROLLBAR_T"))
         end
     end,
 })
@@ -353,6 +402,8 @@ node.register("divider", {
 -- Constructor helpers
 -- ---------------------------------------------------------------------------
 
+--- Stack children vertically with gap and grow space distribution.
+--- @function vbox(props, children)
 function layout.vbox(props, children)
     props = props or {}
     props.type = "vbox"
@@ -360,6 +411,8 @@ function layout.vbox(props, children)
     return props
 end
 
+--- Stack children horizontally with gap and grow space distribution.
+--- @function hbox(props, children)
 function layout.hbox(props, children)
     props = props or {}
     props.type = "hbox"
@@ -367,6 +420,8 @@ function layout.hbox(props, children)
     return props
 end
 
+--- Overlay children in order within the same bounds.
+--- @function zstack(props, children)
 function layout.zstack(props, children)
     props = props or {}
     props.type = "zstack"
@@ -374,6 +429,8 @@ function layout.zstack(props, children)
     return props
 end
 
+--- Wrap child with padding; opts.bg optionally fills the background.
+--- @function padding(pad, child, opts)
 function layout.padding(pad, child, opts)
     -- Backwards-compatible signature: padding(pad, child) still works
     -- and ignores any background; pass `{ bg = "ACCENT" }` as the
@@ -385,6 +442,8 @@ function layout.padding(pad, child, opts)
     return n
 end
 
+--- Wrap a single child with a clipped, keyboard/touch scroll viewport.
+--- @function scroll(props, child)
 function layout.scroll(props, child)
     props = props or {}
     props.type = "scroll"
@@ -392,6 +451,8 @@ function layout.scroll(props, child)
     return props
 end
 
+--- Consume remaining layout space; grow defaults to 1.
+--- @function spacer(props)
 function layout.spacer(props)
     props = props or {}
     props.type = "spacer"
@@ -399,6 +460,8 @@ function layout.spacer(props)
     return props
 end
 
+--- Draw a separator using the theme line color.
+--- @function divider(props)
 function layout.divider(props)
     props = props or {}
     props.type = "divider"

@@ -1,6 +1,6 @@
 -- Classic Snake.
 --
--- Grid-based snake on a 32x18 cell field (12 px per cell). Trackball
+-- Grid-based snake on a field of 12 px cells sized to the panel. Trackball
 -- arrows or W/A/S/D set heading; the snake keeps moving every tick.
 -- Eat food (one apple at a time) to grow + score; running into a wall
 -- or yourself ends the game. Press Enter on game over to restart.
@@ -9,13 +9,17 @@ local ui         = require("ezui")
 local screen_mod = require("ezui.screen")
 local theme      = require("ezui.theme")
 local node       = require("ezui.node")
+local game_hints = require("ezui.game_hints")
 
 local CELL       = 12
-local GRID_W     = 26              -- 26 * 12 = 312, centred in 320 with a 4 px margin
-local GRID_H     = 17              -- 17 * 12 = 204, leaves room for status bar + HUD
+local HUD_H      = 16              -- score / hint strip below the title bar
+-- The grid fills the panel: width minus a 4 px margin per side, height
+-- minus the top bar (games run at Normal text) and the HUD. 26x17 on the
+-- T-Deck's 320x240.
+local GRID_W     = (theme.SCREEN_W - 8) // CELL
+local GRID_H     = (theme.SCREEN_H - theme.METRICS.normal.TOP_H - HUD_H) // CELL
 local FIELD_W    = GRID_W * CELL
 local FIELD_H    = GRID_H * CELL
-local HUD_H      = 16              -- score / hint strip below the title bar
 
 local TICK_MS    = 110             -- snake step interval -- slow enough for tap navigation
 
@@ -123,24 +127,24 @@ node.register("snake_field", {
     draw = function(n, d, x, y, w, h)
         if not game then return end
 
-        -- HUD strip: score on the left, hint on the right.
+        -- HUD strip: score. Keys are in the hint bar drawn last.
         theme.set_font("ark10")
         local hud_y = y
         d.fill_rect(x, hud_y, w, HUD_H, theme.color("SURFACE"))
         d.draw_text(x + 6, hud_y + 3, "Score: " .. game.score,
             theme.color("TEXT"))
-        local hint = game.game_over and "Enter to restart" or "Arrows to steer"
-        local hw = theme.text_width(hint)
-        d.draw_text(x + w - hw - 6, hud_y + 3, hint,
-            theme.color("TEXT_MUTED"))
 
         -- Field background + border. Centred horizontally inside the
         -- content area so 4 px of bg shows on the left/right edges.
         local fx = x + floor((w - FIELD_W) / 2)
         local fy = y + HUD_H
         d.fill_rect(fx, fy, FIELD_W, FIELD_H, rgb(8, 18, 8))
+        -- The field reaches the bottom edge, so the border's bottom row
+        -- falls just off the panel; clip so it is cut there explicitly.
+        d.set_clip_rect(0, 0, theme.SCREEN_W, theme.SCREEN_H)
         d.draw_rect(fx - 1, fy - 1, FIELD_W + 2, FIELD_H + 2,
             theme.color("BORDER"))
+        d.clear_clip_rect()
 
         -- Food. Drawn first so the snake's head can overlap it on the
         -- frame it's eaten (purely cosmetic; collision already handled).
@@ -172,25 +176,42 @@ node.register("snake_field", {
             local pad = 8
             local panel_x = fx + floor((FIELD_W - mw) / 2) - pad
             local panel_y = fy + floor((FIELD_H - mh) / 2) - pad
-            d.fill_rect(panel_x, panel_y, mw + pad * 2, mh + pad * 2,
-                theme.color("BG"))
+            d.fill_rect_alpha(panel_x, panel_y, mw + pad * 2, mh + pad * 2,
+                theme.color("BG"), 200)
             d.draw_rect(panel_x, panel_y, mw + pad * 2, mh + pad * 2,
                 theme.color("ACCENT"))
             d.draw_text(panel_x + pad, panel_y + pad, msg,
                 theme.color("ACCENT"))
         end
+
+        -- Hint bar over the bottom of the field: a few seconds after a
+        -- new game starts, and for as long as the game is over.
+        if game.game_over then
+            game_hints.draw(d, x, y, w, h,
+                { { "enter", "play again" }, { "back", "quit" } }, true)
+        else
+            game_hints.draw(d, x, y, w, h,
+                { { "ud", "" }, { "lr", "steer" }, { "back", "quit" } })
+        end
     end,
 })
 
-local Snake = { title = "Snake" }
+local Snake = { title = "Snake", fixed_text = true }
 
 function Snake.initial_state()
     return { tick = 0 }
 end
 
-function Snake:on_enter()
-    new_game()
-    self:set_state({ tick = 0 })
+function Snake:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the current game and only restart the tick that
+    -- on_leave stopped.
+    if not resumed then
+        new_game()
+        game_hints.arm()
+        self:set_state({ tick = 0 })
+    end
+    if self._timer then return end
     self._timer = ez.system.set_interval(TICK_MS, function()
         local hud_changed = step()
         if hud_changed then
@@ -204,6 +225,15 @@ function Snake:on_enter()
             screen_mod.invalidate()
         end
     end)
+end
+
+-- Stop the tick while covered so the snake does not keep moving (and
+-- crash) under a dialog the user cannot see through.
+function Snake:on_leave()
+    if self._timer then
+        ez.system.cancel_timer(self._timer)
+        self._timer = nil
+    end
 end
 
 function Snake:on_exit()
@@ -242,6 +272,7 @@ function Snake:handle_key(key)
     elseif key.special == "ENTER" then
         if game and game.game_over then
             new_game()
+            game_hints.arm()
             self:set_state({ tick = (self._state.tick or 0) + 1 })
         end
         return "handled"

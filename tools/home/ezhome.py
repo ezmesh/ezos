@@ -6,8 +6,15 @@ The tool has its own Ed25519 key (a "PC admin" key). Pair it with a node
 like a T-Deck: run `pair`, compare the 6-digit code with the node's
 OLED / serial, and press PRG on the node (or type `pair ok` on its UART).
 An unpaired node makes the first key it accepts its owner; later keys
-become admins. An owner can also add a key directly:
-`ezhome.py cmd --host <ip> admin add <pubkey hex>`.
+become admins. A node may have several owners. Owner-only commands:
+  admin add <64 hex pubkey> [owner|admin]   add a key (default admin)
+  admin role <16 hex id> owner|admin        promote or demote a key
+  admin del <16 hex id>                     remove a key
+  admin primary <16 hex id>                 choose the primary owner, whose
+                                            DMs the mailbox stores (clears it)
+The last owner can't be removed or demoted. `admins` (any admin) lists
+the keys as primary:<id> owner:<id> admin:<id>. Only the primary owner
+may send contacts / away / back / ack; any owner may collect.
 
 Examples:
   ezhome.py keygen
@@ -17,6 +24,12 @@ Examples:
   ezhome.py status --host 192.168.1.50
   ezhome.py cmd --host 192.168.1.50 txpower 17
   ezhome.py cmd --host 192.168.1.50 repeat off
+  ezhome.py cmd --host 192.168.1.50 region            (list; any admin)
+  ezhome.py cmd --host 192.168.1.50 region put be     (owner: put, remove,
+      allowf, denyf, default; `region watch <name>` recognises a region in
+      the log without forwarding it)
+  ezhome.py cmd --host 192.168.1.50 admins
+  ezhome.py cmd --host 192.168.1.50 admin role 374d624ec4c0edf2 owner
   ezhome.py collect --host 192.168.1.50 [--ack]
 
 Requires: pip install cryptography
@@ -198,23 +211,39 @@ def print_text(status, body):
     return 0 if status == 0 else 1
 
 
+def confirm_code(node_pub, admin_pub, node_nonce, client_nonce):
+    h = hashlib.sha256(b"ezhome-pair-v2" + node_pub + admin_pub + node_nonce + client_nonce).digest()
+    return "%06d" % (int.from_bytes(h[:4], "big") % 1000000)
+
+
 def cmd_pair(key, host, wait):
+    """Commit-then-reveal pairing (see src/home/admin_proto.h)."""
     node = node_info(host)
     print(f"node {node['name']} {node['pub'].hex()}")
     end = time.time() + wait
-    shown = None
+    nc = os.urandom(16)
+    commit = hashlib.sha256(b"ezhome-pair-c1" + nc).digest()
+    status, body = request(key, host, "pair c " + commit.hex(), pair=True, node=node)
+    if status == 0:
+        print("paired:", body.decode())
+        return 0
+    if status != 3 or not body.startswith(b"n "):
+        return print_text(status, body)
+    nn = bytes.fromhex(body[2:].decode())
+    mine = confirm_code(node["pub"], key.pub, nn, nc)
+    print(f"confirm code {mine} -- check the node's screen shows the same code and press PRG"
+          " (or `pair ok` on its UART)")
     while time.time() < end:
-        status, body = request(key, host, "pair", pair=True, node=node)
+        status, body = request(key, host, "pair r " + nc.hex(), pair=True, node=node)
         if status == 0:
             print("paired:", body.decode())
             return 0
-        if status == 3:
-            if body != shown:
-                shown = body
-                print(f"confirm code {body.decode()} -- check the node's screen and press PRG"
-                      " (or `pair ok` on its UART)")
-        else:
+        if status != 3:
             return print_text(status, body)
+        if body.decode("ascii", "replace") != mine:
+            print(f"the node reports code {body.decode('ascii', 'replace')}, not {mine}:"
+                  " do NOT accept it on the node")
+            return 1
         time.sleep(2)
     print("timed out waiting for confirmation")
     return 1
@@ -262,7 +291,7 @@ def main():
     p.add_argument("--wait", type=float, default=120)
     s = sub.add_parser("status", help="show node status")
     s.add_argument("--host", required=True)
-    c = sub.add_parser("cmd", help="send any admin command line")
+    c = sub.add_parser("cmd", help="send any admin command line (e.g. status, region, loc, loc clear, loc 52.34 4.97, power, power keepalive off|on|<period_s> [<burst_ms>], power stats, power sleep on|off, power wifips min|max, power wifi on|off|auto <pct>|night <HH-HH>, power tz <POSIX TZ>, admins, admin role <id> owner|admin)")
     c.add_argument("--host", required=True)
     c.add_argument("words", nargs="+")
     k = sub.add_parser("collect", help="list stored mailbox packets")

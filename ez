@@ -218,9 +218,24 @@ _ez_cmd_flash() {
 }
 
 _ez_cmd_fs() {
+    # uploadfs replaces the whole LittleFS partition (user data included),
+    # so pin the port instead of letting PlatformIO auto-pick one (it can
+    # choose /dev/ttyUSB0, a different device) and ask before erasing.
+    local port="${1:-$EZ_DEFAULT_PORT}"
+    if [[ ! -e "$port" ]]; then
+        _ez_fail "no device at $port (pass a port or set EZOS_PORT)"
+        return 1
+    fi
     _ez_set_build_stamps
-    _ez_say "uploadfs (LittleFS image)"
-    if (cd "$EZ_ROOT" && pio run -e "$EZ_DEFAULT_ENV" -t uploadfs); then
+    _ez_say "uploadfs (LittleFS image) -> $port"
+    printf 'This replaces ALL files on the LittleFS partition of %s. Continue? [y/N] ' "$port"
+    local answer
+    read -r answer
+    if [[ "$answer" != "y" && "$answer" != "Y" ]]; then
+        _ez_say "cancelled"
+        return 1
+    fi
+    if (cd "$EZ_ROOT" && pio run -e "$EZ_DEFAULT_ENV" -t uploadfs --upload-port "$port"); then
         _ez_ok "fs uploaded"
     else
         _ez_fail "fs upload failed"

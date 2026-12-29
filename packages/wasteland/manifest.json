@@ -2,13 +2,13 @@
   "id": "wasteland",
   "name": "Wasteland",
   "summary": "Outdoor zombie 3D shooter",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 1,
   "category": "games",
   "entry": "main.lua",
   "icon": "skull",
   "permissions": [],
   "files": [
-    { "path": "main.lua", "src": "../../lua/screens/games/wasteland.lua" }
+    "main.lua"
   ]
 }

@@ -1,0 +1,16 @@
+# Exact versions CI installs for the tools/maps tests (.github/workflows/lint.yml).
+# requirements.txt keeps the minimum versions for local use. Regenerate
+# with: pip install -r requirements.txt pytest && pip freeze
+iniconfig==2.3.1
+mapbox-vector-tile==2.3.0
+numpy==2.4.6
+packaging==26.4
+pillow==13.0.0
+pluggy==1.7.0
+pmtiles==3.8.2
+protobuf==7.37.1
+pyclipper==1.4.0
+Pygments==2.21.1
+pyshp==3.2.0
+pytest==9.2.0
+shapely==2.2.0

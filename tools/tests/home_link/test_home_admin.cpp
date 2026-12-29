@@ -110,12 +110,29 @@ static void testPairAndResponse() {
     size_t pl;
     CHECK(ezadmin::openResponse(kC, key, frame, n, plain, pl) && pl == 3 && plain[1] == 'h');
 
+    // Pairing code: commit-then-reveal vectors shared with tools/home/ezhome.py
+    // and lua/services/home_node.lua.
     uint8_t node[32] = {1};
-    uint32_t c1 = ezadmin::confirmCode(kC, node, pub);
-    CHECK(c1 < 1000000);
-    CHECK(c1 == ezadmin::confirmCode(kC, node, pub));
-    pub[31] ^= 1;
-    CHECK(c1 != ezadmin::confirmCode(kC, node, pub));
+    uint8_t admin[32];
+    memset(admin, 7, 32);
+    uint8_t nn[ezadmin::kPairNonceLen], nc[ezadmin::kPairNonceLen];
+    memset(nn, 0xAA, sizeof(nn));
+    memset(nc, 0x55, sizeof(nc));
+    CHECK(ezadmin::confirmCode(kC, node, admin, nn, nc) == 500122);
+    uint8_t commit[32];
+    CHECK(ezadmin::pairCommit(kC, nc, commit));
+    static const uint8_t kCommitPrefix[8] = {0x19, 0x2d, 0x48, 0x34, 0x1f, 0xaf, 0x9b, 0x81};
+    CHECK(memcmp(commit, kCommitPrefix, 8) == 0);
+    // Every input changes the code.
+    uint32_t c1 = ezadmin::confirmCode(kC, node, admin, nn, nc);
+    nn[0] ^= 1;
+    CHECK(c1 != ezadmin::confirmCode(kC, node, admin, nn, nc));
+    nn[0] ^= 1;
+    nc[15] ^= 1;
+    CHECK(c1 != ezadmin::confirmCode(kC, node, admin, nn, nc));
+    nc[15] ^= 1;
+    admin[31] ^= 1;
+    CHECK(c1 != ezadmin::confirmCode(kC, node, admin, nn, nc));
 }
 
 static void testAdminList() {
@@ -142,12 +159,67 @@ static void testAdminList() {
     CHECK(!l.removeById(a));  // owner stays
     CHECK(l.removeById(b) && l.count() == 1);
     uint8_t full[32] = {};
-    for (int i = 0; i < 3; i++) {
+    for (size_t i = 1; i < ezadmin::kMaxAdmins; i++) {
         full[0] = (uint8_t)(50 + i);
         CHECK(l.add(full, ezadmin::kRoleAdmin));
     }
     full[0] = 60;
     CHECK(!l.add(full, ezadmin::kRoleAdmin));
+}
+
+// Several owners: the last owner can't be removed or demoted, and the
+// primary (first owner in list order) can be chosen.
+static void testAdminListOwners() {
+    ezadmin::AdminList l;
+    uint8_t a[32] = {1}, b[32] = {2}, c[32] = {3}, x[32] = {9};
+    CHECK(l.add(a, ezadmin::kRoleOwner));
+    CHECK(l.add(b, ezadmin::kRoleAdmin));
+    CHECK(l.add(c, ezadmin::kRoleOwner));
+    CHECK(l.ownerCount() == 2 && l.owner()->pub[0] == 1);
+    CHECK(!l.setRole(x, ezadmin::kRoleOwner));  // unknown id
+    CHECK(!l.setRole(b, 7));                    // bad role
+    CHECK(l.setRole(b, ezadmin::kRoleOwner) && l.ownerCount() == 3);
+    CHECK(!l.makePrimary(x));
+    CHECK(l.makePrimary(c) && l.owner()->pub[0] == 3 && l.at(0).pub[0] == 3);
+    CHECK(l.at(1).pub[0] == 1 && l.at(2).pub[0] == 2);  // others keep their order
+    CHECK(l.setRole(a, ezadmin::kRoleAdmin) && l.setRole(b, ezadmin::kRoleAdmin));
+    CHECK(!l.makePrimary(a));  // not an owner
+    CHECK(l.ownerCount() == 1);
+    CHECK(!l.setRole(c, ezadmin::kRoleAdmin));  // last owner can't be demoted
+    CHECK(!l.removeById(c));                    // nor removed
+    CHECK(l.setRole(c, ezadmin::kRoleOwner));   // same role is a no-op
+    CHECK(l.setRole(a, ezadmin::kRoleOwner));
+    CHECK(l.removeById(c) && l.count() == 2 && l.owner()->pub[0] == 1);
+    CHECK(l.ownerCount() == 1 && !l.removeById(a));
+}
+
+// A blob written by firmware with the 4-entry cap still loads, and a
+// list larger than 4 round-trips.
+static void testAdminBlobCompat() {
+    uint8_t old[1 + 2 * ezadmin::kAdminRecLen] = {};
+    old[0] = 2;
+    old[1] = 0xAA;
+    old[1 + 32] = ezadmin::kRoleOwner;
+    old[1 + 33] = 5;  // counter 5, little-endian
+    old[1 + ezadmin::kAdminRecLen] = 0xBB;
+    old[1 + ezadmin::kAdminRecLen + 32] = ezadmin::kRoleAdmin;
+    ezadmin::AdminList l;
+    CHECK(l.deserialize(old, sizeof(old)) && l.count() == 2);
+    CHECK(l.owner()->pub[0] == 0xAA && l.owner()->counter == 5 && l.ownerCount() == 1);
+
+    uint8_t k[32] = {};
+    for (int i = 0; i < 4; i++) {
+        k[0] = (uint8_t)(0x10 + i);
+        CHECK(l.add(k, i % 2 ? ezadmin::kRoleOwner : ezadmin::kRoleAdmin));
+    }
+    CHECK(l.count() == 6);
+    uint8_t blob[ezadmin::kAdminBlobLen];
+    size_t n = l.serialize(blob);
+    CHECK(n == 1 + 6 * ezadmin::kAdminRecLen);
+    ezadmin::AdminList m;
+    CHECK(m.deserialize(blob, n) && m.count() == 6 && m.ownerCount() == 3);
+    blob[0] = (uint8_t)(ezadmin::kMaxAdmins + 1);
+    CHECK(!m.deserialize(blob, sizeof(blob)));
 }
 
 class MemBackend : public ezmbox::Backend {
@@ -202,6 +274,27 @@ static void testMailboxStore() {
     CHECK(u.load() && u.count() == 0);
 }
 
+// Per-sender quota: one group flooding the store recycles its own slots
+// and leaves the other groups' entries alone, also across a reload.
+static void testMailboxQuota() {
+    MemBackend mem;
+    ezmbox::Store s(mem, 8);
+    s.setGroupQuota(3);
+    CHECK(s.load());
+    uint8_t raw[4] = {9, 9, 9, 9};
+    CHECK(s.put(1, 10, raw, 4, 7));  // real mail from group 7
+    CHECK(s.put(2, 10, raw, 4, 8));  // real mail from group 8
+    for (uint32_t id = 100; id < 140; id++) CHECK(s.put(id, 10, raw, 4, 0x42));
+    CHECK(s.has(1) && s.has(2));
+    size_t junk = 0;
+    for (const auto& e : s.list()) junk += e.group == 0x42;
+    CHECK(junk == 3 && s.count() == 5);
+    ezmbox::Store t(mem, 8);
+    t.setGroupQuota(3);
+    CHECK(t.load() && t.count() == 5);
+    CHECK(t.put(200, 10, raw, 4, 0x42) && t.has(1) && t.has(2) && t.count() == 5);
+}
+
 static void testFilter() {
     uint8_t bits[32] = {};
     bits[0xAB >> 3] |= 1 << (0xAB & 7);
@@ -222,7 +315,10 @@ int main() {
     testRequestRoundTrip();
     testPairAndResponse();
     testAdminList();
+    testAdminListOwners();
+    testAdminBlobCompat();
     testMailboxStore();
+    testMailboxQuota();
     testFilter();
     if (g_failures) {
         fprintf(stderr, "%d failure(s)\n", g_failures);

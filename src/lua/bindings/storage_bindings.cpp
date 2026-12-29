@@ -10,9 +10,8 @@
 #include <LittleFS.h>
 #include <SD.h>
 #include <SPI.h>
-#include <Preferences.h>
 #include "json_codec.h"
-#include <nvs.h>
+#include "prefs_bindings.h"
 
 // @module ez.storage
 // @brief File I/O for internal flash (LittleFS) and SD card
@@ -30,8 +29,6 @@
 // Storage state. SD lifecycle (mount + remount + lock) is delegated to
 // hardware/sd_manager so the same shared state is honoured by the Lua
 // bindings, the AsyncIO worker on Core 0, and the USB MSC subsystem.
-static Preferences prefs;
-static bool prefsOpened = false;
 
 // Mount point prefixes
 static const char* MOUNT_SD = "/sd";
@@ -77,16 +74,25 @@ static inline File openWithRetry(fs::FS* fs, const char* path, const char* mode)
     return SDManager::openWithRetry(fs, path, mode);
 }
 
-// Ensure preferences are open
-static void ensurePrefs() {
-    if (!prefsOpened) {
-        prefs.begin("lua_storage", false);
-        prefsOpened = true;
-    }
-}
-
 // Filesystem type enum
 enum class FSType { SD_CARD, LITTLEFS, EMBEDDED, VIRTUAL_ROOT, INVALID };
+
+// Arduino's File::write() only reports what landed in the stdio/VFS
+// buffer, and flush()/close() return void, so a LittleFS that runs out of
+// blocks while committing at close (or an SD card pulled mid-write) still
+// looked like a full write. finishWrite() flushes (fflush + fsync inside
+// VFSFileImpl), closes, then reopens the file and checks that its size is
+// what the write should have produced. Callers return false when this
+// does not hold, so Lua never treats lost data as saved.
+static bool finishWrite(fs::FS* fs, File& file, const char* path, size_t expectedSize) {
+    file.flush();
+    file.close();
+    File check = openWithRetry(fs, path, "r");
+    if (!check) return false;
+    size_t actual = check.size();
+    check.close();
+    return actual == expectedSize;
+}
 
 // Preserve Lua's byte length before any filesystem C-string conversion.
 static const char* checkStoragePath(lua_State* L, int arg) {
@@ -353,10 +359,9 @@ LUA_FUNCTION(l_storage_read_file) {
         char embeddedPath[256];
         snprintf(embeddedPath, sizeof(embeddedPath), "/scripts%s", adjustedPath);
 
-        size_t size = 0;
-        const char* content = embedded_lua::get_script(embeddedPath, &size);
+        embedded_lua::EmbeddedScript content(embeddedPath);
         if (content) {
-            lua_pushlstring(L, content, size);
+            lua_pushlstring(L, content.data, content.size);
             return 1;
         }
         lua_pushnil(L);
@@ -402,9 +407,16 @@ LUA_FUNCTION(l_storage_read_file) {
         return 2;
     }
 
-    file.readBytes(buffer, size);
-    buffer[size] = '\0';
+    size_t got = file.readBytes(buffer, size);
     file.close();
+    if (got != size) {
+        // A short read would hand Lua uninitialised heap as file content.
+        free(buffer);
+        lua_pushnil(L);
+        lua_pushstring(L, "Short read");
+        return 2;
+    }
+    buffer[size] = '\0';
 
     lua_pushlstring(L, buffer, size);
     free(buffer);
@@ -418,7 +430,10 @@ LUA_FUNCTION(l_storage_read_file) {
 // with binary bytes. Use append_file() to add to existing file instead.
 // @param path File path (prefix /sd/ for SD card)
 // @param content Content to write (string, can be binary)
-// @return true if successful, or false with error message
+// @return true once the data is flushed and the file on disk has the
+// expected size; false plus an error message otherwise (open/write
+// failure, filesystem full, card removed). A false result means the file
+// may be empty or truncated.
 // @example
 // local config = {brightness = 200, volume = 80}
 // local json = ez.storage.json_encode(config)
@@ -447,11 +462,15 @@ LUA_FUNCTION(l_storage_write_file) {
     }
 
     size_t written = file.write((const uint8_t*)content, len);
-    file.close();
-
     if (written != len) {
+        file.close();
         lua_pushboolean(L, false);
         lua_pushstring(L, "Write incomplete");
+        return 2;
+    }
+    if (!finishWrite(fs, file, adjustedPath, len)) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "Write not committed (filesystem full or removed?)");
         return 2;
     }
 
@@ -494,12 +513,17 @@ LUA_FUNCTION(l_storage_append_file) {
         return 2;
     }
 
+    size_t before = file.size();
     size_t written = file.write((const uint8_t*)content, len);
-    file.close();
-
     if (written != len) {
+        file.close();
         lua_pushboolean(L, false);
         lua_pushstring(L, "Write incomplete");
+        return 2;
+    }
+    if (!finishWrite(fs, file, adjustedPath, before + len)) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "Write not committed (filesystem full or removed?)");
         return 2;
     }
 
@@ -569,12 +593,31 @@ LUA_FUNCTION(l_storage_write_at) {
         return 2;
     }
 
+    size_t fileSize = file.size();
     size_t written = file.write((const uint8_t*)data, len);
-    file.close();
-
     if (written != len) {
+        file.close();
         lua_pushboolean(L, false);
         lua_pushstring(L, "Write incomplete");
+        return 2;
+    }
+    // The size never changes here, so also read the patched range back:
+    // a failed commit leaves the old bytes in place.
+    bool committed = finishWrite(fs, file, adjustedPath, fileSize);
+    if (committed) {
+        File check = openWithRetry(fs, adjustedPath, "r");
+        committed = check && check.seek((uint32_t)offset);
+        uint8_t buf[64];
+        for (size_t done = 0; committed && done < len;) {
+            size_t n = len - done < sizeof(buf) ? len - done : sizeof(buf);
+            committed = check.read(buf, n) == n && memcmp(buf, data + done, n) == 0;
+            done += n;
+        }
+        if (check) check.close();
+    }
+    if (!committed) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "Write not committed (filesystem full or removed?)");
         return 2;
     }
 
@@ -616,8 +659,7 @@ LUA_FUNCTION(l_storage_exists) {
         size_t embeddedPathLen = strlen(embeddedPath);
 
         // Check if it's an embedded script
-        const char* content = embedded_lua::get_script(embeddedPath, nullptr);
-        if (content) {
+        if (embedded_lua::has_script(embeddedPath)) {
             lua_pushboolean(L, true);
             return 1;
         }
@@ -938,232 +980,6 @@ LUA_FUNCTION(l_storage_list_dir) {
     return 1;
 }
 
-// @lua ez.storage.get_pref(key, default) -> string
-// @brief Get preference value
-// @description Retrieves a stored preference value from non-volatile storage (NVS).
-// Preferences persist across reboots and are faster to access than files. Use for
-// settings, calibration values, and other small key-value data.
-// @param key Preference key (max 15 chars)
-// @param default Default value if key not found (optional)
-// @return Stored value as string, or default/nil if not found
-// @example
-// local brightness = ez.storage.get_pref("brightness", "200")
-// local volume = ez.storage.get_pref("volume", "80")
-// @end
-LUA_FUNCTION(l_storage_get_pref) {
-    LUA_CHECK_ARGC_RANGE(L, 1, 2);
-    const char* key = luaL_checkstring(L, 1);
-
-    ensurePrefs();
-
-    if (!prefs.isKey(key)) {
-        if (lua_gettop(L) >= 2) {
-            lua_pushvalue(L, 2);  // Return default
-        } else {
-            lua_pushnil(L);
-        }
-        return 1;
-    }
-
-    // Get the type of the stored preference and read accordingly.
-    // Picking the right getter matters: each NVS type has its own call
-    // (e.g. getInt only reads PT_I32), and calling the wrong one
-    // silently returns the default. Most notably, Preferences.putBool
-    // uses nvs_set_i8 under the hood, so a stored bool is PT_I8 — not
-    // PT_U8, and not a dedicated bool type.
-    PreferenceType type = prefs.getType(key);
-    switch (type) {
-        case PT_I8:
-            lua_pushinteger(L, prefs.getChar(key, 0));
-            break;
-        case PT_U8:
-            lua_pushinteger(L, prefs.getUChar(key, 0));
-            break;
-        case PT_I16:
-            lua_pushinteger(L, prefs.getShort(key, 0));
-            break;
-        case PT_U16:
-            lua_pushinteger(L, prefs.getUShort(key, 0));
-            break;
-        case PT_I32:
-            lua_pushinteger(L, prefs.getInt(key, 0));
-            break;
-        case PT_U32:
-            lua_pushinteger(L, prefs.getUInt(key, 0));
-            break;
-        case PT_I64:
-            lua_pushinteger(L, (lua_Integer)prefs.getLong64(key, 0));
-            break;
-        case PT_U64:
-            lua_pushinteger(L, (lua_Integer)prefs.getULong64(key, 0));
-            break;
-        case PT_STR:
-            lua_pushstring(L, prefs.getString(key, "").c_str());
-            break;
-        case PT_BLOB:
-            // For blobs, try to read as string
-            lua_pushstring(L, prefs.getString(key, "").c_str());
-            break;
-        default:
-            // Unknown type — fall back to bool read and push as bool.
-            lua_pushboolean(L, prefs.getBool(key, false));
-            break;
-    }
-    return 1;
-}
-
-// @lua ez.storage.set_pref(key, value) -> boolean
-// @brief Set preference value
-// @description Stores a value in non-volatile storage (NVS). Values persist across
-// reboots. Supports strings, integers, floats, and booleans. The key length is
-// limited to 15 characters.
-// @param key Preference key (max 15 chars)
-// @param value Value to store (string, number, or boolean)
-// @return true if saved successfully
-// @example
-// ez.storage.set_pref("brightness", 200)
-// ez.storage.set_pref("username", "Alice")
-// ez.storage.set_pref("gps_enabled", true)
-// @end
-LUA_FUNCTION(l_storage_set_pref) {
-    LUA_CHECK_ARGC(L, 2);
-    const char* key = luaL_checkstring(L, 1);
-
-    // NVS caps key names at 15 chars (NVS_KEY_NAME_MAX_SIZE - 1).
-    // Anything longer is rejected by nvs_set_*, but Arduino's
-    // Preferences library swallows the error and returns 0, so the
-    // setter looks like it worked while the value silently drops on
-    // the floor. We've been bitten by this twice (ui_sounds_enabled,
-    // display_brightness); fail loud here instead.
-    if (strlen(key) > 15) {
-        Serial.printf("[Storage] set_pref(\"%s\"): key too long for NVS "
-                      "(%u chars, max 15) -- value will not persist\n",
-                      key, (unsigned)strlen(key));
-        lua_pushboolean(L, false);
-        return 1;
-    }
-
-    ensurePrefs();
-
-    bool ok = false;
-    // Dispatch on the value's actual Lua type, not on the convertible-to
-    // type: lua_isnumber("1") and lua_isstring(1) are both true, which
-    // used to route a string "1" into putFloat() — stored as a blob,
-    // then read back as an empty string. Using lua_type pins us to what
-    // the caller actually passed.
-    int t = lua_type(L, 2);
-    if (t == LUA_TBOOLEAN) {
-        ok = prefs.putBool(key, lua_toboolean(L, 2)) > 0;
-    } else if (t == LUA_TNUMBER) {
-        if (lua_isinteger(L, 2)) {
-            ok = prefs.putInt(key, lua_tointeger(L, 2)) > 0;
-        } else {
-            ok = prefs.putFloat(key, lua_tonumber(L, 2)) > 0;
-        }
-    } else if (t == LUA_TSTRING) {
-        ok = prefs.putString(key, lua_tostring(L, 2)) > 0;
-    } else {
-        // Nil / tables / userdata — coerce to a string representation.
-        ok = prefs.putString(key, luaL_tolstring(L, 2, nullptr)) > 0;
-        lua_pop(L, 1);
-    }
-
-    lua_pushboolean(L, ok);
-    return 1;
-}
-
-// @lua ez.storage.remove_pref(key) -> boolean
-// @brief Remove a preference
-// @description Deletes a single preference from non-volatile storage. Use
-// clear_prefs() to remove all preferences at once.
-// @param key Preference key to remove
-// @return true if preference was removed
-// @example
-// ez.storage.remove_pref("old_setting")
-// @end
-LUA_FUNCTION(l_storage_remove_pref) {
-    LUA_CHECK_ARGC(L, 1);
-    const char* key = luaL_checkstring(L, 1);
-
-    ensurePrefs();
-    lua_pushboolean(L, prefs.remove(key));
-    return 1;
-}
-
-// @lua ez.storage.clear_prefs() -> boolean
-// @brief Clear all preferences
-// @description Removes all stored preferences from non-volatile storage. Use with
-// caution - this resets all settings to defaults. Useful for factory reset
-// functionality.
-// @return true if all preferences were cleared
-// @example
-// -- Factory reset
-// ez.storage.clear_prefs()
-// print("All settings reset to defaults")
-// @end
-LUA_FUNCTION(l_storage_clear_prefs) {
-    ensurePrefs();
-    lua_pushboolean(L, prefs.clear());
-    return 1;
-}
-
-// @lua ez.storage.list_prefs() -> table
-// @brief Enumerate every pref in the lua_storage namespace
-// @description Returns an array of { key = "...", type = "bool" | "int" |
-// "string" | "float" | "blob" } for every key currently stored in NVS
-// under the Lua prefs namespace. Used by the developer prefs editor
-// to show all keys — including ones not declared in the system-prefs
-// registry.
-// @return Array of {key, type} tables
-// @end
-LUA_FUNCTION(l_storage_list_prefs) {
-    ensurePrefs();
-    lua_newtable(L);
-    int index = 0;
-
-    // The ESP32 Preferences library opens NVS in the "nvs" partition
-    // and its own namespace (here "lua_storage"). ESP-IDF 5 returns the
-    // iterator through an out-param and nvs_entry_next() advances it in
-    // place; it must be released even after a partial walk.
-    nvs_iterator_t it = nullptr;
-    esp_err_t res = nvs_entry_find("nvs", "lua_storage", NVS_TYPE_ANY, &it);
-    while (res == ESP_OK && it != nullptr) {
-        nvs_entry_info_t info;
-        nvs_entry_info(it, &info);
-
-        // Report the exact NVS storage type so the editor can pick a
-        // matching setter and display accurate metadata. Booleans are
-        // stored as int8 by Preferences.putBool — the editor treats
-        // int8/uint8 as bool-ish (0/non-zero) when it makes sense, but
-        // the type label itself stays honest about what's on disk.
-        const char* typeStr = "unknown";
-        switch (info.type) {
-            case NVS_TYPE_I8:     typeStr = "int8";   break;
-            case NVS_TYPE_U8:     typeStr = "uint8";  break;
-            case NVS_TYPE_I16:    typeStr = "int16";  break;
-            case NVS_TYPE_U16:    typeStr = "uint16"; break;
-            case NVS_TYPE_I32:    typeStr = "int32";  break;
-            case NVS_TYPE_U32:    typeStr = "uint32"; break;
-            case NVS_TYPE_I64:    typeStr = "int64";  break;
-            case NVS_TYPE_U64:    typeStr = "uint64"; break;
-            case NVS_TYPE_STR:    typeStr = "string"; break;
-            case NVS_TYPE_BLOB:   typeStr = "blob";   break;
-            default:              typeStr = "unknown"; break;
-        }
-
-        lua_newtable(L);
-        lua_pushstring(L, info.key);
-        lua_setfield(L, -2, "key");
-        lua_pushstring(L, typeStr);
-        lua_setfield(L, -2, "type");
-        lua_rawseti(L, -2, ++index);
-
-        res = nvs_entry_next(&it);
-    }
-    nvs_release_iterator(it);  // Safe on NULL
-    return 1;
-}
-
 // @lua ez.storage.is_sd_available() -> boolean
 // @brief Check if SD card is mounted
 // @description Checks if an SD card is inserted and accessible. The SD card is
@@ -1379,8 +1195,13 @@ LUA_FUNCTION(l_storage_copy_file) {
         }
     }
 
+    size_t srcSize = srcFile.size();
     srcFile.close();
-    dstFile.close();
+    if (success) {
+        success = finishWrite(dstFs, dstFile, dstPath, srcSize);
+    } else {
+        dstFile.close();
+    }
 
     lua_pushboolean(L, success);
     return 1;
@@ -1482,15 +1303,13 @@ LUA_FUNCTION(l_storage_read_embedded) {
     LUA_CHECK_ARGC(L, 1);
     const char* path = checkStoragePath(L, 1);
 
-    size_t size = 0;
-    const char* content = embedded_lua::get_script(path, &size);
-
+    embedded_lua::EmbeddedScript content(path);
     if (!content) {
         lua_pushnil(L);
         return 1;
     }
 
-    lua_pushlstring(L, content, size);
+    lua_pushlstring(L, content.data, content.size);
     return 1;
 }
 
@@ -1509,8 +1328,7 @@ LUA_FUNCTION(l_storage_is_embedded) {
     LUA_CHECK_ARGC(L, 1);
     const char* path = checkStoragePath(L, 1);
 
-    const char* content = embedded_lua::get_script(path, nullptr);
-    lua_pushboolean(L, content != nullptr);
+    lua_pushboolean(L, embedded_lua::has_script(path));
     return 1;
 }
 
@@ -1527,13 +1345,8 @@ static const luaL_Reg storage_funcs[] = {
     {"remove",          l_storage_remove},
     {"rename",          l_storage_rename},
     {"mkdir",           l_storage_mkdir},
-    {"list_prefs",      l_storage_list_prefs},
     {"rmdir",           l_storage_rmdir},
     {"list_dir",        l_storage_list_dir},
-    {"get_pref",        l_storage_get_pref},
-    {"set_pref",        l_storage_set_pref},
-    {"remove_pref",     l_storage_remove_pref},
-    {"clear_prefs",     l_storage_clear_prefs},
     {"is_sd_available", l_storage_is_sd_available},
     {"get_sd_info",     l_storage_get_sd_info},
     {"format_sd",       l_storage_format_sd},
@@ -1555,5 +1368,7 @@ static const luaL_Reg storage_funcs[] = {
 // Register the storage module
 void registerStorageModule(lua_State* L) {
     lua_register_module(L, "storage", storage_funcs);
+    // get_pref / set_pref / remove_pref / clear_prefs / list_prefs
+    registerPrefsFunctions(L);
     Serial.println("[LuaRuntime] Registered ez.storage");
 }

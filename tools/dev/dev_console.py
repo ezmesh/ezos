@@ -3,7 +3,7 @@
 HTTP dev console for the T-Deck. Mirrors ez_remote.py over WiFi.
 
 Enable the dev server on the device (Settings -> System -> Dev OTA),
-note the IP and 6-character token shown there, then:
+note the IP and 26-character token shown there, then:
 
     python tools/dev/dev_console.py 192.168.1.42 K3F9-2X --info
     python tools/dev/dev_console.py 192.168.1.42 K3F9-2X -s screen.png

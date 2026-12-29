@@ -47,7 +47,9 @@ local CHART_BOT_PAD = 4
 
 node.register("rtt_chart", {
     measure = function(n, max_w, max_h)
-        return max_w, n.height or 110
+        -- Minimum height only: the chart grows into whatever the screen
+        -- has left, so Large text cannot push the hint bar off (#510).
+        return max_w, n.min_height or 48
     end,
 
     draw = function(n, d, x, y, w, h)
@@ -136,7 +138,7 @@ node.register("rtt_chart", {
 local MODE_HOST = "host"
 local MODE_JOIN = "join"
 
-local Screen = { title = "WiFi Test" }
+local Screen = { title = "Wi-Fi test" }
 
 function Screen.initial_state()
     return {
@@ -292,7 +294,7 @@ function Screen:build(state)
     local info_line
     if state.mode == MODE_HOST then
         if state.running then
-            info_line = string.format("SSID '%s' · IP %s · %d client(s)",
+            info_line = string.format("SSID '%s' | IP %s | %d client(s)",
                 TEST_SSID, state.info or "-", state.clients or 0)
         else
             info_line = string.format("Will host SSID '%s'", TEST_SSID)
@@ -300,7 +302,7 @@ function Screen:build(state)
     else
         if state.running then
             local rssi = ez.wifi.is_connected() and ez.wifi.get_rssi() or 0
-            info_line = string.format("%s · %s · %d dBm",
+            info_line = string.format("%s | %s | %d dBm",
                 state.status or "?", state.info or "-", rssi or 0)
         else
             info_line = string.format("Will join SSID '%s'", TEST_SSID)
@@ -315,7 +317,7 @@ function Screen:build(state)
             and string.format("%d ms", state.last_rtt)
             or "--"
         local lost = math.max(0, state.sent - state.received)
-        stats = string.format("%d rx · last %s · avg %s · lost %d",
+        stats = string.format("%d rx | last %s | avg %s | lost %d",
             state.received, last_str, avg_str, lost)
     else
         stats = string.format("UDP echo :%d", TEST_PORT)
@@ -329,7 +331,7 @@ function Screen:build(state)
     end
 
     local rows = {
-        ui.title_bar("WiFi Test", { back = true }),
+        ui.title_bar("Wi-Fi test", { back = true }),
 
         ui.list_item({
             compact  = true,
@@ -351,13 +353,13 @@ function Screen:build(state)
             })
         ),
 
-        ui.padding({ 2, 6, 2, 6 }, {
+        { type = "padding", pad = { 2, 6, 2, 6 }, grow = 1, children = { {
             type = "rtt_chart",
-            height = 110,
+            min_height = 48,
             samples = state.samples,
             now_ms = ez.system.millis(),
             window_ms = CHART_WINDOW_MS,
-        }),
+        } } },
 
         ui.padding({ 0, 8, 0, 8 },
             ui.text_widget(stats, { color = "MUTED", font = "mono" })
@@ -372,13 +374,18 @@ function Screen:build(state)
             })
         ),
     }
-    rows[#rows + 1] = ui.spacer({ grow = 1 })
-    rows[#rows + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
+    rows[#rows + 1] = ui.hint_bar({ { "back", "back" } })
 
     return ui.vbox({ gap = 0, bg = "BG" }, rows)
 end
 
-function Screen:on_enter()
+function Screen:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
+    -- Network claim: WiFi stays on and out of modem sleep, so the
+    -- latencies this screen measures are the link's own.
+    require("services.wifi_power").need("wifi_test")
     -- Keep the UI paint ticking so the RSSI line + client counter stay
     -- fresh even when no sample just arrived.
     self._redraw_timer = ez.system.set_interval(500, function()
@@ -387,6 +394,7 @@ function Screen:on_enter()
 end
 
 function Screen:on_exit()
+    require("services.wifi_power").release("wifi_test")
     stop_running(self)
     if self._redraw_timer then
         ez.system.cancel_timer(self._redraw_timer)

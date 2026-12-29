@@ -1,6 +1,6 @@
-# Input lock
+# Key lock
 
-The input lock blocks the keyboard and the touchscreen so a T-Deck
+The key lock (input lock) blocks the keyboard and the touchscreen so a T-Deck
 stowed in a pocket or bag can't fire random keypresses or stray
 touches. Mesh, GPS, and other background services keep running --
 this is purely an input gate, not a sleep or standby mode.
@@ -16,8 +16,9 @@ holding Alt.
 
 ## While locked
 
-- Every keystroke other than the unlock chord is swallowed. No
-  screens see them.
+- Every keystroke other than the unlock chord and the SOS chord
+  (Shift+Alt+S, which opens the SOS screen) is swallowed. No screens
+  see them.
 - Every touch and trackball motion is swallowed.
 - A black banner pinned to the bottom of the screen reads
   `Locked -- Shift+Alt+U to unlock`, so the chord is always visible.

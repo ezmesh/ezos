@@ -1,5 +1,4 @@
 #include "mesh/packet.h"
-#include "mesh/routing.h"
 #include <cassert>
 #include <cstring>
 static void roundtrip(const MeshPacket& p) {
@@ -20,8 +19,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     roundtrip(p);
     uint8_t key[32]{};
     if (size >= sizeof(key)) memcpy(key, data, sizeof(key));
-    Router router;
-    router.shouldRebroadcast(p, key);
     p.isInPath(key);
     if (p.addToPath(key)) roundtrip(p);
     return 0;

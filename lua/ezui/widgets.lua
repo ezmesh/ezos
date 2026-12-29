@@ -4,8 +4,14 @@
 local node = require("ezui.node")
 local theme = require("ezui.theme")
 local text_util = require("ezui.text")
+local charset = require("util.charset")
 local focus_mod = require("ezui.focus")
 local async = require("ezui.async")
+local charset = require("util.charset")
+
+-- A BACKSPACE arriving within this many ms of the previous one on the
+-- same text_input is treated as keyboard auto-repeat (see on_key).
+local BACK_REPEAT_MS = 600
 
 -- Lazy UI-sound hook. ui_sounds is itself gated on a user preference; it
 -- returns nil/no-op if the toggle is off, so widgets can fire events
@@ -56,17 +62,31 @@ local function is_section(n)
     return n.color == "ACCENT" and not n.wrap and not n.plain
 end
 
+-- Strings reaching the bitmap fonts must be printable ASCII (see
+-- util.charset). Text and list rows often carry peer-supplied names, so
+-- the widgets sanitise here instead of trusting every call site. The
+-- result is cached on the node and recomputed only when value changes.
+local function safe_value(n)
+    local v = n.value
+    if v ~= n._raw then
+        n._raw = v
+        n._safe = v and charset.ascii(v) or ""
+    end
+    return n._safe or ""
+end
+
 node.register("text", {
     measure = function(n, max_w, max_h)
+        safe_value(n)
         if is_section(n) then
             theme.set_font("mono")
-            return math.min(theme.text_width((n.value or ""):upper()), max_w),
+            return math.min(theme.text_width(safe_value(n):upper()), max_w),
                 theme.font_height()
         end
         local font = n.font or "ark12"
         theme.set_font(font, n.style or "regular")
         local fh = theme.font_height()
-        local str = n.value or ""
+        local str = safe_value(n)
 
         if n.wrap then
             local lines = text_util.wrap(str, max_w)
@@ -85,7 +105,7 @@ node.register("text", {
     draw = function(n, d, x, y, w, h)
         if is_section(n) then
             theme.set_font("mono")
-            d.draw_text(x, y, (n.value or ""):upper(), theme.color("ACCENT"))
+            d.draw_text(x, y, safe_value(n):upper(), theme.color("ACCENT"))
             return
         end
         local font = n.font or "ark12"
@@ -104,7 +124,7 @@ node.register("text", {
                 d.draw_text(lx, y + (i - 1) * fh, line, color)
             end
         else
-            local str = n.value or ""
+            local str = safe_value(n)
             if theme.text_width(str) > w then
                 str = text_util.truncate(str, w)
             end
@@ -335,17 +355,26 @@ node.register("button", {
         local variant = n.variant or (n.primary and "primary") or "secondary"
         local fg
         if variant == "primary" and not n.disabled then
-            dl.box(d, x, y, w, h, 2, dl.c("ACCENT"))
+            -- Accent with a slight fall toward the deep shade at the bottom.
+            local top = dl.c("ACCENT")
+            local bot = dl.mix(top, dl.c("ACCENT_DEEP"), 0.35)
             if focused then
-                -- Ink ring inside the filled button.
-                dl.ring(d, x + 2, y + 2, w - 4, h - 4, 1, dl.c("ACCENT_INK"), dl.c("ACCENT"), 2)
+                -- Focused primary: 2 px accent outer ring, a 2 px INK gap,
+                -- then the accent fill inset. The gap reads as "selected"
+                -- at a glance, where a plain filled button only reads as
+                -- "the default action".
+                dl.ring(d, x, y, w, h, 2, top, dl.c("INK"), 2)
+                dl.vgrad(d, x + 4, y + 4, w - 8, h - 8, 1,
+                    dl.mix(top, bot, 4 / h), dl.mix(top, bot, (h - 5) / h))
+            else
+                dl.vgrad(d, x, y, w, h, 2, top, bot)
             end
             fg = dl.c("ACCENT_INK")
         else
             if focused then
                 dl.focus_box(d, x, y, w, h, 2)
             else
-                dl.ring(d, x, y, w, h, 2, dl.c("LINE"), dl.c("S1"), 1)
+                dl.control(d, x, y, w, h, 2)
             end
             if n.disabled then fg = dl.c("MUTED")
             elseif variant == "destructive" then fg = dl.c("RED")
@@ -387,7 +416,10 @@ node.register("toggle", {
         theme.set_font("ark12")
         if n.label then
             local fg = n.disabled and dl.c("MUTED") or dl.c("TEXT")
-            d.draw_text(x + 8, y + (h - theme.font_height()) // 2, n.label, fg)
+            -- Leave room for the 26 px track plus its margins so a long
+            -- label ends in ".." instead of running under the switch.
+            local label = text_util.truncate(n.label, w - 8 - 26 - 8 - 8)
+            d.draw_text(x + 8, y + (h - theme.font_height()) // 2, label, fg)
         end
         local sw, sh = 26, 14
         local sx = x + w - sw - 8
@@ -427,7 +459,7 @@ node.register("text_input", {
         if focused then
             dl.focus_box(d, x, y, w, h, 2)
         else
-            dl.ring(d, x, y, w, h, 2, dl.c("LINE"), dl.c("S1"), 1)
+            dl.control(d, x, y, w, h, 2)
         end
 
         theme.set_font("ark12")
@@ -437,10 +469,27 @@ node.register("text_input", {
         local val = n.value or ""
         local cursor_pos = n._cursor or #val
 
-        if val == "" and n.placeholder and not editing then
-            d.draw_text(tx, ty, n.placeholder, theme.color("TEXT_MUTED"))
+        if val == "" and n.placeholder then
+            -- The placeholder stays visible while editing an empty field
+            -- (it names the destination in chat, issue #499); the cursor
+            -- sits in front of it.
+            d.draw_text(editing and (tx + 4) or tx, ty, n.placeholder,
+                theme.color("TEXT_MUTED"))
+            if editing then
+                if math.floor(ez.system.millis() / 500) % 2 == 0 then
+                    d.fill_rect(tx, ty, 2, fh, theme.color("ACCENT"))
+                end
+                invalidate()
+            end
         else
-            local display_val = n.password and string.rep("*", #val) or val
+            -- Secret fields (password = true or mask = true) draw one
+            -- ASCII '*' per byte so neither the panel, a screenshot nor
+            -- the remote tool's --text capture (which records the
+            -- strings passed to draw_text) ever sees the value. Alt+Enter
+            -- while editing sets n._reveal; it lives on the node, so any
+            -- rebuild (set_state, leaving the screen) hides it again.
+            local secret = (n.password or n.mask) and not n._reveal
+            local display_val = secret and string.rep("*", #val) or val
             -- Scroll text if wider than field
             local avail = w - 12
             local full_w = theme.text_width(display_val)
@@ -489,17 +538,52 @@ node.register("text_input", {
         if key.special == "ESCAPE" then
             focus_mod.exit_edit()
             return "handled"
+        elseif key.alt and not key.shift and (key.character == "m" or key.character == "M") then
+            -- Alt+M is the global screen-menu chord (issue #490). Leave
+            -- edit mode and return nil so focus.handle_key passes it on
+            -- to screen.handle_input, which opens the screen's menu.
+            focus_mod.exit_edit()
+            return nil
+        elseif key.special == "UP" and focus_mod.index > 1 then
+            -- Single-line field: UP has no line to move to, so leave edit
+            -- mode and move focus to the previous node (in chat, the
+            -- newest message bubble). Without this a screen that opens
+            -- in edit mode traps keyboard navigation (issue #490).
+            focus_mod.exit_edit()
+            focus_mod.prev()
+            invalidate()
+            return "handled"
+        elseif key.special == "ENTER" and key.alt and (n.password or n.mask) then
+            -- Alt+Enter toggles reveal on secret fields. Not an Alt+letter
+            -- chord: Alt+letter types digits/punctuation, which a
+            -- passphrase may contain.
+            n._reveal = not n._reveal
+            invalidate()
+            return "handled"
         elseif key.special == "ENTER" then
             focus_mod.exit_edit()
             if n.on_submit then n.on_submit(val) end
             return "handled"
         elseif key.special == "BACKSPACE" then
+            -- Key events carry no repeat flag, so infer auto-repeat from
+            -- timing: a BACKSPACE that arrives within BACK_REPEAT_MS of
+            -- the previous one on this field is part of a held key.
+            -- Only a fresh press on an empty field counts as "back", so
+            -- holding Back to erase a message stops at the empty field
+            -- instead of closing the screen (issue #487).
+            local now = ez.system.millis() or 0
+            local last = n._last_bs_ms
+            n._last_bs_ms = now
+            local repeating = last and (now - last) < BACK_REPEAT_MS
             if cursor > 0 then
-                n.value = val:sub(1, cursor - 1) .. val:sub(cursor + 1)
-                n._cursor = cursor - 1
+                -- Erase a whole character / emoji cluster, not one byte.
+                local keep = charset.prev_boundary(val, cursor)
+                n.value = val:sub(1, keep) .. val:sub(cursor + 1)
+                n._cursor = keep
                 if n.on_change then n.on_change(n.value) end
                 return "handled"
             end
+            if repeating then return "handled" end
             -- Empty input: let the caller treat this as "back / cancel"
             -- so screens that auto-enter edit mode still have a keyboard
             -- exit path (the T-Deck has no Esc key).
@@ -507,18 +591,24 @@ node.register("text_input", {
                 local r = n.on_empty_backspace()
                 if r then return r end
             end
-            return "handled"
+            -- Default: BACKSPACE on an empty field leaves edit mode and
+            -- goes back. The physical back-arrow key sends BACKSPACE and
+            -- the T-Deck has no Esc, so without this a screen that
+            -- auto-enters edit mode (DM / channel compose) could never be
+            -- left from the keyboard.
+            focus_mod.exit_edit()
+            return "pop"
         elseif key.special == "DELETE" then
             if cursor < #val then
-                n.value = val:sub(1, cursor) .. val:sub(cursor + 2)
+                n.value = val:sub(1, cursor) .. val:sub(charset.next_boundary(val, cursor + 1))
                 if n.on_change then n.on_change(n.value) end
             end
             return "handled"
         elseif key.special == "LEFT" then
-            if cursor > 0 then n._cursor = cursor - 1 end
+            if cursor > 0 then n._cursor = charset.prev_boundary(val, cursor) end
             return "handled"
         elseif key.special == "RIGHT" then
-            if cursor < #val then n._cursor = cursor + 1 end
+            if cursor < #val then n._cursor = charset.next_boundary(val, cursor + 1) - 1 end
             return "handled"
         elseif key.special == "HOME" then
             n._cursor = 0
@@ -528,9 +618,9 @@ node.register("text_input", {
             return "handled"
         elseif key.character then
             local max = n.max_length or 256
-            if #val < max then
+            if #val + #key.character <= max then
                 n.value = val:sub(1, cursor) .. key.character .. val:sub(cursor + 1)
-                n._cursor = cursor + 1
+                n._cursor = cursor + #key.character
                 play_sound("type")
                 if n.on_change then n.on_change(n.value) end
             end
@@ -585,7 +675,7 @@ node.register("dropdown", {
         if focused then
             dl.focus_box(d, x, y, w, row_h, 2)
         else
-            dl.ring(d, x, y, w, row_h, 2, dl.c("LINE"), dl.c("S1"), 1)
+            dl.control(d, x, y, w, row_h, 2)
         end
         local label = (options[selected] or "")
         if type(label) == "table" then label = label.label or "" end
@@ -704,7 +794,10 @@ node.register("dropdown", {
             if cur and cur._rebuild then cur:_rebuild() end
             screen_mod.invalidate()
             return "handled"
-        elseif key.special == "ESCAPE" then
+        elseif key.special == "BACKSPACE" or key.special == "ESCAPE" then
+            -- Cancel: close without changing the value. BACKSPACE is the
+            -- on-device back-arrow key (there is no Esc key, issue #480);
+            -- ESCAPE is the remote tool's synonym.
             n._open = false
             focus_mod.exit_edit()
             local screen_mod = require("ezui.screen")
@@ -751,7 +844,9 @@ node.register("dropdown", {
 -- ListItem: a selectable row for use inside scrollable lists
 -- ---------------------------------------------------------------------------
 
-node.register("list_item", {
+local ROW_TEXT_FIELDS = { "title", "subtitle", "trailing" }
+
+local list_item_handler = {
     focusable = true,
 
     -- One row type: 28 px (one line) or 34 px (two lines), 34/46 in Large
@@ -760,6 +855,10 @@ node.register("list_item", {
     -- is the S2 fill + 2 px accent ring. `destructive = true` colours the
     -- title red.
     measure = function(n, max_w, max_h)
+        -- Titles are often peer names: keep them to printable ASCII.
+        for _, k in ipairs(ROW_TEXT_FIELDS) do
+            if type(n[k]) == "string" then n[k] = charset.ascii(n[k]) end
+        end
         local h
         if n.compact then
             h = M().ROW_H - 6
@@ -799,7 +898,17 @@ node.register("list_item", {
         end
 
         local rx = x + w - 8
-        if n.on_press and not n.no_chevron and not disabled then
+        if n.radio ~= nil then
+            -- One-of-N row: a radio mark replaces the chevron. Ring in
+            -- CONTROL (accent when on), filled dot when this is the pick.
+            local cx, cy = rx - 6, y + h // 2
+            local on = n.radio == true
+            local ring = on and dl.c("ACCENT") or (theme.color("CONTROL") or dl.c("MUTED"))
+            d.draw_circle(cx, cy, 6, ring)
+            d.draw_circle(cx, cy, 5, ring)
+            if on then d.fill_circle(cx, cy, 3, dl.c("ACCENT")) end
+            rx = rx - 18
+        elseif n.on_press and not n.no_chevron and not disabled then
             dl.chevron(d, rx - 4, y + h // 2 - 2, focused and dl.c("ACCENT") or dl.c("MUTED"))
             rx = rx - 12
         end
@@ -833,7 +942,8 @@ node.register("list_item", {
         if n.subtitle and not compact then
             theme.set_font("ark10")
             local sub = n.subtitle
-            local sub_avail = x + w - 8 - lx
+            -- Keep clear of the radio mark; otherwise run to the edge.
+            local sub_avail = (n.radio ~= nil and x + w - 26 or x + w - 8) - lx
             if theme.text_width(sub) > sub_avail then
                 sub = text_util.truncate(sub, sub_avail)
             end
@@ -850,6 +960,15 @@ node.register("list_item", {
         if n.on_press then n.on_press() end
         return "handled"
     end,
+}
+node.register("list_item", list_item_handler)
+
+-- info_row: a list_item that draws identically but is not focusable, for
+-- read-only values (sizes, counts) so trackball focus skips them.
+node.register("info_row", {
+    focusable = false,
+    measure = list_item_handler.measure,
+    draw = list_item_handler.draw,
 })
 
 -- ---------------------------------------------------------------------------
@@ -1102,9 +1221,14 @@ node.register("tabs", {
         local cur = n.value or 1
         local strip = n.strip or cnt > 3
         if not strip then
-            dl.box(d, x + 4, y, w - 8, h, 2, dl.c("S1"))
+            -- Track: S1, or S2 in themes with an EDGE (light), where the
+            -- active segment is the white one.
+            dl.box(d, x + 4, y, w - 8, h, 2,
+                theme.colors().EDGE and dl.c("S2") or dl.c("S1"))
         end
         local seg_w = (w - 8) // cnt
+        -- Remembered for on_touch_up, which maps a tap to a segment.
+        n._seg_x0, n._seg_w = x + 4, seg_w
         for i, it in ipairs(items) do
             local sx = x + 4 + (i - 1) * seg_w
             local active = i == cur
@@ -1119,6 +1243,12 @@ node.register("tabs", {
             if active and not strip then
                 if n._focused then
                     dl.focus_box(d, sx + 2, y + 2, seg_w - 4, h - 4, 2)
+                elseif theme.colors().EDGE then
+                    -- Light: S2 is darker than the S1 track, which reads
+                    -- as a recessed (unselected) segment. Mark the active
+                    -- one with a white fill and an accent ring instead.
+                    dl.ring(d, sx + 2, y + 2, seg_w - 4, h - 4, 2,
+                        dl.c("ACCENT"), dl.c("S1"), 1)
                 else
                     dl.box(d, sx + 2, y + 2, seg_w - 4, h - 4, 2, dl.c("S2"))
                 end
@@ -1162,6 +1292,21 @@ node.register("tabs", {
     on_activate = function(n, key)
         return "handled"
     end,
+    -- Tapping a segment selects it. Owning the touch (on_touch_down)
+    -- keeps the bridge from treating the tap as a plain activate,
+    -- which tabs ignore. A drag wider than a third of a segment is
+    -- not a tap.
+    on_touch_down = function(n, x, y) end,
+    on_touch_up = function(n, x, y, dx, dy)
+        if not n._seg_w or n._seg_w <= 0 then return end
+        if math.abs(dx) > n._seg_w // 3 or math.abs(dy) > 12 then return end
+        local cnt = #(n.items or {})
+        local i = (x - n._seg_x0) // n._seg_w + 1
+        if i < 1 or i > cnt or i == (n.value or 1) then return end
+        n.value = i
+        play_sound("select")
+        if n.on_change then n.on_change(i) end
+    end,
 })
 
 -- ---------------------------------------------------------------------------
@@ -1198,8 +1343,16 @@ node.register("empty_state", {
     measure = function(n, max_w, max_h)
         -- Fill the offered height, but never more than the content area:
         -- inside ui.scroll the offer is effectively unbounded.
-        local cap = 240 - theme.M.TOP_H - theme.M.HINT_H
-        return max_w, math.max(90, math.min(max_h or 90, cap))
+        -- n.h pins the height so callers can stack actions below it.
+        if n.h then return max_w, math.min(n.h, max_h or n.h) end
+        if theme.M.COMPACT then
+            theme.set_font("ark10")
+            return max_w, 2 * theme.font_height() + 10
+        end
+        local cap = theme.SCREEN_H - theme.M.TOP_H - theme.M.HINT_H
+        -- 90 px floor, unless the panel's content area is shorter
+        -- (compact panels); draw() then drops the icon tile.
+        return max_w, math.min(cap, math.max(90, math.min(max_h or 90, cap)))
     end,
     draw = function(n, d, x, y, w, h)
         local dl = DL()
@@ -1208,12 +1361,19 @@ node.register("empty_state", {
         local tfh = theme.font_height()
         theme.set_font("ark10")
         local bfh = theme.font_height()
-        local total = ts + 10 + tfh + (n.body and (4 + bfh) or 0)
+        local text_h = tfh + (n.body and (4 + bfh) or 0)
+        -- Compact panels, or a slot too short for the icon tile: text
+        -- only. (Inside a scroll the offered height can exceed what is
+        -- visible, so compact panels drop the tile unconditionally.)
+        if theme.M.COMPACT or ts + 10 + text_h > h then ts = 0 end
+        local total = (ts > 0 and ts + 10 or 0) + text_h
         local cy = y + math.max(0, (h - total) // 2)
-        local tx = x + (w - ts) // 2
-        dl.box(d, tx, cy, ts, ts, 5, dl.c("S2"))
-        dl.icon(d, n.icon or "search", tx + 10, cy + 10, dl.c("ACCENT"))
-        cy = cy + ts + 10
+        if ts > 0 then
+            local tx = x + (w - ts) // 2
+            dl.box(d, tx, cy, ts, ts, 5, dl.c("S2"))
+            dl.icon(d, n.icon or "search", tx + 10, cy + 10, dl.c("ACCENT"))
+            cy = cy + ts + 10
+        end
         theme.set_font("ark10", "bold")
         local t = n.title or ""
         d.draw_text(x + (w - theme.text_width(t)) // 2, cy, t, dl.c("TEXT"))
@@ -1231,6 +1391,10 @@ node.register("empty_state", {
 -- Constructor helpers (shorthand for creating node tables)
 -- ---------------------------------------------------------------------------
 
+--- Construct a text node; value is the displayed string.
+--- @param props Options including font and theme color token
+--- @return Node table (props is modified in place)
+--- @function text(value, props)
 function W.text(value, props)
     props = props or {}
     props.type = "text"
@@ -1238,6 +1402,10 @@ function W.text(value, props)
     return props
 end
 
+--- Construct a focusable button; on_press runs when activated.
+--- @param props Options including on_press, disabled, variant and grow
+--- @return Node table (props is modified in place)
+--- @function button(label, props)
 function W.button(label, props)
     props = props or {}
     props.type = "button"
@@ -1245,6 +1413,8 @@ function W.button(label, props)
     return props
 end
 
+--- Toggle.
+--- @function toggle(label, value, props)
 function W.toggle(label, value, props)
     props = props or {}
     props.type = "toggle"
@@ -1253,6 +1423,10 @@ function W.toggle(label, value, props)
     return props
 end
 
+--- Construct an editable field with value, placeholder and on_change.
+--- @param props Field options; value defaults to an empty string
+--- @return Node table
+--- @function text_input(props)
 function W.text_input(props)
     props = props or {}
     props.type = "text_input"
@@ -1260,6 +1434,8 @@ function W.text_input(props)
     return props
 end
 
+--- Dropdown.
+--- @function dropdown(options, props)
 function W.dropdown(options, props)
     props = props or {}
     props.type = "dropdown"
@@ -1268,12 +1444,31 @@ function W.dropdown(options, props)
     return props
 end
 
+--- Construct a focusable row with title, subtitle, icon and on_press.
+--- Set `radio = true|false` for one option of a one-of-N list with
+--- descriptions: the row then draws a radio mark instead of a chevron.
+--- @param props Row options; disabled prevents activation
+--- @return Node table
+--- @function list_item(props)
 function W.list_item(props)
     props = props or {}
     props.type = "list_item"
     return props
 end
 
+--- Read-only row drawn like list_item (title + subtitle/trailing) but
+--- skipped by focus navigation.
+--- @param props Row options (title, subtitle, trailing, icon)
+--- @return Node table
+--- @function info_row(props)
+function W.info_row(props)
+    props = props or {}
+    props.type = "info_row"
+    return props
+end
+
+--- Progress.
+--- @function progress(value, props)
 function W.progress(value, props)
     props = props or {}
     props.type = "progress"
@@ -1281,12 +1476,16 @@ function W.progress(value, props)
     return props
 end
 
+--- Status bar.
+--- @function status_bar(props)
 function W.status_bar(props)
     props = props or {}
     props.type = "status_bar"
     return props
 end
 
+--- Title bar.
+--- @function title_bar(title, props)
 function W.title_bar(title, props)
     props = props or {}
     props.type = "title_bar"
@@ -1294,18 +1493,24 @@ function W.title_bar(title, props)
     return props
 end
 
+--- Spinner.
+--- @function spinner(props)
 function W.spinner(props)
     props = props or {}
     props.type = "spinner"
     return props
 end
 
+--- Slider.
+--- @function slider(props)
 function W.slider(props)
     props = props or {}
     props.type = "slider"
     return props
 end
 
+--- Section label.
+--- @function section_label(text, props)
 function W.section_label(text, props)
     props = props or {}
     props.type = "section_label"
@@ -1313,6 +1518,109 @@ function W.section_label(text, props)
     return props
 end
 
+--- Body text inset from the screen edge like list rows. Wraps by default.
+--- Use it for explanations and status lines between rows, instead of a
+--- bare text node, which draws at x = 0 against the bezel.
+--- props: color (theme token, default TEXT), font (default ark12),
+--- wrap (default true), pad (vertical padding, default theme.SP.s // 2).
+--- @function paragraph(text, props)
+function W.paragraph(text, props)
+    props = props or {}
+    local v = props.pad or (theme.SP.s // 2)
+    local h = theme.SP.m
+    local t = {
+        type = "text", value = text or "",
+        wrap = props.wrap ~= false,
+        color = props.color or "TEXT",
+        font = props.font or "ark12",
+        style = props.style,
+        plain = true,
+    }
+    return { type = "padding", pad = { v, h, v, h }, children = { t } }
+end
+
+-- ---------------------------------------------------------------------------
+-- Settings building blocks. Settings screens are lists of sections, each a
+-- header followed by rows, help text and status lines. These constructors
+-- fix the insets and fonts so every settings screen lines up the same way:
+--   * row controls (toggle, slider, list_item, info_row) run full width so
+--     their focus box spans the screen like a menu row;
+--   * boxed fields (dropdown, text_input, button) sit inset by SP.m - 2 so
+--     their border does not touch the bezel;
+--   * help and status text start at SP.m, the x of the row labels.
+-- ---------------------------------------------------------------------------
+
+-- Node types that draw a bordered box and therefore get a side inset.
+local BOXED = { dropdown = true, text_input = true, button = true, tabs = true }
+
+--- Section header for a settings screen: a section_label (mono capitals
+--- in the accent, optional props.count) with SP.s extra space above, so
+--- it separates from the help text of the section before it.
+--- @function section(title, props)
+function W.section(title, props)
+    return { type = "padding", pad = { theme.SP.s, 0, 0, 0 },
+             children = { W.section_label(title, props) } }
+end
+
+--- Wrap one settings control. Row controls are returned unchanged (full
+--- width); boxed fields (dropdown, text_input, button, tabs) get a side
+--- inset of SP.m - 2 and SP.s above and below. props.gap adds extra
+--- space above the row (pixels).
+--- @param child Node table (toggle, slider, dropdown, list_item, ...)
+--- @return Node table
+--- @function setting_row(child, props)
+function W.setting_row(child, props)
+    props = props or {}
+    local top = props.gap or 0
+    if child and BOXED[child.type] then
+        local h = theme.SP.m - 2
+        local v = theme.SP.s
+        return { type = "padding", pad = { v + top, h, v, h }, children = { child } }
+    end
+    if top > 0 then
+        return { type = "padding", pad = { top, 0, 0, 0 }, children = { child } }
+    end
+    return child
+end
+
+--- Explanation under a setting: muted text, wrapped, inset like the row
+--- labels. Same face as the row labels so it scales with Large text.
+--- props: color (default TEXT_MUTED), font (default ark12).
+--- @function setting_help(text, props)
+function W.setting_help(text, props)
+    props = props or {}
+    local h = theme.SP.m
+    local t = {
+        type = "text", value = text or "",
+        wrap = true,
+        color = props.color or "TEXT_MUTED",
+        font = props.font or "ark12",
+        plain = true,
+    }
+    return { type = "padding", pad = { theme.SP.s // 2, h, theme.SP.s, h }, children = { t } }
+end
+
+--- A one-line or wrapped status message in a settings screen ("Connected",
+--- "Scanning...", an error). color is a theme token, default TEXT_MUTED;
+--- use ACCENT for success, AMBER for warnings, RED for errors.
+--- props: font (default ark12), wrap (default true).
+--- @function setting_status(text, color, props)
+function W.setting_status(text, color, props)
+    props = props or {}
+    local h = theme.SP.m
+    local v = theme.SP.s // 2
+    local t = {
+        type = "text", value = text or "",
+        wrap = props.wrap ~= false,
+        color = color or "TEXT_MUTED",
+        font = props.font or "ark12",
+        plain = true,
+    }
+    return { type = "padding", pad = { v, h, v, h }, children = { t } }
+end
+
+--- Tabs.
+--- @function tabs(items, props)
 function W.tabs(items, props)
     props = props or {}
     props.type = "tabs"
@@ -1321,6 +1629,8 @@ function W.tabs(items, props)
     return props
 end
 
+--- Counter.
+--- @function counter(value, props)
 function W.counter(value, props)
     props = props or {}
     props.type = "counter"
@@ -1328,6 +1638,8 @@ function W.counter(value, props)
     return props
 end
 
+--- Badge.
+--- @function badge(text, props)
 function W.badge(text, props)
     props = props or {}
     props.type = "badge"
@@ -1335,13 +1647,16 @@ function W.badge(text, props)
     return props
 end
 
+--- Empty state.
+--- @function empty_state(props)
 function W.empty_state(props)
     props = props or {}
     props.type = "empty_state"
     return props
 end
 
--- Key-hint bar: { { "enter", "open" }, { "back", "back" }, { "M", "menu" } }.
+--- Key-hint bar: { { "enter", "open" }, { "back", "back" }, { "Alt+M", "actions" } }.
+--- @function hint_bar(hints, props)
 function W.hint_bar(hints, props)
     props = props or {}
     props.type = "dl_hint_bar"
@@ -1349,6 +1664,8 @@ function W.hint_bar(hints, props)
     return props
 end
 
+--- Rich text.
+--- @function rich_text(runs, props)
 function W.rich_text(runs, props)
     props = props or {}
     props.type = "rich_text"

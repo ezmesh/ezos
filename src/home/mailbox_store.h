@@ -11,9 +11,13 @@
 //   6    4     id (first 4 bytes of SHA-256 over the MeshCore payload)
 //   10   4     stored at, unix seconds (0 = clock unset)
 //   14   255   raw MeshCore packet as received (header, path, payload)
-//   269  3     padding
+//   269  1     sender group (the DM's src_hash; 0 in files from older
+//              firmware, which only weakens the quota for those entries)
+//   270  2     padding
 //
-// When every slot is full the oldest entry is overwritten. The id is the
+// When every slot is full the oldest entry is overwritten. With a group
+// quota set, a sender group at its quota overwrites its own oldest entry
+// instead, so one source hash cannot push out everyone else's mail. The id is the
 // same on every home node that heard the packet, so peers can delete a
 // shared copy by id.
 #pragma once
@@ -33,6 +37,8 @@ public:
     virtual ~Backend() = default;
     virtual bool read(size_t off, uint8_t* buf, size_t n) = 0;
     virtual bool write(size_t off, const uint8_t* buf, size_t n) = 0;
+    // Commits buffered writes. Called once per store operation.
+    virtual bool sync() { return true; }
 };
 
 struct Entry {
@@ -40,17 +46,20 @@ struct Entry {
     uint32_t seq;
     uint32_t storedAt;
     uint16_t slot;
+    uint8_t group;
 };
 
 class Store {
 public:
     Store(Backend& backend, size_t slots) : _b(backend), _slots(slots) {}
+    // Most entries one sender group may hold (0 = no limit).
+    void setGroupQuota(size_t n) { _groupQuota = n; }
 
     // Rebuilds the in-RAM index by scanning every slot.
     bool load();
     // Stores a packet. Returns false for a duplicate id, an empty or
     // oversized packet, or a write failure.
-    bool put(uint32_t id, uint32_t storedAt, const uint8_t* raw, size_t len);
+    bool put(uint32_t id, uint32_t storedAt, const uint8_t* raw, size_t len, uint8_t group = 0);
     bool has(uint32_t id) const;
     bool remove(uint32_t id);
     // Reads the raw packet of `id`; returns its length or 0.
@@ -70,6 +79,7 @@ private:
     bool freeSlot(uint16_t slot);
     Backend& _b;
     size_t _slots;
+    size_t _groupQuota = 0;
     uint32_t _nextSeq = 1;
     std::vector<Entry> _index;
 };

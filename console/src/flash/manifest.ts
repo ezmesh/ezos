@@ -26,6 +26,16 @@ ed.hashes.sha512 = (msg: Uint8Array) => sha512(msg);
 const OTA_PUBKEY_HEX =
     "c26f48111f40e2c5e87829a0d4a925b6aff3555bb80eebb5f4c254db34f81457";
 
+// Vendored from src/store_pubkey.cpp:kStoreSigningPubkey, the package
+// store key (a separate keypair from the OTA key). It verifies each
+// channel's store index (STORE_INDEX_BASE/<channel>/index.json.sig) and
+// every store package's manifest.sig. Phase 4 of issue #206 (console
+// package install) consumes it; rotate it together with the firmware
+// copy, see CLAUDE.md -> "Packages".
+export const STORE_PUBKEY_HEX =
+    "36b05e452ce80ce8bea5f61c4e3ed0e495fe04ea2e91d6cf4f685a2b6a0ef61b";
+export const STORE_INDEX_BASE = "https://ezme.sh/packages";
+
 function hexToBytes(hex: string): Uint8Array {
     const out = new Uint8Array(hex.length / 2);
     for (let i = 0; i < out.length; i++) {
@@ -134,6 +144,15 @@ export async function fetchAndVerifyManifest(release: Release): Promise<Manifest
         throw new ManifestError(
             "manifest.json passed signature check but isn't valid JSON: " +
                 (err instanceof Error ? err.message : String(err)),
+        );
+    }
+    // The signature covers the manifest, not the release it was fetched
+    // from. A signed manifest copied onto a different release (an older
+    // channel, a tag of another name) must not be accepted as this one.
+    if (parsed.tag !== release.tag_name) {
+        throw new ManifestError(
+            `manifest.json is for ${String(parsed.tag)}, not ${release.tag_name}.`,
+            "The release assets don't belong together. Refusing to flash.",
         );
     }
     return parsed;

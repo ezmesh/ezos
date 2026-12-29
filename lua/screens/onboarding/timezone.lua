@@ -10,7 +10,7 @@ local tzs = require("util.timezones")
 
 local PATH = "screens.onboarding.timezone"
 
-local Timezone = { title = "Timezone" }
+local Timezone = { title = "Timezone", no_restore = true }
 
 function Timezone.initial_state()
     return { idx = tzs.current_index() }

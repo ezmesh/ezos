@@ -102,7 +102,7 @@ static int l_gps_get_location(lua_State* L) {
 // (atomic clock synchronized) and available even without a position fix. The 'valid'
 // field indicates if the time data is valid. The 'synced' field shows if the system
 // clock has been synchronized to GPS time via sync_time().
-// @return Table with hour, min, sec, year, month, day, valid, synced, or nil if not initialized
+// @return Table with hour, min, sec, year, month, day, valid, synced, age (ms since the time was last decoded, -1 if never), or nil if not initialized
 // @example
 // local t = ez.gps.get_time()
 // if t and t.valid then
@@ -143,6 +143,11 @@ static int l_gps_get_time(lua_State* L) {
 
     lua_pushboolean(L, gps.hasTimeSynced());
     lua_setfield(L, -2, "synced");
+    {
+        uint32_t tAge = GPS::instance().getTimeAge();
+        lua_pushinteger(L, tAge == UINT32_MAX ? -1 : (lua_Integer)tAge);
+        lua_setfield(L, -2, "age");
+    }
 
     return 1;
 }
@@ -152,7 +157,7 @@ static int l_gps_get_time(lua_State* L) {
 // @description Returns current speed and heading from GPS. Speed is in km/h and
 // course is compass heading in degrees (0-360, where 0=North, 90=East). These
 // values require movement to be accurate - when stationary, course may be unreliable.
-// @return Table with speed (km/h) and course (degrees), or nil if not initialized
+// @return Table with speed (km/h), course (degrees), and valid (both samples <= 5 s old), or nil if not initialized
 // @example
 // local mov = ez.gps.get_movement()
 // if mov then
@@ -175,6 +180,9 @@ static int l_gps_get_movement(lua_State* L) {
 
     lua_pushnumber(L, gps.getCourse());
     lua_setfield(L, -2, "course");  // degrees
+
+    lua_pushboolean(L, gps.movementValid());
+    lua_setfield(L, -2, "valid");
 
     return 1;
 }
@@ -336,6 +344,82 @@ static int l_gps_is_valid(lua_State* L) {
     return 1;
 }
 
+// @lua ez.gps.time_to_first_fix() -> integer
+// @brief Milliseconds from GPS init or the last power-up to the first valid position, 0 until then
+// @return Time to first fix in ms, or 0 without a fix since the receiver was last powered up
+// @end
+static int l_gps_ttff(lua_State* L) {
+    lua_pushinteger(L, GPS::instance().getTimeToFirstFix());
+    return 1;
+}
+
+// @lua ez.gps.dump_database() -> boolean
+// @brief Ask a u-blox M10 for its navigation database (UBX-MGA-DBD)
+// @description Starts the dump; poll database_state() until it is "done"
+// (or "failed"), then fetch the frames with take_database(). Writing them
+// back with restore_database() after a power cycle saves the receiver from
+// downloading ephemeris again (warm start instead of cold start).
+// @return true if the poll was sent
+// @end
+static int l_gps_dump_db(lua_State* L) {
+    lua_pushboolean(L, GPS::instance().startDatabaseDump());
+    return 1;
+}
+
+// @lua ez.gps.database_state() -> string
+// @brief State of the database dump: "idle", "running", "done" or "failed"
+// @return State string
+// @end
+static int l_gps_db_state(lua_State* L) {
+    static const char* names[] = {"idle", "running", "done", "failed"};
+    int s = GPS::instance().databaseDumpState();
+    lua_pushstring(L, names[(s >= 0 && s <= 3) ? s : 0]);
+    return 1;
+}
+
+// @lua ez.gps.take_database() -> string|nil
+// @brief Return the finished dump as raw UBX frames and reset to idle
+// @return Binary string, or nil when no finished dump is waiting
+// @end
+static int l_gps_take_db(lua_State* L) {
+    GPS& g = GPS::instance();
+    size_t n = g.databaseDumpSize();
+    if (g.databaseDumpState() != 2 || n == 0) { g.takeDatabaseDump(nullptr, 0); lua_pushnil(L); return 1; }
+    uint8_t* buf = (uint8_t*)ps_malloc(n);
+    if (!buf) { lua_pushnil(L); return 1; }
+    n = g.takeDatabaseDump(buf, n);
+    lua_pushlstring(L, (const char*)buf, n);
+    free(buf);
+    return 1;
+}
+
+// @lua ez.gps.restore_database(frames) -> boolean
+// @brief Send a saved MGA-DBD dump back to the receiver
+// @description Every frame is checked (class, id, length, checksum) before
+// anything is queued; the bytes go out in the background from update().
+// @param frames  Binary string from take_database()
+// @return true if the dump was valid and queued
+// @end
+static int l_gps_restore_db(lua_State* L) {
+    size_t n = 0;
+    const char* p = luaL_checklstring(L, 1, &n);
+    lua_pushboolean(L, GPS::instance().restoreDatabase((const uint8_t*)p, n));
+    return 1;
+}
+
+// @lua ez.gps.restore_result() -> table
+// @brief Frames the receiver accepted / rejected since the last restore_database()
+// @return { accepted = n, rejected = n, pending = bool } (pending while bytes are still queued)
+// @end
+static int l_gps_restore_result(lua_State* L) {
+    GPS& g = GPS::instance();
+    lua_newtable(L);
+    lua_pushinteger(L, g.restoreAccepted()); lua_setfield(L, -2, "accepted");
+    lua_pushinteger(L, g.restoreRejected()); lua_setfield(L, -2, "rejected");
+    lua_pushboolean(L, g.databaseRestoring()); lua_setfield(L, -2, "pending");
+    return 1;
+}
+
 // @lua ez.gps.send_command(body) -> boolean
 // @brief Send a proprietary NMEA command to the GPS module
 // @description Accepts the body of an NMEA sentence — everything between
@@ -404,13 +488,16 @@ static int l_gps_get_chip_info(lua_State* L) {
 }
 
 // @lua ez.gps.set_signal_enabled(key_id, enabled, [timeout_ms]) -> boolean
-// @brief Toggle a UBX CFG-SIGNAL-* key
-// @description Sends UBX-CFG-VALSET writing the L1-typed key to RAM, BBR
-// and Flash so the change persists across reboots. Blocks until UBX-ACK
+// @brief Write a one-byte UBX configuration key (L or U1) as 0 or 1
+// @description Sends UBX-CFG-VALSET writing the key to the RAM and BBR
+// layers (the ROM M10Q has no writable Flash). Blocks until UBX-ACK
 // arrives or timeout fires. Returns true on ACK, false on NAK / timeout.
-// Common key IDs (u-blox M10):
+// Works for any one-byte key; for U1 message-rate keys false means rate 0
+// (sentence off). Common key IDs (u-blox M10):
 //   0x1031001F GPS, 0x10310020 SBAS, 0x10310021 Galileo,
-//   0x10310022 BeiDou, 0x10310024 QZSS, 0x10310025 GLONASS
+//   0x10310022 BeiDou, 0x10310024 QZSS, 0x10310025 GLONASS,
+//   0x10230001 AssistNow Autonomous,
+//   0x209100CA NMEA GLL rate on UART1, 0x209100B1 NMEA VTG rate on UART1
 // @end
 static int l_gps_set_signal_enabled(lua_State* L) {
     lua_Integer keyId  = luaL_checkinteger(L, 1);
@@ -435,7 +522,46 @@ static int l_gps_get_signal_enabled(lua_State* L) {
     return 1;
 }
 
+// @lua ez.gps.set_power(on) -> boolean
+// @brief Power the GPS receiver up or down over the UART
+// @description Off sends UBX-RXM-PMREQ (indefinite software backup, wake on
+// UART RX); the receiver keeps its satellite data while the board is powered,
+// so the next power-up is a hot start. On wakes it with a burst of 0xFF bytes
+// and waits 100 ms. Any other UBX command also wakes it. App code should use
+// services.gps acquire()/release() instead of calling this directly.
+// @param on  true to power up, false to enter backup
+// @return false if the UART is not open or a database restore is still streaming
+// @example
+// ez.gps.set_power(false)
+// @end
+static int l_gps_set_power(lua_State* L) {
+    lua_pushboolean(L, GPS::instance().setPower(lua_toboolean(L, 1)));
+    return 1;
+}
+
+// @lua ez.gps.get_power() -> table
+// @brief Receiver power state
+// @return { on = boolean, since_ms = ms since the last power change, last_byte_ms = ms since the last UART byte or -1 }
+// @example
+// local p = ez.gps.get_power()
+// print(p.on, p.since_ms, p.last_byte_ms)
+// @end
+static int l_gps_get_power(lua_State* L) {
+    GPS& g = GPS::instance();
+    lua_createtable(L, 0, 3);
+    lua_pushboolean(L, g.isPoweredOn());
+    lua_setfield(L, -2, "on");
+    lua_pushinteger(L, (lua_Integer)(millis() - g.getPowerChangedMs()));
+    lua_setfield(L, -2, "since_ms");
+    uint32_t age = g.getLastByteAge();
+    lua_pushinteger(L, age == UINT32_MAX ? -1 : (lua_Integer)age);
+    lua_setfield(L, -2, "last_byte_ms");
+    return 1;
+}
+
 static const luaL_Reg gps_funcs[] = {
+    {"set_power",              l_gps_set_power},
+    {"get_power",              l_gps_get_power},
     {"init",                   l_gps_init},
     {"update",                 l_gps_update},
     {"get_location",           l_gps_get_location},
@@ -461,6 +587,12 @@ static const luaL_Reg gps_funcs[] = {
         lua_pushboolean(L, gps.getLastAckOk());  lua_setfield(L, -2, "ok");
         return 1;
     }},
+    {"time_to_first_fix", l_gps_ttff},
+    {"dump_database",     l_gps_dump_db},
+    {"database_state",    l_gps_db_state},
+    {"take_database",     l_gps_take_db},
+    {"restore_database",  l_gps_restore_db},
+    {"restore_result",    l_gps_restore_result},
     {nullptr, nullptr}
 };
 

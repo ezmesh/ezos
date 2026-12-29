@@ -17,7 +17,7 @@ local screen_mod = require("ezui.screen")
 local Accent = { title = "Accent" }
 
 local SW = 26          -- swatch size in pixels
-local HINTS = { { "lr", "choose" }, { "enter", "apply" }, { "back", "back" } }
+local HINTS = { { "lr", "choose" }, { "enter", "ok" }, { "back", "back" } }
 
 local function saved_color()
     return tonumber(ez.storage.get_pref("accent_color", 0)) or 0
@@ -91,6 +91,19 @@ if not node.handler("accent_swatches") then
             if n.on_apply then n.on_apply() end
             return "handled"
         end,
+        -- A tap picks and applies the swatch under the finger. Each
+        -- swatch owns a full-height column (a sixth of the strip, about
+        -- 50 x 45 px), well above the 26 px it draws.
+        on_touch_down = function(n, x, y) end,
+        on_touch_up = function(n, x, y, dx, dy)
+            if math.abs(dx or 0) > 12 or math.abs(dy or 0) > 12 then return end
+            local cnt = #theme.ACCENT_PRESETS
+            local w = n._aw or 320
+            local i = math.floor((x - (n._x or 0)) * cnt / w) + 1
+            if i < 1 or i > cnt then return end
+            if i ~= n.sel then n.on_move(i) end
+            if n.on_apply then n.on_apply() end
+        end,
     })
 end
 
@@ -160,7 +173,7 @@ function Accent:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Accent", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, {
-            ui.section_label("Presets"),
+            ui.section("Presets"),
             strip,
             ui.list_item({
                 title = "Custom colour",
@@ -185,7 +198,7 @@ function Accent:build(state)
                     })))
                 end,
             }),
-            ui.section_label("Preview"),
+            ui.section("Preview"),
             { type = "accent_preview" },
         })),
         { type = "dl_hint_bar", hints = HINTS },

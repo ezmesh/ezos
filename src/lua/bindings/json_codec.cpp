@@ -112,7 +112,14 @@ static void jsonToLua(lua_State* L, JsonVariantConst json) {
     } else if (json.is<bool>()) {
         lua_pushboolean(L, json.as<bool>());
     } else if (json.is<long long>()) {
-        lua_pushinteger(L, json.as<long long>());
+        // lua_Integer is 32-bit (LUA_32BITS). Values outside that range
+        // become floats: they lose precision instead of wrapping around.
+        long long v = json.as<long long>();
+        if (v >= (long long)LUA_MININTEGER && v <= (long long)LUA_MAXINTEGER) {
+            lua_pushinteger(L, (lua_Integer)v);
+        } else {
+            lua_pushnumber(L, (lua_Number)v);
+        }
     } else if (json.is<double>()) {
         lua_pushnumber(L, json.as<double>());
     } else if (json.is<const char*>()) {

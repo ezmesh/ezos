@@ -19,8 +19,9 @@ M.MAX          = 32                    -- total stashed entries
 M.MAX_PER_HASH = 8                     -- entries sharing one src_hash
 M.TTL_MS       = 48 * 3600 * 1000      -- 48 hours
 
--- Create an empty buffer. Entries are keyed by a monotonic id so callers
--- can remove individual entries while iterating a snapshot of ids.
+--- Create an empty buffer. Entries are keyed by a monotonic id so callers
+--- can remove individual entries while iterating a snapshot of ids.
+--- @function new()
 function M.new()
     return { entries = {}, next_id = 1, count = 0 }
 end
@@ -33,7 +34,8 @@ local function remove(buf, id)
 end
 M.remove = remove
 
--- Drop entries older than TTL_MS relative to now_ms.
+--- Drop entries older than TTL_MS relative to now_ms.
+--- @function prune(buf, now_ms)
 function M.prune(buf, now_ms)
     for id, p in pairs(buf.entries) do
         if (now_ms - p.received_at_ms) > M.TTL_MS then remove(buf, id) end
@@ -52,9 +54,10 @@ local function evict_oldest(buf, src_hash)
     if oldest_id then remove(buf, oldest_id) end
 end
 
--- Stash a ciphertext. Evicts the oldest entry for the same src_hash when
--- that hash is at MAX_PER_HASH (one noisy hash cannot flush everyone
--- else), then the oldest overall when the buffer is full. Returns the id.
+--- Stash a ciphertext. Evicts the oldest entry for the same src_hash when
+--- that hash is at MAX_PER_HASH (one noisy hash cannot flush everyone
+--- else), then the oldest overall when the buffer is full. Returns the id.
+--- @function stash(buf, src_hash, ciphertext, rssi, snr, now_ms)
 function M.stash(buf, src_hash, ciphertext, rssi, snr, now_ms)
     M.prune(buf, now_ms)
     local same = 0
@@ -77,9 +80,10 @@ function M.stash(buf, src_hash, ciphertext, rssi, snr, now_ms)
     return id
 end
 
--- Ids of live entries whose src_hash matches and that have not yet been
--- tried against pub_key_hex. Marks them as tried, so a later call with
--- the same pubkey returns nothing for them.
+--- Ids of live entries whose src_hash matches and that have not yet been
+--- tried against pub_key_hex. Marks them as tried, so a later call with
+--- the same pubkey returns nothing for them.
+--- @function claim_candidates(buf, src_hash, pub_key_hex, now_ms)
 function M.claim_candidates(buf, src_hash, pub_key_hex, now_ms)
     M.prune(buf, now_ms)
     local key = pub_key_hex:upper()
@@ -124,22 +128,21 @@ local function is_clean_utf8(s)
 end
 M.is_clean_utf8 = is_clean_utf8
 
--- Parse and validate a decrypted (MAC-verified) TXT_MSG inner plaintext
--- for retroactive delivery. Trailing AES zero padding is stripped first.
--- Returns timestamp, flags, text on success, or nil plus a reason.
+--- Parse and validate a decrypted (MAC-verified) TXT_MSG inner plaintext
+--- for retroactive delivery. Text ends at the first NUL (AES padding, or
+--- the "\0<attempt>" tail of stock retries with attempt >= 4).
+--- Returns timestamp, flags, text and the ACK hash input (header + text)
+--- on success, or nil plus a reason.
+--- @function parse_plaintext(plaintext)
 function M.parse_plaintext(plaintext)
     if type(plaintext) ~= "string" then return nil, "no plaintext" end
-    plaintext = plaintext:gsub("\0+$", "")
-    if #plaintext < 6 then return nil, "too short" end
-    local b1, b2, b3, b4 = plaintext:byte(1, 4)
-    local ts = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
-    local flags = plaintext:byte(5)
-    -- Upper 6 bits are MeshCore's txt_type; only plain text (0) is
-    -- delivered retroactively. Lower 2 bits are the retry counter.
-    if (flags >> 2) ~= 0 then return nil, "unsupported txt_type" end
-    local text = plaintext:sub(6)
-    if not is_clean_utf8(text) then return nil, "not text" end
-    return ts, flags, text, plaintext
+    local inner, err = require("services.dm_wire").parse_inner(plaintext)
+    if not inner then return nil, err end
+    -- Only plain text (txt_type 0) is delivered retroactively.
+    if inner.txt_type ~= 0 then return nil, "unsupported txt_type" end
+    if #inner.text == 0 then return nil, "too short" end
+    if not is_clean_utf8(inner.text) then return nil, "not text" end
+    return inner.timestamp, inner.flags, inner.text, inner.hashed
 end
 
 return M

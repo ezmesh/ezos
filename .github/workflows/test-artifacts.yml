@@ -12,7 +12,6 @@ on:
       - 'changelog/archive.json'
       - 'lua/docs/changelog.json'
       - 'CHANGELOG.md'
-      - 'platformio.ini'
   workflow_dispatch:
 
 # Only one publisher per channel at a time. cancel-in-progress is false so
@@ -64,7 +63,7 @@ jobs:
       # different dependency set.
       - name: Compute PlatformIO cache key
         id: pio_key
-        run: echo "hash=$(grep -v '^custom_version' platformio.ini | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        run: echo "hash=$( (grep -v '^custom_version' platformio.ini; cat sdkconfig.defaults sdkconfig.home dependencies.lock) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Cache PlatformIO
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -72,7 +71,8 @@ jobs:
           path: |
             ~/.platformio
             ~/.cache/pip
-          key: ${{ runner.os }}-pio-py3.11-${{ steps.pio_key.outputs.hash }}
+            managed_components
+          key: ${{ runner.os }}-pio-idf-py3.11-${{ steps.pio_key.outputs.hash }}
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -84,20 +84,21 @@ jobs:
       - name: Install PlatformIO and esptool
         run: |
           python -m pip install --upgrade pip
-          pip install platformio esptool
+          pip install platformio==6.2.0 esptool==5.7.0
 
       - name: Fetch PlatformIO dependencies
-        run: pio pkg install -e t-deck-plus
+        run: pio pkg install -e t-deck-plus -e heltec_v3_home
 
       - name: Regenerate embedded changelog and stamp synthetic version
         id: changelog
         run: |
           npm ci
-          # Anchor the test-channel version to the last main release
-          # BEFORE running xtr-changelog -- `release --execute` rewrites
-          # versions.json[0] with an unreleased entry we don't want to
-          # ship as the build's version.
-          MAIN_VERSION=$(node -e "console.log(require('./changelog/versions.json').versions[0].version)")
+          # Anchor the test-channel version to the last main release this
+          # branch contains, from the same script local builds use
+          # (issue #589). versions.json on test lags main's release
+          # commits, so it is not a usable source. Read BEFORE running
+          # xtr-changelog, which rewrites package.json (the fallback).
+          MAIN_VERSION=$(python scripts/ezos_version.py)
           SHORT_SHA="${GITHUB_SHA::7}"
           VERSION="${MAIN_VERSION}+test.${SHORT_SHA}"
 
@@ -135,19 +136,57 @@ jobs:
         id: build_stamp
         run: echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
+      # Heltec V3 home node (src/home/). Same version stamp as the T-Deck:
+      # build_version.py reads EZOS_VERSION because custom_version lives
+      # in the t-deck-plus env only. The node fetches home-firmware.bin
+      # through the home_* fields of the same signed manifest.
+      - name: Build home node firmware
+        env:
+          EZOS_BUILD_SHA: ${{ github.sha }}
+          EZOS_BUILD_AT:  ${{ steps.build_stamp.outputs.built_at }}
+          EZOS_VERSION:   ${{ steps.changelog.outputs.version }}
+        # Built before the T-Deck and copied out at once: when this ran
+        # second, its `pio run` removed .pio/build/t-deck-plus (PlatformIO
+        # cleans all build dirs when the project checksum changes between
+        # runs), so neither image may rely on the other's build dir.
+        run: |
+          pio run -e heltec_v3_home
+          mkdir -p artifacts
+          cp .pio/build/heltec_v3_home/firmware.bin artifacts/home-firmware.bin
+
       - name: Build firmware
         env:
           EZOS_BUILD_SHA: ${{ github.sha }}
           EZOS_BUILD_AT:  ${{ steps.build_stamp.outputs.built_at }}
-        run: pio run -e t-deck-plus
+        # Copy the T-Deck images out right away: the heltec_v3_home build
+        # below clears .pio/build/t-deck-plus (main-artifacts.yml builds
+        # the home node first for the same reason).
+        run: |
+          pio run -e t-deck-plus
+          mkdir -p artifacts
+          cp .pio/build/t-deck-plus/firmware.bin    artifacts/firmware.bin
+          cp .pio/build/t-deck-plus/bootloader.bin  artifacts/bootloader.bin
+          cp .pio/build/t-deck-plus/partitions.bin  artifacts/partitions.bin
+
+      # Size baseline + history. flash-usage.md becomes the baseline that
+      # pr-build.yml compares PRs against, and size-row.csv is appended to
+      # size-history.csv; the publish job uploads both to the rolling-test
+      # release. Neither is committed: a committed report made every merge
+      # into test conflict with every open PR.
+      - name: Size report and history row
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download rolling-test -p flash-usage.md -O "$RUNNER_TEMP/size_base.md" 2>/dev/null || : > "$RUNNER_TEMP/size_base.md"
+          python tools/size/size_report.py --env t-deck-plus \
+            --baseline "$RUNNER_TEMP/size_base.md" --label "test ${GITHUB_SHA::7}" \
+            --out artifacts/flash-usage.md --history artifacts/size-row.csv
+          cat artifacts/flash-usage.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stage release artifacts
         run: |
           mkdir -p artifacts
           cp changelog/versions.json artifacts/versions.json
-          cp .pio/build/t-deck-plus/firmware.bin    artifacts/firmware.bin
-          cp .pio/build/t-deck-plus/bootloader.bin  artifacts/bootloader.bin
-          cp .pio/build/t-deck-plus/partitions.bin  artifacts/partitions.bin
           esptool.py --chip esp32s3 merge_bin \
             -o artifacts/firmware-full.bin \
             --flash_mode dio \
@@ -156,6 +195,16 @@ jobs:
             0x0000  artifacts/bootloader.bin \
             0x8000  artifacts/partitions.bin \
             0x10000 artifacts/firmware.bin
+          # Devices download this zlib-compressed copy and inflate it
+          # while writing (ez.ota.apply_full_url).
+          python tools/ota/compress_image.py artifacts/firmware-full.bin artifacts/firmware-full.bin.zz
+          # Optional apps (packages/<id>/) ship as release assets so users
+          # can sideload them from SD (issue #389). Built unsigned here;
+          # the publish job signs them with the store key (#206).
+          for d in packages/*/; do
+            id=$(basename "$d")
+            python tools/pkg/build_pkg.py build "$d" -o "artifacts/${id}.ezpkg" >/dev/null
+          done
 
       - name: Build unsigned manifest
         env:
@@ -167,7 +216,7 @@ jobs:
           # Signed in the `publish` job, which also re-checks every field
           # against the binaries (tools/ota/verify_release.py).
           python - <<'EOF'
-          import hashlib, json, os
+          import glob, hashlib, json, os
           def digest(p):
               with open(p, 'rb') as f:
                   return hashlib.sha256(f.read()).hexdigest()
@@ -186,6 +235,23 @@ jobs:
               'full_size': os.path.getsize('artifacts/firmware-full.bin'),
               'full_sha256': digest('artifacts/firmware-full.bin'),
               'full_bin_url': f'{base}/firmware-full.bin',
+              'full_z_size': os.path.getsize('artifacts/firmware-full.bin.zz'),
+              'full_z_sha256': digest('artifacts/firmware-full.bin.zz'),
+              'full_z_url': f'{base}/firmware-full.bin.zz',
+              # Heltec V3 home node app image (src/home/home_ota.cpp).
+              'home_size': os.path.getsize('artifacts/home-firmware.bin'),
+              'home_sha256': digest('artifacts/home-firmware.bin'),
+              'home_bin_url': f'{base}/home-firmware.bin',
+              # Changelog shown on-device as "What's new"; the device
+              # checks it against this hash before rendering it.
+              'versions_size': os.path.getsize('artifacts/versions.json'),
+              'versions_sha256': digest('artifacts/versions.json'),
+              # Optional app packages, so an install can be checked
+              # against a signed hash until packages are signed.
+              'packages': {
+                  os.path.basename(p)[:-len('.ezpkg')]: digest(p)
+                  for p in sorted(glob.glob('artifacts/*.ezpkg'))
+              },
           }
           with open('artifacts/manifest.json', 'w') as f:
               json.dump(m, f, sort_keys=True, separators=(',', ':'))
@@ -201,6 +267,9 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    # Signing keys and the release push key live in the 'release'
+    # environment, which only main and test may deploy to.
+    environment: release
     permissions:
       contents: write
     env:
@@ -231,13 +300,37 @@ jobs:
           python-version: '3.11'
 
       - name: Install PyNaCl
-        run: python -m pip install 'pynacl==1.5.0'
+        run: python -m pip install --require-hashes -r tools/ota/requirements-publish.txt
 
       - name: Download build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: unsigned-test-${{ github.sha }}
           path: artifacts
+
+      # Store packages (issue #206): sign every built .ezpkg and the
+      # test-channel index with the store key, a separate keypair from
+      # the OTA key. Runs before the OTA manifest is signed because the
+      # signed archives replace the unsigned <id>.ezpkg sideload assets
+      # and --manifest rewrites their digests in manifest.json. The
+      # verified files are attached to rolling-test; docs.yml copies them
+      # to GitHub Pages (https://ezme.sh/packages/test/).
+      - name: Sign packages and build the store index
+        env:
+          STORE_SIGNING_PRIVKEY: ${{ secrets.STORE_SIGNING_PRIVKEY }}
+          CHANNEL: test
+        run: |
+          set -euo pipefail
+          if [ -z "${STORE_SIGNING_PRIVKEY:-}" ]; then
+            echo "::error::STORE_SIGNING_PRIVKEY secret is not set. Refusing to publish unsigned store packages." >&2
+            exit 1
+          fi
+          python tools/pkg/store.py publish --channel "$CHANNEL" \
+            --base-url "https://ezme.sh/packages/$CHANNEL" --out artifacts/store \
+            --revoked packages/revoked.json --replace-inputs \
+            --manifest artifacts/manifest.json artifacts/*.ezpkg
+          python tools/pkg/verify_store.py artifacts/store --channel "$CHANNEL" \
+            --base-url "https://ezme.sh/packages/$CHANNEL"
 
       - name: Sign and validate manifest
         env:
@@ -288,7 +381,11 @@ jobs:
 
           - firmware.bin -- application image (use this for OTA)
           - firmware-full.bin -- bootloader + partitions + app for fresh flashing
+          - firmware-full.bin.zz -- the same image zlib-compressed, for on-device updates
+          - home-firmware.bin -- Heltec V3 home node application image (OTA)
           - manifest.json + manifest.json.sig -- consumed by the on-device firmware-update screen
+          - <id>.ezpkg -- optional apps (Wasteland, Starshot), signed by the store key; copy to /sd/pkg/inbox/ and install from Settings -> Apps
+          - store-index.json(.sig), <id>-<hash>.ezpkg -- the test App Store channel, copied to https://ezme.sh/packages/test/ by docs.yml
           EOF
 
           # Move the tag to the current commit (force-update both ref + tag).
@@ -301,9 +398,38 @@ jobs:
           # device reading a half-updated release sees either the old
           # manifest or a new manifest whose SHA-256 rejects a stale
           # binary -- never an accepted mismatch.
+          # Append this build's row to the size history (header kept
+          # from the existing file; a missing asset starts a new one).
+          if [ -f artifacts/size-row.csv ]; then
+            if gh release download "$TAG" -p size-history.csv -D "$RUNNER_TEMP/hist" 2>/dev/null; then
+              cp "$RUNNER_TEMP/hist/size-history.csv" artifacts/size-history.csv
+              tail -n 1 artifacts/size-row.csv >> artifacts/size-history.csv
+            else
+              cp artifacts/size-row.csv artifacts/size-history.csv
+            fi
+          fi
+
+          STORE_DIR="$RUNNER_TEMP/store-assets"
+          mkdir -p "$STORE_DIR"
+          cp artifacts/store/*.ezpkg "$STORE_DIR/"
+          cp artifacts/store/index.json "$STORE_DIR/store-index.json"
+          cp artifacts/store/index.json.sig "$STORE_DIR/store-index.json.sig"
+          STORE_ASSETS=("$STORE_DIR"/*.ezpkg "$STORE_DIR/store-index.json" "$STORE_DIR/store-index.json.sig")
+
           if gh release view "$TAG" >/dev/null 2>&1; then
+            [ -f artifacts/size-history.csv ] && gh release upload "$TAG" --clobber artifacts/size-history.csv
+            [ -f artifacts/flash-usage.md ] && gh release upload "$TAG" --clobber artifacts/flash-usage.md
             gh release upload "$TAG" --clobber \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/versions.json
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json artifacts/*.ezpkg
+            # Store files: content-addressed archives first, then the
+            # signed index (renamed store-index.json so it can not be
+            # mistaken for the OTA manifest), then drop archives the new
+            # index no longer names.
+            gh release upload "$TAG" --clobber "${STORE_ASSETS[@]}"
+            gh release view "$TAG" --json assets -q '.assets[].name' \
+              | { grep -E '^[a-z0-9_]+-[0-9a-f]{12}\.ezpkg$' || true; } | while read -r a; do
+                  [ -f "artifacts/store/$a" ] || gh release delete-asset "$TAG" "$a" -y
+                done
             gh release upload "$TAG" --clobber \
               artifacts/manifest.json artifacts/manifest.json.sig
             gh release edit "$TAG" \
@@ -312,7 +438,8 @@ jobs:
               --prerelease
           else
             gh release create "$TAG" \
-              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/versions.json \
+              artifacts/firmware.bin artifacts/firmware-full.bin artifacts/firmware-full.bin.zz artifacts/home-firmware.bin artifacts/versions.json artifacts/*.ezpkg \
+              "${STORE_ASSETS[@]}" \
               artifacts/manifest.json artifacts/manifest.json.sig \
               --title "Rolling test (${SHORT_SHA})" \
               --notes-file "$NOTES_FILE" \

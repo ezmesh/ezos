@@ -1,8 +1,11 @@
 #include "async.h"
+#include "lua_protect.h"
 #include "embedded_scripts.h"
 #include "../config.h"
 #include "../util/rle.h"
 #include "../util/log.h"
+#include "../loop_pacer.h"
+#include <esp_task_wdt.h>
 #include "../hardware/sd_manager.h"
 #include <Arduino.h>
 #include <SD.h>
@@ -33,6 +36,24 @@ static fs::FS* getFS(const char* path, const char** adjustedPath) {
     // Legacy paths without mount prefix go to LittleFS
     *adjustedPath = path;
     return &LittleFS;
+}
+
+// Path rules shared with ez.storage (storage_bindings.cpp): no embedded
+// NUL, no ".." component (either separator), and short enough to fit the
+// request without truncation (a cut path names a different file).
+// Returns nullptr for a path that breaks a rule.
+constexpr size_t kAsyncMaxPath = 128;  // AsyncIO::MAX_PATH (private)
+static const char* checkAsyncPath(lua_State* L, int arg) {
+    size_t len = 0;
+    const char* path = luaL_checklstring(L, arg, &len);
+    if (len == 0 || len >= kAsyncMaxPath || memchr(path, '\0', len)) return nullptr;
+    for (const char* start = path; *start;) {
+        const char* end = start;
+        while (*end && *end != '/' && *end != '\\') ++end;
+        if (end - start == 2 && start[0] == '.' && start[1] == '.') return nullptr;
+        start = *end ? end + 1 : end;
+    }
+    return path;
 }
 
 AsyncIO& AsyncIO::instance() {
@@ -268,6 +289,27 @@ void AsyncIO::workerTask(void* param) {
                                    // the worker. Skipping the per-Lua-call
                                    // xQueueSend sites avoids missing the
                                    // ones spread across storage_bindings.
+
+            // A job can compute for seconds without blocking: a TLS
+            // handshake with a P-384 certificate chain takes about 2 s at
+            // 240 MHz and over 6 s at 80 MHz. This task outranks the idle
+            // task of its core, which the task watchdog expects to run
+            // every 5 s, so such a job used to reset the device whenever
+            // the clock was low (panel off, or an idle Desktop). For the
+            // length of a job the idle task is taken off the watchdog,
+            // and the full clock is requested to get it done sooner.
+            struct JobScope {
+                TaskHandle_t idle = xTaskGetIdleTaskHandleForCore(xPortGetCoreID());
+                bool unwatched = false;
+                JobScope() {
+                    loop_pacer::holdFast(true);
+                    unwatched = idle && esp_task_wdt_delete(idle) == ESP_OK;
+                }
+                ~JobScope() {
+                    if (unwatched) esp_task_wdt_add(idle);
+                    loop_pacer::holdFast(false);
+                }
+            } jobScope;
 
             Result result;
             result.type = req.type;
@@ -603,10 +645,62 @@ void AsyncIO::update() {
     processResults();
 }
 
+// Pushes the Lua value for a finished request onto L. Called through
+// lua_protect::call() so an allocation failure is caught.
+void AsyncIO::pushResult(lua_State* L, void* ud) {
+    const AsyncIO::Result& result = *static_cast<const AsyncIO::Result*>(ud);
+    switch (result.type) {
+        case AsyncIO::OpType::READ:
+        case AsyncIO::OpType::READ_BYTES:
+        case AsyncIO::OpType::RLE_READ:
+        case AsyncIO::OpType::RLE_READ_RGB565:
+        case AsyncIO::OpType::AES_ENCRYPT:
+        case AsyncIO::OpType::AES_DECRYPT:
+        case AsyncIO::OpType::HMAC_SHA256:
+        case AsyncIO::OpType::X25519_SHARED_SECRET:
+            if (result.success && result.data) {
+                lua_pushlstring(L, (const char*)result.data, result.len);
+            } else {
+                lua_pushnil(L);
+            }
+            break;
+
+        case AsyncIO::OpType::WRITE:
+        case AsyncIO::OpType::WRITE_BYTES:
+        case AsyncIO::OpType::APPEND:
+        case AsyncIO::OpType::EXISTS:
+        case AsyncIO::OpType::JSON_WRITE:
+            lua_pushboolean(L, result.success);
+            break;
+
+        case AsyncIO::OpType::JSON_READ:
+            // processResults() checked the text parses; hand Lua the raw
+            // string (callers decode it with json_decode).
+            if (result.success && result.jsonString) {
+                lua_pushstring(L, result.jsonString);
+            } else {
+                lua_pushnil(L);
+            }
+            break;
+
+        default:
+            lua_pushnil(L);
+            break;
+    }
+}
+
 void AsyncIO::processResults() {
     Result result;
 
     while (xQueueReceive(_resultQueue, &result, 0) == pdTRUE) {
+        loop_pacer::noteWork();
+        // A crypto result continues a message exchange in Lua (decrypt,
+        // verify, acknowledge): run that at the full clock.
+        if (result.type == OpType::AES_ENCRYPT || result.type == OpType::AES_DECRYPT
+                || result.type == OpType::HMAC_SHA256
+                || result.type == OpType::X25519_SHARED_SECRET) {
+            loop_pacer::boost();
+        }
         if (result.coroRef == LUA_NOREF) {
             if (result.data) free(result.data);
             if (result.jsonString) free(result.jsonString);
@@ -619,59 +713,38 @@ void AsyncIO::processResults() {
         lua_pop(_mainState, 1);
 
         if (co) {
-            // Push result based on operation type
-            switch (result.type) {
-                case OpType::READ:
-                case OpType::READ_BYTES:
-                case OpType::RLE_READ:
-                case OpType::RLE_READ_RGB565:
-                case OpType::AES_ENCRYPT:
-                case OpType::AES_DECRYPT:
-                case OpType::HMAC_SHA256:
-                case OpType::X25519_SHARED_SECRET:
-                    if (result.success && result.data) {
-                        lua_pushlstring(co, (const char*)result.data, result.len);
-                    } else {
-                        lua_pushnil(co);
-                    }
-                    break;
-
-                case OpType::WRITE:
-                case OpType::WRITE_BYTES:
-                case OpType::APPEND:
-                case OpType::EXISTS:
-                case OpType::JSON_WRITE:
-                    lua_pushboolean(co, result.success);
-                    break;
-
-                case OpType::HTTP_FETCH:
-                    // Should never land here -- the worker sets
-                    // coroRef = LUA_NOREF before sending so this op
-                    // gets dropped at the top of the loop. Defensive:
-                    // do nothing if it slips through.
-                    continue;
-
-                case OpType::JSON_READ:
-                    if (result.success && result.jsonString) {
-                        // Parse JSON string to Lua table
-                        JsonDocument doc;
-                        DeserializationError err = deserializeJson(doc, result.jsonString);
-                        if (err) {
-                            lua_pushnil(co);
-                        } else {
-                            // Convert JSON to Lua (recursive helper needed)
-                            // For simplicity, push raw string - Lua can use json_decode
-                            lua_pushstring(co, result.jsonString);
-                        }
-                    } else {
-                        lua_pushnil(co);
-                    }
-                    break;
+            if (result.type == OpType::HTTP_FETCH) {
+                // Should never land here -- the worker sets coroRef =
+                // LUA_NOREF before sending so this op gets dropped at the
+                // top of the loop. Defensive: do nothing if it slips through.
+                continue;
+            }
+            // Build the value on the main state under lua_pcall: a large
+            // read result can fail to allocate, and an unprotected
+            // allocation error here has no handler and aborts the firmware.
+            // On failure the waiting coroutine gets nil, "out of memory".
+            if (result.type == OpType::JSON_READ && result.success && result.jsonString) {
+                JsonDocument doc;
+                if (deserializeJson(doc, result.jsonString)) result.success = false;
+            }
+            int nargs = 0;
+            if (lua_protect::call(_mainState, pushResult, &result, 1) == LUA_OK) {
+                if (lua_protect::moveTo(_mainState, co, 1)) {
+                    nargs = 1;
+                } else {
+                    lua_pop(_mainState, 1);
+                    nargs = lua_protect::pushOutOfMemory(_mainState, co);
+                }
+            } else {
+                LOG("AsyncIO", "Result (%u bytes) not delivered: %s",
+                    (unsigned)result.len, lua_tostring(_mainState, -1));
+                lua_pop(_mainState, 1);
+                nargs = lua_protect::pushOutOfMemory(_mainState, co);
             }
 
             // Lua 5.4 lua_resume requires nresults output parameter
             int nresults = 0;
-            int status = lua_resume(co, _mainState, 1, &nresults);
+            int status = lua_resume(co, _mainState, nargs, &nresults);
             if (status != LUA_OK && status != LUA_YIELD) {
                 const char* errMsg = lua_tostring(co, -1);
                 LOG("AsyncIO", "Coroutine error: %s", errMsg);
@@ -703,17 +776,26 @@ void AsyncIO::processResults() {
 // Lua Bindings
 // =============================================================================
 
+// Every async_* entry point queues a request and yields; the worker's
+// result later resumes the coroutine it stored. From a non-yieldable
+// context (a timer or bus callback on the main state) the yield fails
+// after the request is queued, and processResults() would then resume
+// the main state. Refuse up front with an error that names the cause.
+static int asyncNotYieldable(lua_State* L) {
+    return luaL_error(L, "async I/O must be called from a coroutine (use spawn)");
+}
+
 // async_read(path) - yields coroutine, resumes with data or nil
 // Path prefixes: $ (system/embedded), /sd/, /fs/, /img/
 int AsyncIO::l_async_read(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
 
     // Handle $ prefix: embedded system scripts (synchronous, instant)
     if (path[0] == '$') {
-        size_t embeddedSize = 0;
-        const char* embedded = embedded_lua::get_script(path, &embeddedSize);
-        if (embedded != nullptr) {
-            lua_pushlstring(L, embedded, embeddedSize);
+        embedded_lua::EmbeddedScript embedded(path);
+        if (embedded) {
+            lua_pushlstring(L, embedded.data, embedded.size);
         } else {
             lua_pushnil(L);
         }
@@ -723,10 +805,9 @@ int AsyncIO::l_async_read(lua_State* L) {
     // Handle /img/ (embedded) - returns synchronously
     if (strncmp(path, "/img/", 5) == 0) {
         const char* embeddedPath = path + 4;  // Strip "/img"
-        size_t embeddedSize = 0;
-        const char* embedded = embedded_lua::get_script(embeddedPath, &embeddedSize);
-        if (embedded != nullptr) {
-            lua_pushlstring(L, embedded, embeddedSize);
+        embedded_lua::EmbeddedScript embedded(embeddedPath);
+        if (embedded) {
+            lua_pushlstring(L, embedded.data, embedded.size);
             return 1;
         }
         lua_pushnil(L);
@@ -735,6 +816,7 @@ int AsyncIO::l_async_read(lua_State* L) {
 
     // Handle /sd/ or /fs/ - async read
     if (strncmp(path, "/sd/", 4) == 0 || strncmp(path, "/fs/", 4) == 0) {
+        if (!lua_isyieldable(L)) return asyncNotYieldable(L);
         lua_pushthread(L);
         int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -843,10 +925,9 @@ int AsyncIO::l_async_read(lua_State* L) {
         }
 
         // 3. Fall back to embedded scripts
-        size_t embeddedSize = 0;
-        const char* embedded = embedded_lua::get_script(path, &embeddedSize);
-        if (embedded != nullptr) {
-            lua_pushlstring(L, embedded, embeddedSize);
+        embedded_lua::EmbeddedScript embedded(path);
+        if (embedded) {
+            lua_pushlstring(L, embedded.data, embedded.size);
             return 1;
         }
 
@@ -855,6 +936,7 @@ int AsyncIO::l_async_read(lua_State* L) {
     }
 
     // Unknown path format - try async I/O directly
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -873,7 +955,8 @@ int AsyncIO::l_async_read(lua_State* L) {
 
 // async_read_bytes(path, offset, len) - yields coroutine, resumes with data or nil
 int AsyncIO::l_async_read_bytes(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
     lua_Integer offset = luaL_checkinteger(L, 2);
     lua_Integer len = luaL_checkinteger(L, 3);
 
@@ -882,6 +965,7 @@ int AsyncIO::l_async_read_bytes(lua_State* L) {
         return 1;
     }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -902,10 +986,12 @@ int AsyncIO::l_async_read_bytes(lua_State* L) {
 
 // async_write(path, data) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_write(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
     size_t dataLen;
     const char* data = luaL_checklstring(L, 2, &dataLen);
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -934,7 +1020,8 @@ int AsyncIO::l_async_write(lua_State* L) {
 
 // async_write_bytes(path, offset, data) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_write_bytes(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
     lua_Integer offset = luaL_checkinteger(L, 2);
     size_t dataLen;
     const char* data = luaL_checklstring(L, 3, &dataLen);
@@ -944,6 +1031,7 @@ int AsyncIO::l_async_write_bytes(lua_State* L) {
         return 1;
     }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -973,10 +1061,12 @@ int AsyncIO::l_async_write_bytes(lua_State* L) {
 
 // async_append(path, data) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_append(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
     size_t dataLen;
     const char* data = luaL_checklstring(L, 2, &dataLen);
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1005,8 +1095,10 @@ int AsyncIO::l_async_append(lua_State* L) {
 
 // async_exists(path) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_exists(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1025,8 +1117,10 @@ int AsyncIO::l_async_exists(lua_State* L) {
 
 // async_json_read(path) - yields coroutine, resumes with JSON string or nil
 int AsyncIO::l_async_json_read(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1045,10 +1139,12 @@ int AsyncIO::l_async_json_read(lua_State* L) {
 
 // async_json_write(path, json_string) - yields coroutine, resumes with true/false
 int AsyncIO::l_async_json_write(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushboolean(L, 0); return 1; }
     size_t jsonLen;
     const char* jsonStr = luaL_checklstring(L, 2, &jsonLen);
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1077,7 +1173,8 @@ int AsyncIO::l_async_json_write(lua_State* L) {
 
 // async_rle_read(path, offset, len) - yields coroutine, resumes with decompressed data or nil
 int AsyncIO::l_async_rle_read(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
     lua_Integer offset = luaL_checkinteger(L, 2);
     lua_Integer len = luaL_checkinteger(L, 3);
 
@@ -1086,6 +1183,7 @@ int AsyncIO::l_async_rle_read(lua_State* L) {
         return 1;
     }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1108,7 +1206,8 @@ int AsyncIO::l_async_rle_read(lua_State* L) {
 // Combines RLE decompression and 3-bit to RGB565 conversion in one async operation
 // Returns 128KB of RGB565 data ready for draw_bitmap
 int AsyncIO::l_async_rle_read_rgb565(lua_State* L) {
-    const char* path = luaL_checkstring(L, 1);
+    const char* path = checkAsyncPath(L, 1);
+    if (!path) { lua_pushnil(L); return 1; }
     lua_Integer offset = luaL_checkinteger(L, 2);
     lua_Integer len = luaL_checkinteger(L, 3);
     luaL_checktype(L, 4, LUA_TTABLE);
@@ -1118,6 +1217,7 @@ int AsyncIO::l_async_rle_read_rgb565(lua_State* L) {
         return 1;
     }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1155,6 +1255,7 @@ int AsyncIO::l_async_aes_encrypt(lua_State* L) {
         return 2;
     }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1200,6 +1301,7 @@ int AsyncIO::l_async_aes_decrypt(lua_State* L) {
         return 2;
     }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1242,6 +1344,7 @@ int AsyncIO::l_async_x25519_shared_secret(lua_State* L) {
         return 2;
     }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1279,6 +1382,7 @@ int AsyncIO::l_async_hmac_sha256(lua_State* L) {
         return 2;
     }
 
+    if (!lua_isyieldable(L)) return asyncNotYieldable(L);
     lua_pushthread(L);
     int coroRef = luaL_ref(L, LUA_REGISTRYINDEX);
 

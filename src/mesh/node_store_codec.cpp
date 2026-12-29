@@ -1,5 +1,6 @@
 #include "node_store.h"
 #include "node_info.h"
+#include "../util/emoji_text.h"
 #include <Arduino.h>
 #include <algorithm>
 #include <cstring>
@@ -71,7 +72,7 @@ std::vector<uint8_t> NodeStore::serialize(const std::vector<NodeInfo>& nodes,
     //   [lat:4][lon:4 if hasLocation, else absent]
     //   [name:nameLen]
     //
-    // flags bit 0 = hasPublicKey, bit 1 = hasLocation. Variable-size
+    // flags bit 0 = hasPublicKey, bit 1 = hasLocation, bit 2 = sigValid. Variable-size
     // sections keyed off flags keep the per-node footprint small for
     // the common case (NVS-friendly).
 
@@ -86,6 +87,10 @@ std::vector<uint8_t> NodeStore::serialize(const std::vector<NodeInfo>& nodes,
     for (size_t i = 0; i < nodes.size(); ++i) idx.push_back(i);
     std::sort(idx.begin(), idx.end(),
               [&](size_t a, size_t b) {
+                  // Signature-verified entries are kept ahead of unsigned
+                  // ones, so a burst of unsigned ADVERTs cannot push known
+                  // peers out of the saved set.
+                  if (nodes[a].sigValid != nodes[b].sigValid) return nodes[a].sigValid;
                   return nodes[a].lastSeen > nodes[b].lastSeen;
               });
     if (idx.size() > cap) idx.resize(cap);
@@ -105,6 +110,9 @@ std::vector<uint8_t> NodeStore::serialize(const std::vector<NodeInfo>& nodes,
         uint8_t flags = 0;
         if (n.hasPublicKey) flags |= 0x01;
         if (n.hasLocation)  flags |= 0x02;
+        // Bit 2: the entry's identity came from a signed ADVERT. Older
+        // firmware ignores the bit; the record layout is unchanged.
+        if (n.sigValid && n.hasPublicKey) flags |= 0x04;
 
         uint8_t nameLen = static_cast<uint8_t>(strnlen(n.name, MAX_NODE_NAME));
 
@@ -118,8 +126,8 @@ std::vector<uint8_t> NodeStore::serialize(const std::vector<NodeInfo>& nodes,
         // the next boot with a synced clock the 7-day aging check
         // could evict a freshly-heard node whose peer happened to
         // stamp an old ADVERT.
-        uint32_t lastSeenUnix = 0;
-        if (nowUnix > 0) {
+        uint32_t lastSeenUnix = n.restoredSeenUnix;
+        if (lastSeenUnix == 0 && nowUnix > 0) {
             uint32_t ageMs = millis() - n.lastSeen;
             uint32_t ageSec = ageMs / 1000;
             lastSeenUnix = (nowUnix > ageSec) ? (nowUnix - ageSec) : 0;
@@ -167,7 +175,14 @@ bool NodeStore::deserialize(const uint8_t* data, size_t len,
     uint32_t nowMs = millis();
 
     outNodes.clear();
-    outNodes.reserve(count);
+    // The header count comes from storage and may be corrupt. Each record
+    // is at least 12 bytes, so never reserve more than the blob can hold,
+    // nor more than the largest store we ever write.
+    size_t maxByLen = static_cast<size_t>(end - p) / 12;
+    size_t want = count;
+    if (want > maxByLen) want = maxByLen;
+    if (want > kSdMaxNodes) want = kSdMaxNodes;
+    outNodes.reserve(want);
 
     for (uint16_t i = 0; i < count; ++i) {
         if (end - p < 12) return false;
@@ -187,6 +202,7 @@ bool NodeStore::deserialize(const uint8_t* data, size_t len,
         node.advertTimestamp = advertTimestamp;
         node.hasPublicKey = (flags & 0x01) != 0;
         node.hasLocation  = (flags & 0x02) != 0;
+        node.sigValid     = node.hasPublicKey && (flags & 0x04) != 0;
         // Routing metrics describe the last packet, not the node;
         // explicitly zero them so callers don't see stale numbers
         // from before the reboot. The next ADVERT will refill them.
@@ -215,17 +231,24 @@ bool NodeStore::deserialize(const uint8_t* data, size_t len,
         if (copy > MAX_NODE_NAME) copy = MAX_NODE_NAME;
         if (copy > 0) std::memcpy(node.name, p, copy);
         node.name[copy] = '\0';
-        // Names originate in peer-sent ADVERTs and may contain bytes
-        // outside printable ASCII. The on-device bitmap fonts only
-        // render 0x20..0x7E; anything else shows up as a `[]` glyph
-        // box on the Map screen / node browser. Replace at the
-        // deserialise boundary so a hand-edited blob or an older-
-        // firmware save can't poison the rendering pipeline. (The
-        // same fix at the updateNode() seam would catch live ADVERTs
-        // too -- out of scope for this change.)
-        for (size_t i = 0; i < copy; i++) {
-            uint8_t b = static_cast<uint8_t>(node.name[i]);
-            if (b < 0x20 || b > 0x7E) node.name[i] = '?';
+        // Names originate in peer-sent ADVERTs and may contain any bytes.
+        // Keep printable ASCII and well-formed UTF-8 emoji (the renderer
+        // draws those, see src/util/emoji_text.h); every other byte becomes
+        // '?' so a hand-edited blob or an older-firmware save can't poison
+        // the rendering pipeline. A sequence cut by the MAX_NODE_NAME
+        // truncation is not well-formed and turns into '?' too. (The same
+        // fix at the updateNode() seam would catch live ADVERTs -- out of
+        // scope here.)
+        for (size_t i = 0; i < copy;) {
+            uint32_t cp;
+            size_t l = emoji_text::decode(node.name + i, copy - i, &cp);
+            bool keep = (l == 1) ? (cp >= 0x20 && cp <= 0x7E)
+                                 : (emoji_text::isEmojiRange(cp) || emoji_text::isModifier(cp) ||
+                                    emoji_text::isRegionalIndicator(cp));
+            if (!keep) {
+                for (size_t k = 0; k < l; k++) node.name[i + k] = '?';
+            }
+            i += l;
         }
         if (nameLen == 0) {
             // Synthesise a name from the path hash, matching the
@@ -263,6 +286,7 @@ bool NodeStore::deserialize(const uint8_t* data, size_t len,
             node.lastSeen = 0;
         }
 
+        node.restoredSeenUnix = lastSeenUnix;
         outNodes.push_back(node);
     }
 

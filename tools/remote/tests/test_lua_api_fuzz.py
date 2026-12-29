@@ -69,10 +69,11 @@ ALLOW: dict[str, set[str]] = {
     "storage": {
         "json_encode", "json_decode", "get_pref", "file_size", "exists",
         "is_sd_available", "get_sd_info", "get_flash_info", "is_embedded",
-        "list_embedded", "read_embedded",
+        "list_embedded", "read_embedded", "pref_writes",
     },
     "display": {
-        "text_width", "rgb", "get_width", "get_height", "get_cols", "get_rows",
+        "text_width", "emoji_only", "has_emoji", "get_emoji_size",
+        "emoji_groups", "rgb", "get_width", "get_height", "get_cols", "get_rows",
         "get_font_width", "get_font_height", "get_image_size", "clear_clip_rect",
         "draw_text", "draw_text_bg", "draw_text_shadow", "draw_text_centered",
         "draw_char", "draw_box", "draw_hline", "fill_rect", "draw_rect",
@@ -85,7 +86,7 @@ ALLOW: dict[str, set[str]] = {
     },
     "system": {
         "millis", "uptime", "get_battery_percent", "get_battery_voltage",
-        "is_charging", "get_free_heap", "get_free_psram", "get_total_heap",
+        "is_charging", "get_free_heap", "get_free_psram", "get_memory_info", "get_total_heap",
         "get_total_psram", "get_reset_reason", "coredump_status", "get_time",
         "get_time_unix", "get_timezone", "chip_model", "cpu_freq", "gc",
         "gc_step", "get_lua_memory", "is_low_memory", "get_last_error",
@@ -112,7 +113,7 @@ ALLOW: dict[str, set[str]] = {
         "is_shift_held", "is_ctrl_held", "is_alt_held", "is_fn_held",
         "has_trackball", "get_trackball_sensitivity", "get_trackball_mode",
         "get_last_trackball_ms", "get_backlight", "get_repeat_enabled",
-        "get_repeat_delay", "get_repeat_rate", "get_mode", "has_key_activity",
+        "get_repeat_delay", "get_repeat_rate", "is_raw", "has_key_activity",
     },
     "wifi": {
         "is_connected", "get_ip", "get_rssi", "get_ssid", "get_mac", "get_status",
@@ -124,8 +125,8 @@ ALLOW: dict[str, set[str]] = {
     "synth": {"is_active"},
     "touch": {"is_initialized", "product_id", "firmware_version"},
     "ntp": {"is_running", "is_synced", "get_servers", "last_sync_ms"},
-    "ota": {"running_partition", "pending_partition", "signing_pubkey", "dev_server_status"},
-    "identity": {"is_locked", "is_wrapped"},
+    "ota": {"running_partition", "pending_partition", "image_state", "signing_pubkey", "dev_server_status"},
+    "identity": {"is_locked", "is_wrapped", "wrap_info"},
     "bus": {"has_subscribers", "pending_count"},
     "debug": {"asyncio_stats", "heap", "last_panic"},
 }
@@ -149,8 +150,8 @@ DENY_PATTERNS = [
     "write_*", "append_*", "remove*", "rename", "mkdir", "rmdir", "copy_file",
     "format*", "clear_*", "set_pref", "sd_remount", "save_screenshot",
     # identity / keys
-    "unlock", "get_privkey_for_wrap", "*_wrapped_blob", "delete_*",
-    "write_plain_privkey", "ed25519_sign", "calc_shared_secret", "set_node_name",
+    "unlock*", "wrap", "unwrap", "change_passphrase", "delete_*",
+    "ed25519_sign", "calc_shared_secret", "set_node_name",
     # mesh / radio transmit and configuration
     "send*", "queue_send", "build_packet", "schedule_rebroadcast", "on_*",
     "enable_packet_queue", "pop_packet", "start_receive", "receive",
@@ -166,7 +167,7 @@ DENY_PATTERNS = [
     "record*", "stop_record", "play*", "beep", "start", "stop", "preload*",
     "unload", "note_on", "note_off", "silence", "set_volume", "set_frequency",
     # display state and input
-    "set_brightness", "set_backlight", "set_font_*", "set_clip_rect", "set_mode",
+    "set_brightness", "set_backlight", "set_font_*", "set_clip_rect", "set_mode", "engage_raw",
     "set_trackball_*", "set_repeat_*", "read", "read_*", "inject*", "scene_*",
     # bus, timers
     "post", "subscribe", "unsubscribe", "set_timer", "set_interval", "cancel_timer",

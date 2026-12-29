@@ -32,13 +32,16 @@ public:
                     complete(_cmd, nullptr, 0);
                     _state = State::WAIT_CMD;
                 } else if (_payloadLen > PAYLOAD_CAP) {
-                    // Payload too large, send error and reset
+                    // Payload too large: report it, then skip the announced
+                    // body so its bytes are not parsed as new commands.
                     error("Payload too large", 17);
-                    _state = State::WAIT_CMD;
+                    _payloadPos = 0;
+                    _state = State::DRAIN;
                 } else if (!ensurePayload()) {
                     // PSRAM alloc failed -- can't accept the payload.
                     error("PSRAM alloc failed", 18);
-                    _state = State::WAIT_CMD;
+                    _payloadPos = 0;
+                    _state = State::DRAIN;
                 } else {
                     _payloadPos = 0;
                     _state = State::WAIT_PAYLOAD;
@@ -52,11 +55,18 @@ public:
                     _state = State::WAIT_CMD;
                 }
                 break;
+
+            case State::DRAIN:
+                if (++_payloadPos >= _payloadLen) _state = State::WAIT_CMD;
+                break;
         }
     }
+    // Command byte of the request being parsed (or last parsed).
+    uint8_t cmd() const { return _cmd; }
 private:
     // Command parsing state machine
-    enum class State { WAIT_CMD, WAIT_LEN1, WAIT_LEN2, WAIT_PAYLOAD };
+    // DRAIN skips the body of a refused request.
+    enum class State { WAIT_CMD, WAIT_LEN1, WAIT_LEN2, WAIT_PAYLOAD, DRAIN };
     State _state = State::WAIT_CMD;
     uint8_t _cmd = 0;
     uint16_t _payloadLen = 0;

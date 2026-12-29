@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/ezos-icon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/ezos-icon-180.png"><title>Home hub</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<header class="top">
+  <button class="ghost btn menu-btn" id="menu" aria-label="Show list">&lt;</button>
+  <span class="ico" data-icon="radio"></span><span class="title" id="title">Home hub</span>
+  <div id="homes" class="homefilter" role="group" aria-label="Home node filter" hidden></div>
+  <span class="right meta" id="clock"></span>
+  <button class="ghost btn" id="logout">Log out</button>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Views">
+    <div class="tabs" role="tablist">
+      <button class="tab focusable" role="tab" data-view="chan" title="Alt+1"><span class="ico" data-icon="msg"></span>Chan</button>
+      <button class="tab focusable" role="tab" data-view="dm" title="Alt+2"><span class="ico" data-icon="ppl"></span>DMs</button>
+      <button class="tab focusable" role="tab" data-view="mesh" title="Alt+3"><span class="ico" data-icon="radio"></span>Nodes</button>
+      <button class="tab focusable" role="tab" data-view="nodes" title="Alt+4"><span class="ico" data-icon="wifi"></span>Homes</button>
+      <button class="tab focusable" role="tab" data-view="stats" title="Alt+5"><span class="ico" data-icon="grid"></span>Stats</button>
+      <button class="tab focusable" role="tab" data-view="cov" title="Alt+8 Coverage"><span class="ico" data-icon="map"></span>Cov</button>
+      <button class="tab focusable" role="tab" data-view="search" title="Alt+6"><span class="ico" data-icon="search"></span></button>
+      <button class="tab focusable" role="tab" data-view="settings" title="Alt+7 Settings" aria-label="Settings"><span class="ico" data-icon="bell"></span></button>
+    </div>
+    <div id="list"></div>
+  </nav>
+  <main id="main"></main>
+</div>
+<div class="hint meta"><kbd>Alt+1-8</kbd> views &nbsp; <kbd>/</kbd> search &nbsp; <kbd>j</kbd>/<kbd>k</kbd> list &nbsp; <kbd>c</kbd> compose &nbsp; <kbd>Enter</kbd> send &nbsp; <kbd>Shift+Enter</kbd> new line</div>
+<script src="/static/map_logic.js"></script>
+<script src="/static/app.js"></script>
+</body></html>

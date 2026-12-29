@@ -16,7 +16,7 @@
 namespace embedded_docs {
 inline size_t get_doc_count() { return 0; }
 inline const char* get_doc_path(size_t) { return nullptr; }
-inline const char* get_doc(const char*, size_t* out_size = nullptr) {
+inline char* load_doc(const char*, size_t* out_size = nullptr) {
     if (out_size) *out_size = 0;
     return nullptr;
 }
@@ -61,12 +61,14 @@ LUA_FUNCTION(l_docs_list) {
 LUA_FUNCTION(l_docs_read) {
     const char* path = luaL_checkstring(L, 1);
     size_t size = 0;
-    const char* data = embedded_docs::get_doc(path, &size);
+    // Docs are stored deflated; load_doc inflates into a PSRAM buffer.
+    char* data = embedded_docs::load_doc(path, &size);
     if (!data) {
         lua_pushnil(L);
         return 1;
     }
     lua_pushlstring(L, data, size);
+    free(data);
     return 1;
 }
 

@@ -8,10 +8,10 @@ local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
 
-local Viewer = { title = "View" }
+local Viewer = { title = "Image" }
 
 -- Screen dimensions
-local SW, SH = 320, 240
+local SW, SH = theme.SCREEN_W, theme.SCREEN_H
 local VIEW_TOP = 18  -- leave room for title bar
 
 -- Per-instance state lives on the instance; these locals are just used by the
@@ -166,6 +166,9 @@ end
 -- for every subsequent prev/next step. The path-stale check after the
 -- async read means rapid LEFT/RIGHT presses don't paint the wrong image
 -- when reads complete out of order.
+-- How long one image read may take before the viewer shows an error.
+local LOAD_TIMEOUT_MS = 10000
+
 local function load_image(state)
     state.loading = true
     state.error   = nil
@@ -178,10 +181,26 @@ local function load_image(state)
     active_state = state
     screen_mod.invalidate()
 
+    if not state.path then
+        state.loading = false
+        state.error = "No image selected"
+        return
+    end
     local async = require("ezui.async")
     local target_path = state.path
+    -- A read that never completes (or raises) must still end in an
+    -- error line instead of an endless "Loading...".
+    local settle = require("ezui.load_state").watchdog(LOAD_TIMEOUT_MS, function()
+        if state.path ~= target_path then return end
+        state.error = "Timed out loading image"
+        state.loading = false
+        active_state = state
+        screen_mod.invalidate()
+    end)
     async.task(function()
-        local data = async_read(target_path)
+        local ok, data = pcall(async_read, target_path)
+        if not ok then data = nil end
+        if not settle() then return end
         -- The user may have stepped to another image while this read
         -- was in flight; drop the result so we don't clobber the new
         -- state with stale bytes.
@@ -196,7 +215,7 @@ local function load_image(state)
             active_state = state
             screen_mod.invalidate()
         else
-            state.error = "Failed to load"
+            state.error = (data and "Empty file" or "Could not read image")
             state.loading = false
             active_state = state
             screen_mod.invalidate()
@@ -342,6 +361,24 @@ function Viewer:handle_key(key)
         return "handled"
     end
     return nil
+end
+
+-- Actions sheet (Alt+M or the top bar "more" icon). Each item replays
+-- its letter shortcut through handle_key so both paths stay identical.
+function Viewer:menu()
+    local me = self
+    local function press(ch)
+        return function()
+            if me:handle_key({ character = ch }) then
+                require("ezui.screen").invalidate()
+            end
+        end
+    end
+    return {
+        { title = "Zoom in",       key = "z", on_press = press("z") },
+        { title = "Zoom out",      key = "x", on_press = press("x") },
+        { title = "Fit to screen", key = "r", on_press = press("r") },
+    }
 end
 
 return Viewer

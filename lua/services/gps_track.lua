@@ -28,6 +28,15 @@
 
 local gps_svc = require("services.gps")
 
+-- Hold or release the GPS receiver (services/gps power on demand, #327).
+-- pcall: host tests run this module without the GPS service.
+local function gps_hold(on, tag, opts)
+    pcall(function()
+        local g = require("services.gps")
+        if on then g.acquire(tag, opts) else g.release(tag) end
+    end)
+end
+
 local M = {}
 
 local TRACK_DIR = "/sd/tracks"
@@ -90,10 +99,10 @@ local function pack_i16_le(v)
 end
 
 local function pack_i32_le(v)
-    v = v or 0
-    if v < 0 then v = v + 0x100000000 end
-    return string.char(v & 0xFF, (v >> 8) & 0xFF,
-                       (v >> 16) & 0xFF, (v >> 24) & 0xFF)
+    -- Low 32 bits as unsigned: `& 0xFFFFFFFF` is a no-op on the device's
+    -- 32-bit integers and masks on 64-bit host Lua, so negative values
+    -- and values above 2^31 both encode their two's-complement bits.
+    return string.pack("<I4", (v or 0) & 0xFFFFFFFF)
 end
 
 local function unpack_u16_le(s, o)
@@ -112,9 +121,9 @@ local function unpack_u32_le(s, o)
 end
 
 local function unpack_i32_le(s, o)
-    local v = unpack_u32_le(s, o)
-    if v >= 0x80000000 then v = v - 0x100000000 end
-    return v
+    -- "<i4" is signed on both integer widths; `v - 0x100000000` was a
+    -- no-op on the device, where the literal wraps to 0.
+    return (string.unpack("<i4", s, o))
 end
 
 -- Great-circle distance in metres. Plenty of precision for the
@@ -153,6 +162,8 @@ local function read_prefs()
     return interval, distance
 end
 
+--- Return {min_interval_s, min_distance_m, autostart}.
+--- @function get_prefs()
 function M.get_prefs()
     local i, d = read_prefs()
     return {
@@ -162,6 +173,8 @@ function M.get_prefs()
     }
 end
 
+--- Persist opts.min_interval_s, opts.min_distance_m and opts.autostart when supplied. Read-time clamps apply; this setter does not validate values.
+--- @function set_prefs(opts)
 function M.set_prefs(opts)
     if type(opts) ~= "table" then return end
     if opts.min_interval_s then
@@ -189,8 +202,9 @@ local function build_header(start_unix, label, flags)
         .. string.char(#label) .. label
 end
 
--- Read just the header from path. Returns (header_table, body_offset) or
--- (nil, err).
+--- Read just the header from path. Returns (header_table, body_offset) or
+--- (nil, err).
+--- @function read_header(path)
 function M.read_header(path)
     if not ez.storage.exists(path) then return nil, "not found" end
     local size = ez.storage.file_size and ez.storage.file_size(path)
@@ -267,8 +281,9 @@ local function scan(path, hdr, visit)
     return true
 end
 
--- Keep an evenly spaced map preview, including both endpoints. The file
--- remains authoritative; statistics must use every record, not this preview.
+--- Keep an evenly spaced map preview, including both endpoints. The file
+--- remains authoritative; statistics must use every record, not this preview.
+--- @function load(path)
 function M.load(path)
     local hdr, err = M.read_header(path)
     if not hdr then return nil, err end
@@ -285,7 +300,8 @@ function M.load(path)
     return { header = hdr, points = out }
 end
 
--- Accumulate distance across every consecutive pair with constant memory.
+--- Accumulate distance across every consecutive pair with constant memory.
+--- @function stats(path)
 function M.stats(path)
     local hdr, err = M.read_header(path)
     if not hdr then return nil, err end
@@ -306,8 +322,9 @@ function M.stats(path)
     return result
 end
 
--- List `.eztrack` files under TRACK_DIR. Each entry: { path, name,
--- size, closed, start_unix, label }. Sorted newest-first by start_unix.
+--- List `.eztrack` files under TRACK_DIR. Each entry: { path, name,
+--- size, closed, start_unix, label }. Sorted newest-first by start_unix.
+--- @function list()
 function M.list()
     local out = {}
     if not (ez.storage.list_dir and ez.storage.exists(TRACK_DIR)) then
@@ -337,6 +354,8 @@ function M.list()
     return out
 end
 
+--- Delete the file at path and return boolean success. Caller must avoid deleting an active recording.
+--- @function delete(path)
 function M.delete(path)
     if not path or not ez.storage.exists(path) then return false end
     return ez.storage.remove(path) and true or false
@@ -346,7 +365,11 @@ end
 -- Recording lifecycle
 -- ---------------------------------------------------------------------------
 
+--- Return whether recording is active.
+--- @function is_active()
 function M.is_active() return state.active end
+--- Return an active-session snapshot {start_unix, label, path, points, start_point}, or nil. Point tables are shared.
+--- @function current()
 function M.current()
     if not state.active then return nil end
     return {
@@ -354,6 +377,7 @@ function M.current()
         label      = state.label,
         path       = state.path,
         points     = state.points,
+        start_point = state.start_point,
     }
 end
 
@@ -383,6 +407,7 @@ local function write_record(lat, lon, alt, hdop)
 
     state.last_point = { ts_ms = ez.system.millis(), lat = lat, lon = lon }
     local pts = state.points
+    if not state.start_point then state.start_point = {lat=lat, lon=lon} end
     pts[#pts + 1] = { lat = lat, lon = lon }
     -- Cap the in-RAM ring so a multi-hour session doesn't bloat RAM;
     -- the canonical record lives on disk anyway.
@@ -399,7 +424,7 @@ local function ensure_sampler()
     spawn(function()
         while true do
             if state.active then
-                local loc = gps_svc.is_enabled() and ez.gps.get_location() or nil
+                local loc = gps_svc.get_location()
                 if not (loc and loc.valid) then
                     -- Fix lost. Mark the gap so the next valid fix becomes a
                     -- new segment start (no implicit interpolation).
@@ -467,7 +492,8 @@ local function finalise_on_disk(path)
     return ez.storage.rename(tmp, path)
 end
 
--- Start a new session. Returns (true) on success or (nil, "reason").
+--- Start a new session. Returns (true) on success or (nil, "reason").
+--- @function start(opts)
 function M.start(opts)
     if state.active then return nil, "already recording" end
     opts = opts or {}
@@ -500,10 +526,12 @@ function M.start(opts)
     end
 
     state.active     = true
+    gps_hold(true, "track")
     state.path       = path
     state.start_unix = now_unix
     state.label      = label
     state.points     = {}
+    state.start_point = nil
     state.saved_points = 0
     state.write_error = nil
     state.last_point = nil
@@ -515,21 +543,24 @@ function M.start(opts)
     return true
 end
 
--- Stop returns (info, error), preserving the capped preview in info.points.
--- saved_points counts confirmed records; write_error and finalise_error
--- distinguish a partial recording from an unclosed file. Info is returned
--- even on storage failure so callers can report the recoverable prefix.
+--- Stop returns (info, error), preserving the capped preview in info.points.
+--- saved_points counts confirmed records; write_error and finalise_error
+--- distinguish a partial recording from an unclosed file. Info is returned
+--- even on storage failure so callers can report the recoverable prefix.
+--- @function stop()
 function M.stop()
     if not state.active then return nil, "not recording" end
     local finished = {
         path       = state.path,
         points     = state.points,
+        start_point = state.start_point,
         label      = state.label,
         start_unix = state.start_unix,
     }
     finished.saved_points = state.saved_points
     finished.write_error = state.write_error
     state.active     = false
+    gps_hold(false, "track")
     local closed, close_err = finalise_on_disk(finished.path)
     finished.closed = closed and true or false
     finished.finalise_error = not closed and (close_err or "close failed") or nil
@@ -547,11 +578,12 @@ function M.stop()
     return finished, #errors > 0 and table.concat(errors, "; ") or nil
 end
 
--- Reap any unfinalised sessions on disk. Run from boot.lua; sets the
--- closed bit on every file whose flags byte is still zero so the user
--- doesn't see a perpetually "in progress" record after a power cut.
--- Also sweeps up leftover .eztrack.tmp files from a partial rewrite
--- in the write_file fallback path.
+--- Reap any unfinalised sessions on disk. Run from boot.lua; sets the
+--- closed bit on every file whose flags byte is still zero so the user
+--- doesn't see a perpetually "in progress" record after a power cut.
+--- Also sweeps up leftover .eztrack.tmp files from a partial rewrite
+--- in the write_file fallback path.
+--- @function reap_unfinalised()
 function M.reap_unfinalised()
     local entries = M.list()
     for _, e in ipairs(entries) do
@@ -567,11 +599,22 @@ function M.reap_unfinalised()
     end
 end
 
--- Stable accessor for the in-progress polyline so the live overlay
--- doesn't reach into state directly.
+--- Stable accessor for the in-progress polyline so the live overlay
+--- doesn't reach into state directly.
+--- @function live_points()
 function M.live_points()
     if not state.active then return nil end
     return state.points
 end
+
+
+--- @pref trk_interval
+--- String seconds, default 5; reads clamp to at least 1.
+
+--- @pref trk_distance
+--- String meters, default 5; reads clamp to at least 0.
+
+--- @pref trk_autostart
+--- String 0/1, default 0; exposed recording preference.
 
 return M

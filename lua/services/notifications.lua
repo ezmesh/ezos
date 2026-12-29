@@ -26,6 +26,7 @@ end
 --   title   string  required
 --   body    string  optional
 --   source  string  short tag, e.g. "ota" / "dm" / "system"
+--   bypass_dnd bool  explicit user-controlled exemption (Clock alerts)
 --   sticky  bool    if true, mark_all_read leaves it unread
 --   action  table   { label, on_press } -- shown in the center
 --   read    bool    initial read state (default false)
@@ -101,10 +102,11 @@ local function in_quiet_window(now_min, start_min, end_min)
     end
 end
 
--- Returns true when DND is currently silencing audible/visible posts.
--- Manual override wins. When the wall clock is unset (year < 2020) the
--- schedule is treated as off (fail-open: noisy is recoverable, missed
--- messages aren't).
+--- Returns true when DND is currently silencing audible/visible posts.
+--- Manual override wins. When the wall clock is unset (year < 2020) the
+--- schedule is treated as off (fail-open: noisy is recoverable, missed
+--- messages aren't).
+--- @function dnd_active()
 function notifications.dnd_active()
     if pref_bool("dnd_manual", false) then return true end
     if not pref_bool("dnd_enabled", false) then return false end
@@ -141,6 +143,8 @@ local function trim(s)
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+--- Return the normalized array of configured channel trigger words.
+--- @function get_trigger_words()
 function notifications.get_trigger_words()
     local raw = pref_str("notify_words", "")
     if type(raw) ~= "string" or raw == "" then return {} end
@@ -152,8 +156,9 @@ function notifications.get_trigger_words()
     return out
 end
 
--- Store a list (table of strings) or a comma-joined string. Empty
--- input clears the list. Tokens with embedded commas are split.
+--- Store a list (table of strings) or a comma-joined string. Empty
+--- input clears the list. Tokens with embedded commas are split.
+--- @function set_trigger_words(value)
 function notifications.set_trigger_words(value)
     if not (ez and ez.storage and ez.storage.set_pref) then return end
     local joined
@@ -179,8 +184,9 @@ function notifications.set_trigger_words(value)
     ez.storage.set_pref("notify_words", joined)
 end
 
--- Returns true when `text` contains any configured trigger word as a
--- case-insensitive substring. Safe on nil / non-string input.
+--- Returns true when `text` contains any configured trigger word as a
+--- case-insensitive substring. Safe on nil / non-string input.
+--- @function matches_trigger_words(text)
 function notifications.matches_trigger_words(text)
     if type(text) ~= "string" or text == "" then return false end
     local words = notifications.get_trigger_words()
@@ -203,24 +209,40 @@ end
 -- Either gate is opt-in; the post-site decides whether the event
 -- qualifies. DND code only consults the user's allow-through prefs.
 local function dnd_exempt(opts)
+    if opts.bypass_dnd then return true end
     if opts.dnd_fav and pref_bool("dnd_favs", false) then return true end
     if opts.dnd_mention and pref_bool("dnd_mentions", false) then return true end
     return false
 end
 
--- The on-device bitmap fonts only cover printable ASCII 0x20..0x7E
--- (see CLAUDE.md "On-device font character set"); anything else
--- renders as `[]` boxes. Notification title/body strings often come
+-- The on-device bitmap fonts only cover printable ASCII 0x20..0x7E plus
+-- the emoji glyphs (see CLAUDE.md "On-device font character set"). Notification title/body strings often come
 -- from peer-originated mesh data (contact names, DM bodies, file
 -- names) where there's no upstream guarantee on character set, so
 -- sanitize centrally here rather than asking every call site to
 -- remember.
 local charset = require("util.charset")
+
+-- Notification sound for a post that got past the source mute and DND
+-- (silent posts never sound). Looked up lazily so the service still
+-- works when the audio service failed to load.
+local notify_sound = require("util.notify_sound")
+local function play_sound(kind, silent)
+    if not kind then return end
+    local ok, snd = pcall(require, "services.ui_sounds")
+    if not ok or not snd or not snd.play_notification then return end
+    local stem = notify_sound.choose(kind, silent, snd.notifications_enabled())
+    if stem then snd.play_notification(stem) end
+end
 local function ascii_safe(s)
     if type(s) ~= "string" then return s end
-    return charset.ascii(s)
+    return charset.display(s)
 end
 
+--- Post a display-sanitized (ASCII plus drawable emoji) notification, honoring source mute and DND rules.
+--- @param opts {title, body?, source?, sticky?, action?={label,on_press}, read?, dnd_fav?, dnd_mention?, bypass_dnd?, sound?}. Use bypass_dnd only for explicitly authorized alerts. sound ("dm" / "mention" / "channel") picks the notification sound (util.notify_sound); it plays only when the post is not silenced by DND and the "Notification sounds" pref (notif_snd) is on.
+--- @return Notification id or nil when suppressed; quiet-hour items remain in the list with silent=true.
+--- @function post(opts)
 function notifications.post(opts)
     opts = opts or {}
     if not opts.title or opts.title == "" then return nil end
@@ -250,21 +272,23 @@ function notifications.post(opts)
     table.insert(_items, 1, n)
     while #_items > _max_items do table.remove(_items) end
     emit_changed()
+    play_sound(opts.sound, silent)
     return n.id
 end
 
--- Variant of post() that suppresses the notification when the user is
--- already looking at the screen the notification would lead them to.
--- Useful for e.g. DM message notifications: if the user is sitting in
--- the conversation with that contact, a toast would be redundant
--- (and the screen itself already shows the new message).
---
--- `predicate` receives the current top screen instance and should
--- return true to suppress the post. When the screen stack is empty,
--- or no instance is on top yet, the post goes through unconditionally
--- so we never lose a notification during boot.
---
--- Returns the new notification id, or nil when suppressed.
+--- Variant of post() that suppresses the notification when the user is
+--- already looking at the screen the notification would lead them to.
+--- Useful for e.g. DM message notifications: if the user is sitting in
+--- the conversation with that contact, a toast would be redundant
+--- (and the screen itself already shows the new message).
+---
+--- `predicate` receives the current top screen instance and should
+--- return true to suppress the post. When the screen stack is empty,
+--- or no instance is on top yet, the post goes through unconditionally
+--- so we never lose a notification during boot.
+---
+--- Returns the new notification id, or nil when suppressed.
+--- @function post_unless_focused(opts, predicate)
 function notifications.post_unless_focused(opts, predicate)
     if type(predicate) == "function" then
         local ok, screen = pcall(require, "ezui.screen")
@@ -279,6 +303,8 @@ function notifications.post_unless_focused(opts, predicate)
     return notifications.post(opts)
 end
 
+--- Remove the notification matching id and emit a change if found.
+--- @function dismiss(id)
 function notifications.dismiss(id)
     for i, n in ipairs(_items) do
         if n.id == id then
@@ -290,9 +316,10 @@ function notifications.dismiss(id)
     return false
 end
 
--- Drop everything from one source. Useful for the OTA flow: when the
--- staged image changes (or a new OTA arrives), clear the prior reboot
--- notice so the user only sees the latest one.
+--- Drop everything from one source. Useful for the OTA flow: when the
+--- staged image changes (or a new OTA arrives), clear the prior reboot
+--- notice so the user only sees the latest one.
+--- @function dismiss_source(source)
 function notifications.dismiss_source(source)
     local removed = false
     for i = #_items, 1, -1 do
@@ -305,18 +332,25 @@ function notifications.dismiss_source(source)
     return removed
 end
 
+--- Return the live notification array; use service methods to mutate it.
+--- @function list()
 function notifications.list() return _items end
 
+--- Return the total notification count, including read and silent items.
+--- @function count()
 function notifications.count() return #_items end
 
+--- Return the number of unread notifications.
+--- @function unread_count()
 function notifications.unread_count()
     local c = 0
     for _, n in ipairs(_items) do if not n.read then c = c + 1 end end
     return c
 end
 
--- Mark non-sticky entries as read. Sticky ones (e.g. OTA "reboot now")
--- keep blinking until the user actually does the thing.
+--- Mark non-sticky entries as read. Sticky ones (e.g. OTA "reboot now")
+--- keep blinking until the user actually does the thing.
+--- @function mark_all_read()
 function notifications.mark_all_read()
     local changed = false
     for _, n in ipairs(_items) do
@@ -327,5 +361,34 @@ function notifications.mark_all_read()
     end
     if changed then emit_changed() end
 end
+
+
+--- @pref notify_<source>
+--- String 0/1, default 1; per-source delivery switch, total key <=15 bytes.
+
+--- @pref notify_words
+--- Comma-separated normalized channel trigger words; default empty.
+
+--- @pref dnd_manual
+--- String 0/1, default 0; manual quiet-hours override.
+
+--- @pref dnd_enabled
+--- String 0/1, default 0; enable scheduled quiet window.
+
+--- @pref dnd_start
+--- Minutes since midnight, default 1320 (22:00).
+
+--- @pref dnd_end
+--- Minutes since midnight, default 420 (07:00).
+
+--- @pref dnd_favs
+--- String 0/1, default 0; allow opts.dnd_fav through quiet hours.
+
+--- @pref dnd_mentions
+--- String 0/1, default 0; allow opts.dnd_mention through quiet hours.
+
+--- @bus notifications/changed
+--- Notification list or read state changed.
+--- @payload {count}
 
 return notifications

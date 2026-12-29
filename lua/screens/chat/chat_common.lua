@@ -14,6 +14,8 @@ local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local text_mod = require("ezui.text")
 local dl = require("ezui.dl")
+local chat_time = require("util.chat_time")
+local mentions = require("util.mentions")
 
 local chat = {}
 
@@ -36,8 +38,7 @@ local function measure_share(n, max_w)
 
     -- Kind label (tiny), main title (small), action hint (tiny). Title
     -- can wrap if the name is unusually long; the others are
-    -- single-line. Received cards also get an RSSI footer line in the
-    -- tiny font when msg.rssi is set, matching the plain-text bubble.
+    -- single-line. Signal values live in the context menu (issue #493).
     dl.font("mono")
     local meta_h = theme.font_height() + 1
 
@@ -50,10 +51,6 @@ local function measure_share(n, max_w)
     dl.font("sec")
     local action_h = theme.font_height() + 1
     local rssi_h = 0
-    if (not msg.is_self) and msg.rssi then
-        dl.font("mono")
-        rssi_h = theme.font_height() + 1
-    end
 
     n._card_w = card_max
     n._title_h = title_h
@@ -108,15 +105,26 @@ local function draw_share(n, d, x, y, w, h)
     dl.font("sec")
     local hint_color = share.disabled and dl.c("MUTED") or dl.c("ACCENT")
     d.draw_text(cx + PAD_X, ty, dl.ascii(share.action_hint or "Tap for details"), hint_color)
-    ty = ty + action_h
+end
 
-    -- RSSI footer: received cards mirror the plain-text bubble's
-    -- meta line so link quality is visible regardless of payload type.
-    if rssi_h > 0 and msg.rssi then
-        dl.font("mono")
-        local rssi_str = string.format("%d dBm", math.floor(msg.rssi))
-        d.draw_text(cx + PAD_X, ty, rssi_str, dl.c("MUTED"))
-    end
+-- Emoji scale for a message body: 3 for a lone emoji, 2 for two or
+-- three, else 1. Older firmware without the binding always gets 1.
+-- Suffix after the sender name: "(xN)" for relay copies of one packet,
+-- "sent Nx" for re-sends folded by services.channels (see fold_resend
+-- there). ASCII only.
+local function name_suffix(msg)
+    local out = ""
+    if msg.count and msg.count > 1 then out = out .. " (x" .. msg.count .. ")" end
+    if msg.sent and msg.sent > 1 then out = out .. " sent " .. msg.sent .. "x" end
+    return out
+end
+
+local function emoji_scale(text)
+    local f = ez.display.emoji_only
+    local count = f and f(text) or 0
+    if count == 1 then return 3 end
+    if count == 2 or count == 3 then return 2 end
+    return 1
 end
 
 if not node_mod.handler("chat_bubble") then
@@ -134,18 +142,52 @@ if not node_mod.handler("chat_bubble") then
             local bubble_max = math.floor(max_w * BUBBLE_MAX_PCT)
             local inner_w = bubble_max - PAD_X * 2
 
-            -- Sender name line (only for received messages)
+            -- Sender name line. Screens set n.show_sender: never in a DM
+            -- (the top bar names the peer), only on the first bubble of a
+            -- run in a channel (issue #495).
+            -- A folded re-send always shows the line, it carries the
+            -- "sent Nx" badge.
+            local show_sender = (not msg.is_self)
+                and (n.show_sender ~= false or (msg.sent or 1) > 1)
+            n._show_sender = show_sender
             dl.font("sec")
             local name_h = 0
-            if not msg.is_self then
+            if show_sender then
                 name_h = theme.font_height() + 1
             end
 
-            -- Message text wrapped in small font
+            -- Message text wrapped in small font. `@[Name]` mentions are
+            -- shown as `@Name`; n._spans holds their byte ranges in the
+            -- display string and n._starts each wrapped line's offset in
+            -- it, so draw() can colour the mention segments. Space runs
+            -- are collapsed first because text.wrap rejoins words with a
+            -- single space, which keeps the offsets exact. A message of
+            -- one to three emoji and nothing else is drawn big: 3x for
+            -- one, 2x for two or three (ez.display.set_emoji_scale).
             dl.font("body")
-            local lines = text_mod.wrap(dl.ascii(msg.text or ""), inner_w)
+            local shown, spans = mentions.display(
+                (dl.ascii(msg.text or ""):gsub(" +", " ")))
+            local scale = emoji_scale(shown)
+            n._emoji_scale = scale
+            ez.display.set_emoji_scale(scale)
+            local lines = text_mod.wrap(shown, inner_w)
             n._lines = lines
+            n._spans = spans
+            if #spans > 0 then
+                local starts, cursor = {}, 1
+                for li, line in ipairs(lines) do
+                    local at = line ~= "" and shown:find(line, cursor, true) or nil
+                    starts[li] = at
+                    if at then cursor = at + #line end
+                end
+                n._starts = starts
+                local my = ez.mesh and ez.mesh.get_node_name and ez.mesh.get_node_name()
+                n._my = mentions.norm(my and dl.ascii(my))
+            else
+                n._starts = nil
+            end
             local line_h = theme.font_height()
+            if scale > 1 then line_h = math.max(line_h, ez.display.get_emoji_size()) end
             local text_h = line_h * #lines
 
             -- Compute actual bubble width from longest line
@@ -154,22 +196,27 @@ if not node_mod.handler("chat_bubble") then
                 local lw = theme.text_width(line)
                 if lw > max_line_w then max_line_w = lw end
             end
+            ez.display.set_emoji_scale(1)
 
             -- Include sender name width in bubble width calculation
-            if not msg.is_self then
+            if show_sender then
                 dl.font("sec")
-                local name_w = theme.text_width(msg.sender_name or "")
-                if msg.count and msg.count > 1 then
-                    name_w = name_w + theme.text_width(" (x" .. msg.count .. ")")
-                end
+                local name_w = theme.text_width((msg.sender_name or "") .. name_suffix(msg))
                 if name_w > max_line_w then max_line_w = name_w end
             end
 
-            -- Meta line (timestamp/rssi/status) in tiny font
+            -- Meta line: the delivery-state word on own DM bubbles
+            -- (n.show_status). Times are grouped in chat_time dividers
+            -- and signal values sit in the context menu, so received
+            -- bubbles have no meta line.
             dl.font("mono")
             local meta_h = 0
-            if msg.rssi and not msg.is_self then meta_h = theme.font_height() + 1 end
-            if msg.is_self then meta_h = 6 end   -- room for the status squares
+            if msg.is_self and n.show_status then
+                meta_h = theme.font_height() + 1
+                local word = chat_time.status(msg.status)
+                local sw = theme.text_width(word)
+                if sw > max_line_w then max_line_w = sw end
+            end
 
             -- Reactions footer height. Painted in ark10 under the
             -- meta line when n.reactions is non-empty. One row of pills
@@ -238,38 +285,51 @@ if not node_mod.handler("chat_bubble") then
             if focused then
                 dl.focus_box(d, bx, by, bubble_w, bubble_h, RADIUS)
             else
-                dl.box(d, bx, by, bubble_w, bubble_h, RADIUS,
+                dl.surface(d, bx, by, bubble_w, bubble_h, RADIUS,
                     msg.is_self and dl.c("S2") or dl.c("S1"))
             end
 
             local cy = by + PAD_Y
 
-            -- Sender name (received only)
-            if not msg.is_self then
+            -- Sender name (received, first of a run)
+            if n._show_sender then
                 dl.font("sec")
-                local name_text = dl.ascii(msg.sender_name or "?")
-                if msg.count and msg.count > 1 then
-                    name_text = name_text .. " (x" .. msg.count .. ")"
-                end
+                local name_text = dl.ascii(msg.sender_name or "?") .. name_suffix(msg)
                 d.draw_text(bx + PAD_X, cy, name_text, dl.c("ACCENT"))
                 cy = cy + name_h
             end
 
-            -- Message text lines
+            -- Message text lines. Mentions are drawn in the accent; a
+            -- mention of the user's own node name gets an accent fill
+            -- with ACCENT_INK text so it stands out more.
             dl.font("body")
-            for _, line in ipairs(lines) do
-                d.draw_text(bx + PAD_X, cy, line, dl.c("TEXT"))
+            ez.display.set_emoji_scale(n._emoji_scale or 1)
+            local starts = n._starts
+            for li, line in ipairs(lines) do
+                local at = starts and starts[li]
+                if at then
+                    local tx = bx + PAD_X
+                    for _, seg in ipairs(mentions.segments(line, at, n._spans)) do
+                        local sw = theme.text_width(seg.text)
+                        local ink = dl.c("TEXT")
+                        if seg.name then
+                            if n._my and seg.name:lower() == n._my then
+                                d.fill_rect(tx - 1, cy, sw + 2, line_h, dl.c("ACCENT"))
+                                ink = dl.c("ACCENT_INK")
+                            else
+                                ink = dl.c("ACCENT")
+                            end
+                        end
+                        d.draw_text(tx, cy, seg.text, ink)
+                        tx = tx + sw
+                    end
+                else
+                    d.draw_text(bx + PAD_X, cy, line, dl.c("TEXT"))
+                end
                 cy = cy + line_h
             end
+            ez.display.set_emoji_scale(1)
 
-            -- Meta line: RSSI for received, empty for sent (status shown via dot)
-            dl.font("mono")
-            if not msg.is_self then
-                if msg.rssi then
-                    local rssi_str = string.format("%d dBm", math.floor(msg.rssi))
-                    d.draw_text(bx + PAD_X, cy + 1, rssi_str, dl.c("MUTED"))
-                end
-            end
 
             -- Reactions footer: a row of `emoji count` pills, painted in
             -- the accent colour. The bubble's bg has already been filled,
@@ -293,32 +353,14 @@ if not node_mod.handler("chat_bubble") then
                 end
             end
 
-            -- Delivery status: 4 px squares at the bottom-right of sent
-            -- bubbles (no circles: nothing is antialiased). One square
-            -- for sent / pending / delivered / failed, two for read.
-            if msg.is_self then
-                local status = msg.status or "sent"
-                local col
-                if status == "pending" then
-                    -- Blinking amber while waiting for the ACK.
-                    local pulse = math.floor(ez.system.millis() / 300) % 2
-                    col = pulse == 0 and dl.c("AMBER") or dl.c("LINE")
-                    n._animating = true
-                elseif status == "delivered" or status == "read" then
-                    col = dl.c("ACCENT")
-                elseif status == "unconfirmed" then
-                    col = dl.c("AMBER")
-                elseif status == "failed" then
-                    col = dl.c("RED")
-                else
-                    col = dl.c("MUTED")
-                end
-                local sx = bx + bubble_w - PAD_X - 4
-                local sy = by + bubble_h - PAD_Y - 4
-                d.fill_rect(sx, sy, 4, 4, col)
-                if status == "read" then
-                    d.fill_rect(sx - 6, sy, 4, 4, col)
-                end
+            -- Delivery state, right-aligned on the meta line under the
+            -- text: a word plus its colour, so "not delivered" reads
+            -- without relying on RED alone (issue #495).
+            if msg.is_self and n.show_status then
+                local word, tok = chat_time.status(msg.status)
+                dl.font("mono")
+                local sw = theme.text_width(word)
+                d.draw_text(bx + bubble_w - PAD_X - sw, cy + 1, word, dl.c(tok))
             end
         end,
 
@@ -332,6 +374,249 @@ if not node_mod.handler("chat_bubble") then
             return nil
         end,
     })
+end
+
+-- ---------------------------------------------------------------------------
+-- "chat_time": centred time label between message groups (issue #492),
+-- e.g. "--- 14:05 ---" in mono MUTED with LINE rules either side.
+-- ---------------------------------------------------------------------------
+
+if not node_mod.handler("chat_time") then
+    node_mod.register("chat_time", {
+        measure = function(n, max_w, max_h)
+            dl.font("mono")
+            return max_w, theme.font_height() + 6
+        end,
+        draw = function(n, d, x, y, w, h)
+            dl.font("mono")
+            local label = dl.ascii(n.label or "")
+            local tw = theme.text_width(label)
+            local tx = x + (w - tw) // 2
+            local ty = y + (h - theme.font_height()) // 2
+            local ly = y + h // 2
+            local line = dl.c("LINE")
+            if tx - 6 > x + 8 then
+                d.fill_rect(x + 8, ly, tx - 6 - (x + 8), 1, line)
+                d.fill_rect(tx + tw + 6, ly, x + w - 8 - (tx + tw + 6), 1, line)
+            end
+            d.draw_text(tx, ty, label, dl.c("MUTED"))
+        end,
+    })
+end
+
+-- ---------------------------------------------------------------------------
+-- "chat_hints": the conversation hint bar (issue #491). Reads the focus
+-- state at draw time, so it follows the user between the compose box and
+-- the bubbles without a rebuild.
+-- ---------------------------------------------------------------------------
+
+local HINTS_EDIT   = { { "enter", "send" }, { "ud", "messages" }, { "Alt+M", "actions" } }
+local HINTS_BUBBLE = { { "enter", "menu" }, { "ud", "move" }, { "back", "back" } }
+local HINTS_IDLE   = { { "enter", "edit" }, { "Alt+M", "actions" }, { "back", "back" } }
+
+if not node_mod.handler("chat_hints") then
+    node_mod.register("chat_hints", {
+        measure = function(n, max_w, max_h)
+            return max_w, theme.M.HINT_H
+        end,
+        draw = function(n, d, x, y, w, h)
+            local focus = require("ezui.focus")
+            local cur = focus.current and focus.current()
+            local hints
+            if focus.editing then
+                hints = HINTS_EDIT
+            elseif cur and cur.type == "chat_bubble" then
+                hints = HINTS_BUBBLE
+            else
+                hints = HINTS_IDLE
+            end
+            dl.draw_hint_bar(d, x, y, w, h, hints)
+        end,
+    })
+end
+
+-- Alt+M menu entry that opens the emoji picker and appends the chosen
+-- emoji to the screen's compose draft (state.input). Shared by the DM and
+-- channel screens.
+function chat.emoji_menu_item(inst)
+    return {
+        title = "Insert emoji...",
+        subtitle = "Pick an emoji for your message",
+        on_press = function()
+            local screen_mod = require("ezui.screen")
+            local Picker = require("screens.chat.emoji_picker")
+            screen_mod.push(screen_mod.create(Picker, Picker.initial_state({
+                on_pick = function(e)
+                    -- Insert at the compose box's cursor and move the
+                    -- cursor past the emoji. The rebuild copies _cursor
+                    -- from the old text_input node, so set it there.
+                    local function find(n)
+                        if type(n) ~= "table" then return nil end
+                        if n.type == "text_input" then return n end
+                        for _, c in ipairs(n.children or {}) do
+                            local f = find(c)
+                            if f then return f end
+                        end
+                        return find(n.child)
+                    end
+                    local field = find(inst._tree)
+                    local val = inst._state.input or ""
+                    local cur = field and field._cursor or #val
+                    if cur > #val then cur = #val end
+                    if field then field._cursor = cur + #e end
+                    inst:set_state({ input = val:sub(1, cur) .. e .. val:sub(cur + 1) })
+                end,
+            })))
+        end,
+    }
+end
+
+function chat.hints()
+    return { type = "chat_hints" }
+end
+
+-- Bubble and divider nodes for a message list. `bubble_for(msg, i)`
+-- returns the screen's chat_bubble node; this inserts chat_time
+-- dividers and, when `opts.channel` is set, shows the sender name only on
+-- the first bubble of a run from the same sender. In DMs the sender is
+-- never shown and own bubbles carry the delivery-state word.
+function chat.message_nodes(msgs, bubble_for, opts)
+    opts = opts or {}
+    local now = os.time()
+    local labels = chat_time.dividers(msgs, now, ez.system.millis())
+    local out = {}
+    local prev_sender
+    for i, msg in ipairs(msgs) do
+        if labels[i] then
+            out[#out + 1] = { type = "chat_time", label = labels[i] }
+            prev_sender = nil
+        end
+        local node = bubble_for(msg, i)
+        node.msg_index = node.msg_index or i
+        if opts.channel then
+            local who = msg.is_self and "\0self" or (msg.sender_name or "?")
+            node.show_sender = who ~= prev_sender
+            prev_sender = who
+        else
+            node.show_sender = false
+            node.show_status = true
+        end
+        out[#out + 1] = node
+    end
+    return out
+end
+
+-- Detail rows for the bubble context menu: time and, for received
+-- messages, signal / SNR / hops. Returns a list of { title, subtitle }.
+function chat.detail_rows(msg)
+    local rows = {}
+    local now = os.time()
+    local e = chat_time.epoch(msg, now, ez.system.millis())
+    local when = e and chat_time.label(e, now)
+    -- Received times come from the sender's clock, not ours.
+    rows[#rows + 1] = { title = "Time: " .. (when or "unknown"),
+        subtitle = (not when) and "Clock not set, or no time on this message" or nil }
+    if not msg.is_self then
+        local parts = { "Signal " .. chat_time.rssi_label(msg.rssi),
+            "SNR " .. chat_time.snr_label(msg.snr) }
+        if msg.hops then parts[#parts + 1] = msg.hops .. " hops" end
+        rows[#rows + 1] = { title = table.concat(parts, " | ") }
+    end
+    return rows
+end
+
+-- ---------------------------------------------------------------------------
+-- Mentions in the bubble context menu
+-- ---------------------------------------------------------------------------
+
+--- Add the mention actions for `msg` to a bubble context menu.
+--- ctx fields:
+---   inst       the conversation screen instance (receives _jump_index)
+---   msgs       the message list the bubbles were built from
+---   index      position of `msg` in msgs
+---   sender_of  function(m) -> display name of m's sender
+---   dm_key     pub key of the open DM (no "Open DM" for that peer)
+--- For each distinct `@[Name]`: "Go to last message from Name" (the
+--- most recent earlier message by that sender in this conversation, via
+--- chat.apply_jump on return) and "Open DM with Name" when the name
+--- belongs to exactly one saved contact. Actions never fire from the
+--- bubble itself; they are menu items, per the chat bubble rule.
+--- @function mention_actions(actions, msg, ctx)
+function chat.mention_actions(actions, msg, ctx)
+    local names = mentions.names(msg and msg.text)
+    if #names == 0 then return end
+    local ui = require("ezui")
+    local screen_mod = require("ezui.screen")
+    local my = mentions.norm(ez.mesh.get_node_name and ez.mesh.get_node_name())
+    local contacts = require("services.contacts").get_all() or {}
+    for _, name in ipairs(names) do
+        local label = dl.ascii(name)
+        local idx = mentions.find_previous(ctx.msgs, ctx.index, name, ctx.sender_of)
+        if idx then
+            actions[#actions + 1] = ui.list_item({
+                title = "Go to last message from " .. label,
+                subtitle = "Earlier in this conversation",
+                on_press = function()
+                    ctx.inst._jump_index = idx
+                    screen_mod.pop()
+                end,
+            })
+        else
+            actions[#actions + 1] = ui.list_item({
+                title = "No earlier message from " .. label,
+                disabled = true,
+            })
+        end
+        local want, key, hits = mentions.norm(name), nil, 0
+        if want ~= my then
+            for _, c in ipairs(contacts) do
+                if c.pub_key_hex and mentions.norm(c.name) == want then
+                    if c.pub_key_hex ~= key then hits = hits + 1 end
+                    key = c.pub_key_hex
+                end
+            end
+        end
+        if hits == 1 and key ~= ctx.dm_key then
+            actions[#actions + 1] = ui.list_item({
+                title = "Open DM with " .. label,
+                subtitle = "Private conversation",
+                on_press = function()
+                    screen_mod.pop()
+                    local DMConv = require("screens.chat.dm_conversation")
+                    screen_mod.push(screen_mod.create(DMConv, { contact_key = key }))
+                end,
+            })
+        end
+    end
+end
+
+--- Finish a "Go to last message" jump on a conversation screen. Call
+--- from on_enter after the first rebuild; when inst._jump_index is set,
+--- focuses that bubble, scrolls it into view and returns true (the
+--- caller then skips its usual "focus the compose box and stick to the
+--- bottom" step). Returns false when there is no pending jump.
+--- @function apply_jump(inst)
+function chat.apply_jump(inst)
+    local idx = inst._jump_index
+    inst._jump_index = nil
+    if not idx or not inst._tree then return false end
+    local focus_mod = require("ezui.focus")
+    local scroll = focus_mod._find_scroll(inst._tree)
+    local content = scroll and scroll.children and scroll.children[1]
+    if not content or not content.children then return false end
+    local y = 0
+    for _, c in ipairs(content.children) do
+        if c.type == "chat_bubble" and c.msg_index == idx then
+            -- Leave a few pixels above so the previous divider shows.
+            scroll.scroll_offset = math.max(0, y - 4)
+            focus_mod.editing = false
+            focus_mod.set(c)
+            require("ezui.screen").invalidate()
+            return true
+        end
+        y = y + (c._h or 0)
+    end
+    return false
 end
 
 -- ---------------------------------------------------------------------------
@@ -468,6 +753,14 @@ end
 -- printable ASCII (peer-chosen names may contain anything).
 function chat.ascii_title(s)
     return dl.ascii(s or "")
+end
+
+--- Short reach tag for a stored flood scope: the region used on air
+--- ("nl") or "everywhere" when the flood goes out unscoped.
+function chat.reach_tag(scope_value)
+    local rp_ok, rp = pcall(function() return require("services.radio_params").get() end)
+    local dr = rp_ok and rp and rp.region or ""
+    return require("util.flood_scope").effective(scope_value, dr) or "everywhere"
 end
 
 return chat

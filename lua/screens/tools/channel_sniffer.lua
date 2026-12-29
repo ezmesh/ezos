@@ -12,7 +12,7 @@ local ui    = require("ezui")
 local theme = require("ezui.theme")
 local channels_svc = require("services.channels")
 
-local Sniffer = { title = "Channel Sniffer" }
+local Sniffer = { title = "Channel sniffer" }
 
 -- Aggregated table: { [hash] = { count, last_rssi, last_snr,
 --                                last_seen_ms, joined } }
@@ -44,7 +44,10 @@ function Sniffer.initial_state()
     return {}
 end
 
-function Sniffer:on_enter()
+function Sniffer:on_enter(resumed)
+    -- resumed = true when an overlay on top was popped. The subscriptions
+    -- and timers from the first show are still live until on_exit.
+    if resumed then return end
     seen = {}
     sub_id = ez.bus.subscribe("mesh/group_packet", function(_topic, pkt)
         if not pkt or type(pkt) ~= "table" then return end
@@ -136,7 +139,7 @@ function Sniffer:build(state)
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
-        ui.title_bar("Channel Sniffer", { back = true }),
+        ui.title_bar("Channel sniffer", { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, content)),
         ui.hint_bar({ { "back", "back" } }),
     })

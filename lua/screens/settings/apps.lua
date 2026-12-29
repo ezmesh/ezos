@@ -29,18 +29,15 @@ end
 local ascii = require("util.charset").ascii
 
 local function body(text)
-    return ui.padding({ 4, 10, 4, 10 },
-        ui.text_widget(text, { wrap = true, color = "TEXT", font = "ark12" }))
+    return ui.setting_status(text, "TEXT")
 end
 
 local function muted(text)
-    return ui.padding({ 0, 10, 6, 10 },
-        ui.text_widget(text, { wrap = true, color = "TEXT_MUTED", font = "ark12" }))
+    return ui.setting_help(text)
 end
 
 local function heading(text)
-    return ui.padding({ 10, 10, 2, 10 },
-        ui.text_widget(text, { color = "ACCENT", font = "ark12" }))
+    return ui.section(text)
 end
 
 local function push(def, state)
@@ -54,9 +51,8 @@ function Message:build(state)
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar(state.title, { back = true }),
         ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, {
-            ui.padding({ 10, 4, 4, 4 }, body(state.message)),
-            ui.padding({ 6, 14, 4, 14 },
-                ui.button("OK", { on_press = function() screen_mod.pop() end })),
+            body(state.message),
+            ui.setting_row(ui.button("OK", { on_press = function() screen_mod.pop() end })),
         })),
         ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
     })
@@ -163,13 +159,13 @@ function Details:build(state)
         muted("Uses: " .. permissions_text(rec.permissions)),
     }
     if problem then items[#items + 1] = body("Cannot open: " .. problem) end
-    items[#items + 1] = ui.padding({ 8, 14, 4, 14 }, ui.button("Open", {
+    items[#items + 1] = ui.setting_row(ui.button("Open", {
         on_press = function()
             local ok, err = packages.launch(rec.id)
             if not ok then message("Cannot open", err) end
         end,
     }))
-    items[#items + 1] = ui.padding({ 4, 14, 4, 14 }, ui.button("Uninstall", {
+    items[#items + 1] = ui.setting_row(ui.button("Uninstall", {
         on_press = function()
             dialog.confirm({
                 title = "Uninstall " .. rec.name .. "?",
@@ -228,6 +224,79 @@ Inbox.handle_key = function(_, key) return back_key(key) end
 function Inbox:on_enter() self:set_state({}) end
 
 -- ---------------------------------------------------------------------
+-- "Moved to a package" page
+-- ---------------------------------------------------------------------
+-- Apps that used to ship in firmware (Wasteland, Starshot; issue #389)
+-- keep a menu row while their package is not installed. The row opens
+-- this page, which explains where to get the .ezpkg and offers a
+-- one-press install when the file is already in the SD inbox.
+
+local Moved = { title = "Install app" }
+
+-- Inbox entry whose file name starts with the package id, or nil.
+local function inbox_file_for(id)
+    for _, f in ipairs(packages.list_inbox()) do
+        if f.name:sub(1, #id) == id then return f end
+    end
+    return nil
+end
+
+function Moved:build(state)
+    self.title = state.name
+    if packages.get(state.id) then
+        return ui.vbox({ gap = 0, bg = "BG" }, {
+            ui.title_bar(state.name, { back = true }),
+            body(state.name .. " is installed. Open it from the Menu."),
+            ui.hint_bar({ { "back", "back" } }),
+        })
+    end
+    local items = {
+        body(state.name .. " is no longer built into the firmware. It is an "
+            .. "optional package now, so it only takes space when you want it. "
+            .. "High scores are kept."),
+    }
+    local f = inbox_file_for(state.id)
+    if f then
+        items[#items + 1] = muted("Found " .. ascii(f.name) .. " on the SD card.")
+        items[#items + 1] = ui.setting_row(ui.button("Install", {
+            on_press = function() M.confirm_install(f.path) end,
+        }))
+    else
+        items[#items + 1] = ui.setting_row(ui.button("Get from App Store", {
+            on_press = function() M.open_store() end,
+        }))
+        items[#items + 1] = heading("Or install from SD")
+        items[#items + 1] = body("1. Download " .. state.id .. ".ezpkg from the "
+            .. "ezOS release page (github.com/ezmesh/ezos/releases).")
+        items[#items + 1] = body("2. Copy it to " .. packages.INBOX_DIR
+            .. "/ on the SD card.")
+        items[#items + 1] = body("3. Come back here, or open Settings -> Apps "
+            .. "-> Install from SD.")
+    end
+    items[#items + 1] = ui.setting_row(ui.button("Open Apps", {
+        on_press = function() push(M, M.initial_state()) end,
+    }))
+    return ui.vbox({ gap = 0, bg = "BG" }, {
+        ui.title_bar(state.name, { back = true }),
+        ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, items)),
+        ui.hint_bar({ { "enter", "select" }, { "back", "back" } }),
+    })
+end
+Moved.handle_key = function(_, key) return back_key(key) end
+function Moved:on_enter() self:set_state({}) end
+
+-- Open the on-device App Store (screens/apps/store.lua).
+function M.open_store()
+    local Store = require("screens.apps.store")
+    push(Store, Store.initial_state())
+end
+
+-- Open the "moved to a package" page for package `id` (display `name`).
+function M.show_moved(id, name)
+    push(Moved, { id = id, name = name })
+end
+
+-- ---------------------------------------------------------------------
 -- Main Apps screen
 -- ---------------------------------------------------------------------
 
@@ -261,19 +330,24 @@ function M:build(state)
 
     items[#items + 1] = heading("Install")
     items[#items + 1] = ui.list_item({
+        title = "Get more apps",
+        subtitle = "App Store: signed apps over Wi-Fi",
+        on_press = function() M.open_store() end,
+    })
+    items[#items + 1] = ui.list_item({
         title = "Install from SD",
         subtitle = ".ezpkg files in " .. packages.INBOX_DIR,
         on_press = function() push(Inbox, {}) end,
     })
-    items[#items + 1] = ui.padding({ 6, 8, 2, 8 },
-        ui.toggle("Allow sideloading", state.sideload, {
-            on_change = function(v)
-                packages.set_sideload(v)
-                self:set_state({ sideload = v })
-            end,
-        }))
+    items[#items + 1] = ui.setting_row(ui.toggle("Allow sideloading", state.sideload, {
+        on_change = function(v)
+            packages.set_sideload(v)
+            self:set_state({ sideload = v })
+        end,
+    }))
     items[#items + 1] = muted(
-        "Lets you install packages that are not signed by the ezOS store. " ..
+        "Store packages are signed and install without this. It lets you " ..
+        "install packages that are not signed by the ezOS store. " ..
         "An unsigned package can run any code on this device; only " ..
         "install packages from people you trust.")
 

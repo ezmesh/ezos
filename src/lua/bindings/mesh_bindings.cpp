@@ -3,10 +3,16 @@
 
 #include "../lua_bindings.h"
 #include "../lua_runtime.h"
+#include "../lua_protect.h"
 #include "../../mesh/meshcore.h"
 #include "../../mesh/identity.h"
+#include "../../mesh/datagram.h"
 #include "bus_bindings.h"
 #include "mesh_bindings.h"
+#include "mesh_codec_bindings.h"
+#include "spam_bindings.h"
+#include "../../util/ez_crypto.h"
+#include <Crypto.h>  // clean(): wipe the compiler cannot elide
 #include <deque>
 
 // @module ez.mesh
@@ -148,7 +154,7 @@ static void pushPacketTable(lua_State* L, const ParsedPacket& pkt);
 
 // @bus mesh/packet
 // @brief Raw, UNAUTHENTICATED copy of every received mesh packet
-// @payload table {route_type, payload_type, version, path, path_hash_size, hop_count, payload, rssi, snr, timestamp, authenticated}
+// @payload table {route_type, payload_type, version, path, path_hash_size, hop_count, transport_code (region scope code, 0 = unscoped), payload, rssi, snr, timestamp, authenticated}
 // @description
 // Posted for every packet the radio decodes, before any signature or
 // MAC check. Every byte in payload / path is attacker-controlled, and
@@ -176,9 +182,11 @@ static void postPacketToBus(const ParsedPacket& pkt) {
     float rssi = pkt.rssi;
     float snr = pkt.snr;
     uint32_t timestamp = pkt.timestamp;
+    uint16_t transportCode = pkt.transportCode;
 
     MessageBus::instance().postTable("mesh/packet",
-        [routeType, payloadType, version, hashSize, pathCopy, payloadCopy, rssi, snr, timestamp](lua_State* L) {
+        [routeType, payloadType, version, hashSize, pathCopy, payloadCopy, rssi, snr, timestamp,
+         transportCode](lua_State* L) {
             lua_newtable(L);
             lua_pushinteger(L, routeType);
             lua_setfield(L, -2, "route_type");
@@ -192,6 +200,8 @@ static void postPacketToBus(const ParsedPacket& pkt) {
             lua_setfield(L, -2, "path_hash_size");
             lua_pushinteger(L, pathCopy.size() / hashSize);
             lua_setfield(L, -2, "hop_count");
+            lua_pushinteger(L, transportCode);
+            lua_setfield(L, -2, "transport_code");
             lua_pushlstring(L, reinterpret_cast<const char*>(payloadCopy.data()), payloadCopy.size());
             lua_setfield(L, -2, "payload");
             lua_pushnumber(L, rssi);
@@ -221,9 +231,14 @@ static void installPacketCallback() {
         // become dangling if the registering coroutine is garbage collected
         lua_State* LS = LUA_STATE;
         if (LS && packetCallbackRef != LUA_NOREF) {
-            lua_rawgeti(LS, LUA_REGISTRYINDEX, packetCallbackRef);
-            pushPacketTable(LS, pkt);
-            if (lua_pcall(LS, 1, 2, 0) != LUA_OK) {
+            // Build the packet table and call the handler under pcall: this
+            // runs from the radio path with no Lua error handler above it.
+            auto call = [&](lua_State* S) {
+                lua_rawgeti(S, LUA_REGISTRYINDEX, packetCallbackRef);
+                pushPacketTable(S, pkt);
+                lua_call(S, 1, 2);
+            };
+            if (lua_protect::call(LS, call, 2) != LUA_OK) {
                 Serial.printf("[Lua] Packet callback error: %s\n",
                              lua_tostring(LS, -1));
                 lua_pop(LS, 1);
@@ -271,6 +286,19 @@ LUA_FUNCTION(l_mesh_is_initialized) {
     return 1;
 }
 
+// @lua ez.mesh.repeater(enabled) -> table
+// @brief Set repeater mode and read activity and relay enqueue count
+// @param enabled Optional boolean; omit to read only
+// @return Table with active and relayed (queued retransmissions since boot)
+// @end
+LUA_FUNCTION(l_mesh_repeater) {
+    if (mesh && lua_isboolean(L, 1)) mesh->setRepeaterMode(lua_toboolean(L, 1));
+    lua_newtable(L);
+    lua_pushboolean(L, mesh && mesh->isRepeaterMode()); lua_setfield(L, -2, "active");
+    lua_pushinteger(L, mesh ? mesh->getRelayCount() : 0); lua_setfield(L, -2, "relayed");
+    return 1;
+}
+
 // @lua ez.mesh.update()
 // @brief Process incoming mesh packets
 // @description Processes any pending radio packets, updates node discovery state,
@@ -286,6 +314,23 @@ LUA_FUNCTION(l_mesh_update) {
         mesh->update();
     }
     return 0;
+}
+
+// @lua ez.mesh.has_pending() -> boolean
+// @brief True while ez.mesh.update() has time-critical work
+// @description True when a received packet is waiting, a transmission is
+// queued or on air, or a delayed rebroadcast is scheduled. The main loop
+// polls the mesh every 50 ms normally but only every second with the panel
+// off; it uses this to drop back to the fast cadence while anything is in
+// flight. The radio interrupt also ends the loop's wait, so a received
+// packet is handled at once either way.
+// @return boolean
+// @example
+// if ez.mesh.has_pending() then ez.mesh.update() end
+// @end
+LUA_FUNCTION(l_mesh_has_pending) {
+    lua_pushboolean(L, mesh && mesh->hasPendingWork());
+    return 1;
 }
 
 // @lua ez.mesh.get_node_id() -> string
@@ -349,7 +394,7 @@ LUA_FUNCTION(l_mesh_get_node_name) {
 // @lua ez.mesh.set_node_name(name) -> boolean
 // @brief Set this node's display name
 // @description Sets the human-readable name for this node. The name is stored in NVS
-// and broadcast to other nodes in ADVERT packets. Limited to 32 characters.
+// and broadcast to other nodes in ADVERT packets. Limited to 16 characters (MAX_NODE_NAME).
 // @param name New node name
 // @return true if successful
 // @example
@@ -678,7 +723,7 @@ static void pushPacketTable(lua_State* L, const ParsedPacket& pkt) {
 // @brief Set callback for node discovery (DEPRECATED - use bus.subscribe("mesh/node_discovered") instead)
 // @description Registers a callback function invoked when a new node is discovered or
 // an existing node sends a fresh ADVERT. Also posts to message bus "mesh/node_discovered".
-// Pass nil to remove the callback.
+// Pass nil to remove the callback; mesh/node_discovered keeps firing.
 // @param callback Function(node_table) called when node discovered
 // @note node_table contains: path_hash, name, rssi, snr, role, advert_timestamp, age_seconds, pub_key_hex (if available)
 // @example
@@ -701,10 +746,12 @@ LUA_FUNCTION(l_mesh_on_node_discovered) {
             mesh->setNodeCallback([](const NodeInfo& node) {
                 lua_State* LS = LUA_STATE;
                 if (LS && nodeCallbackRef != LUA_NOREF) {
-                    lua_rawgeti(LS, LUA_REGISTRYINDEX, nodeCallbackRef);
-                    pushNodeTable(LS, node);
-
-                    if (lua_pcall(LS, 1, 0, 0) != LUA_OK) {
+                    auto call = [&](lua_State* S) {
+                        lua_rawgeti(S, LUA_REGISTRYINDEX, nodeCallbackRef);
+                        pushNodeTable(S, node);
+                        lua_call(S, 1, 0);
+                    };
+                    if (lua_protect::call(LS, call, 0) != LUA_OK) {
                         Serial.printf("[Lua] Node callback error: %s\n",
                                      lua_tostring(LS, -1));
                         lua_pop(LS, 1);
@@ -719,10 +766,10 @@ LUA_FUNCTION(l_mesh_on_node_discovered) {
             });
         }
     } else if (lua_isnil(L, 1)) {
+        // Clear only the Lua callback. The C++ node callback stays
+        // installed because it also posts mesh/node_discovered, which
+        // contacts and link_quality subscribe to.
         nodeCallbackRef = LUA_NOREF;
-        if (mesh) {
-            mesh->setNodeCallback(nullptr);
-        }
     }
 
     return 0;
@@ -757,11 +804,13 @@ LUA_FUNCTION(l_mesh_on_group_packet) {
                                            uint8_t hopCount) {
                 lua_State* LS = LUA_STATE;
                 if (LS && groupPacketCallbackRef != LUA_NOREF) {
-                    lua_rawgeti(LS, LUA_REGISTRYINDEX, groupPacketCallbackRef);
-                    pushGroupPacketTable(LS, channelHash, data, dataLen, senderHash, rssi, snr,
-                                         hopCount);
-
-                    if (lua_pcall(LS, 1, 0, 0) != LUA_OK) {
+                    auto call = [&](lua_State* S) {
+                        lua_rawgeti(S, LUA_REGISTRYINDEX, groupPacketCallbackRef);
+                        pushGroupPacketTable(S, channelHash, data, dataLen, senderHash, rssi,
+                                             snr, hopCount);
+                        lua_call(S, 1, 0);
+                    };
+                    if (lua_protect::call(LS, call, 0) != LUA_OK) {
                         Serial.printf("[Lua] Group packet callback error: %s\n",
                                      lua_tostring(LS, -1));
                         lua_pop(LS, 1);
@@ -788,20 +837,33 @@ LUA_FUNCTION(l_mesh_on_group_packet) {
     return 0;
 }
 
-// @lua ez.mesh.send_group_packet(channel_hash, encrypted_data) -> boolean
+// Resolve an optional Lua scope argument: nil/none = the default scope,
+// "" or "*" = unscoped, otherwise a region name. Returns false on a bad name.
+static bool resolveScopeArg(lua_State* L, int idx, scope::Key& tmp, const scope::Key*& out) {
+    out = mesh ? mesh->defaultScopeKey() : nullptr;
+    if (lua_gettop(L) < idx || lua_isnil(L, idx)) return true;
+    const char* name = luaL_checkstring(L, idx);
+    if (!*name || strcmp(name, "*") == 0) { out = nullptr; return true; }
+    if (!scope::deriveKey(ezcrypto::sha256, name, tmp)) return false;
+    out = &tmp;
+    return true;
+}
+
+// @lua ez.mesh.send_group_packet(channel_hash, encrypted_data, scope) -> boolean
 // @brief Send raw encrypted group packet
 // @description Sends a GRP_TXT packet to a channel. The data must already be encrypted
 // with the channel key (use ez.crypto functions). The packet is flood-routed to reach
 // all nodes subscribed to the channel.
 // @param channel_hash Single byte channel identifier (first byte of channel key hash)
 // @param encrypted_data Pre-encrypted payload (MAC + ciphertext)
+// @param scope Optional region: nil = default scope, "" = unscoped, or a region name (channel scope)
 // @return true if sent successfully
 // @example
 // local encrypted = Channel.encrypt("Hello everyone!")
 // ez.mesh.send_group_packet(channel.hash, encrypted)
 // @end
 LUA_FUNCTION(l_mesh_send_group_packet) {
-    LUA_CHECK_ARGC(L, 2);
+    if (lua_gettop(L) < 2) return luaL_error(L, "send_group_packet requires 2 arguments");
 
     lua_Integer channelHash = luaL_checkinteger(L, 1);
     size_t dataLen;
@@ -812,8 +874,14 @@ LUA_FUNCTION(l_mesh_send_group_packet) {
         return 1;
     }
 
+    scope::Key scopeTmp;
+    const scope::Key* scopeKey = nullptr;
+    if (!resolveScopeArg(L, 3, scopeTmp, scopeKey)) {
+        lua_pushboolean(L, false);
+        return 1;
+    }
     bool ok = mesh->sendGroupPacket(static_cast<uint8_t>(channelHash),
-                                     reinterpret_cast<const uint8_t*>(data), dataLen);
+                                     reinterpret_cast<const uint8_t*>(data), dataLen, scopeKey);
     lua_pushboolean(L, ok);
     return 1;
 }
@@ -856,7 +924,7 @@ LUA_FUNCTION(l_mesh_on_packet) {
 // @brief Schedule raw packet data for rebroadcast
 // @description Queues a packet for rebroadcast to extend the mesh network range.
 // The packet should be raw bytes from a previously received packet. Used when
-// manually handling packets via on_packet callback.
+// manually handling packets via on_packet callback. Ignored when repeater mode is off.
 // @param data Binary string of raw packet bytes
 // @example
 // ez.mesh.on_packet(function(pkt)
@@ -1047,16 +1115,18 @@ LUA_FUNCTION(l_mesh_calc_shared_secret) {
     );
 
     if (!ok) {
+        clean(sharedSecret, sizeof(sharedSecret));
         lua_pushnil(L);
         lua_pushstring(L, "Failed to calculate shared secret");
         return 2;
     }
 
     lua_pushlstring(L, reinterpret_cast<char*>(sharedSecret), 32);
+    clean(sharedSecret, sizeof(sharedSecret));
     return 1;
 }
 
-// @lua ez.mesh.build_packet(route_type, payload_type, payload, path, path_hash_size) -> string|nil
+// @lua ez.mesh.build_packet(route_type, payload_type, payload, path, path_hash_size, scope) -> string|nil
 // @brief Build a raw mesh packet for transmission
 // @description Constructs a serialized MeshCore packet from components. The packet
 // includes header, path, and payload. Use ez.mesh.ROUTE and ez.mesh.PAYLOAD constants.
@@ -1064,7 +1134,8 @@ LUA_FUNCTION(l_mesh_calc_shared_secret) {
 // @param payload_type Payload type constant (ADVERT=4, GRP_TXT=5, etc.)
 // @param payload Binary string payload (max 184 bytes)
 // @param path Optional binary string of path hashes (default: empty)
-// @param path_hash_size Optional bytes per hop hash in `path`, 1..3 (default: 1). #path must be a multiple of it.
+// @param path_hash_size Optional bytes per hop hash in `path`, 1..3. #path must be a multiple of it. Default: the origin size from ez.mesh.set_path_hash_size for a FLOOD with an empty path, else 1.
+// @param scope Optional region for a FLOOD with an empty path: nil = default scope (ez.mesh.set_default_scope), "" = unscoped, or a region name such as "nl-zh". A scoped flood is sent as TRANSPORT_FLOOD with the region's transport code.
 // @return Serialized packet as binary string, or nil on error
 // @example
 // local pkt = ez.mesh.build_packet(
@@ -1096,7 +1167,15 @@ LUA_FUNCTION(l_mesh_build_packet) {
         return 1;
     }
 
-    lua_Integer hashSize = (argc >= 5 && !lua_isnil(L, 5)) ? luaL_checkinteger(L, 5) : PATH_HASH_SIZE;
+    bool isFlood = routeType == RouteType::FLOOD || routeType == RouteType::TRANSPORT_FLOOD;
+    lua_Integer defaultHash = (isFlood && pathLen == 0 && mesh) ? mesh->getOriginHashSize() : PATH_HASH_SIZE;
+    lua_Integer hashSize = (argc >= 5 && !lua_isnil(L, 5)) ? luaL_checkinteger(L, 5) : defaultHash;
+    scope::Key scopeTmp;
+    const scope::Key* scopeKey = nullptr;
+    if (!resolveScopeArg(L, 6, scopeTmp, scopeKey)) {
+        lua_pushnil(L);
+        return 1;
+    }
     if (pathLen > MAX_PATH_SIZE || hashSize < 1 || hashSize > (lua_Integer)MAX_PATH_HASH_SIZE ||
             pathLen % hashSize != 0) {
         lua_pushnil(L);
@@ -1115,19 +1194,18 @@ LUA_FUNCTION(l_mesh_build_packet) {
     pkt.payloadLen = payloadLen;
     memcpy(pkt.payload, payload, payloadLen);
 
-    // FLOOD packets must carry the originator's path hash so receivers
-    // can detect a loop-back and skip rebroadcast. The C++ sender path
-    // (MeshCore::sendAnnounce, scheduleRebroadcast) does this; before
-    // this hook, Lua-built FLOOD packets went on-air with an empty path
-    // and bounced back to us via every neighbour's rebroadcast -- which
-    // we then re-flooded ourselves, and that re-flood TX coincided with
-    // the receiver's PATH_RETURN, eating the ACK. Match the C++ behavior
-    // when the caller didn't supply an explicit path. DIRECT packets
-    // (with a cached return path) are left alone -- the supplied path
-    // already encodes the routing.
-    if (pathLen == 0 && mesh != nullptr &&
-            (routeType == RouteType::FLOOD || routeType == RouteType::TRANSPORT_FLOOD)) {
-        pkt.addToPath(mesh->getIdentity().getPublicKey());
+    // A FLOOD we originate leaves the path empty, as upstream does: the
+    // path lists the repeaters the packet passed through, and receivers
+    // turn it into their DIRECT route back to us. Our own hash in it would
+    // name a hop that does not exist, so stock nodes drop the reply.
+    // Neighbours' repeats of the packet are recognised through the
+    // seen-table instead (markOwnPacket). DIRECT packets keep the caller's
+    // path, which already encodes the route.
+    if (pathLen == 0 && mesh != nullptr && isFlood) {
+        mesh->prepareOrigin(pkt, scopeKey);
+        // An explicit path_hash_size wins over the origin default.
+        pkt.pathHashSize = (uint8_t)hashSize;
+        mesh->markOwnPacket(pkt);
     }
 
     // Serialize
@@ -1194,6 +1272,7 @@ LUA_FUNCTION(l_mesh_make_header) {
 // @description Transmits a packet immediately without queueing or throttling.
 // Blocks until transmission completes. Use queue_send() for non-blocking throttled
 // transmission in most cases.
+// Refused (returns false) while a non-MeshCore radio profile is active.
 // @param data Binary string of serialized packet
 // @return true if sent successfully
 // @example
@@ -1206,7 +1285,7 @@ LUA_FUNCTION(l_mesh_send_raw) {
     size_t dataLen;
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
-    if (!mesh) {
+    if (!mesh || !mesh->canTransmit()) {
         lua_pushboolean(L, false);
         return 1;
     }
@@ -1227,6 +1306,7 @@ LUA_FUNCTION(l_mesh_send_raw) {
 // @description Adds a packet to the transmit queue for throttled sending. Returns
 // immediately without blocking. Packets are sent at the throttle interval to avoid
 // flooding the radio channel. Preferred over send_raw() for most uses.
+// Refused (returns false) while a non-MeshCore radio profile is active.
 // @param data Binary string of serialized packet
 // @return true if queued successfully, false if queue full or error
 // @example
@@ -1241,7 +1321,7 @@ LUA_FUNCTION(l_mesh_queue_send) {
     size_t dataLen;
     const char* data = luaL_checklstring(L, 1, &dataLen);
 
-    if (!mesh) {
+    if (!mesh || !mesh->canTransmit()) {
         lua_pushboolean(L, false);
         return 1;
     }
@@ -1541,6 +1621,68 @@ LUA_FUNCTION(l_mesh_get_path_check) {
     return 1;
 }
 
+// @lua ez.mesh.set_path_hash_size(size) -> boolean
+// @brief Set the per-hop path hash size for packets this node originates
+// @description MeshCore path_hash_mode + 1. Applies to floods we start
+// (adverts, channel messages, flooded DMs, path returns). Packets we relay
+// keep the size their originator chose. Not persisted; boot.lua applies
+// the `path_hash` pref.
+// @param size 1, 2 or 3 bytes per hop
+// @return true when accepted
+// @example
+// ez.mesh.set_path_hash_size(2)
+// @end
+LUA_FUNCTION(l_mesh_set_path_hash_size) {
+    LUA_CHECK_ARGC(L, 1);
+    lua_Integer n = luaL_checkinteger(L, 1);
+    lua_pushboolean(L, mesh && n >= 1 && n <= 3 && mesh->setOriginHashSize((uint8_t)n));
+    return 1;
+}
+
+// @lua ez.mesh.get_path_hash_size() -> integer
+// @brief Get the per-hop path hash size used for packets this node originates
+// @return 1, 2 or 3
+LUA_FUNCTION(l_mesh_get_path_hash_size) {
+    lua_pushinteger(L, mesh ? mesh->getOriginHashSize() : 2);
+    return 1;
+}
+
+// @lua ez.mesh.set_default_scope(name) -> boolean
+// @brief Set the default flood scope (MeshCore region)
+// @description Floods this node originates are sent as TRANSPORT_FLOOD with
+// the transport code of this region (upstream MeshCore `region default`).
+// The region is also allowed in the repeater forwarding table. Name rules:
+// ASCII letters, digits, '-' and '_', up to 29 chars, optional leading '#'.
+// Not persisted; boot.lua applies the `region` pref.
+// @param name Region name such as "nl", or "" for unscoped floods
+// @return true when accepted, false for an invalid name
+// @example
+// ez.mesh.set_default_scope("nl")
+// @end
+LUA_FUNCTION(l_mesh_set_default_scope) {
+    LUA_CHECK_ARGC(L, 1);
+    const char* name = luaL_checkstring(L, 1);
+    lua_pushboolean(L, mesh && mesh->setDefaultScope(name));
+    return 1;
+}
+
+// @lua ez.mesh.get_default_scope() -> string
+// @brief Get the default flood scope ("" when unscoped)
+LUA_FUNCTION(l_mesh_get_default_scope) {
+    lua_pushstring(L, mesh ? mesh->getDefaultScope() : "");
+    return 1;
+}
+
+// @lua ez.mesh.region_valid(name) -> boolean
+// @brief Check whether a string is a usable region name
+// @param name Candidate region name
+// @return true when set_default_scope / scope arguments would accept it
+LUA_FUNCTION(l_mesh_region_valid) {
+    LUA_CHECK_ARGC(L, 1);
+    lua_pushboolean(L, scope::validName(luaL_checkstring(L, 1)));
+    return 1;
+}
+
 // @lua ez.mesh.set_announce_interval(ms)
 // @brief Set auto-announce interval in milliseconds (0 = disabled)
 // @description Configures automatic ADVERT transmission at a regular interval.
@@ -1563,6 +1705,57 @@ LUA_FUNCTION(l_mesh_set_announce_interval) {
     return 0;
 }
 
+// @lua ez.mesh.wire_time() -> integer
+// @brief Next timestamp to put on air (DM, channel message, REQ tag)
+// @description Strictly increasing and unique per call, also across
+// reboots (a high-water mark is kept in NVS). In "clock" mode it is the
+// wall clock when set and plausible (2024..2037), else an estimate from
+// the last boot or from signed peer adverts; in "counter" mode a plain
+// counter. ADVERTs draw from the same sequence. Returns 0 only when the
+// 32-bit range is exhausted or mesh is not initialised.
+// @return Unix-style seconds, or a counter value in "counter" mode
+// @example
+// local ts = ez.mesh.wire_time()
+// @end
+LUA_FUNCTION(l_mesh_wire_time) {
+    lua_pushinteger(L, mesh ? (lua_Integer)mesh->nextWireTime() : 0);
+    return 1;
+}
+
+// @lua ez.mesh.set_time_mode(mode) -> boolean
+// @brief Choose the on-air timestamp source: "clock" or "counter"
+// @description "clock" (default) uses the wall clock with fallbacks;
+// "counter" never reads any clock. Both rise strictly across reboots,
+// because stock MeshCore drops adverts whose timestamp is not newer than
+// the last one it saw. Not persisted here: boot.lua applies pref
+// `mesh_time`.
+// @param mode "clock" or "counter"
+// @return true when the mode was recognised and applied
+// @example
+// ez.mesh.set_time_mode("counter")
+// @end
+LUA_FUNCTION(l_mesh_set_time_mode) {
+    LUA_CHECK_ARGC(L, 1);
+    const char* m = luaL_checkstring(L, 1);
+    bool ok = mesh && (strcmp(m, "clock") == 0 || strcmp(m, "counter") == 0);
+    if (ok) {
+        mesh->setWireClockMode(strcmp(m, "counter") == 0 ? wireclock::Mode::Counter
+                                                          : wireclock::Mode::Clock);
+    }
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+// @lua ez.mesh.get_time_mode() -> string, integer
+// @brief Current on-air timestamp mode and the last value handed out
+// @return "clock" or "counter", and the last on-air timestamp (0 if none since boot)
+LUA_FUNCTION(l_mesh_get_time_mode) {
+    bool counter = mesh && mesh->getWireClockMode() == wireclock::Mode::Counter;
+    lua_pushstring(L, counter ? "counter" : "clock");
+    lua_pushinteger(L, mesh ? (lua_Integer)mesh->getLastWireTime() : 0);
+    return 2;
+}
+
 // @lua ez.mesh.get_announce_interval() -> integer
 // @brief Get current auto-announce interval
 // @description Returns the current auto-announce interval setting.
@@ -1582,7 +1775,9 @@ LUA_FUNCTION(l_mesh_get_announce_interval) {
 // Function table for ez.mesh
 static const luaL_Reg mesh_funcs[] = {
     {"is_initialized",       l_mesh_is_initialized},
+    {"repeater", l_mesh_repeater},
     {"update",               l_mesh_update},
+    {"has_pending",          l_mesh_has_pending},
     {"get_node_id",          l_mesh_get_node_id},
     {"get_short_id",         l_mesh_get_short_id},
     {"get_node_name",        l_mesh_get_node_name},
@@ -1627,6 +1822,14 @@ static const luaL_Reg mesh_funcs[] = {
     {"get_path_check",       l_mesh_get_path_check},
     // Auto-announce interval setting
     {"set_announce_interval", l_mesh_set_announce_interval},
+    {"wire_time",            l_mesh_wire_time},
+    {"set_time_mode",        l_mesh_set_time_mode},
+    {"get_time_mode",        l_mesh_get_time_mode},
+    {"set_path_hash_size",  l_mesh_set_path_hash_size},
+    {"get_path_hash_size",  l_mesh_get_path_hash_size},
+    {"set_default_scope",   l_mesh_set_default_scope},
+    {"get_default_scope",   l_mesh_get_default_scope},
+    {"region_valid",        l_mesh_region_valid},
     {"get_announce_interval", l_mesh_get_announce_interval},
     {nullptr, nullptr}
 };
@@ -1634,6 +1837,9 @@ static const luaL_Reg mesh_funcs[] = {
 // Register the mesh module
 void registerMeshModule(lua_State* L) {
     lua_register_module(L, "mesh", mesh_funcs);
+    // req/resp/caps codecs and the EZ_REQ / EZ_FEAT constants
+    registerMeshCodecFunctions(L);
+    registerSpamFunctions(L);
 
     // Register route type constants
     lua_getglobal(L, "ez");

@@ -38,6 +38,8 @@ public:
     // Movement data
     double getSpeed() const { return _speed; }  // km/h
     double getCourse() const { return _course; } // degrees
+    bool movementValid() const { return _gps.speed.isValid() && _gps.course.isValid()
+        && _gps.speed.age() <= 5000 && _gps.course.age() <= 5000; }
 
     // Satellite info
     uint32_t getSatellites() const { return _satellites; }
@@ -107,6 +109,51 @@ public:
     // Fire-and-forget; for ACK-bearing CFG messages, use the
     // setSignalEnabled / queryConfigKey wrappers instead.
     bool sendUbx(uint8_t cls, uint8_t id, const uint8_t* payload, uint16_t len);
+
+    // Navigation database backup (u-blox M10, UBX-MGA-DBD). The receiver
+    // has no flash or backup battery on the T-Deck, so every power-up is a
+    // cold start that has to download ephemeris from the sky. A dump of
+    // the database (ephemeris, almanac, last position and time) written
+    // back after boot turns that into a warm start.
+    //
+    // startDatabaseDump() polls MGA-DBD; update() collects the reply
+    // frames. databaseDumpState(): 0 idle, 1 running, 2 done, 3 failed.
+    // takeDatabaseDump() hands over the raw frames (B5 62 .. ck) and
+    // resets to idle.
+    bool startDatabaseDump();
+    int databaseDumpState() const { return _dbdState; }
+    size_t takeDatabaseDump(uint8_t* out, size_t cap);
+    size_t databaseDumpSize() const { return _dbdLen; }
+    // Queue raw MGA-DBD frames for the receiver. update() writes them as
+    // the UART has room, so a large restore never blocks the loop.
+    bool restoreDatabase(const uint8_t* frames, size_t len);
+    bool databaseRestoring() const { return _restoreLen > _restorePos; }
+    // UBX-MGA-ACK counts since the last restoreDatabase() (the receiver
+    // only sends them once CFG-NAVSPG-ACKAIDING is on, which
+    // restoreDatabase() switches on first).
+    uint16_t restoreAccepted() const { return _mgaAcked; }
+    uint16_t restoreRejected() const { return _mgaNaked; }
+
+    // Time from init() or the last setPower(true) to the first valid
+    // position, 0 until there is one.
+    uint32_t getTimeToFirstFix() const { return _ttffMs; }
+
+    // Receiver power (issue #327). There is no GPS power-enable GPIO on
+    // the T-Deck Plus, so power is switched over the UART:
+    //   off: UBX-RXM-PMREQ, indefinite software backup, wake on UART RX.
+    //        The M10 then draws tens of uA and keeps its battery-backed
+    //        RAM (ephemeris, almanac, last position, BBR config) as long
+    //        as the board is powered, so the next power-up is a hot start.
+    //   on:  a burst of 0xFF bytes on the UART (the RX edge wakes it),
+    //        then a short wait. The receiver reboots from backup, so RAM-
+    //        layer config (e.g. AssistNow Autonomous) must be re-sent.
+    // Any other UBX command also wakes the receiver, so callers must keep
+    // the receiver logically on while they talk to it. The L76K variant
+    // ignores both frames and simply stays on.
+    bool setPower(bool on);
+    bool isPoweredOn() const { return _poweredOn; }
+    // millis() of the last power transition.
+    uint32_t getPowerChangedMs() const { return _powerChangedMs; }
 
     // Send UBX-MON-VER and block until the response arrives or the
     // timeout fires. Populates getSwVersion() / getHwVersion() on
@@ -189,7 +236,9 @@ private:
     // 256 (max payload we care about; CFG-VALSET single key is 9) +
     // 2 (checksum) = 264, but we cap inbound payload at 256 since
     // bigger frames are likely garbage.
-    static constexpr uint16_t UBX_MAX_FRAME = 264;
+    // MGA-DBD frames are larger than the CFG replies, so allow 512 B
+    // payloads.
+    static constexpr uint16_t UBX_MAX_FRAME = 520;
     uint8_t  _ubxBuf[UBX_MAX_FRAME] = {0};
     uint16_t _ubxIdx = 0;
 
@@ -240,6 +289,23 @@ private:
     uint32_t _lastLocationUpdate = 0;
     uint32_t _lastTimeUpdate = 0;
     uint32_t _lastByteTime = 0;       // 0 = no byte seen yet
+    uint32_t _initMs = 0;
+    uint32_t _ttffMs = 0;
+    bool _poweredOn = true;        // the receiver starts powered at boot
+    uint32_t _powerChangedMs = 0;
+
+    // Database dump / restore buffers (PSRAM), see startDatabaseDump().
+    static constexpr size_t DBD_CAP = 32 * 1024;
+    uint8_t* _dbdBuf = nullptr;
+    size_t _dbdLen = 0;
+    int _dbdState = 0;
+    uint32_t _dbdStartMs = 0;
+    uint32_t _dbdLastFrameMs = 0;
+    uint8_t* _restoreBuf = nullptr;
+    size_t _restoreLen = 0;
+    size_t _restorePos = 0;
+    uint16_t _mgaAcked = 0;
+    uint16_t _mgaNaked = 0;
     bool _timeSynced = false;
 
     // Baselines subtracted from TinyGPSPlus's counters so resetCounters()

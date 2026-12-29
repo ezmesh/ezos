@@ -19,6 +19,23 @@ local theme       = require("ezui.theme")
 local map_archive = require("services.map_archive")
 
 local TILE_SIZE = map_archive.TILE_SIZE
+local pinch       = require("util.pinch")
+
+-- Label layout limits. MAX_LABELS caps how many names one view draws
+-- (each costs five glyph passes for the halo). LAYOUT_BUCKET is the
+-- pan distance in px after which the cached layout is recomputed;
+-- LAYOUT_MARGIN is laid out beyond each viewport edge so labels
+-- entering the view during that pan are already placed. CULL_CELL is
+-- the collision grid cell size in px.
+-- MAX_LABELS and LABEL_GAP keep a city view readable (issue #540):
+-- at most ~10 names per view, and no two closer than LABEL_GAP px, so
+-- names spread over the view instead of packing around one city and
+-- leave room for the peer pins.
+local MAX_LABELS    = 10
+local LABEL_GAP     = 14
+local LAYOUT_BUCKET = 64
+local LAYOUT_MARGIN = 96
+local CULL_CELL     = 32
 
 -- Pan step in screen pixels per keypress. Scaled by zoom so coarse zooms don't
 -- feel glacial. The old viewer used 0.1 tile units ≈ 26 pixels; we match that.
@@ -28,21 +45,26 @@ local PAN_STEP_PIXELS = 26
 -- 3=suburb, 4=road, 5=water). Inks are resolved per-frame from the active
 -- theme's map palette so a T-toggle from light to dark flips both the
 -- tile colors and the labels in the same frame.
+-- Ark Pixel proportional faces: cities in the 12 px face (drawn bold
+-- through label_bold_cities), everything else in the 10 px face. The
+-- Spleen 12x24 city face covered several tiles' worth of map per name.
 local LABEL_FONT = {
-    [0] = "medium",   -- City
-    [1] = "small",    -- Town
-    [2] = "small",    -- Village
+    [0] = "ark12",  -- City
+    [1] = "ark12",  -- Town
+    [2] = "ark10",  -- Village
     [3] = "ark10",  -- Suburb
     [4] = "ark10",  -- Road
-    [5] = "small",    -- Water body
+    [5] = "ark10",  -- Water body
 }
-local DEFAULT_FONT = "small"
+local DEFAULT_FONT = "ark10"
 
 -- 4-direction halo: cardinal neighbours only. Drops diagonal passes (4 fewer
 -- draw_text calls per label) for ~45% less label-render time, at the cost of
 -- slightly weaker corner contrast.
 local HALO_OFFSETS = { {0,-1},{-1,0},{1,0},{0,1} }
 local HALO_COUNT   = 4
+
+local label_layout  -- defined below the projection helpers
 
 local function clamp(v, lo, hi)
     if v < lo then return lo end
@@ -81,6 +103,27 @@ local function pan_by_pixels(n, dx, dy)
     if n.on_move then n.on_move(lat, lon, n.zoom or 0) end
 end
 
+-- Change zoom by `steps` levels while keeping the world point under
+-- screen offset (mx, my) from the widget center fixed (pinch anchor).
+-- Steps past the archive's zoom range are clamped. Returns true when
+-- the zoom changed.
+local function zoom_around(n, steps, mx, my)
+    local arc = n.archive
+    if not arc or steps == 0 then return false end
+    local z = n.zoom or 0
+    local nz = clamp(z + steps, arc.header.min_zoom, arc.header.max_zoom)
+    if nz == z then return false end
+    local cx, cy = map_archive.lat_lon_to_tile(n.center_lat or 0, n.center_lon or 0, z)
+    local ncx, ncy = pinch.zoom_center(cx, cy, mx, my, nz - z, TILE_SIZE)
+    local tiles = 2 ^ nz
+    n.center_lat, n.center_lon = map_archive.tile_to_lat_lon(
+        clamp(ncx, 0, tiles), clamp(ncy, 0, tiles), nz)
+    n.zoom = nz
+    arc:invalidate_missing()
+    if n.on_move then n.on_move(n.center_lat, n.center_lon, nz) end
+    return true
+end
+
 local function set_zoom(n, new_zoom)
     local arc = n.archive
     if not arc then return end
@@ -104,6 +147,8 @@ end
 --
 -- Also exported on the module for screens that want to drive it from
 -- their own input path (long-press menu, programmatic recenter).
+--- Recenter the map using a point in screen pixel coordinates.
+--- @function recenter_on_screen_point(n, sx, sy)
 local function recenter_on_screen_point(n, sx, sy)
     if not n._draw_x then return false end
     local x, y, w, h = n._draw_x, n._draw_y, n._draw_w, n._draw_h
@@ -120,6 +165,116 @@ local function recenter_on_screen_point(n, sx, sy)
     -- disable follow-mode.
     pan_by_pixels(n, dx, dy)
     return true
+end
+
+-- Pixel width of a label in its font, cached on the label table. Labels
+-- are always measured and drawn at text step 0 (see the draw pass); the
+-- cache key is theme.M, so a text-size switch just re-measures them.
+local function label_width(lbl, font)
+    if lbl._tw_key ~= theme.M then
+        theme.set_font(font)
+        lbl._tw = theme.text_width(lbl.text)
+        lbl._lh = theme.font_height()
+        lbl._tw_key = theme.M
+    end
+    return lbl._tw, lbl._lh
+end
+
+local function label_before(a, b)
+    if a.type ~= b.type then return a.type < b.type end
+    if a.lat ~= b.lat then return a.lat < b.lat end
+    if a.lon ~= b.lon then return a.lon < b.lon end
+    return a.text < b.text
+end
+
+-- Compute (or return the cached) label layout for the view whose
+-- top-left is (origin_tile_x, origin_tile_y) at zoom z. The result is
+-- an array of { text, font, water, wx, wy, tw, lh } in world pixels
+-- (tile coordinate * TILE_SIZE), so it stays valid while panning
+-- inside one LAYOUT_BUCKET. Labels are taken in importance order
+-- (lower type first, then a deterministic tie-break so the cull
+-- winner does not flicker), duplicates by text are dropped, and a
+-- label is kept only if its box does not overlap an earlier one. The
+-- overlap test only looks at the CULL_CELL grid cells the box covers.
+label_layout = function(arc, z, origin_tile_x, origin_tile_y, w, h)
+    local bx = math.floor(origin_tile_x * TILE_SIZE / LAYOUT_BUCKET)
+    local by = math.floor(origin_tile_y * TILE_SIZE / LAYOUT_BUCKET)
+    local c = arc._label_layout
+    if c and c.z == z and c.bx == bx and c.by == by and c.w == w and c.h == h
+            and c.metrics == theme.M then
+        return c.items
+    end
+
+    -- Window in world px: the bucket's view plus a margin on each side.
+    local wx0 = bx * LAYOUT_BUCKET - LAYOUT_MARGIN
+    local wy0 = by * LAYOUT_BUCKET - LAYOUT_MARGIN
+    local wx1 = wx0 + w + LAYOUT_BUCKET + 2 * LAYOUT_MARGIN
+    local wy1 = wy0 + h + LAYOUT_BUCKET + 2 * LAYOUT_MARGIN
+    local tl_lat, tl_lon = map_archive.tile_to_lat_lon(wx0 / TILE_SIZE, wy0 / TILE_SIZE, z)
+    local br_lat, br_lon = map_archive.tile_to_lat_lon(wx1 / TILE_SIZE, wy1 / TILE_SIZE, z)
+    local cand = arc:labels_in_bounds(z, math.min(tl_lat, br_lat), math.max(tl_lat, br_lat),
+        math.min(tl_lon, br_lon), math.max(tl_lon, br_lon))
+    table.sort(cand, label_before)
+
+    -- The cap applies to labels inside the actual view at layout time
+    -- plus the margin, scaled by area so panning keeps a similar density.
+    local area_scale = ((wx1 - wx0) * (wy1 - wy0)) / (w * h)
+    local cap = math.floor(MAX_LABELS * area_scale)
+
+    local items, seen, grid = {}, {}, {}
+    for i = 1, #cand do
+        local lbl = cand[i]
+        if not seen[lbl.text] then
+            local font = LABEL_FONT[lbl.type] or DEFAULT_FONT
+            local tw, lh = label_width(lbl, font)
+            local px, py = map_archive.lat_lon_to_tile(lbl.lat, lbl.lon, z)
+            -- Centered on the point so labels don't walk while panning.
+            local lx = math.floor(px * TILE_SIZE - tw / 2)
+            local ly = math.floor(py * TILE_SIZE - lh / 2)
+            local gx0 = (lx - LABEL_GAP - wx0) // CULL_CELL
+            local gy0 = (ly - LABEL_GAP - wy0) // CULL_CELL
+            local gx1 = (lx + tw + LABEL_GAP - wx0) // CULL_CELL
+            local gy1 = (ly + lh + LABEL_GAP - wy0) // CULL_CELL
+            local overlaps = false
+            for gy = gy0, gy1 do
+                for gx = gx0, gx1 do
+                    local cell = grid[gy * 4096 + gx]
+                    if cell then
+                        for k = 1, #cell do
+                            local r = cell[k]
+                            if not (lx + tw + LABEL_GAP < r.wx or lx > r.wx + r.tw + LABEL_GAP
+                                    or ly + lh + LABEL_GAP < r.wy or ly > r.wy + r.lh + LABEL_GAP) then
+                                overlaps = true
+                                break
+                            end
+                        end
+                    end
+                    if overlaps then break end
+                end
+                if overlaps then break end
+            end
+            if not overlaps then
+                local it = { text = lbl.text, font = font, water = (lbl.type == 5),
+                             city = (lbl.type == 0),
+                             wx = lx, wy = ly, tw = tw, lh = lh }
+                items[#items + 1] = it
+                seen[lbl.text] = true
+                for gy = gy0, gy1 do
+                    for gx = gx0, gx1 do
+                        local key = gy * 4096 + gx
+                        local cell = grid[key]
+                        if not cell then cell = {}; grid[key] = cell end
+                        cell[#cell + 1] = it
+                    end
+                end
+                if #items >= cap then break end
+            end
+        end
+    end
+    theme.set_font("medium")
+    arc._label_layout = { z = z, bx = bx, by = by, w = w, h = h,
+                          metrics = theme.M, items = items, candidates = #cand }
+    return items
 end
 
 -- Single source of truth for the bridge's tap slop. Required for the
@@ -165,6 +320,21 @@ node.register("map_view", {
             -- (the world under the finger stays put). pan_by_pixels
             -- pans the viewport, so the delta is negated.
             pan_by_pixels(n, -dx, -dy)
+        end
+    end,
+
+    -- Two-finger gestures (routed here by the bridge once a second
+    -- finger lands): the midpoint drags the map, the spread steps the
+    -- zoom around the midpoint. With one finger left the map keeps
+    -- panning under it; the bridge never turns any of this into a tap.
+    on_touch_multi = function(n, pts)
+        n._pinch = n._pinch or pinch.new()
+        local dx, dy, steps, ax, ay = pinch.update(n._pinch, pts)
+        if dx ~= 0 or dy ~= 0 then pan_by_pixels(n, -dx, -dy) end
+        if steps ~= 0 and n._draw_x then
+            zoom_around(n, steps,
+                ax - (n._draw_x + n._draw_w / 2),
+                ay - (n._draw_y + n._draw_h / 2))
         end
     end,
 
@@ -240,80 +410,69 @@ node.register("map_view", {
             end
         end
 
-        -- Label overlay: filter by current viewport bounds.
+        -- Label overlay. The layout (which labels win the collision cull
+        -- and where they sit, in world pixels) is cached on the archive
+        -- and only recomputed after a zoom change, a text-size change,
+        -- or a pan of LAYOUT_BUCKET px; a normal frame just draws it.
         if n.show_labels ~= false then
-            local tl_lat, tl_lon = map_archive.tile_to_lat_lon(origin_tile_x, origin_tile_y, z)
-            local br_lat, br_lon = map_archive.tile_to_lat_lon(
-                origin_tile_x + w / TILE_SIZE, origin_tile_y + h / TILE_SIZE, z)
-            local min_lat = math.min(tl_lat, br_lat)
-            local max_lat = math.max(tl_lat, br_lat)
-            local min_lon = math.min(tl_lon, br_lon)
-            local max_lon = math.max(tl_lon, br_lon)
-
-            local visible = arc:labels_in_bounds(z, min_lat, max_lat, min_lon, max_lon)
-            -- Lower label_type == higher importance: draw cities before suburbs.
-            -- Sort by (type, lat, lon, text) so ties break deterministically and
-            -- the occlusion winner stays the same frame-to-frame while panning.
-            -- Lua's table.sort isn't stable, so the full ordering key matters.
-            table.sort(visible, function(a, b)
-                if a.type ~= b.type then return a.type < b.type end
-                if a.lat ~= b.lat then return a.lat < b.lat end
-                if a.lon ~= b.lon then return a.lon < b.lon end
-                return a.text < b.text
-            end)
-
-            local drawn = {}
-            local seen_text = {}
-
+            -- Place names keep the Normal font size under Large text: the
+            -- cull layout is tuned for those widths, and larger names
+            -- would hide most of the map. Only the chrome scales.
+            local text_step = ez.display.get_text_step and ez.display.get_text_step() or 0
+            if text_step ~= 0 then ez.display.set_text_step(0) end
+            local layout = label_layout(arc, z, origin_tile_x, origin_tile_y, w, h)
             local label_halo  = map_style.label_halo
             local label_water = map_style.label_water
             local label_ink   = map_style.label_ink
-
-            for _, lbl in ipairs(visible) do
-                if not seen_text[lbl.text] then
-                    local font = LABEL_FONT[lbl.type] or DEFAULT_FONT
-                    theme.set_font(font)
-                    -- Type 5 is water bodies; pick the themed water ink so
-                    -- the name reads cleanly against the water tile color.
-                    local ink = (lbl.type == 5) and label_water or label_ink
-                    local px, py = project(lbl.lat, lbl.lon)
-                    local tw = theme.text_width(lbl.text)
-                    local lh = theme.font_height()
-                    -- Anchor labels centered above the point so they don't
-                    -- appear to walk sideways as the viewport pans.
-                    local lx = math.floor(px - tw / 2)
-                    local ly = math.floor(py - lh / 2)
-
-                    if lx + tw > x and lx < x + w and ly + lh > y and ly < y + h then
-                        local overlaps = false
-                        for i = 1, #drawn do
-                            local r = drawn[i]
-                            if not (lx + tw < r.x or lx > r.x + r.w
-                                    or ly + lh < r.y or ly > r.y + r.h) then
-                                overlaps = true
-                                break
-                            end
-                        end
-                        if not overlaps then
-                            for i = 1, HALO_COUNT do
-                                local o = HALO_OFFSETS[i]
-                                d.draw_text(lx + o[1], ly + o[2], lbl.text, label_halo)
-                            end
-                            d.draw_text(lx, ly, lbl.text, ink)
-                            drawn[#drawn + 1] = { x = lx, y = ly, w = tw, h = lh }
-                            seen_text[lbl.text] = true
-                        end
+            local bold_cities = map_style.label_bold_cities
+            local ox = origin_tile_x * TILE_SIZE - x
+            local oy = origin_tile_y * TILE_SIZE - y
+            local cur_font = nil
+            local drawn = 0
+            -- Screen rects of the names drawn this frame, handed to
+            -- overlays so peer names can skip spots a place name holds.
+            local rects = {}
+            n._label_rects = rects
+            for i = 1, #layout do
+                local it = layout[i]
+                local lx = math.floor(it.wx - ox)
+                local ly = math.floor(it.wy - oy)
+                if lx + it.tw > x and lx < x + w and ly + it.lh > y and ly < y + h then
+                    if it.font ~= cur_font then
+                        theme.set_font(it.font)
+                        cur_font = it.font
                     end
+                    local text = it.text
+                    local ink = it.water and label_water or label_ink
+                    for k = 1, HALO_COUNT do
+                        local o = HALO_OFFSETS[k]
+                        d.draw_text(lx + o[1], ly + o[2], text, label_halo)
+                    end
+                    if bold_cities and it.city then
+                        -- Ark Pixel has 1 px strokes; dark ink inside a
+                        -- light halo reads as outlined letters. Draw it
+                        -- twice 1 px apart (with the halo extended to match)
+                        -- for solid 2 px strokes.
+                        d.draw_text(lx + 2, ly, text, label_halo)
+                        d.draw_text(lx + 1, ly - 1, text, label_halo)
+                        d.draw_text(lx + 1, ly + 1, text, label_halo)
+                        d.draw_text(lx + 1, ly, text, ink)
+                    end
+                    d.draw_text(lx, ly, text, ink)
+                    drawn = drawn + 1
+                    rects[#rects + 1] = { lx, ly, it.tw, it.lh }
                 end
             end
+            n._labels_drawn = drawn
             -- Restore medium font so the surrounding UI doesn't inherit ours.
-            theme.set_font("medium")
+            if text_step ~= 0 then ez.display.set_text_step(text_step) end
+            if cur_font then theme.set_font("medium") end
         end
 
         -- Overlay hook: GPS dot, pins, route lines. Runs after tiles/labels so
         -- the caller paints on top, and receives the same projection function.
         if n.overlay_fn then
-            n.overlay_fn(d, x, y, w, h, project)
+            n.overlay_fn(d, x, y, w, h, project, n.show_labels ~= false and n._label_rects or nil)
         end
 
         -- Center crosshair so the user knows what zoom is anchored on.
@@ -338,7 +497,7 @@ node.register("map_view", {
             d.draw_rect(x, y, w, h, theme.color("ACCENT"))
         end
 
-        d.set_clip_rect(0, 0, 320, 240)
+        d.set_clip_rect(0, 0, theme.SCREEN_W, theme.SCREEN_H)
     end,
 
     on_key = function(n, key)
@@ -363,6 +522,9 @@ node.register("map_view", {
 })
 
 -- Convenience constructor for screens that prefer function-style composition.
+--- Construct a map node; props contains archive, center and zoom settings.
+--- @function map_view(props)
+--- @return Map node (the supplied props table)
 local function map_view(props)
     props.type = "map_view"
     return props
@@ -370,5 +532,7 @@ end
 
 return {
     map_view = map_view,
+    zoom_around = zoom_around,
+    label_layout = label_layout,
     recenter_on_screen_point = recenter_on_screen_point,
 }

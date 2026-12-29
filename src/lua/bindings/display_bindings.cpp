@@ -4,9 +4,13 @@
 #include "../lua_bindings.h"
 #include "../../hardware/display.h"
 #include "../../hardware/contours.h"
+#include "../../hardware/contour_field.h"
 #include "../../boot_splash.h"
 #include "../../util/log.h"
 #include <esp_heap_caps.h>
+#include "../../util/qrcode/qrcodegen.h"
+#include "../../fonts/emoji_glyphs.h"
+#include "../../util/emoji_text.h"
 
 // @module ez.display
 // @brief 2D drawing primitives and text rendering for the 320x240 LCD
@@ -106,6 +110,8 @@ struct DeskContourStats {
     uint32_t lastLogMs = 0;
 };
 DeskContourStats s_desk;
+// Wallpaper style used by draw_contours(); set by contour_style().
+contours::Style s_wallStyle = contours::Lines;
 
 inline uint32_t ema8(uint32_t avg, uint32_t v) { return avg ? (avg * 7 + v) / 8 : v; }
 }  // namespace
@@ -188,8 +194,31 @@ LUA_FUNCTION(l_display_draw_contours) {
     s_desk.pending = true;
     s_desk.frameStartUs = micros();
     uint16_t* px = (uint16_t*)display->getBuffer().getBuffer();
-    contours::render(px, contours::phaseForMillis(ms), floor, 0);
+    contours::renderInto(px, display->getWidth(), display->getHeight(),
+                         contours::phaseForMillis(ms), floor, 0, s_wallStyle);
     return 0;
+}
+
+// @lua ez.display.contour_style(name?) -> string
+// @brief Get or set the contour wallpaper style used by draw_contours()
+// @description Styles: "lines" (contour lines, every 4th brighter; the
+// default), "terraces" (bands between lines filled with alternating
+// accent shades, thin edge lines), "ripple" (lines, with the bright line
+// stepping to the next band twice per drift cycle so a bright band
+// travels across the field), "dither" (lines as a 4x4 Bayer halftone).
+// All styles read the same field and accent palettes. Not persisted: the
+// Desktop applies the wall_style pref. The boot splash always uses lines.
+// Unknown names select "lines".
+// @param name  Optional style name to switch to
+// @return The active style name (after the change)
+// @example
+// ez.display.contour_style("terraces")
+// @end
+LUA_FUNCTION(l_display_contour_style) {
+    if (lua_type(L, 1) == LUA_TSTRING)
+        s_wallStyle = contours::styleFromName(lua_tostring(L, 1));
+    lua_pushstring(L, contours::styleName(s_wallStyle));
+    return 1;
 }
 
 // @lua ez.display.contour_accent(rgb565?) -> nil
@@ -214,26 +243,18 @@ LUA_FUNCTION(l_display_contour_accent) {
     return 0;
 }
 
-// @lua ez.display.contour_tables_psram(enable) -> boolean
-// @brief Choose where the contour renderer reads its 300 KB table from
-// @description false (default) reads straight from flash; true copies the
-// table into PSRAM once and reads from there. Returns whether PSRAM is in
-// use afterwards (false if the allocation failed). For benchmarking.
-// @param enable  true for PSRAM, false for flash
-// @end
-LUA_FUNCTION(l_display_contour_tables_psram) {
-    contours::setTablesInPsram(lua_toboolean(L, 1));
-    lua_pushboolean(L, contours::tablesInPsram());
-    return 1;
-}
-
 // @lua ez.display.contour_stats() -> table
 // @brief Timing numbers for the contour wallpaper and animated boot splash
 // @description Returns { frames, render_us, render_avg_us, render_max_us,
-// tables_psram, desk = { frames, fps, busy_pct, push_us, push_avg_us,
+// field_ready, seed, style, styles = { lines|terraces|ripple|dither =
+// { frames, avg_us, max_us } }, generate_us, generate_steps_us = { noise, warp, blur,
+// upsample, slope }, desk = { frames, fps, busy_pct, push_us, push_avg_us,
 // frame_us, frame_avg_us }, boot = { animated, active, start_ms, end_ms,
 // frames, fps, render_avg_us, push_avg_us, overhead_ms }, heap = {
 // internal_free, psram_free } }. render_* is the field loop alone;
+// generate_us is the one-off generation of the height field into PSRAM
+// (field_ready false means the allocation failed and the wallpaper is
+// drawn as plain ink; seed is the field seed of this boot);
 // desk.frame_* spans draw_contours() to the end of flush() (field + Lua
 // widgets + SPI push); busy_pct is that time as a share of wall time over
 // the last second. boot.overhead_ms is the total time the splash spent
@@ -249,7 +270,25 @@ LUA_FUNCTION(l_display_contour_stats) {
     lua_pushinteger(L, cs.lastRenderUs);  lua_setfield(L, -2, "render_us");
     lua_pushinteger(L, cs.avgRenderUs);   lua_setfield(L, -2, "render_avg_us");
     lua_pushinteger(L, cs.maxRenderUs);   lua_setfield(L, -2, "render_max_us");
-    lua_pushboolean(L, contours::tablesInPsram()); lua_setfield(L, -2, "tables_psram");
+    lua_pushboolean(L, contours::fieldReady()); lua_setfield(L, -2, "field_ready");
+    lua_pushinteger(L, (lua_Integer)contour_field::seed()); lua_setfield(L, -2, "seed");
+    lua_pushinteger(L, cs.generateUs);    lua_setfield(L, -2, "generate_us");
+    lua_createtable(L, 5, 0);
+    for (int i = 0; i < 5; i++) {
+        lua_pushinteger(L, cs.generateStepUs[i]);
+        lua_rawseti(L, -2, i + 1);
+    }
+    lua_setfield(L, -2, "generate_steps_us");
+    lua_pushstring(L, contours::styleName(s_wallStyle)); lua_setfield(L, -2, "style");
+    lua_newtable(L);
+    for (int i = 0; i < contours::kStyleCount; i++) {
+        lua_createtable(L, 0, 3);
+        lua_pushinteger(L, cs.styleFrames[i]); lua_setfield(L, -2, "frames");
+        lua_pushinteger(L, cs.styleAvgUs[i]);  lua_setfield(L, -2, "avg_us");
+        lua_pushinteger(L, cs.styleMaxUs[i]);  lua_setfield(L, -2, "max_us");
+        lua_setfield(L, -2, contours::styleName((contours::Style)i));
+    }
+    lua_setfield(L, -2, "styles");
 
     lua_newtable(L);
     lua_pushinteger(L, s_desk.frames);      lua_setfield(L, -2, "frames");
@@ -339,6 +378,25 @@ LUA_FUNCTION(l_display_set_flush_mode) {
     return 0;
 }
 
+// @lua ez.display.set_sleep(on)
+// @brief Put the LCD controller to sleep or wake it
+// @description Sends DISPOFF + SLPIN (true) or SLPOUT + DISPON (false) to the
+// ST7789, which saves the panel's own drive current beyond backlight 0. The
+// controller keeps its frame memory. The idle ladder uses this at stage 3
+// (panel off); flush() is skipped while asleep. Sleeping also turns the
+// backlight off, and set_brightness() with a level above 0 wakes the panel
+// first, so the backlight is never lit over a sleeping panel.
+// @param on true to sleep, false to wake
+// @example
+// ez.display.set_brightness(0); ez.display.set_sleep(true)
+// @end
+LUA_FUNCTION(l_display_set_sleep) {
+    LUA_CHECK_ARGC(L, 1);
+    bool on = lua_toboolean(L, 1);
+    if (display) display->setPanelSleep(on);
+    return 0;
+}
+
 // @lua ez.display.set_brightness(level)
 // @brief Set backlight brightness
 // @description Controls the LCD backlight PWM level. Lower values save battery but
@@ -370,8 +428,8 @@ LUA_FUNCTION(l_display_set_brightness) {
 // mono: Cozette 6x13 (machine data: IDs, dBm, times, keycaps).
 // Legacy aliases: tiny_aa and next11 = ark10; small_aa, medium_aa and
 // next13 = ark12; large_aa and next17 = ark16.
-// With set_text_large(true) the word sizes move one step up (ark10 ->
-// ark12, ark12 -> ark16) and mono becomes Spleen 8x16.
+// set_text_step() moves the word sizes up the ladder ark10 -> ark12 ->
+// ark16 -> Spleen 12x24 and swaps mono for Spleen 8x16 / 12x24.
 // @param size Font size string, one of the names above
 // @example
 // ez.display.set_font_size("ark12")
@@ -438,24 +496,26 @@ LUA_FUNCTION(l_display_set_font_size) {
 // ez.display.draw_text(10, 10, "Heading", colors.WHITE)
 // ez.display.set_font_style("regular")
 // @end
-// @lua ez.display.set_text_large(large) -> nil
-// @brief Switch between the Normal and Large text font tables
-// @description Large text (Display > Text size) maps ark10 -> Ark 12,
-// ark12 -> Ark 16 and mono -> Spleen 8x16. Applies to the current font
-// immediately and to every later set_font_size call.
-// @param large true for Large text, false for Normal
+// @lua ez.display.set_text_step(step) -> nil
+// @brief Move every word font up 0, 1 or 2 steps
+// @description Text size (Settings > Display). Step 1 (Large) maps ark10 ->
+// Ark 12, ark12 -> Ark 16 and mono -> Spleen 8x16. Step 2 (Extra large) maps
+// ark10 -> Ark 16, ark12 and ark16 -> Spleen 12x24 and mono -> Spleen 12x24.
+// Applies to the current font immediately and to every later
+// set_font_size call. Values outside 0..2 are clamped.
+// @param step 0 Normal, 1 Large, 2 Extra large
 // @end
-LUA_FUNCTION(l_display_set_text_large) {
-    bool large = lua_toboolean(L, 1);
-    if (display) display->setTextLarge(large);
+LUA_FUNCTION(l_display_set_text_step) {
+    int step = (int)luaL_optinteger(L, 1, 0);
+    if (display) display->setTextStep(step);
     return 0;
 }
 
-// @lua ez.display.is_text_large() -> boolean
-// @brief True while the Large text font table is active
+// @lua ez.display.get_text_step() -> integer
+// @brief Active text step (0 Normal, 1 Large, 2 Extra large)
 // @end
-LUA_FUNCTION(l_display_is_text_large) {
-    lua_pushboolean(L, display && display->isTextLarge());
+LUA_FUNCTION(l_display_get_text_step) {
+    lua_pushinteger(L, display ? display->textStep() : 0);
     return 1;
 }
 
@@ -484,7 +544,9 @@ LUA_FUNCTION(l_display_set_font_style) {
 // @brief Draw text at pixel coordinates
 // @description Renders a text string at the specified pixel position using the current
 // font size. The position specifies the top-left corner of the first character.
-// Supports UTF-8 encoded strings including special characters.
+// UTF-8: characters the font lacks but that are emoji draw inline as 1-bit emoji
+// glyphs (skin tones, ZWJ sequences and variation selectors fall back to the
+// base emoji; unknown emoji draw a dotted placeholder). See set_emoji_scale.
 // @param x X position in pixels
 // @param y Y position in pixels
 // @param text Text string to draw
@@ -732,6 +794,32 @@ LUA_FUNCTION(l_display_draw_rect) {
     if (display) {
         display->drawRect(x, y, w, h, color);
     }
+    return 0;
+}
+
+// @lua ez.display.fill_rect_alpha(x, y, w, h, color, alpha)
+// @brief Blend a solid colour over a rectangle of the frame
+// @description Software alpha blend into the frame buffer: each pixel becomes
+// color * alpha + pixel * (255 - alpha). Used for the dim backdrop behind dialogs.
+// @param x X position in pixels
+// @param y Y position in pixels
+// @param w Width in pixels
+// @param h Height in pixels
+// @param color RGB565 colour to blend in
+// @param alpha Opacity 0-255 (0 = no change, 255 = solid fill)
+// @example
+// ez.display.fill_rect_alpha(0, 0, 320, 240, 0x0000, 160)
+// @end
+LUA_FUNCTION(l_display_fill_rect_alpha) {
+    LUA_CHECK_ARGC(L, 6);
+    int x = luaL_checkinteger(L, 1);
+    int y = luaL_checkinteger(L, 2);
+    int w = luaL_checkinteger(L, 3);
+    int h = luaL_checkinteger(L, 4);
+    uint16_t color = luaL_checkinteger(L, 5);
+    lua_Integer a = luaL_checkinteger(L, 6);
+    if (a < 0) a = 0; if (a > 255) a = 255;
+    if (display) display->fillRectAlpha(x, y, w, h, color, (uint8_t)a);
     return 0;
 }
 
@@ -1193,6 +1281,110 @@ LUA_FUNCTION(l_display_text_width) {
     return 1;
 }
 
+// @lua ez.display.set_emoji_scale(scale) -> nil
+// @brief Draw and measure emoji at an integer scale
+// @description Emoji inside draw_text / text_width are square 1-bit glyphs:
+// 12 px next to the 10-13 px fonts, 16 px next to 16 px fonts, 24 px next to
+// 24 px fonts. This multiplies that size by 1, 2 or 3 for the next draws and
+// measurements (text glyphs are not scaled). Chat bubbles use it for
+// messages that are only emoji; set it back to 1 afterwards. At scales above
+// 1 the glyph is top-aligned on the line, so size the line with
+// get_emoji_size().
+// @param scale 1, 2 or 3 (clamped)
+// @example
+// ez.display.set_emoji_scale(3)
+// ez.display.draw_text(10, 10, msg, colors.WHITE)
+// ez.display.set_emoji_scale(1)
+// @end
+LUA_FUNCTION(l_display_set_emoji_scale) {
+    LUA_CHECK_ARGC(L, 1);
+    int scale = luaL_checkinteger(L, 1);
+    if (display) display->setEmojiScale(scale);
+    return 0;
+}
+
+// @lua ez.display.get_emoji_size() -> integer
+// @brief Side in pixels of an emoji glyph for the current font and scale
+// @description Also the horizontal advance of one emoji in text_width.
+// @return Glyph side in pixels
+// @example
+// local line_h = math.max(ez.display.get_font_height(), ez.display.get_emoji_size())
+// @end
+LUA_FUNCTION(l_display_get_emoji_size) {
+    lua_pushinteger(L, display ? display->emojiSize() : 12);
+    return 1;
+}
+
+// @lua ez.display.emoji_only(text) -> integer
+// @brief Count emoji in a string that holds nothing else
+// @description Returns the number of emoji clusters when the string consists
+// only of emoji and whitespace, otherwise 0. A cluster is a base emoji with
+// its skin tone, variation selector and ZWJ joins, or a two-letter flag.
+// @param text String to inspect
+// @return Number of emoji, or 0 when the string has other text
+// @example
+// if ez.display.emoji_only(msg) == 1 then ez.display.set_emoji_scale(3) end
+// @end
+LUA_FUNCTION(l_display_emoji_only) {
+    LUA_CHECK_ARGC(L, 1);
+    const char* text = luaL_checkstring(L, 1);
+    lua_pushinteger(L, display ? display->emojiOnlyCount(text) : 0);
+    return 1;
+}
+
+// @lua ez.display.has_emoji(cp) -> boolean
+// @brief Whether the emoji table has a glyph for a codepoint
+// @description True when draw_text draws `cp` as a real emoji glyph. Emoji
+// without a glyph still draw, as a neutral dotted placeholder. Text
+// sanitizers use this to keep drawable emoji and strip the rest.
+// @param cp Unicode codepoint (integer)
+// @return true when a glyph exists
+// @example
+// ez.display.has_emoji(0x1F44D)  -- true (thumbs up)
+// @end
+LUA_FUNCTION(l_display_has_emoji) {
+    LUA_CHECK_ARGC(L, 1);
+    lua_Integer cp = luaL_checkinteger(L, 1);
+    lua_pushboolean(L, cp > 0 && cp <= 0x10FFFF && emoji_glyphs::find((uint32_t)cp) >= 0);
+    return 1;
+}
+
+// @lua ez.display.emoji_groups() -> table
+// @brief Emoji picker groups in Unicode (CLDR) order
+// @description Returns every emoji with a glyph, grouped for a picker:
+// a list of `{ name = "Faces", emoji = { "\u{1F600}", ... } }` tables, each
+// emoji as a UTF-8 string. Group names are short printable ASCII labels.
+// The table is built on every call; cache it.
+// @return List of groups
+// @example
+// for _, g in ipairs(ez.display.emoji_groups()) do print(g.name, #g.emoji) end
+// @end
+LUA_FUNCTION(l_display_emoji_groups) {
+    lua_createtable(L, emoji_glyphs::kPickerGroupCount, 0);
+    for (int g = 0; g < emoji_glyphs::kPickerGroupCount; g++) {
+        const emoji_glyphs::PickerGroup& grp = emoji_glyphs::kPickerGroups[g];
+        lua_createtable(L, 0, 2);
+        lua_pushstring(L, grp.name);
+        lua_setfield(L, -2, "name");
+        lua_createtable(L, grp.count, 0);
+        for (int i = 0; i < grp.count; i++) {
+            uint32_t cp = emoji_glyphs::codepoint(emoji_glyphs::kPickerOrder[grp.start + i]);
+            char buf[4];
+            size_t n;
+            if (cp < 0x800)        { buf[0] = 0xC0 | (cp >> 6); buf[1] = 0x80 | (cp & 0x3F); n = 2; }
+            else if (cp < 0x10000) { buf[0] = 0xE0 | (cp >> 12); buf[1] = 0x80 | ((cp >> 6) & 0x3F);
+                                     buf[2] = 0x80 | (cp & 0x3F); n = 3; }
+            else                   { buf[0] = 0xF0 | (cp >> 18); buf[1] = 0x80 | ((cp >> 12) & 0x3F);
+                                     buf[2] = 0x80 | ((cp >> 6) & 0x3F); buf[3] = 0x80 | (cp & 0x3F); n = 4; }
+            lua_pushlstring(L, buf, n);
+            lua_rawseti(L, -2, i + 1);
+        }
+        lua_setfield(L, -2, "emoji");
+        lua_rawseti(L, -2, g + 1);
+    }
+    return 1;
+}
+
 // @lua ez.display.rgb(r, g, b) -> integer
 // @brief Convert RGB to RGB565 color value
 // @description Converts 8-bit RGB components to the 16-bit RGB565 format used by
@@ -1328,9 +1520,13 @@ LUA_FUNCTION(l_display_draw_bitmap) {
     size_t dataLen;
     const char* data = luaL_checklstring(L, 5, &dataLen);
 
-    size_t expectedLen = width * height * 2;  // 2 bytes per pixel for RGB565
-    if (dataLen < expectedLen) {
-        return luaL_error(L, "bitmap data too short: got %d, expected %d", dataLen, expectedLen);
+    // Non-positive sizes draw nothing. The size is computed in 64 bits so
+    // huge width/height values cannot wrap into a small expected length.
+    if (width <= 0 || height <= 0) return 0;
+    uint64_t expectedLen = uint64_t(width) * uint64_t(height) * 2;  // RGB565
+    if (uint64_t(dataLen) < expectedLen) {
+        return luaL_error(L, "bitmap data too short: got %f, expected %f",
+                          (double)dataLen, (double)expectedLen);
     }
 
     if (display && width > 0 && height > 0) {
@@ -1367,9 +1563,13 @@ LUA_FUNCTION(l_display_draw_bitmap_transparent) {
     const char* data = luaL_checklstring(L, 5, &dataLen);
     uint16_t transparentColor = luaL_checkinteger(L, 6);
 
-    size_t expectedLen = width * height * 2;
-    if (dataLen < expectedLen) {
-        return luaL_error(L, "bitmap data too short: got %d, expected %d", dataLen, expectedLen);
+    // Non-positive sizes draw nothing. The size is computed in 64 bits so
+    // huge width/height values cannot wrap into a small expected length.
+    if (width <= 0 || height <= 0) return 0;
+    uint64_t expectedLen = uint64_t(width) * uint64_t(height) * 2;  // RGB565
+    if (uint64_t(dataLen) < expectedLen) {
+        return luaL_error(L, "bitmap data too short: got %f, expected %f",
+                          (double)dataLen, (double)expectedLen);
     }
 
     if (display && width > 0 && height > 0) {
@@ -2981,8 +3181,10 @@ LUA_FUNCTION(l_scene_render) {
 // using to beat the painter's tie-breaker.
 // ============================================================================
 
-#define ZBUF_W 320
-#define ZBUF_H 240
+// Z-buffer dimensions and the framebuffer stride: the display size,
+// fixed at the first scene_render_z call (the panel never resizes).
+static int ZBUF_W = 320;
+static int ZBUF_H = 240;
 
 // Active viewport rectangle used by fill_tri_z / fill_span_z for
 // pixel-level clipping. Set by scene_render_z_run before rasterising so
@@ -3006,6 +3208,8 @@ static uint8_t* z_buffer = nullptr;
 
 static inline bool zbuf_ensure() {
     if (z_buffer) return true;
+    ZBUF_W = display->getWidth();
+    ZBUF_H = display->getHeight();
     z_buffer = (uint8_t*)heap_caps_malloc(
         (size_t)ZBUF_W * ZBUF_H,
         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -3423,20 +3627,48 @@ LUA_FUNCTION(l_scene_render_z) {
 // ============================================================================
 
 // Function table for ez.display
+// @lua ez.display.qr_encode(text) -> table | nil, error
+// @brief Encode up to 512 bytes as an ECC-M byte-mode QR matrix.
+// @return Array of rows, each a string of 0/1 modules; no quiet zone.
+// @end
+LUA_FUNCTION(l_display_qr_encode) {
+    size_t len;
+    const char* text = luaL_checklstring(L, 1, &len);
+    if (len > 512) { lua_pushnil(L); lua_pushliteral(L, "QR text too long"); return 2; }
+    uint8_t data[qrcodegen_BUFFER_LEN_FOR_VERSION(17)] = {};
+    uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(17)] = {};
+    memcpy(data, text, len);
+    if (!qrcodegen_encodeBinary(data, len, qr, qrcodegen_Ecc_MEDIUM,
+            1, 17, qrcodegen_Mask_AUTO, false)) {
+        lua_pushnil(L); lua_pushliteral(L, "QR encoding failed"); return 2;
+    }
+    int size = qrcodegen_getSize(qr);
+    lua_createtable(L, size, 0);
+    for (int y = 0; y < size; ++y) {
+        char row[85];
+        for (int x = 0; x < size; ++x) row[x] = qrcodegen_getModule(qr, x, y) ? '1' : '0';
+        lua_pushlstring(L, row, size);
+        lua_rawseti(L, -2, y + 1);
+    }
+    return 1;
+}
+
 static const luaL_Reg display_funcs[] = {
+    {"qr_encode", l_display_qr_encode},
     {"clear",             l_display_clear},
     {"flush",             l_display_flush},
     {"draw_contours",     l_display_draw_contours},
     {"contour_accent",    l_display_contour_accent},
-    {"contour_tables_psram", l_display_contour_tables_psram},
+    {"contour_style",     l_display_contour_style},
     {"contour_stats",     l_display_contour_stats},
     {"flush_stats",       l_display_flush_stats},
     {"set_flush_mode",    l_display_set_flush_mode},
     {"set_brightness",    l_display_set_brightness},
+    {"set_sleep",         l_display_set_sleep},
     {"set_font_size",     l_display_set_font_size},
     {"set_font_style",    l_display_set_font_style},
-    {"set_text_large",    l_display_set_text_large},
-    {"is_text_large",     l_display_is_text_large},
+    {"set_text_step",     l_display_set_text_step},
+    {"get_text_step",     l_display_get_text_step},
     {"draw_text",         l_display_draw_text},
     {"draw_text_bg",      l_display_draw_text_bg},
     {"draw_text_shadow",  l_display_draw_text_shadow},
@@ -3447,6 +3679,7 @@ static const luaL_Reg display_funcs[] = {
     {"fill_rect",         l_display_fill_rect},
     {"draw_rect",         l_display_draw_rect},
     {"fill_rect_dithered", l_display_fill_rect_dithered},
+    {"fill_rect_alpha",   l_display_fill_rect_alpha},
     {"fill_rect_hlines",  l_display_fill_rect_hlines},
     {"fill_rect_vlines",  l_display_fill_rect_vlines},
     {"draw_pixel",        l_display_draw_pixel},
@@ -3463,6 +3696,11 @@ static const luaL_Reg display_funcs[] = {
     {"draw_wifi",         l_display_draw_wifi},
     {"draw_gps",          l_display_draw_gps},
     {"text_width",        l_display_text_width},
+    {"set_emoji_scale",   l_display_set_emoji_scale},
+    {"get_emoji_size",    l_display_get_emoji_size},
+    {"emoji_only",        l_display_emoji_only},
+    {"has_emoji",         l_display_has_emoji},
+    {"emoji_groups",      l_display_emoji_groups},
     {"rgb",               l_display_rgb},
     {"get_width",         l_display_get_width},
     {"get_height",        l_display_get_height},

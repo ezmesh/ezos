@@ -127,7 +127,7 @@ static void animFrame(Display* display) {
     // Lines rise out of ink over ~1.4 s (one alpha step per 90 ms).
     uint32_t el = (now - s_stats.startMs) / 90;
     uint8_t fade = el >= 16 ? 0 : (uint8_t)(16 - el);
-    contours::render(px, contours::phaseForMillis(now), contours::bootFloor(), fade);
+    contours::render(px, contours::phaseForMillis(contours::wallpaperTimeMs(now)), contours::bootFloor(), fade);
     contours::drawLogo(px, (kContourW - kLogo4W) / 2, kAnimLogoY);
 
     FontSize prevFont = display->getFontSize();
@@ -154,7 +154,10 @@ void show(Display* display) {
     s_stats = {};
     s_stats.startMs = millis();
     formatVersionLine(s_versionLine, sizeof(s_versionLine));
-    if (readBootAnimPref()) {
+    // The animated splash is laid out on the contour field's own size;
+    // any other panel size (the simulator's --size) gets the static one.
+    const bool fieldSized = display->getWidth() == kContourW && display->getHeight() == kContourH;
+    if (fieldSized && readBootAnimPref()) {
         s_stats.animated = true;
         s_stats.active = true;
         formatBoardVersionLine(s_versionLine, sizeof(s_versionLine));

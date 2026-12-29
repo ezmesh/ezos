@@ -37,7 +37,8 @@ function focus._find_scroll(node)
     return nil
 end
 
--- Rebuild the focus chain from a node tree
+--- Rebuild the focus chain from a node tree
+--- @function rebuild(root)
 function focus.rebuild(root)
     focus.chain = node_mod.collect_focusable(root)
     -- Clamp index
@@ -51,7 +52,8 @@ function focus.rebuild(root)
     focus._update_marks()
 end
 
--- Get the currently focused node (or nil)
+--- Get the currently focused node (or nil)
+--- @function current()
 function focus.current()
     if focus.index >= 1 and focus.index <= #focus.chain then
         return focus.chain[focus.index]
@@ -59,9 +61,10 @@ function focus.current()
     return nil
 end
 
--- Move focus forward (clamp at end, don't wrap). Fires a scroll/swipe
--- sound so the user gets audible feedback while moving through lists or
--- icon rows; ui_sounds itself gates on the user's pref.
+--- Move focus forward (clamp at end, don't wrap). Fires a scroll/swipe
+--- sound so the user gets audible feedback while moving through lists or
+--- icon rows; ui_sounds itself gates on the user's pref.
+--- @function next()
 function focus.next()
     if #focus.chain == 0 then return end
     if focus.index < #focus.chain then
@@ -71,7 +74,8 @@ function focus.next()
     end
 end
 
--- Move focus backward (clamp at start, don't wrap)
+--- Move focus backward (clamp at start, don't wrap)
+--- @function prev()
 function focus.prev()
     if #focus.chain == 0 then return end
     if focus.index > 1 then
@@ -81,7 +85,8 @@ function focus.prev()
     end
 end
 
--- Set focus to a specific node
+--- Set focus to a specific node
+--- @function set(target)
 function focus.set(target)
     for i, n in ipairs(focus.chain) do
         if n == target then
@@ -93,11 +98,14 @@ function focus.set(target)
     return false
 end
 
--- Enter/exit edit mode (for text inputs)
+--- Enter/exit edit mode (for text inputs)
+--- @function enter_edit()
 function focus.enter_edit()
     focus.editing = true
 end
 
+--- Exit edit.
+--- @function exit_edit()
 function focus.exit_edit()
     focus.editing = false
 end
@@ -122,7 +130,7 @@ function focus._auto_scroll(item, scroll)
     if not item._y or not scroll._y then return end
 
     local offset = scroll.scroll_offset or 0
-    local viewport_h = scroll._ah or 0
+    local viewport_h = scroll._view_h or scroll._ah or 0
     local item_h = item._ah or 0
 
     -- Convert screen position back to content-space position
@@ -142,13 +150,78 @@ function focus._auto_scroll(item, scroll)
     -- way to 0 so any non-focusable header (section label, padding) above
     -- the item becomes visible again. Without this the viewport stops at
     -- the item's own top and clips whatever precedes it.
-    if focus.index == 1 and item._scroll_parent == scroll then
+    -- Only when the item still fits at offset 0: a lone focusable item
+    -- placed below a tall header (e.g. a Continue button after a long
+    -- text) must stay scrolled into view instead of snapping back.
+    if focus.index == 1 and item._scroll_parent == scroll
+        and content_y + item_h <= viewport_h then
         scroll.scroll_offset = 0
     end
 end
 
--- Route a key event through the focus system.
--- Returns: "handled", "pop", "exit", or nil (unhandled)
+-- Pixel-scroll `scroll` by `delta` when focus cannot move further in that
+-- direction but content is still hidden beyond the viewport edge. Lets
+-- UP/DOWN reveal trailing/leading non-focusable content (and a focused
+-- control that sits partly off-screen). Returns true when it scrolled.
+function focus._edge_scroll(scroll, delta)
+    if not scroll then return false end
+    local view_h = scroll._view_h or scroll._ah or 0
+    local max_off = math.max(0, (scroll._content_h or 0) - view_h)
+    local old = scroll.scroll_offset or 0
+    local new = math.max(0, math.min(max_off, old + delta))
+    if new == old then return false end
+    scroll.scroll_offset = new
+    require("ezui.screen").invalidate()
+    return true
+end
+
+--- Describe a focusable node for the enlarged focus readout
+--- (focus_detail): its label, current value and the primary action.
+--- Returns a table { label, value, action } of printable strings; any
+--- field may be empty.
+--- @function describe(n)
+function focus.describe(n)
+    local t = n.type
+    local function s(v) return v ~= nil and tostring(v) or "" end
+    local label, value, action = "", "", "Enter: activate"
+    if t == "button" then
+        label = s(n.label)
+        action = "Enter: press"
+    elseif t == "toggle" then
+        label = s(n.label)
+        value = n.value and "On" or "Off"
+        action = "Enter: switch"
+    elseif t == "list_item" then
+        label = s(n.title)
+        value = s(n.subtitle)
+        action = "Enter: open"
+    elseif t == "text_input" then
+        label = s(n.label ~= nil and n.label or n.placeholder)
+        value = s(n.value)
+        action = focus.editing and "Enter: done" or "Enter: edit"
+    elseif t == "dropdown" then
+        label = s(n.label)
+        local opt = n.options and n.options[n.value]
+        if type(opt) == "table" then opt = opt.label end
+        value = s(opt)
+        action = "Enter: choose"
+    elseif t == "slider" then
+        label = s(n.label)
+        value = s(n.value)
+        action = "Left/Right: adjust"
+    else
+        label = s(n.label or n.title or n.text)
+        if label == "" then label = "(" .. s(t) .. ")" end
+    end
+    -- Keep the readout printable ASCII like every other on-device string.
+    label = label:gsub("[^\32-\126]", "?")
+    value = value:gsub("[^\32-\126]", "?")
+    return { label = label, value = value, action = action }
+end
+
+--- Route a key event through the focus system.
+--- Returns: "handled", "pop", "exit", or nil (unhandled)
+--- @function handle_key(key, screen)
 function focus.handle_key(key, screen)
     -- If editing, all keys go to the focused widget
     if focus.editing then
@@ -159,6 +232,13 @@ function focus.handle_key(key, screen)
                 local result = handler.on_key(n, key)
                 if result then return result end
             end
+        end
+        -- Alt+M always reaches the global screen menu, even from a field
+        -- in edit mode (issue #490); the widget has already left edit mode.
+        if key.alt and not key.shift
+                and (key.character == "m" or key.character == "M") then
+            focus.editing = false
+            return nil
         end
         -- ESCAPE exits edit mode
         if key.special == "ESCAPE" then
@@ -209,6 +289,15 @@ function focus.handle_key(key, screen)
 
     -- Default navigation: UP/DOWN move focus linearly, ENTER activates
     -- Only consume these keys when there are focusable nodes in the tree
+    local at_start = #focus.chain == 0 or focus.index <= 1
+    local at_end = #focus.chain == 0 or focus.index >= #focus.chain
+    if key.special == "UP" and at_start
+        and focus._edge_scroll(focus._find_scroll(screen and screen._tree), -12) then
+        return "handled"
+    elseif key.special == "DOWN" and at_end
+        and focus._edge_scroll(focus._find_scroll(screen and screen._tree), 12) then
+        return "handled"
+    end
     if key.special == "UP" and #focus.chain > 0 then
         focus.prev()
         return "handled"
@@ -241,8 +330,9 @@ function focus.handle_key(key, screen)
     return nil
 end
 
--- Ensure focused item is visible in a scroll container.
--- Call after focus changes. Adjusts scroll_offset on the scroll node.
+--- Ensure focused item is visible in a scroll container.
+--- Call after focus changes. Adjusts scroll_offset on the scroll node.
+--- @function ensure_visible(scroll_node, viewport_h)
 function focus.ensure_visible(scroll_node, viewport_h)
     local n = focus.current()
     if not n or not scroll_node then return end

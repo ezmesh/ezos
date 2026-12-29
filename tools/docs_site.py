@@ -23,8 +23,9 @@ def render(content, anchors=None):
     def slug(value, separator):
         # Function names retain underscores, matching existing API links.
         return anchors.get(value, slugify(value, separator))
-    md = markdown.Markdown(extensions=["fenced_code", "tables", "toc", "sane_lists"],
-                           extension_configs={"toc": {"slugify": slug}}, tab_length=2)
+    md = markdown.Markdown(extensions=["fenced_code", "codehilite", "tables", "toc", "sane_lists"],
+                           extension_configs={"toc": {"slugify": slug},
+                                              "codehilite": {"guess_lang": False}}, tab_length=2)
     body = md.convert(content)
     toc = []
     def heading(match):
@@ -44,6 +45,31 @@ def web_url(path):
     return "/" + path.removesuffix(".md") + ".html"
 
 
+def navigation_group(url):
+    """Keep Lua-only modules out of the C++ binding navigation group."""
+    for group in ('ezui', 'services', 'engine', 'util'):
+        prefix = '/api/' + group + '/'
+        if url.startswith(prefix):
+            return prefix
+    for prefix in ('/manual/', '/api/'):
+        if url.startswith(prefix):
+            return prefix
+    if url in ('/meshcore-protocol.html', '/remote-control.html', '/offline-maps.html'):
+        return 'notes'
+    return None
+
+
+# Manual pages that end with a link into the browser simulator (docs/sim/,
+# built by .github/workflows/docs.yml). The value is a ?screen= name from
+# the whitelist in tools/sim/web/shell.html. HTML only: the on-device copy
+# of the manual has no use for it.
+SIM_LINKS = {
+    "manual/getting-started.md": ("desktop", "Try the Desktop in the simulator"),
+    "manual/settings.md": ("settings", "Try Settings in the simulator"),
+    "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
+}
+
+
 def build_site(root, pages):
     docs = root / "docs"
     assets = docs / "assets"
@@ -51,6 +77,9 @@ def build_site(root, pages):
     sources = root / "tools/docs_site"
     for name in ("site.css", "site.js", "favicon.svg"):
         shutil.copyfile(sources / name, assets / name)
+    shutil.copyfile(root / "assets/brand/ezos-logo-transparent.svg", assets / "ezos-logo.svg")
+    shutil.copytree(sources / "screenshots", assets / "screenshots", dirs_exist_ok=True)
+    screenshots = json.loads((sources / "screenshots.json").read_text())
     (docs / "CNAME").write_text("ezme.sh\n")
     (docs / ".nojekyll").write_text("")
     version = json.loads((root / "package.json").read_text())["version"]
@@ -65,6 +94,17 @@ def build_site(root, pages):
             raise ValueError(f"{source}: page {path} has no '# Title' heading")
         title = heading.group(1)
         body, toc = render(content, anchors)
+        if path in SIM_LINKS:
+            screen, label = SIM_LINKS[path]
+            body += f'<p class="sim-link"><a class="button" href="/sim/?screen={screen}">{label} \u2197</a></p>'
+        for shot in screenshots.get(path, []):
+            figure = (f'<figure class="device-screen"><img src="/assets/screenshots/{shot["file"]}" '
+                      f'width="320" height="240" loading="lazy" alt="{html.escape(shot["alt"], quote=True)}">'
+                      f'<figcaption>{html.escape(shot["caption"])}</figcaption></figure>')
+            marker = shot["after"]
+            if marker not in body:
+                raise ValueError(f"{path}: screenshot placement missing: {marker}")
+            body = body.replace(marker, marker + figure, 1)
         # Resolve Markdown links against their source page, and serve HTML.
         def link(match):
             attr, href = match.groups()
@@ -84,6 +124,7 @@ def build_site(root, pages):
         ("Manual", "/manual/", "Start here", "yellow", "Set up your device, find your way around, and take it off-grid."),
         ("Lua API", "/api/", "Build", "blue", "Explore the bindings, examples and message bus behind ezOS apps."),
         ("Web console", "/console/", "Flash", "green", "Install firmware over USB and configure your first boot."),
+        ("Simulator", "/sim/", "Try", "yellow", "Run ezOS in your browser, with a made-up mesh to explore."),
         ("Protocol notes", "/meshcore-protocol.html", "Understand", "red", "Read the MeshCore wire-format and interoperability notes."),
         ("GitHub", "https://github.com/ezmesh/ezos", "Source", "blue", "Browse the code, report an issue, or contribute a change."),
         ("Releases", "https://github.com/ezmesh/ezos/releases", "Download", "yellow", "Get firmware builds and follow what has changed."),
@@ -104,9 +145,13 @@ def build_site(root, pages):
     search = []
     for url, (title, body, toc, source) in rendered.items():
         nav = '<a class="nav-home" href="/"' + (' aria-current="page"' if url == '/index.html' else '') + '>Overview</a>'
-        for prefix, label in (("/manual/", "Manual"), ("/api/", "Lua API"), ("notes", "Technical notes")):
+        for prefix, label in (("/manual/", "Manual"), ("/api/", "C++ bindings"),
+                              ("/api/ezui/", "Lua UI framework"),
+                              ("/api/services/", "Lua services"),
+                              ("/api/engine/", "Lua engines"),
+                              ("/api/util/", "Lua utilities"), ("notes", "Technical notes")):
             entries = [(u, data[0]) for u, data in rendered.items()
-                       if (u.startswith(prefix) if prefix != 'notes' else u in ('/meshcore-protocol.html', '/remote-control.html', '/offline-maps.html'))]
+                       if navigation_group(u) == prefix]
             active = any(u == url for u, _ in entries)
             nav += f'<details class="nav-group"{" open" if active else ""}><summary>{label}</summary><ul>'
             entries.sort(key=lambda e: (not e[0].endswith('/index.html') or e[0].count('/') > 2, e[1].lower()))
@@ -120,6 +165,7 @@ def build_site(root, pages):
                 nav += '</li>'
             nav += '</ul></details>'
         nav += '<a class="nav-home" href="/console/">Web console / flasher ↗</a>'
+        nav += '<a class="nav-home" href="/sim/">Simulator ↗</a>'
         description = re.sub(r'\s+', ' ', plain(body)).strip()[:180]
         output = template.substitute(title=html.escape(title), description=html.escape(description, quote=True),
                                      navigation=nav, version=html.escape(version), date=date,

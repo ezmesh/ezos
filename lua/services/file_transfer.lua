@@ -73,6 +73,11 @@ local rx = {}   -- [xfer_id] = { pub_key_hex, target_path, name, size }
 -- as the legacy service: nil = not ready, set by the file manager.
 -- Consumed after a successful transfer.
 local armed_dir = nil
+-- millis() when the receiver was armed. An arm left untouched expires
+-- after ARM_TIMEOUT_MS so a forgotten "Receive" does not accept files
+-- indefinitely.
+local armed_at = 0
+local ARM_TIMEOUT_MS = 10 * 60 * 1000
 
 local initialized = false
 
@@ -183,7 +188,7 @@ local function serve_file(xfer_id)
     else
         ez.bus.post("file/error", {
             xfer_id = xfer_id, role = "tx",
-            error   = "WiFi serve failed",
+            error   = "Wi-Fi serve failed",
         })
     end
 
@@ -211,14 +216,13 @@ local function fetch_file(xfer_id)
     end
 
     -- Give the sender AP_SETTLE_MS to get its AP up and broadcasting
-    -- before we try to associate. We use a defer-based yield loop
+    -- before we try to associate. We use a timer-based yield (wait_ms)
     -- rather than ez.system.delay() because delay() blocks the entire
     -- main loop in C — which would stall the async workers that still
     -- need to finish crunching the ACK crypto for this very OFFER. The
     -- ACK needs to actually reach the sender for it to bring its AP
     -- up, so blocking here would deadlock both sides.
-    local wake_at = ez.system.millis() + AP_SETTLE_MS
-    while ez.system.millis() < wake_at do defer() end
+    wait_ms(AP_SETTLE_MS)
 
     ez.bus.post("file/progress", {
         xfer_id      = xfer_id,
@@ -235,6 +239,10 @@ local function fetch_file(xfer_id)
     -- if the AP comes up a second later. Each attempt does a fresh
     -- WiFi.begin() and waits JOIN_TIMEOUT_S / attempts; between
     -- attempts we disconnect so the next begin() re-scans.
+    -- Keeps services.wifi_power's idle timeout away while joining and
+    -- fetching; released on every exit below.
+    local wp = require("services.wifi_power")
+    wp.need("file_rx")
     local up = false
     local attempts = 5
     local per_attempt = math.max(2, math.floor(JOIN_TIMEOUT_S / attempts))
@@ -243,11 +251,11 @@ local function fetch_file(xfer_id)
         up = ez.wifi.wait_connected(per_attempt)
         if up then break end
         ez.wifi.disconnect()
-        local again_at = ez.system.millis() + 1500
-        while ez.system.millis() < again_at do defer() end
+        wait_ms(1500)
     end
     if not up then
         ez.wifi.disconnect()
+        wp.release("file_rx")
         rx[xfer_id] = nil
         ez.bus.post("file/error", {
             xfer_id = xfer_id, role = "rx",
@@ -259,6 +267,7 @@ local function fetch_file(xfer_id)
     local gw = ez.wifi.get_gateway()
     if not gw or gw == "0.0.0.0" then
         ez.wifi.disconnect()
+        wp.release("file_rx")
         rx[xfer_id] = nil
         ez.bus.post("file/error", {
             xfer_id = xfer_id, role = "rx",
@@ -279,6 +288,7 @@ local function fetch_file(xfer_id)
 
     local blob = ez.wifi.tcp_fetch_blob(gw, TCP_PORT, r.size, TCP_TIMEOUT_MS)
     ez.wifi.disconnect()
+    wp.release("file_rx")
 
     if not blob then
         rx[xfer_id] = nil
@@ -328,7 +338,7 @@ local function fetch_file(xfer_id)
     })
 
     rx[xfer_id] = nil
-    armed_dir = nil
+    M.arm_receive(nil)
 end
 
 -- Uniqueness-protect the target path so a fresh transfer of the same
@@ -359,14 +369,19 @@ local function on_file_frame(sender_pub, data, meta)
     if op == OP_OFFER then
         -- Idempotent for sender retries on the OFFER.
         if rx[xfer_id] then return true end
-        if not armed_dir then return false end   -- receiver not ready
+        if not M._armed_dir_live() then return false end   -- receiver not ready
         if #data < 10 then return false end
+        -- Same sender rule as the ESP-NOW path (services/local_files).
+        local contacts = require("services.contacts")
+        if not contacts.is_contact(sender_pub) then return false end
 
         local size     = read_u32le(data, 6)
         local name_len = data:byte(10)
         if #data < 10 + name_len then return false end
-        if size > MAX_TRANSFER_BYTES then return false end
-        local name = data:sub(11, 10 + name_len)
+        if size <= 0 or size > MAX_TRANSFER_BYTES then return false end
+        -- Peer-chosen name: keep it to filename-safe ASCII.
+        local name = basename(data:sub(11, 10 + name_len)):gsub("[^%w%._%-]", "_")
+        if name == "" or name:match("^%.+$") then name = "file" end
 
         -- Only one active receive at a time; reject a different
         -- transfer while one's in flight.
@@ -374,8 +389,7 @@ local function on_file_frame(sender_pub, data, meta)
             if existing_id ~= xfer_id then return false end
         end
 
-        name = basename(name)
-        local target = armed_dir
+        local target = M._claim_armed()
         if target:sub(-1) ~= "/" then target = target .. "/" end
         target = unique_target_path(target .. name)
         local saved_name = basename(target)
@@ -416,20 +430,51 @@ end
 -- Public API (identical shape to the legacy LoRa service)
 -- ---------------------------------------------------------------------------
 
+--- Allow the next inbound offer to write into target_dir; nil disarms receiving. Emits file/armed.
+--- @function arm_receive(target_dir)
 function M.arm_receive(target_dir)
     armed_dir = target_dir
+    armed_at = ez.system.millis()
+    -- An armed receiver also listens on the ESP-NOW local link, which
+    -- the sender tries before the LoRa + SoftAP path.
+    local link = require("services.local_link")
+    require("services.local_files")   -- registers the link's file app
+    if target_dir then link.hold("file_rx") else link.release("file_rx") end
     ez.bus.post("file/armed", { dir = armed_dir })
 end
 
+--- Return boolean armed state and the receive directory.
+--- @function is_armed()
 function M.is_armed()
-    return armed_dir ~= nil, armed_dir
+    local d = M._armed_dir_live()
+    return d ~= nil, d
 end
 
--- Initiate an outbound transfer. Returns (xfer_id, name, 1) on success
--- or (nil, error). The `chunks=1` return is a compatibility knob for
--- the progress screen which expects three values — WiFi transfers are
--- monolithic so "1 chunk of N bytes" is what we report.
+--- Initiate an outbound transfer. Returns (xfer_id, name, 1) on success
+--- or (nil, error). The `chunks=1` return is a compatibility knob for
+--- the progress screen which expects three values — WiFi transfers are
+--- monolithic so "1 chunk of N bytes" is what we report.
+--- @function send(pub_key_hex, path)
 function M.send(pub_key_hex, path)
+    local xfer_id = ez.crypto.random_int(1, 0x7FFFFFFF)
+    local name = basename(path)
+    -- Nearby armed receivers get the file over ESP-NOW (no size limit
+    -- beyond local_files' cap); otherwise fall back to the LoRa offer
+    -- plus SoftAP body.
+    require("services.local_files").send(pub_key_hex, path, xfer_id, function(reason)
+        ez.log("[FileTransfer] ESP-NOW unavailable (" .. tostring(reason)
+            .. "), using LoRa offer")
+        local ok, err = M._send_legacy(pub_key_hex, path, xfer_id)
+        if not ok then
+            ez.bus.post("file/error", { xfer_id = xfer_id, role = "tx", error = err })
+        end
+    end)
+    return xfer_id, name, 1
+end
+
+--- LoRa offer + SoftAP body path (the fallback). Returns true or nil, error.
+--- @function _send_legacy(pub_key_hex, path, xfer_id)
+function M._send_legacy(pub_key_hex, path, xfer_id)
     local content = ez.storage.read_file(path)
     if not content then return nil, "read failed: " .. path end
     if #content == 0 then return nil, "empty file" end
@@ -440,8 +485,6 @@ function M.send(pub_key_hex, path)
 
     local name = basename(path)
     if #name > 255 then return nil, "name too long" end
-
-    local xfer_id = ez.crypto.random_int(1, 0x7FFFFFFF)
 
     tx[xfer_id] = {
         pub_key_hex = pub_key_hex,
@@ -455,11 +498,33 @@ function M.send(pub_key_hex, path)
     local frame = string.char(OP_OFFER) .. pack_u32le(xfer_id)
         .. pack_u32le(#content) .. string.char(#name) .. name
     cp.send(pub_key_hex, SUBTYPE, frame, { ack = true })
-
-    return xfer_id, name, 1
+    return true
 end
 
+--- Take the armed receive directory for one transfer (clears the arm).
+--- Return the armed directory, or nil once the arm has expired (which
+--- also disarms).
+--- @function _armed_dir_live()
+function M._armed_dir_live()
+    if armed_dir and ez.system.millis() - armed_at > ARM_TIMEOUT_MS then
+        M.arm_receive(nil)
+    end
+    return armed_dir
+end
+
+--- @function _claim_armed()
+function M._claim_armed()
+    local d = M._armed_dir_live()
+    if d then M.arm_receive(nil) end
+    return d
+end
+
+M._unique_target_path = function(p) return unique_target_path(p) end
+
+--- Cancel a local transmit session identified by xfer_id and emit file/error if it existed.
+--- @function cancel(xfer_id)
 function M.cancel(xfer_id)
+    if require("services.local_files").cancel(xfer_id) then return end
     if tx[xfer_id] then
         local t = tx[xfer_id]
         tx[xfer_id] = nil
@@ -475,9 +540,15 @@ function M.cancel(xfer_id)
     end
 end
 
+--- Return the live transmit state for xfer_id or nil.
+--- @function get_tx_state(xfer_id)
 function M.get_tx_state(xfer_id) return tx[xfer_id] end
+--- Return the live receive state for xfer_id or nil.
+--- @function get_rx_state(xfer_id)
 function M.get_rx_state(xfer_id) return rx[xfer_id] end
 
+--- Register the file-transfer protocol handler and retry/expiry sweep. Called once at boot.
+--- @function init()
 function M.init()
     if initialized then return end
     initialized = true
@@ -524,5 +595,26 @@ function M.init()
 
     ez.log("[FileTransfer] Service initialized (WiFi body)")
 end
+
+
+--- @bus file/armed
+--- Receive destination changed.
+--- @payload {dir}; nil directory disarms
+
+--- @bus file/offer
+--- An inbound transfer offer arrived while unarmed.
+--- @payload {xfer_id, pub_key_hex, name, size}
+
+--- @bus file/progress
+--- Transfer stage/progress changed.
+--- @payload {xfer_id, role, ...}; role tx/rx, stage/count fields depend on transport stage
+
+--- @bus file/done
+--- Transfer completed.
+--- @payload {xfer_id, role, name, ...}; path on receive
+
+--- @bus file/error
+--- Transfer failed or was cancelled.
+--- @payload {xfer_id, role, error}
 
 return M

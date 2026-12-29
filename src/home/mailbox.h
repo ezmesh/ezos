@@ -22,6 +22,8 @@
 
 #include <Arduino.h>
 
+#include <vector>
+
 class MeshCore;
 class MeshPacket;
 
@@ -35,20 +37,34 @@ void onPacket(const uint8_t* raw, size_t len, const MeshPacket& pkt, bool fromLa
 
 // Admin command dispatch. Returns false if `cmd` is not a mailbox
 // command. `body` receives up to `cap` bytes; `bodyLen` its length.
-bool handleCommand(const String& cmd, const char* args, bool fromOwner, size_t cap,
+// fromPrimary: the caller is the primary owner, whose DMs are stored.
+// `contacts`, `away`, `back` and `ack` describe or consume that owner's
+// mail, so only the primary may send them; any owner may `collect`.
+bool handleCommand(const String& cmd, const char* args, bool fromOwner, bool fromPrimary,
+                   size_t cap,
                    uint8_t& status, uint8_t* body, size_t& bodyLen);
 
-// Owner contact: admin command or ADVERT from the owner.
+// Primary-owner contact: admin command or ADVERT from the primary owner.
 void noteOwnerSeen();
-// The owner key changed (paired / unpaired): drop stored mail and contacts.
+// The primary owner changed (paired, unpaired, role or primary change):
+// drop stored mail and contacts.
 void ownerChanged();
 
 size_t count();
+// True when pathHash is set in the owner's synced contact bitmap.
+bool isContactHash(uint8_t pathHash);
 bool ownerAway();
 void printDetails();
 
 // LAN link payloads from an authenticated peer.
 void onPeerPut(const uint8_t* payload, size_t len);
 void onPeerDel(const uint8_t* payload, size_t len);
+
+// Reconciliation with peers (mesh_link.h).
+std::vector<uint32_t> sortedIds();
+// True when `id` was deleted here recently (RAM ring of 128 ids).
+bool deleted(uint32_t id);
+size_t readEntry(uint32_t id, uint8_t* raw, size_t cap, uint32_t* storedAt);
+bool ready();
 
 }  // namespace mailbox

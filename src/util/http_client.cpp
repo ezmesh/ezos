@@ -7,6 +7,7 @@
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h>
 #include "log.h"
+#include "tls_trust.h"
 #include <esp_heap_caps.h>
 #include <string.h>
 #include <stdlib.h>
@@ -136,14 +137,16 @@ struct BufferedSink {
     size_t   bodyLen;
     size_t   cap;
     size_t   maxBody;
+    bool     overflow;   // body exceeded maxBody; the read was aborted
 };
 
 static bool bufferedOnChunk(void* user, const uint8_t* chunk, size_t n) {
     BufferedSink* s = (BufferedSink*)user;
+    // A body larger than maxBody is an error, not a shorter success:
+    // callers parse the buffer as the complete response.
     if (s->bodyLen + n > s->maxBody) {
-        size_t fit = s->maxBody - s->bodyLen;
-        if (fit == 0) return false;
-        n = fit;
+        s->overflow = true;
+        return false;
     }
     if (s->bodyLen + n > s->cap) {
         size_t newCap = s->cap == 0 ? 4096 : s->cap;
@@ -235,6 +238,17 @@ void fetch_streaming(const Request& req,
     int redirectsLeft = req.max_redirects > 0 ? req.max_redirects : 0;
     bool aborted_by_caller = false;
 
+    // Origin of the URL the caller asked for. Once a redirect leaves it,
+    // caller-supplied headers other than a few harmless ones are dropped
+    // (they may carry credentials meant for the first host), and a
+    // redirect from https to plain http is refused.
+    bool firstAttempt = true;
+    bool crossOrigin = false;
+    bool prevHttps = false;
+    bool originHttps = false;
+    int  originPort = 0;
+    char originHost[MAX_HOST_LEN] = {0};
+
     while (true) {
         // Reset the response for this attempt. On a successful
         // non-redirect we keep these and exit the loop; on redirect
@@ -253,12 +267,29 @@ void fetch_streaming(const Request& req,
         }
         LOG("hc", "url parsed host=%s port=%d https=%d",
                       host, port, (int)isHttps);
+        if (firstAttempt) {
+            originHttps = isHttps;
+            originPort = port;
+            strncpy(originHost, host, MAX_HOST_LEN - 1);
+            firstAttempt = false;
+        } else {
+            if (prevHttps && !isHttps) {
+                setError(resp, "redirect from https to http refused");
+                goto cleanup;
+            }
+            if (isHttps != originHttps || port != originPort ||
+                strcasecmp(host, originHost) != 0) {
+                crossOrigin = true;
+            }
+        }
+        prevHttps = isHttps;
 
         if (isHttps) {
             LOG("hc", "new WiFiClientSecure...");
             auto* s = new WiFiClientSecure();
-            LOG("hc", "setInsecure...");
-            s->setInsecure();
+            // Chain to a bundled public root + hostname match; see
+            // tls_trust.h for why validity dates are not checked.
+            tls_trust::verify_server(*s);
             client = s;
         } else {
             client = new WiFiClient();
@@ -273,7 +304,11 @@ void fetch_streaming(const Request& req,
                           host, port, (unsigned)timeout);
             if (!client->connect(host, port)) {
                 LOG("hc", "connect FAILED");
-                setError(resp, "connect failed");
+                // NetworkClientSecure::lastError() needs mbedtls_strerror,
+                // which this mbedtls build does not provide, so a refused
+                // certificate and a network failure share one message.
+                setError(resp, isHttps ? "connect failed (network or certificate)"
+                                       : "connect failed");
                 goto cleanup;
             }
 
@@ -290,6 +325,13 @@ void fetch_streaming(const Request& req,
             bool sawCType = false, sawCLen = false;
             for (size_t i = 0; i < req.header_count; i++) {
                 if (!req.header_keys[i] || !req.header_vals[i]) continue;
+                if (crossOrigin &&
+                    strcasecmp(req.header_keys[i], "User-Agent") != 0 &&
+                    strcasecmp(req.header_keys[i], "Accept") != 0 &&
+                    strcasecmp(req.header_keys[i], "Range") != 0 &&
+                    strcasecmp(req.header_keys[i], "Content-Type") != 0) {
+                    continue;
+                }
                 headBuf += req.header_keys[i];
                 headBuf += ": ";
                 headBuf += req.header_vals[i];
@@ -437,6 +479,7 @@ void fetch_streaming(const Request& req,
             // ----- Stream body to caller ---------------------------
             if (req.method != METHOD_HEAD) {
                 bool ok = true;
+                if (req.idle_timeout_ms) deadline = millis() + req.idle_timeout_ms;
                 if (chunked) {
                     while (ok) {
                         String sizeLine;
@@ -454,6 +497,7 @@ void fetch_streaming(const Request& req,
                             int want = left > CHUNK_BUF_LEN ? CHUNK_BUF_LEN : left;
                             int got = readBytes(client, (char*)cbuf, want, deadline);
                             if (got <= 0) { ok = false; break; }
+                            if (req.idle_timeout_ms) deadline = millis() + req.idle_timeout_ms;
                             if (!on_chunk(user, cbuf, (size_t)got)) {
                                 aborted_by_caller = true;
                                 ok = false;
@@ -476,6 +520,7 @@ void fetch_streaming(const Request& req,
                             int want = left > CHUNK_BUF_LEN ? CHUNK_BUF_LEN : left;
                             int got = readBytes(client, (char*)cbuf, want, deadline);
                             if (got <= 0) { ok = false; break; }
+                            if (req.idle_timeout_ms) deadline = millis() + req.idle_timeout_ms;
                             if (!on_chunk(user, cbuf, (size_t)got)) {
                                 aborted_by_caller = true;
                                 ok = false;
@@ -511,6 +556,7 @@ void fetch_streaming(const Request& req,
                             int want = avail > CHUNK_BUF_LEN ? CHUNK_BUF_LEN : avail;
                             int got = client->read(cbuf, want);
                             if (got <= 0) continue;
+                            if (req.idle_timeout_ms) deadline = millis() + req.idle_timeout_ms;
                             if (!on_chunk(user, cbuf, (size_t)got)) {
                                 aborted_by_caller = true;
                                 ok = false;
@@ -523,7 +569,8 @@ void fetch_streaming(const Request& req,
                     }
                 }
                 if (!ok && !aborted_by_caller) {
-                    setError(resp, "body read failed");
+                    setError(resp, millis() > deadline ? "body read timed out"
+                                   : "body read failed (connection closed)");
                     goto cleanup;
                 }
                 if (aborted_by_caller) {
@@ -547,9 +594,14 @@ cleanup:
 void fetch_buffered(const Request& req, size_t max_body,
                     BufferedResult& out) {
     out = BufferedResult{};
-    BufferedSink sink = {nullptr, 0, 0, max_body};
+    BufferedSink sink = {nullptr, 0, 0, max_body, false};
     fetch_streaming(req, /*on_headers*/ nullptr, bufferedOnChunk,
                     &sink, out.response);
+    if (sink.overflow) {
+        out.response.ok = false;
+        snprintf(out.response.error, sizeof(out.response.error),
+                 "response larger than %u bytes", (unsigned)max_body);
+    }
     out.body = sink.body;
     out.body_len = sink.bodyLen;
     if (out.body && out.body_len < (out.body == nullptr ? 0 : sink.cap)) {

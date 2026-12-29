@@ -15,6 +15,7 @@
 -- next cold start. See `PREF_ADV_INTERVAL` below for the pref key.
 
 local ui = require("ezui")
+local radio_params = require("services.radio_params")
 
 local Radio = { title = "Radio" }
 
@@ -47,9 +48,7 @@ local function profile_index_for(id)
     return 1
 end
 
--- Keep this list in sync with PRESETS in
--- lua/screens/onboarding/tx_throttle.lua so the two pickers tell the
--- same story. 200 ms is the firmware default. Values below 200 ms used
+-- TX queue spacing presets. 200 ms is the firmware default. Values below 200 ms used
 -- to be offered but were removed: a single packet at SF8/BW62.5 is ~1 s
 -- on air, so anything tighter starves neighbours and causes the
 -- receiver's FLOOD rebroadcast to clobber our follow-up TX. boot.lua
@@ -70,23 +69,15 @@ local function tx_throttle_index_for(ms)
     return best_i
 end
 
--- Radio band presets. Mirrors the four entries the onboarding wizard
--- offers (screens/onboarding/region.lua) so changing the band post-
--- onboarding doesn't require running the wizard again. Keep the two
--- lists in sync if you add a new region; the wizard hard-codes them
--- because it needs them before this screen module is loaded.
-local BAND_PRESETS = {
-    { label = "EU 869 MHz", mhz = 869.618 },
-    { label = "US 915 MHz", mhz = 906.875 },
-    { label = "AS 433 MHz", mhz = 433.000 },
-    { label = "AU 915 MHz", mhz = 915.000 },
-}
-
-local function band_index_for(mhz)
-    for i, p in ipairs(BAND_PRESETS) do
-        if math.abs(p.mhz - mhz) < 0.01 then return i end
+-- Index of the active radio preset in the dropdown. The list is every
+-- entry of services/radio_presets.lua followed by "Custom"; Custom is
+-- selected when the saved values match no preset.
+local function preset_dropdown_index()
+    local id = radio_params.current_preset()
+    for i, p in ipairs(radio_params.PRESETS) do
+        if p.id == id then return i end
     end
-    return 1
+    return #radio_params.PRESETS + 1
 end
 
 -- Preset choices kept explicit so the UI label and stored ms value can't
@@ -128,7 +119,6 @@ function Radio.initial_state()
     -- Stored as string -- ez.storage.set_pref(float) routes through
     -- putFloat which lands as a NVS blob the read-back path can't
     -- decode, so the wizard stringifies and we follow suit.
-    local saved_mhz = tonumber(ez.storage.get_pref("radio_freq_mhz", "")) or 0
     local saved_profile = ez.storage.get_pref(PREF_RADIO_PROFILE, "meshcore")
     local saved_tx = tonumber(ez.storage.get_pref(PREF_TX_THROTTLE, 0)) or 0
     return {
@@ -137,7 +127,7 @@ function Radio.initial_state()
         -- we remember the choice so flipping the toggle back on restores
         -- the same interval rather than forcing a re-pick.
         preset_idx   = preset_index_for(saved),
-        band_idx     = (saved_mhz > 0) and band_index_for(saved_mhz) or 1,
+        radio_idx    = preset_dropdown_index(),
         profile_idx  = profile_index_for(saved_profile),
         tx_idx       = tx_throttle_index_for(saved_tx),
         last_action  = nil,  -- "Sent" / "Saved" transient feedback
@@ -156,99 +146,169 @@ end
 function Radio:build(state)
     local content = {}
 
-    -- Section: Band picker. Switching here applies the new frequency
-    -- to the radio immediately so the user gets feedback (mesh
-    -- briefly drops + re-tunes) and persists `radio_freq_mhz` so
-    -- boot.lua restores the choice on the next cold start.
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Band", { color = "ACCENT", font = "ark12" })
-    )
+    -- Section: Preset picker. A preset writes frequency, BW, SF, CR and
+    -- (where the source defines them) path hash size and region, applies
+    -- them to the radio immediately and persists them for the next boot.
+    -- "Custom" is only a display state: it is shown when the saved values
+    -- match no preset, and choosing it changes nothing.
+    content[#content + 1] = ui.section("Preset")
 
     do
-        local band_labels = {}
-        for _, p in ipairs(BAND_PRESETS) do
-            band_labels[#band_labels + 1] = p.label
+        local labels = {}
+        for _, p in ipairs(radio_params.PRESETS) do
+            labels[#labels + 1] = p.label
         end
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-            ui.dropdown(band_labels, {
-                value = state.band_idx,
+        labels[#labels + 1] = "Custom"
+        state.radio_idx = preset_dropdown_index()
+        content[#content + 1] = ui.setting_row(
+            ui.dropdown(labels, {
+                value = state.radio_idx,
                 on_change = function(idx)
-                    local preset = BAND_PRESETS[idx]
+                    local preset = radio_params.PRESETS[idx]
                     if not preset then return end
-                    state.band_idx = idx
-                    if ez.radio and ez.radio.set_frequency then
-                        ez.radio.set_frequency(preset.mhz)
+                    if radio_params.apply_preset(preset.id) then
+                        state.last_action = "Preset: " .. preset.label
                     end
-                    ez.storage.set_pref("radio_freq_mhz",
-                        tostring(preset.mhz))
-                    state.last_action = "Band: " .. preset.label
                     self:set_state({})
                 end,
             })
         )
     end
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "All nodes in your mesh must use the same band. " ..
-            "Switching here re-tunes the radio immediately and the " ..
-            "choice persists across reboots.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "Suggested settings from the official MeshCore tool. All " ..
+        "nodes in your mesh must use the same frequency, bandwidth, " ..
+        "SF and CR. Picking one re-tunes the radio immediately and " ..
+        "persists across reboots; check which one your local " ..
+        "community uses.")
+
+    -- Section: MeshCore parameters. Persisted by services/radio_params
+    -- (radio_bw, radio_sf, radio_cr, path_hash, region) and re-applied
+    -- at boot. Every node in a mesh must share BW / SF / CR.
+    local rp = radio_params.get()
+    content[#content + 1] = ui.section("MeshCore settings")
+    local function picker(label, values, fmt, field, current)
+        local labels, idx = {}, 1
+        for i, v in ipairs(values) do
+            labels[i] = fmt(v)
+            if v == current then idx = i end
+        end
+        content[#content + 1] = ui.section(label)
+        content[#content + 1] = ui.setting_row(ui.dropdown(labels, {
+            value = idx,
+            on_change = function(i)
+                if radio_params.set(field, values[i]) then
+                    state.last_action = label .. ": " .. labels[i]
+                end
+                self:set_state({})
+            end,
+        }))
+    end
+    picker("Bandwidth", radio_params.BANDWIDTHS,
+        function(v) return tostring(v) .. " kHz" end, "bw", rp.bw)
+    picker("Spreading factor", { 7, 8, 9, 10, 11, 12 },
+        function(v) return "SF" .. v end, "sf", rp.sf)
+    picker("Coding rate", { 5, 6, 7, 8 },
+        function(v) return "4/" .. v end, "cr", rp.cr)
+    picker("Path hash", { 1, 2, 3 },
+        function(v) return v .. (v == 1 and " byte" or " bytes") end, "path_hash", rp.path_hash)
+
+    content[#content + 1] = ui.list_item({
+        title = "Region",
+        subtitle = rp.region ~= "" and rp.region or "None (unscoped)",
+        on_press = function()
+            require("ezui.dialog").prompt({
+                title = "Region",
+                message = "Default flood scope, e.g. nl. Empty = unscoped.",
+                value = rp.region,
+            }, function(v)
+                v = (v or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                if radio_params.set("region", v) then
+                    state.last_action = "Region: " .. (v ~= "" and v or "none")
+                else
+                    state.last_action = "Invalid region name"
+                end
+                self:set_state({})
+            end)
+        end,
+    })
+    content[#content + 1] = ui.setting_help(
+        "Path hash: bytes per hop in paths this node starts. " ..
+        "Region: floods are tagged with this scope; repeaters only " ..
+        "forward regions they carry. Each channel and contact can " ..
+        "override it (Alt+M -> Reach). Near a border, keep this a " ..
+        "narrow home region and set channels that cross the border " ..
+        "to Everywhere.")
+
+    -- Section: Moving mode (services/motion, pref move_mode).
+    content[#content + 1] = ui.section("Moving mode")
+    do
+        local motion = require("services.motion")
+        local labels = { "Moving: Auto (GPS)", "Moving: Always on", "Moving: Off" }
+        local idx = ({ auto = 1, on = 2, off = 3 })[motion.mode()] or 1
+        content[#content + 1] = ui.setting_row(ui.dropdown(labels, {
+            value = idx,
+            on_change = function(i)
+                local m = motion.MODES[i] or "auto"
+                motion.set_mode(m)
+                state.last_action = labels[i] or labels[1]
+                self:set_state({})
+            end,
+        }))
+    end
+    content[#content + 1] = ui.setting_help(
+        "While moving (MV in the status bar), DMs only use a stored " ..
+        "route if it was learned within 500 m and 10 min; otherwise " ..
+        "the first try floods. Auto uses the GPS when it is on.")
 
     -- Section: Air protocol. The SX1262 is single-tuner, so this is a
     -- hard switch -- while Meshtastic is selected the device cannot see
     -- MeshCore traffic and vice versa. Frequency is preserved.
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Protocol", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Protocol")
 
     do
         local profile_labels = {}
         for _, p in ipairs(PROFILE_PRESETS) do
             profile_labels[#profile_labels + 1] = p.label
         end
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        content[#content + 1] = ui.setting_row(
             ui.dropdown(profile_labels, {
                 value = state.profile_idx,
                 on_change = function(idx)
                     local preset = PROFILE_PRESETS[idx]
                     if not preset then return end
-                    state.profile_idx = idx
-                    if ez.radio and ez.radio.set_profile then
-                        ez.radio.set_profile(preset.id)
+                    -- radio_params keeps the pref only when the radio
+                    -- accepted the switch, and retunes frequency and
+                    -- modulation for the chosen protocol.
+                    if radio_params.set_profile(preset.id) then
+                        state.profile_idx = idx
+                        state.last_action = "Protocol: " .. preset.label
+                    else
+                        state.last_action = "Could not switch to " .. preset.label
                     end
-                    ez.storage.set_pref(PREF_RADIO_PROFILE, preset.id)
-                    state.last_action = "Protocol: " .. preset.label
                     self:set_state({})
                 end,
             })
         )
     end
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "MeshCore is the native ezOS protocol. Switching to " ..
-            "Meshtastic re-tunes the radio (SF11 / BW250 / sync 0x2B); " ..
-            "MeshCore traffic stops flowing until you switch back.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "MeshCore is the native ezOS protocol. Meshtastic moves " ..
+        "the radio to a Meshtastic mesh (Tools > Meshtastic shows " ..
+        "its messages and nodes). MeshCore messages are neither " ..
+        "received nor sent until you switch back.")
 
     -- Section: TX queue spacing. Persisted under tx_throttle_ms; the
     -- onboarding wizard uses the same key so a value picked there shows
     -- up here on first boot.
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("TX queue spacing", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("TX queue spacing")
 
     do
         local tx_labels = {}
         for _, p in ipairs(TX_THROTTLE_PRESETS) do
             tx_labels[#tx_labels + 1] = p.label
         end
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+        content[#content + 1] = ui.setting_row(
             ui.dropdown(tx_labels, {
                 value = state.tx_idx,
                 on_change = function(idx)
@@ -266,21 +326,15 @@ function Radio:build(state)
         )
     end
 
-    content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-        ui.text_widget(
-            "Minimum gap between queued transmissions. Faster = more " ..
-            "responsive but heavier on the channel; politer settings " ..
-            "leave more air-time for neighbours.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "Minimum gap between queued transmissions. Faster = more " ..
+        "responsive but heavier on the channel; politer settings " ..
+        "leave more air-time for neighbours.")
 
     -- Section: Auto-advert toggle + interval picker
-    content[#content + 1] = ui.padding({ 8, 8, 4, 8 },
-        ui.text_widget("Auto-advert", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Auto-advert")
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.setting_row(
         ui.toggle("Enabled", state.enabled, {
             on_change = function(val)
                 state.enabled = val
@@ -298,7 +352,7 @@ function Radio:build(state)
     for _, p in ipairs(INTERVAL_PRESETS) do
         options[#options + 1] = p.label
     end
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
+    content[#content + 1] = ui.setting_row(
         ui.dropdown(options, {
             value = state.preset_idx,
             on_change = function(idx)
@@ -310,18 +364,44 @@ function Radio:build(state)
         })
     )
 
-    content[#content + 1] = ui.padding({ 2, 8, 6, 8 },
-        ui.text_widget(
-            "Current: " .. interval_label(state.enabled
-                and INTERVAL_PRESETS[state.preset_idx].ms or 0),
-            { color = "TEXT_MUTED", font = "ark10" }
+    content[#content + 1] = ui.setting_help(
+        "Current: " .. interval_label(state.enabled
+        and INTERVAL_PRESETS[state.preset_idx].ms or 0))
+
+    -- On-air timestamp source for adverts, DMs, channel messages and REQ
+    -- tags. Pref mesh_time, applied at boot by lua/boot.lua. Both modes
+    -- rise strictly across reboots; see src/mesh/wire_clock.h.
+    do
+        local mode = ez.storage.get_pref("mesh_time", "clock")
+        content[#content + 1] = ui.setting_row(
+            ui.dropdown({ "Mesh time: Clock", "Mesh time: Counter only" }, {
+                value = mode == "counter" and 2 or 1,
+                on_change = function(idx)
+                    local m = idx == 2 and "counter" or "clock"
+                    ez.storage.set_pref("mesh_time", m)
+                    if ez.mesh.set_time_mode then
+                        ez.mesh.set_time_mode(m)
+                    end
+                    state.last_action = idx == 2 and "Mesh time: counter only"
+                        or "Mesh time: clock"
+                    self:set_state({})
+                end,
+            })
         )
-    )
+        content[#content + 1] = ui.setting_help(
+            "Timestamp on adverts and messages. Clock uses the real " ..
+            "time once it is set (GPS, Wi-Fi). Counter only ignores " ..
+            "the clock; pick it if this device's time is often wrong.")
+    end
+
+    content[#content + 1] = ui.list_item({
+        title = "Spam filter...",
+        subtitle = "Channel sender/text rules, relay lists and limits",
+        on_press = function() require("screens.settings.spam_settings").open() end,
+    })
 
     -- Section: one-shot
-    content[#content + 1] = ui.padding({ 12, 8, 4, 8 },
-        ui.text_widget("Manual", { color = "ACCENT", font = "ark12" })
-    )
+    content[#content + 1] = ui.section("Manual")
 
     content[#content + 1] = ui.list_item({
         title = "Send advert now",
@@ -335,22 +415,14 @@ function Radio:build(state)
     })
 
     if state.last_action then
-        content[#content + 1] = ui.padding({ 8, 8, 8, 8 },
-            ui.text_widget(state.last_action, {
-                color = "TEXT_SEC", font = "ark10",
-            })
-        )
+        content[#content + 1] = ui.setting_status(state.last_action, "TEXT_SEC")
     end
 
     -- Section: explanation
-    content[#content + 1] = ui.padding({ 12, 8, 8, 8 },
-        ui.text_widget(
-            "Adverts announce this node to the mesh. Disabled by default " ..
-            "to keep a fresh device silent; enable to let neighbours " ..
-            "discover you automatically.",
-            { color = "TEXT_MUTED", font = "ark10", wrap = true }
-        )
-    )
+    content[#content + 1] = ui.setting_help(
+        "Adverts announce this node to the mesh. Disabled by default " ..
+        "to keep a fresh device silent; enable to let neighbours " ..
+        "discover you automatically.")
 
     return ui.vbox({ gap = 0, bg = "BG" }, {
         ui.title_bar("Radio", { back = true }),

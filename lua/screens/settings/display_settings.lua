@@ -1,6 +1,14 @@
 -- Display settings: accent, text size, wallpaper, backlights (as percent),
 -- screensaver and touch. Layout follows the Display design board.
 
+-- Animated wallpaper styles, cycled by Enter in the order below.
+local WALL_STYLE_LABEL = {
+    lines = "Lines", terraces = "Terraces", ripple = "Ripple", dither = "Dither",
+}
+local WALL_STYLE_NEXT = {
+    lines = "terraces", terraces = "ripple", ripple = "dither", dither = "lines",
+}
+
 local ui        = require("ezui")
 local theme     = require("ezui.theme")
 local node_mod  = require("ezui.node")
@@ -54,12 +62,23 @@ end
 local function to_pct(v) return math.floor(v * 100 / 255 + 0.5) end
 local function from_pct(p) return math.floor(p * 255 / 100 + 0.5) end
 
-local HINTS = { { "lr", "adjust" }, { "enter", "toggle" }, { "back", "back" } }
+-- Screen-wide hints only: the focused row adds its own ("toggle",
+-- "adjust", "choose", "open") in front of these (ezui.hints).
+local HINTS = { { "ud", "move" }, { "back", "back" } }
 
 local Display = { title = "Display" }
 
 local ROTATE_LABELS = { "Off", "On boot", "Every time shown" }
 local ROTATE_VALUES = { "off", "boot", "shown" }
+
+-- Keyboard light auto-off after the last key (pref kb_bl_secs, seconds).
+local KB_OFF_OPTIONS = {
+    { label = "Keys: off after 5 s",  value = 5 },
+    { label = "Keys: off after 10 s", value = 10 },
+    { label = "Keys: off after 30 s", value = 30 },
+    { label = "Keys: off after 60 s", value = 60 },
+    { label = "Keys: stay lit",       value = 0 },
+}
 
 local SCREENSAVER_OPTIONS = {
     { label = "Off",     value = 0 },
@@ -100,6 +119,13 @@ function Display.initial_state()
     return {
         brightness   = tonumber(ez.storage.get_pref("screen_bright", 200)) or 200,
         kb_backlight = tonumber(ez.storage.get_pref("kb_backlight", 0)) or 0,
+        kb_off = (function()
+            local v = tonumber(ez.storage.get_pref("kb_bl_secs", 10)) or 10
+            for i, o in ipairs(KB_OFF_OPTIONS) do
+                if o.value == v then return i end
+            end
+            return 2
+        end)(),
         screensaver  = ss_idx,
         autodim      = (ez.storage.get_pref("ss_autodim", "1") == "1"),
         ss_bright    = tonumber(ez.storage.get_pref("ss_bright", 30)) or 30,
@@ -112,10 +138,11 @@ function Display:build(state)
     local content = {}
     local function add(n) content[#content + 1] = n end
 
-    add(ui.section_label("Theme"))
+    add(ui.section("Theme"))
     add({
         type = "accent_row",
         value = accent_name(),
+        hints = { { "enter", "open" } },
         on_press = function()
             local s = require("ezui.screen")
             local def = require("screens.settings.accent")
@@ -124,9 +151,11 @@ function Display:build(state)
     })
     add(ui.list_item({
         title = "Text size",
-        trailing = theme.text_size == "large" and "Large" or "Normal",
+        hints = { { "enter", "select" } },
+        trailing = ({ normal = "Normal", large = "Large", xlarge = "Extra large" })[theme.user_text_size],
         on_press = function()
-            theme.set_text_size(theme.text_size == "large" and "normal" or "large")
+            local nxt = { normal = "large", large = "xlarge", xlarge = "normal" }
+            theme.set_text_size(nxt[theme.user_text_size] or "normal")
             self:set_state({})
         end,
     }))
@@ -134,6 +163,18 @@ function Display:build(state)
         ez.storage.get_pref("wall_anim", "1") ~= "0", {
         on_change = function(on)
             ez.storage.set_pref("wall_anim", on and "1" or "0")
+        end,
+    }))
+    add(ui.list_item({
+        title = "Wallpaper style",
+        hints = { { "enter", "select" } },
+        trailing = WALL_STYLE_LABEL[ez.storage.get_pref("wall_style", "lines")] or "Lines",
+        on_press = function()
+            local cur = ez.storage.get_pref("wall_style", "lines")
+            local nxt = WALL_STYLE_NEXT[cur] or "terraces"
+            ez.storage.set_pref("wall_style", nxt)
+            if ez.display.contour_style then ez.display.contour_style(nxt) end
+            self:set_state({})
         end,
     }))
     add(ui.toggle("Dark mode", theme.name == "dark", {
@@ -145,7 +186,7 @@ function Display:build(state)
         end,
     }))
 
-    add(ui.section_label("Backlight"))
+    add(ui.section("Backlight"))
     add(ui.slider({
         label = "Screen",
         value = to_pct(state.brightness),
@@ -166,96 +207,81 @@ function Display:build(state)
             ez.keyboard.set_backlight(val)
             ez.storage.set_pref("kb_backlight", val)
             state.kb_backlight = val
+            local scr = require("ezui.screen")
+            scr._kb_lit = val > 0
+            scr._kb_lit_at = ez.system.millis()
+        end,
+    }))
+    content[#content + 1] = ui.setting_row(ui.dropdown(KB_OFF_OPTIONS, {
+        value = state.kb_off,
+        on_change = function(idx)
+            local val = KB_OFF_OPTIONS[idx].value
+            ez.storage.set_pref("kb_bl_secs", val)
+            require("ezui.screen")._kb_off_ms = val * 1000
+            state.kb_off = idx
         end,
     }))
 
-    add(ui.section_label("Screensaver"))
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.dropdown(SCREENSAVER_OPTIONS, {
-            value = state.screensaver,
-            on_change = function(idx)
-                local val = SCREENSAVER_OPTIONS[idx].value
-                ez.storage.set_pref("ss_timeout", val)
-                state.screensaver = idx
-            end,
-        })
-    )
-    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-        ui.text_widget(
-            "Cycles animated patterns to exercise all subpixels and "
-            .. "prevent LCD image persistence.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" })
-    )
+    add(ui.section("Screensaver"))
+    content[#content + 1] = ui.setting_row(ui.dropdown(SCREENSAVER_OPTIONS, {
+        value = state.screensaver,
+        on_change = function(idx)
+            local val = SCREENSAVER_OPTIONS[idx].value
+            ez.storage.set_pref("ss_timeout", val)
+            state.screensaver = idx
+        end,
+    }))
+    content[#content + 1] = ui.setting_help("Cycles animated patterns to exercise all subpixels and "
+            .. "prevent LCD image persistence.")
 
-    content[#content + 1] = ui.padding({ 8, 6, 2, 6 },
-        ui.toggle("Auto-dim before screensaver", state.autodim, {
-            on_change = function(on)
-                state.autodim = on
-                ez.storage.set_pref("ss_autodim", on and "1" or "0")
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Auto-dim before screensaver", state.autodim, {
+        on_change = function(on)
+            state.autodim = on
+            ez.storage.set_pref("ss_autodim", on and "1" or "0")
+        end,
+    }), { gap = 6 })
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.slider({
-            label = "Screensaver brightness %",
-            value = state.ss_bright,
-            min = 10, max = 100, step = 5,
-            on_change = function(val)
-                ez.storage.set_pref("ss_bright", val)
-                state.ss_bright = val
-            end,
-        })
-    )
+    content[#content + 1] = ui.setting_row(ui.slider({
+        label = "Screensaver brightness %",
+        value = state.ss_bright,
+        min = 10, max = 100, step = 5,
+        on_change = function(val)
+            ez.storage.set_pref("ss_bright", val)
+            state.ss_bright = val
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 8, 8, 2, 8 },
-        ui.text_widget("Turn off screen after",
-            { color = "TEXT", font = "ark10" })
-    )
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.dropdown(DISPLAY_OFF_OPTIONS, {
-            value = state.disp_off,
-            on_change = function(idx)
-                local val = DISPLAY_OFF_OPTIONS[idx].value
-                ez.storage.set_pref("disp_off_delay", val)
-                state.disp_off = idx
-            end,
-        })
-    )
-    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-        ui.text_widget(
-            "Added on top of the screensaver timeout. The backlight "
+    content[#content + 1] = ui.setting_status("Turn off screen after", "TEXT")
+    content[#content + 1] = ui.setting_row(ui.dropdown(DISPLAY_OFF_OPTIONS, {
+        value = state.disp_off,
+        on_change = function(idx)
+            local val = DISPLAY_OFF_OPTIONS[idx].value
+            ez.storage.set_pref("disp_off_delay", val)
+            state.disp_off = idx
+        end,
+    }))
+    content[#content + 1] = ui.setting_help("Added on top of the screensaver timeout. The backlight "
             .. "turns fully off and the display stops rendering until "
-            .. "input or a notification wakes it.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" })
-    )
+            .. "input or a notification wakes it.")
 
-    add(ui.section_label("Wallpaper"))
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.dropdown(ROTATE_LABELS, {
-            value = state.wp_rotate,
-            on_change = function(idx)
-                local v = ROTATE_VALUES[idx] or "off"
-                state.wp_rotate = idx
-                ez.storage.set_pref("wp_rotate", v)
-            end,
-        })
-    )
+    add(ui.section("Wallpaper"))
+    content[#content + 1] = ui.setting_row(ui.dropdown(ROTATE_LABELS, {
+        value = state.wp_rotate,
+        on_change = function(idx)
+            local v = ROTATE_VALUES[idx] or "off"
+            state.wp_rotate = idx
+            ez.storage.set_pref("wp_rotate", v)
+        end,
+    }))
 
-    content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-        ui.toggle("Animated boot splash",
-            ez.storage.get_pref("boot_anim", "1") ~= "0", {
-            on_change = function(on)
-                ez.storage.set_pref("boot_anim", on and "1" or "0")
-            end,
-        })
-    )
-    content[#content + 1] = ui.padding({ 2, 8, 4, 8 },
-        ui.text_widget(
-            "Moving contour lines behind the Desktop and the "
-            .. "boot logo. Off draws the wallpaper image instead.",
-            { wrap = true, color = "TEXT_MUTED", font = "ark10" })
-    )
+    content[#content + 1] = ui.setting_row(ui.toggle("Animated boot splash",
+        ez.storage.get_pref("boot_anim", "1") ~= "0", {
+        on_change = function(on)
+            ez.storage.set_pref("boot_anim", on and "1" or "0")
+        end,
+    }))
+    content[#content + 1] = ui.setting_help("Moving contour lines behind the Desktop and the "
+            .. "boot logo. Off draws the wallpaper image instead.")
 
     -- Mouse-mode toggle. Lives here rather than in its own Touch
     -- screen because the only interactive setting is the on/off
@@ -264,22 +290,23 @@ function Display:build(state)
     -- handles persistence, cursor reset, and the screen invalidate.
     local touch_input = require("ezui.touch_input")
     if touch_input.touch_enabled() then
-        add(ui.section_label("Touch"))
-        content[#content + 1] = ui.padding({ 2, 6, 2, 6 },
-            ui.toggle("Mouse cursor mode", touch_input.mouse_mode, {
-                on_change = function(on)
-                    touch_input.set_mouse_mode(on)
-                end,
-            })
-        )
-        content[#content + 1] = ui.padding({ 2, 8, 8, 8 },
-            ui.text_widget(
-                "Drag to move a crosshair instead of tapping the screen "
+        add(ui.section("Touch"))
+        content[#content + 1] = ui.setting_row(ui.toggle("Mouse cursor mode", touch_input.mouse_mode, {
+            on_change = function(on)
+                touch_input.set_mouse_mode(on)
+            end,
+        }))
+        content[#content + 1] = ui.setting_help("Drag to move a crosshair instead of tapping the screen "
                 .. "directly; tap to click at the crosshair. Useful for "
                 .. "small targets but disables drag gestures (slider "
-                .. "scrub, paint freehand, drag-scroll).",
-                { wrap = true, color = "TEXT_MUTED", font = "ark10" })
-        )
+                .. "scrub, paint freehand, drag-scroll).")
+        content[#content + 1] = ui.setting_row(ui.toggle("Scroll momentum", touch_input.fling_enabled(), {
+            on_change = function(on)
+                touch_input.set_fling_enabled(on)
+            end,
+        }))
+        content[#content + 1] = ui.setting_help("Lists keep gliding after a quick swipe and slow down "
+                .. "on their own. Touch the screen or press a key to stop.")
     end
 
     return ui.vbox({ gap = 0, bg = "BG" }, {

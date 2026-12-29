@@ -5,6 +5,8 @@
  * UI is now fully controlled by Lua.
  */
 
+#include "hardware/ble_link.h"
+#include "power_off.h"
 #include "util/ez_crypto.h"
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -18,6 +20,7 @@
 #include "hardware/gps.h"
 #include "hardware/touch.h"
 #include "lua/bindings/touch_bindings.h"
+#include "lua/bindings/keyboard_bindings.h"
 #include "lua/bindings/mesh_bindings.h"
 #include "mesh/meshcore.h"
 #include "lua/async.h"
@@ -26,6 +29,10 @@
 #include "remote/remote_control.h"
 #include "boot_splash.h"
 #include "boot_profile.h"
+#include "loop_pacer.h"
+#include "lua/bindings/bus_bindings.h"
+#include "esp_timer.h"
+#include <sys/time.h>
 
 
 // Track initialization status
@@ -51,6 +58,24 @@ void setup() {
     // Boot profile starts as the first thing in setup() so every later
     // marker is measured relative to the same baseline.
     bootProfileMark("setup_start");
+
+    // The RTC keeps its time across a soft reset, so a bogus clock (a
+    // corrupted GPS sentence once set year 50916) survives reboots. Lua's
+    // integers are 32-bit, so os.time() throws for anything past
+    // 2038-01-19 and every caller, boot included, would fail. Clear such a
+    // clock back to "unset"; the next GPS/NTP sync sets it again.
+    {
+        struct timeval tv;
+        gettimeofday(&tv, nullptr);
+        if ((int64_t)tv.tv_sec > (int64_t)INT32_MAX || tv.tv_sec < 0) {
+            struct timeval zero = { 0, 0 };
+            settimeofday(&zero, nullptr);
+        }
+    }
+
+    // A trackball wake from power off must be a held click; a short
+    // press goes back to deep sleep here, before the rail comes up.
+    powerOffCheckWake();
 
     // Enable power - MUST be first on T-Deck Plus
     pinMode(BOARD_POWERON, OUTPUT);
@@ -263,12 +288,17 @@ void setup() {
             log_panic_flush("shutdown");
         });
     }
+    // A sleeping touch controller stays asleep across the restart; wake
+    // it so the firmware that boots next (possibly an older one) finds it.
+    esp_register_shutdown_handler([]() {
+        if (touch) touch->prepareForRestart();
+    });
 
     // Initialize Lua runtime
     Serial.println("Initializing Lua runtime...");
     if (LuaRuntime::instance().init()) {
         luaOk = true;
-        Serial.printf("Lua OK, memory: %u bytes\n", LuaRuntime::instance().getMemoryUsed());
+        Serial.printf("Lua OK, memory: %lu bytes\n", (unsigned long)LuaRuntime::instance().getMemoryUsed());
     } else {
         Serial.println("WARNING: Lua init failed");
     }
@@ -385,27 +415,46 @@ void loop() {
     if (firstLoop) {
         firstLoop = false;
         bootProfileMark("main_loop");
+        loop_pacer::begin();
+        // DIO1 (RX done / TX done) ends the loop wait and runs Lua, which
+        // polls the mesh at once (ez.mesh.has_pending()).
+        Radio::setIrqHook(loop_pacer::radioIrqFromIsr);
     }
+    const int64_t passStartUs = esp_timer_get_time();
 
     uint32_t frameStart = millis();
 
-    // Process remote control commands (non-blocking)
+    // Per-section busy time for ez.bench.loop_stats() (test-only profile).
+    int64_t lapUs = passStartUs;
+    auto lap = [&lapUs](loop_pacer::Section sec) {
+        const int64_t t = esp_timer_get_time();
+        loop_pacer::addSection(sec, uint32_t(t - lapUs));
+        lapUs = t;
+    };
+
+    // Process remote control commands (non-blocking). A request can run
+    // Lua or inject keys, so it counts as work for main_loop.
+    if (Serial.available() > 0) loop_pacer::noteWork();
     RemoteControl::instance().update();
+    lap(loop_pacer::kSecRemote);
 
     // Update GPS (reads serial data, auto-syncs time on first fix)
     if (gpsOk) {
         GPS::instance().update();
     }
+    lap(loop_pacer::kSecGps);
 
-    // Poll the touch controller and dispatch touch/down, touch/move,
-    // touch/up bus events. Cheap when nothing is pressed (one I2C
-    // status read).
+    // Read the touch controller when its INT line fired (or at the slow
+    // safety rate) and dispatch touch/down, touch/move, touch/up bus
+    // events.
     touch_bindings::update();
+    lap(loop_pacer::kSecTouch);
 
     // Process async I/O, timers, and GC
     if (luaOk) {
         LuaRuntime::instance().update();
     }
+    lap(loop_pacer::kSecRuntime);
 
     // Pump the UDP echo server used by the WiFi test screen. No-op when
     // the echo server isn't running, so the cost while WiFi testing is
@@ -413,10 +462,50 @@ void loop() {
     extern void wifiUdpPump();
     wifiUdpPump();
 
-    // Call Lua main loop (if defined)
+    // Bluetooth LE companion link: bus events and paced notifications.
+    // One boolean check while Bluetooth is off.
+    ble_link::pump();
+    lap(loop_pacer::kSecNet);
+
+    // Read the keyboard and trackball into the prefetch queue so this
+    // pass knows whether there is input without running Lua.
+    keyboard_bindings::poll();
+    lap(loop_pacer::kSecKeys);
+
+    // Call the Lua main loop. It returns how many ms it can wait before
+    // it next needs to run (0 = it did work, run again now). Between
+    // deadlines it is skipped unless something happened that Lua must
+    // see: queued keys, bus messages, or Lua callbacks that ran this
+    // pass (timers, async results, HTTP, remote requests). Issue #308.
+    static uint32_t luaDueAt = 0;
+    bool ranLua = false;
     if (luaOk) {
-        LuaRuntime::instance().callGlobalFunction("main_loop");
+        bool work = loop_pacer::takeWork()
+            || keyboard_bindings::pending()
+            || MessageBus::instance().getPendingCount() > 0;
+        if (work || !loop_pacer::enabled()
+                || int32_t(millis() - luaDueAt) >= 0) {
+            // Input and frames run at full clock (issue #309).
+            // Keys and bus messages (touch, received packets) are handled at
+            // full clock; timer callbacks are not, so periodic service timers
+            // don't pin the clock high.
+            // The same goes for a mesh exchange in flight (packet waiting
+            // in the radio, reply queued or on air): a direct message is
+            // decrypted and acknowledged in several steps, and at the low
+            // clock the reply came after the sender's first timeout.
+            if (keyboard_bindings::pending()
+                    || MessageBus::instance().getPendingCount() > 0
+                    || (mesh && mesh->hasPendingWork())) {
+                loop_pacer::boost();
+            }
+            uint32_t idleMs =
+                LuaRuntime::instance().callGlobalFunctionIdleMs("main_loop");
+            if (idleMs == 0) loop_pacer::boost();
+            luaDueAt = millis() + idleMs;
+            ranLua = true;
+        }
     }
+    lap(loop_pacer::kSecLua);
 
     // Keep mesh alive if Lua isn't doing it
     if (mesh && meshOk && !luaOk) {
@@ -430,4 +519,26 @@ void loop() {
             delay(g_loopDelayMs - elapsed);
         }
     }
+
+    // Pacing (issue #308): block until the Lua deadline, the next Lua
+    // timer or loop_pacer::kMaxWaitMs, whichever is first. Keyboard and
+    // touch are polled once per pass, so kMaxWaitMs bounds their latency.
+    // No wait when work is already queued for the next pass.
+    const int64_t busyEndUs = esp_timer_get_time();
+    if (luaOk) {
+        extern uint32_t luaTimersMsUntilDue();
+        int32_t untilLua = int32_t(luaDueAt - millis());
+        uint32_t t = luaTimersMsUntilDue();
+        if (MessageBus::instance().getPendingCount() > 0
+                || keyboard_bindings::pending()) {
+            loop_pacer::noteSkip(loop_pacer::Skip::Bus);
+        } else if (t == 0 || untilLua <= 0) {
+            loop_pacer::noteSkip(loop_pacer::Skip::Timer);
+        } else {
+            loop_pacer::wait(t < uint32_t(untilLua) ? t : uint32_t(untilLua));
+        }
+    }
+    const int64_t endUs = esp_timer_get_time();
+    loop_pacer::recordPass(uint32_t(busyEndUs - passStartUs),
+                           uint32_t(endUs - busyEndUs), ranLua);
 }

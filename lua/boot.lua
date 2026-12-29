@@ -57,9 +57,42 @@ function _G.hot_reload(mod_name)
     return true
 end
 
+-- Start one service. A service whose require or init throws is logged and
+-- skipped so the rest of boot (and the UI) still comes up; a single broken
+-- service must never leave the device on the boot splash. Returns the
+-- module, or nil when it failed.
+local function start_service(name, fn)
+    local ok, mod = pcall(require, name)
+    if not ok then
+        ez.log("[Boot] " .. name .. " load failed: " .. tostring(mod))
+        _G._BOOT_SVC_ERRORS = _G._BOOT_SVC_ERRORS or {}
+        _G._BOOT_SVC_ERRORS[name] = tostring(mod)
+        return nil
+    end
+    local ok2, err = pcall(fn, mod)
+    if not ok2 then
+        ez.log("[Boot] " .. name .. " init failed: " .. tostring(err))
+        _G._BOOT_SVC_ERRORS = _G._BOOT_SVC_ERRORS or {}
+        _G._BOOT_SVC_ERRORS[name] = tostring(err)
+    end
+    return mod
+end
+
 -- The boot sequence runs inside a coroutine so load_module can yield
 local function boot_sequence()
     ez.log("[Boot] Starting ezOS v2")
+
+    -- Session lockscreen (issue #119): mark the session locked before
+    -- anything else runs, so an error later in boot leaves it locked
+    -- (input gates and the remote-control protocol check this state)
+    -- rather than open. The screen itself is pushed at the end of boot.
+    do
+        local ok, lock = pcall(require, "services.lockscreen")
+        if ok and lock and lock.arm_at_boot then
+            local arm_ok, err = pcall(lock.arm_at_boot)
+            if not arm_ok then ez.log("[Boot] lockscreen arm failed: " .. tostring(err)) end
+        end
+    end
 
     -- Clean up stale hot-reload files from LittleFS
     local function clean_hot_reload(dir)
@@ -94,9 +127,11 @@ local function boot_sequence()
     ez.keyboard.set_repeat_enabled(pref_bool("kb_rep_enable", false))
     ez.keyboard.set_repeat_delay(tonumber(ez.storage.get_pref("kb_rep_delay", 400)) or 400)
     ez.keyboard.set_repeat_rate(tonumber(ez.storage.get_pref("kb_rep_rate", 50)) or 50)
-    if pref_bool("kb_tb_intr", false) then
-        ez.keyboard.set_trackball_mode("interrupt")
-    end
+    -- Trackball: interrupt mode unless the user turned it off. This must
+    -- match the "1" default in services/prefs_registry.lua and the
+    -- flasher schema; the C++ driver starts in polling mode.
+    ez.keyboard.set_trackball_mode(
+        pref_bool("kb_tb_intr", true) and "interrupt" or "polling")
 
     -- Apply saved timezone. Without this the clock runs in UTC, which
     -- makes status-bar readings confusing for users outside GMT.
@@ -113,26 +148,18 @@ local function boot_sequence()
         ez.mesh.set_announce_interval(adv_ms)
     end
 
-    -- Apply the saved LoRa carrier frequency. The onboarding wizard
-    -- writes this on the region step; without persistence, every reboot
-    -- would fall back to whatever the radio driver defaults to, which
-    -- would silently take the device out of the user's chosen mesh.
-    -- The value is persisted as a string because set_pref(float) lands
-    -- in NVS as a blob with no matching float reader on the get side.
-    local freq_mhz = tonumber(ez.storage.get_pref("radio_freq_mhz", "")) or 0
-    if freq_mhz > 0 and ez.radio and ez.radio.set_frequency then
-        ez.radio.set_frequency(freq_mhz)
+    -- On-air timestamp source for adverts, DMs, channel messages and
+    -- REQ tags (Settings > Radio > Mesh time): "clock" (default) or
+    -- "counter" for devices whose clock can't be trusted.
+    if ez.mesh and ez.mesh.set_time_mode then
+        ez.mesh.set_time_mode(ez.storage.get_pref("mesh_time", "clock"))
     end
 
-    -- Apply the saved radio protocol profile (meshcore | meshtastic).
-    -- The chip is single-tuner so this is a real re-tune of modulation
-    -- params + sync word; without it the device would always come up on
-    -- the firmware default. Apply *after* set_frequency so the profile
-    -- switch keeps the user's band choice.
-    local profile = ez.storage.get_pref("radio_profile", "meshcore")
-    if profile and profile ~= "meshcore" and ez.radio and ez.radio.set_profile then
-        ez.radio.set_profile(profile)
-    end
+    -- Apply the saved radio settings: frequency, protocol profile,
+    -- bandwidth / SF / CR, path hash size and default flood scope
+    -- (services/radio_params.lua; defaults are the Dutch MeshCore set).
+    local rp_ok, radio_params = pcall(require, "services.radio_params")
+    if rp_ok then radio_params.apply() end
 
     -- Apply the saved TX throttle interval (queue send spacing). The
     -- driver default is 200 ms; the Settings UI and onboarding offer
@@ -184,20 +211,29 @@ local function boot_sequence()
     -- only post-mortem signal we have when the device crashes (the
     -- ring buffer is gone after a hard reset, but esp_reset_reason()
     -- survives).
-    local log_persist = require("services.log_persist")
-    log_persist.init()
+    start_service("services.log_persist", function(m) m.init() end)
 
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_log_persist") end
 
-    local contacts_svc = require("services.contacts")
-    contacts_svc.init()
+    -- Version migrations run before every other service (issue #471):
+    -- they may rename prefs or rewrite files that contacts, channels, DMs
+    -- and the rest read during init. Only log_persist is up, so failures
+    -- are logged to flash; the notification is posted once the
+    -- notifications service exists (below).
+    local mig_ok, mig_result = pcall(function()
+        return require("services.migrations").run()
+    end)
+    if not mig_ok then
+        ez.log("[Boot] migrations crashed: " .. tostring(mig_result))
+        mig_result = { failed = { version = "?", error = tostring(mig_result) } }
+    end
+
+    start_service("services.contacts", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_contacts") end
 
-    local channels_svc = require("services.channels")
-    channels_svc.init()
+    start_service("services.channels", function(m) m.init() end)
 
-    local dm_svc = require("services.direct_messages")
-    dm_svc.init()
+    start_service("services.direct_messages", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_dm") end
 
     -- Sharing: encode/decode for ezme.sh share URLs that ride inside
@@ -205,41 +241,40 @@ local function boot_sequence()
     -- after dm_svc because the receive-side action card reuses the
     -- DM ECDH cache to decrypt invite tokens; nonce-replay state is
     -- loaded here from NVS.
-    local sharing_svc = require("services.sharing")
-    sharing_svc.init()
+    start_service("services.sharing", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_sharing") end
 
     -- Reminders: 30-second sweep that fires "in 10 min" / "starting
     -- now" notifications for cal/v1 share cards the user accepted.
     -- Persisted to NVS so they survive a reboot. See
     -- services/reminders.lua for the storage shape.
-    local reminders_svc = require("services.reminders")
-    reminders_svc.init()
+    start_service("services.reminders", function(m) m.init() end)
 
-    -- Custom packets: P2P extension layer on RAW_CUSTOM. Subscribes
-    -- after dm_svc so the DM internals it borrows are ready.
+    -- MeshCore REQ / RESPONSE transport for ezOS peer data, and the
+    -- capability handshake on top of it. Both borrow the DM crypto, so
+    -- they start after direct_messages.
+    start_service("services.mesh_req", function(m) m.init() end)
+    start_service("services.peer_caps", function(m) m.init() end)
+
+    -- Custom packets: P2P extension layer on MeshCore REQ (still
+    -- accepts RAW_CUSTOM from older ezOS firmware).
     -- register_demos() installs PING / PONG / GPS\0 handlers; remove
     -- that call to strip the demo subtypes in a production build.
-    local custom = require("services.custom_packets")
-    custom.init()
-    custom.register_demos()
+    start_service("services.custom_packets", function(m) m.init(); m.register_demos() end)
 
     -- Chat reactions: tiny-emoji ACKs that ride inside a normal DM
     -- TXT_MSG as a sharing-service `https://ezme.sh/#rxn/v1` URL.
     -- direct_messages intercepts inbound reaction URLs before they
     -- bubble, so reactions inherit flood routing + MeshCore retries
     -- without cluttering the conversation as visible messages.
-    local reactions_svc = require("services.reactions")
-    reactions_svc.init()
+    start_service("services.reactions", function(m) m.init() end)
 
     -- File transfer rides on custom_packets+ACK. Registers its "FILE"
     -- subtype and listens for delivered/undelivered events so the
     -- sender pipeline advances chunk by chunk.
-    local file_transfer = require("services.file_transfer")
-    file_transfer.init()
+    start_service("services.file_transfer", function(m) m.init() end)
 
-    local ui_sounds = require("services.ui_sounds")
-    ui_sounds.init()
+    start_service("services.ui_sounds", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_files_sounds") end
 
     -- Notifications service + integrations. The service is just an
@@ -248,6 +283,16 @@ local function boot_sequence()
     -- seconds. Hooking events here means they announce themselves
     -- wherever the user happens to be.
     local notifications = require("services.notifications")
+    if type(mig_result) == "table" and mig_result.failed then
+        notifications.post({
+            title  = "Update step failed",
+            body   = "Migration " .. tostring(mig_result.failed.version)
+                .. " failed; it will retry next boot. See the log.",
+            source = "system",
+        })
+    end
+    start_service("services.clock", function(m) m.init() end)
+    start_service("services.sos", function(m) m.init() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_notifications") end
 
     -- ---- OTA ----
@@ -290,6 +335,7 @@ local function boot_sequence()
             title  = name,
             body   = body,
             source = "dm",
+            sound  = "dm",
             action = {
                 label    = "Open",
                 on_press = function()
@@ -453,6 +499,8 @@ local function boot_sequence()
         end
         if now == sd_state.present then return end
         sd_state.present = now
+        -- History stores merge into / extend onto the card on this.
+        ez.bus.post("storage/sd_changed", { present = now })
         if now then
             notifications.post({
                 title  = "SD card connected",
@@ -470,7 +518,9 @@ local function boot_sequence()
     local function poll_tick()
         check_battery()
         check_sd()
-        ez.system.set_timer(POLL_MS, poll_tick)
+        -- Aligned to the whole-second timer grid: shares its wake from
+        -- light sleep with the other slow timers.
+        ez.system.set_timer(POLL_MS, poll_tick, true)
     end
     -- First poll at +5 s so the value isn't read mid-init while the
     -- ADC is still settling, then every POLL_MS thereafter.
@@ -505,23 +555,20 @@ local function boot_sequence()
 
     -- ---- Channel messages ----
     -- Honour the per-channel notify mode (none / mentions / all).
-    -- "Mentions" matches the user's node name as a case-insensitive
-    -- substring of the message text -- word-boundary matching would
-    -- be more accurate but Lua's patterns don't have a real \b and
-    -- the false-positive rate on a substring match is low for the
-    -- typical short device name.
+    -- A message mentions the user when it carries `@[<node name>]`
+    -- (MeshCore mention format, util.mentions -- the same parser the
+    -- chat bubbles use to highlight the user's own name) or matches a
+    -- trigger word from Settings -> Notifications.
     local channels_svc = require("services.channels")
+    local mentions = require("util.mentions")
     ez.bus.subscribe("channel/message", function(_topic, msg)
-        if type(msg) ~= "table" or msg.is_self then return end
+        if type(msg) ~= "table" or msg.is_self or msg.is_repeat or msg.blocked then return end
         local name = msg.channel
         if not name then return end
         local mode = channels_svc.get_notify_mode(name)
         if mode == "none" then return end
         local my = ez.mesh and ez.mesh.get_node_name and ez.mesh.get_node_name()
-        local is_mention = false
-        if my and my ~= "" and msg.text then
-            is_mention = msg.text:lower():find(my:lower(), 1, true) ~= nil
-        end
+        local is_mention = mentions.mentions_name(msg.text, my)
         if not is_mention and msg.text then
             -- Trigger-word list from Settings -> Notifications.
             is_mention = notifications.matches_trigger_words(msg.text)
@@ -533,6 +580,7 @@ local function boot_sequence()
                                    msg.sender_name or "?",
                                    (msg.text or ""):sub(1, 80)),
             source = "channel",
+            sound  = is_mention and "mention" or "channel",
             -- Pass the mention hint through to the DND evaluator so a
             -- user with "Allow channel mentions during quiet hours"
             -- on still hears the ping.
@@ -558,31 +606,25 @@ local function boot_sequence()
         end)
     end)
 
-    -- MIC side key: if the voice-notes screen is already on top it
-    -- handles its own MIC key locally (to toggle record without
-    -- racing this global handler). From anywhere else, the side key
-    -- opens the voice-notes screen so the user can start a clip
-    -- without navigating into Apps -> Voice notes manually.
-    ez.bus.subscribe("key/down", function(_topic, k)
-        if type(k) ~= "table" or k.special ~= "MIC" then return end
-        local screen_mod = require("ezui.screen")
-        local top = screen_mod.peek and screen_mod.peek()
-        local VoiceNotes = require("screens.tools.voice_notes")
-        if top and top._def == VoiceNotes then return end
-        screen_mod.push(screen_mod.create(VoiceNotes, {}))
-    end)
-
     -- Apps registry: file-type → handler for the file manager. Built-in
     -- handlers register themselves here; screens opened from the registry
     -- are loaded lazily on first `open()` so unused apps don't pull their
     -- screen module into memory at boot.
     local apps = require("services.apps")
     apps.register({
+        id = "reader", label = "Reader", exts = { "txt", "md" },
+        open = function(path) require("screens.tools.reader").open(path) end,
+    })
+    apps.register({
+        id = "wiki", label = "Wiki", exts = { "ezwiki" },
+        open = function(path) require("screens.tools.wiki").open_path(path) end,
+    })
+    apps.register({
         id    = "text_editor",
         label = "Text Editor",
         exts  = { "md", "txt", "log", "csv", "lua", "json", "ini", "conf" },
         open  = function(path)
-            local ed = require("screens.tools.text_editor")
+            local ed = require("screens.apps.editor")
             ed.open(path)
         end,
     })
@@ -602,27 +644,30 @@ local function boot_sequence()
         end,
     })
 
-    -- Engage raw matrix mode. The C3 keyboard controller sometimes
-    -- refuses the mode-switch command during the first ~200 ms after
-    -- cold boot, so we retry with a short sleep between attempts.
-    _G._BOOT_KB_STATE = { attempts = 0, ok = false, final_mode = "?" }
+    -- Engage raw matrix mode (the only supported keyboard mode). The C3
+    -- keyboard controller sometimes refuses the mode-switch command during
+    -- the first ~200 ms after cold boot, so we retry with a short sleep
+    -- between attempts. If it never accepts, character input stays
+    -- unavailable until the C3 is reflashed; the trackball still works.
+    _G._BOOT_KB_STATE = { attempts = 0, ok = false }
     for attempt = 1, 8 do
         _G._BOOT_KB_STATE.attempts = attempt
-        if ez.keyboard.set_mode("raw") then
+        if ez.keyboard.engage_raw() then
             _G._BOOT_KB_STATE.ok = true
             break
         end
         ez.system.delay(60)
     end
-    _G._BOOT_KB_STATE.final_mode = ez.keyboard.get_mode()
     if not _G._BOOT_KB_STATE.ok then
-        ez.log("[boot] Keyboard raw mode unavailable, using legacy path")
+        ez.log("[boot] Keyboard raw mode unavailable: reflash the keyboard controller")
     end
 
-    -- GPS: start the background clock-sync loop. Respects the user's
-    -- "never / at boot / hourly" preference; does nothing if GPS is disabled.
-    local gps_svc = require("services.gps")
-    gps_svc.start_sync_loop()
+    -- GPS: power state machine, then the background clock-sync loop
+    -- (never / at boot / hourly; does nothing if GPS is disabled).
+    -- Power on demand (#327): the receiver sleeps unless something holds it.
+    start_service("services.gps", function(m) m.init_power() end)
+    start_service("services.gps", function(m) m.start_sync_loop() end)
+    start_service("services.gps", function(m) m.start_db_backup() end)
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_gps") end
 
     -- Reap any track recording session that didn't finalise its file
@@ -637,37 +682,55 @@ local function boot_sequence()
     -- Per-peer RSSI ring buffer (issue #121). Subscribes to
     -- mesh/node_discovered; the map's coverage overlay reads it via
     -- link_quality.get_quality(pub_key_hex). Passive; in-memory only.
-    local link_quality = require("services.link_quality")
-    link_quality.init()
+    start_service("services.link_quality", function(m) m.init() end)
 
     -- Power policy: poll battery every 30 s and back off radio / GPS /
     -- NTP / display in two tiers as the battery drains. See
     -- lua/services/power.lua for the truth table. Starts after the
     -- services it gates (gps, ntp, custom_packets) so the predicates
     -- have someone listening from the first evaluation.
-    local power_svc = require("services.power")
-    power_svc.start()
+    start_service("services.power", function(m) m.start() end)
+
+    -- Moving mode: samples the GPS (only while it is already on) and
+    -- tells direct_messages when cached return paths may be stale.
+    start_service("services.motion", function(m) m.start() end)
+
+    -- Battery logger (off unless pref bat_log = "1"): one CSV row per
+    -- minute to /sd/batlog/ for comparing battery life between builds.
+    start_service("services.battery_log", function(m) m.init() end)
 
     -- Home node client (issue #185): admin channel to a paired Heltec
     -- home node, contact sync, away/back check-ins and mailbox
     -- collection. Idle until a node is paired.
-    local hn_ok, home_node = pcall(require, "services.home_node")
-    if hn_ok then home_node.init() end
+    start_service("services.home_node", function(m) m.init() end)
+    -- Relay spam filter (ez.mesh.spam_*): restores /fs/spam.bin and keeps
+    -- contacts in the trusted set. Only matters while repeating.
+    start_service("services.spam_filter", function(m) m.init() end)
+    start_service("services.update_check", function(m) m.init() end)
+    start_service("services.wifi_power", function(m) m.init() end)
+
+    -- Remote control over WiFi (issue #320): pairing confirm dialog and
+    -- auto-off notifications. The listener itself stays off until the
+    -- user turns it on in Settings.
+    local rw_ok, remote_wifi = pcall(require, "services.remote_wifi")
+    if rw_ok then remote_wifi.init() end
+
+    -- Bluetooth LE link for the MeshCore phone apps (issue #258). Starts
+    -- the stack only when pref ble_on is "1"; off costs nothing.
+    start_service("services.ble_companion", function(m) m.init() end)
+    start_service("services.meshtastic", function(m) m.init() end)
 
     ez.log("[Boot] Services started")
     if ez.bench and ez.bench.mark then ez.bench.mark("svc_done") end
 
-    -- Run version migrations before applying settings. Migrations may
-    -- rename or transform prefs, so they must run before anything reads
-    -- the values they touch.
-    local migrations = require("services.migrations")
-    migrations.run()
 
     -- Apply saved display settings
     local brightness = ez.storage.get_pref("screen_bright", 200)
     ez.display.set_brightness(brightness)
-    local kb_backlight = ez.storage.get_pref("kb_backlight", 0)
-    ez.keyboard.set_backlight(kb_backlight)
+    -- Keyboard light: off, then lit at the kb_backlight level with the
+    -- kb_bl_secs auto-off timer (ezui.screen.kb_light_wake).
+    ez.keyboard.set_backlight(0)
+    require("ezui.screen").kb_light_wake()
 
     -- Apply saved audio volume. The settings screen persists this pref
     -- when the slider moves, but the audio driver always boots at 100;
@@ -722,6 +785,7 @@ local function boot_sequence()
 
     -- Load and push the desktop home screen
     local Desktop = require("screens.desktop")
+    require("services.ota_confirm").set_desktop(Desktop)
     local desktop = ui.create_screen(Desktop, {})
     ui.push(desktop)
 
@@ -729,10 +793,20 @@ local function boot_sequence()
     -- push the wizard on top of the desktop. The wizard pops itself
     -- after the done step so the user lands directly on the desktop.
     local onboarding = require("screens.onboarding")
-    if not onboarding.is_onboarded() then
+    local onboarded = onboarding.is_onboarded()
+    if not onboarded then
         ez.log("[Boot] First run — entering onboarding wizard")
         onboarding.start()
     end
+
+    -- UI restore (issue #384): decide now, before anything else is
+    -- pushed, whether the last session ended unexpectedly. Never while
+    -- onboarding is open. The snapshot is deleted when the answer is no.
+    local ui_restore = require("services.ui_restore")
+    local restore_snapshot, restore_mode, restore_why = ui_restore.check_boot({ onboarding = not onboarded })
+    ez.log("[Boot] UI restore: " .. tostring(restore_mode) .. " (" .. tostring(restore_why) .. ")")
+    -- After a power cut the Desktop offers a resume card instead.
+    if restore_mode ~= "restore" then restore_snapshot = nil end
 
     -- Start the framework main loop. Honour the saved theme so the
     -- choice made in the wizard (or Settings → Display) survives a
@@ -741,11 +815,21 @@ local function boot_sequence()
     if theme_name ~= "dark" and theme_name ~= "light" then theme_name = "dark" end
     ui.start({ theme = theme_name })
 
+    -- With a locked identity the restore waits for the passphrase, so
+    -- restored screens never open (or run on_enter) before unlock.
+    local identity_locked = ez.identity and ez.identity.is_locked and ez.identity.is_locked()
+    if restore_snapshot and not identity_locked then
+        -- A failed restore must not stop boot before the locks below.
+        local r_ok, r_err = pcall(ui_restore.restore, restore_snapshot)
+        if not r_ok then ez.log("[Boot] UI restore failed: " .. tostring(r_err)) end
+        restore_snapshot = nil
+    end
+
     -- Identity lock (issue #118): if the device booted with a wrapped
     -- private key, push the unlock screen on top of whatever else is
     -- on the stack. C++ Identity::init() loaded the public key but
     -- left _hasKeypair=false, so any mesh signing path is inert until
-    -- ez.identity.unlock() lands the unwrapped bytes. The unlock
+    -- ez.identity.unlock_with_passphrase() loads the keys. The unlock
     -- screen swallows all back / cancel keys -- there is no way to
     -- dismiss it from the user side except by entering the right
     -- passphrase.
@@ -764,6 +848,15 @@ local function boot_sequence()
                 -- screen so the desktop / onboarding wizard shows.
                 screen_mod.pop()
                 ez.log("[Boot] Identity unlocked")
+                -- Restore only onto a bare Desktop: if something
+                -- (the session lockscreen) sits above it, leave it be.
+                if restore_snapshot and screen_mod.depth() == 1 then
+                    local snap = restore_snapshot
+                    restore_snapshot = nil
+                    spawn(function() ui_restore.restore(snap) end)
+                else
+                    restore_snapshot = nil
+                end
                 -- Kick a fresh ADVERT so the mesh re-announces us.
                 if ez.mesh and ez.mesh.send_announce then
                     ez.mesh.send_announce()
@@ -783,29 +876,28 @@ local function boot_sequence()
             local screen_mod = require("ezui.screen")
             ez.bus.subscribe("lockscreen/locked", function()
                 local def = require("screens.tools.lockscreen")
+                local top = screen_mod.peek()
+                if top and top._def == def then return end
                 local init = def.initial_state and def.initial_state() or {}
                 screen_mod.push(screen_mod.create(def, init))
             end)
-            if lock.is_armed() then
-                -- Boot resets the retry-wait timer because the
-                -- persisted deadline is a millis() snapshot from the
-                -- previous boot session; the fail count survives so
-                -- a power-cycle attack still pays the backoff.
-                lock.reset_cooldown()
+            -- arm_at_boot() already marked the session locked at the
+            -- start of boot; push the screen for it now that the UI runs.
+            if lock.is_locked() then
+                local def = require("screens.tools.lockscreen")
+                local init = def.initial_state and def.initial_state() or {}
+                screen_mod.push(screen_mod.create(def, init))
+            elseif lock.is_armed() then
                 lock.lock()  -- emits lockscreen/locked
             end
         end
     end
 
     -- After a fresh OTA the new image boots in the "pending verify"
-    -- state — the bootloader auto-rolls back if we crash too many
-    -- times before marking it good. Defer the mark_valid() by a few
-    -- seconds so we've actually rendered some frames before declaring
-    -- the new firmware healthy. A boot loop in main_loop will hit the
-    -- watchdog before this fires.
-    if ez.ota and ez.ota.mark_valid then
-        ez.system.set_timer(5000, function() ez.ota.mark_valid() end)
-    end
+    -- state and the bootloader rolls back if it resets before
+    -- mark_valid(). services.ota_confirm marks it once services are up
+    -- (here) and the Desktop has flushed a frame (screen.lua).
+    require("services.ota_confirm").services_ready()
 
     ez.log("[Boot] Boot complete")
     if ez.bench and ez.bench.mark then ez.bench.mark("boot_complete") end

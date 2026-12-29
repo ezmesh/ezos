@@ -49,8 +49,9 @@ local function serialise(list)
     return table.concat(parts, "|")
 end
 
--- Load the top-N list for `game_key`. Cached — subsequent calls hit
--- memory, not NVS.
+--- Load the top-N list for `game_key`. Cached — subsequent calls hit
+--- memory, not NVS.
+--- @function get(game_key)
 function M.get(game_key)
     local list = cache[game_key]
     if list then return list end
@@ -62,9 +63,10 @@ function M.get(game_key)
     return list
 end
 
--- Submit a new score. Returns the 1-based rank (1..max) if it made the
--- leaderboard, or nil if it didn't beat the lowest entry on a full
--- board. `extra` is a per-game secondary metric (lines, level, waves).
+--- Submit a new score. Returns the 1-based rank (1..max) if it made the
+--- leaderboard, or nil if it didn't beat the lowest entry on a full
+--- board. `extra` is a per-game secondary metric (lines, level, waves).
+--- @function submit(game_key, score, extra, max_entries)
 function M.submit(game_key, score, extra, max_entries)
     local max_n = max_entries or MAX_DEFAULT
     local list = M.get(game_key)
@@ -86,16 +88,18 @@ function M.submit(game_key, score, extra, max_entries)
     return rank
 end
 
--- Clear the leaderboard for one game (used by a "reset scores" option
--- in the prefs editor, not by normal gameplay).
+--- Clear the leaderboard for one game (used by a "reset scores" option
+--- in the prefs editor, not by normal gameplay).
+--- @function clear(game_key)
 function M.clear(game_key)
     cache[game_key] = {}
     ez.storage.set_pref(pref_key(game_key), "")
 end
 
--- Convenience: render a top-5 list as a table of strings given a
--- per-entry formatter. Keeps game screens free of per-game string
--- formatting boilerplate.
+--- Convenience: render a top-5 list as a table of strings given a
+--- per-entry formatter. Keeps game screens free of per-game string
+--- formatting boilerplate.
+--- @function format(game_key, format_fn, max_entries)
 function M.format(game_key, format_fn, max_entries)
     local max_n = max_entries or MAX_DEFAULT
     local list = M.get(game_key)
@@ -106,5 +110,9 @@ function M.format(game_key, format_fn, max_entries)
     end
     return out
 end
+
+
+--- @pref hs_<game_key>
+--- Serialized score:extra:timestamp rows. Keep game_key <=12 bytes for NVS.
 
 return M

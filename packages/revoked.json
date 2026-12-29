@@ -1,0 +1,4 @@
+{
+  "_comment": "Package versions withdrawn from the store (issue #206). Each entry needs id plus version or manifest_sha256; reason is shown on the device. tools/pkg/store.py copies this list into every signed index.json, and devices refuse to install a listed version, including copies shared by peers.",
+  "revoked": []
+}

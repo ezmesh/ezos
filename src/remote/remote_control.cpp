@@ -1,4 +1,6 @@
+#include "../util/fs_reserve.h"
 #include "remote_control.h"
+#include "lua_result_json.h"
 #include "../util/log.h"
 #include "../hardware/keyboard.h"
 #include "../hardware/display.h"
@@ -7,6 +9,12 @@
 #include <lua.hpp>
 #include <LittleFS.h>
 #include <esp_heap_caps.h>
+#include "wifi_remote.h"
+#include "../loop_pacer.h"
+#include "../mesh/meshcore.h"
+#include <Preferences.h>
+
+extern MeshCore* mesh;  // defined in main.cpp
 
 // Miniz deflate compressor from LovyanGFX
 extern "C" size_t tdefl_compress_mem_to_mem(
@@ -61,8 +69,53 @@ static char* getErrJson() {
 }
 
 void RemoteControl::update() {
+    // Accept / handshake / stream WiFi traffic every pass, also while a
+    // frame capture is pending, so large responses keep flowing.
+    WifiRemote& wifi = WifiRemote::instance();
+    wifi.service();
+    if (wifi.busy()) loop_pacer::noteWork();
+
     // Check if we're waiting for a frame to be rendered
     if (_waitingForFrame) {
+        _toWifi = _frameToWifi;
+        updateFrameWait();
+        _toWifi = false;
+        return;
+    }
+    pollUsb();
+    pollWifi();
+}
+
+void RemoteControl::pollWifi() {
+    WifiRemote& wifi = WifiRemote::instance();
+    if (wifi.sessionId() != _wifiSession) {
+        // Drop any half-parsed request left by the previous session.
+        _wifiParser = RequestParser();
+        _wifiSession = wifi.sessionId();
+    }
+    uint8_t byte;
+    // Stop at a frame capture so the next request is not answered before
+    // the capture's response.
+    while (!_waitingForFrame && wifi.nextByte(byte)) {
+        _toWifi = true;
+        _wifiParser.feed(byte, millis(), _wifiPayload,
+            [this]() {
+                if (!_wifiPayload) _wifiPayload = (uint8_t*)ps_malloc(PAYLOAD_CAP);
+                return _wifiPayload != nullptr;
+            },
+            [this](uint8_t cmd, const uint8_t* data, uint16_t len) {
+                processCommand(cmd, data, len);
+                if (_waitingForFrame) _frameToWifi = true;
+            },
+            [this](const char* message, uint16_t len) {
+                sendResponse(RemoteStatus::ERROR, reinterpret_cast<const uint8_t*>(message), len);
+            });
+        _toWifi = false;
+    }
+}
+
+void RemoteControl::updateFrameWait() {
+    {
         if (display && display->hasFrameBeenFlushed()) {
             // Frame has been rendered, send the captured data
             char* jsonBuffer = getJsonBuffer();
@@ -144,10 +197,10 @@ void RemoteControl::update() {
             _waitingForFrame = false;
             _captureMode = CaptureMode::NONE;
         }
-        // Don't process new commands while waiting
-        return;
     }
+}
 
+void RemoteControl::pollUsb() {
     // Drop an incomplete command once the host has gone quiet, so noise or a
     // killed host process can't leave the parser stuck mid-frame. "Quiet"
     // means nothing new has arrived: _lastByteTime is when we last *read* a
@@ -160,15 +213,41 @@ void RemoteControl::update() {
         _parser.feed(byte, millis(), _payload,
             [this]() { return ensurePayload(); },
             [this](uint8_t cmd, const uint8_t* data, uint16_t len) {
+                _framed = (cmd & RemoteFrame::FRAMED_BIT) != 0;
                 processCommand(cmd, data, len);
+                if (_waitingForFrame) _frameToWifi = false;
             },
             [this](const char* message, uint16_t len) {
+                _framed = (_parser.cmd() & RemoteFrame::FRAMED_BIT) != 0;
                 sendResponse(RemoteStatus::ERROR, reinterpret_cast<const uint8_t*>(message), len);
             });
     }
 }
 
+bool RemoteControl::commandsLocked() {
+    if (!_sessionLockLoaded) {
+        // Same NVS namespace as ez.storage prefs; services/lockscreen
+        // stores lock_mode there as a string.
+        Preferences p;
+        if (p.begin("lua_storage", true)) {
+            String mode = p.isKey("lock_mode") ? p.getString("lock_mode", "off") : String("off");
+            p.end();
+            if (mode == "pin" || mode == "passphrase") _sessionLocked = true;
+        }
+        _sessionLockLoaded = true;
+    }
+    if (_sessionLocked) return true;
+    return mesh && mesh->getIdentity().isLocked();
+}
+
 void RemoteControl::processCommand(uint8_t cmd, const uint8_t* payload, uint16_t len) {
+    cmd &= static_cast<uint8_t>(~RemoteFrame::FRAMED_BIT);
+    if (cmd != RemoteCmd::PING && cmd != RemoteCmd::SCREEN_INFO &&
+        cmd != RemoteCmd::UNLOCK && commandsLocked()) {
+        static const char kLocked[] = "Locked: unlock first";
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)kLocked, sizeof(kLocked) - 1);
+        return;
+    }
     switch (cmd) {
         case RemoteCmd::PING:
             handlePing();
@@ -222,6 +301,10 @@ void RemoteControl::processCommand(uint8_t cmd, const uint8_t* payload, uint16_t
             handleWriteAt(payload, len);
             break;
 
+        case RemoteCmd::UNLOCK:
+            handleUnlock(payload, len);
+            break;
+
         default:
             sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Unknown command", 15);
             break;
@@ -250,11 +333,29 @@ static bool writeFully(const uint8_t* data, size_t len, uint32_t deadlineMs = 20
     return true;
 }
 
+// CRC-16/CCITT-FALSE update (poly 0x1021), used for framed responses.
+static uint16_t crc16Ccitt(uint16_t crc, const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint16_t)data[i] << 8;
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+    }
+    return crc;
+}
+
 void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t len) {
+    if (_toWifi) {
+        WifiRemote::instance().queueResponse(status, data, len);
+        return;
+    }
     // Hold the serial lock for the whole frame so LOG() lines from other
     // tasks can't be spliced between the header and the payload.
     SerialLockGuard lock;
 
+    if (_framed) {
+        static const uint8_t magic[2] = { RemoteFrame::MAGIC0, RemoteFrame::MAGIC1 };
+        if (!writeFully(magic, sizeof(magic))) return;
+    }
     // Response header: [STATUS:1][LEN:4] (little-endian)
     const uint8_t header[5] = {
         status,
@@ -266,7 +367,13 @@ void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t l
     if (!writeFully(header, sizeof(header))) return;
 
     if (len > 0 && data != nullptr) {
-        writeFully(data, len);
+        if (!writeFully(data, len)) return;
+    }
+    if (_framed) {
+        uint16_t crc = crc16Ccitt(0xFFFF, header, sizeof(header));
+        if (len > 0 && data != nullptr) crc = crc16Ccitt(crc, data, len);
+        const uint8_t tail[2] = { (uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8) };
+        writeFully(tail, sizeof(tail));
     }
     Serial.flush();
 }
@@ -274,6 +381,44 @@ void RemoteControl::sendResponse(uint8_t status, const uint8_t* data, uint32_t l
 void RemoteControl::handlePing() {
     const uint8_t pong[] = {'P', 'O', 'N', 'G'};
     sendResponse(RemoteStatus::OK, pong, 4);
+}
+
+// Payload: the PIN or passphrase, or nothing to only ask for the state.
+// services/lockscreen.remote_unlock() does the work on the same paths
+// (and the same retry backoff) as typing it on the device. The reply text
+// is "unlocked", "pending" (identity unlock runs on a timer; ask again),
+// "locked:session", "locked:identity", "cooldown", "busy" or "wrong".
+// USB only: a WiFi session must not be able to lift the lock.
+void RemoteControl::handleUnlock(const uint8_t* payload, uint16_t len) {
+    if (_toWifi) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"USB only", 8);
+        return;
+    }
+    LuaRuntime& lua = LuaRuntime::instance();
+    lua_State* L = lua.isInitialized() ? lua.getState() : nullptr;
+    if (!L) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Lua not initialized", 19);
+        return;
+    }
+    lua_settop(L, 0);
+    lua_getglobal(L, "require");
+    lua_pushliteral(L, "services.lockscreen");
+    bool ok = lua_pcall(L, 1, 1, 0) == LUA_OK && lua_istable(L, -1);
+    if (ok) {
+        lua_getfield(L, -1, "remote_unlock");
+        lua_pushlstring(L, (const char*)payload, len);
+        ok = lua_pcall(L, 1, 2, 0) == LUA_OK;
+    }
+    size_t n = 0;
+    const char* msg = ok ? lua_tolstring(L, -1, &n) : nullptr;
+    bool unlocked = ok && lua_toboolean(L, -2);
+    if (!msg) { msg = ok ? "?" : "unlock failed"; n = strlen(msg); }
+    // Copy before clearing the stack: msg points into a Lua string.
+    char buf[48];
+    if (n >= sizeof buf) n = sizeof buf - 1;
+    memcpy(buf, msg, n);
+    lua_settop(L, 0);
+    sendResponse(unlocked ? RemoteStatus::OK : RemoteStatus::ERROR, (const uint8_t*)buf, n);
 }
 
 void RemoteControl::handleScreenshot() {
@@ -343,7 +488,10 @@ void RemoteControl::handleKeyChar(uint8_t ch, uint8_t modifiers) {
     bool fn = (modifiers & RemoteModifier::FN) != 0;
 
     KeyEvent event = KeyEvent::fromChar((char)ch, shift, ctrl, alt, fn);
-    keyboard->injectEvent(event);
+    if (!keyboard->injectEvent(event)) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Key queue full", 14);
+        return;
+    }
 
     sendResponse(RemoteStatus::OK, nullptr, 0);
 }
@@ -379,7 +527,10 @@ void RemoteControl::handleKeySpecial(uint8_t special, uint8_t modifiers) {
     bool fn = (modifiers & RemoteModifier::FN) != 0;
 
     KeyEvent event = KeyEvent::fromSpecial(key, shift, ctrl, alt, fn);
-    keyboard->injectEvent(event);
+    if (!keyboard->injectEvent(event)) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Key queue full", 14);
+        return;
+    }
 
     sendResponse(RemoteStatus::OK, nullptr, 0);
 }
@@ -429,147 +580,6 @@ void RemoteControl::handleWaitFramePrimitives() {
     _waitingForFrame = true;
     _frameWaitStart = millis();
     // Response will be sent when frame is flushed (in update())
-}
-
-// Forward declaration for recursive table serialization
-static size_t serializeLuaValue(lua_State* L, int index, char* buf, size_t maxSize, int depth);
-
-static size_t serializeLuaTable(lua_State* L, int index, char* buf, size_t maxSize, int depth) {
-    index = lua_absindex(L, index);
-    if (depth > 5) {
-        return snprintf(buf, maxSize, "\"<nested>\"");
-    }
-
-    size_t pos = 0;
-
-    // Check if array-like (sequential integer keys starting at 1)
-    bool isArray = true;
-    int arrayLen = 0;
-
-    lua_pushnil(L);
-    while (lua_next(L, index) != 0) {
-        if (!lua_isinteger(L, -2)) {
-            isArray = false;
-            lua_pop(L, 2);
-            break;
-        }
-        lua_Integer key = lua_tointeger(L, -2);
-        if (key != arrayLen + 1) {
-            isArray = false;
-            lua_pop(L, 2);
-            break;
-        }
-        arrayLen++;
-        lua_pop(L, 1);
-    }
-
-    if (isArray && arrayLen > 0) {
-        buf[pos++] = '[';
-        for (int i = 1; i <= arrayLen && pos < maxSize - 50; i++) {
-            if (i > 1) buf[pos++] = ',';
-            lua_rawgeti(L, index, i);
-            pos += serializeLuaValue(L, lua_gettop(L), buf + pos, maxSize - pos, depth + 1);
-            lua_pop(L, 1);
-        }
-        buf[pos++] = ']';
-    } else {
-        buf[pos++] = '{';
-        bool first = true;
-
-        lua_pushnil(L);
-        while (lua_next(L, index) != 0) {
-            if (pos >= maxSize - 100) {
-                lua_pop(L, 2);  // Discard both iterator key and value on truncation.
-                break;
-            }
-            if (!first) buf[pos++] = ',';
-            first = false;
-
-            // Key (convert to string)
-            buf[pos++] = '"';
-            if (lua_type(L, -2) == LUA_TSTRING) {
-                const char* key = lua_tostring(L, -2);
-                while (*key && pos < maxSize - 50) {
-                    buf[pos++] = *key++;
-                }
-            } else if (lua_isinteger(L, -2)) {
-                pos += snprintf(buf + pos, maxSize - pos, "%lld", (long long)lua_tointeger(L, -2));
-            }
-            buf[pos++] = '"';
-            buf[pos++] = ':';
-
-            // Value
-            pos += serializeLuaValue(L, lua_gettop(L), buf + pos, maxSize - pos, depth + 1);
-            lua_pop(L, 1);
-        }
-        buf[pos++] = '}';
-    }
-
-    return pos;
-}
-
-static size_t serializeLuaValue(lua_State* L, int index, char* buf, size_t maxSize, int depth) {
-    size_t pos = 0;
-
-    int type = lua_type(L, index);
-    switch (type) {
-        case LUA_TNIL:
-            pos = snprintf(buf, maxSize, "null");
-            break;
-
-        case LUA_TBOOLEAN:
-            pos = snprintf(buf, maxSize, lua_toboolean(L, index) ? "true" : "false");
-            break;
-
-        case LUA_TNUMBER:
-            if (lua_isinteger(L, index)) {
-                pos = snprintf(buf, maxSize, "%lld", (long long)lua_tointeger(L, index));
-            } else {
-                pos = snprintf(buf, maxSize, "%g", lua_tonumber(L, index));
-            }
-            break;
-
-        case LUA_TSTRING: {
-            const char* str = lua_tostring(L, index);
-            buf[pos++] = '"';
-            while (*str && pos < maxSize - 10) {
-                char c = *str++;
-                if (c == '"' || c == '\\') {
-                    buf[pos++] = '\\';
-                    buf[pos++] = c;
-                } else if (c == '\n') {
-                    buf[pos++] = '\\';
-                    buf[pos++] = 'n';
-                } else if (c == '\r') {
-                    buf[pos++] = '\\';
-                    buf[pos++] = 'r';
-                } else if (c == '\t') {
-                    buf[pos++] = '\\';
-                    buf[pos++] = 't';
-                } else if ((unsigned char)c < 32) {
-                    pos += snprintf(buf + pos, maxSize - pos, "\\u%04x", (unsigned char)c);
-                } else {
-                    buf[pos++] = c;
-                }
-            }
-            buf[pos++] = '"';
-            break;
-        }
-
-        case LUA_TTABLE:
-            pos = serializeLuaTable(L, index, buf, maxSize, depth);
-            break;
-
-        case LUA_TFUNCTION:
-            pos = snprintf(buf, maxSize, "\"<function>\"");
-            break;
-
-        default:
-            pos = snprintf(buf, maxSize, "\"<%s>\"", lua_typename(L, type));
-            break;
-    }
-
-    return pos;
 }
 
 void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
@@ -637,22 +647,7 @@ void RemoteControl::handleLuaExec(const uint8_t* code, uint16_t len) {
         lua_settop(L, 0);
         return;
     }
-    size_t pos = 0;
-
-    if (nresults > 1) {
-        resultBuf[pos++] = '[';
-    }
-
-    for (int i = 1; i <= nresults && pos < RESULT_CAP - 100; i++) {
-        if (i > 1) {
-            resultBuf[pos++] = ',';
-        }
-        pos += serializeLuaValue(L, i, resultBuf + pos, RESULT_CAP - pos, 0);
-    }
-
-    if (nresults > 1) {
-        resultBuf[pos++] = ']';
-    }
+    size_t pos = remote_json::serialize(L, 1, nresults, resultBuf, RESULT_CAP);
 
     lua_settop(L, 0);
     sendResponse(RemoteStatus::OK, (const uint8_t*)resultBuf, pos);
@@ -696,7 +691,12 @@ void RemoteControl::handleFileWrite(const uint8_t* payload, uint16_t len) {
         }
     }
 
-    // Write file to LittleFS
+    // Write file to LittleFS. A full /fs would make LittleFS panic on
+    // the create/truncate, so refuse first.
+    if (!fs_reserve::littleFsHasRoom()) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Filesystem full", 15);
+        return;
+    }
     auto f = LittleFS.open(fsPath, "w");
     if (!f) {
         sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Cannot open file", 16);
@@ -745,10 +745,20 @@ void RemoteControl::handleFileRead(const uint8_t* payload, uint16_t len) {
     }
 
     if (offset > 0) f.seek(offset);
-    size_t got = f.read(_payload, readLen);
+    // Own scratch buffer: _payload may hold a USB request in flight when
+    // this command came over WiFi.
+    uint8_t* buf = (uint8_t*)heap_caps_malloc(readLen ? readLen : 1, MALLOC_CAP_SPIRAM);
+    if (!buf) buf = (uint8_t*)malloc(readLen ? readLen : 1);
+    if (!buf) {
+        f.close();
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Out of memory", 13);
+        return;
+    }
+    size_t got = f.read(buf, readLen);
     f.close();
 
-    sendResponse(RemoteStatus::OK, _payload, got);
+    sendResponse(RemoteStatus::OK, buf, got);
+    free(buf);
 }
 
 void RemoteControl::handleWriteAt(const uint8_t* payload, uint16_t len) {
@@ -777,6 +787,10 @@ void RemoteControl::handleWriteAt(const uint8_t* payload, uint16_t len) {
     const uint8_t* fileData = meta + 4;
     uint16_t dataLen = len - 2 - pathLen - 4;
 
+    if (!fs_reserve::littleFsHasRoom()) {
+        sendResponse(RemoteStatus::ERROR, (const uint8_t*)"Filesystem full", 15);
+        return;
+    }
     // Open for read+write without truncating
     auto f = LittleFS.open(fsPath, "r+");
     if (!f) {

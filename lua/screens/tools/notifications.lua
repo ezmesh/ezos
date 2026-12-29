@@ -60,7 +60,7 @@ local function show_action_menu(n)
         items[#items + 1] = ui.scroll({ grow = 1 },
             ui.vbox({ gap = 0 }, actions))
 
-        items[#items + 1] = ui.hint_bar({ { "enter", "choose" }, { "back", "back" } })
+        items[#items + 1] = ui.hint_bar({ { "enter", "select" }, { "back", "back" } })
         return ui.vbox({ gap = 0, bg = "BG" }, items)
     end
 
@@ -74,7 +74,9 @@ local function show_action_menu(n)
     screen_mod.push(screen_mod.create(Menu, {}))
 end
 
-local Center = { title = "Notifications" }
+-- no_toast: the list already shows every notification; a toast would
+-- cover the newest row (see ezui.screen toast subscriber).
+local Center = { title = "Notifications", no_toast = true }
 
 local function fmt_age(ts_ms)
     local now = ez.system.millis()
@@ -93,9 +95,13 @@ function Center:on_enter()
     -- Mark non-sticky as read once the user actually sees the list.
     notifications.mark_all_read()
 
-    self._sub = ez.bus.subscribe("notifications/changed", function()
-        self:set_state({})
-    end)
+    -- on_enter also runs on resume (after an overlay is popped):
+    -- subscribe only once, on_exit unsubscribes.
+    if not self._sub then
+        self._sub = ez.bus.subscribe("notifications/changed", function()
+            self:set_state({})
+        end)
+    end
 end
 
 function Center:on_exit()
@@ -184,12 +190,25 @@ function Center:handle_key(key)
     -- D flips the manual Do Not Disturb override (same pref as
     -- Settings > Notifications).
     if (key.character == "d" or key.character == "D") and not key.alt then
-        local on = ez.storage.get_pref("dnd_manual", "0") == "1"
-        ez.storage.set_pref("dnd_manual", on and "0" or "1")
-        self:set_state({})
+        self:toggle_dnd()
         return "handled"
     end
     return nil
+end
+
+function Center:toggle_dnd()
+    local on = ez.storage.get_pref("dnd_manual", "0") == "1"
+    ez.storage.set_pref("dnd_manual", on and "0" or "1")
+    self:set_state({})
+end
+
+-- Actions sheet (Alt+M or the top bar "more" icon).
+function Center:menu()
+    local on = ez.storage.get_pref("dnd_manual", "0") == "1"
+    return {
+        { title = on and "Turn off Do Not Disturb" or "Turn on Do Not Disturb",
+          key = "d", on_press = function() self:toggle_dnd() end },
+    }
 end
 
 return Center

@@ -3,7 +3,8 @@
 // host against OpenSSL and tools/home/ezhome.py can mirror it.
 //
 // The same frames travel as UDP datagrams to port 5002 on the LAN and as
-// the payload of a MeshCore RAW_CUSTOM packet over the mesh. All integers
+// the data of an ezOS REQ (type 0xE2, src/mesh/datagram.h) over the mesh,
+// with replies in the matching RESPONSE. All integers
 // are little-endian.
 //
 // Every frame starts with a 4-byte header: "EA", version (1), type.
@@ -35,6 +36,14 @@
 // Clients use max(last used + 1, unix time in ms). A stale counter gets
 // a RESP with status kStReplay whose body is the node's last counter
 // (8 bytes), so a client whose counter store was lost can resync.
+//
+// Duplicates: a client that gets no answer over one transport (LAN) sends
+// the very same frame over the other (mesh, lua/services/dual_req.lua),
+// and asks again for missing parts of a multi-part mesh reply. The node
+// keeps the sealed RESP of the last few accepted requests (ReplyCache) and
+// answers a repeat of exactly that (admin, counter) within
+// kReplyCacheMs with the same bytes, without running the command again.
+// Any other stale counter still gets kStReplay.
 #pragma once
 
 #include <cstddef>
@@ -68,8 +77,8 @@ constexpr size_t kRespOverhead = kRespAadLen + kNonceLen + kTagLen;  // 52
 // Largest plaintext either side accepts (fits a LAN datagram).
 constexpr size_t kMaxPlain = 1200;
 constexpr size_t kMaxFrame = kPairOverhead + kMaxPlain;
-// Mesh frames ride in one RAW_CUSTOM payload (MAX_PACKET_PAYLOAD = 184).
-constexpr size_t kMeshMaxFrame = 184;
+// Mesh frames ride in one ezOS REQ / RESPONSE (datagram::kMaxRespData).
+constexpr size_t kMeshMaxFrame = 171;
 
 constexpr uint8_t kFlagPaired = 0x01;
 constexpr uint8_t kFlagPairWindow = 0x02;
@@ -95,10 +104,28 @@ struct Crypto {
 // key = SHA-256("ezhome-admin-v1" || shared)[0..16]
 bool deriveKey(const Crypto& c, const uint8_t shared[32], uint8_t key[16]);
 
-// 6-digit pairing confirm code shown on the node's OLED and the client:
-// big-endian first 4 bytes of SHA-256("ezhome-pair-v1" || node pub ||
-// admin pub), mod 1000000.
-uint32_t confirmCode(const Crypto& c, const uint8_t nodePub[32], const uint8_t adminPub[32]);
+// Pairing (commit-then-reveal, so neither side can steer the code):
+//   1. client -> PAIR_REQ "pair c <commit hex>", commit = pairCommit(Nc),
+//      Nc = 16 random bytes kept by the client.
+//   2. node   -> kStPending "n <Nn hex>", Nn = 16 random bytes drawn after
+//      the commit arrived (sealed to the client's key).
+//   3. client -> PAIR_REQ "pair r <Nc hex>"; the node checks the commit.
+//   4. node   -> kStPending "<6 digits>" and shows the same code.
+// Both sides display confirmCode(nodePub, adminPub, Nn, Nc). A client
+// commits before it sees Nn and the node picks Nn before it sees Nc, so
+// an intermediary would have to match the code blind (1 in 10^6).
+// A bare "pair" from a key that is already listed still answers
+// "paired owner" / "paired admin".
+constexpr size_t kPairNonceLen = 16;
+
+// SHA-256("ezhome-pair-c1" || clientNonce)
+bool pairCommit(const Crypto& c, const uint8_t clientNonce[kPairNonceLen], uint8_t out[32]);
+
+// Big-endian first 4 bytes of SHA-256("ezhome-pair-v2" || node pub ||
+// admin pub || node nonce || client nonce), mod 1000000.
+uint32_t confirmCode(const Crypto& c, const uint8_t nodePub[32], const uint8_t adminPub[32],
+                     const uint8_t nodeNonce[kPairNonceLen],
+                     const uint8_t clientNonce[kPairNonceLen]);
 
 // Returns the frame type, or 0 if the header is not an admin frame.
 uint8_t frameType(const uint8_t* buf, size_t len);
@@ -143,11 +170,16 @@ size_t sealResponse(const Crypto& c, const uint8_t key[16], const uint8_t to[kAd
 
 // Authorised admin keys, persisted by the node as one NVS blob:
 // [count:1] then per entry [pubkey:32][role:1][last counter:8 LE].
-// The first entry paired is the owner; owners may add and remove other
-// admins and unpair the node.
+// The first key paired is an owner. Owners may add, remove, promote and
+// demote other keys and unpair the node; there can be several owners,
+// but never zero while paired. The first owner in list order is the
+// primary owner: the mailbox stores DMs addressed to it.
+// The cap was 4 before several owners were allowed; a blob written by
+// that firmware (count <= 4) loads unchanged. Older firmware rejects a
+// blob holding more than 4 keys and comes up unpaired.
 constexpr uint8_t kRoleOwner = 1;
 constexpr uint8_t kRoleAdmin = 2;
-constexpr size_t kMaxAdmins = 4;
+constexpr size_t kMaxAdmins = 8;
 constexpr size_t kAdminRecLen = 41;
 constexpr size_t kAdminBlobLen = 1 + kMaxAdmins * kAdminRecLen;
 
@@ -162,14 +194,23 @@ public:
     size_t count() const { return _count; }
     const AdminEntry& at(size_t i) const { return _e[i]; }
     bool paired() const { return _count > 0; }
+    // Primary owner: the first entry with the owner role.
     const AdminEntry* owner() const;
+    size_t ownerCount() const;
     // Matches on the 8-byte id (public key prefix).
     AdminEntry* findById(const uint8_t id[kAdminIdLen]);
     AdminEntry* findByPub(const uint8_t pub[32]);
     // Adds a key (no-op if present). Returns false when full.
     bool add(const uint8_t pub[32], uint8_t role);
-    // Removes the key with this id. The owner cannot be removed this way.
+    // Removes the key with this id. Fails for an unknown id and for the
+    // last remaining owner.
     bool removeById(const uint8_t id[kAdminIdLen]);
+    // Sets the role of the key with this id. Fails for an unknown id, a
+    // bad role, and when it would demote the last remaining owner.
+    bool setRole(const uint8_t id[kAdminIdLen], uint8_t role);
+    // Moves the owner with this id to the front of the list, making it
+    // the primary owner. Fails for an unknown id or a non-owner.
+    bool makePrimary(const uint8_t id[kAdminIdLen]);
     void clear() { _count = 0; }
     // Replay check: accepts and records counter if > the stored one.
     static bool acceptCounter(AdminEntry& e, uint64_t counter);
@@ -180,6 +221,35 @@ public:
 private:
     AdminEntry _e[kMaxAdmins] = {};
     size_t _count = 0;
+};
+
+// Sealed replies of recently accepted requests, by (admin id, counter).
+// Pure: time is passed in (millis), so the host tests can drive it.
+constexpr size_t kReplyCacheSlots = 3;
+constexpr uint32_t kReplyCacheMs = 120 * 1000;
+
+class ReplyCache {
+public:
+    // Stores a copy of `frame` (dropped when longer than kMaxFrame),
+    // replacing the oldest slot.
+    void put(const uint8_t id[kAdminIdLen], uint64_t counter, const uint8_t* frame, size_t len,
+             uint32_t now);
+    // The cached frame for (id, counter) if stored within kReplyCacheMs.
+    const uint8_t* find(const uint8_t id[kAdminIdLen], uint64_t counter, uint32_t now,
+                        size_t& len) const;
+    void clear();
+
+private:
+    struct Slot {
+        bool used = false;
+        uint8_t id[kAdminIdLen];
+        uint64_t counter = 0;
+        uint32_t at = 0;
+        uint16_t len = 0;
+        uint8_t frame[kMaxFrame];
+    };
+    Slot _s[kReplyCacheSlots];
+    size_t _next = 0;
 };
 
 }  // namespace ezadmin

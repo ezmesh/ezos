@@ -7,7 +7,8 @@
 // outcome; the fuzzer is looking for memory errors, undefined behaviour,
 // hangs and aborts in the C++ glue.
 //
-// Covered modules: ez.crypto, ez.compression, ez.storage.json_encode/json_decode.
+// Covered modules: ez.crypto, ez.compression, ez.storage.json_encode/json_decode,
+// and the remote-control result serializer (as ez.remote.result_json).
 // See tools/fuzz/README.md for what is shimmed and what is left out.
 
 extern "C" {
@@ -22,6 +23,7 @@ extern "C" {
 #include <vector>
 
 #include "lua/bindings/json_codec.h"
+#include "remote/lua_result_json.h"
 
 void registerCryptoModule(lua_State* L);
 void registerCompressionModule(lua_State* L);
@@ -141,6 +143,18 @@ std::vector<Fn> collectFunctions(lua_State* L) {
     return out;
 }
 
+// Remote-control LUA_EXEC result serializer: renders its arguments into a
+// heap buffer sized from the first argument, so ASan sees any overrun.
+int fuzzRemoteJson(lua_State* L) {
+    size_t cap = (size_t)(luaL_optinteger(L, 1, 0) & 0x1FFF);
+    char* buf = static_cast<char*>(malloc(cap ? cap : 1));
+    size_t n = remote_json::serialize(L, 2, lua_gettop(L) - 1, buf, cap);
+    if (n > cap) abort();
+    lua_pushlstring(L, buf, n);
+    free(buf);
+    return 1;
+}
+
 lua_State* g_L = nullptr;
 Heap g_heap;
 size_t g_nfuncs = 0;
@@ -167,6 +181,9 @@ void init() {
     lua_pushcfunction(L, luaJsonEncode); lua_setfield(L, -2, "json_encode");
     lua_pushcfunction(L, luaJsonDecode); lua_setfield(L, -2, "json_decode");
     lua_setfield(L, -2, "storage");
+    lua_newtable(L);
+    lua_pushcfunction(L, fuzzRemoteJson); lua_setfield(L, -2, "result_json");
+    lua_setfield(L, -2, "remote");
     lua_pop(L, 1);
 
     g_nfuncs = collectFunctions(L).size();

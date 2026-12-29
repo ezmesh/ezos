@@ -5,15 +5,18 @@
 local theme = require("ezui.theme")
 local node_mod = require("ezui.node")
 local screen_mod = require("ezui.screen")
+local game_hints = require("ezui.game_hints")
 
-local PixelFix = { title = "Pixel Fix", fullscreen = true }
+local PixelFix = { title = "Pixel fix", fullscreen = true,
+    -- update() counts frames to cycle patterns, so keep the loop running.
+    continuous = true }
 
 local floor = math.floor
 local random = math.random
 
 local function rgb(r, g, b) return ez.display.rgb(r, g, b) end
 
-local SW, SH = 320, 240
+local SW, SH = theme.SCREEN_W, theme.SCREEN_H
 local frame = 0
 local pattern = 0
 local FRAMES_PER_PATTERN = 60  -- ~2 seconds per pattern at 30fps
@@ -119,7 +122,7 @@ local pattern_names = {
 -- Register custom node for full-screen rendering
 if not node_mod.handler("pixel_fix_view") then
     node_mod.register("pixel_fix_view", {
-        measure = function(n, mw, mh) return 320, 240 end,
+        measure = function(n, mw, mh) return theme.SCREEN_W, theme.SCREEN_H end,
 
         draw = function(n, d, x, y, w, h)
             draw_pattern(d, pattern)
@@ -129,12 +132,17 @@ if not node_mod.handler("pixel_fix_view") then
             theme.set_font("ark10")
             local name = pattern_names[pattern + 1] or ""
             local progress = floor((frame % FRAMES_PER_PATTERN) / FRAMES_PER_PATTERN * 100)
-            local info = name .. "  " .. progress .. "%  [Q:exit]"
+            local info = name .. "  " .. progress .. "%"
 
             -- Draw text with dark outline for readability on any background
             local tw = theme.text_width(info)
             local tx = floor((SW - tw) / 2)
             local ty = SH - 14
+            -- Keys for the first seconds (and again after a key press);
+            -- the label moves above the bar while it shows.
+            local by = game_hints.draw(d, 0, 0, SW, SH,
+                { { "lr", "pattern" }, { "back", "back" } })
+            if by then ty = by - 13 end
             d.fill_rect(tx - 2, ty - 1, tw + 4, 12, rgb(0, 0, 0))
             d.draw_text(tx, ty, info, rgb(200, 200, 200))
         end,
@@ -145,11 +153,15 @@ function PixelFix:build(state)
     return { type = "pixel_fix_view" }
 end
 
-function PixelFix:on_enter()
+function PixelFix:on_enter(resumed)
+    -- resumed = true after an overlay (dialog, menu sheet, lockscreen) is
+    -- popped: keep the game in progress instead of starting a new one.
+    if resumed then return end
     math.randomseed(ez.system.millis())
     init_colors()
     frame = 0
     pattern = 0
+    game_hints.arm()
 end
 
 function PixelFix:update()
@@ -161,7 +173,7 @@ function PixelFix:update()
 end
 
 function PixelFix:handle_key(key)
-    if key.character == "q" or key.special == "ESCAPE" then
+    if key.character == "q" or (key.special == "ESCAPE" or key.special == "BACKSPACE") then
         return "pop"
     end
     -- Manual pattern advance

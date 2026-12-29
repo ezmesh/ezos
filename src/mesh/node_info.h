@@ -32,10 +32,17 @@ struct NodeInfo {
     bool hasLocation;                            // True if node has GPS location
     float latitude;                              // GPS latitude (degrees)
     float longitude;                             // GPS longitude (degrees)
-    // True when the most recent ADVERT that set this entry's identity
-    // fields carried a valid Ed25519 signature. Not persisted by the
-    // Node Store, so entries restored at boot start out false until the
-    // peer re-advertises.
+    // True when the entry's identity fields came from an ADVERT with a
+    // valid Ed25519 signature. Persisted by the Node Store (flags bit 2);
+    // stores written by older firmware restore as false until the peer
+    // re-advertises.
     bool sigValid = false;
+    // Wall-clock time (unix seconds) the node was last heard, as read from
+    // the Node Store at boot. Non-zero only until the node is heard again
+    // (NodeTable clears it). serialize() writes this value back unchanged,
+    // so a node that is never re-heard keeps its original age and still
+    // expires after NodeStore::kMaxAgeSeconds instead of being re-stamped
+    // with each boot time.
+    uint32_t restoredSeenUnix = 0;
 };
 

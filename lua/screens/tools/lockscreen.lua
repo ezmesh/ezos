@@ -11,7 +11,7 @@
 local ui   = require("ezui")
 local lock = require("services.lockscreen")
 
-local Lockscreen = { title = "Locked" }
+local Lockscreen = { title = "Screen lock", no_restore = true, no_back = true }
 
 function Lockscreen.initial_state()
     return {
@@ -23,9 +23,11 @@ function Lockscreen.initial_state()
     }
 end
 
+-- PIN progress: one "*" per typed digit, padded with "_" up to the
+-- 4-digit minimum so the field reads as a PIN entry even when empty.
 local function dot_string(len)
-    if len <= 0 then return "" end
-    return string.rep("*", len)
+    local slots = math.max(4, len)
+    return (string.rep("* ", len) .. string.rep("_ ", slots - len)):sub(1, -2)
 end
 
 function Lockscreen:_update_cooldown_label()
@@ -44,8 +46,14 @@ function Lockscreen:on_enter()
     -- Force a periodic rebuild so the cooldown countdown ticks down
     -- visibly. The screen.lua main loop redraws at 30 FPS but state
     -- changes are what trigger rebuilds, so we schedule a timer.
+    -- The chain stops once another screen is on top and is restarted
+    -- here on resume. The generation counter retires a chain whose next
+    -- timer was still pending when the overlay closed, so a quick
+    -- overlay cannot leave two chains running.
+    self._tick_gen = (self._tick_gen or 0) + 1
+    local gen = self._tick_gen
     local function tick()
-        if require("ezui.screen").peek() == self then
+        if gen == self._tick_gen and require("ezui.screen").peek() == self then
             self:_update_cooldown_label()
             ez.system.set_timer(500, tick)
         end
@@ -59,9 +67,9 @@ function Lockscreen:build(state)
 
     -- Lock tile, then the prompt, in the empty-state style.
     items[#items + 1] = ui.empty_state({
-        icon = "lock", title = "Locked",
-        body = mode == "pin" and "Enter your PIN to continue"
-            or "Enter your passphrase to continue",
+        icon = "lock", title = "Screen lock",
+        body = mode == "pin" and "Enter your screen lock PIN"
+            or "Enter your screen lock passphrase",
     })
 
     if mode == "pin" then
@@ -76,6 +84,7 @@ function Lockscreen:build(state)
     items[#items + 1] = ui.padding({ 0, 12, 8, 12 },
         ui.text_input({
             value = state.input or "",
+            password = true,
             placeholder = mode == "pin" and "PIN" or "passphrase",
             -- Use set_state so each keystroke rebuilds the dot
             -- indicator above; mutating state.input directly leaves

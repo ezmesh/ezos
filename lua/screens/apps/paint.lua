@@ -45,7 +45,7 @@ local screen_mod = require("ezui.screen")
 
 -- With the toolbar shown, the global top bar draws back + "Paint" like
 -- every other screen. H hides the toolbar and sets `fullscreen` (read by
--- ezui.screen every frame) so the canvas can claim the full 240 px.
+-- ezui.screen every frame) so the canvas can claim the full panel height.
 local Paint = { title = "Paint", fullscreen = false }
 
 -- ---------------------------------------------------------------------------
@@ -56,11 +56,17 @@ local Paint = { title = "Paint", fullscreen = false }
 -- trackball/keyboard layout) but 80 px when the GT911 came up so each
 -- toolbar button sits comfortably above MIN_TARGET_H. The header is
 -- hideable via H, so the canvas-size cost when shown is bearable.
+-- Panels narrower than 320 px or shorter than 200 px always use the
+-- compact layout: the touch row does not fit in the width, and 80 px of
+-- header would leave almost no canvas.
 local HEADER_H_KEYS  = 40
 local HEADER_H_TOUCH = 80
-local function header_height()
+local function big_header()
     local ti = require("ezui.touch_input")
-    return ti.touch_enabled() and HEADER_H_TOUCH or HEADER_H_KEYS
+    return ti.touch_enabled() and theme.SCREEN_W >= 320 and theme.SCREEN_H >= 200
+end
+local function header_height()
+    return big_header() and HEADER_H_TOUCH or HEADER_H_KEYS
 end
 local PALETTE = {
     { 250, 250, 250 },   -- 1: white (also "transparent" colour for paste)
@@ -93,10 +99,10 @@ local PAN_STEP_PX      = 16
 -- to the available height each frame; the underlying view sprite is
 -- sized once at boot to the worst case so we don't reallocate on
 -- header-toggle. With fullscreen=true the canvas can use the entire
--- 240 px panel height when both the global status bar and the
--- in-screen header are absent.
-local VIEWPORT_W       = 320
-local VIEWPORT_H_MAX   = 240
+-- panel height when both the global status bar and the in-screen header
+-- are absent, so the sprite matches the panel size.
+local VIEWPORT_W       = theme.SCREEN_W
+local VIEWPORT_H_MAX   = theme.SCREEN_H
 
 -- Undo history depth. Each entry is the full canvas raw (RGB565,
 -- canvas_w * canvas_h * 2 bytes), so eight entries on the largest
@@ -274,8 +280,7 @@ if not node.handler("paint_header") then
             -- visible swatches stay small and centred so the row
             -- still reads as a colour picker, but a finger landing
             -- anywhere in the inflated zone selects the colour.
-            local ti = require("ezui.touch_input")
-            local big = ti.touch_enabled()
+            local big = big_header()
             local btn_w   = big and 32 or 18
             local btn_h   = big and 36 or 14
             local font    = big and "ark16" or "ark12"
@@ -283,6 +288,13 @@ if not node.handler("paint_header") then
             local sh      = big and 14 or 14    -- palette swatch visual height
             local row2_h  = big and 32 or 14    -- palette/brush hit zone height
             local cell_w  = big and 26 or 20    -- brush cell width
+            -- Narrow panels: shrink the palette swatches (never below
+            -- 8 px) so eight swatches plus the brush cells fit in `w`.
+            -- At 320 px both layouts fit and keep the sizes above.
+            local nsizes = #(n.brush_sizes or BRUSH_SIZES)
+            local npal = #(n.palette or PALETTE)
+            local fit_sw = (w - 6 - 8 - nsizes * (cell_w + 2)) // npal - 2
+            sw = math.max(8, math.min(sw, fit_sw))
 
             -- ----- Row 1: action toolbar (tools + zoom + undo) -----
             local row1_y = y + (big and 6 or 3)
@@ -1134,7 +1146,9 @@ function Paint:_install_touch_handlers()
     -- touch in the canvas must not draw either.
     local touch_input = require("ezui.touch_input")
     local function suppressed()
-        return touch_input.is_locked() or touch_input.is_wake_event()
+        -- blocked() also covers "not the top screen": a tap on a menu
+        -- sheet over Paint must not paint underneath (issue #456).
+        return touch_input.blocked(me)
     end
     table.insert(self._touch_subs, ez.bus.subscribe("touch/down",
         function(_, data)
@@ -1161,7 +1175,9 @@ end
 
 function Paint:build(state)
     if not self._canvas_node then
-        self._canvas_node = { type = "paint_canvas" }
+        -- grow: the canvas takes the height left by the toolbar and
+        -- the hint bar.
+        self._canvas_node = { type = "paint_canvas", grow = 1 }
     end
     -- Pass-through reference so the canvas node can reach the screen
     -- without a global. Set every build because set_state may have
@@ -1200,6 +1216,12 @@ function Paint:build(state)
         items[#items + 1] = hdr
     end
     items[#items + 1] = self._canvas_node
+    -- Keys in the hint bar while the toolbar shows; H hides both for a
+    -- full-screen canvas. Hints that do not fit go into the Alt+M menu.
+    if not state.header_hidden then
+        items[#items + 1] = ui.hint_bar({ { "space", "draw" }, { "e", "eraser" },
+            { "f", "fill" }, { "u", "undo" }, { "h", "hide" }, { "back", "back" } })
+    end
 
     return ui.vbox({ gap = 0, bg = "BG" }, items)
 end
@@ -1211,10 +1233,61 @@ end
 function Paint:menu()
     local items = {}
     local me = self
+    local st = self._state
+
+    -- Toolbar parity: every toolbar button and palette swatch is also
+    -- reachable here, so painting works without a touchscreen or the
+    -- digit / letter shortcuts (digits need the Alt layer).
+    -- Third field: the letter that toggles that tool from the keyboard.
+    -- menu-keys: e y r
+    for _, t in ipairs({
+        { "pencil", "Tool: Pencil" }, { "eraser", "Tool: Eraser", "e" },
+        { "spray", "Tool: Spray", "y" }, { "select", "Tool: Select", "r" },
+    }) do
+        if st.tool ~= t[1] then
+            items[#items + 1] = { title = t[2], key = t[3], on_press = function()
+                st.tool = t[1]
+                if t[1] ~= "select" then me._drag_sel = nil end
+                me:set_state({})
+            end }
+        end
+    end
+    items[#items + 1] = { title = "Next brush size", key = "b",
+        subtitle = "Currently " .. tostring(BRUSH_SIZES[st.brush_idx] or "?") .. " px",
+        on_press = function()
+            st.brush_idx = (st.brush_idx % #BRUSH_SIZES) + 1
+            me:set_state({})
+        end }
+    items[#items + 1] = { title = "Colour...",
+        subtitle = "Slot " .. tostring(st.color_idx) .. " of " .. #self._palette,
+        on_press = function() me:_show_palette_picker() end }
+    items[#items + 1] = { title = "Zoom in", key = "z",
+        on_press = function() me:_set_zoom(st.zoom + 1); me:set_state({}) end }
+    items[#items + 1] = { title = "Zoom out", key = "x",
+        on_press = function() me:_set_zoom(st.zoom - 1); me:set_state({}) end }
+    items[#items + 1] = { title = "Fill area at cursor", key = "f",
+        on_press = function() me:_flood_fill(st.cursor_x, st.cursor_y); me:set_state({}) end }
+    items[#items + 1] = { title = "Clear canvas", key = "c",
+        on_press = function() me:_clear(); me:set_state({}) end }
+    items[#items + 1] = { title = st.header_hidden and "Show toolbar" or "Hide toolbar",
+        key = "h",
+        on_press = function() st.header_hidden = not st.header_hidden; me:set_state({}) end }
+    items[#items + 1] = { title = "Paint at cursor", subtitle = "Same as Space",
+        on_press = function()
+            me:_begin_action()
+            me:_paint_at(st.cursor_x, st.cursor_y)
+            me:_end_action()
+            me:set_state({})
+        end }
+    items[#items + 1] = { title = "Toggle mouse cursor mode", key = "m",
+        on_press = function()
+            require("ezui.touch_input").toggle_mouse_mode()
+            me:set_state({})
+        end }
 
     if self._undo and #self._undo > 0 then
         items[#items + 1] = {
-            title    = "Undo",
+            title    = "Undo", key = "u",
             subtitle = string.format("%d step%s available",
                 #self._undo, (#self._undo == 1) and "" or "s"),
             on_press = function() me:_undo_step(); me:set_state({}) end,
@@ -1231,7 +1304,7 @@ function Paint:menu()
             on_press = function() me._selection = nil; me:set_state({}) end }
     end
     if self._clipboard then
-        items[#items + 1] = { title = "Paste at cursor",
+        items[#items + 1] = { title = "Paste at cursor", key = "p",
             subtitle = string.format("%dx%d clipboard, white = transparent",
                 self._clipboard.w, self._clipboard.h),
             on_press = function() me:_paste_at_cursor(); me:set_state({}) end }
@@ -1259,6 +1332,27 @@ function Paint:menu()
         end,
     }
     return items
+end
+
+-- Pick a palette slot from a list (the swatches are otherwise tap-only or
+-- need the digit keys).
+function Paint:_show_palette_picker()
+    local items = {}
+    local me = self
+    for idx = 1, #self._palette do
+        items[#items + 1] = {
+            title    = "Colour " .. idx,
+            subtitle = (idx == self._state.color_idx) and "Current" or nil,
+            on_press = function()
+                me._state.color_idx = idx
+                if me._state.tool ~= "select" then me._state.tool = "pencil" end
+                me:set_state({})
+            end,
+        }
+    end
+    local MenuDef = require("screens.dialog.menu")
+    screen_mod.push(screen_mod.create(MenuDef,
+        MenuDef.initial_state(items, "Colour")))
 end
 
 function Paint:_show_size_picker()

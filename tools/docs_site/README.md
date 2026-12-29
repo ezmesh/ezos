@@ -18,6 +18,16 @@ All web links resolve from the origin root. `/manual/settings/` and
 `/manual/maps.html` provide the hand-written device guides. The sidebar links
 both. `docs/console/` is built separately and remains ignored by Git.
 
+Lua-only references come from explicit comments in `lua/ezui`, `lua/services`,
+`lua/engine` and `lua/util`. See CLAUDE.md for `@function`, `@bus`, `@pref` and
+`@field` conventions. CI checks public-function and emitted-event coverage.
+The sidebar keeps these four groups separate from the C++ bindings.
+
+Fenced examples use build-time Pygments highlighting through Markdown's
+`codehilite` extension. Language tags are required for highlighting; untagged
+blocks and unknown languages stay plain (no language guessing). CSS uses the
+system dark/light preference; code needs neither JavaScript nor CDN assets.
+
 ## Review findings
 
 The original generated directories were absent from the checkout and ignored
@@ -47,7 +57,7 @@ before replacement. Concrete issues found:
 ## Verification
 
 ```sh
-python -m unittest discover -s tools/tests -p docs_site_test.py
+python -m unittest discover -s tools/tests -p 'docs_site*test.py'
 python tools/generate_lua_docs.py
 (cd console && npm ci && npm run build)
 python tools/check_docs_links.py
@@ -97,3 +107,17 @@ and [HTTPS instructions](https://docs.github.com/en/pages/getting-started-with-g
 No DNS or repository settings are changed by the generator. Browser checks do
 not flash hardware. npm ci reports existing console dependency advisories;
 upgrading the flasher's dependencies is outside this documentation change.
+
+Manual screenshots are web-only: `screenshots.json` places figures after an
+HTML marker in the specified page. The build fails if a placement disappears.
+Neither embedded manuals nor generated SD Markdown receives image markup.
+Original captures live in `screenshots/`, copied to `docs/assets/screenshots/`.
+Capture with `tools/remote/ez_remote.py /dev/ttyACM0 -s capture.bmp`, then save
+as an optimized PNG with Pillow. Review captures for private content before
+committing. Captures cover Desktop, communication, apps, games and settings on a real
+T-Deck. Chat/contact and reader/editor examples use temporary RAM-only data;
+no example messages were sent or files saved. Desktop uses green-coastline;
+wallpaper preferences were restored after capture. Home node shows the
+unpaired setup view without changing pairing. Keep alt text and captions meaningful and update
+placements when guide structure changes. The sidebar SVG is copied unchanged
+from `assets/brand/ezos-logo-transparent.svg`.

@@ -35,13 +35,22 @@ public:
     bool executeString(const char* script, const char* name = "chunk");
 
     // Load and execute a script from buffer with explicit size
-    bool executeBuffer(const char* buffer, size_t size, const char* name = "chunk");
+    // mode is passed to luaL_loadbufferx: "t" (source only) for anything
+    // read from a filesystem, "b" for firmware-embedded bytecode.
+    bool executeBuffer(const char* buffer, size_t size, const char* name = "chunk",
+                       const char* mode = "t");
 
     // Load and execute an embedded script by path (e.g., "/scripts/boot.lua")
     bool executeFile(const char* path);
 
     // Call a global Lua function with no arguments
     bool callGlobalFunction(const char* name);
+
+    // Call a global function with no arguments and read its first
+    // result as a non-negative integer number of milliseconds. Returns 0
+    // when the function is missing, errors, or returns a non-number,
+    // so a main_loop that returns nothing keeps the loop spinning.
+    uint32_t callGlobalFunctionIdleMs(const char* name);
 
     // Call a method on a Lua table (e.g., screen:render())
     // tableRef is a registry reference to the table
@@ -62,6 +71,10 @@ public:
 
     // Get memory usage info
     size_t getMemoryUsed() const { return _memoryUsed; }
+    // Test-only ceiling on the Lua heap (bytes, 0 = none); allocations
+    // that would grow past it fail as if PSRAM were exhausted. Set by
+    // ez.debug.lua_mem_limit to exercise out-of-memory paths.
+    void setMemoryLimit(size_t limit) { _memoryLimit = limit; }
 
     // Error handling
     void setErrorCallback(LuaErrorCallback callback) { _errorCallback = callback; }
@@ -89,6 +102,7 @@ private:
 
     lua_State* _state = nullptr;
     size_t _memoryUsed = 0;
+    size_t _memoryLimit = 0;
     char _lastError[256] = {0};
     LuaErrorCallback _errorCallback = nullptr;
 

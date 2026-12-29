@@ -63,12 +63,27 @@ bool deriveKey(const Crypto& c, const uint8_t shared[32], uint8_t key[16]) {
     return ok;
 }
 
-uint32_t confirmCode(const Crypto& c, const uint8_t nodePub[32], const uint8_t adminPub[32]) {
-    static const char kLabel[] = "ezhome-pair-v1";
-    uint8_t buf[sizeof(kLabel) - 1 + 64];
-    memcpy(buf, kLabel, sizeof(kLabel) - 1);
-    memcpy(buf + sizeof(kLabel) - 1, nodePub, 32);
-    memcpy(buf + sizeof(kLabel) - 1 + 32, adminPub, 32);
+bool pairCommit(const Crypto& c, const uint8_t clientNonce[kPairNonceLen], uint8_t out[32]) {
+    static const char kLabel[] = "ezhome-pair-c1";
+    constexpr size_t L = sizeof(kLabel) - 1;
+    uint8_t buf[L + kPairNonceLen];
+    memcpy(buf, kLabel, L);
+    memcpy(buf + L, clientNonce, kPairNonceLen);
+    return c.sha256(buf, sizeof(buf), out);
+}
+
+uint32_t confirmCode(const Crypto& c, const uint8_t nodePub[32], const uint8_t adminPub[32],
+                     const uint8_t nodeNonce[kPairNonceLen],
+                     const uint8_t clientNonce[kPairNonceLen]) {
+    static const char kLabel[] = "ezhome-pair-v2";
+    constexpr size_t L = sizeof(kLabel) - 1;
+    uint8_t buf[L + 64 + 2 * kPairNonceLen];
+    uint8_t* p = buf;
+    memcpy(p, kLabel, L); p += L;
+    memcpy(p, nodePub, 32); p += 32;
+    memcpy(p, adminPub, 32); p += 32;
+    memcpy(p, nodeNonce, kPairNonceLen); p += kPairNonceLen;
+    memcpy(p, clientNonce, kPairNonceLen);
     uint8_t h[32] = {};
     c.sha256(buf, sizeof(buf), h);
     uint32_t v = ((uint32_t)h[0] << 24) | ((uint32_t)h[1] << 16) | ((uint32_t)h[2] << 8) | h[3];
@@ -164,6 +179,12 @@ const AdminEntry* AdminList::owner() const {
     return nullptr;
 }
 
+size_t AdminList::ownerCount() const {
+    size_t n = 0;
+    for (size_t i = 0; i < _count; i++) n += _e[i].role == kRoleOwner;
+    return n;
+}
+
 AdminEntry* AdminList::findById(const uint8_t id[kAdminIdLen]) {
     for (size_t i = 0; i < _count; i++) {
         if (memcmp(_e[i].pub, id, kAdminIdLen) == 0) return &_e[i];
@@ -192,9 +213,30 @@ bool AdminList::add(const uint8_t pub[32], uint8_t role) {
 bool AdminList::removeById(const uint8_t id[kAdminIdLen]) {
     for (size_t i = 0; i < _count; i++) {
         if (memcmp(_e[i].pub, id, kAdminIdLen) != 0) continue;
-        if (_e[i].role == kRoleOwner) return false;
+        if (_e[i].role == kRoleOwner && ownerCount() <= 1) return false;
         for (size_t j = i + 1; j < _count; j++) _e[j - 1] = _e[j];
         _count--;
+        return true;
+    }
+    return false;
+}
+
+bool AdminList::setRole(const uint8_t id[kAdminIdLen], uint8_t role) {
+    if (role != kRoleOwner && role != kRoleAdmin) return false;
+    AdminEntry* e = findById(id);
+    if (!e) return false;
+    if (e->role == kRoleOwner && role != kRoleOwner && ownerCount() <= 1) return false;
+    e->role = role;
+    return true;
+}
+
+bool AdminList::makePrimary(const uint8_t id[kAdminIdLen]) {
+    for (size_t i = 0; i < _count; i++) {
+        if (memcmp(_e[i].pub, id, kAdminIdLen) != 0) continue;
+        if (_e[i].role != kRoleOwner) return false;
+        AdminEntry moved = _e[i];
+        for (size_t j = i; j > 0; j--) _e[j] = _e[j - 1];
+        _e[0] = moved;
         return true;
     }
     return false;
@@ -233,6 +275,42 @@ bool AdminList::deserialize(const uint8_t* buf, size_t len) {
     }
     _count = buf[0];
     return true;
+}
+
+void ReplyCache::put(const uint8_t id[kAdminIdLen], uint64_t counter, const uint8_t* frame,
+                     size_t len, uint32_t now) {
+    if (len == 0 || len > kMaxFrame) return;
+    // A repeat of a cached request replaces its slot rather than taking another.
+    Slot* s = &_s[_next];
+    for (auto& e : _s) {
+        if (e.used && e.counter == counter && memcmp(e.id, id, kAdminIdLen) == 0) s = &e;
+    }
+    if (s == &_s[_next]) _next = (_next + 1) % kReplyCacheSlots;
+    s->used = true;
+    memcpy(s->id, id, kAdminIdLen);
+    s->counter = counter;
+    s->at = now;
+    s->len = (uint16_t)len;
+    memcpy(s->frame, frame, len);
+}
+
+const uint8_t* ReplyCache::find(const uint8_t id[kAdminIdLen], uint64_t counter, uint32_t now,
+                                size_t& len) const {
+    for (const auto& e : _s) {
+        if (!e.used || e.counter != counter || memcmp(e.id, id, kAdminIdLen) != 0) continue;
+        if (now - e.at >= kReplyCacheMs) return nullptr;
+        len = e.len;
+        return e.frame;
+    }
+    return nullptr;
+}
+
+void ReplyCache::clear() {
+    for (auto& e : _s) {
+        e.used = false;
+        memset(e.frame, 0, sizeof(e.frame));
+    }
+    _next = 0;
 }
 
 }  // namespace ezadmin

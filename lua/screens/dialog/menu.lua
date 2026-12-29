@@ -2,7 +2,10 @@
 -- user hits Alt+Shift+M on a screen whose definition exposes a
 -- menu() function.
 --
--- Each item is a table: { title, subtitle?, on_press, disabled? }.
+-- Each item is a table: { title, subtitle?, on_press, disabled?, key? }.
+-- `key` names the item's bare-letter shortcut on the calling screen; it
+-- is shown on the right of the row so the menu doubles as a cheat sheet
+-- (tools/tests/screen_shortcuts.py checks every letter shortcut has one).
 -- on_press runs in the usual screen-push context (main loop); if the
 -- action needs to yield, wrap in spawn() inside the handler.
 
@@ -10,7 +13,7 @@ local ui    = require("ezui")
 local sheet = require("screens.dialog.sheet")
 
 -- Drawn as a sheet over the caller (screens.dialog.sheet).
-local Menu = { title = "Menu", fullscreen = true }
+local Menu = { title = "Menu", fullscreen = true, back_hint = false, no_restore = true }
 
 function Menu.initial_state(items, caller_title)
     return {
@@ -35,6 +38,8 @@ function Menu:build(state)
                 subtitle = item.subtitle,
                 icon     = item.icon,
                 disabled = item.disabled,
+                trailing = item.trailing
+                    or (type(item.key) == "string" and item.key:upper() or nil),
                 on_press = function()
                     -- Close the menu before invoking: most actions work
                     -- on the caller screen, which is on top once popped.
@@ -46,7 +51,7 @@ function Menu:build(state)
     end
     -- The sheet caps the content at the free height; long menus scroll.
     return sheet.wrap(ui.scroll({ grow = 1 }, ui.vbox({ gap = 0 }, rows)),
-        { { "enter", "run" }, { "back", "close" } })
+        { { "enter", "select" }, { "back", "close" } })
 end
 
 function Menu:handle_key(key)
