@@ -1,27 +1,50 @@
-# Chat: mentions
+# Mentions and reactions
 
-Channel and DM conversations highlight mentions written in the
-MeshCore format, `@[Name]`. The bubble shows them as `@Name` in the
-accent colour; a mention of your own node name gets an accent
-background so it stands out.
+A mention calls one person's attention in a conversation. A reaction
+answers a direct message with one emoji instead of a new message.
 
-To mention someone, type `@[` then their name and `]`. In a channel,
-the bubble menu's Reply item starts the message with the sender's
-mention for you. An `@[` without a closing `]` stays plain text.
+## Mention someone
 
-## Acting on a mention
+Type `@[`, the person's name and `]`, for example `@[Alice]`. This is
+the MeshCore format, so other MeshCore apps highlight it too.
 
-Mentions do nothing when you tap the bubble directly. Select the
-bubble (Enter or a tap) to open its menu, which lists for each
-mentioned name:
+In a channel there is a shortcut: select a message from that person
+and choose Reply. The message box then starts with their mention.
 
-- **Go to last message from Name** -- closes the menu and moves to
-  that person's most recent message before this one, in the same
-  conversation. Shown as "No earlier message from Name" when there
-  is none.
-- **Open DM with Name** -- shown when the name belongs to exactly
-  one saved contact.
+The conversation shows a mention as `@Alice` in the accent colour. A
+mention of your own node name gets an accent background. An `@[`
+without a closing `]` stays plain text.
 
-Mentions of you also count for "Mentions only" channels, the Do Not
-Disturb mention exemption and the mention sound. See
-`settings/notifications.md`.
+## Follow a mention
+
+Select a message that contains a mention (press Enter on it, or tap
+it). For each name its menu offers:
+
+- Go to last message from Alice: moves to that person's most recent
+  message before this one, in the same conversation. When there is
+  none, the row reads "No earlier message from Alice".
+- Open DM with Alice: opens a direct message (DM) conversation. Shown
+  when the name belongs to exactly one of your contacts.
+
+## When a mention notifies you
+
+A channel set to Mentions only notifies you when a message contains
+your node name or one of your trigger words. A mention can also pass
+Do Not Disturb and plays its own sound. Set the channel's mode in
+[Channels](channels.md) and the rest in
+[Notification settings](settings/notifications.md).
+
+## React to a direct message
+
+1. In a DM conversation, select the message.
+2. Choose React...
+3. Left and Right choose one of the eight emoji. Enter sends it. Back
+   (the back-arrow key) closes the row without sending.
+
+The reaction appears on the message on both devices. It is sent
+once, without retries, so it can get lost. Reactions are kept in
+memory and are gone after a restart.
+
+Channel messages cannot be reacted to. Older ezOS versions show the
+same reactions as text such as +1 or <3. Reactions are an ezOS
+feature, and other MeshCore apps do not show them.

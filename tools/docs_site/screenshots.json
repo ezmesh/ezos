@@ -125,18 +125,20 @@
       "caption": "Example Markdown document rendered on the device; sample text stays in RAM."
     }
   ],
-  "manual/mesh-basics.md": [
+  "manual/messages.md": [
     {
       "file": "messages.png",
-      "after": "<h2 id=\"messages\">Messages<a class=\"anchor\" href=\"#messages\" aria-label=\"Link to section: Messages\">#</a></h2>",
+      "after": "</p>",
       "alt": "Messages list with a sample Trail buddy conversation",
       "caption": "The Messages list previews the latest message. Demonstration data; nothing was transmitted."
-    },
+    }
+  ],
+  "manual/contacts.md": [
     {
       "file": "contacts.png",
-      "after": "<h2 id=\"adding-a-contact\">Adding a contact<a class=\"anchor\" href=\"#adding-a-contact\" aria-label=\"Link to section: Adding a contact\">#</a></h2>",
-      "alt": "Contacts tab with a sample Trail buddy contact",
-      "caption": "Saved contacts appear in the Contacts tab. This is temporary demonstration data."
+      "after": "</p>",
+      "alt": "Contacts screen with a sample Trail buddy contact",
+      "caption": "Saved contacts appear on the Added tab. This is temporary demonstration data."
     }
   ],
   "manual/sharing.md": [
