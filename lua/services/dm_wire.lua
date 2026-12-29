@@ -139,4 +139,32 @@ function M.burst_timeout_ms(base, queue_wait, backlog, reply_ms)
     return math.floor(math.min(t, M.MAX_TIMEOUT_MS + math.max(0, queue_wait or 0)))
 end
 
+-- Extra wait before an expired ACK wait turns into a retry, and how
+-- often it may be repeated while a frame sits unread in the radio.
+M.ACK_GRACE_MS = 250
+M.ACK_GRACE_MAX = 4
+
+--- What the retry sweep does with one pending send. `elapsed` is the time
+--- since the attempt was sent, `timeout` its ACK wait, `graces` how many
+--- grace periods it already had and `rx_waiting` whether the radio holds
+--- a received frame nobody has read yet.
+---
+--- The sweep is a timer. When something blocked the main loop (a file
+--- write, a long redraw), the timer fires as soon as the loop is back and
+--- before the loop has read the radio, so the ACK that arrived in the
+--- meantime would be answered with a retry. The first expiry therefore
+--- only starts a grace period, which gives the loop a full pass to read
+--- the frame and deliver it; further ones are granted only while a frame
+--- is still unread.
+--- Returns "wait" (not expired), "grace" (look again in ACK_GRACE_MS) or
+--- "expired" (retry or give up).
+--- @function sweep_action(elapsed, timeout, graces, rx_waiting)
+function M.sweep_action(elapsed, timeout, graces, rx_waiting)
+    if elapsed < timeout then return "wait" end
+    graces = graces or 0
+    if graces == 0 then return "grace" end
+    if rx_waiting and graces < M.ACK_GRACE_MAX then return "grace" end
+    return "expired"
+end
+
 return M

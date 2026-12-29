@@ -65,5 +65,21 @@ local lines = 0
 for _ in (files[replay.SAVE_PATH] or ""):gmatch("[^\n]+") do lines = lines + 1 end
 check(lines == replay.MAX_STRANGERS + 1, "stranger lines capped, got " .. lines)
 
+-- Deferred save: check(..., true) records in memory only, flush() writes.
+replay._reset(); files = {}
+local carol = key(0xC0)
+check(replay.check(carol, pt(7000, "one"), true) == "new", "deferred check accepts")
+check(files[replay.SAVE_PATH] == nil, "deferred check does not write")
+check(replay.check(carol, pt(7000, "one"), true) == "dup", "deferred state is live before the write")
+replay.flush()
+check(files[replay.SAVE_PATH] ~= nil, "flush writes the deferred state")
+local written = files[replay.SAVE_PATH]
+files[replay.SAVE_PATH] = "sentinel"
+replay.flush()
+check(files[replay.SAVE_PATH] == "sentinel", "flush without changes does not write")
+files[replay.SAVE_PATH] = written
+replay._reset()
+check(replay.check(carol, pt(7000, "one")) == "dup", "flushed state survives a reload")
+
 if failures > 0 then print(failures .. " failure(s)"); os.exit(1) end
 print("dm_replay: all tests passed")
