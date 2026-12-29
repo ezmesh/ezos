@@ -147,7 +147,31 @@ function Messages:build(state)
         end
     else
         local shown = 0
+        local hidden_rows = {}
         for _, ch in ipairs(channels_svc.get_list()) do
+            if ch.hidden and state.show_hidden then
+                -- Listed after the visible channels. Pressing one asks
+                -- whether to show it in the list again.
+                local name = ch.name
+                hidden_rows[#hidden_rows + 1] = {
+                    type = "msg_row",
+                    icon = "hash",
+                    title = name,
+                    preview = "Hidden. Enter to show it again",
+                    quiet = true,
+                    on_press = function()
+                        require("ezui.dialog").confirm({
+                            title        = "Show " .. name .. "?",
+                            message      = "The channel returns to the list.",
+                            ok_label     = "Show",
+                            cancel_label = "Back",
+                        }, function()
+                            channels_svc.set_hidden(name, false)
+                            self:set_state({})
+                        end)
+                    end,
+                }
+            end
             if not ch.hidden then
                 shown = shown + 1
                 local preview = "No messages"
@@ -168,7 +192,13 @@ function Messages:build(state)
                 }
             end
         end
-        if shown == 0 then
+        if #hidden_rows > 0 then
+            content_items[#content_items + 1] = ui.section_label("Hidden",
+                { count = #hidden_rows })
+            for _, row in ipairs(hidden_rows) do
+                content_items[#content_items + 1] = row
+            end
+        elseif shown == 0 then
             content_items[#content_items + 1] = chat.empty({
                 icon = "hash", title = "No channels", body = "Press N to join one",
             })
@@ -209,6 +239,22 @@ function Messages.menu(inst)
                 inst:set_state({ known_only = v, scroll = 0 })
             end,
         }
+    end
+    if tab == 2 then
+        local n_hidden = 0
+        for _, ch in ipairs(channels_svc.get_list()) do
+            if ch.hidden then n_hidden = n_hidden + 1 end
+        end
+        if n_hidden > 0 or inst._state.show_hidden then
+            list[#list + 1] = {
+                title = inst._state.show_hidden and "Hide hidden channels"
+                        or "Show hidden channels",
+                subtitle = n_hidden .. " hidden",
+                on_press = function()
+                    inst:set_state({ show_hidden = not inst._state.show_hidden })
+                end,
+            }
+        end
     end
     return list
 end
