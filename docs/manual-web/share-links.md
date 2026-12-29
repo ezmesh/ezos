@@ -21,6 +21,7 @@ https://ezme.sh/#gps/v1?lat=<e6>&lon=<e6>&n=<label>
 https://ezme.sh/#gps/v1?t=<base64url token>
 https://ezme.sh/#cal/v1?ts=<unix>&dur=<secs>&n=<title>[&lat=<e6>&lon=<e6>]
 https://ezme.sh/#sigt/v1?k=<P|R>&n=<nonce hex>
+https://ezme.sh/#ack/v1?t=<base64url token>
 ```
 
 | Link | Card | Notes |
@@ -32,6 +33,7 @@ https://ezme.sh/#sigt/v1?k=<P|R>&n=<nonce hex>
 | `gps/v1` | Location | The `lat`/`lon` form is used in channels, the token form in direct messages. |
 | `cal/v1` | Event | See the limits below. |
 | `sigt/v1` | Signal test ping (`P`) and reply (`R`) | Hidden only while the Signal test screen is open. |
+| `ack/v1` | Delivered or read receipt | Direct messages only. Not shown as a message. |
 
 `lat` and `lon` are decimal degrees times 1,000,000. Names, labels
 and titles are URL-encoded.
