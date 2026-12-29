@@ -69,6 +69,9 @@ SIM_LINKS = {
     "manual/settings.md": ("settings", "Try Settings in the simulator"),
     "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
     "manual/radio-monitor.md": ("radio-monitor", "Try Radio monitor in the simulator"),
+    "manual/clock.md": ("clock", "Try the Clock in the simulator"),
+    "manual/paint.md": ("paint", "Try Paint in the simulator"),
+    "manual/games.md": ("tetris", "Try Tetris in the simulator"),
 }
 
 
@@ -82,6 +85,8 @@ REDIRECTS = {
     "offline-maps.html": "/manual/offline-maps.html",
     "manual/settings/home-node.html": "/manual/home-node/overview.html",
     "manual/relay-filter.html": "/manual/spam-filter.html",
+    "manual/apps.html": "/manual/editor.html",
+    "manual/settings/apps.html": "/manual/install-apps.html",
 }
 
 

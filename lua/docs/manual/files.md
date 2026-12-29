@@ -1,78 +1,81 @@
 # Files
 
-Menu > Apps > Files browses the internal flash (`/fs`) and the SD card
-(`/sd`). The line under the title shows which storage you are on and
-how much of it is used.
+Menu > Apps > Files shows the files on the internal flash (`/fs`) and
+on the SD card (`/sd`). The line under the title says which of the
+two you are on and how much of it is used. Folders come first, then
+files, in alphabetical order.
 
 ## Keys
 
-| Key       | Action                                              |
-|-----------|-----------------------------------------------------|
-| Enter     | Open the folder or file                             |
-| M         | Actions for the selected file or folder             |
-| S         | Switch between flash and the SD card                |
-| Backspace | Up one folder; at the top of a storage, leave Files |
-| Alt+M     | Actions for the current folder                      |
+| Key   | Action                                    |
+|-------|-------------------------------------------|
+| Enter | Open the folder or file                   |
+| M     | Actions for the selected file             |
+| S     | Switch between the flash and the SD card  |
+| Back  | Up one folder (the back-arrow key)        |
+| Alt+M | Actions for the current folder            |
 
-Folders are listed first, then files, both in alphabetical order.
+Back at the top of the flash or the card leaves Files. In the grid
+view the arrow keys move between tiles.
 
-## Opening a file
+## Open a file
 
-Enter opens a file in the app that handles its type:
+Enter opens a file in the app for its type:
 
-- `.jpg`, `.jpeg`, `.png` -- the image viewer. In the list, an image
-  also shows a small preview in the bottom-right corner when you stay
-  on it for a moment.
-- `.txt`, `.md` -- Reader.
-- `.ezwiki` -- Wiki.
-- `.ezpkg` -- Install package (see Settings > Apps).
-- Other files -- the file's actions.
+- `.jpg`, `.jpeg`, `.png`: the image viewer. In the list, an image
+  also shows a small preview in the corner after a moment.
+- `.txt`, `.md`: [Reader](reader.md).
+- `.ezwiki`: an offline wiki, also described under Reader.
+- `.ezpkg`: installs the app. See [Install apps](install-apps.md).
+- Any other file: the file actions.
 
-Text files (`.md`, `.txt`, `.log`, `.csv`, `.lua`, `.json`, `.ini`,
-`.conf`) can also be opened in the Text Editor (the same editor as Apps >
-Editor) from the file's actions.
+To edit a text file, press M and choose "Open in Text Editor". That
+works for `.md`, `.txt`, `.log`, `.csv`, `.lua`, `.json`, `.ini` and
+`.conf` files. See [Editor and Terminal](editor.md).
 
 ## File actions
 
-Press M on a file (or Alt+M, then File actions...) to see:
+Press M on a file, or Alt+M and then "File actions...":
 
-- Size of the file.
-- Open in ... -- one row per app that can open this type.
-- Set as Wallpaper -- for `.jpg`, `.jpeg` and `.png` files.
+- Size: shown on the first row.
+- Open in: one row per app that can open this type.
+- Set as Wallpaper: for `.jpg`, `.jpeg` and `.png` files.
 - Rename.
-- Copy to SD Card / Copy to Flash -- copies the file to the top of the
-  other storage under the same name.
-- Transfer -- sends the file to a contact over the mesh. Greyed out
-  when you have no contacts.
-- Delete -- asks first in a sheet at the bottom of the screen. Press
-  Delete to remove the file, or Back to keep it.
+- Copy to SD Card, or Copy to Flash: copies the file to the top
+  folder of the other storage, under the same name.
+- Transfer: sends the file to a contact over the mesh. It is greyed
+  out when you have no contacts.
+- Delete: asks first. Choose Delete to remove the file or Back to
+  keep it. A deleted file cannot be brought back.
 
-Press M on a folder for Open, Rename and Delete. Delete asks
-first, like it does for files. A folder must be empty before you can
-delete it; if it is not, a "Delete failed" message appears.
+Files has no actions for a folder. It cannot rename or delete one.
 
 ## Folder actions
 
-Alt+M in Files lists:
+Alt+M lists:
 
-- File actions... -- the actions of the selected file.
-- Switch to SD card / Switch to internal flash.
-- Switch to grid view / Switch to list view. The grid shows icons and
-  small image thumbnails. Files remembers your choice.
-- New folder -- in the current folder.
-- Receive file here -- accepts the next file a contact sends you and
-  saves it in this folder. A progress screen opens. Choose Stop
-  receiving to cancel.
-- Format SD card -- only shown when a card is inserted but cannot be
-  read. It creates a new FAT file system. Everything on the card is
-  lost.
+- Switch to SD card, or Switch to internal flash.
+- Switch to grid view, or Switch to list view. The grid shows icons
+  and small pictures of images. Files remembers the choice.
+- New folder: asks for a name and makes it in the current folder.
+- Receive file here: saves the next file a contact sends you in this
+  folder. A progress screen opens. "Stop receiving" cancels.
+- Format SD card: see below.
+
+## Format an SD card
+
+"Format SD card" appears in Alt+M only when you are on `/sd` and a
+card is inserted that the T-Deck cannot read, for example a new or
+exFAT card. A card that works cannot be formatted here.
+
+Warning: formatting erases everything on the card.
+
+Choose Format to confirm. The message "SD card formatted" or "Format
+failed" follows.
 
 ## When the flash is full
 
-The device keeps a small reserve on the internal flash. When less than
-16 KB is free, saving to `/fs` fails with an error instead of
-writing, and the device keeps running. Delete files you do not need, or move
-them to the SD card, then try again. Settings > Storage shows what uses
-the space.
-
-See also: Reader, Everyday apps (Text Editor), Settings -- Storage.
+ezOS keeps 16 KB of the internal flash free. When less is left,
+saving to `/fs` fails with an error and the device keeps running.
+Delete files you do not need or copy them to the SD card, then try
+again. Settings > Storage shows what uses the space.
