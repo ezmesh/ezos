@@ -4622,7 +4622,12 @@ def make_handler(hub):
         def static(self, name):
             if "/" in name or name.startswith(".") or not name:
                 return self.send(404, {"error": "not found"})
-            path = os.path.join(STATIC, name)
+            # Resolve symlinks and "..", then require the result to stay
+            # directly inside STATIC; anything else is a 404.
+            root = os.path.realpath(STATIC)
+            path = os.path.realpath(os.path.join(root, name))
+            if os.path.commonpath([root, path]) != root or os.path.dirname(path) != root:
+                return self.send(404, {"error": "not found"})
             ext = os.path.splitext(name)[1]
             if ext not in MIME or not os.path.isfile(path):
                 return self.send(404, {"error": "not found"})
@@ -5005,9 +5010,11 @@ def cmd_init(cfg_path, args):
         # T-Deck pref hub_cov_tok (Settings) holds the same value.
         write_secret(cfg.coverage_token_file, secrets.token_urlsafe(24))
         made.append(cfg.coverage_token_file)
-    for m in made:
-        print("wrote", m)   # paths only, never the values
-    if not made:
+    # Report only how many files were written and where; neither the
+    # values nor the per-node file names go to stdout (which may be a log).
+    if made:
+        print("wrote %d new secret file(s) in %s" % (len(made), cfg.secrets))
+    else:
         print("nothing to do; secrets exist in", cfg.secrets)
 
 
