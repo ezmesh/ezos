@@ -257,14 +257,14 @@ jobs:
           EOF
 
       - name: Upload release commit bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-meta-${{ github.sha }}
           path: release-meta/release.bundle
           retention-days: 7
 
       - name: Upload unsigned build artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-main-${{ github.sha }}
           path: artifacts/*
@@ -360,7 +360,7 @@ jobs:
           python tools/ota/verify_release.py artifacts rolling-main
 
       - name: Upload signed build artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: firmware-main-${{ github.sha }}
           path: artifacts/*
