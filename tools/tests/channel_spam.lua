@@ -68,8 +68,8 @@ assert(channels.get_unread('#Public') == 1)
 assert(spam.blocked == 4)
 
 -- Rule suggestions for the bubble menu.
-local s = spam.name_suggestions('DeBaron238 ')
-assert(#s == 2 and s[1].rule == 'DeBaron#' and s[2].rule == 'DeBaron238')
+local s = spam.name_suggestions('SpamBot238 ')
+assert(#s == 2 and s[1].rule == 'SpamBot#' and s[2].rule == 'SpamBot238')
 s = spam.name_suggestions('Alice')
 assert(#s == 1 and s[1].rule == 'Alice')
 assert(#spam.name_suggestions('   ') == 0)

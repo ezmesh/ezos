@@ -54,10 +54,10 @@ Memory use is about 30 MB.
 - Hidden messages: channel messages that match a sender-name rule or a
   text rule are hidden from the message views and search (they stay in
   the database). Both kinds follow the same rules as the T-Deck.
-  - Sender rules: an exact name (`Adriaan75`) or a name ending in `#`,
+  - Sender rules: an exact name (`Example75`) or a name ending in `#`,
     which matches that name followed by one or more digits
-    (`VluggeJapie#` matches `VluggeJapie984` but not `VluggeJapie` or
-    `VluggeJapie9x`). Sender names are trimmed. 1-24 printable ASCII
+    (`ExampleSpam#` matches `ExampleSpam984` but not `ExampleSpam` or
+    `ExampleSpam9x`). Sender names are trimmed. 1-24 printable ASCII
     characters.
   - Text rules: matched against the message body (the part after
     `name: `). Anywhere in the body by default; `*` stands for any run
