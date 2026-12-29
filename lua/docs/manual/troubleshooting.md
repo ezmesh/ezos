@@ -30,9 +30,9 @@ in [Diagnostics](diagnostics.md), measures the link to one contact.
 ## GPS and maps
 
 **No GPS fix.** The receiver needs open sky. Indoors it often finds
-nothing. The first fix after a long time off can take minutes. In Menu
-> Settings > GPS, check that GPS is not set to Off. The status bar shows
-GPS in amber while it searches.
+nothing. The first fix after a long time off can take minutes. In
+Menu > Settings > GPS, check that GPS is not set to Off. The status
+bar shows GPS in amber while it searches.
 
 **The SD card is not read.** Take the card out and put it back in. A
 blank or exFAT card does not work until the T-Deck formats it: open

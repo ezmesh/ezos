@@ -3,10 +3,13 @@
 
 Checks that lua/docs/manual/toc.json lists every manual page exactly once,
 that the pages embedded in firmware are printable ASCII (the on-device
-fonts draw nothing else), and that the menu parser still understands
+fonts draw nothing else), that every link between manual pages names its
+target by that page's title, and that the menu parser still understands
 lua/screens/menu.lua. Needs no third-party packages.
 Run: python3 tools/tests/manual_toc.py
 """
+import posixpath
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -48,6 +51,31 @@ for path in sorted((ROOT / manual_toc.MANUAL_DIR).rglob("*.md")):
     for number, line in enumerate(path.read_bytes().split(b"\n"), 1):
         bad = [b for b in line if not 0x20 <= b <= 0x7E]
         assert not bad, f"{path.relative_to(ROOT)}:{number}: byte 0x{bad[0]:02x} is not printable ASCII"
+
+# Links between manual pages. The on-device reader underlines a link but
+# cannot follow it, so the label has to be the exact title the reader will
+# look for in the Help list. A paragraph line that starts with "> " (a menu
+# path wrapped at the wrong word) would render as a quotation.
+sources = manual_toc.sources(ROOT)
+titles = {}
+for page_id, path in sources.items():
+    heading = re.search(r"^# (.+)$", path.read_text(), re.M)
+    assert heading, f"{path.relative_to(ROOT)}: no H1"
+    titles[page_id] = heading.group(1).strip()
+for page_id, path in sorted(sources.items()):
+    text = path.read_text()
+    prose = re.sub(r"^```.*?^```", "", text, flags=re.S | re.M)
+    for number, line in enumerate(prose.split("\n"), 1):
+        assert not line.lstrip().startswith("> "), (
+            f"{path.relative_to(ROOT)}: a line starts with '> ' and would render as a quotation: {line!r}")
+    flat = re.sub(r"\s*\n\s*", " ", prose)
+    for label, target, anchor in re.findall(r"\[([^\]]+)\]\((?!https?:)([^)#\s]+\.md)(#[^)]*)?\)", flat):
+        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(page_id), target))[:-3]
+        if resolved.startswith(".."):
+            continue  # a technical note outside the manual, e.g. ../remote-control.md
+        assert resolved in titles, f"{page_id}: link to missing page {target}"
+        assert anchor or label == titles[resolved], (
+            f"{page_id}: link label {label!r} should be the title {titles[resolved]!r}")
 
 tabs = parse_menu_file(ROOT / "lua/screens/menu.lua")
 by_id = {tab.id: tab for tab in tabs}
