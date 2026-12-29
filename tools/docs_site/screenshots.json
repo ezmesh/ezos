@@ -113,7 +113,7 @@
       "caption": "A toast briefly overlays the current screen without opening the notification center."
     }
   ],
-  "manual/settings/home-node.md": [
+  "manual/home-node/setup.md": [
     {
       "file": "home-node.png",
       "after": "</p>",
