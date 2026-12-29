@@ -200,15 +200,18 @@ lists the nodes the device has heard. `--watch "EXPR"` evaluates a Lua
 expression every second and prints it when it changes; without an
 expression it watches the received-packet count.
 
-To read the device log, ask the log service for its last lines:
+`--logs` prints the last 100 lines of the device log; `--lines N`
+changes the count. It writes pending lines to `/fs/logs/system.log`
+first, so the output is current. When the log service is not running
+(for example because `boot.lua` failed), it prints the last Lua error
+instead.
 
 ```sh
-python3 tools/remote/ez_remote.py PORT \
-    -e "local l = require('services.log_persist'); l.flush(); return l.read_tail(20)"
+python3 tools/remote/ez_remote.py PORT --logs --lines 20
 ```
 
 `--monitor` prints the raw serial stream until you press Ctrl+C (USB
-only). The `--logs` option does not return the log on current firmware.
+only).
 
 ## Run the test suite
 
