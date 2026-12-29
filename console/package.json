@@ -15,7 +15,7 @@
     "esptool-js": "^0.7.1"
   },
   "devDependencies": {
-    "@types/w3c-web-serial": "^1.0.8",
+    "@types/w3c-web-serial": "^1.0.9",
     "tsx": "^4.23.16",
     "typescript": "^5.5.4",
     "vite": "^6.4.6"
