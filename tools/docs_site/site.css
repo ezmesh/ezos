@@ -54,6 +54,7 @@ h4 { font-size:17px; margin:24px 0 10px; }
 .eyebrow { font:11px/1.6 var(--mono); letter-spacing:.12em; text-transform:uppercase; color:var(--muted); }
 .accent { color:var(--accent); }
 .intro { font-size:19px; line-height:1.65; max-width:660px; }
+.intro-need { max-width:660px; color:var(--muted); }
 p { margin:14px 0; }
 main>p, main>ul, main>ol, main>blockquote { max-width:82ch; }
 li { margin:4px 0; }
