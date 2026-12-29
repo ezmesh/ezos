@@ -1,28 +1,55 @@
-# Charging repeater
+# Repeater
 
-Settings > Power > Repeater cycles Off (default), Charging, Always.
-Charging repeats mesh traffic only while the shared charging estimate is true.
-Always also repeats on battery and increases battery drain. Off disables flood
-and direct forwarding. Your own messages still work in every mode.
+Your T-Deck can repeat mesh traffic for others, like a fixed repeater
+does. It is off by default, because repeating keeps the radio
+transmitting and shortens battery life. For a repeater that stays at
+home, a home node is the better choice, see
+[What a home node does](home-node/overview.md).
 
-The status bar shows R followed by the number of relays queued since boot while
-repeating. This is a queue count, not a delivery confirmation. ADVERTs use the
-repeater role only while repeating; peers learn changes on the next ADVERT.
+## Choose a mode
 
-Charging is estimated from battery voltage, not a USB power sensor. Every
-30 seconds, 16 ADC readings are averaged. Seven samples span three minutes:
-all must be at least 4.1 V and the newest must not be more than 15 mV below
-the oldest. A fall exceeding 15 mV from the previous sample immediately resets
-confirmation. A value below 4.1 V also resets it. Charging takes at least three
-minutes to confirm after boot or a reset. Small voltage changes within this
-noise tolerance count as flat. A full unplugged battery can still be mistaken
-for charging; unplug detection is best effort, with up to 30 seconds to sample.
+1. Open Menu > Settings > Power.
+2. Select **Repeater** until it shows the mode you want.
 
-The battery icon, power policy and repeater use this same estimate. Disabling
-repeating cancels pending relays but cannot recall a packet already on air.
+- **off** (default): the T-Deck passes nothing on.
+- **charging**: it repeats only while it is charging.
+- **always**: it repeats on battery too. The battery drains faster.
 
-The status count is capped at R999+ to leave room for other indicators.
+Your own messages work the same in every mode.
 
-Settings > Radio > Spam filter limits what the repeater passes on
-(channel rules, block or allow lists, advert rate limit). See the Spam
-filter page.
+## What you see while it repeats
+
+The status bar shows `R` and a number, for example `R12`. The number
+counts the packets queued for repeating since the device started, up to
+`R999+`. It counts what was queued, not what arrived somewhere.
+
+While it repeats, the T-Deck announces itself as a repeater in its
+adverts. Other devices pick that up with the next advert they hear from
+you, and again when you stop.
+
+## How "charging" is decided
+
+The T-Deck has no sensor for USB power. It estimates charging from the
+battery voltage: high and not falling. Three things follow:
+
+- After you plug in, or after a restart, it takes at least 3 minutes
+  before repeating starts.
+- After you unplug, it can take up to 30 seconds before repeating
+  stops.
+- A full battery that was unplugged a moment ago can still look like
+  charging for a while.
+
+The battery icon and the power tiers use the same estimate.
+
+## Limit what you pass on
+
+Menu > Settings > Radio > Spam filter decides which packets the
+repeater refuses: blocked nodes, an allow list, and limits for nodes
+that send too often. See [Spam filter](spam-filter.md).
+
+## Limits
+
+- Switching to off cancels the packets still waiting, but not one that
+  is already being sent.
+- The T-Deck is a handheld. In a pocket or indoors it hears and reaches
+  less than a repeater with a fixed antenna.
