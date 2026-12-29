@@ -1,0 +1,37 @@
+{
+  "groups": [
+    { "title": "Start here",
+      "pages": ["index", "getting-started", "key-bindings"] },
+
+    { "title": "Messaging",
+      "pages": ["messages", "contacts", "chat", "sharing", "notifications",
+                "nearby", "contact-qr", "sos", "live-location", "push-to-talk",
+                "settings/bluetooth", "meshtastic"] },
+
+    { "title": "Maps and location",
+      "pages": ["maps", "offline-maps", "navigation", "settings/map"] },
+
+    { "title": "Apps and tools",
+      "pages": ["apps", "files", "reader", "paint", "calculator", "clock",
+                "weather", "search", "settings/apps"] },
+
+    { "title": "Settings",
+      "pages": ["settings", "settings/notifications", "settings/power",
+                "settings/privacy", "input-lock", "settings/lockscreen",
+                "settings/security", "accessibility", "settings/storage",
+                "settings/index", "menu/index"] },
+
+    { "title": "Mesh explained",
+      "pages": ["mesh-basics", "network"] },
+
+    { "title": "Home node and repeaters",
+      "pages": ["settings/home-node", "repeater", "relay-filter"] },
+
+    { "title": "Troubleshooting",
+      "pages": ["diagnostics", "radio-monitor"] },
+
+    { "title": "Developer guides", "section": "Developers",
+      "pages": ["ezui", "lua-modules", "customization",
+                "settings/remote-control"] }
+  ]
+}

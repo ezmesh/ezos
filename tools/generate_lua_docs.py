@@ -53,6 +53,8 @@ Each setting has a `desc` field for documentation:
 
 import re
 import sys
+
+import manual_toc
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Set, Tuple
@@ -633,22 +635,29 @@ def parse_menu_file(filepath: Path) -> List[MenuCategory]:
 
     The expected source shape is::
 
-        local CATEGORIES = {
+        local ALL_CATEGORIES = {
             { id = "comm", label = "Chat", title = "Chat",
               entries = {
+                { section = "CONNECTIONS" },
                 { title = "Messages", subtitle = "...",
-                  icon = icons.mail, screen = "$screens/chat/messages.lua" },
+                  icon = "mail", screen = "$screens/chat/messages.lua" },
                 ...
               } },
             ...
         }
+
+    The table literal is the assignment that is directly followed by `{`.
+    Later lines such as `local CATEGORIES = ALL_CATEGORIES` (the copy that
+    hides developer tabs at run time) are not table literals and are
+    skipped. Entries with only a `section` field are group labels inside a
+    tab, not screens.
     """
     categories: List[MenuCategory] = []
 
     with open(filepath, 'r') as f:
         content = f.read()
 
-    cat_marker = re.search(r'\bCATEGORIES\s*=\s*', content)
+    cat_marker = re.search(r'\b(?:ALL_)?CATEGORIES\s*=\s*(?=\{)', content)
     if not cat_marker:
         return categories
 
@@ -683,6 +692,7 @@ def parse_menu_file(filepath: Path) -> List[MenuCategory]:
             s_m  = re.search(r'\bsubtitle\s*=\s*"([^"]+)"', entry_block)
             mod_m    = re.search(r'\bmod\s*=\s*"([^"]+)"', entry_block)
             scr_m    = re.search(r'\bscreen\s*=\s*"([^"]+)"', entry_block)
+            pkg_m    = re.search(r'\bmoved_pkg\s*=\s*"([^"]+)"', entry_block)
             action_m = re.search(r'\baction\s*=\s*function', entry_block)
 
             if not t_m:
@@ -692,6 +702,8 @@ def parse_menu_file(filepath: Path) -> List[MenuCategory]:
                 target = f"mod:{mod_m.group(1)}"
             elif scr_m:
                 target = f"screen:{scr_m.group(1)}"
+            elif pkg_m:
+                target = f"package:{pkg_m.group(1)}"
             elif action_m:
                 target = "action"
 
@@ -1099,124 +1111,6 @@ def generate_bus_markdown(bus_messages: List[BusMessage], func_index: Dict[str, 
 
     return '\n'.join(lines)
 
-def generate_shell_guide_index(categories: List[SettingsCategory], modules: Dict[str, LuaModule],
-                               menu_categories: List[MenuCategory] = None) -> str:
-    """Generate the main index for user-facing shell documentation."""
-    total_settings = sum(len(c.settings) for c in categories)
-    total_funcs = sum(len(m.functions) for m in modules.values())
-    total_menu = sum(len(c.entries) for c in (menu_categories or []))
-
-    lines = [
-        "# ezOS Shell Guide",
-        "",
-        "Welcome to the ezOS Shell - a complete embedded operating system for the LilyGo T-Deck Plus.",
-        "",
-        "## Quick Start",
-        "",
-        "ezOS provides a Lua-based shell environment for interacting with the T-Deck hardware:",
-        "",
-        "- **Display**: 320×240 LCD with touch-optimized UI",
-        "- **Keyboard**: Full QWERTY with trackball navigation",
-        "- **LoRa Radio**: Mesh networking for off-grid communication",
-        "- **GPS**: Location and time synchronization",
-        "- **SD Card**: File storage and offline maps",
-        "",
-        "## Navigation",
-        "",
-        "- **Arrow keys** or **Trackball**: Move focus through the list",
-        "- **Enter**: Open the focused item",
-        "- **Backspace** (back-arrow key): Go back to the previous screen",
-        "- **Alt+M**: Open the main menu from the desktop",
-        "- **Left** / **Right**: Switch between menu tabs",
-        "",
-        "## Contents",
-        "",
-    ]
-
-    contents_table = format_markdown_table(
-        ["Section", "Description"],
-        [
-            ["[Main Menu](./menu/)", f"All {total_menu} screens reachable from the menu, grouped by tab"],
-            ["[Settings Reference](./settings/)", f"All {total_settings} device settings organized by category"],
-            ["[Offline Maps](./maps/)", "How to generate and use offline map tiles"],
-            ["[API Reference](../api/)", f"Developer documentation ({total_funcs} functions)"],
-        ]
-    )
-    lines.extend([
-        contents_table,
-        "",
-    ])
-
-    # One section per top-level menu tab so the index gives a glance of
-    # what every category contains without having to open the menu page.
-    if menu_categories:
-        lines.extend([
-            "## Main Menu",
-            "",
-            "The menu is organized into tabs. Use **Left/Right** to switch tabs and **Up/Down** to move within the current tab.",
-            "",
-        ])
-        for cat in menu_categories:
-            lines.extend([
-                f"### {cat.title}",
-                "",
-            ])
-            rows = [[e.label, e.description or "—"] for e in cat.entries]
-            lines.append(format_markdown_table(["Screen", "Description"], rows))
-            lines.extend(["", ""])
-
-    lines.extend([
-        "## Settings Categories",
-        "",
-        "Configure your device through the Settings app. Settings are organized into these categories:",
-        "",
-    ])
-
-    for cat in categories:
-        lines.append(f"- **[{cat.title}](./settings/#{cat.key})**: {cat.description}")
-
-    lines.extend([
-        "",
-        "## Generating Offline Maps",
-        "",
-        "ezOS includes an offline map viewer. To create map tiles for your region:",
-        "",
-        "1. Download a PMTiles file for your area from [Protomaps](https://protomaps.com/downloads/protomaps)",
-        "2. Run the conversion tool:",
-        "",
-        "```bash",
-        "cd tools/maps",
-        "pip install -r requirements.txt",
-        "python pmtiles_to_tdmap.py input.pmtiles -o map.tdmap",
-        "```",
-        "",
-        "3. Copy `map.tdmap` to your SD card",
-        "",
-        "See the [Maps Guide](./maps/) for detailed instructions and options.",
-        "",
-        "## For Developers",
-        "",
-        "ezOS exposes a comprehensive Lua API for building applications. See the",
-        "[Development API Reference](../api/) for complete documentation of all",
-        f"{len(modules)} modules and {total_funcs} functions.",
-        "",
-        "Key modules:",
-        "",
-    ])
-
-    # List top modules
-    for name in sorted(modules.keys())[:6]:
-        module = modules[name]
-        lines.append(f"- [`ez.{name}`](../api/{name}/): {module.brief}")
-
-    lines.extend([
-        "",
-        f"[View all {len(modules)} modules →](../api/)",
-        "",
-    ])
-
-    return '\n'.join(lines)
-
 def generate_settings_reference(categories: List[SettingsCategory]) -> str:
     """Generate the settings / preferences reference markdown.
 
@@ -1225,7 +1119,7 @@ def generate_settings_reference(categories: List[SettingsCategory]) -> str:
     reads lives in lua/services/prefs_registry.lua. We document each
     registry entry as a "setting" and group them by the section
     comments in that file. Reach the matching editor screen from
-    **Menu → System → <Screen>**.
+    **Menu > Settings > <Screen>**.
     """
     total = sum(len(c.settings) for c in categories)
 
@@ -1233,8 +1127,9 @@ def generate_settings_reference(categories: List[SettingsCategory]) -> str:
         "# Settings Reference",
         "",
         f"ezOS has {total} preference keys, grouped here by purpose.",
-        "Editor screens live under **Menu → System** (Display, WiFi, GPS, Time, ...);",
-        "the **Prefs Editor** under **Menu → Dev** exposes every key directly.",
+        "The screens that edit them are on the **Settings** tab of the menu (Display,",
+        "Wi-Fi, GPS, Time and so on). With Developer mode on, the **Prefs editor** on",
+        "the **Dev** tab shows every key.",
         "",
         "## Categories",
         "",
@@ -1298,10 +1193,12 @@ def generate_menu_reference(menu_categories: List[MenuCategory]) -> str:
         "- **Up** / **Down** (or **Trackball**): move focus through the current tab's entries",
         "- **Enter**: open the focused screen",
         "- **A letter**: jump to the next entry in the tab that starts with it",
-        "- **Backspace** (the back-arrow key on the device): go back to the desktop",
+        "- **Back** (the back-arrow key): return to the desktop",
         "",
         "The Settings tab groups its entries under CONNECTIONS, DEVICE,",
         "PRIVACY AND SECURITY and SYSTEM; Power off is the last entry.",
+        "The Diagnostics and Developer tabs are shown only while Developer mode",
+        "(Settings tab) is on.",
         "",
         "The current tab and last focused entry are remembered, so re-opening the menu",
         "lands you back where you were.",
@@ -1309,14 +1206,6 @@ def generate_menu_reference(menu_categories: List[MenuCategory]) -> str:
         "---",
         "",
     ]
-
-    if not menu_categories:
-        lines.extend([
-            "_The menu source file (`lua/screens/menu.lua`) was not parseable when these",
-            "docs were generated -- the per-tab entry tables are missing._",
-            "",
-        ])
-        return '\n'.join(lines)
 
     # Per-category table: one section per tab, every screen in that tab.
     for cat in menu_categories:
@@ -1331,6 +1220,8 @@ def generate_menu_reference(menu_categories: List[MenuCategory]) -> str:
                 target_label = f"`{entry.target[4:]}`"
             elif entry.target.startswith("screen:"):
                 target_label = f"`{entry.target[7:]}`"
+            elif entry.target.startswith("package:"):
+                target_label = f"package `{entry.target[8:]}` (installed from the App Store)"
             elif entry.target == "action":
                 target_label = "_in-place action_"
             rows.append([entry.label, entry.description or "—", target_label])
@@ -1339,94 +1230,10 @@ def generate_menu_reference(menu_categories: List[MenuCategory]) -> str:
 
     return '\n'.join(lines)
 
-def generate_maps_guide() -> str:
-    """Generate the offline maps documentation."""
-    return """# Offline Maps Guide
+def manual_page_link(page: str) -> str:
+    """Link from the manual start page to a page id of the TOC."""
+    return f"./{page[:-len('index')]}" if page.endswith("/index") else f"./{page}.md"
 
-ezOS includes an offline map viewer for navigation without cellular or internet connectivity.
-Maps are stored as `.tdmap` files on the SD card.
-
-## Quick Start
-
-1. **Download source data**: Get a PMTiles file from [Protomaps](https://protomaps.com/downloads/protomaps)
-2. **Convert to TDMAP format**:
-   ```bash
-   cd tools/maps
-   pip install -r requirements.txt
-   python pmtiles_to_tdmap.py input.pmtiles -o map.tdmap
-   ```
-3. **Copy to SD card**: Place `map.tdmap` in the root of your SD card
-4. **Open in ezOS**: Navigate to **Menu → Map Viewer**
-
-## Conversion Options
-
-### Basic Usage
-
-```bash
-python pmtiles_to_tdmap.py input.pmtiles -o output.tdmap
-```
-
-### Limit to Specific Region
-
-```bash
-python pmtiles_to_tdmap.py input.pmtiles \\
-    --bounds 4.0,52.0,5.5,52.5 \\
-    --zoom 10,14 \\
-    -o netherlands.tdmap
-```
-
-Options:
-- `--bounds WEST,SOUTH,EAST,NORTH`: Limit to bounding box (decimal degrees)
-- `--zoom MIN,MAX`: Zoom levels to include (default: all available)
-- `--resume`: Resume interrupted conversion
-
-### Large Regions
-
-For large areas, the conversion saves checkpoints every 500 tiles. If interrupted,
-simply run the same command again to resume.
-
-## TDMAP Format
-
-The TDMAP format is optimized for the ESP32's limited memory:
-
-- **8-color semantic palette**: Land, water, parks, buildings, roads, railways
-- **RLE compression**: Typically 5-20x smaller than raw pixels
-- **Binary search index**: Fast tile lookup without loading entire file
-- **Labels**: Place names with coordinates and zoom ranges
-
-## File Size Estimates
-
-| Region | Zoom Levels | Approximate Size |
-|--------|-------------|------------------|
-| City | 10-16 | 5-20 MB |
-| Country | 8-14 | 50-200 MB |
-| Continent | 6-12 | 200-500 MB |
-
-## Map Settings
-
-Configure the map viewer in **Settings → Map**:
-
-- **Theme**: Light or dark color scheme
-- **Pan Speed**: Trackball movement sensitivity
-
-## Troubleshooting
-
-### "No map file found"
-Ensure `map.tdmap` is in the root of the SD card and the card is properly inserted.
-
-### Slow loading
-Large map files may take a few seconds to index on first load. The index is cached
-for subsequent accesses.
-
-### Missing areas
-Check your `--bounds` parameters. The conversion only includes tiles that intersect
-the bounding box.
-
-## See Also
-
-- [tools/maps/README.md](https://github.com/ezmesh/ezos/blob/main/tools/maps/README.md) - Conversion tool documentation
-- [Settings Reference](../settings/) - Map viewer settings
-"""
 
 def main():
     script_dir = Path(__file__).parent
@@ -1485,12 +1292,26 @@ def main():
     # data/scripts/ui/screens/main_menu.lua with a flat shortcut-per-item
     # model; the new menu groups entries into category tabs.
     menu_file = project_root / 'lua' / 'screens' / 'menu.lua'
-    menu_categories: List[MenuCategory] = []
-    if menu_file.exists():
-        print(f"Parsing menu from {menu_file.relative_to(project_root)}...")
-        menu_categories = parse_menu_file(menu_file)
-        total_menu = sum(len(c.entries) for c in menu_categories)
-        print(f"  Found {total_menu} menu entries across {len(menu_categories)} tabs")
+    print(f"Parsing menu from {menu_file.relative_to(project_root)}...")
+    menu_categories = parse_menu_file(menu_file)
+    total_menu = sum(len(c.entries) for c in menu_categories)
+    print(f"  Found {total_menu} menu entries across {len(menu_categories)} tabs")
+    # An empty Menu reference was published for a whole release because the
+    # menu table was renamed and the parser found nothing. Stop the build
+    # instead of writing an empty page.
+    if not menu_categories or total_menu == 0:
+        print(f"error: no menu entries parsed from {menu_file.relative_to(project_root)}; "
+              "update parse_menu_file() to the table's current shape")
+        sys.exit(1)
+
+    # The reading order of the manual. Every hand-written page must be in
+    # it exactly once, or it would be missing from the sidebar and from the
+    # on-device Help list.
+    toc_errors = manual_toc.check(project_root)
+    if toc_errors:
+        for error in toc_errors:
+            print(f"error: manual TOC: {error}")
+        sys.exit(1)
 
     docs_dir.mkdir(parents=True, exist_ok=True)
     user_docs_dir.mkdir(parents=True, exist_ok=True)
@@ -1535,27 +1356,33 @@ def main():
     add("api/_messages/index.md",
         generate_bus_markdown(all_bus_messages, func_index, bus_index, modules),
         anchors=bus_anchors)
-    manual_index = generate_shell_guide_index(settings_categories, modules, menu_categories)
-    guide_links = ["## Device guides", "", "These guides also ship on your device for offline reading.", ""]
-    for guide in sorted((project_root / "lua/docs/manual").rglob("*.md")):
-        if guide.name == "index.md":
-            continue
-        heading = re.search(r"^# (.+)$", guide.read_text(encoding="ascii"), re.M)
-        title = heading.group(1) if heading else guide.stem.replace("-", " ").capitalize()
-        guide_links.append(f"- [{title}](./{guide.relative_to(project_root / 'lua/docs/manual').as_posix()})")
-    manual_index = manual_index.replace("## Quick Start", "\n".join(guide_links) + "\n\n## Quick Start")
-    add("manual/index.md", manual_index)
     add("manual/menu/index.md", generate_menu_reference(menu_categories), "lua/screens/menu.lua")
     add("manual/settings/index.md", generate_settings_reference(settings_categories),
         "lua/services/prefs_registry.lua", {c.title: c.key for c in settings_categories})
-    add("manual/maps/index.md", generate_maps_guide())
-    for source in sorted((project_root / "lua/docs/manual").rglob("*.md")):
-        relative = source.relative_to(project_root / "lua/docs/manual")
-        # Preserve the generated reference URLs; prose has its own .html URL.
-        target = "overview.md" if str(relative) == "index.md" else relative.as_posix()
-        add("manual/" + target, source.read_text(encoding="ascii"), str(source.relative_to(project_root)),
-            write=False)
-    for name in ("meshcore-protocol", "remote-control", "offline-maps"):
+    # Hand-written guides. Those under lua/docs/manual/ also ship in
+    # firmware; those under docs/manual-web/ are published on the site only.
+    manual_sources = manual_toc.sources(project_root)
+    titles = {"menu/index": "Menu reference", "settings/index": "Settings reference"}
+    for page, source in manual_sources.items():
+        text = source.read_text(encoding="ascii")
+        heading = re.search(r"^# (.+)$", text, re.M)
+        if not heading:
+            print(f"error: {source.relative_to(project_root)} has no '# Title' heading")
+            sys.exit(1)
+        titles[page] = heading.group(1)
+    toc_groups = manual_toc.load(project_root)
+    for page, source in manual_sources.items():
+        text = source.read_text(encoding="ascii")
+        if page == "index":
+            # The start page is the first row of the on-device Help list,
+            # where the list itself is the table of contents. On the web
+            # the same page gets the full list of pages appended.
+            text = text.rstrip("\n") + "\n\n## All pages\n"
+            for title, ids, _section in toc_groups:
+                text += f"\n### {title}\n\n"
+                text += "".join(f"- [{titles[i]}]({manual_page_link(i)})\n" for i in ids if i != "index")
+        add(f"manual/{page}.md", text, str(source.relative_to(project_root)), write=False)
+    for name in ("meshcore-protocol", "remote-control"):
         path = f"{name}.md"
         pages[path] = ((project_root / "docs" / path).read_text(), "docs/" + path, {})
     # These two directories are wholly generated. Remove pages whose source
@@ -1568,12 +1395,14 @@ def main():
     # The HTML site needs the third-party markdown package; the Markdown
     # reference for the SD card does not, so keep that path dependency-free.
     try:
-        from docs_site import build_site
+        from docs_site import build_site, web_url
     except ImportError:
         print("\nMarkdown reference written. Skipped the HTML site: "
               "install tools/requirements-docs.txt to build the HTML site.")
         return
-    build_site(project_root, pages)
+    manual_nav = [(title, [(web_url(f"manual/{i}.md"), titles[i]) for i in ids], section)
+                  for title, ids, section in toc_groups]
+    build_site(project_root, pages, manual_nav)
 
     print(f"\n✓ Documentation generated successfully!")
     print(f"  Development docs: {docs_dir}")

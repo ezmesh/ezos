@@ -30,9 +30,12 @@ After confirmation, the device reboots into the locked state. At
 every boot from now on you'll be asked for your passphrase before
 mesh starts.
 
-## **There is no recovery if you forget the passphrase.** Picking a
-phrase you can actually remember is more important than picking one
-that's hard to brute-force.
+## If you forget the passphrase
+
+There is no recovery. Without the passphrase the identity key cannot
+be decrypted, and the only way on is a new identity, which your
+contacts see as a new node. Pick a phrase you can remember before one
+that is hard to guess.
 
 ## Unlock at boot
 

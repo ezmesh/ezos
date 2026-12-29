@@ -15,7 +15,7 @@ const assert = require('node:assert/strict');
     await page.goto(base);
     await page.locator('.search:not([hidden])').waitFor();
     assert.equal(await page.locator('h1').innerText(), 'Take your world\noff-grid.');
-    assert.equal(await page.locator('.cards .card').count(), 6);
+    assert.equal(await page.locator('.cards .card').count(), 7);
     await page.keyboard.press('Tab');
     assert.equal(await page.locator(':focus').innerText(), 'Skip to content');
     await page.keyboard.press('Enter');

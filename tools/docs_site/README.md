@@ -7,16 +7,26 @@ to preview. The generated site under `docs/` is git-ignored: CI builds and
 deploys it from `main`. Do not edit the generated copies.
 
 The generator emits the landing page, manual, Lua API, message-bus reference,
-three technical-note pages, shared assets/search index, CNAME and .nojekyll.
+two technical-note pages, shared assets/search index, CNAME and .nojekyll.
 Generated Markdown remains available for copying to SD. Hand-written sources
 under `lua/docs/manual/` remain ASCII and keep their on-device structure.
 The header reports package.json's version and CHANGELOG.md's release date;
 there are no build timestamps, Git history dependencies or CDN assets.
 
 All web links resolve from the origin root. `/manual/settings/` and
-`/manual/maps/` retain the generated references; `/manual/settings.html` and
-`/manual/maps.html` provide the hand-written device guides. The sidebar links
-both. `docs/console/` is built separately and remains ignored by Git.
+`/manual/menu/` are the generated references; `/manual/settings.html` and the
+other `.html` pages are the hand-written guides. `docs/console/` is built
+separately and remains ignored by Git.
+
+The manual's sidebar groups and their order come from
+`lua/docs/manual/toc.json` (read through `tools/manual_toc.py`); the same file
+orders the Help list on the device. The build stops when a manual page is not
+in the TOC exactly once, or when the menu parser finds no entries in
+`lua/screens/menu.lua`. `/manual/` is `lua/docs/manual/index.md` plus a
+generated list of all pages. Web-only guides go in `docs/manual-web/`.
+`REDIRECTS` in `docs_site.py` lists the addresses of pages that were merged
+(`/offline-maps.html`, `/manual/maps/`, `/manual/overview.html`); each gets a
+stub that forwards to the new page.
 
 Lua-only references come from explicit comments in `lua/ezui`, `lua/services`,
 `lua/engine` and `lua/util`. See CLAUDE.md for `@function`, `@bus`, `@pref` and

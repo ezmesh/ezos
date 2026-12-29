@@ -38,6 +38,9 @@ LUA_SOURCE_DIR = "lua"
 # embedder for back-compat, but new doc content should live here.
 DOC_SOURCE_DIR = "lua/docs"
 
+# The one non-Markdown file embedded from DOC_SOURCE_DIR (see find_doc_files).
+MANUAL_TOC = "manual/toc.json"
+
 # Virtual path prefix for embedded scripts
 # C++ looks up scripts as "$boot.lua", require("ezui.core") → "$ezui/core.lua"
 VIRTUAL_PREFIX = "$"
@@ -400,7 +403,7 @@ def find_lua_scripts(project_root: Path) -> list:
 
 
 def find_doc_files(project_root: Path) -> list:
-    """Find all .md files under DOC_SOURCE_DIR.
+    """Find all .md files under DOC_SOURCE_DIR, plus the manual's TOC file.
 
     Returns (virtual_path, file_path) tuples. Virtual paths are rooted at
     DOC_VIRTUAL_PREFIX with the DOC_SOURCE_DIR prefix stripped, so
@@ -416,6 +419,12 @@ def find_doc_files(project_root: Path) -> list:
         relative_str = str(relative).replace("\\", "/")
         virtual_path = DOC_VIRTUAL_PREFIX + relative_str
         docs.append((virtual_path, md_file))
+    # The manual's reading order (group titles and page order). The Help
+    # screen reads it as "@manual/toc.json" to group and sort its list, so
+    # the device and the website follow the same table of contents.
+    toc = doc_dir / MANUAL_TOC
+    if toc.exists():
+        docs.append((DOC_VIRTUAL_PREFIX + MANUAL_TOC, toc))
 
     docs.sort(key=lambda x: x[0])
     return docs
