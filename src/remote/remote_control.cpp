@@ -704,6 +704,7 @@ void RemoteControl::handleFileWrite(const uint8_t* payload, uint16_t len) {
     }
 
     size_t written = f.write(fileData, dataLen);
+    fs_reserve::noteWrite(&LittleFS, written);
     f.close();
 
     char resp[32];
@@ -800,6 +801,7 @@ void RemoteControl::handleWriteAt(const uint8_t* payload, uint16_t len) {
 
     f.seek(offset);
     size_t written = f.write(fileData, dataLen);
+    fs_reserve::noteWrite(&LittleFS, written);
     f.close();
 
     char resp[32];
