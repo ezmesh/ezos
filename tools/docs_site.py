@@ -69,11 +69,11 @@ SIM_LINKS = {
     "manual/settings/display.md": ("settings", "Try Display settings in the simulator"),
     "manual/settings/radio.md": ("radio", "Try Radio settings in the simulator"),
     "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
+    "manual/simulator.md": ("desktop", "Open the browser simulator"),
+    "manual/radio-monitor.md": ("radio-monitor", "Try Radio monitor in the simulator"),
     "manual/clock.md": ("clock", "Try the Clock in the simulator"),
     "manual/paint.md": ("paint", "Try Paint in the simulator"),
     "manual/games.md": ("tetris", "Try Tetris in the simulator"),
-    "manual/radio-monitor.md": ("radio-monitor", "Try Radio monitor in the simulator"),
-    "manual/simulator.md": ("desktop", "Open the browser simulator"),
 }
 
 
@@ -85,11 +85,11 @@ REDIRECTS = {
     "manual/getting-started.html": "/manual/first-boot.html",
     "manual/maps/index.html": "/manual/offline-maps.html",
     "offline-maps.html": "/manual/offline-maps.html",
-    "manual/apps.html": "/manual/editor.html",
-    "manual/settings/apps.html": "/manual/install-apps.html",
+    "manual/settings/remote-control.html": "/manual/remote-control.html",
     "manual/settings/home-node.html": "/manual/home-node/overview.html",
     "manual/relay-filter.html": "/manual/spam-filter.html",
-    "manual/settings/remote-control.html": "/manual/remote-control.html",
+    "manual/apps.html": "/manual/editor.html",
+    "manual/settings/apps.html": "/manual/install-apps.html",
 }
 
 
