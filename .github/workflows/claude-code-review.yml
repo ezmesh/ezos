@@ -54,13 +54,21 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # Claude Code reserves the marketplace name "claude-code-plugins" for
+      # the official GitHub source, so a local checkout under that name is
+      # refused. Rename the pinned copy before handing it to the action.
+      - name: Rename pinned marketplace
+        run: |
+          sed -i 's/"name": *"claude-code-plugins"/"name": "ezos-review-plugins"/' .review-marketplace/.claude-plugin/marketplace.json
+          grep -q '"ezos-review-plugins"' .review-marketplace/.claude-plugin/marketplace.json
+
       - name: Run Claude Code Review
         id: claude-review
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           plugin_marketplaces: '${{ github.workspace }}/.review-marketplace'
-          plugins: 'code-review@claude-code-plugins'
+          plugins: 'code-review@ezos-review-plugins'
           # The --comment flag is mandatory in CI — the plugin's spec
           # treats its absence as "dry run, don't post". Without it the
           # full multi-agent review runs (~18 turns, ~$5) and the output
