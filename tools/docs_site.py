@@ -65,7 +65,8 @@ def navigation_group(url):
 # of the manual has no use for it.
 SIM_LINKS = {
     "manual/getting-started.md": ("desktop", "Try the Desktop in the simulator"),
-    "manual/settings.md": ("settings", "Try Settings in the simulator"),
+    "manual/settings/display.md": ("settings", "Try Display settings in the simulator"),
+    "manual/settings/radio.md": ("radio", "Try Radio settings in the simulator"),
     "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
 }
 

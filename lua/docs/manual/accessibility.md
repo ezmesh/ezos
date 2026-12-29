@@ -1,151 +1,86 @@
-# Accessibility and broken inputs
+# Accessibility
 
-Settings > Accessibility keeps the device usable when the trackball,
-the touchscreen or individual keys stop working, and adds a few
-options for low vision and for typing one key at a time.
+Menu > Settings > Accessibility keeps the device usable when the
+touchscreen or the trackball stops working, and has options for low
+vision and for pressing one key at a time. For dead or faulty keys
+see [Broken keys](settings/broken-keys.md).
 
-Open it in any of these ways:
+Shift+Alt+A opens this screen from any screen.
 
-- Shift+Alt+A from any screen. With sticky modifiers on, tap Shift,
-  then Alt, then A.
-- Settings > Accessibility in the app menu.
-- Search for "accessibility", "trackball" or "touch".
+If a broken input stops you from reaching the screen, set the same
+options before the first boot in the web flasher, under
+"Accessibility & input hardware". To undo a setting from a
+computer, see "Recover over USB" in
+[Broken keys](settings/broken-keys.md).
 
-The browser flasher can set every option below before the first
-boot, in its "Accessibility & input hardware" section. Use that when
-the broken input would stop you reaching this page on the device.
+## Ignore a broken touchscreen or trackball
 
-## Broken hardware
-
-- Ignore touchscreen: for a dead screen or one that registers touches
-  nobody made. Touches are dropped before any app sees them, and they
-  no longer wake the screen. Lists also drop the larger row height
-  they use for fingers.
+- Ignore touchscreen: for a dead screen, or one that registers
+  touches nobody made. Touches are dropped and no longer wake the
+  screen.
 - Ignore trackball: for a ball that is stuck, drifts or clicks by
-  itself. Both rolling and clicking are ignored, and the ball no
-  longer wakes the screen. The keyboard keeps working.
+  itself. Rolling and clicking are ignored and no longer wake the
+  screen. The keyboard keeps working.
 
-## Keyboard navigation
+## Move with letter keys
 
-When the trackball is unusable, letter keys can move focus instead.
-Pick a layout:
+When the trackball is unusable, letter keys can move the focus.
+Pick a layout under Keyboard navigation:
 
-| Layout | Up | Left | Down | Right | Next control | Previous control |
-|--------|----|------|------|-------|--------------|------------------|
-| WASD   | W  | A    | S    | D     | E            | Q                |
-| IJKL   | I  | J    | K    | L     | O            | U                |
+- W A S D: W up, A left, S down, D right, E next control, Q
+  previous control.
+- I J K L: I up, J left, K down, L right, O next control, U
+  previous control.
+- Auto, the default: W A S D while Ignore trackball is on, otherwise
+  off.
+- Off.
 
-"Auto", the default, uses WASD while Ignore trackball is on and is
-off otherwise. "Next" and "Previous" always move to the neighbouring
-control, even when a slider or grid would keep the arrow keys for
-itself.
+Next and previous always move to the neighbouring control, also
+where a slider or grid would keep the arrow keys for itself.
 
-The status bar shows `nav` while navigation keys are active. They
-only apply outside text entry:
+The status bar shows `nav` while letter keys move the focus. They
+type letters again where text is expected:
 
-- In a form, focus a text field and press Enter to type into it.
-  Press Enter again when you are done; letters then navigate again.
-- The text editor, code editor, terminal and prompt dialogs always
-  receive letters as text.
+- In a form, move to a text field and press Enter to type. Press
+  Enter again when you are done.
+- The editors, the terminal and text prompts always take letters
+  as text.
 
-With WASD active, Q moves to the previous control instead of
-quitting. Use Backspace to go back.
+With W A S D, Q no longer quits a screen. Use Back (the back-arrow
+key).
 
-## Sticky modifiers
+## Press one key at a time
 
-Tap Shift, Alt or Sym on its own and it applies to the next key you
-press, so Alt+M becomes Alt then M. Tap the same modifier again to
-cancel it. Holding a modifier still works. The status bar shows the
-latched modifier, for example `+A` for Alt.
+Turn on Sticky Shift / Alt / Sym. Tap a modifier and it applies to
+the next key, so Alt+M becomes Alt, then M. Tap the same modifier
+again to cancel. Holding a modifier still works. The status bar
+shows the waiting modifier, for example `+A` for Alt.
 
-## Remapping keys
+With this on, Shift+Alt+A is Shift, then Alt, then A.
 
-If a key is dead, make another key do its job. Type space-separated
-`key=target` pairs into "Remap keys" and press Enter to save. The
-target is a single character or one of these names:
+## See the screen better
 
-| Target | Effect                                   |
-|--------|------------------------------------------|
-| ENTER  | Enter                                    |
-| BACK   | Backspace (deletes in text, else back)   |
-| UP, DOWN, LEFT, RIGHT | Arrow / trackball direction |
-| NEXT, PREV | Next or previous control             |
-| SPACE  | Space                                    |
-| ALT, SHIFT, SYM | Latch that modifier for the next key |
-| PALETTE | Open the on-screen action palette       |
-| MENU   | Alt+M, the actions menu                  |
-
-Examples:
-
-- `$=ENTER` makes the `$` key act as Enter.
-- `0=BACK q=ALT` uses the mic key as Back and Q as a one-shot Alt.
-
-Remapping works on the physical key, before the keyboard layers are
-applied, so a dead Alt, Shift or Sym key can be replaced too: for
-example `z=SYM` makes Z latch the symbol layer for the next key. The
-status bar shows the latched modifier. A remapped key no longer types
-its own character. A letter on the
-left matches both lower and upper case. Pick keys you rarely type.
-
-## Faulty keys
-
-Turn on "Ignore faulty keys" if a key chatters or sticks. A key that
-registers more than 8 presses in one second is ignored for 30 seconds
-and a notification names it. A key held down for 10 seconds stops
-repeating. "Reset ignored keys" clears the list. The trackball is not
-filtered; use "Ignore trackball" for it.
-
-## Action palette
-
-If keys such as Enter or Backspace are dead, turn on "On-screen action
-palette" and open it with Shift+Alt+O (or map a working key to
-PALETTE). It lists Select, Back, Delete character, Next / Previous
-control, the four directions, Space, the actions menu (Alt+M), the
-notification action (Alt+Enter) and "Type a character...". Back and
-Delete are separate entries: while typing, "Done editing" leaves the
-text field without deleting anything. The character picker has four
-pages (abc, ABC, 123, symbols); move with the trackball or navigation
-keys, press Enter or tap a character to type it.
-
-## Visibility
-
-- Text size: Normal, Large or Extra large. Fonts, rows, bars and
-  buttons grow together on every screen, so long lists scroll sooner
-  and long names are cut with "..". Games, the map and the terminal
-  keep the Normal size so their fixed layouts stay intact. The same
-  choice is under Display > Text size and in the browser flasher.
-- High contrast: raises secondary text, borders, the accent colour
-  and status colours to at least 4.5:1 against the background. Your
-  accent choice is kept, but made lighter or darker where needed.
+- Text size: Normal, Large or Extra large. Fonts, rows and buttons
+  grow on every screen, so lists scroll sooner and long names are
+  cut short. Games, the map and the terminal keep the Normal size.
+- High contrast: makes secondary text, borders, the accent colour
+  and status colours stand out more from the background. Your accent
+  is kept, but made lighter or darker where needed.
+- Strong focus outline: draws a white frame (black in the light
+  theme) around the focused control, so focus does not depend on
+  colour.
 - Large readout of focused item: shows the label, value and main
   action of the focused control in large text at the bottom of the
   screen.
-- Strong focus outline: draws a white (black in light mode) frame
-  around the focused control, so focus does not rely on colour.
 
-## Timing
+## Keep popups on screen longer
 
-Notification popups normally stay 4 seconds, or 8 for important
-ones. Choose 10 or 30 seconds, or "Until dismissed" to keep them up
-until you press a key. Missed popups are always in the
-notifications list. The screensaver timeout lives under Display.
+A notification popup normally stays 4 seconds, or 8 for an
+important one. Under Timing choose 10 seconds, 30 seconds or Until
+dismissed. A popup you missed is always in the notifications list.
 
-## Recovery over USB
+## Screens that need touch or digit keys
 
-If a setting leaves the device unusable, connect it to a computer
-and clear the setting with the remote tool, for example:
-
-    python tools/remote/ez_remote.py /dev/ttyACM0 \
-        -e "ez.storage.remove_pref('touch_off')"
-
-Then reboot. Keys sent by the remote tool are never blocked by these
-settings.
-
-## Screens with extra controls
-
-Every action on these screens can be reached from the actions menu
-(Alt+M, or "Actions menu" in the palette), without the touchscreen,
-punctuation keys or digit keys:
-
-- Paint: tool, brush size, colour, zoom, fill, clear, paint at cursor.
-- Map: zoom in / out, labels, centre on my position.
+On Paint and the map, every action is also in the actions menu
+(Alt+M), so they work without the touchscreen and without digit or
+punctuation keys.
