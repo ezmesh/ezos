@@ -1,59 +1,63 @@
 # Sharing
 
-Chat bubbles can carry "share cards" that wrap small pieces of
-structured data: a contact's pubkey, a channel invite, a clock reading,
-or an event/meetup announcement. They all use a fragment-only
-`https://ezme.sh/#...` URL so a peer who doesn't run ezOS sees a normal
-clickable link, while ezOS receivers parse the fragment locally.
+From a conversation you can send a contact, a channel invite, the
+time, your location or an event. The other ezOS device shows it as a
+card with actions. Someone using another MeshCore app sees a link to
+ezme.sh instead.
 
-## Cards you can send
+## Send something
 
-Open Alt+M in a chat (DM or channel) to see the Attach options:
+1. Open the conversation and press Alt+M.
+2. Select one of the items below.
 
-- **Share a contact** -- pick one of your contacts. The receiver gets
-  an "Add to contacts" card. Plaintext, since pubkeys are public.
-- **Invite to a channel** -- pick one of your private channels
-  (joined by password or by key). The receiver gets a "Join channel" card. The invite is
-  encrypted and authenticated for that one recipient, so only they can
-  open it, and a changed or forged invite is refused. It expires after
-  7 days and works once: after you join, the same invite is refused,
-  even if you leave the channel later. Both devices need their clock
-  set (GPS, NTP or Settings). An invite from older ezOS shows "Invite
-  from older ezOS, ask for a new one".
-- **Share time** -- one tap. Receiver gets a "Sync clock" card with
-  the round-trip delay applied for accuracy.
-- **Attach event** -- fill in title, date (UTC), time (UTC), duration
-  in minutes, and optionally tick "Attach my GPS location". Receiver
-  gets an EVENT card with options to add a reminder or jump to the
-  spot on the map.
+A direct message (DM) conversation offers all five. A channel offers
+Share time, Share my location and Attach event...
 
-## Receiving an event
+- Share a contact...: pick one of your contacts. The receiver can add
+  it. The card holds the contact's name and public key, which are
+  public anyway.
+- Invite to a channel...: pick one of your channels other than
+  `#Public`. Only this one recipient can open the invite. It expires
+  after 7 days and works once.
+- Share time: sends your clock at once, for a device whose clock is
+  not set.
+- Share my location: sends your current GPS position. In a DM only
+  the recipient can read it. In a channel every member can.
+- Attach event...: fill in Title, Date, Time and Duration in minutes,
+  and optionally switch on "Attach my GPS location". Date and time are
+  in UTC. The title is limited to plain ASCII.
 
-When an event card arrives, tap (or focus + Enter) the bubble to open
-the actions menu:
+Share my location needs a GPS fix. If the GPS was asleep, the message
+"GPS is starting, try again when it has a fix" appears. Without a fix,
+a second try sends the home position you broadcast in adverts, if you
+set one.
 
-- **Add to reminders** -- the device will pop a notification 10
-  minutes before the start time and another one when it starts.
-  Reminders persist across reboots and survive flashing.
-- **Show on map** -- only shown when the sender attached coordinates.
-  Opens the default map archive centred on the event location.
+## Use what you received
 
-Past events are read-only; the card grays out and "Add to reminders"
-becomes "Event has started/ended".
+Select the message (press Enter on it, or tap it) to open its menu. A
+tap never acts on its own.
 
-## URL formats
+- Contact: "Add name to contacts", then confirm.
+- Channel invite: "Join channel 'name'", then confirm.
+- Time: "Sync clock to this time", then confirm. The menu first shows
+  how old the time is. A stale time is marked as inaccurate.
+- Location: Show on map, Navigate here or Copy coordinates. Show on
+  map needs an offline map that covers the place.
+- Event: Add to reminders gives a notification 10 minutes before the
+  start and another at the start. Reminders are kept across restarts.
+  Show on map appears when the sender attached a position.
 
-Receivers parse any of these out of bubble text:
+An event that has started shows "Event has started/ended" and cannot
+be added.
 
-```text
-https://ezme.sh/#add/v1?k=<64-hex pubkey>&n=<name>
-https://ezme.sh/#join/v2?t=<base64url token>
-https://ezme.sh/#time/v1?t=<unix>
-https://ezme.sh/#cal/v1?ts=<unix>&dur=<secs>&n=<title>[&lat=<e6>&lon=<e6>]
-```
+## When an invite does not open
 
-For `cal/v1`, durations are capped at 24 hours and timestamps must be
-within a year of "now"; out-of-range values are silently dropped on
-parse to keep stale or malformed cards from polluting the reminder
-queue. Titles are restricted to printable ASCII (the on-device bitmap
-fonts only cover that range).
+- "Invite already used": an invite works once. After you join, the
+  same invite is refused, also if you leave the channel later.
+- "(cannot open)": the invite was made for someone else, was changed
+  on the way, or has expired. Both devices need their clock set for
+  the 7-day limit to work.
+- "Invite from older ezOS, ask for a new one": the sender's ezOS uses
+  an invite format this version no longer accepts.
+
+In all three cases, ask the sender for a new invite.

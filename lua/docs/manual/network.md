@@ -1,42 +1,50 @@
 # Network
 
-Menu > Chat > Network lists the mesh nodes your device has heard that
-are not in your contacts, grouped as Repeaters, Room servers and Other
-clients. Within each group, the most recently heard node is first. The
-list updates by itself while it is open.
+Menu > Chat > Network lists the mesh nodes your device has heard, in
+three groups: Repeaters, Room servers and Other clients. The number
+after each heading counts its nodes. Within a group, the most recently
+heard node is first. The list updates while it is open.
 
-Each row shows the start of the node's key, its name, how long ago it
-was heard, and the signal strength of its last packet (or "direct" /
-the number of hops when there is no signal reading). The squares and
-the word on the right show the distance in hops.
+Other clients leaves out your own node and the nodes you saved as
+contacts. Find those in [Contacts](contacts.md).
 
-Nodes you saved as contacts and your own node are not listed; find
-those in Contacts.
+## What a row shows
+
+- The first three characters of the node ID, and the name.
+- How long ago the node's advert was heard: 33s, 33m, 3h or 1d.
+- The signal of that advert in dBm. More negative is weaker. A node
+  remembered from before a restart has no signal reading until it is
+  heard again.
+- On the right, the distance in hops: "direct", "1 hop", "2 hops".
+  Each accent square is one repeater between you and the node, up to
+  three.
 
 ## Keys
 
-| Key       | Action                                         |
-|-----------|------------------------------------------------|
-| Enter     | Open the node's details                        |
-| P         | Send your advert now                           |
-| Backspace | Back                                           |
+| Key   | Action                  |
+|-------|-------------------------|
+| Enter | Open the node's details |
+| P     | Send your advert now    |
+| Back  | Leave Network           |
 
-P (or Alt+M, Send advert now) announces your node to the mesh at once,
-so nearby nodes answer and the list fills sooner. An advert travels
-through every repeater in range, so P sends at most one advert every
-15 seconds.
+P, or Alt+M > Send advert now, announces your node at once, so nearby
+nodes learn about you and the list fills sooner. An advert travels
+through every repeater in range, so P sends at most one every 15
+seconds.
 
 ## Node details
 
-The details screen shows the role (Chat client, Repeater or Room
-server), the start of the public key, when it was last seen, the
-distance in hops, the signal (dBm and SNR) and the advertised location
-if there is one. Below that:
+Select a node to see its role (Chat client, Repeater or Room server),
+the start of its public key, when it was last seen, the distance in
+hops, the signal in dBm with the SNR, and the position from its advert
+if it sent one. Below that:
 
-- Chat client: Add as contact saves the node to Contacts. It shows
+- Chat client: Add as contact saves the node to Contacts. It reads
   "Already in contacts" if you saved it before.
 - Room server: Join channel... opens the join form with the server's
-  name filled in. Ask the operator for the password.
-- Repeater: information only.
+  name filled in. Ask the operator for the password. See
+  [Channels](channels.md).
+- Repeater: information only. You do not connect to a repeater.
 
-See also: Mesh basics, Contacts.
+[How the mesh works](mesh-basics.md) explains adverts, hops and
+repeaters.
