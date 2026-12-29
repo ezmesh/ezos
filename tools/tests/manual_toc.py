@@ -51,6 +51,13 @@ for path in sorted((ROOT / manual_toc.MANUAL_DIR).rglob("*.md")):
     for number, line in enumerate(path.read_bytes().split(b"\n"), 1):
         bad = [b for b in line if not 0x20 <= b <= 0x7E]
         assert not bad, f"{path.relative_to(ROOT)}:{number}: byte 0x{bad[0]:02x} is not printable ASCII"
+    # The device shows about 13 lines of 45 characters, so a long page is
+    # many screens of scrolling with no way to jump. Longer material belongs
+    # in docs/manual-web/. H3 draws at the size of H2, so it adds no level.
+    lines = path.read_text().split("\n")
+    assert len(lines) <= 125, f"{path.relative_to(ROOT)}: {len(lines)} lines; embedded pages stay under 125"
+    assert not any(line.startswith("### ") for line in lines), (
+        f"{path.relative_to(ROOT)}: use H2 only; H3 looks the same as H2 on the device")
 
 # Links between manual pages. The on-device reader underlines a link but
 # cannot follow it, so the label has to be the exact title the reader will

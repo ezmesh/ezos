@@ -2340,6 +2340,8 @@ Source-of-truth split:
   lock", "battery tier"; menu paths as `Menu > Settings > Radio`.
   Developer detail (wire formats, Lua APIs, host commands) goes in
   `docs/manual-web/`, not in the embedded user pages.
+  `tools/tests/manual_toc.py` enforces the TOC, ASCII, the link
+  labels, H2-only headings and a 125-line limit for embedded pages.
 - `docs/manual/` and `docs/api/` -- auto-generated, git-ignored. The
   Markdown there is meant to be copied to SD for on-device reference
   reading; it holds only generated references, not the embedded guides.
