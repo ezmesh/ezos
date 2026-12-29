@@ -4,7 +4,7 @@
 // uses this to render the on-device user manual without touching LittleFS or
 // the SD card.
 //
-// Doc paths use a leading "@" sentinel (e.g. "@manual/getting-started.md") so
+// Doc paths use a leading "@" sentinel (e.g. "@manual/first-boot.md") so
 // they cannot be confused with embedded Lua scripts (which use "$") or
 // LittleFS / SD paths (which use "/fs/" / "/sd/").
 
@@ -52,10 +52,10 @@ LUA_FUNCTION(l_docs_list) {
 // @description
 //   Returns the raw markdown bytes for `path` (an "@..."-prefixed string
 //   from ez.docs.list), or nil if no such doc is embedded.
-// @param path Virtual doc path (e.g. "@manual/getting-started.md").
+// @param path Virtual doc path (e.g. "@manual/first-boot.md").
 // @return Markdown source as a string, or nil when not found.
 // @example
-//   local md = ez.docs.read("@manual/getting-started.md")
+//   local md = ez.docs.read("@manual/first-boot.md")
 //   if md then print(md) end
 // @end
 LUA_FUNCTION(l_docs_read) {

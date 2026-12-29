@@ -11,14 +11,16 @@ simulator that runs in a browser are at
 
 ## Where to start
 
-- A new device: read [Getting started](getting-started.md), then
-  [Key bindings](key-bindings.md).
-- To send a message: [Messages](messages.md) and
-  [Contacts](contacts.md). [Mesh basics](mesh-basics.md) explains
-  how far a message travels and who can read it.
+- New to ezOS: [What is ezOS](what-is-ezos.md), then
+  [First boot](first-boot.md) and
+  [Find your way around](basics.md).
+- To send a message: [Your first message](first-message.md) walks
+  through it. [Messages](messages.md) and [Contacts](contacts.md)
+  have the details.
 - To use the map: [Get maps onto the SD card](offline-maps.md), then
   [Maps](maps.md).
 - To change how the device behaves: [Settings](settings.md).
+- When something does not work: [Diagnostics](diagnostics.md).
 - To write your own screen or app:
   [Building an ezui screen](ezui.md).
 

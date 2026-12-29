@@ -76,7 +76,7 @@ const assert = require('node:assert/strict');
     }
     const noJS = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
     const fallback = await noJS.newPage();
-    await fallback.goto(base + '/manual/getting-started.html');
+    await fallback.goto(base + '/manual/first-boot.html');
     assert.equal(await fallback.locator('#side-body').isVisible(), true);
     assert.ok(await fallback.locator('nav [aria-current="page"]').isVisible());
     for (const scheme of ['dark', 'light']) {
