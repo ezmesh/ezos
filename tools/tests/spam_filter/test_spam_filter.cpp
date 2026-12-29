@@ -243,9 +243,9 @@ static void testBlob() {
 static bool rm(const char* r, const char* n) { return spam::nameRuleMatches(r, strlen(r), n, strlen(n)); }
 
 static void testNameRules() {
-    CHECK(rm("VluggeJapie#", "VluggeJapie984"));
-    CHECK(rm("VluggeJapie#", "vluggejapie9  "));
-    CHECK(rm("DeBaron#", "DeBaron238 "));
+    CHECK(rm("ExampleSpam#", "ExampleSpam984"));
+    CHECK(rm("ExampleSpam#", "examplespam9  "));
+    CHECK(rm("SpamBot#", "SpamBot238 "));
     CHECK(rm("Robin#", " Robin629\t"));
     CHECK(!rm("Robin#", "Robin"));
     CHECK(!rm("Robin#", "Robinson1"));
@@ -265,7 +265,7 @@ static void testNameRules() {
     spam::NameRules r;
     CHECK(r.add("Robin#", 6) && r.add("ROBIN#", 6) && r.count() == 1);
     CHECK(strcmp(r.at(0), "ROBIN#") == 0);
-    CHECK(r.add("Adriaan#", 8) && r.match("Adriaan75", 9) == 1 && r.match("Adriaan", 7) == -1);
+    CHECK(r.add("Example#", 8) && r.match("Example75", 9) == 1 && r.match("Example", 7) == -1);
     for (int i = 0; r.count() < spam::kMaxNames; i++) {
         char b[8];
         snprintf(b, sizeof(b), "n%d", i);
@@ -276,8 +276,8 @@ static void testNameRules() {
     CHECK(!r.remove("robin#", 6));
     const char* nm;
     size_t nl;
-    const uint8_t plain[] = "\1\2\3\4\0DeBaron238 : hi\0\0\0";
-    CHECK(spam::channelSender(plain, sizeof(plain) - 1, nm, nl) && nl == 11 && memcmp(nm, "DeBaron238 ", 11) == 0);
+    const uint8_t plain[] = "\1\2\3\4\0SpamBot238 : hi\0\0\0";
+    CHECK(spam::channelSender(plain, sizeof(plain) - 1, nm, nl) && nl == 11 && memcmp(nm, "SpamBot238 ", 11) == 0);
     const uint8_t nocolon[] = "\1\2\3\4\0just text\0";
     CHECK(!spam::channelSender(nocolon, sizeof(nocolon) - 1, nm, nl));
     CHECK(!spam::channelSender(plain, 5, nm, nl));
@@ -329,7 +329,7 @@ static void testNameVerdict() {
 
 static void testBlobNames() {
     spam::Filter f;
-    CHECK(f.names().add("VluggeJapie#", 12) && f.names().add("Exact Name", 10));
+    CHECK(f.names().add("ExampleSpam#", 12) && f.names().add("Exact Name", 10));
     uint8_t buf[spam::Filter::kMaxBlob];
     size_t n = f.serialize(buf, sizeof(buf));
     CHECK(n == 12 + 1 + 13 + 11 + 1 && buf[2] == 2);
