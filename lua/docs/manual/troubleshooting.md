@@ -83,8 +83,8 @@ and clear the setting with the remote tool, for example:
 python tools/remote/ez_remote.py /dev/ttyACM0 -e "ez.storage.remove_pref('touch_off')"
 ```
 
-Then restart. See "Recovery over USB" in
-[Accessibility and broken inputs](accessibility.md).
+Then restart. See "Recover over USB" in
+[Broken keys](settings/broken-keys.md).
 
 ## Home node
 

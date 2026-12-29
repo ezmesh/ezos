@@ -104,7 +104,8 @@ turning one on turns the other off:
 ## Other rows on this screen
 
 - Power off... and Auto power off: see [Power off](power-off.md).
-- Repeater: lets this device repeat packets for others, see the
-  Charging repeater page.
+- Repeater: lets this device repeat packets for others, see
+  [Repeater](../repeater.md).
 - Battery log...: records the battery level every minute on the SD
-  card, for comparing firmware builds.
+  card, for comparing firmware builds. The guide is on the website:
+  ezme.sh/manual/battery-log.html

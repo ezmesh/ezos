@@ -104,4 +104,4 @@ from you, so the timestamp always goes up, also after a restart.
 ## Spam filter
 
 Spam filter... opens the rules for unwanted channel senders and for
-what this device repeats. See the Spam filter page.
+what this device repeats. See [Spam filter](../spam-filter.md).

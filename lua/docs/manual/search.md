@@ -35,8 +35,8 @@ message.
 
 ## Leave
 
-Backspace deletes one character. With the field empty, Back (the
-back-arrow key) leaves Search.
+Back (the back-arrow key) deletes one character. With the field
+empty it leaves Search.
 
 ## Limits
 

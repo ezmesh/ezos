@@ -11,11 +11,13 @@ The rows are grouped under four labels.
 CONNECTIONS:
 
 - [Wi-Fi](settings/wifi.md)
-- Bluetooth: the link to the MeshCore phone app.
+- [Bluetooth](settings/bluetooth.md): the link to the MeshCore phone
+  app.
 - [Radio](settings/radio.md)
 - [GPS](settings/gps.md)
-- Home node: pair with a home node and collect its mailbox.
+- Home node: see [What a home node does](home-node/overview.md).
 - Remote control: control the device from a computer over Wi-Fi.
+  The guide is on the website: ezme.sh/manual/remote-control.html
 
 DEVICE:
 
@@ -25,7 +27,7 @@ DEVICE:
 - [Notification settings](settings/notifications.md)
 - [Power](settings/power.md)
 - [Accessibility](accessibility.md)
-- Map settings: which pins the map shows.
+- [Map settings](settings/map.md): which pins the map shows.
 - [Storage](settings/storage.md)
 
 PRIVACY AND SECURITY:
@@ -36,7 +38,7 @@ PRIVACY AND SECURITY:
 
 SYSTEM:
 
-- Apps: installed app packages.
+- Apps: see [Install apps](install-apps.md).
 - Firmware and Rollback firmware:
   [Update firmware](settings/firmware.md)
 - Developer mode: select the row to switch it on or off. On adds two
@@ -64,7 +66,7 @@ panel with the switches you change most:
   stays as you set it.
 - GPS: Off, On demand or Always on.
 - UI sounds.
-- The battery level and the current power tier (read only).
+- The battery level and the current battery tier (read only).
 - Lock now. Shown only when a screen lock is set.
 
 Alt+M in the panel lists the full settings screen behind each row.

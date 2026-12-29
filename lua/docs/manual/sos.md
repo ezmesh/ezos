@@ -38,9 +38,8 @@ fix is not your current position, so the receiver should check the
 age.
 
 While SOS is on, the GPS stays available even when you turned GPS
-off in Settings or the device is in Survival power mode. Your GPS
-setting is
-not changed.
+off in Settings or the battery is in the Survival tier (see
+[Power](settings/power.md)). Your GPS setting is not changed.
 
 ## When you receive an SOS
 

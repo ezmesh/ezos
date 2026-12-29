@@ -37,7 +37,7 @@ The dropdown under Release channel picks which builds you follow.
 Check in background is on by default. The device looks for a newer
 build about a minute after boot and then every 4 hours, when Wi-Fi
 is connected or was switched off by the idle timer. It downloads a
-few kilobytes and installs nothing. In the Frugal power tier it
+few kilobytes and installs nothing. In the Frugal battery tier it
 checks every 8 hours, in Survival not at all.
 
 When a newer build exists, the Desktop shows an Update card. Press U

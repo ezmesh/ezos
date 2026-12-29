@@ -19,7 +19,7 @@ Letters always type text, so every command uses Alt.
 |-----------|--------------------------------------|
 | Arrows    | Move the cursor (the trackball too)  |
 | Enter     | New line                             |
-| Backspace | Delete the character on the left     |
+| Back      | Delete the character on the left     |
 | Alt+S     | Save                                 |
 | Alt+O     | Open another file                    |
 | Alt+N     | New empty file                       |
@@ -33,7 +33,7 @@ Alt+S asks for the path, filled in with the current one, and creates
 a missing folder. The line at the bottom then says "Saved" or "Save
 failed".
 
-Alt+Q asks before it throws away unsaved changes. So does Backspace
+Alt+Q asks before it throws away unsaved changes. So does Back
 at the very start of the file, which also leaves the Editor. Alt+O
 and Alt+N do not ask: save first.
 

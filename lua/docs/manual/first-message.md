@@ -66,4 +66,4 @@ Next:
 
 - [Messages](messages.md) for channels and everything a conversation
   can do.
-- [Mesh basics](mesh-basics.md) for how far a message travels.
+- [How the mesh works](mesh-basics.md) for how far a message travels.

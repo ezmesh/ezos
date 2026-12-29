@@ -28,7 +28,7 @@ from GPS or from the internet.
 - Internet time opens a screen for time over Wi-Fi. Use NTP is on by
   default. Pick a time server (pool.ntp.org by default, Google,
   Cloudflare, NIST, Microsoft or your own host name), and Sync now
-  to ask at once. Internet time stops in the Survival power tier.
+  to ask at once. Internet time stops in the Survival battery tier.
 
 Until the clock is set, message times are wrong and quiet hours do
 not apply.

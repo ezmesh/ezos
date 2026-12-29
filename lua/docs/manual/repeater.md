@@ -39,7 +39,7 @@ battery voltage: high and not falling. Three things follow:
 - A full battery that was unplugged a moment ago can still look like
   charging for a while.
 
-The battery icon and the power tiers use the same estimate.
+The battery icon and the battery tiers use the same estimate.
 
 ## Limit what you pass on
 
