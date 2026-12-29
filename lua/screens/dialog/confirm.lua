@@ -87,6 +87,14 @@ function M:handle_key(key)
         if self._state.on_cancel then self._state.on_cancel() end
         return "pop"
     end
+    -- The two buttons sit side by side and the hint bar promises
+    -- left/right to switch; the focus chain only moves on UP/DOWN.
+    if key.special == "LEFT" or key.special == "RIGHT" then
+        local focus = require("ezui.focus")
+        if key.special == "LEFT" then focus.prev() else focus.next() end
+        require("ezui.screen").invalidate()
+        return "handled"
+    end
     return nil
 end
 

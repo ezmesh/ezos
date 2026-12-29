@@ -1,5 +1,6 @@
 -- Host test (issue #481): text and list_item widgets draw printable ASCII
 -- only, whatever string a screen hands them (peer names, map labels).
+-- Wrapped text keeps its line breaks instead of drawing "?" for them.
 -- Run: lua tools/tests/widget_ascii.lua
 package.path = 'lua/?.lua;' .. package.path
 
@@ -63,6 +64,26 @@ local row = { type = 'list_item', title = 'N\xC3\xB8de\x01', subtitle = '\xE2\x8
 node.handler('list_item').measure(row, 300, 100)
 check(row.title == 'N?de?', 'list_item title sanitised, got ' .. row.title)
 check(row.subtitle == '"hi"', 'list_item subtitle maps curly quotes, got ' .. row.subtitle)
+
+-- Wrapped text: newlines split lines (the package install confirm
+-- builds its message from lines joined with "\n"); the rest of each
+-- line is still sanitised.
+local text_stub = package.loaded['ezui.text']
+package.loaded['ezui.text'] = nil
+local real_text = real_require('ezui.text')
+package.loaded['ezui.text'] = text_stub
+ez = setmetatable({ log = function() end,
+    display = { text_width = function(s) return #s * 6 end } },
+    { __index = function() return any end })
+text_stub.wrap = real_text.wrap
+local w = { type = 'text', wrap = true, value = 'Name 1.0\nSize: 4 KB\nCaf\xC3\xA9' }
+local _, h = text.measure(w, 300, 100)
+drawn = {}
+text.draw(w, d, 0, 0, 300, h)
+check(#drawn == 3, 'wrapped text draws one line per newline, got ' .. #drawn)
+check(drawn[1] == 'Name 1.0' and drawn[2] == 'Size: 4 KB' and drawn[3] == 'Caf?',
+    'wrapped lines keep content, got ' .. table.concat(drawn, '|'))
+check(h == 36, 'height covers three lines, got ' .. tostring(h))
 
 if fails > 0 then print(fails .. ' failure(s)'); os.exit(1) end
 print('all passed')

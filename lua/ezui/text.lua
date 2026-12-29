@@ -16,7 +16,7 @@ function text.wrap(str, max_width)
     if not str or str == "" then return { "" } end
 
     local tw = ez.display.text_width
-    if tw(str) <= max_width then return { str } end
+    if not str:find("\n", 1, true) and tw(str) <= max_width then return { str } end
 
     local lines = {}
     -- Split on existing newlines first

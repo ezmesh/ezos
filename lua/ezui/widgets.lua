@@ -70,7 +70,16 @@ local function safe_value(n)
     local v = n.value
     if v ~= n._raw then
         n._raw = v
-        n._safe = v and charset.ascii(v) or ""
+        if v and n.wrap then
+            -- Wrapped text keeps its line breaks: text.wrap() splits on
+            -- "\n", so only the pieces between them are sanitised.
+            -- Otherwise ascii() would draw each newline as "?".
+            n._safe = (tostring(v):gsub("[^\n]+", function(seg)
+                return (charset.ascii(seg))
+            end))
+        else
+            n._safe = v and charset.ascii(v) or ""
+        end
     end
     return n._safe or ""
 end
