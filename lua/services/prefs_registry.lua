@@ -183,14 +183,14 @@ local ENTRIES = {
       description = "Notification sounds (DM, mention, channel message)" },
 
     -- ---- GPS --------------------------------------------------------
-    { key = "gps_enabled",   type = "int8",   default = 0, min = 0, max = 1,
-      description = "GPS receiver power" },
+    { key = "gps_enabled",   type = "int8",   default = 1, min = 0, max = 1,
+      description = "GPS master switch (receiver used at all)" },
     { key = "gps_mode",      type = "string", default = "demand",
       options = { "demand", "always" },
       description = "GPS power while enabled: on demand or always on" },
-    { key = "gps_sync_mode", type = "string", default = "auto",
-      options = { "auto", "manual", "off" },
-      description = "How the system clock syncs from GPS" },
+    { key = "gps_sync_mode", type = "string", default = "boot",
+      options = { "never", "boot", "hourly" },
+      description = "When the system clock syncs from GPS: never, at boot, hourly" },
 
     -- ---- NTP --------------------------------------------------------
     { key = "ntp_on",        type = "int8",   default = 1, min = 0, max = 1,
