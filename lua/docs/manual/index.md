@@ -1,23 +1,34 @@
-# ezOS Manual
+# ezOS manual
 
-Welcome to ezOS, the operating system for the LilyGo T-Deck Plus.
+ezOS is an operating system for the LilyGo T-Deck Plus. It sends
+messages over a LoRa mesh (MeshCore), shows offline maps, and runs
+apps written in Lua.
 
-This is the on-device manual. Pages here ship in firmware so they
-work even with no SD card and no network.
+This manual is stored in the firmware, so you can read it without an
+SD card or a network. The same pages, the Lua API reference and a
+simulator that runs in a browser are at
+[ezme.sh](https://ezme.sh/).
 
-## Finding a page
+## Where to start
 
-Every page of this manual is a row in the Help app's main list, under
-"Manual (firmware)", in reading order: Getting started, Key bindings,
-Messages, Contacts, Mesh basics, Maps, Sharing, Settings, Accessibility,
-then the apps and tools (Files, Paint, Calculator, Clock, Weather,
-Reader, Notifications, Network, Navigate to a point, Live location,
-SOS, Contact QR, Meshtastic, Relay filter, Repeater, Diagnostics,
-Radio monitor and more). Press Back
-(the back-arrow key) to return to that list, then pick a row with Enter.
+- A new device: read [Getting started](getting-started.md), then
+  [Key bindings](key-bindings.md).
+- To send a message: [Messages](messages.md) and
+  [Contacts](contacts.md). [Mesh basics](mesh-basics.md) explains
+  how far a message travels and who can read it.
+- To use the map: [Get maps onto the SD card](offline-maps.md), then
+  [Maps](maps.md).
+- To change how the device behaves: [Settings](settings.md).
+- To write your own screen or app:
+  [Building an ezui screen](ezui.md).
 
-## More documentation
+To install or update ezOS from a computer, open
+[ezme.sh/console](https://ezme.sh/console/) in Chrome or Edge and
+connect the T-Deck with a USB cable.
 
-The full Lua API reference is too large to ship in firmware. Generate
-it on a host with `python tools/generate_lua_docs.py` and copy the
-output to `/sd/docs/api/` if you want it on the device.
+## Reading on the device
+
+The Help list shows every page, grouped in reading order. Press Enter
+to open a page and Back (the back-arrow key) to return to the list.
+An underlined name in a page is the title of another page in the
+list. The reader does not open it for you.

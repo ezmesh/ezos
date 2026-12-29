@@ -183,7 +183,7 @@ function Loader:build(state)
         )
         items[#items + 1] = ui.padding({ 8, 12, 12, 12 },
             ui.text_widget(
-                "Generate one with tools/maps/pmtiles_to_tdmap.py and copy it to "
+                "Build one with tools/maps/make_map.py and copy it to "
                 .. MAPS_DIR .. ".",
                 { wrap = true, color = "TEXT_MUTED", font = "ark12" })
         )

@@ -54,7 +54,7 @@ def navigation_group(url):
     for prefix in ('/manual/', '/api/'):
         if url.startswith(prefix):
             return prefix
-    if url in ('/meshcore-protocol.html', '/remote-control.html', '/offline-maps.html'):
+    if url in ('/meshcore-protocol.html', '/remote-control.html'):
         return 'notes'
     return None
 
@@ -70,7 +70,38 @@ SIM_LINKS = {
 }
 
 
-def build_site(root, pages):
+# URLs of pages that were merged into another page. Each gets a stub that
+# forwards to the new address, so links from older releases, forum posts
+# and search engines keep working.
+REDIRECTS = {
+    "manual/overview.html": "/manual/",
+    "manual/maps/index.html": "/manual/offline-maps.html",
+    "offline-maps.html": "/manual/offline-maps.html",
+}
+
+
+def nav_group(label, entries, url, toc):
+    """One collapsible sidebar group; open when it holds the current page."""
+    active = any(u == url for u, _ in entries)
+    out = f'<details class="nav-group"{" open" if active else ""}><summary>{html.escape(label)}</summary><ul>'
+    for u, name in entries:
+        current = u == url
+        out += f'<li><a href="{u}"' + (' aria-current="page"' if current else '') + f'>{html.escape(name)}</a>'
+        if current and toc:
+            out += '<details class="page-toc" open><summary>On this page</summary><ul class="toc">'
+            out += ''.join(f'<li class="level-{level}"><a href="#{ident}">{html.escape(text)}</a></li>' for ident, text, level in toc)
+            out += '</ul></details>'
+        out += '</li>'
+    return out + '</ul></details>'
+
+
+def build_site(root, pages, manual_nav):
+    """Render `pages` to docs/.
+
+    manual_nav is the manual's table of contents from
+    lua/docs/manual/toc.json: [(group title, [(url, page title), ...],
+    sidebar section), ...] in reading order.
+    """
     docs = root / "docs"
     assets = docs / "assets"
     assets.mkdir(exist_ok=True)
@@ -145,25 +176,34 @@ def build_site(root, pages):
     search = []
     for url, (title, body, toc, source) in rendered.items():
         nav = '<a class="nav-home" href="/"' + (' aria-current="page"' if url == '/index.html' else '') + '>Overview</a>'
-        for prefix, label in (("/manual/", "Manual"), ("/api/", "C++ bindings"),
-                              ("/api/ezui/", "Lua UI framework"),
-                              ("/api/services/", "Lua services"),
-                              ("/api/engine/", "Lua engines"),
-                              ("/api/util/", "Lua utilities"), ("notes", "Technical notes")):
-            entries = [(u, data[0]) for u, data in rendered.items()
-                       if navigation_group(u) == prefix]
-            active = any(u == url for u, _ in entries)
-            nav += f'<details class="nav-group"{" open" if active else ""}><summary>{label}</summary><ul>'
-            entries.sort(key=lambda e: (not e[0].endswith('/index.html') or e[0].count('/') > 2, e[1].lower()))
-            for u, name in entries:
-                current = u == url
-                nav += f'<li><a href="{u}"' + (' aria-current="page"' if current else '') + f'>{html.escape(name)}</a>'
-                if current and toc:
-                    nav += '<details class="page-toc" open><summary>On this page</summary><ul class="toc">'
-                    nav += ''.join(f'<li class="level-{level}"><a href="#{ident}">{html.escape(text)}</a></li>' for ident, text, level in toc)
-                    nav += '</ul></details>'
-                nav += '</li>'
-            nav += '</ul></details>'
+        # Manual groups come from the TOC file in reading order. The API
+        # groups have no hand-written order and stay sorted by title.
+        listed = {u for _, entries, _ in manual_nav for u, _ in entries}
+        missing = [u for u in rendered if navigation_group(u) == '/manual/' and u not in listed]
+        if missing:
+            raise ValueError(f"manual pages missing from the TOC: {missing}")
+        sections = []
+        for label, entries, section in manual_nav:
+            if section not in sections:
+                sections.append(section)
+        if "Developers" not in sections:
+            sections.append("Developers")
+        for section in sections:
+            nav += f'<p class="nav-section">{html.escape(section)}</p>'
+            for label, entries, group_section in manual_nav:
+                if group_section == section:
+                    nav += nav_group(label, entries, url, toc)
+            if section != "Developers":
+                continue
+            for prefix, label in (("/api/", "ez.* API (firmware)"),
+                                  ("/api/ezui/", "Lua UI framework"),
+                                  ("/api/services/", "Lua services"),
+                                  ("/api/engine/", "Lua engines"),
+                                  ("/api/util/", "Lua utilities"), ("notes", "Technical notes")):
+                entries = [(u, data[0]) for u, data in rendered.items()
+                           if navigation_group(u) == prefix]
+                entries.sort(key=lambda e: (not e[0].endswith('/index.html') or e[0].count('/') > 2, e[1].lower()))
+                nav += nav_group(label, entries, url, toc)
         nav += '<a class="nav-home" href="/console/">Web console / flasher ↗</a>'
         nav += '<a class="nav-home" href="/sim/">Simulator ↗</a>'
         description = re.sub(r'\s+', ' ', plain(body)).strip()[:180]
@@ -172,4 +212,12 @@ def build_site(root, pages):
                                      source=REPO + source, content=body)
         (docs / url.lstrip('/')).write_text(output, encoding='utf-8')
         search.append(dict(title=title, url=url, text=re.sub(r'\s+', ' ', plain(body))))
+    for old, target in REDIRECTS.items():
+        stub = docs / old
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text('<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+                        f'<meta http-equiv="refresh" content="0; url={target}">'
+                        f'<link rel="canonical" href="{target}"><title>Page moved</title></head>'
+                        f'<body><p>This page moved to <a href="{target}">{target}</a>.</p></body></html>\n',
+                        encoding='utf-8')
     (assets / 'search.json').write_text(json.dumps(search, ensure_ascii=False, separators=(',', ':')) + '\n')

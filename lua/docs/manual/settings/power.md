@@ -38,8 +38,8 @@ hysteresis so the device doesn't flap at the boundary:
 | Battery | Tier      | What changes                                                                          |
 |---------|-----------|---------------------------------------------------------------------------------------|
 | > 30 %  | Normal    | Default. Everything runs at full cadence.                                             |
-| 10 - 30 % | Frugal  | ADVERT period doubled. GPS clock sync paused. NTP cadence stretched.                  |
-| < 10 %  | Survival  | ADVERT period quartered. GPS sync and NTP stopped. Non-DM custom packets suppressed. Display brightness clamped to <= 30 %. TX power dropped one notch. |
+| 10 - 30 % | Frugal  | Automatic adverts half as often (interval x2). GPS clock sync paused.                 |
+| < 10 %  | Survival  | Automatic adverts a quarter as often (interval x4). GPS clock sync and NTP stopped. Non-DM custom packets suppressed. Display brightness clamped to <= 30 %. TX power dropped one notch. |
 
 Hysteresis: Frugal leaves at >= 35 %, Survival leaves at >= 15 %.
 Charging is treated as full battery -- the device snaps out of any

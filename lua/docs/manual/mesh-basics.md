@@ -94,9 +94,9 @@ gap of more than 10 minutes or a new day. Received times come from the
 sender's clock. When your clock is not set, no times are shown.
 
 In a private conversation the sender's name is not repeated (the top
-bar shows it). Under each of your messages a word shows its state:
-sending, sent, delivered, read, no ack, or not delivered (in red). In
-a channel the sender's name appears on the first message of each run.
+bar shows it). Under each of your messages a word shows its delivery
+state; [Messages](messages.md) lists the words. In a channel the
+sender's name appears on the first message of each run.
 
 Enter on a message opens its actions (react, retry, delete, and for
 shared contacts, channels, times, places and events the matching

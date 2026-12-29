@@ -13,8 +13,9 @@ Press Enter on a file to start at its saved view or bounds; press M or Alt+M for
 - Set as default: skip the picker on subsequent opens.
 - Clear default: show the picker again next time.
 
-If the loader shows "No .tdmap archives found", insert an SD card or
-copy archives in via the Files app. A new card the device can't read
+If the loader shows "No .tdmap archives found", insert an SD card
+with map files in its `maps` folder (see
+[Get maps onto the SD card](offline-maps.md)). A new card the device can't read
 (blank or exFAT) can be prepared from the Files app: open /sd/, press
 Alt+M and choose "Format SD card". This erases the card.
 
@@ -48,25 +49,12 @@ each other merge into one box with a count. Names are shown for
 contacts and live-location peers and for the five other peers nearest
 the centre, and never over a place name.
 
-## Generating archives
+## Getting map files
 
-`tools/maps/make_map.py` on a host machine converts a regional
-PMTiles into the on-device `.tdmap` format. The pipeline is one
-command per region preset:
-
-    cd tools/maps
-    pip install -r requirements.txt
-    ./planetiler.sh netherlands 14   # one-time, ~10 min, needs Docker
-    python make_map.py netherlands   # converts to netherlands.tdmap
-
-For a custom area, pass any PMTiles + bounds:
-
-    python make_map.py custom local.pmtiles \
-        --bounds 4.7,52.3,5.05,52.45 --zoom 11,14 -o ams.tdmap
-
-See `tools/maps/regions.py` to add a new region preset. Each archive
-is keyed by filename, so a per-region "last view" pref is saved per
-archive -- switching does not strand you outside the new bounds.
+Map files are built on a computer and copied to the card. See
+[Get maps onto the SD card](offline-maps.md). The map remembers the
+last view for each file, so opening another file does not leave you
+outside its area.
 
 ## Themes and tile colors
 
@@ -256,9 +244,9 @@ you can read them off). Encrypted shares from contacts you don't share
 a secret with (e.g. unknown sender, or your identity was rotated)
 render as "Location share (cannot open)" rather than failing silently.
 
-The receive notification toast for an inbound location share is on by
-default. Silence it by setting the `notify_gps` pref to `0` from the
-terminal -- a Settings entry is planned but not built yet.
+You get a notification when a location share arrives. To turn that
+off, open Settings > Notification settings and switch off GPS under
+Sources.
 
 ## Multiple archives
 

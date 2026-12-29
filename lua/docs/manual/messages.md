@@ -31,10 +31,21 @@ public channel is shared with every MeshCore user in range.
 
 Type and press Enter to send.
 
-Below each message you sent, a small square shows delivery: accent
-when the other device confirmed it, amber when no confirmation
-arrived in time. A late confirmation still turns it accent (see
-Settings > Privacy).
+Under each direct message you sent, a word shows its state:
+
+- sending: on its way, or being retried.
+- sent: transmitted, no confirmation yet.
+- delivered: the other device confirmed it.
+- read: the other person opened it. Shown only when they have read
+  receipts on.
+- no ack (amber): no confirmation arrived within about a minute. The
+  message may still have arrived, and a late confirmation changes
+  the word to delivered.
+- not delivered (red): the message could not be sent.
+
+Channel messages have no delivery state, because nobody confirms
+them. See [Settings -- Privacy](settings/privacy.md) for read
+receipts and late confirmations.
 
 When the other device confirms a message, it also sends back the
 route it came in on, and later messages follow that route instead of

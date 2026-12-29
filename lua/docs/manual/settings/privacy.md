@@ -12,8 +12,8 @@ survive reboots.
 Default off. When on, opening a DM conversation tells the sender that
 their message was read -- the receiver emits a short `ack/v1` share
 URL through the same DM crypto / flood path the message rode in on.
-The sender's chat bubble flips its accent ring to "read" when the
-receipt lands.
+The word under the sender's message changes from "delivered" to
+"read" when the receipt arrives.
 
 The ack ride-along has no visible cost on the receiver's side -- no
 outgoing chat bubble is created and no extra unread counter advances.
@@ -52,16 +52,16 @@ toggle off clears both.
 ## Delivery acks
 
 DMs use MeshCore's protocol-level ACK to confirm delivery; that is
-always on. The square on your sent bubble turns the accent colour
-once the ACK lands. If none arrives within the retries (about a
-minute) it turns amber: "unconfirmed", meaning it may still have
+always on. The word under your sent message changes to "delivered"
+once the ACK arrives. If none arrives within the retries (about a
+minute) it reads "no ack" in amber: the message may still have
 arrived. Delivery acks are independent of read receipts: a delivered
-message the recipient never opens never shows the second "read"
-square.
+message that the recipient never opens stays "delivered" and never
+reads "read". [Messages](../messages.md) lists every state.
 
 ### Accept late ACKs for
 
-An unconfirmed message still turns delivered if its ACK arrives
+A "no ack" message still changes to "delivered" if its ACK arrives
 later, for example when the recipient was away and collects it from
 a home node's mailbox. Pick how long to keep listening: 1, 3, 7
 (default) or 30 days. The hashes are kept with the message, so
