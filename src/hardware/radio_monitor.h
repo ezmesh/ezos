@@ -18,6 +18,9 @@ public:
     uint64_t tx_us_total = 0, rx_us_total = 0;
     uint32_t crc_errors = 0;  // frames dropped by readData with a CRC mismatch
     uint32_t rx_errors = 0;   // other readData failures
+    uint32_t tx_dropped = 0;  // queued packets discarded because the chip refused the transmit
+    uint32_t tx_timeouts = 0; // transmits whose TX_DONE interrupt never came
+    uint32_t irq_lag_max_ms = 0;  // longest wait between DIO1 and reading the frame
     // Noise-floor samples since the last takeNoise().
     struct NoiseAcc {
         float min = 0, max = 0, sum = 0;
