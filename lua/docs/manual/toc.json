@@ -1,7 +1,8 @@
 {
   "groups": [
     { "title": "Start here",
-      "pages": ["index", "getting-started", "key-bindings"] },
+      "pages": ["index", "what-is-ezos", "install", "first-boot", "basics",
+                "first-message", "key-bindings"] },
 
     { "title": "Messaging",
       "pages": ["messages", "contacts", "channels", "chat", "sharing",
