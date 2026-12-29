@@ -305,7 +305,7 @@ void Display::flush() {
             fallback = true;
         }
     } else if (_dirtyEnabled && _shadow && fb) {
-        memcpy(_shadow, fb, W * H * 2);
+        memcpy(_shadow, fb, (size_t)W * H * 2);
     }
 
     uint32_t bytes = 0;
