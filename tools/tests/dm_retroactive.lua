@@ -59,6 +59,10 @@ _G.async_x25519_shared_secret = function() return string.rep("s", 32) end
 _G.async_hmac_sha256 = function() return "MM" .. string.rep("x", 30) end
 _G.async_aes_decrypt = function(_, ct) return ct end
 _G.async_aes_encrypt = function(_, pt) return pt end
+-- DM HMAC/AES run through the direct bindings; same fakes.
+ez.crypto.hmac_sha256 = _G.async_hmac_sha256
+ez.crypto.aes128_ecb_decrypt = _G.async_aes_decrypt
+ez.crypto.aes128_ecb_encrypt = _G.async_aes_encrypt
 _G.spawn = function(fn) local co = coroutine.create(fn); assert(coroutine.resume(co)) end
 
 package.loaded["services.contacts"] = {

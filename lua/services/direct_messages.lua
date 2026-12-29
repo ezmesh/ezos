@@ -263,28 +263,46 @@ local function get_enc_key(pub_key_hex)
     return result
 end
 
+-- HMAC and AES over one DM (at most 12 blocks) take well under a
+-- millisecond, so they run in place. They used to go through the AsyncIO
+-- worker, which also runs HTTP requests and file jobs: a DM that arrived
+-- during an HTTPS fetch waited seconds for its turn (4.7 s measured) and
+-- the sender retried. Only X25519 (20-50 ms, cached per peer) still
+-- uses the worker. The async forms remain as a fallback for hosts
+-- without the direct bindings.
+local function hmac_sha256(secret, data)
+    if ez.crypto and ez.crypto.hmac_sha256 then return ez.crypto.hmac_sha256(secret, data) end
+    return async_hmac_sha256(secret, data)
+end
+local function aes_encrypt(key, plaintext)
+    if ez.crypto and ez.crypto.aes128_ecb_encrypt then return ez.crypto.aes128_ecb_encrypt(key, plaintext) end
+    return async_aes_encrypt(key, plaintext)
+end
+local function aes_decrypt(key, ct)
+    if ez.crypto and ez.crypto.aes128_ecb_decrypt then return ez.crypto.aes128_ecb_decrypt(key, ct) end
+    return async_aes_decrypt(key, ct)
+end
+
 -- Encrypt-then-MAC: returns [MAC:2][ciphertext]. MAC is keyed with the
--- full 32-byte shared secret, encryption with the first 16 bytes. Both
--- steps yield.
+-- full 32-byte shared secret, encryption with the first 16 bytes.
 local function encrypt_then_mac(secret, key, plaintext)
-    local ct = async_aes_encrypt(key, plaintext)
+    local ct = aes_encrypt(key, plaintext)
     if not ct then return nil end
-    local hmac = async_hmac_sha256(secret, ct)
+    local hmac = hmac_sha256(secret, ct)
     if not hmac then return nil end
     return hmac:sub(1, MAC_SIZE) .. ct
 end
 
 -- MAC-then-decrypt: input [MAC:2][ciphertext], returns plaintext or nil.
--- HMAC runs first (async) so a wrong key is rejected before the AES
--- pass — saves a worker trip on the common "not my packet" path.
+-- HMAC runs first so a wrong key is rejected before the AES pass.
 local function mac_then_decrypt(secret, key, data)
     if #data < MAC_SIZE + 16 then return nil end
     local mac = data:sub(1, MAC_SIZE)
     local ct = data:sub(MAC_SIZE + 1)
     if #ct % 16 ~= 0 then return nil end
-    local hmac = async_hmac_sha256(secret, ct)
+    local hmac = hmac_sha256(secret, ct)
     if not hmac or hmac:sub(1, MAC_SIZE) ~= mac then return nil end
-    return async_aes_decrypt(key, ct)
+    return aes_decrypt(key, ct)
 end
 
 -- =========================================================================
