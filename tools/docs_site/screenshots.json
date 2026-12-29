@@ -226,5 +226,13 @@
       "alt": "Conversation with Juniper: the sent message hello is marked delivered and a reply is shown",
       "caption": "The word under your message shows its delivery state. Simulator, made-up mesh."
     }
+  ],
+  "manual/first-app.md": [
+    {
+      "file": "first-app-counter.png",
+      "after": "</p>",
+      "alt": "Counter screen showing Count: 2 above a focused Add one button",
+      "caption": "The finished screen after two presses of Add one."
+    }
   ]
 }

@@ -73,6 +73,7 @@ SIM_LINKS = {
     "manual/paint.md": ("paint", "Try Paint in the simulator"),
     "manual/games.md": ("tetris", "Try Tetris in the simulator"),
     "manual/radio-monitor.md": ("radio-monitor", "Try Radio monitor in the simulator"),
+    "manual/simulator.md": ("desktop", "Open the browser simulator"),
 }
 
 
@@ -88,6 +89,7 @@ REDIRECTS = {
     "manual/settings/apps.html": "/manual/install-apps.html",
     "manual/settings/home-node.html": "/manual/home-node/overview.html",
     "manual/relay-filter.html": "/manual/spam-filter.html",
+    "manual/settings/remote-control.html": "/manual/remote-control.html",
 }
 
 
