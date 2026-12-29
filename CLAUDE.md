@@ -2182,10 +2182,11 @@ The docs site (https://ezme.sh) is generated in CI by
 `.github/workflows/docs.yml` and deployed from `main`; the generated
 `docs/api/`, `docs/manual/` and site HTML are git-ignored, not committed.
 
-- `docs/manual/` -- user manual. Generated references (menu, settings,
-  maps) as Markdown + HTML; the hand-written guides from
-  `lua/docs/manual/` are rendered to HTML only, since they already ship
-  in firmware.
+- `docs/manual/` -- user manual. Generated references (menu, settings)
+  as Markdown + HTML; the hand-written guides from `lua/docs/manual/`
+  are rendered to HTML only, since they already ship in firmware.
+  `/manual/` itself is `lua/docs/manual/index.md` with the list of all
+  pages appended.
 - `docs/api/` -- Lua API reference, **generated from C++ binding
   annotations and Lua doc comments** by `tools/generate_lua_docs.py`.
 - `docs/console/` -- the web flasher, built from `console/`.
@@ -2293,6 +2294,10 @@ markup to embedded manuals. See `tools/docs_site/README.md` for capture notes.
   if developer-only.
 - **New screen / app / settings panel**: add or update the matching
   source under `lua/docs/manual/`, then regenerate.
+- **New manual page**: add it to `lua/docs/manual/toc.json` in the
+  group and position where a reader should meet it. The docs build and
+  `tools/tests/manual_toc.py` fail when a page is missing from the TOC
+  or listed twice.
 - **On-disk format changes** (TDMAP, prefs, transfer protocol): keep
   the Key Components / TDMAP / MeshCore sections honest. Bump version
   constants *and* prose in the same commit.
@@ -2306,9 +2311,26 @@ exposed via `ez.docs.list` / `ez.docs.read`) and SD-side markdown under
 `/sd/docs/manual/` and `/sd/docs/api/` (bulkier auto-generated
 reference). Both render through `lua/ezui/markdown.lua`.
 
+The reading order of the manual is `lua/docs/manual/toc.json`: groups
+with a title and an ordered list of page ids (the path under the manual
+without `.md`). It is embedded as `@manual/toc.json`; Help groups and
+orders its list with it (`lua/util/manual_toc.lua`), and
+`tools/docs_site.py` builds the web sidebar groups from the same file
+(`tools/manual_toc.py`). A group with `"section": "Developers"` is
+listed under that sidebar heading, next to the API reference. The ids
+`menu/index` and `settings/index` are the generated reference pages,
+which exist on the web and SD card only; Help skips entries that are not
+embedded. `markdown.lua` underlines `[label](page.md)` links but does not
+follow them, so write the label as the target page's title. Fenced code
+must start in column 0; an ordered list may be interrupted by a code
+block and continue with its own number.
+
 Source-of-truth split:
 - `lua/docs/manual/` -- hand-authored, embedded in firmware. Edit
   directly; the embedder picks up on next `pio run`.
+- `docs/manual-web/` -- hand-authored guides that are published on the
+  site only (too long or too host-bound for firmware). Same page-id
+  namespace and TOC as the embedded pages.
 - `docs/manual/` and `docs/api/` -- auto-generated, git-ignored. The
   Markdown there is meant to be copied to SD for on-device reference
   reading; it holds only generated references, not the embedded guides.
@@ -3882,7 +3904,9 @@ not set. `radio_params.apply_preset(id)` writes the prefs (and
 equal values), `preset_for(values)` / `current_preset()` return the
 matching id or nil ("Custom"). `console/src/nvs/radio_presets.ts`
 mirrors the list; `npm test` in `console/` parses the Lua file and fails
-on drift, so change both together. Docs list: `lua/docs/manual/settings.md`.
+on drift, so change both together. Docs list:
+`docs/manual-web/settings/radio-presets.md` (web only; the device page
+`lua/docs/manual/settings/radio.md` points to it).
 
 ### Region scopes (transport codes)
 

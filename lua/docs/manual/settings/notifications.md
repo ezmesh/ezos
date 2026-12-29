@@ -1,122 +1,78 @@
-# Settings -- Notification settings
+# Notification settings
 
-Settings > Notification settings gates how the device alerts you
-when events arrive (DMs, channel messages, file transfers, low
-battery, OTA progress, etc.). Open it from Menu > Settings ->
-Notification settings. It has three sections: Do Not Disturb (quiet
-hours), Mentions (trigger words) and Sources.
+Menu > Settings > Notification settings decides which events may
+alert you and when the device stays quiet. The list of notifications
+itself is described in [Notifications](../notifications.md).
+
+## Do Not Disturb
+
+Do Not Disturb stops pop-ups, sounds and screen wake until you turn
+it off. Notifications still go to the list and unread counts still
+go up, so nothing is lost. You can also switch it from quick
+settings (Q on the Desktop) and with D in the Notifications list.
+
+## Quiet hours
+
+Quiet hours schedule does the same every day between two times.
+
+1. Turn on Quiet hours schedule. It is off by default.
+2. Set Start and End with Left/Right, in steps of 15 minutes. The
+   default is 22:00 to 07:00. When End is earlier than Start, the
+   quiet time runs past midnight.
+3. Optional: turn on Allow channel mentions. A channel message that
+   mentions you, or that contains one of your trigger words, then
+   alerts you during quiet hours and during Do Not Disturb.
+
+An incoming SOS alert always comes through. Clock alarms and timers
+come through too, unless Respect DND is on in the Clock app.
+
+Do Not Disturb and quiet hours are separate. Do Not Disturb also
+silences the device outside quiet hours and stays on until you turn
+it off.
+
+Quiet hours need a clock. Until the clock is set after a start (by
+GPS or internet time), quiet hours do not apply and notifications
+come through. Do Not Disturb works without a clock.
+
+## Mentions and trigger words
+
+You are mentioned when a channel message contains `@[Your Name]`:
+an `@` and your node name in square brackets. Upper and lower case
+do not matter. Your name without the brackets does not count.
+
+Trigger words are extra words that count as a mention of you. They
+are for channels set to notify on Mentions only. For example, set
+a "lost and found" channel to Mentions only and add the word dog.
+
+1. Select Trigger words.
+2. Type the words, separated by commas, and select Save.
+
+A trigger word matches anywhere in a message, also inside a longer
+word, and ignores case. The list is shared by all channels. An
+empty list turns trigger words off.
 
 ## Sources
 
-One switch per kind of notification: direct messages, channel
-messages, reactions, file transfers, event reminders, clock alarms
-and timers, low battery, power saving tier, SD card, GPS, firmware
-updates and Bluetooth. Off hides that kind completely, even outside
-quiet hours. System messages (crash recovery and similar) cannot be
-muted.
+One switch per kind of notification, all on by default: Direct
+messages, Channel messages, Reactions, File transfers, Event
+reminders, Clock alarms and timers, Low battery, Power saving tier,
+SD card, GPS, Firmware updates and Bluetooth.
 
-The Notifications screen (Menu > Chat > Notifications, or N on the
-Desktop)
-lists recent notifications with their age. With nothing pending it
-shows "All quiet". Press D there to flip Manual DND without opening
-Settings; Enter on an entry with an action opens a menu so the action
-needs a second, deliberate press.
-
-Changes apply immediately. Each toggle and value persists to NVS,
-so picks survive reboots.
-
-## Manual DND now
-
-A single toggle for "shut up right now". When on, every incoming
-notification still lands in the unread list (counts and badges
-still update), but the toast and the panel-wake are suppressed.
-Wins over the schedule -- a manual flip silences the device even
-if the clock is currently outside the quiet hours window. Leave
-it on as long as you want; nothing un-flips it for you.
-
-## Quiet hours schedule
-
-The schedule toggle gates a time-of-day window during which the
-same suppression as Manual DND applies automatically. Two
-sliders pick the window in 15-minute steps:
-
-- **Start** -- when the quiet window opens, as HH:MM in the
-  device's local time.
-- **End** -- when the quiet window closes. If End is earlier
-  than Start, the window wraps midnight (e.g. 22:00 -- 07:00
-  is the default and means "from 10pm tonight until 7am
-  tomorrow").
-
-The default window is 22:00 -- 07:00 and the schedule is off by
-default; turn it on once you've picked times that match your day.
-
-## Allow channel mentions
-
-Sub-toggle of the schedule. When on, a channel message that
-mentions you (`@[Your Name]`, or a trigger word -- the same check
-the per-channel notify_mode runs) is **exempt** from the silencing and
-fires its toast/wake as normal during quiet hours. Off by default
--- DMs from starred contacts will be similarly exempt once
-favourites land on `services.contacts`.
-
-## Trigger words
-
-A comma-separated list of words that, in addition to a mention of
-your node name, mark a channel message as a "mention" for the per-channel
-notify_mode. Useful when you put a channel on "Mentions only" but
-still want to ring through on specific topics -- e.g. a "Lost dog"
-alert channel can stay on Mentions only but you set a trigger
-word "dog" or "missing" so those messages still wake you.
-
-Matching is case-insensitive substring, so "storm" matches "Big
-storm coming in", you don't need to think about word boundaries.
-An empty list disables the feature; a mention of your node name
-counts either way.
-
-The list is shared across every "Mentions only" channel; it is
-not per-channel. Edit it from Settings > Notifications --
-Trigger words.
-
-## Mentions
-
-A mention uses the MeshCore format: `@` followed by the name in
-square brackets, e.g. `@[Base Camp]`. Names may contain spaces and
-are matched without regard to case. An `@[` with no closing `]` is
-plain text. Your node name written without the brackets does not
-count; add it as a trigger word if you want that.
+Off hides that kind completely, also outside quiet hours. It does
+not go to the list. System messages, such as the one after a crash,
+cannot be turned off.
 
 ## Sounds
 
-Each notification that is not silenced plays a sound when
-Settings > Sound > Notification sounds is on:
+A notification that is not silenced plays a sound when Notification
+sounds is on in Menu > Settings > Sound:
 
-- DM: the "notification" chime.
-- Channel message that mentions you: the "caution" tone.
-- Other channel message: a short "select" blip.
+- a chime for a direct message,
+- a warning tone for a channel message that mentions you,
+- a short blip for any other channel message.
 
-No sound plays when the source is muted, when the channel's notify
-mode filters the message out, during Do Not Disturb (unless an
-exemption above lets it through), or when the conversation is
-already open on screen. The UI sounds toggle does not affect these.
-
-## Clock-unset fallback
-
-If the device clock is unset (year < 2020 -- typical right after a
-cold boot, before NTP or GPS sync lands), DND is treated as off
-regardless of the schedule. Without a wall clock there's no
-meaningful "are we inside the quiet window" answer; the failure
-mode is "let notifications through" so a fresh boot doesn't
-silently eat alerts. The manual override is unaffected -- a
-hand-flipped DND stays on even without a clock.
-
-## What is NOT silenced
-
-DND only suppresses the toast and the panel wake. Things that
-keep happening regardless:
-
-- Notifications still appear in the unread list with `unread_count`
-  advancing -- you'll see them when you next open the panel.
-- Per-source mute prefs (`notify_dm`, `notify_file`, etc.) still
-  apply on top: a muted source is dropped entirely, not deferred.
-- Sticky notifications and explicit `action` callbacks remain
-  wired up; tapping them on the unread list works as ever.
+There is no sound when the source is off, when the channel's notify
+mode filters the message out, during Do Not Disturb or quiet hours
+(unless Allow channel mentions lets the message through), or while
+that conversation is open on screen. The UI sounds switch does not
+affect these sounds.

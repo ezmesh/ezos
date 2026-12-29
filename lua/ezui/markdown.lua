@@ -376,6 +376,11 @@ local function parse_blocks(src)
             blocks[#blocks + 1] = {
                 kind = ordered and "olist" or "ulist",
                 items = items,
+                -- Number of the first item as written. A procedure whose
+                -- steps are separated by a code block or a paragraph is
+                -- several list blocks; starting each at its own number
+                -- keeps the steps counting 1, 2, 3 instead of 1, 1, 1.
+                start = ordered and tonumber(line:match("^%s*(%d+)%.")) or 1,
             }
 
         elseif line:find("|", 1, true) then
@@ -543,13 +548,20 @@ local function render_code(block, opts)
     -- way to get both an inset and a fill.)
     local mono_size = "small"
     if opts.font == "ark10" then mono_size = "tiny" end
-    local text_node = widgets.text(block.text, {
-        font = mono_size,
-        color = "INFO",
-        wrap = true,
-    })
+    -- One text node per source line. A single wrapped node would flow
+    -- all lines into one paragraph, with each newline drawn as "?" (the
+    -- text widget only knows printable ASCII). A long line still wraps
+    -- inside its own node.
+    local line_nodes = {}
+    for line in (block.text .. "\n"):gmatch("(.-)\n") do
+        line_nodes[#line_nodes + 1] = widgets.text(line ~= "" and line or " ", {
+            font = mono_size,
+            color = "INFO",
+            wrap = true,
+        })
+    end
     return layout.vbox({ bg = "SURFACE" }, {
-        layout.padding({ 6, 8, 6, 8 }, text_node),
+        layout.padding({ 6, 8, 6, 8 }, layout.vbox({ gap = 0 }, line_nodes)),
     })
 end
 
@@ -784,7 +796,7 @@ end
 local function render_list(block, opts, ordered)
     local children = {}
     for idx, item_runs in ipairs(block.items) do
-        local marker = ordered and (tostring(idx) .. ".") or "-"
+        local marker = ordered and (tostring((block.start or 1) + idx - 1) .. ".") or "-"
         local marker_node = widgets.text(marker, {
             font = opts.font or "ark12",
             color = "TEXT_MUTED",

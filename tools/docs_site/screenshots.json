@@ -7,30 +7,34 @@
       "caption": "Use Left/Right to select an operator; Up/Down recalls expressions."
     }
   ],
-  "manual/settings.md": [
+  "manual/settings/display.md": [
     {
       "file": "display.png",
-      "after": "</h2>",
+      "after": "</p>",
       "alt": "Display settings showing accent, text size, animated wallpaper, dark mode and brightness controls",
-      "caption": "Display groups theme options above the backlight controls."
-    },
+      "caption": "Theme options at the top of Display, with the backlight sliders below."
+    }
+  ],
+  "manual/settings/gps.md": [
     {
       "file": "gps.png",
-      "after": "<h2 id=\"gps\">GPS<a class=\"anchor\" href=\"#gps\" aria-label=\"Link to section: GPS\">#</a></h2>",
+      "after": "</p>",
       "alt": "GPS settings on the T-Deck",
-      "caption": "The GPS panel groups its related controls."
-    },
+      "caption": "Power and clock sync at the top of the GPS screen."
+    }
+  ],
+  "manual/settings/sound-time-keyboard.md": [
     {
       "file": "sound.png",
       "after": "<h2 id=\"sound\">Sound<a class=\"anchor\" href=\"#sound\" aria-label=\"Link to section: Sound\">#</a></h2>",
       "alt": "Sound settings on the T-Deck",
-      "caption": "The Sound panel groups its related controls."
+      "caption": "UI sounds and the volume slider on the Sound screen."
     },
     {
       "file": "keyboard.png",
       "after": "<h2 id=\"keyboard\">Keyboard<a class=\"anchor\" href=\"#keyboard\" aria-label=\"Link to section: Keyboard\">#</a></h2>",
       "alt": "Keyboard settings on the T-Deck",
-      "caption": "The Keyboard panel groups its related controls."
+      "caption": "Key repeat and the trackball mode on the Keyboard screen."
     }
   ],
   "manual/settings/index.md": [
@@ -125,18 +129,20 @@
       "caption": "Example Markdown document rendered on the device; sample text stays in RAM."
     }
   ],
-  "manual/mesh-basics.md": [
+  "manual/messages.md": [
     {
       "file": "messages.png",
-      "after": "<h2 id=\"messages\">Messages<a class=\"anchor\" href=\"#messages\" aria-label=\"Link to section: Messages\">#</a></h2>",
+      "after": "</p>",
       "alt": "Messages list with a sample Trail buddy conversation",
       "caption": "The Messages list previews the latest message. Demonstration data; nothing was transmitted."
-    },
+    }
+  ],
+  "manual/contacts.md": [
     {
       "file": "contacts.png",
-      "after": "<h2 id=\"adding-a-contact\">Adding a contact<a class=\"anchor\" href=\"#adding-a-contact\" aria-label=\"Link to section: Adding a contact\">#</a></h2>",
-      "alt": "Contacts tab with a sample Trail buddy contact",
-      "caption": "Saved contacts appear in the Contacts tab. This is temporary demonstration data."
+      "after": "</p>",
+      "alt": "Contacts screen with a sample Trail buddy contact",
+      "caption": "Saved contacts appear on the Added tab. This is temporary demonstration data."
     }
   ],
   "manual/sharing.md": [
@@ -153,20 +159,6 @@
       "after": "<h2 id=\"dialogs\">Dialogs<a class=\"anchor\" href=\"#dialogs\" aria-label=\"Link to section: Dialogs\">#</a></h2>",
       "alt": "Save changes confirmation with Save and Cancel buttons",
       "caption": "Dialogs keep the previous screen visible behind a dimmed backdrop."
-    },
-    {
-      "file": "files.png",
-      "after": "<h2 id=\"files\">Files<a class=\"anchor\" href=\"#files\" aria-label=\"Link to section: Files\">#</a></h2>",
-      "alt": "File manager listing built-in wallpaper images",
-      "caption": "Files shows folders, file types and sizes; Alt+M opens file actions."
-    }
-  ],
-  "manual/getting-started.md": [
-    {
-      "file": "desktop.png",
-      "after": "</p>",
-      "alt": "Desktop with coastline wallpaper and Messages, Contacts, Map and Menu shortcuts",
-      "caption": "Desktop shortcuts provide quick access to the main apps."
     }
   ],
   "manual/maps.md": [
@@ -177,30 +169,62 @@
       "caption": "Pan with the trackball and change zoom from the Map screen."
     }
   ],
-  "manual/apps.md": [
+  "manual/editor.md": [
     {
       "file": "editor.png",
-      "after": "<h2 id=\"text-editor\">Text Editor<a class=\"anchor\" href=\"#text-editor\" aria-label=\"Link to section: Text Editor\">#</a></h2>",
+      "after": "</p>",
       "alt": "Text Editor showing a short Lua checklist",
-      "caption": "Lua files receive syntax highlighting. This example was not saved."
+      "caption": "Lua files get coloured syntax. This example was not saved."
     },
     {
       "file": "terminal.png",
       "after": "<h2 id=\"terminal\">Terminal<a class=\"anchor\" href=\"#terminal\" aria-label=\"Link to section: Terminal\">#</a></h2>",
       "alt": "Terminal with its welcome banner and shell prompt",
-      "caption": "The shell starts at /fs; type help for commands."
-    },
+      "caption": "The shell starts in /fs. Type help for the commands."
+    }
+  ],
+  "manual/games.md": [
     {
       "file": "minesweeper.png",
-      "after": "<h2 id=\"games\">Games<a class=\"anchor\" href=\"#games\" aria-label=\"Link to section: Games\">#</a></h2>",
+      "after": "</p>",
       "alt": "Minesweeper board with a highlighted cell",
       "caption": "The bottom hints explain reveal, flag and mouse controls."
     },
     {
       "file": "solitaire.png",
-      "after": "<h2 id=\"games\">Games<a class=\"anchor\" href=\"#games\" aria-label=\"Link to section: Games\">#</a></h2>",
+      "after": "<h2 id=\"built-in\">Built in<a class=\"anchor\" href=\"#built-in\" aria-label=\"Link to section: Built in\">#</a></h2>",
       "alt": "Solitaire with the stock, foundations and seven columns",
       "caption": "Use Enter to select a card and A for auto moves."
+    }
+  ],
+  "manual/files.md": [
+    {
+      "file": "files.png",
+      "after": "</p>",
+      "alt": "File manager listing built-in wallpaper images",
+      "caption": "Files shows folders, file types and sizes; Alt+M opens file actions."
+    }
+  ],
+  "manual/basics.md": [
+    {
+      "file": "desktop.png",
+      "after": "</p>",
+      "alt": "Desktop with coastline wallpaper and Messages, Contacts, Map and Menu shortcuts",
+      "caption": "Desktop shortcuts provide quick access to the main apps."
+    }
+  ],
+  "manual/first-message.md": [
+    {
+      "file": "first-message-heard.png",
+      "after": "<h2 id=\"2-add-the-contact\">2. Add the contact<a class=\"anchor\" href=\"#2-add-the-contact\" aria-label=\"Link to section: 2. Add the contact\">#</a></h2>",
+      "alt": "Contacts screen on the Heard tab with the node Juniper selected",
+      "caption": "The Heard tab lists the nodes your device has heard. Simulator, made-up mesh."
+    },
+    {
+      "file": "first-message-delivered.png",
+      "after": "<h2 id=\"4-read-the-delivery-state\">4. Read the delivery state<a class=\"anchor\" href=\"#4-read-the-delivery-state\" aria-label=\"Link to section: 4. Read the delivery state\">#</a></h2>",
+      "alt": "Conversation with Juniper: the sent message hello is marked delivered and a reply is shown",
+      "caption": "The word under your message shows its delivery state. Simulator, made-up mesh."
     }
   ]
 }

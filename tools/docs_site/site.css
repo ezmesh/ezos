@@ -25,7 +25,8 @@ a:hover { color:#fff; text-decoration-color:var(--accent); }
 #search-results:empty { display:none; }
 #search-results a { display:block; padding:9px 5px; font-size:14px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 .nav-home,.nav-group>summary { display:block; padding:9px 0; font-weight:600; color:#dedede; text-decoration:none; }
-.nav-group>summary { display:list-item; cursor:pointer; }
+.nav-group>summary { display:list-item; cursor:pointer; padding:6px 0; }
+.nav-section { margin:18px 0 4px; font:11px var(--mono); letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
 .nav-group { margin:0 0 6px; }
 .nav-group ul { list-style:none; padding:0 0 0 12px; margin:4px 0 12px 4px; border-left:1px solid var(--line); }
 .nav-group li>a { display:block; padding:4px 6px; color:var(--muted); text-decoration:none; font-size:13px; overflow-wrap:anywhere; }
@@ -53,6 +54,7 @@ h4 { font-size:17px; margin:24px 0 10px; }
 .eyebrow { font:11px/1.6 var(--mono); letter-spacing:.12em; text-transform:uppercase; color:var(--muted); }
 .accent { color:var(--accent); }
 .intro { font-size:19px; line-height:1.65; max-width:660px; }
+.intro-need { max-width:660px; color:var(--muted); }
 p { margin:14px 0; }
 main>p, main>ul, main>ol, main>blockquote { max-width:82ch; }
 li { margin:4px 0; }

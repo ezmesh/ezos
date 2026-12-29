@@ -12,6 +12,7 @@
 local ui         = require("ezui")
 local screen_mod = require("ezui.screen")
 local async      = require("ezui.async")
+local manual_toc = require("util.manual_toc")
 
 local SD_MANUAL_DIR = "/sd/docs/manual"
 local SD_API_DIR    = "/sd/docs/api"
@@ -99,7 +100,7 @@ end
 -- Helpers for naming and listing.
 -- ---------------------------------------------------------------------------
 
--- Convert "@manual/getting-started.md" or "/sd/docs/manual/maps.md" into a
+-- Convert "@manual/first-boot.md" or "/sd/docs/manual/maps.md" into a
 -- title-cased label with the extension stripped.
 local function label_for(path)
     local name = path:match("([^/]+)$") or path
@@ -118,18 +119,14 @@ local function embedded_title(path)
     return label_for(path)
 end
 
--- Reading order for the Help list, like a table of contents. Pages not
--- named here follow alphabetically by title.
-local TOC = {
-    "index", "getting-started", "key-bindings", "navigation", "messages",
-    "contacts", "chat", "mesh-basics", "nearby", "sharing", "maps",
-    "apps", "settings", "accessibility", "input-lock",
-}
-local TOC_RANK = {}
-for i, name in ipairs(TOC) do TOC_RANK["@manual/" .. name .. ".md"] = i end
-
-local function toc_rank(path)
-    return TOC_RANK[path] or (#TOC + 1)
+-- Reading order and section titles for the embedded manual. The file is
+-- lua/docs/manual/toc.json, embedded next to the pages; the docs website
+-- builds its sidebar from the same file.
+local function load_toc()
+    local raw = ez.docs.read("@manual/toc.json")
+    if not raw or raw == "" then return nil end
+    local ok, toc = pcall(ez.storage.json_decode, raw)
+    return ok and toc or nil
 end
 
 local function list_sd_dir(dir)
@@ -164,7 +161,7 @@ end
 
 function Help.initial_state()
     return {
-        embedded = {},   -- { {label, path}, ... } resolved on_enter
+        embedded = {},   -- { { title, rows = { {label, path}, ... } }, ... } resolved on_enter
         sd_manual = {},
         sd_api    = {},
     }
@@ -173,20 +170,8 @@ end
 function Help:on_enter()
     -- Always re-scan SD: a `pio run -t uploadfs` or a fresh card insert
     -- should surface immediately when the screen reopens.
-    local rows_embedded = {}
     local paths = ez.docs.list and ez.docs.list() or {}
-    for _, p in ipairs(paths) do
-        -- Only manual pages; other embedded docs (About credits, the
-        -- changelog) have their own screens.
-        if p:sub(1, 8) == "@manual/" then
-            rows_embedded[#rows_embedded + 1] = { label = embedded_title(p), path = p }
-        end
-    end
-    table.sort(rows_embedded, function(a, b)
-        local ra, rb = toc_rank(a.path), toc_rank(b.path)
-        if ra ~= rb then return ra < rb end
-        return a.label:lower() < b.label:lower()
-    end)
+    local sections = manual_toc.sections(load_toc(), paths, embedded_title)
 
     local rows_sd_manual = {}
     for _, p in ipairs(list_sd_dir(SD_MANUAL_DIR)) do
@@ -199,7 +184,7 @@ function Help:on_enter()
     end
 
     self:set_state({
-        embedded  = rows_embedded,
+        embedded  = sections,
         sd_manual = rows_sd_manual,
         sd_api    = rows_sd_api,
     })
@@ -216,9 +201,9 @@ function Help:build(state)
 
     local rows = {}
 
-    if #state.embedded > 0 then
-        rows[#rows + 1] = section_header("Manual (firmware)")
-        for _, r in ipairs(state.embedded) do
+    for _, section in ipairs(state.embedded) do
+        rows[#rows + 1] = section_header(section.title)
+        for _, r in ipairs(section.rows) do
             local row = r
             rows[#rows + 1] = ui.list_item({
                 title    = row.label,
@@ -231,7 +216,7 @@ function Help:build(state)
     end
 
     if #state.sd_manual > 0 then
-        rows[#rows + 1] = section_header("Manual (SD)")
+        rows[#rows + 1] = section_header("Reference (SD card)")
         for _, r in ipairs(state.sd_manual) do
             local row = r
             rows[#rows + 1] = ui.list_item({
@@ -245,7 +230,7 @@ function Help:build(state)
     end
 
     if #state.sd_api > 0 then
-        rows[#rows + 1] = section_header("Lua API (SD)")
+        rows[#rows + 1] = section_header("Lua API (SD card)")
         for _, r in ipairs(state.sd_api) do
             local row = r
             rows[#rows + 1] = ui.list_item({

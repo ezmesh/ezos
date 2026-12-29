@@ -1,0 +1,45 @@
+{
+  "groups": [
+    { "title": "Start here",
+      "pages": ["index", "what-is-ezos", "install", "first-boot", "basics",
+                "first-message", "key-bindings"] },
+
+    { "title": "Messaging",
+      "pages": ["messages", "contacts", "channels", "chat", "sharing",
+                "notifications", "nearby", "contact-qr", "sos",
+                "live-location", "push-to-talk", "settings/bluetooth",
+                "meshtastic"] },
+
+    { "title": "Maps and location",
+      "pages": ["maps", "offline-maps", "navigation", "record-route",
+                "coverage", "position", "settings/map"] },
+
+    { "title": "Apps and tools",
+      "pages": ["files", "editor", "reader", "paint", "calculator", "clock",
+                "weather", "search", "games", "install-apps"] },
+
+    { "title": "Settings",
+      "pages": ["settings", "settings/wifi", "settings/radio",
+                "settings/radio-presets", "settings/gps",
+                "settings/display", "settings/sound-time-keyboard",
+                "settings/notifications", "settings/power",
+                "settings/power-off", "accessibility",
+                "settings/broken-keys", "settings/storage",
+                "settings/privacy", "input-lock", "settings/lockscreen",
+                "settings/security", "settings/firmware",
+                "settings/index", "menu/index"] },
+
+    { "title": "Mesh explained",
+      "pages": ["mesh-basics", "network", "glossary"] },
+
+    { "title": "Home node and repeaters",
+      "pages": ["settings/home-node", "repeater", "relay-filter"] },
+
+    { "title": "Troubleshooting",
+      "pages": ["diagnostics", "radio-monitor"] },
+
+    { "title": "Developer guides", "section": "Developers",
+      "pages": ["ezui", "lua-modules", "customization",
+                "settings/remote-control"] }
+  ]
+}
