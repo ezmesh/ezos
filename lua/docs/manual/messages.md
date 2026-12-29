@@ -1,37 +1,54 @@
 # Messages
 
 Messages holds your conversations. Open it from the Desktop dock or
-the menu. It has two tabs; LEFT and RIGHT switch between them.
+from Menu > Chat > Messages. It has two tabs, Private and Channels.
+Left and Right switch between them.
 
-## Private
+## The conversation list
 
-Direct messages (DMs) with one person, newest conversation first. Each
-row shows the name, the last message and when it arrived.
+Private lists your direct messages (DMs): conversations with one
+person. Channels lists the group chats you joined. `#Public` is joined
+from the start. The number on each tab counts unread messages.
 
-- Enter opens the conversation.
-- N starts a new message: pick a contact.
-- Alt+M opens the actions: New message, Join channel, and Known
-  contacts only / Show all senders.
+Each row shows the start of the sender's node ID (Private), the name,
+the last message, the time since it arrived (22m, 3h, 1d) and an
+unread count.
 
-With "Known contacts only" on, conversations started by people who are
-not in your contacts are hidden. A line at the top says how many.
+| Key   | Action                                 |
+|-------|----------------------------------------|
+| Enter | Open the conversation                  |
+| N     | Private: new message. Channels: join   |
+| Alt+M | Actions                                |
+| Back  | Leave Messages                         |
 
-## Channels
+N on the Private tab opens Contacts: select a contact, then Send
+message. To join or leave a channel, see [Channels](channels.md).
 
-Group chats. Everyone who knows a channel's name and password can read
-and write in it. `#Public` is joined automatically.
+Alt+M > Known contacts only hides conversations started by people who
+are not in your contacts. A line at the top says how many are hidden.
+Alt+M > Show all senders brings them back.
 
-- Enter opens the channel.
-- N (or the Add channel row) joins a channel with a shared password.
+"Awaiting advert" at the end of the Private tab counts messages for
+you that the device cannot read yet, because it has not heard the
+sender's advert. They appear as normal messages once it has.
 
-Messages you send to a channel are visible to everyone in it. The
-public channel is shared with every MeshCore user in range.
+## Send a message
 
-## In a conversation
+1. Open a conversation. The message box names where the text goes, for
+   example "Message Alice" or "Message #hiking | nl".
+2. Type the message and press Enter.
 
-Type and press Enter to send.
+A message to a channel is visible to everyone in it. `#Public` is
+shared with every MeshCore user in range.
 
-Under each direct message you sent, a word shows its state:
+To put an emoji in a message, press Alt+M and choose Insert emoji...
+Move with the trackball. Up from the top row reaches the tabs, where
+Left and Right switch tab. Enter adds the emoji, Back (the back-arrow
+key) closes the picker.
+
+## Delivery state of a direct message
+
+Under each DM you sent, a word shows its state:
 
 - sending: on its way, or being retried.
 - sent: transmitted, no confirmation yet.
@@ -44,33 +61,52 @@ Under each direct message you sent, a word shows its state:
 - not delivered (red): the message could not be sent.
 
 Channel messages have no delivery state, because nobody confirms
-them. See [Settings -- Privacy](settings/privacy.md) for read
-receipts and late confirmations.
+them. Read receipts and late confirmations are set in
+[Privacy](settings/privacy.md).
 
-When the other device confirms a message, it also sends back the
-route it came in on, and later messages follow that route instead of
-flooding the mesh. While you travel (MV in the status bar, see
-Settings > Radio > Moving mode) a route learned elsewhere is skipped
-and the message floods, so it does not wait for the retries.
+## Read a conversation
+
+Received messages are on the left, your own on the right. Press Up
+from the message box to move to the messages.
+
+A time such as "14:05" ("Wed 14:05" or "24 Dec 14:05" for older
+messages) appears above the first message, after a gap of more than 10
+minutes and on a new day. Received times come from the sender's clock.
+When your own clock is not set, no times are shown.
+
+In a channel, a message heard through several repeaters shows once,
+with "(x2)" or more after the sender's name. Some apps send the same
+channel message several times. Copies with the same sender and text
+within 30 minutes also show once, marked "sent 3x", and notify once.
+
+Emoji are drawn as small pictures. Skin tones and combined emoji show
+as the plain emoji, and an emoji the device does not know as a dotted
+square. Other characters the fonts cannot draw show as "?".
+
+## Message actions
 
 Select a message (move to it and press Enter, or tap it) to open its
-menu: React (DMs), Reply (channels), and actions for anything shared
-in it (a contact, a channel invite, a location or an event). Nothing happens on a plain
-tap without the menu, so a stray touch cannot join a channel or add a
-contact.
+menu. A tap never acts on its own, so a stray touch cannot join a
+channel or add a contact. The menu holds:
 
-React opens a row of eight emoji; LEFT and RIGHT choose, Enter sends.
+- Details: time, signal, SNR and hops. "--" means not measured, for
+  example for a message collected from a home node.
+- React... (DMs), see [Mentions and reactions](chat.md).
+- Actions for a shared contact, invite, time, place or event, see
+  [Sharing](sharing.md).
+- Your own message: Repeat Send sends the text again. Retry Send
+  appears on a DM that shows no ack or not delivered.
+- Delete Message (DMs) removes it from this device only.
+- Someone else's channel message: Reply, Message name, Add name to
+  contacts, Show copies and the block actions of the
+  [Spam filter](relay-filter.md).
 
-To put an emoji in a message, press Alt+M while typing and choose
-Insert emoji... The picker shows every emoji the screen can draw, in
-tabs; the first tab, React, holds the reaction emoji. Move with the
-trackball; Up from the top row reaches the tabs, where Left and Right
-switch tab. Enter adds the emoji to your message, Backspace closes the
-picker.
+A channel message carries only the sender's name. Message and Add
+appear when exactly one node you have heard uses that name. If several
+do, the menu says so, and you pick the right one in Contacts.
 
-Alt+M -> Reach chooses which repeaters carry the conversation: the
-default region from Settings > Radio, Everywhere (unscoped) or one
-named region. For a channel the compose box shows it after a bar, for
-example "Message #hiking | nl". See Reach in Mesh basics.
+## Reach
 
-See also: Chat: mentions, Contacts, Sharing, Mesh basics.
+Alt+M > Reach in a conversation chooses which repeaters carry it. For
+a DM, Reach only matters while no route to the contact is known. See
+[Channels](channels.md) for the choices.

@@ -1,31 +1,58 @@
 # Contacts
 
-Contacts are the people you can send direct messages to. Open the list
-from the menu. LEFT and RIGHT switch between the two tabs.
+A contact is a node you saved so you can send it direct messages
+(DMs). Open Menu > Chat > Contacts, or Contacts on the Desktop dock.
+The screen has two tabs, Added and Heard. Left and Right switch
+between them.
 
-## Added
+## Add a contact
 
-Your saved contacts. Enter on a contact opens its menu:
+The other device has to be heard first. If it does not show up, ask
+its owner to send an advert.
 
-- **Send message** opens the conversation.
-- **Navigate to** points you to the contact's last shared position,
-  when their device sent one.
-- **Relay filter** blocks or allows their packets when you repeat.
-- **Remove contact** deletes them from the list.
+1. Go to the Heard tab. It lists every node your device has heard,
+   with its role (Chat, Repeater or Room), how long ago and how many
+   hops away. The right side shows the signal in dBm, or "--" when it
+   was not measured.
+2. Select the node (press Enter on it, or tap it). It is added, and
+   its row now starts with "Contact".
 
-## Heard
+Other ways to add a contact:
 
-Mesh nodes your device has heard, with their role (Chat, Repeater,
-Room), how long ago and how many hops away. Enter on a node adds it as
-a contact. Rows already in your contacts say "Contact".
+- Two ezOS devices next to each other:
+  [Swap contacts (Wi-Fi)](nearby.md).
+- A contact that someone shared in a message: select the message and
+  choose "Add name to contacts". See [Sharing](sharing.md).
+- From a phone: the MeshCore app can add contacts over
+  [Bluetooth](settings/bluetooth.md).
 
-## Adding contacts
+To let someone with the MeshCore app add you, see
+[Share your contact QR](contact-qr.md).
 
-- From the Heard tab, as above.
-- Swap contacts nearby: two ezOS devices exchange contacts over Wi-Fi
-  without the mesh.
-- A contact shared in a message: select the message and choose
-  "Add ... to contacts".
+## Use a contact
 
-Alt+M on this screen lists Add from heard nodes, Swap contacts nearby,
-Show my QR, and the relay filter for the selected row.
+On the Added tab, select a contact to open its menu:
+
+- Send message: opens the conversation.
+- Navigate to: points you to the position from the contact's last
+  advert. Shown only when the advert had a position.
+- Key: the start of the contact's public key, to compare with what
+  the other person sees on their device.
+- Relay filter...: block or allow this node when your device
+  repeats. See [Spam filter](relay-filter.md).
+- Remove contact: deletes the contact at once, without a question.
+
+## The actions menu
+
+Alt+M on this screen lists:
+
+- Add from heard nodes: switches to the Heard tab.
+- Swap contacts nearby.
+- Show my QR.
+- The relay filter actions for the selected row.
+
+## Limits
+
+The list holds up to 64 contacts. A name comes from the node's advert,
+and anyone can pick any name. The public key identifies a node. When
+it matters, compare the key with the owner in person.
