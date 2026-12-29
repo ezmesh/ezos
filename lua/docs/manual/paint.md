@@ -4,8 +4,8 @@ Menu > Apps > Paint is a pixel drawing app. You move a cursor with the
 trackball or the arrow keys, or draw with a finger on the touchscreen.
 The canvas starts at 320x240 with white as the background.
 
-Paint does not save by itself. Save with Alt+M, Save...; Backspace
-asks before it throws away a drawing you changed.
+Paint does not save by itself. Save with Alt+M > Save.... Back (the
+back-arrow key) asks before it throws away a drawing you changed.
 
 ## Keys
 
@@ -26,7 +26,7 @@ asks before it throws away a drawing you changed.
 | P              | Paste the clipboard at the cursor             |
 | H              | Hide or show the toolbar                      |
 | M              | Mouse cursor mode on or off                   |
-| Backspace      | Leave Paint                                   |
+| Back           | Leave Paint                                   |
 
 Turning off the eraser, spray or select tool goes back to the pencil.
 Picking a colour also goes back to the pencil.
@@ -49,14 +49,14 @@ drawn on white can be pasted onto a coloured area.
 
 Alt+M lists every key above, plus:
 
-- Colour... -- pick a palette slot.
-- Save... -- asks for a path. The extension picks the format: `.png`,
+- Colour...: pick a palette slot.
+- Save...: asks for a path. The extension picks the format: `.png`,
   `.jpg` or `.bmp`. The first suggestion is `/sd/paint/painting.png`;
   after a save, the last path is suggested.
-- Canvas size... -- 80x60, 160x120, 320x240, 480x360 or 640x480.
+- Canvas size...: 80x60, 160x120, 320x240, 480x360 or 640x480.
   Changing the size clears the canvas.
-- Pick custom colour... -- replaces the colour in the active palette
+- Pick custom colour...: replaces the colour in the active palette
   slot.
 
-To use a saved picture as wallpaper, open it in Files and choose Set as
-Wallpaper.
+To use a saved picture as wallpaper, press M on it in
+[Files](files.md) and choose Set as Wallpaper.

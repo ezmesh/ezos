@@ -68,6 +68,9 @@ SIM_LINKS = {
     "manual/first-message.md": ("contacts", "Do this tutorial in the simulator"),
     "manual/settings.md": ("settings", "Try Settings in the simulator"),
     "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
+    "manual/clock.md": ("clock", "Try the Clock in the simulator"),
+    "manual/paint.md": ("paint", "Try Paint in the simulator"),
+    "manual/games.md": ("tetris", "Try Tetris in the simulator"),
 }
 
 
@@ -79,6 +82,8 @@ REDIRECTS = {
     "manual/getting-started.html": "/manual/first-boot.html",
     "manual/maps/index.html": "/manual/offline-maps.html",
     "offline-maps.html": "/manual/offline-maps.html",
+    "manual/apps.html": "/manual/editor.html",
+    "manual/settings/apps.html": "/manual/install-apps.html",
 }
 
 
