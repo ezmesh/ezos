@@ -5,9 +5,10 @@
                 "first-message", "key-bindings"] },
 
     { "title": "Messaging",
-      "pages": ["messages", "contacts", "chat", "sharing", "notifications",
-                "nearby", "contact-qr", "sos", "live-location", "push-to-talk",
-                "settings/bluetooth", "meshtastic"] },
+      "pages": ["messages", "contacts", "channels", "chat", "sharing",
+                "notifications", "nearby", "contact-qr", "sos",
+                "live-location", "push-to-talk", "settings/bluetooth",
+                "meshtastic"] },
 
     { "title": "Maps and location",
       "pages": ["maps", "offline-maps", "navigation", "settings/map"] },
@@ -23,7 +24,7 @@
                 "settings/index", "menu/index"] },
 
     { "title": "Mesh explained",
-      "pages": ["mesh-basics", "network"] },
+      "pages": ["mesh-basics", "network", "glossary"] },
 
     { "title": "Home node and repeaters",
       "pages": ["home-node/overview", "home-node/setup", "home-node/manage",
