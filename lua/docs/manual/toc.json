@@ -9,11 +9,12 @@
                 "settings/bluetooth", "meshtastic"] },
 
     { "title": "Maps and location",
-      "pages": ["maps", "offline-maps", "navigation", "settings/map"] },
+      "pages": ["maps", "offline-maps", "navigation", "record-route",
+                "coverage", "position", "settings/map"] },
 
     { "title": "Apps and tools",
-      "pages": ["apps", "files", "reader", "paint", "calculator", "clock",
-                "weather", "search", "settings/apps"] },
+      "pages": ["files", "editor", "reader", "paint", "calculator", "clock",
+                "weather", "search", "games", "install-apps"] },
 
     { "title": "Settings",
       "pages": ["settings", "settings/notifications", "settings/power",

@@ -1,51 +1,47 @@
 # Search
 
-Cross-cutting Search hunts contacts, channels, DM history, channel
-history, and settings panels for a substring of the query. Open it
-from Menu > Tools > Search.
+Menu > Tools > Search looks through your contacts, channels, messages
+and the settings screens for the text you type.
 
-## Using it
+## Search
 
-The screen lands you in the input field, so you can start typing
-immediately. Results begin to appear once you've entered two or more
-characters; the screen waits ~150 ms after your last keystroke before
-running so each character doesn't kick off a fresh scan.
+The cursor is in the search field when the screen opens. Type two or
+more characters. Results appear shortly after you stop typing.
 
-Matches group by source:
+Results are grouped:
 
-- Contacts -- name or first 12 hex chars of the pubkey.
-- Channels -- channel name.
-- Messages (DM) -- any DM text from any conversation.
-- Messages (channel) -- any channel-history text from any joined
-  channel.
-- Settings -- panel title plus a short keyword list (so "brightness"
-  still finds Display).
+- Contacts: the name, or the start of the contact's key.
+- Channels: the channel name.
+- Messages (DM): the text of direct messages (DMs).
+- Messages (channel): the text of messages in channels you joined.
+- Settings: the name of a settings screen and a few keywords, so
+  "brightness" finds Display.
 
-Each group caps at 10 rows; a "More..." row indicates a busy query
-that should be narrowed.
+A group shows at most 10 rows. A "More..." row means there were more
+matches. Type more of the word to narrow them.
 
-## Navigating results
+"No matches." means nothing was found.
 
-Tap a row (or move focus + Enter) to jump to the matching screen:
+## Open a result
 
-- A Contact opens the DM conversation.
-- A Channel opens its chat history.
-- A DM-message row opens the DM conversation with the right contact.
-- A Channel-message row opens the channel chat.
-- A Settings row opens the panel directly.
+Select a row to go there:
 
-## Going back
+- A contact or a DM opens the conversation with that contact.
+- A channel or a channel message opens the channel.
+- A settings row opens that settings screen.
 
-Press Backspace once with the query empty (or tap the back-arrow in
-the title bar) to leave the screen. While the query is non-empty,
-Backspace deletes one character at a time -- the standard text-input
-behaviour.
+Opening a message row takes you to the conversation, not to the exact
+message.
+
+## Leave
+
+Backspace deletes one character. With the field empty, Back (the
+back-arrow key) leaves Search.
 
 ## Limits
 
-The match is case-insensitive substring, byte-for-byte. There is no
-fuzzy matching, no regex, and no persistent index -- every search
-runs against live in-memory data, so the result reflects what the
-device has *right now*. Strings rendered in results are ASCII-only;
-non-ASCII bytes from peer mesh data are substituted with `?` to stay
-within the on-device font.
+- Search matches the exact characters you type anywhere in the text,
+  ignoring upper and lower case. It does not correct spelling.
+- It searches the messages the T-Deck currently holds. Cleared history
+  is not found.
+- Characters the screen fonts cannot draw are shown as `?`.
