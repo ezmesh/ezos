@@ -96,9 +96,9 @@ Alt+M > Channel settings also has:
 - Save history: keep the messages after a restart, encrypted on the
   device. Off means they are gone after a restart.
 - Clear history: deletes this channel's messages from the device.
-- Hide channel: removes the channel from the list in Messages. The
-  list has no way to show it again, so choose Notifications: None if
-  you only want it quiet.
+- Hide channel: removes the channel from the list in Messages. To
+  show it again, open the Channels tab, press Alt+M > Show hidden
+  channels, select the channel and choose Show.
 
 ## Leave a channel
 
