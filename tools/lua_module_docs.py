@@ -57,9 +57,9 @@ def module_pages(root):
     for group, title in GROUPS.items():
         links = ['# ' + title, '']
         if group == 'ezui':
-            links.extend(['[Getting started](../../manual/ezui.md)', ''])
+            links.extend(['[Build screens with ezui](../../manual/ezui.md)', ''])
         else:
-            links.extend(['[Using Lua modules](../../manual/lua-modules.md)', ''])
+            links.extend(['[Use services and Lua modules](../../manual/lua-modules.md)', ''])
         for path in sorted((root / 'lua' / group).rglob('*.lua')):
             name = '.'.join(path.relative_to(root / 'lua').with_suffix('').parts).removesuffix('.init')
             source = path.read_text(encoding='utf-8')
