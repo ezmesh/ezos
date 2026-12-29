@@ -67,6 +67,7 @@ SIM_LINKS = {
     "manual/getting-started.md": ("desktop", "Try the Desktop in the simulator"),
     "manual/settings.md": ("settings", "Try Settings in the simulator"),
     "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
+    "manual/radio-monitor.md": ("radio-monitor", "Try Radio monitor in the simulator"),
 }
 
 
@@ -77,6 +78,8 @@ REDIRECTS = {
     "manual/overview.html": "/manual/",
     "manual/maps/index.html": "/manual/offline-maps.html",
     "offline-maps.html": "/manual/offline-maps.html",
+    "manual/settings/home-node.html": "/manual/home-node/overview.html",
+    "manual/relay-filter.html": "/manual/spam-filter.html",
 }
 
 
@@ -210,7 +213,11 @@ def build_site(root, pages, manual_nav):
         output = template.substitute(title=html.escape(title), description=html.escape(description, quote=True),
                                      navigation=nav, version=html.escape(version), date=date,
                                      source=REPO + source, content=body)
-        (docs / url.lstrip('/')).write_text(output, encoding='utf-8')
+        target = docs / url.lstrip('/')
+        # A manual page may sit in a folder that holds no generated
+        # Markdown (home-node/), so nothing created the folder earlier.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(output, encoding='utf-8')
         search.append(dict(title=title, url=url, text=re.sub(r'\s+', ' ', plain(body))))
     for old, target in REDIRECTS.items():
         stub = docs / old

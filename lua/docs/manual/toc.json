@@ -25,10 +25,12 @@
       "pages": ["mesh-basics", "network"] },
 
     { "title": "Home node and repeaters",
-      "pages": ["settings/home-node", "repeater", "relay-filter"] },
+      "pages": ["home-node/overview", "home-node/setup", "home-node/manage",
+                "home-node/mailbox", "home-node/power", "home-node/commands",
+                "home-hub", "home-hub-setup", "repeater", "spam-filter"] },
 
     { "title": "Troubleshooting",
-      "pages": ["diagnostics", "radio-monitor"] },
+      "pages": ["troubleshooting", "diagnostics", "radio-monitor"] },
 
     { "title": "Developer guides", "section": "Developers",
       "pages": ["ezui", "lua-modules", "customization",
