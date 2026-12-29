@@ -1,45 +1,37 @@
 # Key lock
 
-The key lock (input lock) blocks the keyboard and the touchscreen so a T-Deck
-stowed in a pocket or bag can't fire random keypresses or stray
-touches. Mesh, GPS, and other background services keep running --
-this is purely an input gate, not a sleep or standby mode.
+The key lock makes the device ignore the keyboard, the trackball and
+the touchscreen, so that it does nothing in a pocket or a bag. It
+has no code. Anyone who knows the keys can unlock it.
 
-## Chord
+To ask for a PIN, use the [Screen lock](settings/lockscreen.md). To
+encrypt your identity key, use the
+[Identity passphrase](settings/security.md).
 
-- **Shift + Alt + L** -- lock.
-- **Shift + Alt + U** -- unlock.
+## Lock and unlock
 
-Both chords work from any screen. The two physical Shift keys are
-equivalent; press whichever is comfortable for the thumb that isn't
-holding Alt.
+- Shift+Alt+L locks.
+- Shift+Alt+U unlocks.
 
-## While locked
+Both work on every screen, with either Shift key. While locked, a
+bar at the bottom of the screen reads "Locked -- Shift+Alt+U to
+unlock".
 
-- Every keystroke other than the unlock chord and the SOS chord
-  (Shift+Alt+S, which opens the SOS screen) is swallowed. No screens
-  see them.
-- Every touch and trackball motion is swallowed.
-- A black banner pinned to the bottom of the screen reads
-  `Locked -- Shift+Alt+U to unlock`, so the chord is always visible.
-- The screensaver still works. If the device dims out while locked,
-  the unlock chord both wakes the screen and clears the lock in a
-  single press.
+## What still works while locked
 
-## What does keep running
+- Shift+Alt+S opens the SOS screen.
+- Messages are received and confirmed as usual.
+- The GPS, a running track, file transfers and firmware downloads
+  continue.
+- Notifications arrive. You see them when you unlock.
+- The screensaver starts as usual. Shift+Alt+U wakes the screen and
+  unlocks in one press.
 
-The lock is an input filter only. Behind the banner:
+Every other key, every touch and every trackball movement is
+ignored.
 
-- The mesh stack still receives, decrypts, and ACKs DMs.
-- GPS keeps logging if it was already on.
-- Notifications still arrive (you'll see toasts when you unlock).
-- File transfers, OTA downloads, and scheduled tasks proceed as
-  normal.
+## If you cannot unlock
 
-## When it resets
-
-The lock state is **in-memory only**. On every boot the device
-starts unlocked, by design -- a regression in the chord path would
-otherwise have the potential to soft-brick the device permanently.
-If you ever find yourself stuck locked, a power cycle is the
-unconditional escape hatch.
+Turn the device off and on with the hardware power switch. The key
+lock is not kept across a restart. The device always starts
+unlocked.

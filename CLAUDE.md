@@ -3869,7 +3869,9 @@ not set. `radio_params.apply_preset(id)` writes the prefs (and
 equal values), `preset_for(values)` / `current_preset()` return the
 matching id or nil ("Custom"). `console/src/nvs/radio_presets.ts`
 mirrors the list; `npm test` in `console/` parses the Lua file and fails
-on drift, so change both together. Docs list: `lua/docs/manual/settings.md`.
+on drift, so change both together. Docs list:
+`docs/manual-web/settings/radio-presets.md` (web only; the device page
+`lua/docs/manual/settings/radio.md` points to it).
 
 ### Region scopes (transport codes)
 
