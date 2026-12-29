@@ -10,7 +10,7 @@ files, in alphabetical order.
 | Key   | Action                                    |
 |-------|-------------------------------------------|
 | Enter | Open the folder or file                   |
-| M     | Actions for the selected file             |
+| M     | Actions for the selected file or folder   |
 | S     | Switch between the flash and the SD card  |
 | Back  | Up one folder (the back-arrow key)        |
 | Alt+M | Actions for the current folder            |
@@ -35,7 +35,8 @@ works for `.md`, `.txt`, `.log`, `.csv`, `.lua`, `.json`, `.ini` and
 
 ## File actions
 
-Press M on a file, or Alt+M and then "File actions...":
+Press M on a file, hold a finger on it, or press Alt+M and then
+"File actions...":
 
 - Size: shown on the first row.
 - Open in: one row per app that can open this type.
@@ -48,12 +49,21 @@ Press M on a file, or Alt+M and then "File actions...":
 - Delete: asks first. Choose Delete to remove the file or Back to
   keep it. A deleted file cannot be brought back.
 
-Files has no actions for a folder. It cannot rename or delete one.
+## Actions on a folder
 
-## Folder actions
+Press M on a folder, hold a finger on it, or press Alt+M and then
+"Folder actions...":
+
+- Open.
+- Rename: asks for the new name.
+- Delete: asks first. Only an empty folder can be deleted; for a
+  folder with files in it the message "Delete failed" appears.
+
+## The Alt+M menu
 
 Alt+M lists:
 
+- File actions... or Folder actions... for the selected entry.
 - Switch to SD card, or Switch to internal flash.
 - Switch to grid view, or Switch to list view. The grid shows icons
   and small pictures of images. Files remembers the choice.

@@ -963,6 +963,15 @@ local function on_up(_topic, data)
 
     -- Direct-mode focus-chain activation: the original behaviour.
     if not p.node then return end
+    -- Nodes that declare an on_long_press callback (file manager rows
+    -- and tiles, for example) get it when the finger was held at least
+    -- LONG_PRESS_MS; shorter holds still activate them as a tap. Nodes
+    -- without one keep the older, longer TAP_HOLD_MS tap window.
+    if type(p.node.on_long_press) == "function" and dur >= LONG_PRESS_MS then
+        p.node.on_long_press(p.node)
+        require("ezui.screen").invalidate()
+        return
+    end
     if dur > TAP_HOLD_MS then return end
 
     fire_activate(p.node)
