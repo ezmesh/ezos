@@ -298,7 +298,7 @@ void setup() {
     Serial.println("Initializing Lua runtime...");
     if (LuaRuntime::instance().init()) {
         luaOk = true;
-        Serial.printf("Lua OK, memory: %u bytes\n", LuaRuntime::instance().getMemoryUsed());
+        Serial.printf("Lua OK, memory: %lu bytes\n", (unsigned long)LuaRuntime::instance().getMemoryUsed());
     } else {
         Serial.println("WARNING: Lua init failed");
     }

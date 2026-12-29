@@ -359,6 +359,40 @@ class HubTest(unittest.TestCase):
         code, j = self.ui("POST", "/api/send", {"node": "home-a"}, csrf=False)
         self.assertEqual(code, 403)
 
+    def test_static_stays_in_static_dir(self):
+        import http.client
+        self.assertEqual(self.req("GET", "/static/app.js")[0], 200)
+        port = self.srv.server_address[1]
+        for path in ("/static/../homehub.py", "/static/..%2fhomehub.py", "/static/%2e%2e/homehub.py",
+                     "/static/.hidden", "/static/../../etc/passwd", "/static//etc/passwd",
+                     "/static/", "/static/..", "/static/nope.js", "/static/\\..\\homehub.py"):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.putrequest("GET", path, skip_accept_encoding=True)
+            c.endheaders()
+            r = c.getresponse()
+            body = r.read()
+            c.close()
+            self.assertEqual(r.status, 404, path)
+            self.assertNotIn(b"import ", body, path)
+
+    def test_init_prints_no_secret_values(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            ini = os.path.join(d, "hub.ini")
+            with open(ini, "w") as f:
+                f.write("[server]\ndb=hub.db\nsecrets_dir=sec\n[node:n1]\napi_url=http://127.0.0.1:1\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                homehub.cmd_init(ini, type("A", (), {"rotate_ui": True})())
+            sec = os.path.join(d, "sec")
+            text = out.getvalue()
+            self.assertTrue(os.listdir(sec))
+            for name in os.listdir(sec):
+                val = homehub.read_secret(os.path.join(sec, name))
+                self.assertTrue(val)
+                self.assertNotIn(val, text, name)
+
     def test_send_relay(self):
         self.login()
         FakeNode.reply = (200, {"id": "0badf00d", "queued": True})
