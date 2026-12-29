@@ -99,7 +99,7 @@ channel or add a contact. The menu holds:
 - Delete Message (DMs) removes it from this device only.
 - Someone else's channel message: Reply, Message name, Add name to
   contacts, Show copies and the block actions of the
-  [Spam filter](relay-filter.md).
+  [Spam filter](spam-filter.md).
 
 A channel message carries only the sender's name. Message and Add
 appear when exactly one node you have heard uses that name. If several
