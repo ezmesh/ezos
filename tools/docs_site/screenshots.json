@@ -155,14 +155,6 @@
       "caption": "Dialogs keep the previous screen visible behind a dimmed backdrop."
     }
   ],
-  "manual/getting-started.md": [
-    {
-      "file": "desktop.png",
-      "after": "</p>",
-      "alt": "Desktop with coastline wallpaper and Messages, Contacts, Map and Menu shortcuts",
-      "caption": "Desktop shortcuts provide quick access to the main apps."
-    }
-  ],
   "manual/maps.md": [
     {
       "file": "map.png",
@@ -205,6 +197,28 @@
       "after": "</p>",
       "alt": "File manager listing built-in wallpaper images",
       "caption": "Files shows folders, file types and sizes; Alt+M opens file actions."
+    }
+  ],
+  "manual/basics.md": [
+    {
+      "file": "desktop.png",
+      "after": "</p>",
+      "alt": "Desktop with coastline wallpaper and Messages, Contacts, Map and Menu shortcuts",
+      "caption": "Desktop shortcuts provide quick access to the main apps."
+    }
+  ],
+  "manual/first-message.md": [
+    {
+      "file": "first-message-heard.png",
+      "after": "<h2 id=\"2-add-the-contact\">2. Add the contact<a class=\"anchor\" href=\"#2-add-the-contact\" aria-label=\"Link to section: 2. Add the contact\">#</a></h2>",
+      "alt": "Contacts screen on the Heard tab with the node Juniper selected",
+      "caption": "The Heard tab lists the nodes your device has heard. Simulator, made-up mesh."
+    },
+    {
+      "file": "first-message-delivered.png",
+      "after": "<h2 id=\"4-read-the-delivery-state\">4. Read the delivery state<a class=\"anchor\" href=\"#4-read-the-delivery-state\" aria-label=\"Link to section: 4. Read the delivery state\">#</a></h2>",
+      "alt": "Conversation with Juniper: the sent message hello is marked delivered and a reply is shown",
+      "caption": "The word under your message shows its delivery state. Simulator, made-up mesh."
     }
   ]
 }

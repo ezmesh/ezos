@@ -64,7 +64,8 @@ def navigation_group(url):
 # the whitelist in tools/sim/web/shell.html. HTML only: the on-device copy
 # of the manual has no use for it.
 SIM_LINKS = {
-    "manual/getting-started.md": ("desktop", "Try the Desktop in the simulator"),
+    "manual/basics.md": ("desktop", "Try the Desktop in the simulator"),
+    "manual/first-message.md": ("contacts", "Do this tutorial in the simulator"),
     "manual/settings.md": ("settings", "Try Settings in the simulator"),
     "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
     "manual/clock.md": ("clock", "Try the Clock in the simulator"),
@@ -78,6 +79,7 @@ SIM_LINKS = {
 # and search engines keep working.
 REDIRECTS = {
     "manual/overview.html": "/manual/",
+    "manual/getting-started.html": "/manual/first-boot.html",
     "manual/maps/index.html": "/manual/offline-maps.html",
     "offline-maps.html": "/manual/offline-maps.html",
     "manual/apps.html": "/manual/editor.html",
@@ -157,21 +159,21 @@ def build_site(root, pages, manual_nav):
         rendered[web_url(path)] = (title, body, toc, source)
 
     cards = [
-        ("Manual", "/manual/", "Start here", "yellow", "Set up your device, find your way around, and take it off-grid."),
-        ("Lua API", "/api/", "Build", "blue", "Explore the bindings, examples and message bus behind ezOS apps."),
-        ("Web console", "/console/", "Flash", "green", "Install firmware over USB and configure your first boot."),
+        ("Manual", "/manual/", "Use", "yellow", "First boot, messaging, maps, settings and troubleshooting, in reading order."),
+        ("Install", "/manual/install.html", "Start", "green", "Flash a T-Deck Plus from your browser and set it up before first boot."),
         ("Simulator", "/sim/", "Try", "yellow", "Run ezOS in your browser, with a made-up mesh to explore."),
+        ("Build apps", "/manual/ezui.html", "Develop", "blue", "Write a screen in Lua, then look up the API and the message bus."),
+        ("Web console", "/console/", "Flash", "green", "The installer itself: pick a release, set your options, flash over USB."),
         ("Protocol notes", "/meshcore-protocol.html", "Understand", "red", "Read the MeshCore wire-format and interoperability notes."),
         ("GitHub", "https://github.com/ezmesh/ezos", "Source", "blue", "Browse the code, report an issue, or contribute a change."),
-        ("Releases", "https://github.com/ezmesh/ezos/releases", "Download", "yellow", "Get firmware builds and follow what has changed."),
     ]
     home = '''<section id="share-panel" class="share-panel" hidden aria-labelledby="share-title"><p class="eyebrow">Shared with ezOS</p><h2 id="share-title">Device share</h2><p id="share-summary"></p><dl id="share-fields"></dl><p>Open this on your ezOS device / scan or paste it in the app.</p><p class="muted">This preview stays in your browser. The URL fragment is never sent to a server. It does not verify the sender or accept the share.</p></section>
 <noscript><p>Received a share link? Open it on your ezOS device, or enable JavaScript for a local preview.</p></noscript>
-<p class="eyebrow">A small device. A world of possibilities.</p>
 <h1>Take your world<br><span class="accent">off-grid.</span></h1>
-<p class="intro">ezOS is an open-source operating system for the LilyGo T-Deck Plus. Mesh messaging, offline maps, GPS and Lua apps, in a handheld with a real keyboard.</p>
-<div class="hero-links"><a class="button" href="/manual/getting-started.html">Get started <span aria-hidden="true">↗</span></a><a href="/console/">Flash your T-Deck →</a></div>
-<figure class="device"><img src="/tdeck-composite.png" width="1280" alt="LilyGo T-Deck Plus running ezOS, with its display, trackball and compact keyboard"><figcaption>Built for your pocket. Ready for the field.</figcaption></figure>
+<p class="intro">ezOS is an open-source operating system for the LilyGo T-Deck Plus. It sends encrypted messages over a LoRa mesh (MeshCore) without a phone network, shows offline maps with GPS, and runs apps written in Lua.</p>
+<p class="intro-need">You need a T-Deck Plus. A microSD card adds maps, and Wi-Fi adds firmware updates and the App Store. ezOS is in early development: expect changes between releases.</p>
+<div class="hero-links"><a class="button" href="/manual/install.html">Install ezOS <span aria-hidden="true">↗</span></a><a href="/sim/">Try it in your browser →</a><a href="/manual/">Read the manual →</a></div>
+<figure class="device"><img src="/tdeck-composite.png" width="1280" alt="LilyGo T-Deck Plus running ezOS, with its display, trackball and compact keyboard"><figcaption>ezOS on a LilyGo T-Deck Plus.</figcaption></figure>
 <h2 id="explore">Explore ezOS<a class="anchor" href="#explore" aria-label="Link to Explore ezOS">#</a></h2><div class="cards">'''
     for title, href, tag, color, description in cards:
         home += f'<a class="card" href="{href}"><span class="tag {color}">{tag}</span><span class="card-arrow" aria-hidden="true">↗</span><h3>{title}</h3><p>{description}</p></a>'

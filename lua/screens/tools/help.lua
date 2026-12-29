@@ -100,7 +100,7 @@ end
 -- Helpers for naming and listing.
 -- ---------------------------------------------------------------------------
 
--- Convert "@manual/getting-started.md" or "/sd/docs/manual/maps.md" into a
+-- Convert "@manual/first-boot.md" or "/sd/docs/manual/maps.md" into a
 -- title-cased label with the extension stripped.
 local function label_for(path)
     local name = path:match("([^/]+)$") or path
