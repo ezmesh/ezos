@@ -31,7 +31,7 @@
       "pages": ["diagnostics", "radio-monitor"] },
 
     { "title": "Developer guides", "section": "Developers",
-      "pages": ["ezui", "lua-modules", "customization",
-                "settings/remote-control"] }
+      "pages": ["first-app", "ezui", "lua-modules", "packages", "simulator",
+                "remote-control", "dev-on-device", "customization"] }
   ]
 }

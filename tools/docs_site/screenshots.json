@@ -202,5 +202,13 @@
       "alt": "Solitaire with the stock, foundations and seven columns",
       "caption": "Use Enter to select a card and A for auto moves."
     }
+  ],
+  "manual/first-app.md": [
+    {
+      "file": "first-app-counter.png",
+      "after": "</p>",
+      "alt": "Counter screen showing Count: 2 above a focused Add one button",
+      "caption": "The finished screen after two presses of Add one."
+    }
   ]
 }

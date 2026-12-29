@@ -67,6 +67,7 @@ SIM_LINKS = {
     "manual/getting-started.md": ("desktop", "Try the Desktop in the simulator"),
     "manual/settings.md": ("settings", "Try Settings in the simulator"),
     "manual/calculator.md": ("calculator", "Try the Calculator in the simulator"),
+    "manual/simulator.md": ("desktop", "Open the browser simulator"),
 }
 
 
@@ -77,6 +78,7 @@ REDIRECTS = {
     "manual/overview.html": "/manual/",
     "manual/maps/index.html": "/manual/offline-maps.html",
     "offline-maps.html": "/manual/offline-maps.html",
+    "manual/settings/remote-control.html": "/manual/remote-control.html",
 }
 
 

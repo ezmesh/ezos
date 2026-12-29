@@ -956,79 +956,32 @@ def generate_index_markdown(modules: Dict[str, LuaModule], bus_messages: List[Bu
         "",
         "# ezOS Lua API Reference",
         "",
+        "New to ezOS development? Start with [Your first app](../manual/first-app.md), "
+        "then read [Build screens with ezui](../manual/ezui.md) and "
+        "[Use services and Lua modules](../manual/lua-modules.md). "
+        "This page lists the firmware bindings.",
+        "",
         f"> {len(modules)} modules, {total_funcs} functions",
         "",
         "## Modules",
         "",
     ]
 
-    # Build module table with aligned columns
+    # ez.debug and ez.bench are scaffolding for the on-device test suite.
+    # They are listed so the reference is complete, and marked so nobody
+    # builds an app on functions that may change without notice.
+    test_only = {"debug", "bench"}
     module_rows = []
     for name in sorted(modules.keys()):
         module = modules[name]
         brief = module.brief if module.brief else ""
-        module_rows.append([f"[ez.{name}](./{name}/)", brief, str(len(module.functions))])
+        label = f"[ez.{name}](./{name}/)"
+        if name in test_only:
+            label += " (not public API)"
+        module_rows.append([label, brief, str(len(module.functions))])
 
     lines.append(format_markdown_table(["Module", "Description", "Functions"], module_rows))
-
-    lines.extend(["", "---", ""])
-
-    # Introduction content (markdown version)
-    lines.extend([
-        "## Getting Started",
-        "",
-        "### Memory Model",
-        "",
-        "- **Lua allocations use PSRAM** — The Lua VM allocates from the 8MB PSRAM",
-        "- **Strings are immutable** — Each operation creates a new string; avoid concatenation in loops",
-        "- **Tables use memory** — Empty tables take ~40 bytes; reuse tables in performance-critical code",
-        "- **Garbage collection** — Runs automatically, or trigger with `ez.system.gc()`",
-        "",
-        "### Coroutines and Yielding",
-        "",
-        "Some APIs yield while doing asynchronous work. Call yielding APIs inside a coroutine:",
-        "",
-        "```lua",
-        "spawn(function()",
-        '    local data = load_module("/scripts/heavy_module.lua")',
-        "    process(data)",
-        "end)",
-        "```",
-        "",
-        "### Error Handling",
-        "",
-        "Check return values: many functions return `nil` on failure rather than throwing.",
-        "",
-        "```lua",
-        'local file = ez.storage.read_file("/path")',
-        "if not file then",
-        '    print("Failed to read file")',
-        "    return",
-        "end",
-        "```",
-        "",
-        "### Coordinate Systems",
-        "",
-        "Pixel coordinates start at (0, 0) in the top-left corner of the 320 x 240 display.",
-        "Text-mode APIs may use character cells instead; check the function's parameters.",
-        "",
-        "### Color Format",
-        "",
-        "Display functions use **RGB565** format (16-bit color). Use `ez.display.rgb(r, g, b)` to convert:",
-        "",
-        "```lua",
-        "local red = ez.display.colors.RED",
-        "local custom = ez.display.rgb(128, 64, 255)",
-        "```",
-        "",
-        "### Best Practices",
-        "",
-        "1. **Prefer local variables** — Globals are slower and use more memory",
-        "2. **Reuse tables** — Clear and reuse instead of creating new ones",
-        "3. **Batch drawing** — Draw everything, then call `flush()` once per frame",
-        "4. **Unload unused modules** — Use `unload_module()` to free memory",
-        "",
-    ])
+    lines.append("")
 
     # Bus messages section
     if bus_messages:
