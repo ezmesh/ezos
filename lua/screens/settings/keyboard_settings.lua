@@ -73,7 +73,9 @@ function KB:build(state)
     }))
 
     content[#content + 1] = ui.setting_help(
-        "Interrupt mode: lower latency, more CPU. Polling: power efficient.")
+        "On by default. Trackball moves are counted as they happen. "
+        .. "Off: the pins are checked every millisecond, which keeps the "
+        .. "processor awake and uses more power.")
 
     -- Section: Diagnostics
     content[#content + 1] = ui.section("Diagnostics")

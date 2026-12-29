@@ -75,7 +75,7 @@ function S:build(state)
             return ui.vbox({ gap = 0, bg = "BG" }, {
                 ui.title_bar("Push to talk", { back = true }),
                 ui.empty_state({ icon = "mic", title = "No contacts yet",
-                    body = "Add one first in Tools > Nearby.", grow = 1 }),
+                    body = "Add one first in Chat > Swap contacts (Wi-Fi).", grow = 1 }),
                 ui.hint_bar({ { "back", "back" } }),
             })
         end

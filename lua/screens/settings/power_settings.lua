@@ -38,12 +38,13 @@ end
 
 local function tier_description(mode)
     if mode == "survival" then
-        return "Radio ADVERTs quartered. GPS sync and NTP stopped. " ..
-               "Non-DM custom packets suppressed. Display brightness " ..
-               "clamped. TX power one notch down."
+        return "Automatic adverts (if on) at a quarter of their rate. " ..
+               "GPS clock sync and internet time stopped. App packets " ..
+               "other than messages held back. Brightness capped at " ..
+               "30 %. Radio TX power 17 dBm instead of 22."
     elseif mode == "frugal" then
-        return "Radio ADVERTs halved. GPS sync paused. NTP cadence " ..
-               "stretched. Otherwise normal."
+        return "Automatic adverts (if on) at half their rate. GPS " ..
+               "clock sync paused. Otherwise normal."
     end
     return "All radios and timers at their normal cadence."
 end
@@ -121,7 +122,7 @@ function PowerSettings:build(state)
     }), { gap = 6 })
     content[#content + 1] = ui.setting_help(
         "Pin to Normal even when battery drops. Useful when the " ..
-        "device is on a powered desk and you don't want Frugal " ..
+        "device is on a powered desk and you don't want Low power " ..
         "to start backing off at 30 %.")
 
     -- ---- Force Survival ----
@@ -136,8 +137,9 @@ function PowerSettings:build(state)
     }), { gap = 4 })
     content[#content + 1] = ui.setting_help(
         "Stay in Survival whatever the battery level, to make it " ..
-        "last a few more hours. GPS, clock sync and everything " ..
-        "except direct messages are paused.")
+        "last a few more hours. GPS clock sync, internet time and " ..
+        "app packets such as signal tests are paused; direct and " ..
+        "channel messages still go out.")
 
     -- ---- CPU clock when idle ----
     content[#content + 1] = ui.setting_row(ui.toggle("Slow CPU when idle", state.cpu_low, {
@@ -200,7 +202,7 @@ function PowerSettings:build(state)
         "saves everything and powers off instead of browning out.")
 
     content[#content + 1] = ui.setting_help(
-        "Frugal starts at 30 % battery and ends at 35 %. " ..
+        "Low power starts at 30 % battery and ends at 35 %. " ..
         "Survival starts at 10 % and ends at 15 %.")
 
     return ui.vbox({ gap = 0, bg = "BG" }, {

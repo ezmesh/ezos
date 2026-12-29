@@ -66,7 +66,7 @@ function Time:build(state)
     elseif sys_t then
         sync_line = "Set (no GPS sync yet this boot)"
     else
-        sync_line = "Not set -- waiting for GPS or manual set"
+        sync_line = "Not set -- waiting for GPS or internet time"
     end
     content[#content + 1] = ui.setting_help(sync_line)
 
@@ -79,7 +79,8 @@ function Time:build(state)
             ez.storage.set_pref(PREF_TIME_FORMAT, val and "12h" or "24h")
         end,
     }))
-    content[#content + 1] = ui.setting_help("Affects the status-bar clock and this page.")
+    content[#content + 1] = ui.setting_help("Affects the clock in the status bar, on the Desktop, "
+        .. "on the screensaver and on this page.")
 
     -- Section: timezone
     content[#content + 1] = ui.section("Timezone")
