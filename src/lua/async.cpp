@@ -7,6 +7,7 @@
 #include "../loop_pacer.h"
 #include <esp_task_wdt.h>
 #include "../hardware/sd_manager.h"
+#include "../util/fs_reserve.h"
 #include <Arduino.h>
 #include <SD.h>
 #include <LittleFS.h>
@@ -392,6 +393,7 @@ void AsyncIO::workerTask(void* param) {
                         File f = SDManager::openWithRetry(fs, adjustedPath, FILE_WRITE);
                         if (f) {
                             size_t written = f.write(req.data, req.dataLen);
+                            fs_reserve::noteWrite(fs, written);
                             result.success = (written == req.dataLen);
                             result.len = written;
                             f.close();
@@ -412,6 +414,7 @@ void AsyncIO::workerTask(void* param) {
                         if (f) {
                             f.seek(req.offset);
                             size_t written = f.write(req.data, req.dataLen);
+                            fs_reserve::noteWrite(fs, written);
                             result.success = (written == req.dataLen);
                             result.len = written;
                             f.close();
@@ -426,6 +429,7 @@ void AsyncIO::workerTask(void* param) {
                         File f = SDManager::openWithRetry(fs, adjustedPath, FILE_APPEND);
                         if (f) {
                             size_t written = f.write(req.data, req.dataLen);
+                            fs_reserve::noteWrite(fs, written);
                             result.success = (written == req.dataLen);
                             result.len = written;
                             f.close();
@@ -465,6 +469,7 @@ void AsyncIO::workerTask(void* param) {
                         if (f) {
                             // Data is already JSON string from Lua
                             size_t written = f.write(req.data, req.dataLen);
+                            fs_reserve::noteWrite(fs, written);
                             result.success = (written == req.dataLen);
                             f.close();
                         }

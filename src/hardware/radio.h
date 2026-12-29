@@ -162,6 +162,31 @@ public:
     // Get raw module for advanced operations
     SX1262* getModule() { return _radio; }
 
+    // Ring of the last radio events with millis() timestamps, read by the
+    // test-only ez.bench.radio_trace(). It answers "was the packet sent,
+    // when, and did the peer's frame arrive intact" when a mesh exchange
+    // needs a retry; the counters in `monitor` only say how often.
+    enum TraceKind : uint8_t {
+        TRACE_RX = 1,       // frame read; val = ms from DIO1 to the read
+        TRACE_RX_CRC,       // frame dropped, CRC mismatch; val as TRACE_RX
+        TRACE_RX_ERR,       // frame dropped, other read error; val = RadioLib code
+        TRACE_TX_START,     // val = ms the packet waited in the queue
+        TRACE_TX_DONE,      // val = ms from start to TX_DONE
+        TRACE_TX_TIMEOUT,   // TX_DONE never came; val = ms waited
+        TRACE_TX_DROP,      // queued packet discarded; val = RadioResult
+        TRACE_TX_DEFER,     // first listen-before-talk deferral of a run
+    };
+    struct TraceEvent {
+        uint32_t ms;
+        uint8_t kind;
+        uint8_t len;
+        int16_t val;
+    };
+    static constexpr size_t TRACE_SIZE = 64;
+    // Copies up to `max` events, oldest first; returns how many.
+    size_t readTrace(TraceEvent* out, size_t max) const;
+    void clearTrace() { _traceCount = 0; }
+
 private:
     SX1262* _radio = nullptr;
     RadioConfig _config;
@@ -222,6 +247,12 @@ private:
     }
     uint32_t _lastTxTime = 0;
     uint32_t _throttleIntervalMs = TX_THROTTLE_DEFAULT_MS;
+
+    TraceEvent _trace[TRACE_SIZE] = {};
+    uint32_t _traceCount = 0;   // events recorded since the last clear
+    void trace(TraceKind kind, size_t len, int32_t val);
+    // millis() when the DIO1 ISR last ran, for the read-latency figures.
+    static volatile uint32_t _irqAtMs;
 
     // DIO1 latch set by the ISR. Meaning depends on _transmitting:
     // TX_DONE while a transmit is in flight, RX/CRC event otherwise.

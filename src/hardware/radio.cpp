@@ -6,6 +6,7 @@
 
 // Static member initialization
 volatile bool Radio::_irqFlag = false;
+volatile uint32_t Radio::_irqAtMs = 0;
 void (*volatile Radio::_irqHook)() = nullptr;
 
 // Interrupt service routine for radio events (RX complete or TX complete)
@@ -38,7 +39,26 @@ void IRAM_ATTR Radio::onInterrupt() {
     // _transmitting: checkTxComplete() consumes the flag while TX is in
     // flight and available()/receive() ignore it until TX is finished.
     _irqFlag = true;
+    _irqAtMs = millis();
     if (_irqHook) _irqHook();
+}
+
+void Radio::trace(TraceKind kind, size_t len, int32_t val) {
+    TraceEvent& e = _trace[_traceCount % TRACE_SIZE];
+    e.ms = millis();
+    e.kind = kind;
+    e.len = uint8_t(len > 255 ? 255 : len);
+    e.val = int16_t(val > INT16_MAX ? INT16_MAX : (val < INT16_MIN ? INT16_MIN : val));
+    _traceCount++;
+}
+
+size_t Radio::readTrace(TraceEvent* out, size_t max) const {
+    size_t have = _traceCount < TRACE_SIZE ? _traceCount : TRACE_SIZE;
+    size_t n = have < max ? have : max;
+    // Oldest of the n newest events.
+    uint32_t first = _traceCount - n;
+    for (size_t i = 0; i < n; ++i) out[i] = _trace[(first + i) % TRACE_SIZE];
+    return n;
 }
 
 Radio::Radio() {
@@ -431,6 +451,7 @@ bool Radio::checkTxComplete() {
         _transmitting = false;
         _lastTxTime = millis();
         monitor.packet(_lastTxTime, _txAirtime, true);
+        trace(TRACE_TX_DONE, 0, int32_t(_lastTxTime - _txStartMs));
         // Charge the measured airtime, as upstream Dispatcher::loop().
         budgetStart();
         _budget.charge(_lastTxTime, _lastTxTime - _txStartMs);
@@ -449,6 +470,8 @@ bool Radio::checkTxComplete() {
         _radio->finishTransmit();
         _transmitting = false;
         _lastTxTime = millis();
+        monitor.tx_timeouts++;
+        trace(TRACE_TX_TIMEOUT, 0, int32_t(_lastTxTime - _txStartMs));
         budgetStart();
         _budget.charge(_lastTxTime, _txAirtime / 1000);
         return true;
@@ -521,6 +544,7 @@ void Radio::processQueue() {
     if (isReceivingPacket()) {
         if (_busySince == 0) _busySince = now ? now : 1;
         if (now - _busySince <= BUSY_MAX_MS) {
+            if (_busySince == (now ? now : 1)) trace(TRACE_TX_DEFER, 0, 0);
             _busyRetryAt = now + BUSY_RETRY_MS;
             return;
         }
@@ -538,6 +562,10 @@ void Radio::processQueue() {
     if (result != RadioResult::OK) {
         // On error, still remove to prevent infinite retry
         Serial.printf("[Radio] Queue send failed, dropping packet\n");
+        monitor.tx_dropped++;
+        trace(TRACE_TX_DROP, best->len, int32_t(result));
+    } else {
+        trace(TRACE_TX_START, best->len, int32_t(_txStartMs - best->queuedAt));
     }
     _txQueue.erase(best);
 }
@@ -585,6 +613,8 @@ int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
     if (!_irqFlag || _transmitting) return 0;
 
     _irqFlag = false;
+    const uint32_t irqLagMs = millis() - _irqAtMs;
+    if (irqLagMs > monitor.irq_lag_max_ms) monitor.irq_lag_max_ms = irqLagMs;
 
     // Read received data
     size_t len = _radio->getPacketLength();
@@ -600,14 +630,20 @@ int Radio::receive(uint8_t* buffer, size_t maxLen, RxMetadata& metadata) {
     int state = _radio->readData(buffer, len);
 
     if (state != RADIOLIB_ERR_NONE) {
-        if (state == RADIOLIB_ERR_CRC_MISMATCH) monitor.crc_errors++;
-        else monitor.rx_errors++;
+        if (state == RADIOLIB_ERR_CRC_MISMATCH) {
+            monitor.crc_errors++;
+            trace(TRACE_RX_CRC, len, int32_t(irqLagMs));
+        } else {
+            monitor.rx_errors++;
+            trace(TRACE_RX_ERR, len, state);
+        }
         Serial.printf("Read data failed with code: %d\n", state);
         startReceive();  // Restart reception
         return -1;
     }
 
     monitor.packet(millis(), _radio->getTimeOnAir(len), false);
+    trace(TRACE_RX, len, int32_t(irqLagMs));
     if (_config.profile == RadioProfile::MESHCORE) monitor.classify(buffer, len);
 
     // Get packet metadata

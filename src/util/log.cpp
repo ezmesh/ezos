@@ -269,6 +269,8 @@ void log_panic_flush(const char* reason) {
     if (mlen > 0) {
         f.write((const uint8_t*)marker, (size_t)mlen);
     }
+    // Charge the whole flush to the write budget up front.
+    fs_reserve::noteWrite(&LittleFS, (mlen > 0 ? size_t(mlen) : 0) + (buf ? n : 0) + 1);
     // Skip the body if PSRAM alloc failed -- the marker still lands
     // on disk so the user can see "something happened" even if the
     // ring contents themselves were lost.

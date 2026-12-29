@@ -36,7 +36,9 @@
 -- (least recently updated dropped), so messages from many throwaway keys
 -- cannot push a contact's state out. Roughly 160 bytes per line.
 -- Written on every change so a replay right after a reboot is still
--- caught.
+-- caught. The write takes tens to hundreds of milliseconds, so the DM
+-- receive path asks check() to leave it out and calls flush() once the
+-- ACK is on its way.
 
 local M = {}
 
@@ -49,6 +51,7 @@ M.SAVE_PATH = "/fs/dm_replay.txt"
 local peers = {}   -- [prefix] = { floor = n, ring = { {ts=, id=} }, seq = n }
 local seq = 0
 local loaded = false
+local dirty = false   -- state changed since the last save (deferred check)
 
 local function prefix(pub_key_hex)
     return (pub_key_hex or ""):sub(1, 16):upper()
@@ -105,7 +108,14 @@ local function save()
             peers[item.p] = nil
         end
     end
+    dirty = false
     require("util.atomic_file").write(M.SAVE_PATH, table.concat(lines, "\n"))
+end
+
+--- Write state recorded by a deferred check(). No-op when nothing changed.
+--- @function flush()
+function M.flush()
+    if dirty then save() end
 end
 
 --- Restore the bounded replay cache from /fs/dm_replay.txt. Called at service startup.
@@ -148,9 +158,10 @@ end
 
 --- Classify a decrypted inner plaintext from `pub_key_hex`.
 --- Returns "new" (show and ACK), "dup" (ACK only) or "stale" (drop).
---- "new" is recorded and persisted before returning.
---- @function check(pub_key_hex, plaintext)
-function M.check(pub_key_hex, plaintext)
+--- "new" is recorded and persisted before returning; with `defer_save`
+--- it is only recorded, and the caller must call flush() soon after.
+--- @function check(pub_key_hex, plaintext, defer_save)
+function M.check(pub_key_hex, plaintext, defer_save)
     if not loaded then M.load() end
     local b1, b2, b3, b4 = plaintext:byte(1, 4)
     local ts = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
@@ -191,13 +202,13 @@ function M.check(pub_key_hex, plaintext)
     end
     seq = seq + 1
     st.seq = seq
-    save()
+    if defer_save then dirty = true else save() end
     return "new"
 end
 
 -- Test hook: forget in-memory state (simulates a reboot).
 function M._reset()
-    peers, seq, loaded = {}, 0, false
+    peers, seq, loaded, dirty = {}, 0, false, false
 end
 
 return M

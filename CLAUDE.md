@@ -2753,8 +2753,10 @@ the session (link hold `ptt` + display wakelock `ptt` while open).
   overflow evicts the lowest ts and raises `floor` to it. If the peer's
   newest ADVERT timestamp is below `floor` and the message is within 1 h
   of it, the peer's clock went back: `floor` is rebased.
-- Persisted to `/fs/dm_replay.txt` on every accepted message, one line per
-  peer, newest first, max 64 peers:
+- Persisted to `/fs/dm_replay.txt` 2 s after an accepted message
+  (`replay.check(..., true)` records, a timer calls `replay.flush()`), so
+  the write no longer sits between receiving a DM and ACKing it. One line
+  per peer, newest first, max 64 peers:
   `<pubkey prefix:16 hex> <floor:8 hex> [<ts:8 hex><id:8 hex> ...]`.
 
 ### ezOS REQ transport (MeshCore REQ / RESPONSE)
@@ -2833,8 +2835,41 @@ port 5002, type 0xE2; callbacks get `via` as third argument,
   handles RAW_CUSTOM, and TXT_MSGs that look like reaction / receipt /
   live-location carriers are shown as ordinary text.
 
+- ACK timing: the receive path queues the ACK before anything is written
+  to flash, 200 ms after the message (`ACK_DELAY_MS`, upstream
+  `TXT_ACK_DELAY`): the sender needs that long to get back into receive.
+  HMAC and AES for DMs run in place (`ez.crypto.*`), not on the AsyncIO
+  worker, which HTTP requests can occupy for seconds. Decrypt candidates come in two tiers (`candidates_for`):
+  contacts and known conversations first, the node list
+  (`ez.mesh.get_nodes()`, 50-150 ms for 128 nodes) only when none of those
+  verifies. The retry sweep gives an expired wait one 250 ms grace period
+  (`dm_wire.sweep_action`) so a loop that was blocked reads the ACK out of
+  the radio before a retry goes out, and the history save is put off
+  while a send still waits for its ACK.
+
 ### Radio
 - `!RF` indicator = LoRa init failed. Check module wiring.
+- `ez.radio.monitor()` carries totals since boot: `crc_errors`,
+  `rx_errors`, `tx_dropped`, `tx_timeouts`, `irq_lag_max_ms`.
+  `ez.radio.trace(clear)` returns the last 64 radio events (`rx`,
+  `rx_crc`, `tx_start`, `tx_done`, `tx_defer`, ...) with `millis()`
+  timestamps. Use it to tell a lost packet from a late one before
+  blaming the link.
+
+### LittleFS writes block the loop
+- The loop task services the radio. Anything that blocks it (a file
+  write, a filesystem walk) delays reading a received frame, and the
+  SX1262 keeps only the last one.
+- `LittleFS.usedBytes()` walks the whole filesystem: 0.8 s at 240 MHz and
+  1.5 s at 80 MHz with 1.3 MB in use. Do not call it (or
+  `ez.storage.get_flash_info()` / `get_free_space("/fs")`) from a timer
+  or a receive path.
+- The full-filesystem guard (`src/util/fs_reserve.h`, issue #604) used to
+  measure on every write-mode open. It now measures once and counts a
+  budget down (`src/util/fs_budget.h`: half the space above the reserve,
+  charged per open and per byte written). C++ that writes to LittleFS
+  after a checked open must call `fs_reserve::noteWrite(fs, bytes)`.
+  `get_flash_info().reserve_checks` counts the measurements.
 - MeshCore profile preamble follows upstream: 32 symbols at SF <= 8, 16
   above (`meshcorePreambleForSF()` in `hardware/radio_profile.h`),
   re-derived on every SF change. Meshtastic keeps 16.

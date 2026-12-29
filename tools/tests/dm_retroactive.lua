@@ -46,7 +46,9 @@ _G.ez = lenient({
     system = lenient({
         millis = function() return 1000 end,
         get_time_unix = function() return 1700000000 end,
-        set_timer = function() return 1 end,
+        -- Short one-shots (the 200 ms ACK delay) run at once; the save and
+        -- sweep timers are left unfired.
+        set_timer = function(ms, fn) if ms <= 200 then fn() end return 1 end,
         set_interval = function() return 1 end,
     }),
     identity = lenient({ history_available = function() return false end }),
@@ -59,6 +61,10 @@ _G.async_x25519_shared_secret = function() return string.rep("s", 32) end
 _G.async_hmac_sha256 = function() return "MM" .. string.rep("x", 30) end
 _G.async_aes_decrypt = function(_, ct) return ct end
 _G.async_aes_encrypt = function(_, pt) return pt end
+-- DM HMAC/AES run through the direct bindings; same fakes.
+ez.crypto.hmac_sha256 = _G.async_hmac_sha256
+ez.crypto.aes128_ecb_decrypt = _G.async_aes_decrypt
+ez.crypto.aes128_ecb_encrypt = _G.async_aes_encrypt
 _G.spawn = function(fn) local co = coroutine.create(fn); assert(coroutine.resume(co)) end
 
 package.loaded["services.contacts"] = {

@@ -6,6 +6,7 @@
 #include "../async.h"
 #include "../../config.h"
 #include "../../hardware/sd_manager.h"
+#include "../../util/fs_reserve.h"
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <SD.h>
@@ -462,6 +463,7 @@ LUA_FUNCTION(l_storage_write_file) {
     }
 
     size_t written = file.write((const uint8_t*)content, len);
+    fs_reserve::noteWrite(fs, written);
     if (written != len) {
         file.close();
         lua_pushboolean(L, false);
@@ -515,6 +517,7 @@ LUA_FUNCTION(l_storage_append_file) {
 
     size_t before = file.size();
     size_t written = file.write((const uint8_t*)content, len);
+    fs_reserve::noteWrite(fs, written);
     if (written != len) {
         file.close();
         lua_pushboolean(L, false);
@@ -595,6 +598,7 @@ LUA_FUNCTION(l_storage_write_at) {
 
     size_t fileSize = file.size();
     size_t written = file.write((const uint8_t*)data, len);
+    fs_reserve::noteWrite(fs, written);
     if (written != len) {
         file.close();
         lua_pushboolean(L, false);
@@ -1076,7 +1080,8 @@ LUA_FUNCTION(l_storage_get_sd_info) {
 // @description Returns information about the LittleFS flash filesystem. This is
 // the internal storage used for scripts, configuration, and small data files.
 // Typically a few megabytes, shared with the firmware.
-// @return Table with total_bytes, used_bytes, free_bytes
+// @return Table with total_bytes, used_bytes, free_bytes and reserve_checks (free-space measurements the write guard made since boot)
+// @note Measuring walks the whole filesystem and blocks for about a second; do not poll it.
 // @example
 // local info = ez.storage.get_flash_info()
 // local free_kb = info.free_bytes / 1024
@@ -1085,14 +1090,22 @@ LUA_FUNCTION(l_storage_get_sd_info) {
 LUA_FUNCTION(l_storage_get_flash_info) {
     lua_newtable(L);
 
-    lua_pushinteger(L, LittleFS.totalBytes());
+    // usedBytes() walks the whole filesystem (about a second); call it once.
+    const size_t total = LittleFS.totalBytes();
+    const size_t used = LittleFS.usedBytes();
+    lua_pushinteger(L, total);
     lua_setfield(L, -2, "total_bytes");
 
-    lua_pushinteger(L, LittleFS.usedBytes());
+    lua_pushinteger(L, used);
     lua_setfield(L, -2, "used_bytes");
 
-    lua_pushinteger(L, LittleFS.totalBytes() - LittleFS.usedBytes());
+    lua_pushinteger(L, total > used ? total - used : 0);
     lua_setfield(L, -2, "free_bytes");
+
+    // Free-space measurements made by the write guard since boot
+    // (src/util/fs_reserve.h); the tests check that writes do not measure.
+    lua_pushinteger(L, fs_reserve::measureCount());
+    lua_setfield(L, -2, "reserve_checks");
 
     return 1;
 }
@@ -1188,12 +1201,15 @@ LUA_FUNCTION(l_storage_copy_file) {
     size_t bytesRead;
     bool success = true;
 
+    size_t copied = 0;
     while ((bytesRead = srcFile.read(buffer, sizeof(buffer))) > 0) {
         if (dstFile.write(buffer, bytesRead) != bytesRead) {
             success = false;
             break;
         }
+        copied += bytesRead;
     }
+    fs_reserve::noteWrite(dstFs, copied);
 
     size_t srcSize = srcFile.size();
     srcFile.close();

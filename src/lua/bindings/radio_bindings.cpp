@@ -579,6 +579,10 @@ LUA_FUNCTION(l_radio_get_profile) {
 // noise_dbm (mean instantaneous listening RSSI, absent without samples).
 // Not a channel occupancy measurement: undecoded traffic is not counted.
 // History is RAM-only. RSSI can include in-progress packets/interference.
+// Totals since boot: crc_errors (frames dropped for a CRC mismatch),
+// rx_errors (other failed reads), tx_dropped (queued packets the chip
+// refused to send), tx_timeouts (transmits without a TX_DONE interrupt) and
+// irq_lag_max_ms (longest wait between the radio interrupt and the read).
 // @return Diagnostics table, or nil when radio is unavailable
 // @end
 LUA_FUNCTION(l_radio_monitor) {
@@ -605,12 +609,53 @@ LUA_FUNCTION(l_radio_monitor) {
     for (unsigned i = 0; i < 64; ++i) { lua_pushinteger(L, mon.hops[i]); lua_rawseti(L, -2, i + 1); }
     lua_setfield(L, -2, "hops");
     lua_pushinteger(L, mon.invalid); lua_setfield(L, -2, "invalid");
+    lua_pushinteger(L, mon.crc_errors); lua_setfield(L, -2, "crc_errors");
+    lua_pushinteger(L, mon.rx_errors); lua_setfield(L, -2, "rx_errors");
+    lua_pushinteger(L, mon.tx_dropped); lua_setfield(L, -2, "tx_dropped");
+    lua_pushinteger(L, mon.tx_timeouts); lua_setfield(L, -2, "tx_timeouts");
+    lua_pushinteger(L, mon.irq_lag_max_ms); lua_setfield(L, -2, "irq_lag_max_ms");
+    return 1;
+}
+
+// @lua ez.radio.trace(clear) -> table
+// @brief Last radio events with timestamps (diagnostics)
+// @description Returns up to 64 events, oldest first, each
+// { ms, kind, len, val }. ms is ez.system.millis() at the event. kind is
+// "rx" (frame read; val = ms between the radio interrupt and the read),
+// "rx_crc" (frame dropped for a CRC mismatch), "rx_err" (other read error;
+// val = driver code), "tx_start" (val = ms the packet waited in the queue),
+// "tx_done" (val = ms on air), "tx_timeout" (no TX_DONE interrupt),
+// "tx_drop" (queued packet discarded) or "tx_defer" (transmit held back
+// because a packet was coming in). len is the frame length where known.
+// Meant for finding out why a mesh exchange needed a retry; RAM only.
+// @param clear  Optional boolean: empty the trace after reading it
+// @return Array of events, or nil when radio is unavailable
+// @end
+LUA_FUNCTION(l_radio_trace) {
+    if (!radio) { lua_pushnil(L); return 1; }
+    static const char* const kNames[] = { "?", "rx", "rx_crc", "rx_err", "tx_start",
+        "tx_done", "tx_timeout", "tx_drop", "tx_defer" };
+    static Radio::TraceEvent events[Radio::TRACE_SIZE];
+    size_t n = radio->readTrace(events, Radio::TRACE_SIZE);
+    if (lua_toboolean(L, 1)) radio->clearTrace();
+    lua_createtable(L, int(n), 0);
+    for (size_t i = 0; i < n; ++i) {
+        const Radio::TraceEvent& e = events[i];
+        lua_createtable(L, 0, 4);
+        lua_pushinteger(L, e.ms); lua_setfield(L, -2, "ms");
+        lua_pushstring(L, e.kind < sizeof(kNames) / sizeof(kNames[0]) ? kNames[e.kind] : "?");
+        lua_setfield(L, -2, "kind");
+        lua_pushinteger(L, e.len); lua_setfield(L, -2, "len");
+        lua_pushinteger(L, e.val); lua_setfield(L, -2, "val");
+        lua_rawseti(L, -2, int(i) + 1);
+    }
     return 1;
 }
 
 // Function table for ez.radio
 static const luaL_Reg radio_funcs[] = {
     {"monitor", l_radio_monitor},
+    {"trace", l_radio_trace},
     {"is_initialized",      l_radio_is_initialized},
     {"set_frequency",       l_radio_set_frequency},
     {"set_bandwidth",       l_radio_set_bandwidth},

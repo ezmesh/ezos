@@ -263,28 +263,46 @@ local function get_enc_key(pub_key_hex)
     return result
 end
 
+-- HMAC and AES over one DM (at most 12 blocks) take well under a
+-- millisecond, so they run in place. They used to go through the AsyncIO
+-- worker, which also runs HTTP requests and file jobs: a DM that arrived
+-- during an HTTPS fetch waited seconds for its turn (4.7 s measured) and
+-- the sender retried. Only X25519 (20-50 ms, cached per peer) still
+-- uses the worker. The async forms remain as a fallback for hosts
+-- without the direct bindings.
+local function hmac_sha256(secret, data)
+    if ez.crypto and ez.crypto.hmac_sha256 then return ez.crypto.hmac_sha256(secret, data) end
+    return async_hmac_sha256(secret, data)
+end
+local function aes_encrypt(key, plaintext)
+    if ez.crypto and ez.crypto.aes128_ecb_encrypt then return ez.crypto.aes128_ecb_encrypt(key, plaintext) end
+    return async_aes_encrypt(key, plaintext)
+end
+local function aes_decrypt(key, ct)
+    if ez.crypto and ez.crypto.aes128_ecb_decrypt then return ez.crypto.aes128_ecb_decrypt(key, ct) end
+    return async_aes_decrypt(key, ct)
+end
+
 -- Encrypt-then-MAC: returns [MAC:2][ciphertext]. MAC is keyed with the
--- full 32-byte shared secret, encryption with the first 16 bytes. Both
--- steps yield.
+-- full 32-byte shared secret, encryption with the first 16 bytes.
 local function encrypt_then_mac(secret, key, plaintext)
-    local ct = async_aes_encrypt(key, plaintext)
+    local ct = aes_encrypt(key, plaintext)
     if not ct then return nil end
-    local hmac = async_hmac_sha256(secret, ct)
+    local hmac = hmac_sha256(secret, ct)
     if not hmac then return nil end
     return hmac:sub(1, MAC_SIZE) .. ct
 end
 
 -- MAC-then-decrypt: input [MAC:2][ciphertext], returns plaintext or nil.
--- HMAC runs first (async) so a wrong key is rejected before the AES
--- pass — saves a worker trip on the common "not my packet" path.
+-- HMAC runs first so a wrong key is rejected before the AES pass.
 local function mac_then_decrypt(secret, key, data)
     if #data < MAC_SIZE + 16 then return nil end
     local mac = data:sub(1, MAC_SIZE)
     local ct = data:sub(MAC_SIZE + 1)
     if #ct % 16 ~= 0 then return nil end
-    local hmac = async_hmac_sha256(secret, ct)
+    local hmac = hmac_sha256(secret, ct)
     if not hmac or hmac:sub(1, MAC_SIZE) ~= mac then return nil end
-    return async_aes_decrypt(key, ct)
+    return aes_decrypt(key, ct)
 end
 
 -- =========================================================================
@@ -350,17 +368,40 @@ local function do_save()
                        FLASH_HISTORY)
 end
 
+-- The save rewrites the history on flash and SD card and blocks the main
+-- loop for up to a second. While a send waits for its ACK that would
+-- hold up reading the ACK from the radio, so the save is put off, at
+-- most SAVE_DEFER_MAX times, until nothing is in flight.
+local SAVE_DEFER_MAX = 8
+local save_deferrals = 0
 local function schedule_save()
     save_dirty = true
     if not save_timer then
         save_timer = ez.system.set_timer(SAVE_DELAY, function()
             save_timer = nil
-            if save_dirty then
-                save_dirty = false
-                do_save()
+            if not save_dirty then return end
+            if next(pending_acks) ~= nil and save_deferrals < SAVE_DEFER_MAX then
+                save_deferrals = save_deferrals + 1
+                schedule_save()
+                return
             end
+            save_deferrals = 0
+            save_dirty = false
+            do_save()
         end)
     end
+end
+
+-- Persist replay-guard state recorded by replay.check(..., true). Runs
+-- from a timer so the write happens after the ACK has been sent, not
+-- before it is queued.
+local replay_timer = nil
+local function schedule_replay_flush()
+    if replay_timer then return end
+    replay_timer = ez.system.set_timer(SAVE_DELAY, function()
+        replay_timer = nil
+        replay.flush()
+    end)
 end
 
 -- Merge decoded { conversations, unread } into the live tables. Saved
@@ -464,7 +505,9 @@ local function try_decrypt_pending(id, entry, candidate_pub_key_hex)
 
     -- Replay guard (#188): a stashed copy of something we already
     -- accepted, or older than the peer's replay floor, is dropped.
-    if replay.check(candidate_pub_key_hex, plaintext) ~= "new" then
+    local verdict = replay.check(candidate_pub_key_hex, plaintext, true)
+    schedule_replay_flush()
+    if verdict ~= "new" then
         dm_pending.remove(pending, id)
         ez.bus.post("dm/pending", { count = pending.count })
         return true
@@ -676,6 +719,17 @@ end
 -- return path when we have one, fall back to FLOOD otherwise. A flaky
 -- FLOOD ACK in the reverse direction would otherwise cause the sender
 -- to evict its (good) forward-path cache when retries time out.
+-- Wait before an ACK or PATH_RETURN goes on air (upstream TXT_ACK_DELAY,
+-- BaseChatMesh.cpp). The sender's radio is back in receive only after its
+-- loop has handled TX_DONE, which takes 80-180 ms on a T-Deck that is busy
+-- drawing; an ACK sent 20 ms after the message arrived was transmitted
+-- into that gap and never heard (2 of 40 DMs measured).
+local ACK_DELAY_MS = 200
+local function queue_reply(pkt)
+    if not ez.system.set_timer then ez.mesh.queue_send(pkt) return end
+    ez.system.set_timer(ACK_DELAY_MS, function() ez.mesh.queue_send(pkt) end)
+end
+
 function send_ack(ack_hash, sender_pub_hex)
     if not ez.mesh.is_initialized() then return end
     if not ack_hash or #ack_hash ~= ACK_HASH_SIZE then return end
@@ -687,7 +741,7 @@ function send_ack(ack_hash, sender_pub_hex)
     local pkt = ez.mesh.build_packet(route, PAYLOAD_ACK, ack_hash, path, rp and rp.hash_size,
         sender_pub_hex and scope_arg(sender_pub_hex) or nil)
     if pkt then
-        ez.mesh.queue_send(pkt)
+        queue_reply(pkt)
     end
 end
 
@@ -733,7 +787,7 @@ local function send_path_return(sender_pub_hex, enc, inbound_path, hash_size, ac
     local pkt = ez.mesh.build_packet(ROUTE_FLOOD, PAYLOAD_PATH, payload, nil, nil,
         scope_arg(sender_pub_hex))
     if pkt then
-        ez.mesh.queue_send(pkt)
+        queue_reply(pkt)
     end
 end
 
@@ -815,50 +869,80 @@ end
 -- byte matches the packet's src_hash. Sources, in preference order:
 --
 --   1. Contacts — explicit user-added peers.
---   2. Mesh nodes seen via ADVERT (minus those already in contacts, to
---      avoid duplicates).
---   3. Prior conversation peers. If we've successfully exchanged with
+--   2. Prior conversation peers. If we've successfully exchanged with
 --      someone before, their pubkey is a conversation key, and the
 --      shared secret is likely still in secret_cache. This matters
 --      when a peer falls out of both contacts and the node cache —
 --      without this, we'd lose the ability to decrypt their DMs.
+--   3. Mesh nodes seen via ADVERT (minus those already listed).
 --
--- Returns a list of { pub_key_hex, name } tables.
-local function build_candidates(src_hash)
-    local seen = {}
-    local out = {}
+-- `tier` limits the sources: "known" = 1 and 2, "nodes" = 3 only, nil =
+-- all. `out` / `seen` extend a list from an earlier call.
+-- Returns a list of { pub_key_hex, name } tables, and the seen set.
+local function build_candidates(src_hash, tier, out, seen)
+    seen = seen or {}
+    out = out or {}
 
     local function add(pub_key_hex, name)
         if not pub_key_hex or seen[pub_key_hex] then return end
-        local pub = hex_to_bytes(pub_key_hex)
-        if not pub or pub:byte(1) ~= src_hash then return end
+        -- First byte from the hex prefix; converting all 32 bytes of
+        -- every known key just to compare one was most of the cost here.
+        if tonumber(pub_key_hex:sub(1, 2), 16) ~= src_hash or #pub_key_hex ~= 64 then return end
         seen[pub_key_hex] = true
         out[#out + 1] = { pub_key_hex = pub_key_hex, name = name }
     end
 
-    for _, c in ipairs(contacts_svc.get_all()) do
-        add(c.pub_key_hex, c.name)
+    if tier ~= "nodes" then
+        for _, c in ipairs(contacts_svc.get_all()) do
+            add(c.pub_key_hex, c.name)
+        end
+        -- Prior peers we've already exchanged with. The pub_key_hex is the
+        -- conversation key, and chat bubbles carry sender_name when we
+        -- stored them so the name is recoverable without the contact.
+        for pub_key_hex, msgs in pairs(conversations) do
+            local fallback_name = pub_key_hex:sub(1, 8)
+            for i = #msgs, 1, -1 do
+                if msgs[i].sender_name and not msgs[i].is_self then
+                    fallback_name = msgs[i].sender_name
+                    break
+                end
+            end
+            add(pub_key_hex, fallback_name)
+        end
     end
-    if ez.mesh.is_initialized() then
+    if tier ~= "known" and ez.mesh.is_initialized() then
         for _, node in ipairs(ez.mesh.get_nodes() or {}) do
             add(node.pub_key_hex, node.name)
         end
     end
-    -- Prior peers we've already exchanged with. The pub_key_hex is the
-    -- conversation key, and chat bubbles carry sender_name when we
-    -- stored them so the name is recoverable without the contact.
-    for pub_key_hex, msgs in pairs(conversations) do
-        local fallback_name = pub_key_hex:sub(1, 8)
-        for i = #msgs, 1, -1 do
-            if msgs[i].sender_name and not msgs[i].is_self then
-                fallback_name = msgs[i].sender_name
-                break
-            end
-        end
-        add(pub_key_hex, fallback_name)
-    end
 
-    return out
+    return out, seen
+end
+
+-- Decrypt candidates for an inbound packet in two tiers: contacts and
+-- peers we already talked to first, heard nodes only when none of those
+-- verifies. Copying the node list out of the mesh takes 50-150 ms for a
+-- full table (128 nodes), and it sat between receiving a DM and ACKing
+-- it even though the sender is nearly always a known peer.
+-- Returns the first tier (already extended with the nodes when it would
+-- be empty) and an iterator over all candidates that pulls in the nodes
+-- once the list runs out.
+local function candidates_for(src_hash)
+    local list, seen = build_candidates(src_hash, "known")
+    local with_nodes = false
+    local function extend()
+        if with_nodes then return end
+        with_nodes = true
+        build_candidates(src_hash, "nodes", list, seen)
+    end
+    if #list == 0 then extend() end
+    local i = 0
+    local function each()
+        i = i + 1
+        if list[i] == nil then extend() end
+        return list[i]
+    end
+    return list, each
 end
 
 -- Forward-declare so the mesh/packet subscriber can reach both the
@@ -1022,9 +1106,9 @@ end
 -- non-empty.
 local sweep_timer = nil
 local ack_sweep  -- assigned in dm.init
-local function arm_ack_sweep()
+local function arm_ack_sweep(delay_ms)
     if sweep_timer or not ack_sweep or next(pending_acks) == nil then return end
-    sweep_timer = ez.system.set_timer(1000, function()
+    sweep_timer = ez.system.set_timer(delay_ms or 1000, function()
         sweep_timer = nil
         ack_sweep()
     end)
@@ -1093,11 +1177,11 @@ function dm.init()
             local my_hash   = ez.mesh.get_path_hash()
             if dest_hash ~= my_hash then return end
 
-            local candidates = build_candidates(src_hash)
+            local candidates, each_candidate = candidates_for(src_hash)
             if #candidates == 0 then return end
 
             spawn(function()
-                for _, cand in ipairs(candidates) do
+                for cand in each_candidate do
                     local enc = get_enc_key(cand.pub_key_hex)
                     if enc then
                         local data = mac_then_decrypt(enc.secret, enc.key, enc_block)
@@ -1159,7 +1243,7 @@ function dm.init()
         if dest_hash ~= my_hash then return end
 
         -- Build candidate list matching src_hash
-        local candidates = build_candidates(src_hash)
+        local candidates, each_candidate = candidates_for(src_hash)
 
         -- No known sender at all: stash for retroactive delivery when an
         -- ADVERT or contacts/changed event later surfaces the pubkey.
@@ -1172,7 +1256,7 @@ function dm.init()
         -- async HMAC and async AES. The bus callback itself is called
         -- from C++ on the main loop and can't yield directly.
         spawn(function()
-            for _, candidate in ipairs(candidates) do
+            for candidate in each_candidate do
                 local enc = get_enc_key(candidate.pub_key_hex)
                 if enc then
                     local plaintext = mac_then_decrypt(enc.secret, enc.key, encrypted)
@@ -1206,7 +1290,11 @@ function dm.init()
                                 -- ACK it so a genuine retry stops, but
                                 -- don't show or process it again. A
                                 -- stale message is dropped without ACK.
-                                local verdict = replay.check(candidate.pub_key_hex, plaintext)
+                                -- The state is written by a timer, after
+                                -- the ACK below went out: the write used
+                                -- to sit between receiving and ACKing.
+                                local verdict = replay.check(candidate.pub_key_hex, plaintext, true)
+                                schedule_replay_flush()
                                 if verdict ~= "new" then
                                     if verdict == "dup" then
                                         local h = ack_hash_for()
@@ -1351,9 +1439,19 @@ function dm.init()
     -- flight (arm_ack_sweep); an idle device keeps no timer.
     ack_sweep = function()
         local now = ez.system.millis()
+        -- A frame the radio received but the loop has not read yet may
+        -- be the ACK (see dm_wire.sweep_action).
+        local rx_waiting = ez.radio and ez.radio.available and ez.radio.available() or false
+        local grace = false
         for id, pending in pairs(pending_acks) do
             local elapsed = now - pending.sent_at
-            if elapsed >= (pending.timeout_ms or ACK_TIMEOUT_FALLBACK) then
+            local action = dm_wire.sweep_action(elapsed,
+                pending.timeout_ms or ACK_TIMEOUT_FALLBACK, pending.graces, rx_waiting)
+            if action == "grace" then
+                pending.graces = (pending.graces or 0) + 1
+                grace = true
+            elseif action == "expired" then
+                pending.graces = nil
                 if pending.attempt < MAX_RETRIES then
                     -- Retry. If the peer still hasn't proven knowledge
                     -- of our pubkey, each retry also sends an advert —
@@ -1429,7 +1527,7 @@ function dm.init()
             end
         end
         sweep_timer = nil
-        arm_ack_sweep()
+        arm_ack_sweep(grace and dm_wire.ACK_GRACE_MS or nil)
     end
 
     ez.log("[DM] Service initialized")

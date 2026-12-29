@@ -120,4 +120,17 @@ event = nil
 callback({channel_hash = 7, sender_hash = 1, data = 'pp' .. string.rep('c', 16)})
 assert(event.sender_name == 'Unknown' and event.is_self == false)
 
+-- Retry sweep: the first expiry only starts a grace period, so a loop
+-- that was blocked gets one pass to read the ACK out of the radio.
+local w = require('services.dm_wire')
+assert(w.sweep_action(2999, 3000, nil, false) == 'wait')
+assert(w.sweep_action(2999, 3000, nil, true) == 'wait')
+assert(w.sweep_action(3000, 3000, nil, false) == 'grace')
+assert(w.sweep_action(3000, 3000, 0, true) == 'grace')
+assert(w.sweep_action(3250, 3000, 1, false) == 'expired')
+-- A frame still unread in the radio extends the grace, but not forever.
+assert(w.sweep_action(3250, 3000, 1, true) == 'grace')
+assert(w.sweep_action(4000, 3000, w.ACK_GRACE_MAX - 1, true) == 'grace')
+assert(w.sweep_action(4000, 3000, w.ACK_GRACE_MAX, true) == 'expired')
+
 print('dm_wire tests passed')
