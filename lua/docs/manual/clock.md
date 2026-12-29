@@ -1,7 +1,7 @@
 # Clock
 
-Open Tools > Clock for Timers, Stopwatch and Alarms. Select a section,
-then scroll down to its controls. Enter or a tap activates a row; Back
+Menu > Tools > Clock has Timers, Stopwatch and Alarms. Select a
+section, then scroll down to its controls. Back (the back-arrow key)
 leaves the app. Timing continues while another screen is open or the
 panel is off.
 
@@ -25,24 +25,26 @@ Choose New daily alarm and enter local time as HH:MM (24-hour format).
 Up to eight alarms are saved across reboots. Select an alarm to toggle
 it on or off; its Delete row asks for confirmation.
 
-NTP is on by default and syncs the clock each time Wi-Fi connects (turn it off under Settings > Time > Internet time).
+The clock must be set before alarms work. It sets itself from GPS, or
+from the internet each time Wi-Fi connects (Settings > Time > Internet
+time). You can also set it by hand in Settings > Time.
 
-The clock must be set (GPS, NTP or Settings > Time). Alarms fire once
-per local date during their chosen minute. They do not catch up on
-minutes missed while powered off or after a forward clock correction.
-A backwards clock correction will not repeat an already delivered date.
-The device must remain powered on; alarms cannot wake powered-off hardware.
-If alarm storage is full or fails, edits report an error; delivery waits
-until its last-fired date can be saved to avoid duplicate reboot alerts.
+An alarm fires once a day, during its minute. The T-Deck must be on:
+an alarm cannot wake a device that is powered off, and an alarm that
+passed while it was off is not made up later. The same holds when the
+clock jumps forward past the alarm. A clock that jumps back does not
+ring the same alarm twice on one day.
+
+If an alarm cannot be saved, the edit shows an error.
 
 ## Alerts and Do Not Disturb
 
 A finished timer or alarm plays a 1.5-second tone, wakes the panel and
-adds a sticky notification. Open Chat > Notifications to dismiss it.
-The tone uses the current speaker volume, independently of UI sounds;
-a muted speaker remains muted.
+adds a notification that stays until you dismiss it in Menu > Chat >
+Notifications. The tone uses the speaker volume, also when UI sounds
+are off. A muted speaker stays silent.
 
 By default clock alerts bypass Do Not Disturb. Enable Respect DND in
 Clock to suppress their tone, toast and panel wake during quiet hours.
-The sticky notification is still saved in the notification list. This
+The notification is still added to the list. This
 choice applies to all timers and alarms and survives reboot.

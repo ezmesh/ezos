@@ -165,32 +165,6 @@
       "caption": "Pan with the trackball and change zoom from the Map screen."
     }
   ],
-  "manual/apps.md": [
-    {
-      "file": "editor.png",
-      "after": "<h2 id=\"text-editor\">Text Editor<a class=\"anchor\" href=\"#text-editor\" aria-label=\"Link to section: Text Editor\">#</a></h2>",
-      "alt": "Text Editor showing a short Lua checklist",
-      "caption": "Lua files receive syntax highlighting. This example was not saved."
-    },
-    {
-      "file": "terminal.png",
-      "after": "<h2 id=\"terminal\">Terminal<a class=\"anchor\" href=\"#terminal\" aria-label=\"Link to section: Terminal\">#</a></h2>",
-      "alt": "Terminal with its welcome banner and shell prompt",
-      "caption": "The shell starts at /fs; type help for commands."
-    },
-    {
-      "file": "minesweeper.png",
-      "after": "<h2 id=\"games\">Games<a class=\"anchor\" href=\"#games\" aria-label=\"Link to section: Games\">#</a></h2>",
-      "alt": "Minesweeper board with a highlighted cell",
-      "caption": "The bottom hints explain reveal, flag and mouse controls."
-    },
-    {
-      "file": "solitaire.png",
-      "after": "<h2 id=\"games\">Games<a class=\"anchor\" href=\"#games\" aria-label=\"Link to section: Games\">#</a></h2>",
-      "alt": "Solitaire with the stock, foundations and seven columns",
-      "caption": "Use Enter to select a card and A for auto moves."
-    }
-  ],
   "manual/first-app.md": [
     {
       "file": "first-app-counter.png",
@@ -219,6 +193,42 @@
       "after": "<h2 id=\"4-read-the-delivery-state\">4. Read the delivery state<a class=\"anchor\" href=\"#4-read-the-delivery-state\" aria-label=\"Link to section: 4. Read the delivery state\">#</a></h2>",
       "alt": "Conversation with Juniper: the sent message hello is marked delivered and a reply is shown",
       "caption": "The word under your message shows its delivery state. Simulator, made-up mesh."
+    }
+  ],
+  "manual/editor.md": [
+    {
+      "file": "editor.png",
+      "after": "</p>",
+      "alt": "Text Editor showing a short Lua checklist",
+      "caption": "Lua files get coloured syntax. This example was not saved."
+    },
+    {
+      "file": "terminal.png",
+      "after": "<h2 id=\"terminal\">Terminal<a class=\"anchor\" href=\"#terminal\" aria-label=\"Link to section: Terminal\">#</a></h2>",
+      "alt": "Terminal with its welcome banner and shell prompt",
+      "caption": "The shell starts in /fs. Type help for the commands."
+    }
+  ],
+  "manual/games.md": [
+    {
+      "file": "minesweeper.png",
+      "after": "</p>",
+      "alt": "Minesweeper board with a highlighted cell",
+      "caption": "The bottom hints explain reveal, flag and mouse controls."
+    },
+    {
+      "file": "solitaire.png",
+      "after": "<h2 id=\"built-in\">Built in<a class=\"anchor\" href=\"#built-in\" aria-label=\"Link to section: Built in\">#</a></h2>",
+      "alt": "Solitaire with the stock, foundations and seven columns",
+      "caption": "Use Enter to select a card and A for auto moves."
+    }
+  ],
+  "manual/files.md": [
+    {
+      "file": "files.png",
+      "after": "</p>",
+      "alt": "File manager listing built-in wallpaper images",
+      "caption": "Files shows folders, file types and sizes; Alt+M opens file actions."
     }
   ]
 }
