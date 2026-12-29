@@ -15,7 +15,7 @@ Usage:
     python ez_remote.py /dev/ttyACM0 --info             # Get screen info
     python ez_remote.py /dev/ttyACM0 --text             # Capture rendered text
     python ez_remote.py /dev/ttyACM0 --primitives       # Capture draw primitives
-    python ez_remote.py /dev/ttyACM0 --logs             # Get buffered logs
+    python ez_remote.py /dev/ttyACM0 --logs             # Print the last 100 log lines
     python ez_remote.py /dev/ttyACM0 --monitor          # Monitor serial output
     python ez_remote.py /dev/ttyACM0 -e "1+1"           # Execute Lua expression
     python ez_remote.py /dev/ttyACM0 -e "Debug.memory()" # Call debug function
@@ -497,6 +497,43 @@ class EzRemote:
         return json.loads(data.decode('utf-8'))
 
 
+# Lua run on the device for --logs. services.log_persist copies the C
+# log ring buffer to /fs/logs/system.log; flush() writes the bytes that
+# arrived since its last periodic flush, then read_tail() returns the
+# last N lines across the current and rotated files. Reading the files
+# (instead of ez.system.drain_logs) leaves the ring cursor alone, so the
+# persisted log does not lose the lines shown here.
+# tools/tests/remote_logs.py checks these names against the service.
+LOGS_LUA = (
+    "local lp = require('services.log_persist') "
+    "lp.flush() "
+    "return (lp.read_tail({lines}))"
+)
+
+# Fallback when the service cannot be loaded, e.g. when boot.lua failed
+# before log_persist started: the last Lua error recorded by C++.
+LAST_ERROR_LUA = "return ez.system.get_last_error()"
+
+
+def fetch_logs(remote, lines=100):
+    """Return the last `lines` log lines as one string, or the last boot
+    error prefixed with "Boot error: " when the log service is not
+    available. Returns "" when there is nothing to show."""
+    lines = max(1, int(lines))
+    try:
+        text = remote.lua_exec(LOGS_LUA.format(lines=lines))
+        if isinstance(text, str):
+            return text.rstrip("\n")
+    except RuntimeError:
+        pass
+    try:
+        error = remote.lua_exec(LAST_ERROR_LUA)
+    except RuntimeError as e:
+        print(f"Could not retrieve logs: {e}", file=sys.stderr)
+        return ""
+    return f"Boot error: {error}" if error else ""
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='ezOS Remote Control Client',
@@ -511,7 +548,7 @@ Examples:
   %(prog)s /dev/ttyACM0 --info             Get screen info
   %(prog)s /dev/ttyACM0 --text             Capture all text from next frame
   %(prog)s /dev/ttyACM0 --primitives       Capture all draw primitives from next frame
-  %(prog)s /dev/ttyACM0 --logs             Get buffered log entries
+  %(prog)s /dev/ttyACM0 --logs             Print the last 100 log lines
   %(prog)s /dev/ttyACM0 --monitor          Monitor raw serial output
   %(prog)s /dev/ttyACM0 -e "1+1"           Execute Lua and print result
   %(prog)s /dev/ttyACM0 -e "Debug.memory()"  Call debug function
@@ -565,7 +602,9 @@ WiFi (Settings > Remote control on the device must be on):
     parser.add_argument('-f', '--exec-file', metavar='FILE',
                         help='Execute Lua code from file')
     parser.add_argument('--logs', action='store_true',
-                        help='Get buffered log entries from Logger service')
+                        help='Print the last log lines (see --lines)')
+    parser.add_argument('--lines', type=int, default=100,
+                        help='Number of log lines for --logs (default 100)')
     parser.add_argument('--status', action='store_true',
                         help='Show radio, mesh, and system status')
     parser.add_argument('--nodes', action='store_true',
@@ -687,26 +726,11 @@ WiFi (Settings > Remote control on the device must be on):
             print(json.dumps(primitives, indent=2))
 
         elif args.logs:
-            # Fetch log entries from the Lua Logger service
-            # Falls back to ez.system.get_last_error() when Logger isn't initialized
-            # (e.g., boot script failed before Logger was loaded)
-            try:
-                result = remote.lua_exec("Logger.get_entries()")
-                if isinstance(result, list):
-                    for entry in result:
-                        print(entry)
-                else:
-                    print("No log entries.")
-            except RuntimeError:
-                # Logger not available, try to get the last error from C++
-                try:
-                    error = remote.lua_exec("ez.system.get_last_error()")
-                    if error:
-                        print(f"Boot error: {error}")
-                    else:
-                        print("No logs or errors available.")
-                except RuntimeError as e2:
-                    print(f"Could not retrieve logs: {e2}", file=sys.stderr)
+            text = fetch_logs(remote, args.lines)
+            if text:
+                print(text)
+            else:
+                print("No logs or errors available.")
 
         elif args.status:
             # Query radio, mesh, and system status in separate small calls
