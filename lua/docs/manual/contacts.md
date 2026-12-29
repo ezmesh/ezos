@@ -39,7 +39,7 @@ On the Added tab, select a contact to open its menu:
 - Key: the start of the contact's public key, to compare with what
   the other person sees on their device.
 - Relay filter...: block or allow this node when your device
-  repeats. See [Spam filter](relay-filter.md).
+  repeats. See [Spam filter](spam-filter.md).
 - Remove contact: deletes the contact at once, without a question.
 
 ## The actions menu
