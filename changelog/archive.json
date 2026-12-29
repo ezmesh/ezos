@@ -3,6 +3,56 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.0.92",
+      "date": "2026-05-11",
+      "commit": "b77b256",
+      "breaking": false,
+      "groups": {
+        "other": [
+          {
+            "type": "chore",
+            "scope": "ci",
+            "description": "allow merge commits + drop required_linear_history",
+            "commit": "b77b256",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "resolve test<->main conflicts ahead of promote PR #87 (#93)",
+            "commit": "fd0a231",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "release",
+            "description": "promote test to main (#63)",
+            "commit": "f6fcb0b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "pr-checks",
+            "description": "drop per-commit validation, gate on PR title only (#65)",
+            "commit": "5ea9b29",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "pr-checks",
+            "description": "bootstrap workflow on main so GitHub registers it",
+            "commit": "1b0b014",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.0.87",
       "date": "2026-05-11",
       "commit": "61e4ff1",

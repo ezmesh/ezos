@@ -3,6 +3,5042 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.2.0",
+      "date": "2026-12-29",
+      "commit": "a7de83e2",
+      "breaking": false,
+      "groups": {
+        "features": [
+          {
+            "type": "feat",
+            "scope": "sim",
+            "description": "bundle a Greenwich demo map and open the Map on it",
+            "commit": "91b62076",
+            "hash": "91b620765c04f00bfbb46d77c3cd923f5b40bdb9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "sim",
+            "description": "publish the web simulator on the docs site with a demo world",
+            "commit": "9ea3e66a",
+            "hash": "9ea3e66a2dff7853f62568629ba3abb506ffc77e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "reception vs normal, home-vs-home and bootstrap bands",
+            "commit": "fa35156c",
+            "hash": "fa35156c7b00838429f41c0f94f44c10a3aeb06b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "planned WiFi-off by battery level or night window",
+            "commit": "e870fca6",
+            "hash": "e870fca6b2fa3c879c02505155dcc3159d41fe23",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "net",
+            "description": "expose the multi-part codec through ez.mesh req_pack / resp_part_pack",
+            "commit": "deed55aa",
+            "hash": "deed55aacf5b455109955caad8a88d20b5bcf057",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "net",
+            "description": "dual request transport with LAN-first fallback to the mesh",
+            "commit": "ef976463",
+            "hash": "ef9764636fd5a9fcf9ef14fa263e82cc65362a2d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "multi-part mesh replies and a reply cache for repeated admin requests",
+            "commit": "3e59bab6",
+            "hash": "3e59bab6ea77fdb2328615784a9ba2685e9b8ea6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "draw the signal charts hourly when 5-minute buckets are sparse",
+            "commit": "72297a6d",
+            "hash": "72297a6d5b84d09fd5b75cb8eca625bfef139ed9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "received SNR, RSSI and noise margin charts per home node",
+            "commit": "abe1919c",
+            "hash": "abe1919c2292795bd6db39765270fb93c2e991ed",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "powerbank keep-alive and power-loss counter",
+            "commit": "e3e20800",
+            "hash": "e3e2080096a64c6c0d67ac494c9ea2fa805f8e6b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "desktop fonts, crisp charts with a log scale switch",
+            "commit": "c9c97826",
+            "hash": "c9c978269a29aae047af50f88b79695fa8e30b58",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "antenna change markers with a before/after report",
+            "commit": "396812bf",
+            "hash": "396812bfd2c0e05799488cc5a769d3c97cd38fe1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "combined Homes page following the header filter",
+            "commit": "da476ba6",
+            "hash": "da476ba66552bf49795ddc4f3fc29c89b2ce8238",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "chat",
+            "description": "fold channel message re-sends",
+            "commit": "fdb9a5f3",
+            "hash": "fdb9a5f304739243bf1ff627d02883001bc1751c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "dm",
+            "description": "moving mode skips stale return paths while travelling",
+            "commit": "d4ec298c",
+            "hash": "d4ec298ca85822f9f8e4cbea1c07fbcad347e4c9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "fold channel message re-sends",
+            "commit": "51933b1b",
+            "hash": "51933b1b7afbb1903cb69024a567beae564fa20b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "accept the home node's mbox push event",
+            "commit": "b214aee7",
+            "hash": "b214aee73783dc83d1068f6647167d9a7b8e6a03",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "answer signal-test flood pings from admin keys",
+            "commit": "1f8bc2ea",
+            "hash": "1f8bc2eaff0b5ec16ccf0a97fcc62932f76f9aad",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "signal",
+            "description": "flood mode, coverage log and map overlay for town tests",
+            "commit": "ddce1f6f",
+            "hash": "ddce1f6f64fef02c4e75fa051d9cdf2be969fb8f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "report firmware, OTA result, reset reason and mailbox in status",
+            "commit": "8d12dca8",
+            "hash": "8d12dca8efc685a1753e8d2364f91ca20212ad13",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "coverage page for T-Deck signal-test logs",
+            "commit": "3ddd0f55",
+            "hash": "3ddd0f55e0fa45cf95d9514f2446e07ab05fdbe3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "use the ezOS icon as favicon",
+            "commit": "ff27c107",
+            "hash": "ff27c1075cb08ce9370ed564888516f8aa6e141b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "global home node filter, N-home overlap and status overview",
+            "commit": "dd97e004",
+            "hash": "dd97e004e55fda58c1819f656548a11d69706925",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "Discord webhook alerts",
+            "commit": "56c07f36",
+            "hash": "56c07f36a613986d43db97e21b22a1db58e86256",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "show home-node battery and warn when it runs low",
+            "commit": "fddc2863",
+            "hash": "fddc2863e256c5215be8c38c1a27f751b4d237d7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "store and show home-node battery readings",
+            "commit": "2aa9219c",
+            "hash": "2aa9219c2ffb3b2ba23223cbe5c0a71409d3c605",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "read the LiPo battery on the Heltec V3 home node",
+            "commit": "3e8d9103",
+            "hash": "3e8d9103a293dd64bfff1b51bd19ad4a39b061ae",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "show anonymous requests per sender and target",
+            "commit": "19b76a81",
+            "hash": "19b76a81ba3f05010a4eae67e6a69f7a0f80356e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "count ANON_REQ per sender key and target in traffic attribution",
+            "commit": "e1611b34",
+            "hash": "e1611b34d43428be41beeda9f8a9ee29962a23a7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "show who sends what under Stats > Chattiness",
+            "commit": "99bebe35",
+            "hash": "99bebe3525c093de37e2e0e18a795c8312dac21a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "push per-packet traffic attribution with log stats on",
+            "commit": "53d2ca53",
+            "hash": "53d2ca53d8e0ac92f81750f4859dbc03fd05e8fe",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "allow several owners",
+            "commit": "a6888644",
+            "hash": "a688864438c3155297009c6227607956cd2c44d2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "spam",
+            "description": "channel sender-name and text rules",
+            "commit": "4c36b2e9",
+            "hash": "4c36b2e9c0e61d34fbfc6a9a3e6159c5681d48f5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "hide channel messages by text rules with preview",
+            "commit": "c215d244",
+            "hash": "c215d24435ddee233a005ee3744ff27045edf482",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "hide channel messages by sender-name rules",
+            "commit": "fd16a215",
+            "hash": "fd16a215f8a7dd4ffba05a71855f91ea539ed34a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "loc command to show, set or clear the advertised position",
+            "commit": "99fd6f49",
+            "hash": "99fd6f4921cb33f080394fb8d23016a211ad1ac9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "sync the mailbox over the mesh when the LAN link is down",
+            "commit": "8d960688",
+            "hash": "8d9606880a99331d3ee17ea5875040e8e7f39057",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "chat",
+            "description": "per-channel and per-contact Reach (region scope) picker",
+            "commit": "dda80754",
+            "hash": "dda807547990b871f7119ebff2644c0163d0a3fe",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "store and show region scope of heard packets",
+            "commit": "5e31517a",
+            "hash": "5e31517af46231c2e2aa023d158ad24a8f3c9df4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "tag logged packets with route and region scope",
+            "commit": "e7857fe2",
+            "hash": "e7857fe235b1f140c63d7fe8054a3af86ccd66b0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "menu",
+            "description": "add Developer mode switch that hides the DIAG and DEV tabs",
+            "commit": "b3252618",
+            "hash": "b3252618fd175cb7bd23759b2d9eb40beb955492",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ezui",
+            "description": "shared settings section, row, help and status components",
+            "commit": "5971373e",
+            "hash": "5971373e9a6eeffb7c060636ad02e85bceeb417d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "size games and Paint from the panel",
+            "commit": "8ceec9bc",
+            "hash": "8ceec9bc969de6a51af2a852d0810d54d9d65569",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "lay out Desktop, Calculator and lists at other panel sizes",
+            "commit": "97902fed",
+            "hash": "97902fed8e04959fbae363f81b540cd8ce30e388",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "add panel size classes and drop 320x240 literals from ezui",
+            "commit": "0cb4b757",
+            "hash": "0cb4b757b3c0e7d3e8c61a644dc9212acd2337cb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "chat",
+            "description": "reaction sheet, Heard-row details, filter in the menu",
+            "commit": "0522d1b4",
+            "hash": "0522d1b48024121d4e6d93bf06872d3d80a5cd58",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "menu",
+            "description": "regroup the menu, onboarding and map for first-time users",
+            "commit": "d354a129",
+            "hash": "d354a1294a7cc9c639031d781daaecc77fc54b28",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ezui",
+            "description": "radio-mark rows for one-of-N lists",
+            "commit": "dab854ab",
+            "hash": "dab854aba531d0d0bcf320e1723d9ce3edcd0828",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "chat",
+            "description": "emoji picker, emoji reactions and emoji-aware sanitizers",
+            "commit": "2f4389a6",
+            "hash": "2f4389a6b826fa82848e2a8fd8bdbe8cc4b1d28e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "display",
+            "description": "draw emoji inline as 1-bit glyphs",
+            "commit": "5d77190a",
+            "hash": "5d77190a2fc31316802e3f2c726c2f6e4dde73b7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "sim",
+            "description": "native and WebAssembly builds of ezOS",
+            "commit": "f53f50fa",
+            "hash": "f53f50faec4aa3db84c91ab10ac219444c22b1c6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "chat",
+            "description": "highlight @[Name] mentions and play notification sounds",
+            "commit": "8b12e28a",
+            "hash": "8b12e28add38af8ac9e4f5f9da5dae2ea95b0349",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "bolder more icon, Sudoku touch digits, larger calculator text",
+            "commit": "c5c1e0f1",
+            "hash": "c5c1e0f1070e644d507266e64811bbaaf212772a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "highlight @[Name] mentions and add a Mentions of me filter",
+            "commit": "15d52ebd",
+            "hash": "15d52ebdde23db264dbd31e1128e02f35ac1682c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "statistics, noise floor and node chattiness",
+            "commit": "9b5531bc",
+            "hash": "9b5531bc7cabc79f16af582eabf3214aa000a986",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "push 5-minute noise floor and traffic stats over the LAN log",
+            "commit": "4871aca4",
+            "hash": "4871aca4f75f275213f5fb850e79aa43f6370935",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ezui",
+            "description": "reach every screen action by touch and trackball",
+            "commit": "19335d91",
+            "hash": "19335d91d8882b1ba959767c264cde06d84b63e6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "track heard nodes per home node",
+            "commit": "2e02192d",
+            "hash": "2e02192d591ab0adaefe0cc9b92bc918dd332d63",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "log heard nodes and serve missed events over the LAN API",
+            "commit": "566d4e54",
+            "hash": "566d4e548cccf53697623804c907c06f2cdc0c05",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "mesh",
+            "description": "add an ADVERT hook with packet and LAN origin",
+            "commit": "bb2ff35d",
+            "hash": "bb2ff35db869cbe0d9f8cee82adc8543a22555ca",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "homehub",
+            "description": "LAN server for home node logs",
+            "commit": "384b656c",
+            "hash": "384b656c298edc6c170983fbae68aeff6b359b8b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ota",
+            "description": "verify TLS certificates and confirm images after first Desktop frame",
+            "commit": "7eed7417",
+            "hash": "7eed741792e45db4323970c3ac2e2f209ccd86ad",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "calculator",
+            "description": "traditional calculator layout",
+            "commit": "c2dd7352",
+            "hash": "c2dd73525dba0dc1a4759c0017206734359407da",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "sos",
+            "description": "show an SOS tag in the status bar while SOS is active",
+            "commit": "25f256e7",
+            "hash": "25f256e739e0b311471f828f58f1f892be330907",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "LAN log push, extra identities and HTTP send API",
+            "commit": "6b8409ce",
+            "hash": "6b8409ce3d63d1f38c20ba3053b9534d15aafb53",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "sharing",
+            "description": "authenticated single-use join/v2 channel invites",
+            "commit": "a3c27a3a",
+            "hash": "a3c27a3a2a77a79f3ba81a91079acb68ee6ed80a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "sos",
+            "description": "keep an active SOS across reboots with a 24 h limit",
+            "commit": "04d81492",
+            "hash": "04d81492daca3dc5d725353a8e9dd54141d321d2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "packages",
+            "description": "add the on-device App Store",
+            "commit": "c748e3da",
+            "hash": "c748e3da8f1a2e2a712b7f935c8d7959702f0135",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "packages",
+            "description": "trust the package store signing key",
+            "commit": "aa9a695f",
+            "hash": "aa9a695fc8853b77bbe26856b3cf039bdb7b5658",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "chat",
+            "description": "times, hint bar and clearer bubbles in conversations",
+            "commit": "d51db239",
+            "hash": "d51db239fd1d8b23c7c126928e5e617ec1036239",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "add OTA downgrade floor",
+            "commit": "544b90fd",
+            "hash": "544b90fdf38eb0e3d3eafe0e27414e9280eb12b1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "bind LAN link frames to receiver and boot session",
+            "commit": "21163c67",
+            "hash": "21163c672f630f05f5e96a5e95049c33a9aab7ed",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ota",
+            "description": "pass the signed manifest to the installer and hash versions.json",
+            "commit": "894b58e8",
+            "hash": "894b58e817d67b5fafca709a19292b911474c911",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "remote",
+            "description": "honour the lockscreen in the remote-control protocol",
+            "commit": "fd669ec7",
+            "hash": "fd669ec72d8ae7333ccffef46257d4b261fdaa65",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "wallpaper",
+            "description": "add terraces, ripple and dither contour styles",
+            "commit": "81960b22",
+            "hash": "81960b224522d00539a97773dea61a187f92b6a1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "meshtastic",
+            "description": "public-key direct messages for stock 2.5+ interop",
+            "commit": "449bfe45",
+            "hash": "449bfe457c25f8800fea31e3c77c8c5f44c54eec",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "channels",
+            "description": "accept and show the MeshCore channel share link",
+            "commit": "be184147",
+            "hash": "be1841478fd142ab46f5bed0022f33dd2792d774",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "map",
+            "description": "pinch to zoom, cached label layout and peer list",
+            "commit": "59b365ef",
+            "hash": "59b365ef3780c829501035446d84125461d78940",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "keep drafts in RTC memory, offer resume after a power cut",
+            "commit": "a2477b46",
+            "hash": "a2477b463de8f309a1716bd05f5be7d2f065d06e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "save menu tab, drafts, folder, map view and reader position",
+            "commit": "6e34503c",
+            "hash": "6e34503c066a1824bfda0e5249d823be6dee099c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "restore the screen stack after an unexpected reset",
+            "commit": "1a6fa460",
+            "hash": "1a6fa4607f1d4e3dbb58024dd7f23ee3f093ac64",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "packages",
+            "description": "move Wasteland and Starshot out of firmware",
+            "commit": "aecfcea2",
+            "hash": "aecfcea218ed68b448c57df64eb6e1b05cbe7c39",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "meshtastic",
+            "description": "receive and text a Meshtastic mesh",
+            "commit": "75170444",
+            "hash": "75170444a7ad375703f4f15c3ad3cc519051f728",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "meshtastic",
+            "description": "wire format core with known-answer tests",
+            "commit": "f8ec0d18",
+            "hash": "f8ec0d187cace64b3102d51f98cf0214b0654736",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "mesh",
+            "description": "relay spam filter with block and allow lists",
+            "commit": "a7ec8c7e",
+            "hash": "a7ec8c7efa7de27465c6f3bb20229d454ddc18c3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "onboarding",
+            "description": "optional Wi-Fi and phone app steps",
+            "commit": "dcbd1d3c",
+            "hash": "dcbd1d3c59a073471654446d8c6d664b03f004ba",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "desktop",
+            "description": "unread DM and notification cards, N and S keys",
+            "commit": "04d27dff",
+            "hash": "04d27dffaba85b772b6d5a381b0eb717b19ec177",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "chat",
+            "description": "reply, message and add-contact in the channel message menu",
+            "commit": "761f91ab",
+            "hash": "761f91ab67b8d2472eeced32b9b421730983e3ad",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "quick settings sheet on Shift+Alt+Q and Desktop Q",
+            "commit": "d77aa9b8",
+            "hash": "d77aa9b86c73140084e3b2076cd3ddc1bd75fadc",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "menu",
+            "description": "reorder tabs by use, unique names, Alt+M hints",
+            "commit": "f431b969",
+            "hash": "f431b969da6718b22e0ed672ae8abe367dc5eab4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ezui",
+            "description": "momentum scrolling after a touch fling",
+            "commit": "da8b9fb1",
+            "hash": "da8b9fb1fed00080643b1358f06267a924ff6efa",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "size",
+            "description": "show per-module deltas in the size report",
+            "commit": "85e0f6ab",
+            "hash": "85e0f6ab272a4cffb54230c7825971d966dd080d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "size",
+            "description": "list every screen module in the size report",
+            "commit": "24b65fdb",
+            "hash": "24b65fdba5fdc05cd6b7f7d0cdfbc51a9c8a1d38",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "size",
+            "description": "list screens/tools and services module by module in the size report",
+            "commit": "8d7ed604",
+            "hash": "8d7ed60429ae70ece7802008d0fecd06b1b24c2e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "size",
+            "description": "add embedded Lua per-folder breakdown to the size report",
+            "commit": "af956ac7",
+            "hash": "af956ac7f05ee8587b5484e6e170f3717d6d4143",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "display",
+            "description": "pick a random contour wallpaper seed every boot",
+            "commit": "3062ce4b",
+            "hash": "3062ce4bddc0d9d8a4d601e540308d4421931c8f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "menu",
+            "description": "remember focused item and scroll per tab",
+            "commit": "a16f11fb",
+            "hash": "a16f11fba3d4fc8067848bccb6001be478bbcc98",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "power",
+            "description": "configurable auto power-off level with warning and countdown",
+            "commit": "991240a1",
+            "hash": "991240a1ce7c3a243c2dd9a196efdb11ba934ca3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ble",
+            "description": "MeshCore companion link over Bluetooth LE",
+            "commit": "f52f3cd8",
+            "hash": "f52f3cd87df5651b0f5ff67e61fd9e57f233bb30",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ptt",
+            "description": "push-to-talk over the ESP-NOW local link",
+            "commit": "55fc6b03",
+            "hash": "55fc6b0397ad2c38ffb8fb3978cc24194049e3ed",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "weather feed served by the home node",
+            "commit": "aa6a3034",
+            "hash": "aa6a30343ad907041cf5703cedd8436b5eb02b05",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "net",
+            "description": "ESP-NOW local link for nearby T-Decks",
+            "commit": "dfd6fadd",
+            "hash": "dfd6faddfc67878143e5a7ec5537c762ce0301e1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "power",
+            "description": "real power off with rail cut and deep sleep",
+            "commit": "26d9ffa9",
+            "hash": "26d9ffa98bdfbecee6e7809229704d52c4fc0574",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "reader",
+            "description": "offline wiki title search and accent folding",
+            "commit": "ead10252",
+            "hash": "ead10252859d8436112bfff0a4763425a94c32a9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "power",
+            "description": "wake the screen when a USB host is plugged in",
+            "commit": "4f1844f2",
+            "hash": "4f1844f2aa704f1ad949a2e4c5f831daf6334b65",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "download the home node OTA image zlib-compressed",
+            "commit": "8b77d106",
+            "hash": "8b77d106b8fd458d03aba7a4e68373f812a917ca",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "channels",
+            "description": "join and share private channels by raw hex key",
+            "commit": "19efc0cd",
+            "hash": "19efc0cd3c761dc7eb2cb6b18e155eeaf541b329",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ota",
+            "description": "download a zlib-compressed full image and inflate on device",
+            "commit": "fa1054fd",
+            "hash": "fa1054fdf7ba9701c66b527bc0e7daa21eeab565",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "wifi",
+            "description": "post wifi/connected and wifi/disconnected bus events",
+            "commit": "d51d872c",
+            "hash": "d51d872ccb5e5f8e3e23b45f4a4330628e2476d2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "signed OTA updates for the home node",
+            "commit": "1dc76555",
+            "hash": "1dc76555109610a7f9e43c6dce12c0ebe86ac63c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "power",
+            "description": "turn WiFi off when idle and reconnect on demand",
+            "commit": "b336971c",
+            "hash": "b336971cacf4c6b170b8a280f0636cb8ac27c00f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "power",
+            "description": "add Performance / Balanced / Battery saver profiles",
+            "commit": "5f98c163",
+            "hash": "5f98c163acaed26802594a2f758da87116f518e6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "show Wi-Fi glyph in the top bar while connecting or connected",
+            "commit": "cfe4a6ba",
+            "hash": "cfe4a6ba03b0cb083e4c96c770819b0047d112e4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "desktop",
+            "description": "notice cards and background firmware update check",
+            "commit": "220452d3",
+            "hash": "220452d3bc6cae2f4ba2ab4fec025cede72f3278",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "radio",
+            "description": "port upstream airtime budget (duty cycle) and TX priorities",
+            "commit": "de78f207",
+            "hash": "de78f2071ab2a323efe0fb799c65e48e0132873f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "gps",
+            "description": "power the GPS on demand instead of always on",
+            "commit": "bbb9ca30",
+            "hash": "bbb9ca30e7883ec620f299225454a8a7e43c9271",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "navigation",
+            "description": "arrow screen, geo math module and contact/share entry points",
+            "commit": "69e6083f",
+            "hash": "69e6083f4ab20ccd0ea3a1c1396a45a17be56495",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "reader",
+            "description": "line-aligned sections, line/page keys and text sizes",
+            "commit": "9746b366",
+            "hash": "9746b3666e1f07aa4038562fed783840dd3f96a8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "remote",
+            "description": "remote control over WiFi with pairing and encryption",
+            "commit": "05fd93f1",
+            "hash": "05fd93f1a75d7b3b4e745042207dbe9b1c4f8348",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "power",
+            "description": "start battery runs at the USB unplug moment",
+            "commit": "7ad1afed",
+            "hash": "7ad1afed5a3f855553082f158bbd3efefd73c332",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "power",
+            "description": "battery logger with on-device graph and compare tool",
+            "commit": "507fdc21",
+            "hash": "507fdc210b5e7a57265bc30880fc0ea339b0cb8e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "power",
+            "description": "optional light sleep while the screen is off",
+            "commit": "8e2c9cbe",
+            "hash": "8e2c9cbeaf6ab456a72c2ac03ddc76820dda8c92",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "history",
+            "description": "encrypted DM and channel history with SD archive",
+            "commit": "1004161a",
+            "hash": "1004161aeadf97703c10aeb999cd640c3af168ab",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "remove the nodes/hops/signal pill from the Desktop",
+            "commit": "634d1294",
+            "hash": "634d1294c43c8d7fd637582ee2096a40d88c36bd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "screensaver",
+            "description": "show the own node name bottom right",
+            "commit": "e7615d39",
+            "hash": "e7615d39722b400cfd526837fa0ffc317aaa22c9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "screensaver",
+            "description": "replace the shape exerciser with a mesh radar",
+            "commit": "0f4612b4",
+            "hash": "0f4612b4a3d2b657a3cdbf52b4ae62208325fafa",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "24px pixel icons on the Desktop dock tiles",
+            "commit": "8c5211ff",
+            "hash": "8c5211ffda0c9c30f7a67806efaaf578ff2b3fd7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "radio",
+            "description": "add MeshCore radio presets to settings, onboarding and flasher",
+            "commit": "1375d950",
+            "hash": "1375d950f682406f60ca99a71de7f10a673a6422",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "pair a T-Deck with several home nodes",
+            "commit": "b47bc9f6",
+            "hash": "b47bc9f6c7353bab5be6b0aee7913c5c7a29ac54",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "a11y",
+            "description": "action palette, input guard, focus readout and menu parity",
+            "commit": "245d6ba8",
+            "hash": "245d6ba836588c7ea008deefce22b8b4b12e9501",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "home",
+            "description": "serve caps, signal test and admin over REQ",
+            "commit": "4f1cd8c6",
+            "hash": "4f1cd8c61dbebd0dd16119c8226dc6a271949885",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "mesh",
+            "description": "add mesh_req transport, peer capability handshake and META carriers",
+            "commit": "a3064bd4",
+            "hash": "a3064bd4aaa9d1f07a5eaaa2f94fef80069083df",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "mesh",
+            "description": "add REQ/RESPONSE datagram codec, bindings and fuzz harness",
+            "commit": "bfb396d0",
+            "hash": "bfb396d0a996fad0bcd7f0c08fbcc03b3a7d6b6a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "a11y",
+            "description": "text size setting with Normal, Large and Extra large",
+            "commit": "bcf012b0",
+            "hash": "bcf012b0673ac65990cc6b5bd3f3c20d17724db1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "radio",
+            "description": "MeshCore NL defaults, path hash size and region scopes",
+            "commit": "ac276e74",
+            "hash": "ac276e74b41c307c86aa8805d625dd9e335c5498",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "a11y",
+            "description": "raw-only keyboard with physical key remap before layer translation",
+            "commit": "99b5e865",
+            "hash": "99b5e865150c38dd934566582dd5cd9deb114e4f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "chat",
+            "description": "send voice memos in DMs",
+            "commit": "798cfd99",
+            "hash": "798cfd99a281d4d64377ce85f79b89c6a1d150c6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "shadows, translucency and gradients where alpha is affordable",
+            "commit": "13c0d30f",
+            "hash": "13c0d30f236535ffbeb462032e074f22a2b06b10",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "ui",
+            "description": "alpha-blended dim backdrop behind dialogs",
+            "commit": "31620dd8",
+            "hash": "31620dd80dfed840d34b8e6eb0c855134acd1fd5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "mesh",
+            "description": "repeat while charging with shared voltage trend detection",
+            "commit": "306f8109",
+            "hash": "306f810946194f50178ad653a5f3809c3728e38e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "location",
+            "description": "share live GPS with selected recipients (#278)",
+            "commit": "970f6e52",
+            "hash": "970f6e5295078d694dbf7415038c18885412aeaa",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "map",
+            "description": "compose offline archives by viewport",
+            "commit": "27a93814",
+            "hash": "27a93814ceb80e241f8447513466857405c12578",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "reader",
+            "description": "read SD text and Markdown with saved positions",
+            "commit": "9c014fed",
+            "hash": "9c014fedb52465887d5b7c682d80fb17a4d6d637",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "location",
+            "description": "share live GPS with selected recipients",
+            "commit": "f3386890",
+            "hash": "f33868908ebf0f12a8459b0f5f45e462fc52e875",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "sos",
+            "description": "send repeated location alerts to chosen contacts",
+            "commit": "dac4a4b6",
+            "hash": "dac4a4b69a01563d06f8dc7f3efd3c3c72dba74c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "navigation",
+            "description": "guide to map points, contacts and waypoints",
+            "commit": "328a1dd7",
+            "hash": "328a1dd75aa883855fe76ce3a3d3bb936878df3b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "radio",
+            "description": "add passive airtime and noise monitor",
+            "commit": "65f62911",
+            "hash": "65f629114d136d8e8e68e9bb945de4dc6ea5d1e3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "contacts",
+            "description": "display MeshCore contact QR codes",
+            "commit": "b62bbecb",
+            "hash": "b62bbecb7a92b4d52eb8ec2fb0443fe133106dea",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "clock",
+            "description": "add timers stopwatch and persistent daily alarms",
+            "commit": "866db945",
+            "hash": "866db945f1190b55f67a4e67f3a32c97c3408e59",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "apps",
+            "description": "add calculator with safe expression parser",
+            "commit": "4a2173c8",
+            "hash": "4a2173c8485d332927439c282017a958dce52b26",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "gps",
+            "description": "turn on AssistNow Autonomous so backups last days",
+            "commit": "12bb526e",
+            "hash": "12bb526e3d9c6226032c6b96a2e86886cd7da3ae",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "gps",
+            "description": "back up the navigation database to SD, walk waits for a fix",
+            "commit": "2921443c",
+            "hash": "2921443c67d0a79b6625328203e27a87dd1da605",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": "walk",
+            "description": "coverage walk, home-node signal-test responder and firmware versions",
+            "commit": "f0728d18",
+            "hash": "f0728d18ee1ee9fa3458bd3a6f6b9551170c55dd",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "serve static files by directory listing, print no secret paths",
+            "commit": "a7de83e2",
+            "hash": "a7de83e2c2453d87859fe946d1685a23812beb04",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "boot",
+            "description": "match printf format to Lua memory size type",
+            "commit": "13c0e3aa",
+            "hash": "13c0e3aa79df496fdd6d943d9e96df33c0c24f21",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "display",
+            "description": "widen size arithmetic before multiplying",
+            "commit": "63587590",
+            "hash": "63587590cf0b79210d00f2632d5eb29343660d32",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "compare map tile host exactly for OSM attribution",
+            "commit": "e05aa228",
+            "hash": "e05aa228b08a275c45cbe6b7a7ef67dd66842ed2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "harden static file path handling and init output",
+            "commit": "5ed2254b",
+            "hash": "5ed2254bfbe803330a45b5bd879df5891e6fcc0b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "sim",
+            "description": "commit the demo map that *.tdmap kept out of git",
+            "commit": "ccb30b71",
+            "hash": "ccb30b71fc267fbbfdb8e6a55f48398200300ee0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "sim",
+            "description": "retry the demo map default until the SD card is mounted",
+            "commit": "883cbde2",
+            "hash": "883cbde2329383b8a0c5bcfab9a32aa039c87ee5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "make the top-bar back chevron tappable in the menu",
+            "commit": "233a9b8e",
+            "hash": "233a9b8eb0df135d31f6390756e0c5ea5ec04ed9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "power",
+            "description": "leave Wi-Fi power saving off by default",
+            "commit": "66103560",
+            "hash": "66103560d2ba49982577ab3bff751904892ae121",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "sim",
+            "description": "draw the web simulator without WebGL",
+            "commit": "6c87d4c8",
+            "hash": "6c87d4c850e28e0b506d0f4ee24bd9a3d2e37910",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "power",
+            "description": "poll the LAN request socket once a second when idle",
+            "commit": "06fe1e92",
+            "hash": "06fe1e92ee4fa4b3b3bd94eaeeccdfaccfba0588",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "power",
+            "description": "DM timing at the low clock, touch after a restart, modem sleep on",
+            "commit": "355a0202",
+            "hash": "355a02028cff4ec4175ee7183604abe4aa61737a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "power",
+            "description": "keep long async jobs from tripping the task watchdog",
+            "commit": "6dc5fe55",
+            "hash": "6dc5fe554446190d0eb7cdc235711fd9cd9de028",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "power",
+            "description": "keep the full clock for async worker jobs",
+            "commit": "30bd96b6",
+            "hash": "30bd96b6ed1ea51f2330fd217cfefef2a03fa4ac",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "power",
+            "description": "restore wake-pin interrupts before leaving armed mode",
+            "commit": "72601cfb",
+            "hash": "72601cfbe0b350bc695f03eaf90d785e6a93a08d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "power",
+            "description": "idle savings for wallpaper, touch, saver, loop and WiFi",
+            "commit": "da25daff",
+            "hash": "da25daffd032d9d1bb320512f3614329e13d6be7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "save alert settings on change and debounce on_batt",
+            "commit": "9259a9f3",
+            "hash": "9259a9f37e02db1a3a094b11c64096143191c70f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "keep-alive burst no longer trips the watchdog during an update check",
+            "commit": "1b5e2702",
+            "hash": "1b5e2702a904436c11f684796c1e2559131619e1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "short probe after a UART-line wake, WiFi wake count, quiet core log",
+            "commit": "4b21db03",
+            "hash": "4b21db035b87be173b1f3b4822d16c71d0b7a41d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "sim",
+            "description": "link the loop section counters in the simulator",
+            "commit": "013c1f37",
+            "hash": "013c1f37066b108b1a2931528de142635c4e972b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "power",
+            "description": "fewer idle wakes and no NVS reads in the main loop",
+            "commit": "6ee3dfad",
+            "hash": "6ee3dfad9b3bb4c102e8d988163dd27f7bbb88db",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "arm the wake pins before they become level interrupts",
+            "commit": "4195db3f",
+            "hash": "4195db3ffbf21df954d1dcc112202d3f5c3d08ab",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "home",
+            "description": "opt-in light sleep and WiFi max modem sleep on the home node",
+            "commit": "87e4abf4",
+            "hash": "87e4abf4885a99791148502895b6bd31a7f6857a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "keep the Homes scroll position across a refresh",
+            "commit": "a4b1ebc8",
+            "hash": "a4b1ebc885cf9dbecd7bd7c81b55139227726dd7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "homehub",
+            "description": "gzip, ETag and cached API bodies; cheaper chart redraws",
+            "commit": "748c84ca",
+            "hash": "748c84ca2c9861397743a35bbb7dda65bcf9d9a5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "no sideways scroll, visible battery empty time, chart zoom",
+            "commit": "616bc30d",
+            "hash": "616bc30d43131d0eedc6c229ed9531637d52cbd4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "input",
+            "description": "trackball interrupt default, faster polling and menu open",
+            "commit": "7a0e335a",
+            "hash": "7a0e335a1aa5df19c4f6dae3c76cc7fcc744ddf2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "signal",
+            "description": "log every ping and show live GPS state in the signal test",
+            "commit": "0af73d3b",
+            "hash": "0af73d3b534235df1bd7afef8beed3da9ac84cf7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "input",
+            "description": "scan the keyboard from a task so quick taps are not lost",
+            "commit": "9d356068",
+            "hash": "9d356068850058abfb6d96c05380e9fd74ea7cc5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "add the favicon PNGs and screenshots ignored by *.png",
+            "commit": "759d374f",
+            "hash": "759d374f86fec5e63c183565b69e04d7602b7da4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "steadier battery charge state and reading after switching the divider",
+            "commit": "102d11bc",
+            "hash": "102d11bce73d19a24fe52d1081c06824884e7196",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "declare home node screen helpers before the firmware section uses them",
+            "commit": "11b11bd3",
+            "hash": "11b11bd3e32eb149790f794199ecbc00fb16cabf",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "rate attribution over the time traffic counts were sent",
+            "commit": "2fb5f082",
+            "hash": "2fb5f0827d604182f522b1c1e0befc652367b262",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "answer mesh admin requests from T-Decks the node never heard",
+            "commit": "e60f3a17",
+            "hash": "e60f3a170959191ab3c8fe3c1be8e35da6aa8fb8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "drop a node's stored position when its newer advert has none",
+            "commit": "f0584733",
+            "hash": "f0584733d56e1c8e205b235cb5f5cdedeae5be5b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "files",
+            "description": "confirm before deleting a file or folder",
+            "commit": "b99aa674",
+            "hash": "b99aa674f7f77d6c18acef927105c5676db25596",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "put numbers and tables in mono, sentences in the word font",
+            "commit": "32768c47",
+            "hash": "32768c4762c05fce1c746f5e28ae76a7a202f97a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "map",
+            "description": "follow Large text for map chrome, keep map labels fixed",
+            "commit": "bffcd267",
+            "hash": "bffcd26771e88ba9ad51723514b50338c7bc75c4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "map view with OSM basemap, pan/zoom and outlier filter",
+            "commit": "1edfc30e",
+            "hash": "1edfc30e745ed501c5633d9a17a275b663371e14",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "menu",
+            "description": "fit the tab strip in Large text, wider tab and swatch targets",
+            "commit": "8bda2c66",
+            "hash": "8bda2c66083d4801a1d994156d624fc80088861c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "space above settings sections and around boxed fields",
+            "commit": "abb94cda",
+            "hash": "abb94cda1f988656ee902a06e9e76d11a7794104",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "storage",
+            "description": "rate-limit the /fs full log line",
+            "commit": "5699b737",
+            "hash": "5699b73726297a849893760941b094fe1a08fbd4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "setting_help uses the row label face",
+            "commit": "ff94c521",
+            "hash": "ff94c5214bb491aa009a8c2f96c1a7a075e6ae94",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "copy",
+            "description": "one verb per hint-bar action",
+            "commit": "1d366626",
+            "hash": "1d366626f3f39a4035e240f8aa79e5ae1566c1e2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "open up bold titles, calmer status bar, accent game cursors",
+            "commit": "fad32001",
+            "hash": "fad32001e81892029c0422a3c77889e20af96364",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "remote",
+            "description": "skip oversized request bodies, add framed responses",
+            "commit": "6866b714",
+            "hash": "6866b7143c8c41e6a49b33a49cc6a9194acc4281",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "compute ADVERT rates over the observed stats span",
+            "commit": "8df3c5c0",
+            "hash": "8df3c5c001db76a252995d10bb057b691da3ad1d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "copy",
+            "description": "plain language, Wi-Fi spelling, sentence-case titles",
+            "commit": "e9efefe3",
+            "hash": "e9efefe36b669418941d05f0c0143e912132850a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "about",
+            "description": "show the running version and current credits",
+            "commit": "bda30a3e",
+            "hash": "bda30a3eaeb76b1cdafb17096e7a6e563a36ef1d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "bindings",
+            "description": "tighten edge cases in prefs, json, http and key inject",
+            "commit": "8e9006b8",
+            "hash": "8e9006b84c8928674688cf8ec9c51c15cad9af96",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "navigation",
+            "description": "keep the hint bar under the empty state",
+            "commit": "70b61283",
+            "hash": "70b612839856f15fe9ece93e199366b64e348724",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "map",
+            "description": "never raise when leaving the map screen",
+            "commit": "4faa22a0",
+            "hash": "4faa22a0a69e63b7d3eeb6b3c73cb9c8578a1a91",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "packages",
+            "description": "reserve service directory ids and validate registry records",
+            "commit": "aa230158",
+            "hash": "aa230158916cea3de92c4c11267552edbe438899",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "dm",
+            "description": "flood the last retry when earlier attempts went direct",
+            "commit": "e9a3d5d0",
+            "hash": "e9a3d5d09b5b7b60c4da5a880b5d8d4fae282d66",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "storage",
+            "description": "refuse writes on full /fs, remount SD only when the card fails",
+            "commit": "f486e9d6",
+            "hash": "f486e9d66c453d25a81edfd56fe0072d8e118b4a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "fade clipped rows, tappable toasts, ASCII widgets, gesture reset",
+            "commit": "c73a870b",
+            "hash": "c73a870b962037ba46a60b2d4dd46325bcd794a0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "check read() results and skip oversized mailbox entries",
+            "commit": "080c841a",
+            "hash": "080c841a58251b025fee804ecf67449c545c6b9b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "power",
+            "description": "release GPIO holds even when the RTC magic is missing",
+            "commit": "53f556b0",
+            "hash": "53f556b0fd5b9169f648b83fc5478c5d569b6230",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "radio",
+            "description": "reset a transmit that never reports TX done",
+            "commit": "87878fc9",
+            "hash": "87878fc939b0f9ae04e47f5a6886f0c8186dbe0d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "audio",
+            "description": "end the recording session when an SD write fails",
+            "commit": "0a466597",
+            "hash": "0a466597dff86d729b8dfc0173c2731e1269cba7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "lua",
+            "description": "refuse async_* calls outside a coroutine before queueing",
+            "commit": "35f8d8c9",
+            "hash": "35f8d8c97beadc85a6d8a0bc926e1fe6645b5775",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "http",
+            "description": "fail oversized responses instead of truncating them",
+            "commit": "22ef02c1",
+            "hash": "22ef02c12687feebaf129f351a6f9506a3eae2b4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "http",
+            "description": "make ez.http.post and post_json work from coroutines",
+            "commit": "3d16b7e0",
+            "hash": "3d16b7e0534993949f673f6771f64a2e2dc7fca5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "standard hint bar on every screen, no false back chevron",
+            "commit": "c60ff5a4",
+            "hash": "c60ff5a485816f3714c57555bb66d56b379b9429",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "inset tool screen text and show empty states instead of placeholders",
+            "commit": "5d00b43c",
+            "hash": "5d00b43c1ecfcecbc73fb42ec5960217e7a899a7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "keep node-store age across restores and harden timing",
+            "commit": "a86b3694",
+            "hash": "a86b36942c85d5342961cb27876a7c503e8ce4b3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "keep the admin poll timer alive when a reply handler fails",
+            "commit": "17450167",
+            "hash": "174501670b032c4913403d6bd8ad258aadf61ed9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "sim",
+            "description": "give make a rule for the generated sources",
+            "commit": "4630ffc9",
+            "hash": "4630ffc93e77bfaf728fa541e5a1b0e014655429",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "chat",
+            "description": "notify once per channel message and list mention actions first",
+            "commit": "35818f99",
+            "hash": "35818f9948553459c477388ef75ef62e06761dfc",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "shorten the Back-disabled notice so it fits on screen",
+            "commit": "d09a5789",
+            "hash": "d09a5789b2e9348ebb4a9c22e3de23c612f8daaa",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "context hints, prioritised overflow and a bottom-anchored hint bar",
+            "commit": "f3cb7f52",
+            "hash": "f3cb7f527279519c3865ae100969ce743980ae65",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "send FLOOD adverts every 12 h instead of every 2 min",
+            "commit": "e0f31efe",
+            "hash": "e0f31efec731faeff8223940f2b5f459827181d8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "radio",
+            "description": "count malformed frames as invalid in packet type stats",
+            "commit": "fb7f6513",
+            "hash": "fb7f651384b8eab96f935da6830a547dfbbece1c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "radio",
+            "description": "split TX_DONE from RX on DIO1 and quiesce background work",
+            "commit": "242c414b",
+            "hash": "242c414b1837a2ca4f2271e54c0eb4bf5945d286",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "refuse Back during an install and always leave update mode",
+            "commit": "0f2ccdbc",
+            "hash": "0f2ccdbc900864a1a0b8ee892f78b9be20cc102c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "boot",
+            "description": "run migrations before services and stamp only on success",
+            "commit": "d89d0dba",
+            "hash": "d89d0dba15e2aaf35f7b24741657b09748c360ee",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "storage",
+            "description": "report writes that never reached flash",
+            "commit": "df26e722",
+            "hash": "df26e7229970cb416b3c99f7187f7abba84c48f6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "keep load_state actions on screen at any text size",
+            "commit": "534fed86",
+            "hash": "534fed86d77eb821252c075cd6006c2e2de5c2b9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "give async loads an outcome and fix toast and confirm focus",
+            "commit": "0cdeb9da",
+            "hash": "0cdeb9da1601d81aec372473169051a75922c281",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "ignore taps outside the scroll viewport",
+            "commit": "30d02054",
+            "hash": "30d020547195ee7832b2131d2a1ce8eee65d7628",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "lua",
+            "description": "replace sign fixes that are no-ops on 32-bit integers",
+            "commit": "74843a52",
+            "hash": "74843a5224f976a18da112fbcd5c080905641be0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "keep the admin counter 64-bit under 32-bit Lua",
+            "commit": "be1348f9",
+            "hash": "be1348f90065312c02f3a2d0ec7881ed8a8264b4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "homehub",
+            "description": "refresh without blanking the page",
+            "commit": "a4cfc7fd",
+            "hash": "a4cfc7fdfce4338544909fa3aef3c698fe957368",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "add the hint-bar Alt+M entry only when every hint fits",
+            "commit": "d5527177",
+            "hash": "d552717705ed55c9a6ead5cb6611b2888f8d4310",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "build",
+            "description": "one version scheme for local and CI builds",
+            "commit": "4a5774a1",
+            "hash": "4a5774a1e5cdae17c23f5ee84a65de9b82b96a35",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "give controls a 3:1 edge and show a fullscreen back tab",
+            "commit": "52c3c9a7",
+            "hash": "52c3c9a746d36b86ac76d4e01376cb30baeadb75",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "map",
+            "description": "keep tile cache keys distinct across zooms under 32-bit Lua",
+            "commit": "482ef520",
+            "hash": "482ef5206fcf0ed57a2e5f3253e331c7882ace45",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "larger touch target for the top bar Back",
+            "commit": "5f64da82",
+            "hash": "5f64da82de39fa9b2adcadc674a45e393cb9185a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "packages",
+            "description": "clear the App Store busy and error state",
+            "commit": "46d20f5d",
+            "hash": "46d20f5db49ef46477799cf2ae5a127e2023796b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ci",
+            "description": "update existing rulesets in place in branch-protection.sh",
+            "commit": "b74a018d",
+            "hash": "b74a018ddd7f42780458848a6f36913bfb6918e7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "refuse partition-table writes that move app slots or otadata",
+            "commit": "3c3712f8",
+            "hash": "3c3712f83d225c4241939528ab3721343599b3f1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "lockscreen",
+            "description": "derive the PIN hash in C++ instead of a Lua loop",
+            "commit": "5544afd0",
+            "hash": "5544afd0de8f197066ad0baf182395083b9e9c31",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "contain screen and C++->Lua handoff errors",
+            "commit": "8a777ab5",
+            "hash": "8a777ab5602ed7b8d97213b381b87dd7c0d98885",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "map",
+            "description": "draw light-theme city labels with solid strokes",
+            "commit": "4dd7dfa9",
+            "hash": "4dd7dfa980db0e9928c820b6b6bce0d53ecb65e7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "storage",
+            "description": "refuse file opens when internal RAM is exhausted",
+            "commit": "c9746fef",
+            "hash": "c9746fef602d53563a5d7b5c43a230d56fc81633",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "logs",
+            "description": "read the System Log tail in linear time and poll only new bytes",
+            "commit": "d9bfcff0",
+            "hash": "d9bfcff06b8522217141df264a85533ec5c5f408",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "logs",
+            "description": "make log_persist.read_tail linear",
+            "commit": "3d429fd1",
+            "hash": "3d429fd1bd9a7ccb2dd6f0832b52f4484f1fe193",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "theme",
+            "description": "make the light theme readable and add a contrast test",
+            "commit": "fb2f4a13",
+            "hash": "fb2f4a1316e67cbf69dad1889a5e6c943792ea75",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "chat",
+            "description": "keep an unreadable history tier instead of overwriting it",
+            "commit": "f7194aa7",
+            "hash": "f7194aa7322a1776c87b2131324e1024630c419d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "dm",
+            "description": "send the ACK and keep retrying after a retroactive promotion",
+            "commit": "20f00168",
+            "hash": "20f00168b824b31b13c64341efb94a5a8fe46238",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "stop screens restarting and leaking timers on resume",
+            "commit": "ca76755c",
+            "hash": "ca76755c2c8a45eb2197e056d43f634640e468f0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "remote",
+            "description": "keep the session awake after a remote unlock",
+            "commit": "7354fbb7",
+            "hash": "7354fbb7f9465e815926cc262d10c39b68dcb782",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "let Back leave games, free the chat compose field, Begin button",
+            "commit": "f16f435c",
+            "hash": "f16f435c55b57abd03af1cb1be9b6a494bf8b78b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "leave new images pending until boot.lua marks them valid",
+            "commit": "0402f88f",
+            "hash": "0402f88fdbc749c84c2f3febef056073274987a9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ble",
+            "description": "per-attempt passkey and a pairing window",
+            "commit": "461ee271",
+            "hash": "461ee271597d01e9985c387b1c9811f12928cf44",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "nearby",
+            "description": "commit-then-reveal ESP-NOW handshake",
+            "commit": "09990eb0",
+            "hash": "09990eb0751bbedf969a9cd1917821ae00f6a1c5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "remote",
+            "description": "commit-then-reveal WiFi remote pairing",
+            "commit": "123e46d2",
+            "hash": "123e46d24bb4f7f16e8507e1a7fd22b446c8be90",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "persist LAN link replay floors",
+            "commit": "e46c39a7",
+            "hash": "e46c39a7e2432424602ce3704d9e7ebe6ce59033",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "commit-then-reveal pairing and owner-only settings",
+            "commit": "390a0d81",
+            "hash": "390a0d813c815b24bd6a5fe4c590128b0059df06",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "harden the companion server",
+            "commit": "ffd8e52b",
+            "hash": "ffd8e52b07ed0c0e29d4ed31b4cc77b58cc19011",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "http",
+            "description": "drop caller headers on cross-origin redirects and refuse https to http",
+            "commit": "7f2fe67b",
+            "hash": "7f2fe67bcb4bf32af884eb9cf050a35e3e616012",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "lua",
+            "description": "load filesystem scripts as source only and gate SD scripts",
+            "commit": "40ec65cb",
+            "hash": "40ec65cbdbcf22a75498f93f0ebdd254517148ab",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "packages",
+            "description": "re-check package files against their install hashes on load",
+            "commit": "7d8301b0",
+            "hash": "7d8301b0074680e1ea96e0a0603572813b312c79",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "arm rollback, verify flash and harden the dev server",
+            "commit": "24fc7cad",
+            "hash": "24fc7cad87da35af2e5f762de46dec3b6845ad4f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "identity",
+            "description": "erase the coredump partition on wrap and identity reset",
+            "commit": "e9107529",
+            "hash": "e91075292449146032e9f0234f4e4d3801f169eb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "files",
+            "description": "check sender, name and arm expiry on WiFi file offers",
+            "commit": "0888304d",
+            "hash": "0888304dd60f74c772ab5ed8be0ebf72b61fef04",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "storage",
+            "description": "apply the ez.storage path rules to async file APIs",
+            "commit": "ee0b4224",
+            "hash": "ee0b422409992568ac8fce8c645d3b17aa21fbdd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "audio",
+            "description": "validate WAV channel count, sample rate and chunk sizes",
+            "commit": "d94404ba",
+            "hash": "d94404ba1228a486c56cd493ea5970d450ff5932",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "security",
+            "description": "wipe shared secrets and keystream from the stack",
+            "commit": "a65d4ce9",
+            "hash": "a65d4ce99ee45703ee7a7d1bf446426a2ce0f505",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "parse the saved UI state as data instead of loading it as code",
+            "commit": "a72b9ad2",
+            "hash": "a72b9ad2752ae2ff804b40ea2d2ae045ed266a53",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "channels",
+            "description": "give long channel names distinct pref keys",
+            "commit": "2f2ac91b",
+            "hash": "2f2ac91b3c75ae3a4b6980aba2e77aed485337a1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "answer PING and share the build id only with contacts",
+            "commit": "ec02865d",
+            "hash": "ec02865d82e7072b53d0c5da179fe16f42078155",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "identity",
+            "description": "require at least six characters for a new passphrase",
+            "commit": "483df221",
+            "hash": "483df221ac2ea5f0b2f4e293d31fd8878cac5fa9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "meshtastic",
+            "description": "keep pinned keys and flag unverified direct messages",
+            "commit": "99cd03ac",
+            "hash": "99cd03ac6eab17b3f63a5f818f5d44a8ef40973f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "dm",
+            "description": "trust only signed ADVERT times and bound per-peer DM state",
+            "commit": "b2893990",
+            "hash": "b28939909168ac4f6090af1db5e510ae6f0356f5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "bound peer clock bootstrap by the firmware build date",
+            "commit": "65da12c6",
+            "hash": "65da12c693b086767836c703e9113a93268ab1f7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "key the node table on the full public key and order signed ADVERTs",
+            "commit": "e87f9391",
+            "hash": "e87f9391836d6cd512e7319c4b632b8c6f220d2f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "match release URLs exactly and check the manifest tag in the console",
+            "commit": "56c89b0c",
+            "hash": "56c89b0c5c4b5f3d855677151e1d8d0e748383f5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "identity",
+            "description": "write only the name on rename and guard key storage",
+            "commit": "92e430f1",
+            "hash": "92e430f11183874ec4365f3cfb26824362b91b6e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "remote",
+            "description": "bound the Lua result serializer to its buffer",
+            "commit": "c471fd00",
+            "hash": "c471fd0086d4f7077126a9c03cdc6f7afc008301",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "mask secret prefs in the dev prefs editor",
+            "commit": "20187c34",
+            "hash": "20187c341283e74559c18cd123e1f598809179cf",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "mask passphrase, PIN, WiFi and channel-key inputs",
+            "commit": "a03c3597",
+            "hash": "a03c3597a0a66ab6fc64b07b9bd78a7c58f75f6b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "crypto",
+            "description": "run PBKDF2 on the SHA peripheral with cached HMAC states",
+            "commit": "42150f1e",
+            "hash": "42150f1e718a2a96d51d69c8d05fd2a3b92be1cb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "identity",
+            "description": "wrap the Meshtastic key with the identity passphrase",
+            "commit": "bd99d578",
+            "hash": "bd99d578573484ec4a8d262c5b7511b891f7f4bd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "meshtastic",
+            "description": "report refused direct messages from stock firmware",
+            "commit": "8ab7f052",
+            "hash": "8ab7f052a78e0af72eea70676812c0d965246abb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "channels",
+            "description": "remove all per-channel prefs when leaving a channel",
+            "commit": "920d7bc1",
+            "hash": "920d7bc1d20cf836af19f4958db612895d4e7e3c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "storage",
+            "description": "write whole-file stores via tmp + rename",
+            "commit": "65680178",
+            "hash": "65680178e73a310d8d1f3cf64f3df95a99b1682b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "onboarding",
+            "description": "move focus with Left/Right on the optional steps",
+            "commit": "d3bdf2e2",
+            "hash": "d3bdf2e2c189faae89e74da4d88e4adf25af0a5c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "power",
+            "description": "pass countdown options through initial_state",
+            "commit": "1514d410",
+            "hash": "1514d410f0a3226768be21e0439481217055ecac",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "check every block entry so a hash entry cannot hide a pubkey block",
+            "commit": "22a77b60",
+            "hash": "22a77b6075e875b1db2f6dbe57b1286343108baf",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "Back on an empty text field leaves the screen",
+            "commit": "2fee2599",
+            "hash": "2fee2599512d38fa92b56c4f6b2741bf39f336e7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "display",
+            "description": "never light the backlight over a sleeping panel",
+            "commit": "e19bd6d2",
+            "hash": "e19bd6d2cc107516376ee43388820375c0b3eba6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "display",
+            "description": "drive the AW9364 backlight by pulse count, not PWM",
+            "commit": "11deba43",
+            "hash": "11deba43e5841a014fb8475bf17ef605f3e5925e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "lua",
+            "description": "compress embedded Lua with a shared deflate dictionary",
+            "commit": "34973677",
+            "hash": "3497367792626c3f6f508ee77c837c9dac23bf89",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "menu",
+            "description": "don't list a package twice next to its built-in app",
+            "commit": "2264effc",
+            "hash": "2264effcbceb7b4334e2adab5138d2d5c33434ef",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "radio",
+            "description": "make the Meshtastic profile receive-only",
+            "commit": "4cc9ea5e",
+            "hash": "4cc9ea5e58664947f7901482213ffcd38c536f82",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "tap the top bar's back arrow to go back",
+            "commit": "378e8010",
+            "hash": "378e8010e042d2de6090cc7fbcf8f0c922bfffaf",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "bindings",
+            "description": "bus unsubscribe leak, pref types, timer wrap",
+            "commit": "ef1ef9a6",
+            "hash": "ef1ef9a663638d71305dd2c8bd83ded3260b1e96",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "docs",
+            "description": "link a module's API page to the file named after it",
+            "commit": "e19323b0",
+            "hash": "e19323b043ec89618d222fcdfbe784f895e424ee",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "system",
+            "description": "make cancel_timer take the handle set_timer returns",
+            "commit": "f20f8481",
+            "hash": "f20f8481fcfd40e3d4390488b728a450ae4159a8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "pause Bluetooth on the update screen, lower resume guard",
+            "commit": "70252113",
+            "hash": "702521134db74b80e67b65a36f19e35d0d38ff75",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "menu",
+            "description": "restore the remembered scroll offset on tab switch",
+            "commit": "35f9c1fb",
+            "hash": "35f9c1fb093afd674faa1b13dd18a3547f3a164e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "pause Bluetooth during the firmware download",
+            "commit": "5a9f703b",
+            "hash": "5a9f703bd4afc86a1daf6ba0c28fb3dbdbd2f71b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ptt",
+            "description": "add 400 ms release grace and drop audio older than END",
+            "commit": "cdfb3792",
+            "hash": "cdfb37925db9bab8c445b38770541411484edc30",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "save new nodes within seconds, routine node updates every 10 min",
+            "commit": "156e38e9",
+            "hash": "156e38e9ae972651fd10842ef646b335073d3a9c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ble",
+            "description": "forward each channel message to the app only once",
+            "commit": "edd59432",
+            "hash": "edd59432169ac6cf8274bcec3d9219081b84d5a7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ptt",
+            "description": "raise the jitter prebuffer to 160 ms",
+            "commit": "5f6dfbe4",
+            "hash": "5f6dfbe47a64a96f58c690e172b27efe73f0e5cb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "feeds",
+            "description": "match the documented decode_wx signature",
+            "commit": "8b8d4be7",
+            "hash": "8b8d4be71c35401503fca67a5496952353ceb3bb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "weather",
+            "description": "keep Refresh and location rows above the hourly list",
+            "commit": "c4aa607c",
+            "hash": "c4aa607ca3afd57798786812f7133350feb65e13",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "wiki",
+            "description": "Enter moves from the search field to the title list",
+            "commit": "1de891a3",
+            "hash": "1de891a30f93cc951a2dfa9ead111978d1ccfb0e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "build",
+            "description": "drop mbedTLS error strings from firmware",
+            "commit": "029adbe4",
+            "hash": "029adbe462882ffdc19e0f881d8dc020b33b9479",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "originate packets with an empty path for stock interop",
+            "commit": "dfcae3ed",
+            "hash": "dfcae3edc239a64476ec1e3fc9b5ad65cfcaaddd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ci",
+            "description": "build the home node image before the T-Deck firmware",
+            "commit": "629f13f3",
+            "hash": "629f13f30c3d9017485bd08d2996a2d009d8a6b2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "display",
+            "description": "generate the contour field at half resolution in ~95 ms",
+            "commit": "d4575531",
+            "hash": "d4575531855c7559e1245fc17b5dcf56482fc1ca",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "storage",
+            "description": "clear legacy cache on Desktop enter, scrollable overview",
+            "commit": "2c97d7c6",
+            "hash": "2c97d7c63949c0dad656e38d06a3dea0dcf90163",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ntp",
+            "description": "default NTP on and start SNTP whenever WiFi connects",
+            "commit": "e3f491e9",
+            "hash": "e3f491e9423cf7d4970d4976c0eefd13c0fb6b2f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "embed",
+            "description": "store embedded Lua bytecode and docs deflated",
+            "commit": "33c19073",
+            "hash": "33c190739d01ae136a396b47c810e65dd0d8448c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "display",
+            "description": "generate the contour field at boot instead of baking it",
+            "commit": "4fabbd6a",
+            "hash": "4fabbd6a61cef5e0b28cf34fb3070cbf230fdc97",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "dm",
+            "description": "extend the ACK wait for back-to-back sends",
+            "commit": "67010c84",
+            "hash": "67010c843df3412251a3d9179c223378f5f5c744",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "storage",
+            "description": "drop wallpaper cache, memory overview, log buffer in PSRAM",
+            "commit": "fe3ab1a0",
+            "hash": "fe3ab1a00b294128d4de1b6cb096c026ec2ee3fa",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "ota",
+            "description": "read firmware info once on the update page",
+            "commit": "eb812552",
+            "hash": "eb8125529a29234818ab1fb9d652439cd390bf48",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "desktop",
+            "description": "fit notice cards at large text sizes",
+            "commit": "dc12e866",
+            "hash": "dc12e86605c64d4e0b817f0fe824a80b1e323f7a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "resume interrupted downloads and free memory before updating",
+            "commit": "21ff267d",
+            "hash": "21ff267d47f333d5a923d023fde2d6e8ea4a34b1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "remote",
+            "description": "load paired hosts before the listener first starts",
+            "commit": "71fee2b3",
+            "hash": "71fee2b35d4099c7ff254b577a059efdf8325f27",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "remote",
+            "description": "accept a WiFi reconnect before the old socket's close is read",
+            "commit": "0f904ff4",
+            "hash": "0f904ff4c3b56f67a6554c8d84c6ccd5ea8dbfdb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ota",
+            "description": "hide What's changed while an update is busy",
+            "commit": "2c65f6b6",
+            "hash": "2c65f6b689ce50341fbbf9a6e3d9e985307fa830",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "strictly increasing on-air timestamps and SX1262 OCP/RX gain",
+            "commit": "2be87828",
+            "hash": "2be878286b22658c8e7d04b2bc34dcd3b830bb06",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "port upstream repeater relay policy (delays, hop limits, TRACE, ACKs)",
+            "commit": "b40fc728",
+            "hash": "b40fc728ed442b6af91240dca960b06ff86fcbd5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "dm",
+            "description": "accept stock MeshCore ACKs and parse txt types like upstream",
+            "commit": "aecde5ae",
+            "hash": "aecde5aeb2549c19c883f65026c572afa25ad808",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "power",
+            "description": "back off the clock and home-node poll timers when idle",
+            "commit": "dc023353",
+            "hash": "dc023353c14c162e943f4a00a7dc53cd100cd5b9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "power",
+            "description": "don't light a dimmed or sleeping panel on a tier change",
+            "commit": "a45b3442",
+            "hash": "a45b344252daccf89d2956d80636fe45d4489470",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "radio",
+            "description": "match upstream MeshCore preamble and listen before talk",
+            "commit": "3285de08",
+            "hash": "3285de085fc69713cd34bb63eb402302e0db0ee5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "power",
+            "description": "sleep the LCD, auto-off key light, slower mesh poll when idle",
+            "commit": "562544cd",
+            "hash": "562544cd8a2053d83497651346899a6904304107",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "display",
+            "description": "sleep the ST7789 while the panel is off",
+            "commit": "81781bad",
+            "hash": "81781bad68bd111818eece74188c1b3a1c75b44c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "scroll to a focused control below the fold with UP/DOWN",
+            "commit": "9f62caba",
+            "hash": "9f62caba11be39d3a91381eb3727eb10fd8018fc",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "boot",
+            "description": "survive a bogus clock and failing service inits",
+            "commit": "f621b49a",
+            "hash": "f621b49a705397c25ded9c42c4ff76d0b882e8e8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "screen",
+            "description": "stop the loop spinning while the panel is off",
+            "commit": "21069b4b",
+            "hash": "21069b4ba92cb530932568832f8586962abfa647",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "gps",
+            "description": "only sync the clock from time decoded after power-up",
+            "commit": "2e9f749a",
+            "hash": "2e9f749af528f4bc4e15f82da9853f823cfe8a6a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "power",
+            "description": "auto light sleep with the screen on (#309 step 3)",
+            "commit": "9eb525f7",
+            "hash": "9eb525f742b0609c161e1cdc6c4b91ade7a4d81b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "reader",
+            "description": "end the previous section exactly at the current one",
+            "commit": "f145165a",
+            "hash": "f145165a3417832d310a757de0acca5ce89862c5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "navigation",
+            "description": "hold course over ground and fit Extra large text",
+            "commit": "3cb29d81",
+            "hash": "3cb29d8180af0389c4bfb4e0f6820d15c2ba3769",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "reader",
+            "description": "page by the drawn viewport and reset scroll per section",
+            "commit": "727af76d",
+            "hash": "727af76d1693c2124b9aa0256a9042d2c2093935",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "chat",
+            "description": "map typographic chars in received text and run ASCII test in CI",
+            "commit": "c48a043d",
+            "hash": "c48a043d1e08ff9bd9082325276188cd2a033b08",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "power",
+            "description": "scale the CPU clock through esp_pm instead of by hand",
+            "commit": "eb9d2c87",
+            "hash": "eb9d2c87f8404c2b5ecd23c9deee02b398acd966",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "home",
+            "description": "80 MHz CPU, event wait and OLED timeout on the home node",
+            "commit": "8fb65944",
+            "hash": "8fb659449a46a208c3edd0bbae733bc30745218a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "power",
+            "description": "drop the CPU to 80 MHz while the main loop idles",
+            "commit": "39773cdc",
+            "hash": "39773cdccfe590cbbe349587b8ccd99c48915a41",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "storage",
+            "description": "make size rows read-only and hide channels with no history",
+            "commit": "ce8f268c",
+            "hash": "ce8f268cbdbdce507b61029c3c80dfa6ae0e60a1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "loop",
+            "description": "run the Lua main loop only on events and deadlines",
+            "commit": "2f040836",
+            "hash": "2f0408364420c265b9c8e58f3ccbf7af43a789e3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "loop",
+            "description": "idle the main loop when a pass has nothing to do",
+            "commit": "19b95061",
+            "hash": "19b9506100fc4ee965e3aaae609dd43797b5b794",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "power",
+            "description": "slow the contour wallpaper in frugal and survival",
+            "commit": "dbe81f60",
+            "hash": "dbe81f602a19c7a03e63acc92685186a7deff2b8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "perf",
+            "scope": "ui",
+            "description": "smoother contour wallpaper and screensaver",
+            "commit": "14ce66b3",
+            "hash": "14ce66b306f3b4ac6094d470ea62477147a6c61b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "calculator",
+            "description": "move between keypad rows and type numbers without Alt",
+            "commit": "a9e0021c",
+            "hash": "a9e0021cd7497485a84802ba334de1e1f8fd2240",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "show the full node name on the screensaver",
+            "commit": "ef04903b",
+            "hash": "ef04903b6e077285f7de907d80dae4bb988317ba",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "compute the pairing code without 32-bit overflow",
+            "commit": "6860a815",
+            "hash": "6860a81557065529960a58786155dcc42ea0e6b4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "learn the role of nodes migrated without one",
+            "commit": "2f1a0c34",
+            "hash": "2f1a0c34b23853a8cac4e7b5f0e4c84379b2f748",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "match REQ responses regardless of pubkey hex case",
+            "commit": "c9e524a8",
+            "hash": "c9e524a81cf169e075795b39bfe334eb9f5df18d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ezui",
+            "description": "select tabs by tapping them",
+            "commit": "d8279e39",
+            "hash": "d8279e3946e775620859104c0ce7291d7b958315",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "display",
+            "description": "round alpha blend and add Alt+Q to quit the editor",
+            "commit": "71f43ddf",
+            "hash": "71f43ddfcc816e541a53a7269840ddfaef5a078a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "docs",
+            "description": "one doc block for dl.box",
+            "commit": "3866772a",
+            "hash": "3866772a7d7e8aee2b7fc2e8ded6705f5c8c6e12",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "docs",
+            "description": "render URL placeholders as literal code",
+            "commit": "f2ec2eb9",
+            "hash": "f2ec2eb9171eeffd737507db98356d227785133e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "mesh",
+            "description": "apply charging gate before draining radio queue",
+            "commit": "a84287e6",
+            "hash": "a84287e6a1bff58ed2a879e6cb709501cd139ccc",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "ui",
+            "description": "clear repeater status when forwarding stops",
+            "commit": "22acdc64",
+            "hash": "22acdc6401b9fdadefba621d799ffc379cdaacb8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "chat",
+            "description": "sanitize received names and text before history",
+            "commit": "34332ed1",
+            "hash": "34332ed19d6504b990d15cddbd4417206ff62854",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "location",
+            "description": "recognize stop markers despite clock skew",
+            "commit": "e513f1b7",
+            "hash": "e513f1b759075e4f76a2ae7eeb4ba64ea7f1477f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "location",
+            "description": "honor explicit SOS during survival",
+            "commit": "1e194755",
+            "hash": "1e19475516d20808a8496f49e979a46c25476958",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "location",
+            "description": "clear the live indicator when sharing stops",
+            "commit": "39e62fda",
+            "hash": "39e62fda827f3140a6a178b3674e82879b6d26a3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "sos",
+            "description": "show delivery status after successful actions",
+            "commit": "ab16405d",
+            "hash": "ab16405d0d96d62decc6e723802456529452f2f2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "system",
+            "description": "allow boot services room in timer pool",
+            "commit": "335a3831",
+            "hash": "335a383157b3520f2860cb1e778c6f754eaa4c5f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "radio",
+            "description": "wrap monitor rows in scroll content layout",
+            "commit": "fd7e0725",
+            "hash": "fd7e07255f02bcf5365988ea7d0d62ae8cac8f1e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "calculator",
+            "description": "pass text values to widget constructor",
+            "commit": "379787bb",
+            "hash": "379787bb9ae5ce94690652916f4d505e07a82e7d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "calculator",
+            "description": "use ezui text widget constructor",
+            "commit": "ecb69634",
+            "hash": "ecb6963429ae253a19192ba48cf508ac674d4aa6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "gps",
+            "description": "show the fix age only when position updates stop",
+            "commit": "b8157171",
+            "hash": "b815717161ef65b85f13dfd1d3168018e5e70d60",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "gps",
+            "description": "save the navigation database after 15 min of fix, log restores",
+            "commit": "488e8f7a",
+            "hash": "488e8f7a174ddd34de12086b2e7407cdc0b77bb0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "walk",
+            "description": "keep the responder up while the walk runs, keep the GPS backup on failed writes",
+            "commit": "f0944580",
+            "hash": "f09445801f53dbbeab947951ac216fe854af2372",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "home",
+            "description": "delay signal-test replies and flood the DM reply",
+            "commit": "5e74a2b0",
+            "hash": "5e74a2b0c600686c6a908ab643f45405a0be3395",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": "walk",
+            "description": "send direct signal-test pings zero-hop instead of over a learned route",
+            "commit": "a5b795e5",
+            "hash": "a5b795e57edcbfcdc2f90bf677b7f4db12a2b6b8",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "ci",
+            "scope": "home",
+            "description": "build heltec_v3_home and run home host tests on PRs",
+            "commit": "61f8511b",
+            "hash": "61f8511bc4efccbfaaafdb4a8fe56b8c68fad41c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "homehub",
+            "description": "changes report screenshot, smaller report text on phones",
+            "commit": "19f72cd0",
+            "hash": "19f72cd0ade57bd3c337673e4026e800448cd52f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "style",
+            "scope": "homehub",
+            "description": "lay out folded transmissions on one line each",
+            "commit": "ca6f9570",
+            "hash": "ca6f9570e0d32951748cfce809432fb51b56dbbf",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "homehub",
+            "description": "refresh the Homes overview screenshot with firmware fields",
+            "commit": "72900a14",
+            "hash": "72900a1441bbd63839302260b6a73815982dc3c5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "homehub",
+            "description": "tolerate a reset on the oversized coverage upload",
+            "commit": "b2a29422",
+            "hash": "b2a29422bc6a0327fa3f25c5daa188b087e3b13e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "homehub",
+            "description": "accept a reset on the oversized coverage upload",
+            "commit": "a315c062",
+            "hash": "a315c062598d13784750df53f7f0f031351630d9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "homehub",
+            "description": "accept a reset on the oversized coverage upload",
+            "commit": "09caf072",
+            "hash": "09caf0722f03df438bd7bcfe2ade3edd3126f5be",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "homehub",
+            "description": "document the home node filter, overlap and Homes overview",
+            "commit": "3d4edf6b",
+            "hash": "3d4edf6b4f82b7b06836f998af0f73a303380e75",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "ui",
+            "description": "merge test",
+            "commit": "d4c01399",
+            "hash": "d4c0139964d70b965cece0f903153dc12a2f4489",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test",
+            "commit": "4aa954f1",
+            "hash": "4aa954f15e0b22a1473726aeefbeeb3305d5bce0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "editor",
+            "description": "merge the two text editors into screens.apps.editor",
+            "commit": "6ad5358b",
+            "hash": "6ad5358b01d4131f52fc0cb76af9bbc60b1f3236",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "manual",
+            "description": "add Files, Paint, Notifications, Network and Diagnostics pages",
+            "commit": "a67e2d68",
+            "hash": "a67e2d681b76af20a50bd1c9df089462d25d7dca",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into refactor/settings-batch-c",
+            "commit": "996bdb04",
+            "hash": "996bdb0485ed39a68dc3073c781f242aa2ca9a10",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into refactor/settings-batch-b",
+            "commit": "3e449653",
+            "hash": "3e4496532f2a53058eda4f5377ec8d6ecb27cf0f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into fix/menu-tabs-touch",
+            "commit": "aa1e685e",
+            "hash": "aa1e685e9b15e2a537dee77bdccb539fb82e7a92",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "ui",
+            "description": "merge origin/test",
+            "commit": "c2781e61",
+            "hash": "c2781e61165d0a0d537b8eda939ead5c84a91229",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into refactor/settings-components",
+            "commit": "2c750583",
+            "hash": "2c7505833c95bbb1f3eaf3244192b676fec7ac42",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "ui",
+            "description": "merge origin/test",
+            "commit": "b9f16113",
+            "hash": "b9f1611326f3644753c8d2577e3ec82a34a56893",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "settings",
+            "description": "accent, spam filter, NTP, Bluetooth and remote WiFi use shared components",
+            "commit": "de03f0ec",
+            "hash": "de03f0ec11f3a8244e7096c7a7f82cea461d34f3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "settings",
+            "description": "display, accessibility, power, storage and notifications use shared components",
+            "commit": "c7cd1bc6",
+            "hash": "c7cd1bc6387839c0515a26d87c054b07fa34dfdd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge refactor/settings-components into refactor/settings-batch-c",
+            "commit": "e8075d57",
+            "hash": "e8075d576179fc4752268dc139ff284788d8545b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "settings",
+            "description": "radio, Wi-Fi, GPS, home node, apps and OTA screens use shared components",
+            "commit": "0b21565b",
+            "hash": "0b21565b9f1f1ad437062f49582273c3c63d91ab",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "ezui",
+            "description": "expect \"--\" for an em dash in widget_ascii",
+            "commit": "948a5313",
+            "hash": "948a5313ca425a6d06ab7fab61c63dc05f1afd8c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "settings",
+            "description": "sound, map, privacy, time and more use shared components",
+            "commit": "829fdaf7",
+            "hash": "829fdaf77b13b58d9269c0a5dce0ae63988b6609",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "manual",
+            "description": "menu paths that match the menu, Wi-Fi and sentence case",
+            "commit": "c3693e3c",
+            "hash": "c3693e3cb6da89241f8e40e02e2d65250a1c55e9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "manual",
+            "description": "Messages and Contacts pages, shortcuts from quick settings",
+            "commit": "9daa41a8",
+            "hash": "9daa41a81be8609333fe50837cf97fbef4f7c73c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "ui",
+            "description": "merge origin/test",
+            "commit": "77202560",
+            "hash": "77202560d371050953601dc0581dc67fc0185a32",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into fix/night-ui-ezui",
+            "commit": "3e94e64d",
+            "hash": "3e94e64dfb0bb5348ffc05337e9c0ac3654a1c77",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "charset",
+            "description": "route display sanitisers through util.charset",
+            "commit": "8d2850e1",
+            "hash": "8d2850e1e1ba12bb4b83c2fed9962d2c76cf8b9a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "fuzz",
+            "description": "drop the removed Router from the packet fuzzer and sim build",
+            "commit": "31cc029e",
+            "hash": "31cc029eff96951061f7c10fa299ea4d0eaaed37",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "sdkconfig",
+            "description": "drop duplicate keys from sdkconfig.defaults",
+            "commit": "08de0542",
+            "hash": "08de0542d7fa4e52f880fcc1e7f4da822a04a0dd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "claude",
+            "description": "list every fuzz harness and host-tested binding source",
+            "commit": "dbe231c7",
+            "hash": "dbe231c750fe7bef5862f7f30b88054fdcec758b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": null,
+            "description": "pin the ez fs port, check luac32 width, seed the Meshtastic fuzzer",
+            "commit": "9a04844e",
+            "hash": "9a04844e152f67103dc3c7a38c118cb9d1107c78",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "bindings",
+            "description": "cover set_pref(nil) and large JSON integers",
+            "commit": "d886041c",
+            "hash": "d886041ccc3e907d54188948903c981e0b87f029",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "remove dead files, unused sleep bindings and stale code",
+            "commit": "9efb0599",
+            "hash": "9efb0599a1b2850aa8d0a6576e0ccc1be0f5830d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into fix/night-ui-consistency",
+            "commit": "c2f2be71",
+            "hash": "c2f2be71a212752f7ca6871bb02fe34d2a151a94",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "claude",
+            "description": "note the one-of-N control rule",
+            "commit": "50df9480",
+            "hash": "50df948025a649467a7862835a2aacc71dcbfc85",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "sim",
+            "description": "link the emoji table and segmenter",
+            "commit": "528b5e4d",
+            "hash": "528b5e4d3fed3d5b1e0fc07cf4af2b49157c6439",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "merge",
+            "description": "merge origin/test into feat/emoji",
+            "commit": "1583d7e9",
+            "hash": "1583d7e905e42be0bb6ab91b3e7a3be74ca0b172",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "describe the simulator in CLAUDE.md",
+            "commit": "d80ad5a6",
+            "hash": "d80ad5a60dea6ddeece8c488d638fa181ff4c2f6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "sim",
+            "description": "build the simulator and boot it to the Desktop",
+            "commit": "fcd3d7c3",
+            "hash": "fcd3d7c3ac0e1de5b67fb2e91caee816721ad899",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "display",
+            "description": "take the panel size from the driver",
+            "commit": "c7854d5a",
+            "hash": "c7854d5ab7da35f166035f192c525e6fd5d77cfd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "claude",
+            "description": "describe write checks, migration order and OTA Back handling",
+            "commit": "281d9143",
+            "hash": "281d9143923189a74215996b3d4b73ec264fa51e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "claude",
+            "description": "document ezui.load_state and no_toast",
+            "commit": "ca4ab24c",
+            "hash": "ca4ab24c0e82ca69ce28fdfb41a4f2ff93e8a82e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "manual",
+            "description": "document the keys and chords that exist",
+            "commit": "0e24c7a3",
+            "hash": "0e24c7a363d6c392e718ae36512c870b74d08087",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "home",
+            "description": "describe home node statistics and the hub's stats tables",
+            "commit": "49320cd1",
+            "hash": "49320cd1d1ffe67a726e1e5e34e921754cb620e6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "home",
+            "description": "describe heard-node logging and the catch-up endpoints",
+            "commit": "b7955341",
+            "hash": "b795534135299bf443dac2e4c3065784532549b4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "homehub",
+            "description": "add UI screenshots for the README",
+            "commit": "10013f18",
+            "hash": "10013f183370f027d451ae6c8830cd0bee30f5e4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "identity",
+            "description": "move the passphrase wrap ceremony into C++",
+            "commit": "0079942f",
+            "hash": "0079942f5e23e09af5f6f92f8a1b92c53a05922b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "bindings",
+            "description": "set coverage total baseline to the merged figure",
+            "commit": "6e368f22",
+            "hash": "6e368f226a246344cb159b62ac961cf0123a9d1d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "chat",
+            "description": "document the chat_time helpers for the API reference",
+            "commit": "a5c71d3b",
+            "hash": "a5c71d3b0d59112c26396a7c8b0b96ebcb0b02db",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "packages",
+            "description": "sign store packages and publish the index to Pages",
+            "commit": "25ad051b",
+            "hash": "25ad051b5a428e6fa36f5cc25edad192e7ea7cee",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into fix/ezui-fault-containment",
+            "commit": "aa0f27ef",
+            "hash": "aa0f27ef250b475b3a031b7f7597968dd2d96e99",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "home",
+            "description": "describe link frame v2 and the OTA downgrade floor",
+            "commit": "b895b3d8",
+            "hash": "b895b3d8b951c4c4ea0e5bf9c0bf5af173dc8ed6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "release",
+            "description": "run publish jobs in the release environment",
+            "commit": "2df9e3e8",
+            "hash": "2df9e3e8b777749cee5f66cbc86caf53cf8c5828",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into fix/ota-ptable-lock-kdf",
+            "commit": "530b3e9c",
+            "hash": "530b3e9c3d4c656ae1ba538b516bf0273c1d9b39",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "tests",
+            "description": "run the pbkdf2 and OTA partition-table host tests",
+            "commit": "27066e76",
+            "hash": "27066e762e0b61a537af8349afa4245f72c7c07e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "claude",
+            "description": "describe the bench with two T-Decks and two home nodes",
+            "commit": "04f14a2d",
+            "hash": "04f14a2d42f47654720cec9d561c65bb56747c34",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into ci/host-tests-all",
+            "commit": "5de60c2f",
+            "hash": "5de60c2fa00d63b184bc9174fe240b5d13fc945d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into fix/light-theme-contrast",
+            "commit": "d5e2bab2",
+            "hash": "d5e2bab21c35d49eccc6f6257a73c5b4d6782c3b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into ci/host-tests-all",
+            "commit": "d5f6f02e",
+            "hash": "d5f6f02eb128440e0ef75ba48bb47ac6f46cad02",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "tests",
+            "description": "install PyNaCl for the signed package test",
+            "commit": "e94641f9",
+            "hash": "e94641f977b31ea0c6ca5adcbb3d56fe46f69bf5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "tests",
+            "description": "run every host test via a discovering runner",
+            "commit": "e2ed38d1",
+            "hash": "e2ed38d1ad2b7f5b9a8953b10ad1bf11a636389a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into fix/p0-log-freeze-fopen",
+            "commit": "4fd6c6cd",
+            "hash": "4fd6c6cd45c6e86acc6deff0d9507c452d55d5a7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "history",
+            "description": "document the history/degraded bus topic",
+            "commit": "35a24428",
+            "hash": "35a244281e8213f171d425674ca59fb7c5c3005d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into fix/p0-dm-ack-history",
+            "commit": "6951a09e",
+            "hash": "6951a09e61f891151417d419ef5eaef26b1e1778",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "identity",
+            "description": "stub esp_core_dump.h for the host identity test",
+            "commit": "5bd4f76d",
+            "hash": "5bd4f76d5a63ac4a4c3061be69f38843f96f8d94",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "ezui",
+            "description": "host test for the screen lifecycle contract",
+            "commit": "6e261bb0",
+            "hash": "6e261bb0b21e6b5d5b049c71f6318cc3a9f116ae",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "pairing, Bluetooth window and companion opt-in",
+            "commit": "e3a6fedf",
+            "hash": "e3a6fedfc1810de0171fa03e4a1021c1531a8c1c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "claude",
+            "description": "describe the release check, rollback and package load checks",
+            "commit": "77bbfbb6",
+            "hash": "77bbfbb615529b2e0e2213570428aed2332442bd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "manual",
+            "description": "note the minimum passphrase length",
+            "commit": "53ba56e1",
+            "hash": "53ba56e15f46fd5541f2b9cb5a8762989067a2b0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "release",
+            "description": "verify the release commit before pushing and hash-pin publish deps",
+            "commit": "72f98884",
+            "hash": "72f9888414fca053c8a46c57a1235726fce5380a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into feat/meshtastic-receive",
+            "commit": "8ad4061a",
+            "hash": "8ad4061a76d59c26ce0da46a99a1ddc97b79c2a0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "docs",
+            "description": "deploy on manual dispatch from main",
+            "commit": "26d094a0",
+            "hash": "26d094a02c09359ab590cf583eff41bd03b8564f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "lint",
+            "description": "parse Lua, lint Python tools and run tools/maps tests",
+            "commit": "814e39b4",
+            "hash": "814e39b498e726cf73f41ca50a462cde692b9fdf",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "release",
+            "description": "publish tagged releases from the signed rolling-main assets",
+            "commit": "9df06bc8",
+            "hash": "9df06bc880778811a0cfb1668b0c284a39fbc2b0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "deps",
+            "description": "pin PlatformIO libraries and the review plugin marketplace",
+            "commit": "bc98110a",
+            "hash": "bc98110adf8e35db0e83e2b6c29e6b8935d8c0d8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "ui",
+            "description": "annotate ui_restore functions for the API reference",
+            "commit": "db73a157",
+            "hash": "db73a157dfaa9e9dbe401731e988e54d79e3730d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test",
+            "commit": "c4dc6fb8",
+            "hash": "c4dc6fb8f593493fff3d9d2e7489f659d2288b89",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into feat/relay-spam-filter",
+            "commit": "25b43f3b",
+            "hash": "25b43f3b4169863fc0549c188a1fc9c91b1f1574",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into feat/desktop-cards",
+            "commit": "f3a4280b",
+            "hash": "f3a4280b0e687475071a5edc6af238d849d2d65b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into feat/channel-msg-menu",
+            "commit": "fdebf1a6",
+            "hash": "fdebf1a6e0f9418982bae326fcc1026ea6edcf3e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into fix/menu-package-dup",
+            "commit": "954729d2",
+            "hash": "954729d21e753b1f865c590fe25772e44c1bf0e2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into feat/onboarding-optional",
+            "commit": "1f965771",
+            "hash": "1f96577178fbc012834872f9135aaf53bfbd9829",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into fix/binding-bugs",
+            "commit": "ab568b15",
+            "hash": "ab568b15a2d07a76f4866fb7073cac1d001270d2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test (size report no longer committed)",
+            "commit": "4dda45ec",
+            "hash": "4dda45ecac519f80c4740038785064588edcc332",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test (size report no longer committed)",
+            "commit": "997d9ff2",
+            "hash": "997d9ff24eb7c6a881b6b1d9b3e4f7686719ecdb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test (size report no longer committed)",
+            "commit": "00c59d84",
+            "hash": "00c59d841f2b832864c7006caa33062d77e86602",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "size",
+            "description": "stop committing flash-usage.md; baseline on rolling-test",
+            "commit": "725f54a8",
+            "hash": "725f54a863b6c6862d9c22f0f0e3375933650351",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage with Meshtastic receive and text, on current test",
+            "commit": "f3e30bd3",
+            "hash": "f3e30bd34b63008541f6f2cd9a6a8cdade6a3a01",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "merge",
+            "description": "merge test into feat/meshtastic-receive",
+            "commit": "980a8513",
+            "hash": "980a85131bf13494b9e0fec707a6227320bcf8b3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after lowercase keycaps",
+            "commit": "7b162047",
+            "hash": "7b162047c71316b05e1edf14751f4353e53fcccd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "audit",
+            "description": "record the Meshtastic follow-up and what is still unproven",
+            "commit": "4699f402",
+            "hash": "4699f40268ddd28e4959ac15ba5b334a3753f1d2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage with Meshtastic receive and text",
+            "commit": "040e17b2",
+            "hash": "040e17b2faa053679c083c46174fcac62249df00",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "merge",
+            "description": "merge test, list Meshtastic under Tools",
+            "commit": "388fba92",
+            "hash": "388fba92017e3b194346dc393353aa55f83fb5ba",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the package dedupe",
+            "commit": "21ef922a",
+            "hash": "21ef922a17fe1ded93c4a8f323cb7684c74ae974",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "merge",
+            "description": "merge test into docs/meshtastic-audit",
+            "commit": "a036304a",
+            "hash": "a036304a4978148e37be9d11b2945bb1b61f704d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after lowercase keycaps",
+            "commit": "d75bffa8",
+            "hash": "d75bffa8d3d4c0028443b681ae240c6e643cca49",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the quick settings sheet",
+            "commit": "885df7f9",
+            "hash": "885df7f9ffbd91516a19db1074a90665113b6fc9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the Meshtastic receive-only fix",
+            "commit": "4a2fecf2",
+            "hash": "4a2fecf239b7b076237965d566c3f2944b6caf8b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the onboarding steps",
+            "commit": "00d97391",
+            "hash": "00d97391d3dda1f73589783e448156264dc3d59a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the menu restructure",
+            "commit": "a0b33a2c",
+            "hash": "a0b33a2c88f517c5aecb3632976d678547122563",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "audit",
+            "description": "Meshtastic support audit",
+            "commit": "df902e06",
+            "hash": "df902e06721ec9e547dbc8f8c7c7c419a67ced10",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "retrigger CI",
+            "commit": "640af7d8",
+            "hash": "640af7d80871076e8c7e16110bd530dd111cb8bf",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the top bar back tap",
+            "commit": "9f805b4b",
+            "hash": "9f805b4b4e4211e63afa85e965f02a5611532f27",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "onboarding",
+            "description": "remove unused callsign step",
+            "commit": "fc6c4548",
+            "hash": "fc6c4548914c0613e642c7e422eca3431effe3d4",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the menu restructure",
+            "commit": "ddd5a244",
+            "hash": "ddd5a2449690374fa8c81164c88c0f513840298c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after lowercase keycaps",
+            "commit": "1246e193",
+            "hash": "1246e19311ab10facb6ca6c56f30f8e6b116308e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "style",
+            "scope": "ui",
+            "description": "lowercase, centred hint-bar keycaps",
+            "commit": "7d3d47f7",
+            "hash": "7d3d47f7c31fe080e5b35c891b90ac4a73c5d2f8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after momentum scrolling",
+            "commit": "1b697614",
+            "hash": "1b69761466d14784504a511591b2d0538ea85f9f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the onboarding steps",
+            "commit": "146ad015",
+            "hash": "146ad015b77cf11cd039979719d4d5a46976fadb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the desktop cards",
+            "commit": "0c1d7390",
+            "hash": "0c1d7390974be0e05f71707bc5d0787e5b8ad594",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the binding file split",
+            "commit": "4d3399d5",
+            "hash": "4d3399d54e0dca0aebaab2351c20e8f332c4a2ff",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "describe the host binding tests and the test-with-fix rule",
+            "commit": "591b0304",
+            "hash": "591b03049c58f73b9b523ce39604fdfa03853e41",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "bindings",
+            "description": "run the host binding tests with a coverage gate on PRs",
+            "commit": "51a77b79",
+            "hash": "51a77b79cc787e3509e0c326430214e0d589083c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "remote",
+            "description": "on-device check that cancelled one-shots never fire",
+            "commit": "1eb7fd9b",
+            "hash": "1eb7fd9b20c60669414e4138210332dafd2766cc",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "bindings",
+            "description": "host harness that runs the Lua bindings in the real VM",
+            "commit": "4c151bbc",
+            "hash": "4c151bbc584f23464d005c8c4358778855911740",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into fix/ota-pause-ble",
+            "commit": "78bc5b0f",
+            "hash": "78bc5b0f69bfac005d6f3a0c9df52634dcc27733",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the channel message menu",
+            "commit": "cf5db427",
+            "hash": "cf5db427f89177c13336100a1ab5cfd13ba83313",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "bindings",
+            "description": "move timers, prefs and datagram codecs into host-buildable files",
+            "commit": "3fad4b04",
+            "hash": "3fad4b048550abc059865d0868ed9ad5e4d760a8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the quick settings sheet",
+            "commit": "fa526c76",
+            "hash": "fa526c769c4d31e4f60a327fea0c8df509c89672",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after the menu restructure",
+            "commit": "8b5fe5f4",
+            "hash": "8b5fe5f4c191dee5b6de2752809ab7af97759feb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "size",
+            "description": "flash usage after momentum scrolling",
+            "commit": "dab8b29b",
+            "hash": "dab8b29bc22e3f98625892ee4676200536ddd1a9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "audit",
+            "description": "UX audit of menu order and flows (#399)",
+            "commit": "892f08b0",
+            "hash": "892f08b0c920d622b18857cef3c51be906233e43",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "embed",
+            "description": "one 768 KB budget for embedded Lua and docs",
+            "commit": "092c9d1c",
+            "hash": "092c9d1c7a79597699332a2cdc90df128f767dfd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "size",
+            "description": "add flash usage report, size-report skill and size CI gate",
+            "commit": "1ef76398",
+            "hash": "1ef76398cefa9864d4dd746654a4b2ba8f1c65f3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test into feat/ble-companion",
+            "commit": "d358cdee",
+            "hash": "d358cdee8057cd36d94e9ddd396240d3eb3112e6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "net",
+            "description": "drop popen from the local link host test",
+            "commit": "4ca0e30d",
+            "hash": "4ca0e30d3e8a789f928083ca3fd941097db790b8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": null,
+            "description": "pin pip tooling, add dependabot, tighten review and pages permissions",
+            "commit": "addb82ca",
+            "hash": "addb82ca29a31e49ec86d7bc1809b53f3d4e858c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "power",
+            "description": "revert wake on USB host plug",
+            "commit": "6d6f6642",
+            "hash": "6d6f664283eccccde4687370e96a01aa4619b8a7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "home",
+            "description": "revert the compressed home node OTA download",
+            "commit": "e16923b1",
+            "hash": "e16923b15962c28e2c5600b17f92ff38dcbbe0eb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "channels",
+            "description": "drop popen from channel key test, document util",
+            "commit": "77aec345",
+            "hash": "77aec345bdcef63a21b9f7687b1e57e8ea7f763f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "test",
+            "description": "copy T-Deck images before the home node build clears them",
+            "commit": "056583b8",
+            "hash": "056583b8c4bf5594e769f567e76e309691da4f34",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into perf/contour-boot-field",
+            "commit": "2b6ec014",
+            "hash": "2b6ec0140620616bf6e65cde5dd43d971635d401",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into perf/contour-boot-field",
+            "commit": "04b63b8b",
+            "hash": "04b63b8b9af91a66a6432fe6b37a6a57e396c48c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into feat/wifi-idle-off",
+            "commit": "9e5bf8f2",
+            "hash": "9e5bf8f25e10a704423ddfee4d97e3f6342df0c8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge test into feat/power-profiles",
+            "commit": "55510da3",
+            "hash": "55510da3ff0de0e6865e433daea3849a3fad5dcc",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "embed",
+            "description": "raise the embedded Lua soft limit to 1.25 MB",
+            "commit": "fc81c3ac",
+            "hash": "fc81c3ac9850c6ae294eb63f3eb1e055c91847e0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "power",
+            "description": "add build D meter results (panel off 27 mA)",
+            "commit": "fd14ffe6",
+            "hash": "fd14ffe6c8a8028bba79625c014e2c6fffc17181",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test",
+            "commit": "d4192485",
+            "hash": "d4192485349f51af6d01299eb43dab0ca27cc80f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "display",
+            "description": "drop panel sleep, superseded by #334",
+            "commit": "d523af0d",
+            "hash": "d523af0d9d05f7b0efb17a8bc9b20b8a05dc8001",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "power",
+            "description": "record USB meter measurements of the power work",
+            "commit": "8e868057",
+            "hash": "8e8680574c3e7453325db6c2c17bfc19d1616134",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "gps",
+            "description": "document gps_demand API and the gps/power bus topic",
+            "commit": "db984406",
+            "hash": "db984406383ed1df78425c37b6226035874affcb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "idf",
+            "description": "build the T-Deck envs as Arduino on ESP-IDF from source",
+            "commit": "c728c56d",
+            "hash": "c728c56dde10d61d527e085ea74b981e1a1d9eec",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": "history",
+            "description": "run the merge test with the firmware Lua build",
+            "commit": "a8244d7e",
+            "hash": "a8244d7e62c7804addd26b24bfabbb80c8ad6a10",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "calculator",
+            "description": "cover keypad rows and the swapped key layers",
+            "commit": "414f25c6",
+            "hash": "414f25c6359d3ec5e20cf8ccb0588c2de8149b3d",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "radio",
+            "description": "document the presets module for the generated Lua API pages",
+            "commit": "6a4de1c3",
+            "hash": "6a4de1c3c23118f0ac2969abcc7a6ab5e37d19b9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test",
+            "commit": "c45cb39a",
+            "hash": "c45cb39a785ab4f731b2b7b230f3610905af18dc",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "mesh",
+            "description": "drop RAW_CUSTOM and TXT_MSG meta compat paths",
+            "commit": "7accd2fe",
+            "hash": "7accd2fef28c911482105cce9342e9248b7ba0d6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge origin/test",
+            "commit": "601448f0",
+            "hash": "601448f0adb394f4f4253224b630db14cc850f7e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "custom-packets",
+            "description": "send frames as MeshCore REQ, keep RAW_CUSTOM receive",
+            "commit": "5898c666",
+            "hash": "5898c666cde9584abd7c6eafb7072d0c39b3cfae",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "ezui",
+            "description": "size layouts from the font step and add an Extra large font step",
+            "commit": "4d3adb40",
+            "hash": "4d3adb409af11ba67b0e14052583533ee4c3e09c",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "apps",
+            "description": "remove the Voice notes app",
+            "commit": "1bc928ab",
+            "hash": "1bc928ab9a156058de6d9dba1c90f04e6d7884c8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "chat",
+            "description": "remove voice memos in DMs",
+            "commit": "62be5ed6",
+            "hash": "62be5ed6cfad876d1a0baa7570c9d4546f3e8e66",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "manual",
+            "description": "illustrate device workflows with real screenshots",
+            "commit": "579de11f",
+            "hash": "579de11fcef59111c0da583c05fc96432f026351",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "site",
+            "description": "include optimized device capture assets",
+            "commit": "303e7fda",
+            "hash": "303e7fda3919101406c9841bd64ccbb5943a8064",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "site",
+            "description": "add brand artwork and device screenshots",
+            "commit": "cb2b0e08",
+            "hash": "cb2b0e08f3b6de227fd6e11abae2f8130ee5313a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "style",
+            "scope": "desktop",
+            "description": "lighter shadows under the node card and dock tiles",
+            "commit": "fb84723e",
+            "hash": "fb84723eb95d50dfdc0b1fbaebf909af4f724d74",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": "ui",
+            "description": "drop the no-alpha fallbacks",
+            "commit": "72183f95",
+            "hash": "72183f958b09a0566da7dfbb3f7b119e660bcfb9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "lua",
+            "description": "document services and helpers with highlighted examples",
+            "commit": "6749a850",
+            "hash": "6749a850fc5fd206303bafaecde2bbf2f4164437",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge latest test into charging repeater branch",
+            "commit": "257eb639",
+            "hash": "257eb639a790eaf740e5f749ded082d30b0fba08",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge latest test into ezui documentation",
+            "commit": "a66563b0",
+            "hash": "a66563b05ecedeb98f0fad941dd9b5f649f3d370",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": "ezui",
+            "description": "generate Lua framework API reference and starter guide",
+            "commit": "1633c950",
+            "hash": "1633c95072577e022f66577e38b056346c482278",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "integrate channel sanitization from test",
+            "commit": "9eb0983d",
+            "hash": "9eb0983d15b5954e072609869b24e073b5593a6e",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge current test before live location integration",
+            "commit": "cf63314c",
+            "hash": "cf63314c6e001e3af38f909c5359fad9fc776865",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "map",
+            "description": "merge latest test before validation",
+            "commit": "ddfe5e81",
+            "hash": "ddfe5e8164e93ff4f7fe004b83b511052f387543",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "integrate latest test for live location",
+            "commit": "6622fdd1",
+            "hash": "6622fdd1d8223e39c0953ef3974c75cd38e7fbb7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "integrate latest test before merging live location",
+            "commit": "293b15e1",
+            "hash": "293b15e1117cc1cf534f7e64d863306c29dce436",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "reader",
+            "description": "merge latest test before integration",
+            "commit": "1123263a",
+            "hash": "1123263a3e6b23ba1f07e8f315c34663031317e8",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge latest test into live location",
+            "commit": "883bfc83",
+            "hash": "883bfc83e862bcff6a1caae625f91f6c531b8a20",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "sos",
+            "description": "run service coverage in firmware CI",
+            "commit": "1b9f6788",
+            "hash": "1b9f67889e6315c0b09e6dfb24c8796581cb0304",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "navigation",
+            "description": "integrate latest test before merge",
+            "commit": "1de84de7",
+            "hash": "1de84de700d4939ace208feb81457273e54426c3",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "navigation",
+            "description": "merge latest test",
+            "commit": "af0f5751",
+            "hash": "af0f57516b082c279f9b90a117f72a024e5a1bb2",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "sync calculator with latest test",
+            "commit": "227d0d3f",
+            "hash": "227d0d3fb8f813188d458787dd088e60ba64c2af",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge latest test into calculator branch",
+            "commit": "6b68a708",
+            "hash": "6b68a7089851e556fef7b1f38b650ed47fe1b318",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "merge latest test before contact QR validation",
+            "commit": "2806b008",
+            "hash": "2806b008e4b1c8d6fca7102715d961974611c852",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "test",
+            "scope": "calculator",
+            "description": "exercise real ezui constructors and lifecycle",
+            "commit": "2a24b953",
+            "hash": "2a24b953f08543f5ccbde3d35c94128457b789b5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "deps",
+            "description": "update console tooling from PR 251",
+            "commit": "c0810e2c",
+            "hash": "c0810e2cc00874286579f137ed44b98e6992ddb5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "docs",
+            "description": "bump Markdown to 3.8.1",
+            "commit": "1d5e4351",
+            "hash": "1d5e435177e941a7c46a2a245d026ed933d8be43",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.2",
       "date": "2026-12-20",
       "commit": "2420fa2",
@@ -2129,56 +7165,6 @@
             "scope": null,
             "description": "ignore .worktrees/",
             "commit": "4e80bd9",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.0.92",
-      "date": "2026-05-11",
-      "commit": "b77b256",
-      "breaking": false,
-      "groups": {
-        "other": [
-          {
-            "type": "chore",
-            "scope": "ci",
-            "description": "allow merge commits + drop required_linear_history",
-            "commit": "b77b256",
-            "breaking": false,
-            "notes": []
-          },
-          {
-            "type": "chore",
-            "scope": null,
-            "description": "resolve test<->main conflicts ahead of promote PR #87 (#93)",
-            "commit": "fd0a231",
-            "breaking": false,
-            "notes": []
-          },
-          {
-            "type": "chore",
-            "scope": "release",
-            "description": "promote test to main (#63)",
-            "commit": "f6fcb0b",
-            "breaking": false,
-            "notes": []
-          },
-          {
-            "type": "ci",
-            "scope": "pr-checks",
-            "description": "drop per-commit validation, gate on PR title only (#65)",
-            "commit": "5ea9b29",
-            "breaking": false,
-            "notes": []
-          },
-          {
-            "type": "ci",
-            "scope": "pr-checks",
-            "description": "bootstrap workflow on main so GitHub registers it",
-            "commit": "1b0b014",
             "breaking": false,
             "notes": []
           }
