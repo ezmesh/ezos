@@ -1,6 +1,7 @@
 -- File Manager: Browse and manage files on LittleFS and SD card
 -- S (or TAB from the remote tool): switch storage, ENTER: open
--- (images: view), M: actions menu for the focused item, BACKSPACE: up
+-- (images: view), M (or long-press): actions menu for the focused file
+-- or folder, BACKSPACE: up
 -- one level, or back out of the screen at a storage root.
 -- Two layouts: list (default, hover-preview the image bottom-right) and
 -- grid (icons + inline image thumbnails). The active layout is persisted
@@ -656,6 +657,8 @@ local function build_list_content(self, path, files)
                 content_items[#content_items + 1] = ui.list_item({
                     title = f.name,
                     icon = "folder",
+                    -- Read by M / Alt+M to offer the folder actions menu.
+                    _dir_name = f.name,
                     on_press = function()
                         self:set_state({ path = path .. f.name .. "/" })
                     end,
@@ -741,6 +744,7 @@ local function build_grid_content(self, path, files)
                     type       = "file_tile",
                     _label     = name,
                     _kind      = "dir",
+                    _dir_name  = name,
                     on_press   = function() self:set_state({ path = sub }) end,
                     on_long_press = function()
                         show_dir_menu(self, path, name)
@@ -972,6 +976,14 @@ function FileMgr:menu()
                 show_file_menu(self, path, { name = fname, size = 0, is_dir = false })
             end,
         }
+    elseif cur and cur._dir_name then
+        local dname = cur._dir_name
+        items[#items + 1] = {
+            title = "Folder actions...",
+            subtitle = dname,
+            key = "m",
+            on_press = function() show_dir_menu(self, path, dname) end,
+        }
     end
     items[#items + 1] = {
         title = path:sub(1, 4) == "/fs/" and "Switch to SD card" or "Switch to internal flash",
@@ -1090,6 +1102,10 @@ function FileMgr:handle_key(key)
             local name = n._file_path:sub(#p + 1)
             -- Rebuild a file entry for the menu helper
             show_file_menu(self, p, { name = name, size = 0, is_dir = false })
+            return "handled"
+        end
+        if n and n._dir_name then
+            show_dir_menu(self, self._state.path or "/fs/", n._dir_name)
             return "handled"
         end
     end
