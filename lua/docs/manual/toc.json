@@ -19,9 +19,14 @@
                 "weather", "search", "games", "install-apps"] },
 
     { "title": "Settings",
-      "pages": ["settings", "settings/notifications", "settings/power",
+      "pages": ["settings", "settings/wifi", "settings/radio",
+                "settings/radio-presets", "settings/gps",
+                "settings/display", "settings/sound-time-keyboard",
+                "settings/notifications", "settings/power",
+                "settings/power-off", "accessibility",
+                "settings/broken-keys", "settings/storage",
                 "settings/privacy", "input-lock", "settings/lockscreen",
-                "settings/security", "accessibility", "settings/storage",
+                "settings/security", "settings/firmware",
                 "settings/index", "menu/index"] },
 
     { "title": "Mesh explained",

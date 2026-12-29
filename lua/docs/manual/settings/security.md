@@ -1,101 +1,64 @@
-# Settings -- Identity passphrase
+# Identity passphrase
 
-Encrypts the Ed25519 identity private key at rest behind a user
-passphrase. Without encryption, anyone with USB / serial access (or
-a reflash) can read the key and impersonate you on the mesh.
+Menu > Settings > Identity passphrase encrypts your identity key
+with a passphrase that you type at every boot. The identity key
+proves who you are on the mesh and opens your direct messages.
 
-## Default state
+Without a passphrase, the default, anyone with a USB cable can copy
+the key from the device and send messages as you.
 
-The identity key lives in NVS as `privkey` (64 bytes Ed25519 seed +
-derived key) and `pubkey` (32 bytes public). By default both are
-stored in plaintext.
+This is not the [Screen lock](lockscreen.md), which stops someone
+from using the device, and not the [Key lock](../input-lock.md),
+which stops pocket presses.
 
-## Set passphrase
+## What it protects
 
-Settings > Identity passphrase > Set passphrase opens a screen that asks for
-a passphrase twice. On confirm:
-
-1. PBKDF2-SHA256 (100 000 iterations) derives a 32-byte KEK from
-   your passphrase + a 16-byte random salt.
-2. AES-256-GCM encrypts the 64-byte private key under that KEK
-   with a 12-byte random nonce. The 32-byte public key is bound
-   into the AEAD's AAD as an identity tag, so a wrapped blob is
-   tied to this device's public key.
-3. The encrypted blob is written to NVS as `id_wrap`. A self-test
-   decrypts the blob right back and verifies it matches the
-   original before deleting the plaintext.
-4. The plaintext `privkey` NVS entry is deleted.
-
-After confirmation, the device reboots into the locked state. At
-every boot from now on you'll be asked for your passphrase before
-mesh starts.
+- Protected: the identity key, and with it your saved message
+  history, which only opens after you unlock.
+- Not protected: your node name, contacts, channel passwords and
+  other files on the device and the SD card.
+- After you unlock, the key is in memory until the next restart.
+  Someone who has the unlocked device in hand can use it. Add a
+  screen lock against that.
 
 ## If you forget the passphrase
 
-There is no recovery. Without the passphrase the identity key cannot
-be decrypted, and the only way on is a new identity, which your
-contacts see as a new node. Pick a phrase you can remember before one
-that is hard to guess.
+There is no recovery. Without the passphrase the key cannot be
+read. The only way on is to erase the device with the web flasher
+and start with a new identity, which your contacts see as a new
+node. Choose a passphrase you will remember, and make
+it long. A short one can be guessed by someone who copies the
+encrypted key to a computer.
+
+## Set a passphrase
+
+1. Select Set passphrase.
+2. Type a passphrase of at least 6 characters, twice.
+3. Confirm. The screen shows "Working..." for about a second, then
+   "Identity is encrypted."
+
+From the next start on, the device asks for the passphrase before
+the mesh starts.
+
+If power is lost while the passphrase is being set, the device
+starts without a passphrase on the same identity. Nothing is lost.
+Set the passphrase again.
 
 ## Unlock at boot
 
-When the device boots with a wrapped key, the first screen you see
-asks for your passphrase. Until you enter it:
+The first screen after a start asks for the passphrase. Until you
+enter it, no adverts and no messages are sent, received direct
+messages cannot be read, and the unlock screen cannot be closed.
 
-- The status bar shows the device's normal indicators, but the
-  mesh layer cannot sign messages -- no ADVERTs go out, no DMs send.
-- Wrong attempts trigger exponential backoff: 1 s, 2 s, 4 s, 8 s,
-  16 s, 32 s, up to 60 s. The backoff resets on a successful unlock.
+After a wrong passphrase you wait before the next try: 1, 2, 4, 8,
+16, 32 and then 60 seconds.
 
-There is no way to dismiss the unlock screen except by entering the
-correct passphrase.
+## Change or remove the passphrase
 
-## Change passphrase
+Both rows appear once a passphrase is set and the identity is
+unlocked.
 
-After a successful boot-time unlock, Settings > Identity passphrase gains a
-"Change passphrase" entry. It asks for the current passphrase and
-a new one twice; on success the wrapped blob is replaced in-place
-under a fresh salt + nonce.
-
-## Remove passphrase
-
-Settings > Identity passphrase > Remove passphrase undoes the wrap: enter
-your current passphrase, the plaintext key is written back to NVS,
-and the wrapped blob is deleted. The device returns to default
-behaviour and no longer prompts at boot. The next boot is the
-warning -- anyone who picks up the device can read the key again.
-
-## What is NOT encrypted
-
-- The 32-byte public key (it's not secret).
-- Your node name, contacts, channel passwords, chat history, files
-  on SD. The wrap covers only the identity private key.
-
-If you also need at-rest encryption of message history, that is
-tracked separately as a future enhancement.
-
-## Recovery from a wrap interrupted by power loss
-
-The wrap is two-phase: write the wrapped blob first, then delete
-the plaintext. If you lose power between steps, the next boot sees
-both entries in NVS and **rolls back the wrap** -- the partial
-wrapped blob is deleted and the device boots normally on the
-unchanged plaintext key. You can then try the wrap again. Your
-identity is never silently lost to a power loss.
-
-## Trust model notes
-
-- The Lua terminal (Menu > Tools > Terminal) and the USB
-  remote-control protocol can call `ez.identity.*` after unlock.
-  Physical access to the device with the screen unlocked is
-  outside the threat model the wrap is designed to defeat -- the
-  wrap protects against an attacker who has the device but not
-  the passphrase.
-- The wrap key is held in RAM only after unlock; a reboot clears
-  it. A panic, brownout, or power cut clears it too -- the next
-  boot will require the passphrase again.
-- PBKDF2-SHA256 at 100 000 iterations takes about 1 s on the
-  ESP32-S3. A determined offline attacker with extracted NVS
-  bytes can grind the wrapped blob on a faster machine, so a
-  short passphrase ("hunter2") is not safe; pick something with
-  enough entropy that the cost of a guess is meaningful.
+- Change passphrase asks for the current passphrase and the new one
+  twice.
+- Remove passphrase asks for the current passphrase and stores the
+  key without encryption again. The device no longer asks at boot.
