@@ -1,6 +1,7 @@
 // Host test for server/homehub/static/chart_logic.js (the chart helpers
 // of the home hub UI): axis ticks, the log scale, binary search over a
-// series, and thinning a long line to what the pixels can show.
+// series, thinning a long line to what the pixels can show, and the row
+// window, sizing rows and heatmap steps of the tables and small canvases.
 // Run: node tools/tests/homehub_chart.cjs
 "use strict";
 const assert = require("assert");
@@ -77,6 +78,42 @@ t("thin keeps every pixel column's extremes, ends and gaps", () => {
     assert.strictEqual(Math.min(...kept), Math.min(...all), "min of column " + c);
     assert.strictEqual(Math.max(...kept), Math.max(...all), "max of column " + c);
   }
+});
+
+t("row window of a long table", () => {
+  // 367 rows of 36 px; the viewport shows 600 px starting 3600 px down.
+  assert.deepStrictEqual(CL.rowWindow(3600, 4200, 36, 367), [100, 117]);
+  assert.deepStrictEqual(CL.rowWindow(-200, 400, 36, 367), [0, 12]);          // table starts below the viewport top
+  assert.deepStrictEqual(CL.rowWindow(13000, 13600, 36, 367), [361, 367]);    // clamped at the end
+  assert.deepStrictEqual(CL.rowWindow(50000, 50600, 36, 367), [367, 367]);    // scrolled past it
+  assert.deepStrictEqual(CL.rowWindow(0, 600, 36, 5), [0, 5]);
+});
+
+t("built rows are kept while they cover the view with rows to spare", () => {
+  assert.ok(CL.windowCovers(88, 129, 100, 117, 367, 4));
+  assert.ok(!CL.windowCovers(88, 129, 90, 107, 367, 4));      // within 4 rows of the top edge
+  assert.ok(!CL.windowCovers(88, 129, 112, 129, 367, 4));     // and of the bottom edge
+  assert.ok(CL.windowCovers(0, 29, 0, 17, 367, 4));           // nothing above row 0 to build
+  assert.ok(CL.windowCovers(338, 367, 350, 367, 367, 4));     // nor below the last row
+});
+
+t("sizing rows: the widest cells of every column", () => {
+  const items = [["a", "12"], ["WWWW", "1"], ["iiiiii", "123456"], ["bb", "1234"], ["x", "x"]];
+  // Column 0 is proportional (W is wide, i narrow), column 1 counts characters.
+  const width = (tx, c) => (c === 0 ? [...tx].reduce((a, ch) => a + (ch === "W" ? 3 : ch === "i" ? 0.5 : 1), 0) : tx.length);
+  const got = CL.widestItems(items, (it) => it, width, 2);
+  assert.ok(got.has(items[1]) && got.has(items[2]) && got.has(items[3]));
+  assert.strictEqual(got.size, 3);
+  assert.strictEqual(CL.widestItems([], (it) => it, width, 2).size, 0);
+  assert.strictEqual(CL.widestItems([[null, undefined]], (it) => it, width, 2).size, 1);
+});
+
+t("heatmap steps", () => {
+  assert.strictEqual(CL.heatStep(0, 100), 0);
+  assert.strictEqual(CL.heatStep(1, 100), 1);
+  assert.strictEqual(CL.heatStep(50, 100), 2);
+  assert.strictEqual(CL.heatStep(100, 100), 4);
+  assert.strictEqual(CL.heatStep(3, 0), 4);                   // a max of 0 does not divide by zero
 });
 
 console.log(`homehub_chart: ${n} tests passed`);

@@ -133,13 +133,34 @@ async function api(path, opts) {
 // conditional requests that mostly come back as bodiless 304s. False
 // when none did and the last redraw is under a minute old: the view is
 // then left alone instead of being rebuilt and thrown away.
+//
+// A view can also take a new answer without a rebuild (live._soft, set
+// by its render function on the element it builds into):
+//   paths  { "/api/x": (answer) => true when it updated the page in
+//            place, false when the answer needs a rebuild }
+//   tick   () => moves the relative times ("5m ago") on, once a minute,
+//            in place of the rebuild other views get for that
+// The Homes page uses it: its status answer changes with every poll of
+// the home nodes, which rebuilt the whole page and its charts once a
+// minute to change a few words in one table.
 async function refreshDue(live) {
-  if (!live._deps || Date.now() - (live._drawn || 0) >= REDRAW_MAX_AGE) return true;
+  if (!live._deps) return true;
+  const soft = live._soft, old = Date.now() - (live._drawn || 0) >= REDRAW_MAX_AGE;
+  if (old && !soft) return true;
   // Built from data the list fetched (the Nodes table): once a minute is enough.
   if (!live._deps.size) return false;
   try {
-    const changed = await Promise.all([...live._deps].map((p) => api(p, { probe: true })));
-    return changed.some(Boolean);
+    const paths = [...live._deps];
+    const changed = await Promise.all(paths.map((p) => api(p, { probe: true })));
+    let done = false;
+    for (let i = 0; i < paths.length; i++) {
+      if (!changed[i]) continue;
+      const fn = soft && soft.paths[paths[i].split("?")[0]], kept = API_CACHE.get(paths[i]);
+      if (!fn || !kept || !fn(JSON.parse(kept.text))) return true;
+      done = true;
+    }
+    if (old) { if (!done && soft.tick) soft.tick(); live._drawn = Date.now(); }
+    return false;
   } catch (e) { return true; }
 }
 
@@ -234,10 +255,17 @@ function swapIn(live, built) {
     cls: n.className, top: n.scrollTop, bottom: n.scrollHeight - n.scrollTop - n.clientHeight < 8,
   }));
   const liveTop = live.scrollTop;
+  // A table filter being typed in (.vfind) keeps the focus and the caret.
+  const af = document.activeElement, find = af && af.classList.contains("vfind") && live.contains(af) ? af : null;
   live._drawn = Date.now();
   dropCharts(live);
   live.replaceChildren(...built.childNodes);
   live.scrollTop = liveTop;
+  const nf = find && live.querySelector(".vfind");
+  if (nf) {
+    if (nf.value !== find.value) { nf.value = find.value; nf.dispatchEvent(new Event("input")); }
+    nf.focus(); nf.setSelectionRange(find.selectionStart, find.selectionEnd);
+  }
   const now = [...live.querySelectorAll(".scroll,.timeline")];
   now.forEach((n, i) => {
     const old = scrolls[i];
@@ -245,7 +273,11 @@ function swapIn(live, built) {
     if (pinBottom) n.scrollTop = n.scrollHeight;
     else if (old && old.cls === n.className) n.scrollTop = old.top;
   });
+  // Windowed tables were built for the top of the page; show the rows
+  // of the restored scroll position before the first paint.
+  for (const t of live.querySelectorAll("table.vt")) t._vt.sync(true);
   drawVisibleCharts(live);
+  prepaintSoon();
 }
 
 // Draws the not yet drawn charts under root that are on screen (or
@@ -264,7 +296,7 @@ function drawVisibleCharts(root) {
 // Stops watching the charts under root, which is leaving the page (the
 // observers would otherwise keep every replaced chart alive).
 function dropCharts(root) {
-  if (HOVER.wrap && root.contains(HOVER.wrap)) hoverOff();
+  if ((HOVER.wrap && root.contains(HOVER.wrap)) || (HOVER.cv && root.contains(HOVER.cv))) hoverOff();
   for (const w of root.querySelectorAll(".chartwrap")) {
     if (chartRO) chartRO.unobserve(w);
     if (chartIO) chartIO.unobserve(w);
@@ -420,6 +452,142 @@ function jumpToSender(name, msgEl) {
   setTimeout(() => note.remove(), 3000);
 }
 
+// ---------------------------------------------------------------- windowed tables
+
+// A long table that only holds the rows on screen (plus VT_OVER rows
+// each way) as DOM; two spacer rows stand in for the rest. Building and
+// laying out all 370 rows of the Nodes table took 110 ms on a phone and
+// again on every refresh. Rows must all be the same height: .grid-t
+// cells do not wrap.
+//
+//   o.key     name the measured row height is remembered under
+//   o.head    the header <tr>
+//   o.items   the data rows
+//   o.row     (item, index) => <tr>
+//   o.texts   (item) => the text of each cell, used to pick the rows
+//             with the widest cells: they are kept in a collapsed
+//             sizing block, so the columns get about their final width
+//             from the first layout on. The widths of that layout are
+//             then fixed (until the window is resized or the rows are
+//             replaced), so no column moves while scrolling.
+//   o.sans    indexes of the columns set in the proportional font;
+//             their texts are measured, the others compared by length
+//
+// Screen readers get the real size through aria-rowcount / aria-rowindex.
+// The row holding the focus is never removed, so Tab and Shift+Tab walk
+// through the table (the browser scrolls, the window follows); Arrow
+// up / down move between the rows' links. table._vt.setItems(list)
+// replaces the rows (a filter); table._vt.sync() re-reads the scroll
+// position.
+const VT_OVER = 12, VT_EDGE = 4, VT_FIRST = 40, VT_H = {};
+function vtable(o) {
+  const cols = o.head.children.length;
+  const sizer = el("tbody", { class: "vsize", "aria-hidden": "true" }), body = el("tbody");
+  o.head.setAttribute("aria-rowindex", 1);
+  const t = el("table", { class: "grid-t vt" }, el("thead", {}, o.head), sizer, body);
+  const vt = (t._vt = { items: [], rows: new Map(), H: VT_H[o.key] || 30, i0: 0, i1: 0, measured: false, fixed: false });
+  const pad = (rows) => {
+    const td = el("td", { colspan: cols });
+    td.style.height = rows * vt.H + "px";
+    return el("tr", { class: "vpad", "aria-hidden": "true" }, td);
+  };
+  // Rows the scroll position shows, [first, last).
+  const visible = () => {
+    const n = vt.items.length, sc = t.isConnected && t.closest(".scroll");
+    if (!sc) return [0, Math.min(n, VT_FIRST - VT_OVER)];
+    const b = body.getBoundingClientRect(), r = sc.getBoundingClientRect();
+    return CL.rowWindow(Math.max(r.top, 0) - b.top, Math.min(r.bottom, window.innerHeight) - b.top, vt.H, n);
+  };
+  // Puts rows [i0, i1), the focused row and `extra` on the page; rows
+  // that stay are not touched, so a focused link keeps the focus.
+  const fill = (i0, i1, extra) => {
+    const n = vt.items.length, a = document.activeElement;
+    const fr = a && body.contains(a) ? a.closest("tr") : null;
+    const want = new Set();
+    for (let i = i0; i < i1; i++) want.add(i);
+    if (fr && fr._i < n) want.add(fr._i);
+    if (extra !== undefined) want.add(extra);
+    for (const [i, r] of vt.rows) if (!want.has(i)) { r.remove(); vt.rows.delete(i); }
+    for (const r of [...body.children]) if (r.className === "vpad") r.remove();
+    let prev = -1, cur = body.firstChild;
+    for (const i of [...want].sort((x, y) => x - y)) {
+      if (i - prev > 1) body.insertBefore(pad(i - prev - 1), cur);
+      let r = vt.rows.get(i);
+      if (r) cur = r.nextSibling;
+      else {
+        r = o.row(vt.items[i], i); r._i = i; r.setAttribute("aria-rowindex", i + 2);
+        vt.rows.set(i, r); body.insertBefore(r, cur);
+      }
+      prev = i;
+    }
+    if (n - prev > 1) body.append(pad(n - 1 - prev));
+    vt.i0 = i0; vt.i1 = i1;
+  };
+  vt.sync = (force) => {
+    const n = vt.items.length;
+    if (!vt.measured && t.isConnected && vt.rows.size) {
+      // The average of the built rows: a fractional row height is laid out as rows of two heights.
+      const rs = [...vt.rows.values()].filter((r) => r._i >= vt.i0 && r._i < vt.i1);
+      const h = rs.length ? (rs[rs.length - 1].getBoundingClientRect().bottom - rs[0].getBoundingClientRect().top) / rs.length : 0;
+      if (h) { vt.measured = true; if (Math.abs(h - vt.H) > 0.01) { vt.H = VT_H[o.key] = h; force = true; } }
+    }
+    const [v0, v1] = visible();
+    // Nothing to build while the rows on screen are VT_EDGE rows inside the built ones.
+    if (force || !CL.windowCovers(vt.i0, vt.i1, v0, v1, n, VT_EDGE)) fill(Math.max(0, v0 - VT_OVER), Math.min(n, v1 + VT_OVER));
+    // The first layout with rows in it decides the column widths.
+    if (!vt.fixed && vt.measured && vt.rows.size) {
+      const ths = [...o.head.children], ws = ths.map((th) => th.getBoundingClientRect().width);
+      if (ws[0]) { ths.forEach((th, i) => { th.style.width = ws[i] + "px"; }); t.style.tableLayout = "fixed"; vt.fixed = true; }
+    }
+  };
+  // Back to automatic column widths and an unmeasured row height, for
+  // the next sync to measure (the window was resized, the rows replaced).
+  vt.loosen = () => {
+    vt.measured = false;
+    if (!vt.fixed) return;
+    vt.fixed = false; t.style.tableLayout = "";
+    for (const th of o.head.children) th.style.width = "";
+  };
+  vt.setItems = (items) => {
+    vt.loosen();
+    vt.items = items; vt.rows.clear(); body.replaceChildren();
+    t.setAttribute("aria-rowcount", items.length + 1);
+    // Per column the two items with the widest text, built as rows of no height.
+    let wide = [];
+    if (o.texts && items.length > VT_FIRST) {
+      const sans = new Set(o.sans || []);
+      const c2 = (VT_H.cv || (VT_H.cv = document.createElement("canvas"))).getContext("2d");
+      c2.font = `15px ${cssVar("--sans")}`;
+      wide = CL.widestItems(items, o.texts, (txt, c) => (sans.has(c) ? c2.measureText(txt).width : txt.length), 2);
+    }
+    sizer.replaceChildren(...[...wide].map((it) => o.row(it, -1)));
+    vt.sync(true);
+  };
+  t.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const r = e.target.closest("tr");
+    if (!r || r._i === undefined || !e.target.matches("button, a")) return;
+    const j = r._i + (e.key === "ArrowDown" ? 1 : -1);
+    if (j < 0 || j >= vt.items.length) return;
+    e.preventDefault();
+    if (!vt.rows.has(j)) fill(vt.i0, vt.i1, j);
+    const b = vt.rows.get(j).querySelector("button, a");
+    if (b) b.focus();     // scrolls it into view; the scroll listener moves the window
+  });
+  vt.setItems(o.items);
+  return t;
+}
+// One listener for every windowed table: scroll events do not bubble,
+// so it captures them, and acts once per frame.
+let vtQueued = false;
+function vtSyncAll() {
+  if (vtQueued) return;
+  vtQueued = true;
+  requestAnimationFrame(() => { vtQueued = false; for (const t of document.querySelectorAll("table.vt")) t._vt.sync(); });
+}
+document.addEventListener("scroll", vtSyncAll, { capture: true, passive: true });
+window.addEventListener("resize", () => { for (const t of document.querySelectorAll("table.vt")) t._vt.loosen(); vtSyncAll(); });
+
 // ---------------------------------------------------------------- main
 
 // Every table scrolls sideways inside its own .tscroll box, so a wide
@@ -443,7 +611,7 @@ async function renderMain(refresh) {
   let ok = false;
   try { await buildMain(main); ok = true; } finally {
     if (S.deps === deps) S.deps = null;
-    if (!(refresh === true && ok && unchanged(live, mark))) { wrapTables(main); swapIn(live, main); live._deps = ok ? deps : null; } else dropCharts(main);
+    if (!(refresh === true && ok && unchanged(live, mark))) { wrapTables(main); swapIn(live, main); live._deps = ok ? deps : null; live._soft = (ok && main._soft) || null; } else dropCharts(main);
   }
 }
 
@@ -656,13 +824,13 @@ async function renderHomes(main) {
 
   // Status: the only per-home element, one table row each.
   const st = el("tbody");
-  for (const h of ov) {
+  const statusRow = (h) => {
     const b = h.battery;
     const fw = h.fw ? h.fw + (h.ota && h.ota !== "idle" ? ` (OTA ${h.ota.replace("_", " ")})` : "") : "unknown";
     const reset = h.reset ? `${h.reset}${h.boot ? `, boot ${h.boot}` : ""}` : (h.boot ? `boot ${h.boot}` : "-");
     const link = h.link ? (h.link.rx || h.link.tx ? `rx ${h.link.rx} tx ${h.link.tx}` : "idle") : "-";
     const mb = h.mbox ? `${h.mbox.n}${h.mbox.away ? " away" : ""}${h.mbox.fallback ? " fallback" : ""}` : "-";
-    st.append(el("tr", {},
+    return el("tr", {},
       el("td", {}, swatch(col(h.name)), " ", h.name),
       // A node that announced a planned WiFi-off is silent on purpose.
       el("td", { class: h.online ? "acc" : h.wifi_off ? "amber" : "red",
@@ -678,8 +846,9 @@ async function renderHomes(main) {
       el("td", { class: /panic|wdt|brownout/.test(h.reset || "") ? "amber" : "" }, reset),
       el("td", { title: "LAN link packets, last hour" }, link),
       el("td", {}, mb),
-      el("td", { class: h.alerts.length ? "amber" : "meta" }, h.alerts.length ? h.alerts.map((a) => a.type).join(", ") : "none")));
-  }
+      el("td", { class: h.alerts.length ? "amber" : "meta" }, h.alerts.length ? h.alerts.map((a) => a.type).join(", ") : "none"));
+  };
+  st.append(...ov.map(statusRow));
   const th = (...c) => el("tr", {}, ...c.map((x) => el("th", {}, x)));
   body.append(sec("hs-status", "STATUS", ov.length
     ? el("div", { class: "tscroll" }, el("table", { class: "grid-t" }, el("thead", {}, th("Home", "State", "Battery", "Est. empty", "Firmware", "Last start", "Link 1 h", "Mailbox", "Alerts")), st))
@@ -742,7 +911,9 @@ async function renderHomes(main) {
   // Battery: one estimate line per home, and a dashed projection of each
   // discharging home's fitted level down to 0 % at its empty_at.
   const bat = ov.filter((h) => names.includes(h.name) && h.battery);
-  const est = bat.map((h) => el("div", {}, swatch(col(h.name)), " ", h.name, ": ", battEstLine(h.battery)));
+  const estLines = (list) => list.filter((h) => names.includes(h.name) && h.battery)
+    .map((h) => el("div", {}, swatch(col(h.name)), " ", h.name, ": ", battEstLine(h.battery)));
+  const est = el("div", { class: "batt-est" }, estLines(ov));
   const xEnd = j.x[j.x.length - 1], xSpan = Math.max(xEnd - j.x[0], j.step);
   const proj = bat.filter((h) => h.battery.empty_at && h.battery.est_pct != null).map((h) => ({
     name: `${h.name} projection`, color: col(h.name), kind: "dash", legend: h.name,
@@ -751,7 +922,7 @@ async function renderHomes(main) {
   // a later empty time runs off the right edge.
   const pEnd = Math.min(Math.max(xEnd, ...proj.map((p) => p.pts[1][0])), xEnd + xSpan / 2);
   body.append(sec("hs-battery", "BATTERY (%)", leg(),
-    bat.length ? el("div", { class: "batt-est" }, est) : null,
+    bat.length ? est : null,
     has("batt_pct") ? ch({ label: "Battery percent", ymin: 0, ymax: 100, x1: pEnd, vlines: marks,
       xfmt: pEnd > xEnd ? (t) => `${mmdd(t)} ${hhmm(t)}` : xf, series: per("batt_pct").concat(proj) })
       : none("No battery readings in this window."),
@@ -771,6 +942,14 @@ async function renderHomes(main) {
   body.append(panel("MAILBOX: DMS STORED WHILE AWAY", leg(),
     any(j.mailbox) ? ch({ label: "Mailbox events", ymin: 0, stacked: true, series: cnt(j.mailbox) }) : none("No mailbox events in this window."),
     el("div", { class: "meta" }, "From the mailbox alert (needs it enabled in Settings). The current count is in the status table.")));
+  // The status answer moves with every poll of the home nodes (last
+  // seen, free heap, seconds slept). While the homes and their battery
+  // readings, which the battery chart is drawn from, are the same, only
+  // the status rows and the estimate lines are replaced (see refreshDue).
+  const shape = (list) => JSON.stringify(list.map((h) => [h.name, h.battery]));
+  let cur = ov;
+  const fresh = (list) => { cur = list; st.replaceChildren(...list.map(statusRow)); est.replaceChildren(...estLines(list)); };
+  main._soft = { paths: { "/api/homes": (list) => shape(list) === shape(ov) && (fresh(list), true) }, tick: () => fresh(cur) };
   const want = S.homeScroll; S.homeScroll = null;
   if (want) requestAnimationFrame(() => { const t = document.getElementById(want); if (t) t.scrollIntoView(); });
 }
@@ -975,25 +1154,48 @@ async function renderMesh(main, sel) {
   $("title").textContent = "Heard nodes";
   const days = el("select", { "aria-label": "Window", onchange: (e) => { S.days = +e.target.value; S.mesh = null; renderList().then(renderMain); } },
     [1, 7, 30, 365].map((d) => el("option", { value: d, selected: (S.days || 7) === d }, `${d} day${d > 1 ? "s" : ""}`)));
-  const t = el("table", { class: "grid-t" },
-    el("thead", {}, el("tr", {}, el("th", {}, "Node"), el("th", {}, "Role"), ...obs.map((o) => el("th", {}, o)),
-      el("th", {}, "Scope"), el("th", {}, "Last heard"))));
-  const tb = el("tbody");
-  const shown = j.nodes.filter((n) => scopeMatch(n.seen));
-  for (const n of shown) {
-    const by = Object.fromEntries(n.seen.map((s) => [s.observer, s]));
-    // Last pushed scope per home node; one cell when they agree.
-    const tags = [...new Map(n.seen.filter((s) => s.scope).map((s) => [scopeText(s.scope, s.route, s.tcode), s])).values()];
-    tb.append(el("tr", {}, el("td", {}, nodeLink(n)), el("td", { class: "meta" }, ROLES[n.role] || "?"),
-      ...obs.map((o) => sigCell(by[o])),
-      tags.length ? el("td", {}, ...tags.map((s, i) => [i ? el("span", { class: "meta" }, " / ") : null, scopeEl("span", s.scope, s.route, s.tcode)]).flat())
-        : el("td", { class: "meta" }, "-"),
-      el("td", { class: "meta" }, ago(n.last_seen))));
-  }
-  t.append(tb);
-  main.append(el("div", { class: "toolbar" }, el("span", { class: "meta" }, `${shown.length} of ${j.nodes.length} nodes heard in`), days,
-    scopeFilter(renderMain)),
-    el("div", { class: "scroll" }, shown.length ? t : el("div", { class: "empty" }, "No heard nodes in this window.")));
+  // Last pushed scope per home node; one cell when they agree.
+  const tagsOf = (n) => [...new Map(n.seen.filter((s) => s.scope).map((s) => [scopeText(s.scope, s.route, s.tcode), s])).values()];
+  const scoped = j.nodes.filter((n) => scopeMatch(n.seen));
+  // Name / key / role filter. It narrows the table in place, without a
+  // rebuild, so the input keeps the focus while typing. The table only
+  // holds the rows on screen, so the browser's find-in-page cannot
+  // search it; this can.
+  const match = () => {
+    const q = (S.meshQ || "").trim().toLowerCase();
+    return q ? scoped.filter((n) => (n.name || "").toLowerCase().includes(q) || n.key.startsWith(q) || (ROLES[n.role] || "").includes(q)) : scoped;
+  };
+  const shown = match();
+  const t = vtable({ key: "mesh", items: shown, sans: [0],
+    head: el("tr", {}, el("th", {}, "Node"), el("th", {}, "Role"), ...obs.map((o) => el("th", {}, o)),
+      el("th", {}, "Scope"), el("th", {}, "Last heard")),
+    texts: (n) => {
+      const by = Object.fromEntries(n.seen.map((s) => [s.observer, s]));
+      return [n.name || n.key.slice(0, 12), ROLES[n.role] || "?",
+        ...obs.map((o) => (by[o] ? `${dbm(by[o].best_rssi)} ${db(by[o].best_snr)} ${by[o].hops ?? "-"}h` : "-")),
+        tagsOf(n).map((s) => scopeText(s.scope, s.route, s.tcode)).join(" / "), ago(n.last_seen)];
+    },
+    row: (n) => {
+      const by = Object.fromEntries(n.seen.map((s) => [s.observer, s])), tags = tagsOf(n);
+      return el("tr", {}, el("td", {}, nodeLink(n)), el("td", { class: "meta" }, ROLES[n.role] || "?"),
+        ...obs.map((o) => sigCell(by[o])),
+        tags.length ? el("td", {}, ...tags.map((s, i) => [i ? el("span", { class: "meta" }, " / ") : null, scopeEl("span", s.scope, s.route, s.tcode)]).flat())
+          : el("td", { class: "meta" }, "-"),
+        el("td", { class: "meta" }, ago(n.last_seen)));
+    } });
+  const count = el("span", { class: "meta", role: "status" }, `${shown.length} of ${j.nodes.length} nodes heard in`);
+  const none = el("div", { class: "empty", hidden: !!shown.length }, "No heard nodes in this window.");
+  const find = el("input", { type: "search", class: "vfind", placeholder: "name, key or role", "aria-label": "Filter nodes", value: S.meshQ || "",
+    oninput: (e) => {
+      S.meshQ = e.target.value;
+      const rows = match();
+      t._vt.setItems(rows);
+      t.hidden = !rows.length; none.hidden = !!rows.length;
+      count.textContent = `${rows.length} of ${j.nodes.length} nodes heard in`;
+    } });
+  t.hidden = !shown.length;
+  main.append(el("div", { class: "toolbar" }, count, days, scopeFilter(renderMain), find),
+    el("div", { class: "scroll" }, t, none));
 }
 
 async function renderMeshNode(main, key) {
@@ -1018,17 +1220,15 @@ async function renderMeshNode(main, key) {
         el("dt", {}, "Last scope"), scopeEl("dd", s.scope, s.route, s.tcode),
         el("dt", {}, "Source"), el("dd", { class: "meta" }, s.source === "pull" ? "node table (pull)" : "push"))));
   }
-  const t = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
-    ["When", "Home", "RSSI", "SNR", "Noise", "Margin", "Hops", "Scope", "Path", "Via"].map((h) => el("th", {}, h)))));
-  const tb = el("tbody");
-  for (const h of n.history) {
-    tb.append(el("tr", {}, el("td", { class: "meta" }, when(h.received)), el("td", {}, h.observer),
+  const t = vtable({ key: "history", items: n.history,
+    head: el("tr", {}, ["When", "Home", "RSSI", "SNR", "Noise", "Margin", "Hops", "Scope", "Path", "Via"].map((h) => el("th", {}, h))),
+    texts: (h) => [when(h.received), h.observer, dbm(h.rssi), db(h.snr), dbm(h.noise), db(h.margin), String(h.hops ?? "-"),
+      scopeText(h.scope, h.route, h.tcode), pathText(h.path, 1), h.via_lan ? "LAN" : h.source],
+    row: (h) => el("tr", {}, el("td", { class: "meta" }, when(h.received)), el("td", {}, h.observer),
       el("td", {}, dbm(h.rssi)), el("td", {}, db(h.snr)), el("td", { class: "meta" }, dbm(h.noise)),
       el("td", { class: h.margin !== null && h.margin !== undefined && h.margin < 6 ? "amber" : "" }, db(h.margin)),
       el("td", {}, String(h.hops ?? "-")), scopeEl("td", h.scope, h.route, h.tcode),
-      el("td", {}, pathText(h.path, 1)), el("td", { class: "meta" }, h.via_lan ? "LAN" : h.source)));
-  }
-  t.append(tb);
+      el("td", {}, pathText(h.path, 1)), el("td", { class: "meta" }, h.via_lan ? "LAN" : h.source)) });
   const sct = el("table", { class: "grid-t" }, el("thead", {}, el("tr", {},
     ["Home", "Scope", "Route", "ADVERTs", "Hops", "Last"].map((h) => el("th", {}, h)))));
   const scb = el("tbody");
@@ -1381,7 +1581,6 @@ function mapWidget() {
 // sit on whole pixels with crispEdges, labels are real text in the mono
 // stack, and data lines are smooth vector strokes.
 
-const NS = "http://www.w3.org/2000/svg";
 const CL = ChartLogic;
 // Same stack as --mono in app.css, for canvas text.
 const MONO_FONT = 'ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace';
@@ -1390,13 +1589,6 @@ const MONO_FONT = 'ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", M
 // recalculation, which every chart redraw paid three times.
 const cssVars = {};
 const cssVar = (v) => cssVars[v] ?? (cssVars[v] = getComputedStyle(document.documentElement).getPropertyValue(v).trim());
-function svg(tag, attrs, ...kids) {
-  const e = document.createElementNS(NS, tag);
-  for (const [k, v] of Object.entries(attrs || {})) if (v !== undefined && v !== null) e.setAttribute(k, v);
-  for (const k of kids.flat()) if (k !== null && k !== undefined) e.append(k.nodeType ? k : document.createTextNode(String(k)));
-  return e;
-}
-const tip = (t) => svg("title", {}, t);
 // Short number: 12.3, 4012, 15.2k. Four-digit values stay whole, so
 // close ticks such as 3950 and 4000 (battery mV) don't both read "4.0k".
 const fmtN = (v) => (v === null || v === undefined ? "-" : Math.abs(v) >= 10000 ? (v / 1000).toFixed(Math.abs(v) >= 100000 ? 0 : 1) + "k"
@@ -1531,6 +1723,7 @@ function signalPanels(sg, names, days, marks) {
 // and band is snapped to device pixels, so edges stay crisp; only the
 // data lines are antialiased.
 const CHART_H = 200;
+const STROKE_RUN = 24;
 function chartPaint(cv, opts) {
   const W = opts.W, H = opts.h || CHART_H, L = 52, R = 10, T = 10, B = 22;
   const log = !!opts.log, tf = log ? CL.LOG.t : (v) => v;
@@ -1670,9 +1863,14 @@ function chartPaint(cv, opts) {
       // with no neighbours gets a small dot. A window with many points
       // per pixel draws each pixel column's first, lowest, highest and
       // last point only (ChartLogic.thin), which looks the same.
+      // The line is stroked STROKE_RUN segments at a time: the cost of
+      // stroking one path grows faster than its length (800 jagged
+      // segments in one path took three times as long as in pieces),
+      // and with round caps the pieces join without a seam.
       const [i0, i1] = range(s);
       const idx = s._sorted ? CL.thin(s.pts, i0, i1, X, PW) : null, n = idx ? idx.length : i1 - i0;
-      const solid = new Path2D(), weak = new Path2D(), lone = [];
+      const weak = new Path2D(), lone = [];
+      let solid = new Path2D(), segs = 0;
       let has = false, px = 0, py = 0, pxv = 0, pwk = false, run = 0, anyWeak = false;
       const endRun = () => { if (run === 1) lone.push([px, py, pwk ? 1.5 : 0.75]); };
       for (let k = 0; k < n; k++) {
@@ -1680,7 +1878,10 @@ function chartPaint(cv, opts) {
         if (p[1] === null || p[1] === undefined) { if (has) endRun(); has = false; run = 0; continue; }
         const qx = X(p[0]), qy = Y(p[1]), wk = !!(s.weak && s.weak[i]);
         if (has && p[0] - pxv <= gap) {
-          if (wk || pwk) { weak.moveTo(px, py); weak.lineTo(qx, qy); solid.moveTo(qx, qy); anyWeak = true; } else solid.lineTo(qx, qy);
+          if (wk || pwk) { weak.moveTo(px, py); weak.lineTo(qx, qy); solid.moveTo(qx, qy); anyWeak = true; } else {
+            solid.lineTo(qx, qy);
+            if (++segs >= STROKE_RUN) { c.stroke(solid); solid = new Path2D(); solid.moveTo(qx, qy); segs = 0; }
+          }
           run++;
         } else {
           if (has) endRun();
@@ -1743,7 +1944,7 @@ function chartHit(g, mx, my) {
 // inside the hovered chart, updated once per animation frame. The native
 // title tooltips it replaces took a second to appear and never showed on
 // touch; a tap on a chart shows this one for a few seconds.
-const HOVER = { wrap: null, x: 0, y: 0, raf: 0, timer: 0, el: null, key: "", rect: null };
+const HOVER = { wrap: null, cv: null, x: 0, y: 0, raf: 0, timer: 0, el: null, key: "", rect: null };
 function hoverAt(wrap, x, y, ms) {
   if (HOVER.wrap !== wrap) { if (HOVER.wrap) HOVER.wrap._guide.hidden = true; HOVER.rect = null; HOVER.key = ""; }
   HOVER.wrap = wrap; HOVER.x = x; HOVER.y = y;
@@ -1754,7 +1955,7 @@ function hoverAt(wrap, x, y, ms) {
 function hoverOff(wrap) {
   if (wrap && wrap.nodeType && HOVER.wrap !== wrap) return;
   if (HOVER.wrap) HOVER.wrap._guide.hidden = true;
-  HOVER.wrap = null; HOVER.key = ""; HOVER.rect = null;
+  HOVER.wrap = null; HOVER.cv = null; HOVER.key = ""; HOVER.rect = null;
   if (HOVER.el) HOVER.el.hidden = true;
 }
 function hoverUpdate() {
@@ -1766,18 +1967,24 @@ function hoverUpdate() {
   // scroll or a redraw, and both end the hover or clear this.
   const r = HOVER.rect || (HOVER.rect = { box: wrap._cv.getBoundingClientRect(), top: wrap._cv.offsetTop });
   const hit = chartHit(g, (HOVER.x - r.box.left) * g.W / r.box.width, (HOVER.y - r.box.top) * g.H / r.box.height);
-  const tipEl = HOVER.el || (HOVER.el = document.body.appendChild(el("div", { class: "ctip", "aria-hidden": "true", hidden: true })));
-  if (!hit) { wrap._guide.hidden = true; tipEl.hidden = true; HOVER.key = ""; return; }
+  if (!hit) { wrap._guide.hidden = true; tipAt(0, 0, null); return; }
   const gd = wrap._guide;
   gd.style.transform = `translate(${Math.round(hit.px)}px, ${r.top + g.T}px)`;
   gd.style.height = (g.H - g.T - g.B) + "px";
   gd.hidden = false;
-  const key = hit.lines.map((l) => l[1]).join("\n");
+  tipAt(HOVER.x, HOVER.y, hit.lines);
+}
+// Shows the shared tooltip beside the pointer at (x, y) with one row
+// per [colour, text] of lines; null hides it.
+function tipAt(x, y, lines) {
+  const tipEl = HOVER.el || (HOVER.el = document.body.appendChild(el("div", { class: "ctip", "aria-hidden": "true", hidden: true })));
+  if (!lines || !lines.length) { tipEl.hidden = true; HOVER.key = ""; return; }
+  const key = lines.map((l) => l[1]).join("\n");
   if (key !== HOVER.key) {
     HOVER.key = key;
     // Rows are reused: only the text (and colour) of each changes.
-    while (tipEl.childElementCount > hit.lines.length) tipEl.lastChild.remove();
-    hit.lines.forEach(([color, text], i) => {
+    while (tipEl.childElementCount > lines.length) tipEl.lastChild.remove();
+    lines.forEach(([color, text], i) => {
       const row = tipEl.children[i] || tipEl.appendChild(el("div", {}, el("span", { class: "sw" }), ""));
       row.firstChild.style.background = color;
       row.lastChild.nodeValue = text;
@@ -1789,10 +1996,54 @@ function hoverUpdate() {
   // a narrow screen. The percent translations flip it by its own size,
   // so its size is never read (reading it would force a layout on every
   // pointer move).
-  const narrow = innerWidth < 640, left = !narrow && HOVER.x > innerWidth / 2, up = HOVER.y > innerHeight * 0.7;
-  tipEl.style.transform = `translate(${narrow ? 4 : Math.round(HOVER.x + (left ? -14 : 14))}px, ${Math.round(HOVER.y + (up ? -12 : 16))}px)` +
+  const narrow = innerWidth < 640, left = !narrow && x > innerWidth / 2, up = y > innerHeight * 0.7;
+  tipEl.style.transform = `translate(${narrow ? 4 : Math.round(x + (left ? -14 : 14))}px, ${Math.round(y + (up ? -12 : 16))}px)` +
     ` translate(${left ? "-100%" : "0"}, ${up ? "-100%" : "0"})`;
 }
+
+// Small fixed drawings (the heatmaps, the per-row sparklines) on a
+// canvas sized for the device pixel ratio, like the charts: one element
+// each, where the SVG versions had one per cell or bar (a Chattiness tab
+// was 1500 elements of sparkline bars).
+//   paint(c, px, W, H)  draws with the 2D context c; px(v) moves a
+//                       coordinate onto the device pixel grid
+//   hit(mx, my)         [[colour, text], ...] for the pointer at (mx, my)
+//                       in CSS pixels, or null; shown in the chart tooltip
+//                       on hover, and for a few seconds after a tap
+// cv._draw(W) redraws it, at a new width when W is given.
+function pixCanvas(W, H, label, paint, hit) {
+  const cv = el("canvas", { class: "pix", role: "img", "aria-label": label });
+  cv._draw = (w) => {
+    W = w || W;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    cv._dpr = dpr; cv._w = W;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    cv.style.width = W + "px"; cv.style.height = H + "px";
+    const c = cv.getContext("2d");
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paint(c, (v) => Math.round(v * dpr) / dpr, W, H);
+  };
+  cv._draw();
+  if (hit) {
+    const show = (e, ms) => {
+      const r = cv.getBoundingClientRect(), lines = hit(e.clientX - r.left, e.clientY - r.top);
+      HOVER.key = HOVER.cv === cv ? HOVER.key : "";
+      HOVER.cv = cv;
+      tipAt(e.clientX, e.clientY, lines);
+      clearTimeout(HOVER.timer);
+      if (ms && lines) HOVER.timer = setTimeout(hoverOff, ms);
+    };
+    cv.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") show(e); });
+    cv.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hoverOff(); });
+    cv.addEventListener("pointerup", (e) => { if (e.pointerType !== "mouse") show(e, 5000); });
+  }
+  return cv;
+}
+// Browser zoom or a move to another screen changes the pixel ratio.
+window.addEventListener("resize", () => {
+  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  for (const cv of document.querySelectorAll("canvas.pix")) if (cv._dpr !== dpr) cv._draw();
+});
 document.addEventListener("scroll", hoverOff, true);
 
 // Interactive chart: chartPaint() redrawn for the shown time window and
@@ -1921,6 +2172,7 @@ function drawChart(wrap, W, lite) {
     return;
   }
   const hidden = hiddenFor(wrap._key);
+  wrap._painted = true;
   wrap._geo = Object.assign(chartPaint(wrap._cv, Object.assign({}, o, { series: o.series.filter((s) => !hidden.has(s.name)), log, W,
     x0: v0, x1: v1, yx: zoomed ? [v0, v1] : null, step: o.step || (f1 - f0) / 100 })), { f0, f1 });
   if (HOVER.wrap === wrap) { HOVER.rect = null; hoverUpdate(); }
@@ -1980,6 +2232,39 @@ document.addEventListener("scroll", () => {
     paintPump();
   });
 }, { capture: true, passive: true });
+// Charts further down the page are painted one per idle period once
+// the page has been still for a moment, nearest to the window first, so
+// scrolling to them later finds them drawn: painting a chart in the
+// frame it scrolls into view cost that frame on a slow phone. Bounded by
+// PRE_MAX_PX canvas pixels in all (32 MB of backing store); past that,
+// charts are painted when they come near the window, as before.
+const PRE_MAX_PX = 8e6;
+const idle = window.requestIdleCallback ? (f) => window.requestIdleCallback(f, { timeout: 1500 }) : (f) => setTimeout(f, 60);
+let preTimer = 0;
+function prepaintSoon() {
+  clearTimeout(preTimer);
+  preTimer = setTimeout(() => idle(prepaint), 300);
+}
+function prepaint() {
+  if (document.hidden || CH.busy) return;
+  const stale = [];
+  let px = 0;
+  for (const w of document.querySelectorAll("#main .chartwrap")) {
+    if (w._stale) stale.push(w);
+    if (w._painted) px += w._cv.width * w._cv.height;
+  }
+  if (!stale.length || px >= PRE_MAX_PX) return;
+  const mid = window.innerHeight / 2;
+  let best = null, dist = Infinity;
+  for (const w of stale) {
+    const r = w.getBoundingClientRect(), d = Math.abs((r.top + r.bottom) / 2 - mid);
+    if (r.width && d < dist) { dist = d; best = w; }   // no width: inside a closed <details>
+  }
+  if (!best) return;
+  drawChart(best);
+  idle(prepaint);
+}
+
 let redrawQueued = false;
 function redrawCharts() {
   if (redrawQueued) return;
@@ -1993,6 +2278,7 @@ function redrawCharts() {
       else w._stale = true;
     }
     for (const [w, W] of todo) drawChart(w, W);
+    prepaintSoon();
   });
 }
 
@@ -2147,26 +2433,45 @@ function legend(items) {
 }
 
 // 7 x 24 heatmap, rows = weekdays (Mon first), columns = local hours.
+// Drawn at the width of its panel and redrawn when that changes.
+const heatRO = typeof ResizeObserver === "function" ? new ResizeObserver((es) => {
+  for (const e of es) {
+    const cv = e.target.firstChild, W = clampW(e.contentRect.width);
+    if (cv && e.target.isConnected && W !== cv._w) cv._draw(W);
+  }
+}) : null;
 function heatmap(grid, label) {
-  const W = chartW(), L = 40, T = 4, H = T + 7 * 18 + 18;
+  const L = 40, T = 4, H = T + 7 * 18 + 18;
   const max = Math.max(1, ...grid.flat());
-  const s2 = cssVar("--s2"), deep = cssVar("--accent-deep"), acc = cssVar("--accent");
+  const s2 = cssVar("--s2"), deep = cssVar("--accent-deep"), acc = cssVar("--accent"), muted = cssVar("--muted");
   const steps = [s2, mix(s2, deep, 0.5), deep, mix(deep, acc, 0.5), acc];
-  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "chart", "shape-rendering": "crispEdges", role: "img", "aria-label": label });
-  root.append(svg("rect", { x: 0, y: 0, width: W, height: H, fill: cssVar("--s1") }));
-  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const cw = Math.floor((W - L - 4) / 24);
-  grid.forEach((row, d) => {
-    root.append(svg("text", { x: L - 6, y: T + d * 18 + 13, "text-anchor": "end", class: "ctext", fill: cssVar("--muted") }, days[d]));
-    row.forEach((v, h) => {
-      const k = v ? Math.min(4, 1 + Math.floor(3.999 * v / max)) : 0;
-      root.append(svg("rect", { x: L + h * cw, y: T + d * 18, width: cw - 2, height: 16, fill: steps[k] },
-        tip(`${days[d]} ${String(h).padStart(2, "0")}:00 ${v}`)));
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], hh = (h) => String(h).padStart(2, "0");
+  const cellW = (W) => Math.floor((W - L - 4) / 24);
+  let top = [0, 0, 0];
+  grid.forEach((row, d) => row.forEach((v, h) => { if (v > top[0]) top = [v, d, h]; }));
+  const cv = pixCanvas(chartW(), H, top[0] ? `${label}; busiest ${days[top[1]]} ${hh(top[2])}:00 (${top[0]})` : label, (c, px, W) => {
+    const cw = cellW(W);
+    c.fillStyle = cssVar("--s1"); c.fillRect(0, 0, W, H);
+    c.font = `11px ${MONO_FONT}`; c.textBaseline = "alphabetic";
+    grid.forEach((row, d) => {
+      c.fillStyle = muted; c.textAlign = "right"; c.fillText(days[d], L - 6, T + d * 18 + 13);
+      row.forEach((v, h) => {
+        const x = px(L + h * cw), y = px(T + d * 18);
+        c.fillStyle = steps[CL.heatStep(v, max)];
+        c.fillRect(x, y, px(L + h * cw + cw - 2) - x, px(T + d * 18 + 16) - y);
+      });
     });
+    c.fillStyle = muted; c.textAlign = "left";
+    for (const h of [0, 6, 12, 18, 23]) c.fillText(hh(h), L + h * cw, H - 2);
+  }, (mx, my) => {
+    const cw = cellW(cv._w), d = Math.floor((my - T) / 18), h = Math.floor((mx - L) / cw);
+    if (d < 0 || d > 6 || h < 0 || h > 23 || mx < L) return null;
+    const v = grid[d][h];
+    return [[steps[CL.heatStep(v, max)], `${days[d]} ${hh(h)}:00 ${v}`]];
   });
-  for (const h of [0, 6, 12, 18, 23])
-    root.append(svg("text", { x: L + h * cw, y: H - 2, class: "ctext", fill: cssVar("--muted") }, String(h).padStart(2, "0")));
-  return root;
+  const wrap = el("div", { class: "heat" }, cv);
+  if (heatRO) heatRO.observe(wrap);
+  return wrap;
 }
 
 function panel(title, ...kids) {
@@ -2249,17 +2554,22 @@ function sparkline(vals, hour0) {
   const max = Math.max(1, ...vals);
   const nz = vals.filter((v) => v), avg = nz.reduce((x, y) => x + y, 0) / (nz.length || 1);
   const burst = max > 2 && max >= 2 * avg;
-  const root = svg("svg", { viewBox: `0 0 ${bw * n} ${H}`, width: bw * n, height: H, class: "spark", "shape-rendering": "crispEdges",
-    role: "img", "aria-label": `per hour, peak ${max}` });
-  root.append(svg("rect", { x: 0, y: H - 1, width: bw * n, height: 1, fill: cssVar("--line") }));
   const acc = cssVar("--accent"), amber = cssVar("--amber");
-  vals.forEach((v, i) => {
-    if (!v) return;
-    const h = Math.max(1, Math.round((H - 1) * v / max));
-    root.append(svg("rect", { x: i * bw, y: H - h, width: Math.max(1, bw - (bw > 2 ? 1 : 0)), height: h,
-      fill: burst && v === max ? amber : acc }, tip(`${hhmm(hour0 + i * 3600)} ${v}`)));
+  const color = (v) => (burst && v === max ? amber : acc);
+  return pixCanvas(bw * n, H, `per hour, peak ${max}`, (c, px) => {
+    c.clearRect(0, 0, bw * n, H);
+    c.fillStyle = cssVar("--line"); c.fillRect(0, px(H - 1), bw * n, H - px(H - 1));
+    const w = Math.max(1, bw - (bw > 2 ? 1 : 0));
+    vals.forEach((v, i) => {
+      if (!v) return;
+      const h = Math.max(1, Math.round((H - 1) * v / max)), x = px(i * bw), y = px(H - h);
+      c.fillStyle = color(v);
+      c.fillRect(x, y, Math.max(px(i * bw + w) - x, px(1)), H - y);
+    });
+  }, (mx) => {
+    const i = Math.floor(mx / bw), v = vals[i];
+    return v ? [[color(v), `${hhmm(hour0 + i * 3600)} ${v}`]] : null;
   });
-  return root;
 }
 
 // Likely node for a 1-byte hash: a link when exactly one known node fits,
@@ -2636,7 +2946,7 @@ document.addEventListener("keydown", (e) => {
 // One refresh of the open view, unless the user is typing or dragging a chart.
 function refreshView() {
   const a = document.activeElement;
-  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.classList.contains("vfind")) return;
   if (CH.busy) return;   // a chart drag / pinch is in progress
   if (S.view === "settings") return;   // keep unsaved alert settings
   renderList(true).then(() => renderMain(true)).catch(() => {});

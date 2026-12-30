@@ -1,6 +1,7 @@
-// Pure helpers for the charts in app.js: axis ticks, the log scale,
-// searching a series by time, and thinning a long series to what the
-// pixels can show. No DOM access, so the host test
+// Pure helpers for the charts and windowed tables in app.js: axis
+// ticks, the log scale, searching a series by time, thinning a long
+// series to what the pixels can show, and which rows of a long table
+// to build. No DOM access, so the host test
 // (tools/tests/homehub_chart.cjs) can run it under node.
 "use strict";
 (function (root) {
@@ -90,7 +91,47 @@
     return out;
   }
 
-  const api = { niceTicks, LOG, logTicks, sorted, lowerBound, visibleRange, nearest, thin };
+  // Windowed tables (app.js vtable). Rows [first, last) of n rows of
+  // height rowH that a viewport from `top` to `bottom` shows, both
+  // measured from the top of the first row.
+  function rowWindow(top, bottom, rowH, n) {
+    const clamp = (v) => Math.max(0, Math.min(n, v));
+    return [clamp(Math.floor(top / rowH)), clamp(Math.ceil(bottom / rowH))];
+  }
+
+  // True while the built rows [i0, i1) still cover the visible rows
+  // [v0, v1) with `edge` rows to spare on each side (or reach the ends
+  // of the table), so a small scroll does not rebuild the window.
+  function windowCovers(i0, i1, v0, v1, n, edge) {
+    return i0 <= Math.max(0, v0 - edge) && i1 >= Math.min(n, v1 + edge);
+  }
+
+  // The items whose rows a table needs to size its columns: per column
+  // the `keep` items with the widest cell. texts(item) is the text of
+  // each cell and width(text, column) its width in any unit.
+  function widestItems(items, texts, width, keep) {
+    const best = [];
+    for (const it of items) {
+      texts(it).forEach((tx, c) => {
+        const w = width(String(tx ?? ""), c), b = best[c] || (best[c] = []);
+        if (b.length < keep || w > b[b.length - 1][0]) {
+          b.push([w, it]); b.sort((x, y) => y[0] - x[0]);
+          if (b.length > keep) b.length = keep;
+        }
+      });
+    }
+    const out = new Set();
+    for (const b of best) for (const e of b || []) out.add(e[1]);
+    return out;
+  }
+
+  // Heatmap step 0..4 of a count against the busiest cell: 0 only for
+  // an empty cell, 4 only near the maximum.
+  function heatStep(v, max) {
+    return v ? Math.min(4, 1 + Math.floor(3.999 * v / Math.max(1, max))) : 0;
+  }
+
+  const api = { niceTicks, LOG, logTicks, sorted, lowerBound, visibleRange, nearest, thin, rowWindow, windowCovers, widestItems, heatStep };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.ChartLogic = api;
 })(typeof self !== "undefined" ? self : this);

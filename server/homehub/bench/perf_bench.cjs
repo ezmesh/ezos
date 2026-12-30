@@ -4,8 +4,11 @@
 // drawn and painted, long tasks, main thread / layout / style time, JS
 // heap, DOM size, and the cost of chart interaction (hover, wheel zoom,
 // drag pan, legend toggle, window switch, scrolling, the periodic
-// refresh). Also times the API endpoints (cold and from the server's
-// response cache).
+// refresh), the Homes page taking a new status answer in place, the
+// windowed Nodes table and the hover read-out of the heatmaps and
+// sparklines. Also times the API endpoints: the warmed rollup paths as
+// the first thing after login, then each endpoint cold and from the
+// server's response cache.
 //
 //   NODE_PATH=<dir with playwright>/node_modules \
 //   HUB_URL=http://hub:8080 HUB_PASSWORD=... \
@@ -49,34 +52,44 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // regression that brings back a DOM node per data point, a rebuild per
 // refresh or a 40 ms stall per small response does not.
 //   open_warm      view switch until painted, API answers already in the client cache
+//   nodes_open     the Nodes table until painted, nothing in the client cache
 //   refresh_*      main thread time of one periodic refresh, without / with new data
+//   refresh_status the same when only the Homes status answer changed (must not rebuild the page)
 //   *_p95_frame    95th percentile frame time while hovering, zooming, panning, scrolling
+//                  (scroll: charts already drawn; scroll_cold: straight after opening the page)
+//   scroll_fps     least frames per second while scrolling a page whose charts are drawn
 //   chart_nodes    DOM elements in one chart
+//   view_nodes     DOM elements of a view, also after scrolling through it
 //   api_cold       an API request the server's response cache has not seen
+//   api_warm       the first request for a rollup path the server keeps warm
 //   api_small      round trip minus handler time of a request with an answer under 4 kB
 const BUDGETS = {
-  x1: { open_warm: 300, refresh_same: 100, refresh_changed: 200, hover_p95_frame: 25, zoom_p95_frame: 25, pan_p95_frame: 25,
-    scroll_p95_frame: 30, legend: 50, zoom_reset: 50, window_switch: 900, first_chart: 150, chart_nodes: 20 },
-  x4: { open_warm: 900, refresh_same: 300, refresh_changed: 700, hover_p95_frame: 40, zoom_p95_frame: 40, pan_p95_frame: 40,
-    scroll_p95_frame: 100, legend: 120, zoom_reset: 120, window_switch: 1800, first_chart: 300 },
-  api_cold: 1500, api_small: 30,
+  x1: { open_warm: 300, nodes_open: 150, refresh_same: 100, refresh_changed: 200, refresh_status: 30, hover_p95_frame: 25, zoom_p95_frame: 25,
+    pan_p95_frame: 25, scroll_p95_frame: 25, scroll_cold_p95_frame: 30, legend: 50, zoom_reset: 50, window_switch: 900, first_chart: 150,
+    chart_nodes: 20, view_nodes: 2000, scroll_fps: 57 },
+  x4: { open_warm: 900, nodes_open: 150, refresh_same: 300, refresh_changed: 700, refresh_status: 100, hover_p95_frame: 40, zoom_p95_frame: 40,
+    pan_p95_frame: 40, scroll_p95_frame: 34, scroll_cold_p95_frame: 60, legend: 120, zoom_reset: 120, window_switch: 1800, first_chart: 300,
+    scroll_fps: 55 },
+  api_cold: 1500, api_warm: 150, api_small: 30,
 };
 
 // view: tab; sel: list selection; pre: state set before rendering.
 // charts: false for views without charts (time to content instead).
 const VIEWS = [
   { name: "overview", view: "stats", sel: { stats: "overview" }, pre: { statDays: 30 } },
-  { name: "traffic", view: "stats", sel: { stats: "traffic" }, pre: { statDays: 30 } },
-  { name: "chattiness", view: "stats", sel: { stats: "talkers" }, pre: { statDays: 30, trafficTab: "dms" } },
+  { name: "traffic", view: "stats", sel: { stats: "traffic" }, pre: { statDays: 30 }, pix: true },
+  { name: "chattiness", view: "stats", sel: { stats: "talkers" }, pre: { statDays: 30, trafficTab: "dms" }, pix: true },
   { name: "homes-1d", view: "nodes", sel: null, pre: { homeDays: 1 } },
-  { name: "homes-3d", view: "nodes", sel: null, pre: { homeDays: 3 }, interact: true },
+  { name: "homes-3d", view: "nodes", sel: null, pre: { homeDays: 3 }, interact: true, status: true },
   { name: "homes-7d", view: "nodes", sel: null, pre: { homeDays: 7 }, interact: true },
   { name: "homes-30d", view: "nodes", sel: null, pre: { homeDays: 30 } },
-  { name: "nodes", view: "mesh", sel: { mesh: "all" }, pre: { days: 7 } },
+  { name: "nodes", view: "mesh", sel: { mesh: "all" }, pre: { days: 7 }, table: true },
   { name: "node-signal", view: "mesh", sel: "FIRST_NODE", pre: { days: 7, sigDays: 30 }, interact: true },
   { name: "coverage", view: "cov", sel: { cov: "*" }, pre: {} },
 ];
 
+// What the hub recomputes on its own (WARM_PATHS in homehub.py).
+const WARM = ["/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24"];
 const API = ["/api/homes", "/api/homes/stats?days=1", "/api/homes/stats?days=3", "/api/homes/stats?days=7", "/api/homes/stats?days=30",
   "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7", "/api/changes", "/api/coverage", "/api/coverage/points",
   "/api/nodes", "/static/app.js", "/static/app.css"];
@@ -138,6 +151,13 @@ async function main() {
   await Promise.all([page.waitForURL(BASE + "/"), page.press("#pw", "Enter")]);
   await page.waitForFunction(() => typeof S === "object" && S.csrf && window.__perf.intervals.length > 0);
   const bootMs = Date.now() - t0;
+  // First request of this session for the warmed rollups, before any view asked for them.
+  const first = [];
+  if (!flag("--no-api")) for (const p of WARM) {
+    const t = Date.now(), r = await ctx.request.get(BASE + p, { headers: { "Accept-Encoding": "gzip" } });
+    await r.body();
+    first.push({ path: p, ms: Date.now() - t, server: r.headers()["server-timing"] || "" });
+  }
   const cdp = await ctx.newCDPSession(page);
   await cdp.send("Performance.enable");
   const metrics = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));
@@ -203,8 +223,27 @@ async function main() {
     const per = charts.map((w) => w.querySelectorAll("*").length);
     return { main_nodes: document.querySelectorAll("#main *").length, charts: charts.length,
       charts_drawn: charts.filter((w) => !w._stale).length, chart_nodes_max: Math.max(0, ...per),
-      chart_nodes_total: per.reduce((a, b) => a + b, 0), svg: document.querySelectorAll("#main svg.chart").length,
+      chart_nodes_total: per.reduce((a, b) => a + b, 0), svg: document.querySelectorAll("#main svg:not(.ico)").length,
       canvas: document.querySelectorAll("#main canvas").length };
+  });
+  // The app paints the charts below the fold while idle; a measurement
+  // that starts before it is done would be charged for it.
+  const settle = () => page.evaluate(async () => {
+    const pending = () => [...document.querySelectorAll("#main .chartwrap")].some((w) => w._stale && w.getBoundingClientRect().width);
+    for (let i = 0; i < 80 && pending(); i++) await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 350));   // the delay before the idle painting starts
+    for (let i = 0; i < 80 && pending(); i++) await new Promise((r) => setTimeout(r, 50));
+  });
+  // What a poll of the home nodes does to /api/homes: later "last
+  // seen" times and other poll numbers, the same homes and batteries.
+  let pollBump = 0;
+  await page.route("**/api/homes", async (route) => {
+    if (!pollBump) return route.continue();
+    const hd = Object.assign({}, route.request().headers());
+    delete hd["if-none-match"];
+    const r = await route.fetch({ headers: hd }), j = await r.json();
+    for (const h of j) { h.last_seen = (h.last_seen || 0) + pollBump; if (h.poll) h.poll.at = (h.poll.at || 0) + pollBump; }
+    await route.fulfill({ response: r, body: JSON.stringify(j), headers: Object.assign({}, r.headers(), { etag: `"bench-${pollBump}"`, "content-encoding": "identity" }) });
   });
   // Centre and plot box of the first chart that is fully on screen.
   const chartBox = () => page.evaluate(() => {
@@ -217,7 +256,7 @@ async function main() {
     return null;
   });
 
-  const out = { hub: BASE.replace(/\/\/.*@/, "//"), date: new Date().toISOString(), boot_ms: bootMs, runs: {}, api: [] };
+  const out = { hub: BASE.replace(/\/\/.*@/, "//"), date: new Date().toISOString(), boot_ms: bootMs, runs: {}, api: [], api_first: first };
 
   for (const rate of RATES) {
     await cdp.send("Emulation.setCPUThrottlingRate", { rate });
@@ -236,9 +275,47 @@ async function main() {
       res.open_warm = await measure(() => open(v, false));
       await cdp.send("HeapProfiler.collectGarbage");
       res.heap_mb = r1((await metrics()).JSHeapUsedSize / 1048576);
+      await settle();
       // The 15 s refresh: nothing changed (304s), then with new data.
       res.refresh_same = await measure(() => refresh(false));
       res.refresh_changed = await measure(() => refresh(true));
+      await settle();
+      if (v.status) {
+        // Only the status answer moved: the page must update in place.
+        await page.evaluate(() => { window.__perf.w0 = document.querySelector("#main .chartwrap"); window.__perf.r0 = document.querySelector("#hs-status tbody tr"); });
+        pollBump = 60;
+        res.refresh_status = await measure(() => refresh(false));
+        pollBump = 0;
+        Object.assign(res.refresh_status, await page.evaluate(() => ({
+          rebuilt: document.querySelector("#main .chartwrap") !== window.__perf.w0,
+          updated: document.querySelector("#hs-status tbody tr") !== window.__perf.r0 })));
+        await page.evaluate(() => API_CACHE.delete("/api/homes"));
+      }
+      if (v.table) {
+        // The windowed table: scroll through all of it, then check that it never held more than a window of rows.
+        res.table = await page.evaluate(() => { const t = document.querySelector("#main table.vt"); return t ? { rows: t._vt.items.length, built: t._vt.rows.size } : null; });
+        res.scroll = await withFrames(() => page.evaluate(async () => {
+          const s = document.querySelector("#main .scroll");
+          for (let y = 0; y < s.scrollHeight - s.clientHeight; y += 240) { s.scrollTop = y; await new Promise((r) => requestAnimationFrame(r)); }
+        }));
+        res.after_scroll = await dom();
+        Object.assign(res.table, await page.evaluate(() => { const t = document.querySelector("#main table.vt"); return { built_end: t._vt.rows.size, last: Math.max(...t._vt.rows.keys()) + 1 }; }));
+      }
+      if (v.pix) {
+        // Heatmap / sparkline read-out: sweep the pointer over the first few and note what the tooltip said.
+        const boxes = await page.evaluate(() => [...document.querySelectorAll("#main canvas.pix")].slice(0, 6).map((c) => { const r = c.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })
+          .filter((b) => b.y > 0 && b.y + b.h < innerHeight));
+        let said = null;
+        res.pix_hover = await withFrames(async () => {
+          for (const b of boxes) for (let i = 0; i <= 24; i++) {
+            await page.mouse.move(b.x + 1 + (b.w - 2) * i / 24, b.y + b.h / 2);
+            await sleep(6);
+            said = said || await page.evaluate(() => { const t = document.querySelector(".ctip"); return t && !t.hidden ? t.textContent.slice(0, 60) : null; });
+          }
+        });
+        res.pix_tooltip = boxes.length ? said : undefined;
+        await page.mouse.move(2, 2);
+      }
 
       if (v.interact) {
         const scroller = () => page.evaluate(() => { const s = document.querySelector("#main .scroll") || document.querySelector("#main"); s.scrollTop = 0; });
@@ -251,7 +328,7 @@ async function main() {
           for (let i = 0; i < 30 && w._stale; i++) await new Promise((r) => requestAnimationFrame(r));
           return { ms: Math.round(((await window.__perf.painted()) - t0) * 10) / 10 };
         })));
-        await sleep(150);
+        await settle();
         const b = await chartBox();
         if (b) {
           const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
@@ -275,13 +352,21 @@ async function main() {
           b.click(); await window.__perf.painted();
           return { ms: Math.round(ms * 10) / 10, handler: Math.round((t1 - t0) * 10) / 10 };
         })));
-        // Scroll the whole page down, 240 px per frame: charts draw as they come into view.
-        res.scroll = await withFrames(() => page.evaluate(async () => {
+        const scrollDown = () => page.evaluate(async () => {
           const s = document.querySelector("#main .scroll") || document.querySelector("#main");
           s.scrollTop = 0;
           for (let y = 0; y < s.scrollHeight - s.clientHeight; y += 240) { s.scrollTop = y; await new Promise((r) => requestAnimationFrame(r)); }
-        }));
+        });
+        // Scroll the whole page down, 240 px per frame, once the idle
+        // painting is done (a page that was open for a second or two).
+        await settle();
+        if (flag("--trace")) await browser.startTracing(page, { categories: ["devtools.timeline", "disabled-by-default-devtools.timeline"] });
+        res.scroll = await withFrames(scrollDown);
+        if (flag("--trace")) res.scroll_trace = traceTotals(JSON.parse((await browser.stopTracing()).toString()));
         Object.assign(res, { after_scroll: await dom() });
+        // And straight after opening the page: the charts are painted as they come into view.
+        await blank(); await open(v, false);
+        res.scroll_cold = await withFrames(scrollDown);
       }
     }
     // Window switch on the Homes page: 3 d -> 7 d -> 1 d.
@@ -373,19 +458,26 @@ function report(out) {
         r.open.longest_task, r.heap_mb, r.main_nodes, `${r.charts_drawn}/${r.charts}`, r.chart_nodes_max, r.refresh_same.task, r.refresh_changed.task].map((v) => num(v)).join(""));
     }
     for (const [name, r] of Object.entries(run)) {
-      if (!r.hover && !r.legend) continue;
+      if (!r.hover && !r.legend && !r.scroll && !r.pix_hover) continue;
       console.log(`  ${name} interaction:`);
-      for (const k of ["hover", "zoom", "pan", "scroll"]) if (r[k]) console.log(`    ${pad(k, 7)} fps ${num(r[k].fps, 5)}  p95 frame ${num(r[k].p95_frame, 6)}  max ${num(r[k].max_frame, 6)}  cpu ${num(r[k].task, 7)}  layout+style ${num(r1(r[k].layout + r[k].style), 6)}  long tasks ${r[k].long_tasks}`);
+      for (const k of ["hover", "zoom", "pan", "scroll", "scroll_cold", "pix_hover"]) if (r[k]) console.log(`    ${pad(k, 12)} fps ${num(r[k].fps, 5)}  p95 frame ${num(r[k].p95_frame, 6)}  max ${num(r[k].max_frame, 6)}  cpu ${num(r[k].task, 7)}  layout+style ${num(r1(r[k].layout + r[k].style), 6)}  long tasks ${r[k].long_tasks}`);
       if (r.legend) console.log(`    legend  ${r.legend.ms} ms to paint (handler ${r.legend.handler} ms)`);
       if (r.zoom_reset) console.log(`    zoom reset ${r.zoom_reset.ms} ms`);
       if (r.first_chart) console.log(`    first chart drawn ${r.first_chart.ms} ms after scrolling to it`);
       if (r.after_scroll) console.log(`    after scroll: ${r.after_scroll.main_nodes} nodes, ${r.after_scroll.charts_drawn}/${r.after_scroll.charts} charts drawn, max ${r.after_scroll.chart_nodes_max} nodes in a chart`);
       if (r.tooltip !== undefined) console.log(`    tooltip: ${r.tooltip ? JSON.stringify(r.tooltip) : "(native title only)"}`);
+      if (r.pix_tooltip !== undefined) console.log(`    heatmap / sparkline tooltip: ${r.pix_tooltip ? JSON.stringify(r.pix_tooltip) : "(none)"}`);
+      if (r.table) console.log(`    table: ${r.table.rows} rows, ${r.table.built} built at the top, ${r.table.built_end} at the end (up to row ${r.table.last})`);
+      if (r.refresh_status) console.log(`    status-only refresh: ${r.refresh_status.task} ms main thread, page ${r.refresh_status.rebuilt ? "REBUILT" : "kept"}, status rows ${r.refresh_status.updated ? "updated" : "NOT updated"}`);
     }
     if (run.window_switch) console.log("  window switch (painted ms / cpu ms): " + Object.entries(run.window_switch).map(([k, v]) => `${k} ${v.painted}/${v.task}`).join("  "));
-    for (const [name, r] of Object.entries(run)) if (r.trace) console.log(`  trace ${name}: ` + Object.entries(r.trace).map(([k, v]) => `${k} ${v}`).join(", "));
+    for (const [name, r] of Object.entries(run)) for (const k of ["trace", "scroll_trace"]) if (r[k]) console.log(`  ${k.replace("_", " ")} ${name}: ` + Object.entries(r[k]).map(([k, v]) => `${k} ${v}`).join(", "));
   }
   if (out.profile) { console.log("\nhot functions (self ms):"); for (const [k, v] of out.profile) console.log(`  ${num(v, 7)}  ${k}`); }
+  if (out.api_first && out.api_first.length) {
+    console.log("\nwarmed rollups, first request" + " ".repeat(11) + "ms");
+    for (const a of out.api_first) console.log(pad(a.path, 36) + num(a.ms, 7) + "  " + a.server);
+  }
   if (out.api.length) {
     console.log("\nAPI" + " ".repeat(34) + "cold ms warm ms wire kB plain kB");
     for (const a of out.api) console.log(pad(a.path, 36) + num(a.cold_ms, 7) + num(a.warm_ms, 8) + num(a.wire_kb, 8) + num(a.plain_kb, 9) + (a.server ? "  " + a.server : ""));
@@ -408,12 +500,25 @@ function check(out) {
       miss(rate, `${name} refresh, nothing new (main thread ms)`, r.refresh_same.task, b.refresh_same);
       miss(rate, `${name} refresh, new data (main thread ms)`, r.refresh_changed.task, b.refresh_changed);
       miss(rate, `${name} DOM nodes in one chart`, (r.after_scroll || r).chart_nodes_max, b.chart_nodes);
-      for (const k of ["hover", "zoom", "pan", "scroll"]) if (r[k]) miss(rate, `${name} ${k} p95 frame`, r[k].p95_frame, b[k + "_p95_frame"]);
+      miss(rate, `${name} DOM nodes`, Math.max(r.main_nodes, (r.after_scroll || r).main_nodes), b.view_nodes);
+      if (name === "nodes") miss(rate, "nodes open (cold) painted", r.open.painted, b.nodes_open);
+      for (const k of ["hover", "zoom", "pan", "scroll", "scroll_cold"]) if (r[k]) miss(rate, `${name} ${k} p95 frame`, r[k].p95_frame, b[k + "_p95_frame"]);
+      if (r.scroll && b.scroll_fps && r.scroll.fps < b.scroll_fps) { bad = true; console.error(`BUDGET ${rate} ${name} scroll: ${r.scroll.fps} fps < ${b.scroll_fps}`); }
+      if (r.svg) { bad = true; console.error(`BUDGET ${rate} ${name}: ${r.svg} chart(s) still drawn as SVG`); }
+      if (r.pix_tooltip === null) { bad = true; console.error(`BUDGET ${rate} ${name}: hovering a heatmap / sparkline showed no read-out`); }
+      if (r.refresh_status) {
+        miss(rate, `${name} refresh, status only (main thread ms)`, r.refresh_status.task, b.refresh_status);
+        if (r.refresh_status.rebuilt || !r.refresh_status.updated) { bad = true; console.error(`BUDGET ${rate} ${name}: a status-only change ${r.refresh_status.rebuilt ? "rebuilt the page" : "did not reach the status table"}`); }
+      }
       if (r.legend) miss(rate, `${name} legend toggle`, r.legend.ms, b.legend);
       if (r.zoom_reset) miss(rate, `${name} zoom reset`, r.zoom_reset.ms, b.zoom_reset);
       if (r.first_chart) miss(rate, `${name} first chart after scrolling to it`, r.first_chart.ms, b.first_chart);
       if (r.tooltip === null) { bad = true; console.error(`BUDGET ${rate} ${name}: hovering a chart showed no read-out`); }
     }
+  }
+  for (const a of out.api_first || []) {
+    miss("api", `${a.path} first request`, a.ms, BUDGETS.api_warm);
+    if (/desc=miss/.test(a.server)) { bad = true; console.error(`BUDGET api ${a.path}: the first request had to wait for the rollup (not warmed)`); }
   }
   for (const a of out.api) {
     if (!a.path.startsWith("/api/")) continue;
