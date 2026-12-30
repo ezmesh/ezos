@@ -283,11 +283,144 @@ The Nodes tab (Alt+3) shows:
   (plain grid, nothing loaded from the internet) or your own
   `https://.../{z}/{x}/{y}.png` template. If tiles fail to load, the
   grid is shown instead.
+- **Graph**: which repeaters carry the traffic you hear, see
+  [Network graph](#network-graph).
 
 ![Overlap](docs/mesh-overlap.png)
 
 Message views show which home nodes heard each message, each with its
 RSSI, SNR and hops.
+
+### Network graph
+
+![Network graph](docs/mesh-graph.png)
+
+Nodes > Graph draws the mesh as the home nodes see it: who relays for
+whom, how often, and which repeaters the rest depends on.
+
+The links come from the paths of heard ADVERTs. A flood packet collects
+the hash of every repeater that forwards it, so an ADVERT of node X
+heard with path `h1 h2 h3` gives the links X - h1, h1 - h2, h2 - h3 and
+h3 - home node; an ADVERT heard directly gives X - home node. The SNR
+the home node measured belongs to the last link, so only links into a
+home node have a colour for it. Channel messages and DMs are not used:
+the hub stores their hop count but not their path. ADVERT copies that
+reached a home node over the LAN link are left out as well, since their
+path ends at the other home node (which logs it itself).
+
+**Uncertain hops.** A path hash is the first 1 to 3 bytes of a public
+key, and with 1-byte hashes several repeaters often share one. The hub
+looks up every known repeater or room server whose key starts with the
+hash (clients do not forward, so they are never candidates; neither is
+the packet's own sender). Repeaters heard inside the window win over
+ones that went silent before it. Then:
+
+- one candidate: a solid link;
+- n candidates: a dashed link to each of them, each carrying 1/n of the
+  packet. A link between two uncertain hops with n1 and n2 candidates
+  is drawn for every pair, each with 1/(n1 * n2). At most 16 pairs are
+  drawn per link of a path; when there are more, the least recently
+  heard candidates are left out and the line above the graph says how
+  many paths that happened to;
+- no candidate: a small hollow "unknown <hash>" node stands in for the
+  repeater. It usually is one whose own ADVERTs the home nodes never
+  heard.
+
+A link's packet count is the number of distinct ADVERTs that used it
+(an ADVERT heard by two home nodes over the same link counts once), its
+weight the sum of their shares.
+
+Uncertain links are not drawn unless you ask for them: they are guesses
+and there are many. They appear for the node under the pointer and for
+the node in focus, or all at once with **Uncertain links** ticked. Then
+**opacity | thickness** picks how the share is shown. With opacity (the
+default) an uncertain link is drawn at the opacity of its share, 1/n,
+never below 10 % so it stays visible. With thickness it is fully opaque
+and only its width, which follows packets / n in both modes, tells it
+from a certain link. It stays dashed either way.
+
+**What is drawn.** With every node and link the graph of a busy mesh is
+a hairball, so the view starts with the backbone:
+
+- *Chat nodes* (clients and sensors) are not drawn. Each is counted on
+  the node it was last heard through: a repeater, or the home node if
+  it was heard directly. The count is a small `+3` next to that node
+  (a `+1` only shows when zoomed in) and the tooltip lists the names.
+  Tick **Chat nodes** to draw them as nodes again.
+- *Links: busiest 30* draws the 30 links with the most packets, and for
+  every node its link towards the nearest home node (the one with the
+  most packets, a certain one if there is one), so no node floats
+  loose. When that still leaves more than about 150 nodes, the nodes
+  without a link of 2, 3, 5 or 10 packets are left out, with the lowest
+  of those thresholds that fits; nodes that others need on their way
+  to a home node always stay. The line above the graph says how many
+  nodes were left out. The other choices are fixed: *all*, or *n+
+  packets* (links seen in at least n ADVERTs, and the nodes that have
+  one).
+- Names are drawn for the home nodes, the bridges and the 8 busiest
+  nodes, and only where they do not cover a marker or another name;
+  a name moves to another side of its marker before it is skipped.
+  Every other name shows on hover or in focus. Unknown hops are never
+  named.
+
+Hop counts, bridges and the links of a hovered or focused node always
+use all links of the nodes on screen, drawn or not. All settings are
+remembered in the browser.
+
+**Reading it.** Marker colour is the role (the legend below the graph
+lists them), home nodes have their own colours, size grows with
+activity (ADVERTs heard plus packets relayed). Link width grows with
+the packet count, link colour runs from red (-10 dB SNR) over amber to
+green (+10 dB), grey where no SNR is known. A red ring marks a
+**bridge**: a node whose loss would cut other nodes off from every home
+node, judged by all links between the nodes on screen. The ring is thin when one node
+depends on it and heavy for more; the tooltip gives the number.
+
+Hover a node or link for the details. **Click a node to focus on it**
+(tap on a phone): the node, its direct neighbours and one shortest path
+to each home node stay bright with their names, everything else fades.
+A bar in the corner names the node, **Open** goes to its page and **x**
+leaves the focus, as do Esc and a click on empty space. The node's
+details (role, hops to each home node, packets, chat nodes behind it)
+are listed below the graph. A double click
+(on a phone: a second tap on the focused node) opens the node's page
+directly. The focus is for the Force and Hops layouts; on the map a
+click opens the node.
+
+**Layouts.**
+
+- *Force*: linked nodes pull together, all nodes push each other apart.
+  The home nodes are fixed anchors. The layout is computed in the
+  browser in slices of a few milliseconds, settles and stops. Positions
+  are remembered per node in the browser, so the picture is the same
+  after a refresh or a reload and new nodes are placed next to their
+  neighbours without moving the rest. Drag a node to pin it where you
+  drop it (a dot marks pinned nodes); **Reset layout** forgets all
+  positions and pins. The same graph always settles into the same
+  picture: starting positions come from the node ids, not from chance.
+- *Map*: the nodes that advertise a location, on the same basemap as
+  Nodes > Map, with the links between them. Nodes without a location
+  and their links are not shown. A home node is on the map only if its
+  own ADVERT carries a position; the `lat` / `lon` from homehub.ini are
+  never sent to the browser.
+- *Hops*: one home node in the middle and a ring per hop count around
+  it; nodes that do not reach that home node sit on an outer ring.
+  Each node hangs under the neighbour on the ring inside that it
+  shares the most packets with, and a branch keeps its own slice of
+  the circle. The links of that tree are drawn as usual, all other
+  links faintly.
+
+Drag the background to pan; zoom with the wheel, pinch or +/-; Fit
+shows everything again.
+
+**Filters.** The window is 1, 7 or 30 days. *Unknown hops* shows or
+hides the placeholders; *Chat nodes*, *Links* and *Uncertain links* are
+described above. The home node filter in the header applies as on every
+page: with one home node selected the graph is built from what that
+node heard.
+
+`GET /api/graph?days=1|7|30` returns the nodes, links and counters; it
+is cached and kept warm like the other rollups.
 
 ### Missed events
 
@@ -702,8 +835,9 @@ Pi, so the slow paths are kept off the user's wait:
   still answers from the old entry for up to 15 minutes, marks the
   response `X-Stale: 1` and recomputes it on a background thread; the UI
   asks again a few seconds later.
-- A warmer thread recomputes what the Homes, Stats and Nodes tabs open
-  with (3 days, 30 days, 24 hours, 7 days, no home filter) at start-up
+- A warmer thread recomputes what the Homes, Stats and Nodes tabs and
+  the network graph open with (3 days, 30 days, 24 hours, 7 days, no
+  home filter) at start-up
   and every 5 minutes, plus up to 8 other such paths a browser asked for
   in the last hour. A request for one of those never waits for the
   computation; only the first request for another window or filter
@@ -722,6 +856,12 @@ Pi, so the slow paths are kept off the user's wait:
   scrolling finds them ready, and charts off screen are left out of
   painting (`content-visibility`).
 - The Nodes table and a node's history build only the rows on screen.
+- The network graph is one canvas. Its layout runs in slices of a few
+  milliseconds per frame and stops when it has settled; with stored
+  positions it does not run at all. The picture without the hover
+  highlight is kept in an offscreen canvas: hovering copies it and
+  redraws only the highlighted links, and a pan or zoom moves and
+  scales the copy, then redraws once the view is still.
 - Every API response has a `Server-Timing` header with the handler time
   and the cache state (`hit`, `stale`, `miss`), visible in the browser's
   network panel.
@@ -732,7 +872,9 @@ time, long tasks, heap and DOM size, the cost of a refresh (also one
 where only the Homes status changed, which must not rebuild the page),
 frame times while hovering, zooming, panning and scrolling charts,
 scrolling through the windowed Nodes table, the hover read-out of the
-heatmaps and sparklines, and the API endpoints: the warmed rollups as
+heatmaps and sparklines, the network graph (opening the 30-day graph,
+a first layout until it settles, hover, zoom and pan), and the API
+endpoints: the warmed rollups as
 the first request of the session, then each endpoint cold and cached. It runs once unthrottled and once with 4x CPU
 throttling (about a mid-range phone). It needs Playwright
 (`npm i playwright` in any directory, then point `NODE_PATH` at it):
@@ -755,6 +897,7 @@ compare runs against the same hub.
 python3 tools/tests/homehub_server.py
 node tools/tests/homehub_chart.cjs
 node tools/tests/homehub_map.cjs
+node tools/tests/homehub_graph.cjs
 ```
 
 `tools/tests/run_all.sh` runs them with the other host tests.

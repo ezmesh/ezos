@@ -2845,7 +2845,7 @@ class ResponseCache:
 CACHED_GETS = {"/api/channels": 0, "/api/dms": 0, "/api/messages": 0, "/api/mesh": 0,
                "/api/mesh/node": 0, "/api/spam_names": 0, "/api/changes": 0,
                "/api/homes/stats": 30, "/api/stats": 30, "/api/stats/traffic": 30,
-               "/api/mesh/overlap": 30, "/api/stats/node": 30,
+               "/api/mesh/overlap": 30, "/api/stats/node": 30, "/api/graph": 30,
                # Its "after" window moves with the clock.
                "/api/changes/report": 30}
 # Endpoints without a ttl whose answer for older data is still served
@@ -4509,9 +4509,255 @@ def alert_subject_home(subject, names):
     return None
 
 
+# ---------------------------------------------------------------------------
+# Network graph (Nodes > Graph)
+#
+# Links are derived from the paths of heard ADVERTs (node_obs): a flood
+# packet collects the hash of every repeater that forwards it, so a path
+# h1 h2 .. hk heard by a home node means origin - h1 - h2 - .. - hk -
+# home. A hash is the first 1 to 3 bytes of a public key and several
+# known nodes can share one, so a hop is resolved to every candidate
+# and each candidate link carries a share of the packet (1 / number of
+# candidates, multiplied over the two ends of the link).
+
+GRAPH_WINDOWS = (1, 7, 30)
+GRAPH_MAX_COMBOS = 16      # candidate pairs drawn for one link of one path
+GRAPH_RELAY_ROLES = (2, 3)  # repeater, room server: the roles that forward
+
+
+def path_hops(path, hops):
+    """The hop hashes (hex strings, first hop first) of a stored path,
+    or None when the path is empty or does not divide into `hops` hashes
+    of 1 to 3 bytes. node_obs keeps no hash size; it follows from the
+    hop count."""
+    if not path or not hops or len(path) % 2:
+        return None
+    n = len(path) // 2
+    if n % hops or not 1 <= n // hops <= 3:
+        return None
+    size = n // hops * 2
+    return [path[i:i + size] for i in range(0, len(path), size)]
+
+
+def graph_candidates(relays, h, cutoff, exclude=()):
+    """Ids of the known relaying nodes a path hash can stand for, most
+    recently heard first. relays: [(id, key, last_seen)]. Nodes heard
+    since `cutoff` win over older ones: a repeater that went silent
+    before the window is a candidate only when no current one matches.
+    exclude: ids that cannot be this hop (the packet's origin and the
+    home node that heard it)."""
+    c = [r for r in relays if r[1].startswith(h) and r[0] not in exclude]
+    recent = [r for r in c if r[2] >= cutoff]
+    c = sorted(recent or c, key=lambda r: (-r[2], r[1]))
+    return [r[0] for r in c]
+
+
+def expand_path(origin, home, hops):
+    """Candidate links of one heard packet.
+
+    hops: per hop the list of candidate ids (one id for a hop that is
+    known or an unknown placeholder). Returns (links, nodes, truncated):
+    links {(a, b): share} with a < b, where share is 1 / (candidates at
+    one end * candidates at the other), which is what expanding the path
+    into every combination and adding up the combinations that use the
+    link comes to; nodes {id: share} for the hops; truncated is True
+    when a link had more than GRAPH_MAX_COMBOS candidate pairs and the
+    least recently heard candidates were left out (the kept pairs keep
+    their true share, so the shares then add up to less than 1)."""
+    seq = [[origin]] + hops + [[home]]
+    links, nodes, truncated = {}, {}, False
+    for c in hops:
+        for i in c[:GRAPH_MAX_COMBOS]:
+            nodes[i] = max(nodes.get(i, 0), 1.0 / len(c))
+    for A, B in zip(seq, seq[1:]):
+        share = 1.0 / (len(A) * len(B))
+        while len(A) * len(B) > GRAPH_MAX_COMBOS:
+            if len(A) >= len(B):
+                A = A[:-1]
+            else:
+                B = B[:-1]
+            truncated = True
+        for a in A:
+            for b in B:
+                if a != b:
+                    k = (a, b) if a < b else (b, a)
+                    links[k] = links.get(k, 0) + share
+    return links, nodes, truncated
+
+
+def build_graph(obs, known, homes, cutoff):
+    """Nodes and links from heard-ADVERT observations.
+
+    obs: rows {key, observer, adv_ts, hops, path, snr, received} (RF
+    receptions only, any order). known: rows {key, name, role, lat, lon,
+    last_seen} of every known mesh node. homes: {home node name: its own
+    mesh key or None}. Node ids are the mesh key, "home:<name>" for a
+    home node, and "?<hash>" for a path hash no known relay matches.
+
+    A packet (key, adv_ts) heard by several home nodes counts once per
+    link, with the largest share any of them gave it. Returns
+    {"nodes": [...], "links": [...], "meta": {...}}; links refer to
+    nodes by index."""
+    home_id = {name: "home:" + name for name in homes}
+    key_home = {k: "home:" + name for name, k in homes.items() if k}
+    info = {r["key"]: r for r in known}
+    relays = [(key_home.get(r["key"], r["key"]), r["key"], r["last_seen"] or 0)
+              for r in known if r["role"] in GRAPH_RELAY_ROLES or r["key"] in key_home]
+    # Relays by key prefix of each hash size, and the ranked candidates
+    # per hash: path hashes repeat all the time, and with a year of
+    # history a scan of every relay per hop would dominate.
+    by_prefix, ranked = {}, {}
+    for r in relays:
+        for size in (2, 4, 6):
+            by_prefix.setdefault(r[1][:size], []).append(r)
+
+    def candidates(h, exclude):
+        c = ranked.get(h)
+        if c is None:
+            c = ranked[h] = graph_candidates(by_prefix.get(h, ()), h, cutoff)
+        if exclude[0] in c or exclude[1] in c:
+            return graph_candidates(by_prefix.get(h, ()), h, cutoff, exclude)
+        return c
+
+    meta = {"observations": 0, "packets": 0, "no_path": 0, "hops": 0, "ambiguous": 0, "unknown": 0,
+            "truncated": 0}
+    memo = {}
+    links, nodes = {}, {}
+
+    def node(i):
+        n = nodes.get(i)
+        if n is None:
+            n = nodes[i] = {"id": i, "adverts": 0, "relayed": 0.0, "heard": 0}
+        return n
+
+    def flush(pkt_links, pkt_nodes, origin):
+        if origin is None:
+            return
+        meta["packets"] += 1
+        node(origin)["adverts"] += 1
+        for k, (share, last) in pkt_links.items():
+            e = links.get(k)
+            if e is None:
+                e = links[k] = {"packets": 0, "weight": 0.0, "snr_sum": 0.0, "snr_n": 0, "last": 0}
+            e["packets"] += 1
+            e["weight"] += share
+            e["last"] = max(e["last"], last)
+        for i, share in pkt_nodes.items():
+            node(i)["relayed"] += share
+
+    cur, pkt_links, pkt_nodes, origin = None, {}, {}, None
+    for r in sorted(obs, key=lambda r: (r["key"], r["adv_ts"] or 0, r["observer"])):
+        home = home_id.get(r["observer"])
+        if home is None:
+            continue
+        hops_n = r["hops"] or 0
+        mk = (r["key"], r["observer"], r["path"] or "", hops_n)
+        ex = memo.get(mk)
+        if ex is None:
+            o = key_home.get(r["key"], r["key"])
+            hashes = path_hops(r["path"], hops_n) if hops_n else []
+            if hashes is None or o == home:
+                ex = memo[mk] = False
+            else:
+                cands, amb, unk = [], 0, 0
+                for h in hashes:
+                    c = candidates(h, (o, home))
+                    if not c:
+                        c, unk = ["?" + h], unk + 1
+                    elif len(c) > 1:
+                        amb += 1
+                    cands.append(c)
+                l, n, trunc = expand_path(o, home, cands)
+                last = cands[-1][:GRAPH_MAX_COMBOS] if cands else [o]
+                ex = memo[mk] = (o, home, l, n, trunc, len(hashes), amb, unk,
+                                 [(a, home) if a < home else (home, a) for a in last if a != home])
+        if ex is False:
+            meta["no_path"] += 1
+            continue
+        o, home, l, n, trunc, nh, amb, unk, into_home = ex
+        meta["observations"] += 1
+        meta["hops"] += nh
+        meta["ambiguous"] += amb
+        meta["unknown"] += unk
+        meta["truncated"] += 1 if trunc else 0
+        pk = (r["key"], r["adv_ts"])
+        if pk != cur:
+            flush(pkt_links, pkt_nodes, origin)
+            cur, pkt_links, pkt_nodes, origin = pk, {}, {}, o
+        node(home)["heard"] += 1
+        for k, share in l.items():
+            old = pkt_links.get(k)
+            pkt_links[k] = (max(share, old[0]) if old else share, max(r["received"], old[1]) if old else r["received"])
+        for i, share in n.items():
+            pkt_nodes[i] = max(share, pkt_nodes.get(i, 0))
+        if r["snr"] is not None:
+            # The SNR a home node measured belongs to the last hop.
+            for k in into_home:
+                e = links.get(k)
+                if e is None:
+                    e = links[k] = {"packets": 0, "weight": 0.0, "snr_sum": 0.0, "snr_n": 0, "last": 0}
+                e["snr_sum"] += r["snr"]
+                e["snr_n"] += 1
+    flush(pkt_links, pkt_nodes, origin)
+
+    for name in homes:
+        node(home_id[name])
+    home_key = {v: k for k, v in key_home.items()}
+    out_nodes = []
+    for i in sorted(nodes):
+        n = nodes[i]
+        m = info.get(home_key.get(i, i))
+        d = {"id": i, "kind": "home" if i.startswith("home:") else "unknown" if i.startswith("?") else "node",
+             "name": i[5:] if i.startswith("home:") else (m["name"] if m else "") or "",
+             "role": m["role"] if m else None, "last_seen": m["last_seen"] if m else None,
+             "lat": m["lat"] if m else None, "lon": m["lon"] if m else None,
+             "adverts": n["adverts"], "relayed": round(n["relayed"], 2), "heard": n["heard"]}
+        if m and m["key"] != i:
+            d["key"] = m["key"]
+        out_nodes.append(d)
+    index = {n["id"]: j for j, n in enumerate(out_nodes)}
+    out_links = []
+    for (a, b) in sorted(links):
+        e = links[(a, b)]
+        if not e["packets"]:
+            continue
+        out_links.append({"a": index[a], "b": index[b], "packets": e["packets"], "weight": round(e["weight"], 3),
+                          "snr": round(e["snr_sum"] / e["snr_n"], 1) if e["snr_n"] else None,
+                          "last": e["last"]})
+    return {"nodes": out_nodes, "links": out_links, "meta": meta}
+
+
+def graph_data(store, cfg, days, now=None, homes=None):
+    """GET /api/graph: build_graph() over the ADVERTs the (selected) home
+    nodes received by radio in the last `days`. Copies that came in over
+    the LAN link are left out: their path ends at another home node.
+    A home node is matched to its own mesh identity by name, as in
+    home_positions(), so a home that also repeats shows up as one node.
+    Its position is the one in its own ADVERT, if it sends one; the
+    lat / lon of homehub.ini are not sent to the browser."""
+    now = now or int(time.time())
+    cutoff = now - days * 86400
+    names = homes or list(cfg.nodes)
+    w, wa = homes_sql("observer", homes)
+    obs = store.q("SELECT key, observer, adv_ts, hops, path, snr, received FROM node_obs"
+                  " WHERE received >= ? AND source = 'push' AND COALESCE(via_lan, 0) = 0" + w, (cutoff,) + wa)
+    known = store.q("SELECT key, name, role, lat, lon, last_seen FROM mesh_nodes")
+    reported = {r["node"]: r["reported_name"] for r in store.q("SELECT node, reported_name FROM node_stats")}
+    by_name = {}
+    for r in sorted(known, key=lambda r: r["last_seen"] or 0):
+        if r["name"]:
+            by_name[r["name"].lower()] = r["key"]
+    own = {}
+    for name in names:
+        own[name] = by_name.get(name.lower()) or by_name.get((reported.get(name) or name).lower())
+    g = build_graph(obs, known, own, cutoff)
+    g.update(days=days, homes=names, max_combos=GRAPH_MAX_COMBOS)
+    return g
+
+
 # The slow rollup endpoints. They need nothing from the request but the
 # query, so CacheWarmer can also compute them from a cached path.
-ROLLUPS = ("/api/homes/stats", "/api/stats", "/api/stats/traffic", "/api/mesh")
+ROLLUPS = ("/api/homes/stats", "/api/stats", "/api/stats/traffic", "/api/mesh", "/api/graph")
 
 
 def rollup(store, cfg, p, qs):
@@ -4533,12 +4779,16 @@ def rollup(store, cfg, p, qs):
     if p == "/api/mesh":
         days = max(1, min(365, int(one("days", "7"))))
         return {"observers": H or list(cfg.nodes), "all_observers": list(cfg.nodes), "nodes": store.mesh_nodes(days, H)}
+    if p == "/api/graph":
+        days = int(one("days", "7"))
+        return graph_data(store, cfg, days if days in GRAPH_WINDOWS else 7, homes=H)
     raise KeyError(p)
 
 
 # What the UI asks for when the Homes, Stats and Nodes tabs are opened
 # with their default window and no home filter.
-WARM_PATHS = ("/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7")
+WARM_PATHS = ("/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7",
+              "/api/graph?days=7")
 REFRESH_DELAY = 0.25        # seconds a background recomputation waits, see api_refresh
 WARM_EVERY = 300       # seconds between two rounds
 WARM_KEEP = 3600       # other rollup answers are kept warm this long after their last request

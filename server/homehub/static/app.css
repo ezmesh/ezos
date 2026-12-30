@@ -272,3 +272,24 @@ button.link.red { color: var(--red); }
   background: var(--s2); border: 2px solid var(--accent); color: var(--text); display: none; cursor: pointer; }
 .toast.show { display: block; }
 .toast.err { border-color: var(--red); color: var(--red); }
+/* Nodes > Graph (app.js graphWidget): the canvas shares the map frame;
+   the legend swatches are drawn with CSS, --c is the swatch colour. */
+.graphwrap canvas.map { cursor: default; }
+.gcheck { cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+.gscroll { gap: 6px; }
+.gscroll .toolbar { margin-bottom: 0; }
+.gsw { display: inline-block; width: 10px; height: 10px; margin-right: 5px; vertical-align: -1px; background: var(--c, var(--muted)); }
+.gsw.home { width: 12px; height: 12px; vertical-align: -2px; }
+.gsw.unk { background: var(--ink); border: 1px solid var(--muted); width: 7px; height: 7px; }
+.gsw.bridge { background: var(--accent); outline: 2px solid var(--red); outline-offset: 2px; margin: 0 9px 0 4px; }
+.gsw.snr { width: 14px; height: 4px; vertical-align: 3px; margin-right: 2px; }
+.gsw.snr:last-child { margin-right: 5px; }
+.gsw.dash { width: 22px; height: 0; background: none; border-top: 2px dashed var(--muted); vertical-align: 3px; }
+.gfocus { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 16px);
+  background: var(--ink); border: 1px solid var(--line); padding: 3px 4px 3px 8px; font-family: var(--mono); font-size: 12px; }
+.gfocus[hidden] { display: none; }
+.gfocus span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gfocus .btn { padding: 2px 8px; min-height: 0; }
+.gbadge { font-family: var(--mono); font-size: 9px; background: var(--ink); border: 1px solid var(--line); padding: 0 3px; margin-right: 5px; }
+.gdetail { font-family: var(--mono); font-size: 12px; border-left: 2px solid var(--accent); padding-left: 8px; }
+.gdetail[hidden] { display: none; }

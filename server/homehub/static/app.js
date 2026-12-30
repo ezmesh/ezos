@@ -344,6 +344,7 @@ async function buildList(list) {
     list.append(rowBtn({ mesh: "all" }, "All nodes", `${j.nodes.length} in ${S.days || 7} days`));
     list.append(rowBtn({ mesh: "overlap" }, "Overlap", `heard by k of ${j.observers.length} homes, only heard here`));
     list.append(rowBtn({ mesh: "map" }, "Map", `${j.nodes.filter((n) => n.lat !== null).length} with a location`));
+    list.append(rowBtn({ mesh: "graph" }, "Graph", "who relays for whom, bridges"));
     list.append(el("div", { class: "section" }, "BY LAST HEARD"));
     if (!j.nodes.length) list.append(el("div", { class: "empty small" }, "No nodes yet. Turn on `log nodes on` on a home node."));
     for (const n of j.nodes) list.append(rowBtn({ key: n.key }, n.name || n.key.slice(0, 12),
@@ -1152,6 +1153,7 @@ async function renderMesh(main, sel) {
   if (sel.key) return renderMeshNode(main, sel.key);
   if (sel.mesh === "overlap" || sel.mesh === "diff") return renderOverlap(main);
   if (sel.mesh === "map") return renderMap(main, j);
+  if (sel.mesh === "graph") return renderGraph(main);
   $("title").textContent = "Heard nodes";
   const days = el("select", { "aria-label": "Window", onchange: (e) => { S.days = +e.target.value; S.mesh = null; renderList().then(renderMain); } },
     [1, 7, 30, 365].map((d) => el("option", { value: d, selected: (S.days || 7) === d }, `${d} day${d > 1 ? "s" : ""}`)));
@@ -1458,6 +1460,15 @@ function mapWidget() {
       for (let x = 0; x < w; x += 40) g.fillRect(x, 0, 1, h);
       for (let y = 0; y < h; y += 40) g.fillRect(0, y, w, 1);
     }
+    if (data.links) {
+      // Links of the graph view (Nodes > Graph, Map layout), under the markers.
+      for (const l of data.links) {
+        const p = ML.project(l.a.lat, l.a.lon, W.view.z), q = ML.project(l.b.lat, l.b.lon, W.view.z);
+        g.strokeStyle = l.color; g.lineWidth = l.s.width; g.globalAlpha = l.s.alpha; g.setLineDash(l.s.dash ? [5, 4] : []);
+        g.beginPath(); g.moveTo(p.x - o.x, p.y - o.y); g.lineTo(q.x - o.x, q.y - o.y); g.stroke();
+      }
+      g.globalAlpha = 1; g.setLineDash([]);
+    }
     const items = data.nodes.map((n) => {
       const p = ML.project(n.lat, n.lon, W.view.z);
       return { x: Math.round(p.x - o.x), y: Math.round(p.y - o.y), prio: data.prio(n), n };
@@ -1478,12 +1489,14 @@ function mapWidget() {
         marks.push({ box, c }); obstacles.push({ ...box, owner: c });
       } else {
         const it = c.members[0];
-        const r = data.dot || 3;
+        const r = data.radius ? data.radius(it.n) : data.dot || 3;
         const box = { x: c.x - r, y: c.y - r, w: 2 * r, h: 2 * r };
         marks.push({ box, c }); obstacles.push({ ...box, owner: c });
         const name = data.label ? data.label(it.n) : it.n.name || it.n.key.slice(0, 6);
         if (!name) continue;
-        labels.push({ x: c.x + 6, y: c.y - 7, w: Math.ceil(g.measureText(name).width) + 4, h: 14, prio: it.prio, owner: c, name });
+        // Right of the marker, or left of it when that would leave the canvas.
+        const lw = Math.ceil(g.measureText(name).width) + 4, lx = c.x + r + 3;
+        labels.push({ x: lx + lw > w && c.x - r - 3 - lw > 0 ? c.x - r - 3 - lw : lx, y: c.y - 7, w: lw, h: 14, prio: it.prio, owner: c, name });
       }
     }
     for (const mk of marks) {
@@ -1496,6 +1509,8 @@ function mapWidget() {
       } else {
         g.fillStyle = cssVar("--ink"); g.fillRect(box.x - 1, box.y - 1, box.w + 2, box.h + 2);
         g.fillStyle = data.color(c.members[0].n); g.fillRect(box.x, box.y, box.w, box.h);
+        const ring = data.ring && data.ring(c.members[0].n);
+        if (ring) { g.strokeStyle = ring; g.lineWidth = 2; g.strokeRect(box.x - 3, box.y - 3, box.w + 6, box.h + 6); }
       }
     }
     for (const l of ML.declutter(labels, obstacles)) {
@@ -1570,6 +1585,599 @@ function mapWidget() {
   root.addEventListener("keydown", (e) => {
     const k = { "+": () => zoomAt(1, w / 2, h / 2), "=": () => zoomAt(1, w / 2, h / 2), "-": () => zoomAt(-1, w / 2, h / 2),
       ArrowLeft: () => panBy(60, 0), ArrowRight: () => panBy(-60, 0), ArrowUp: () => panBy(0, 60), ArrowDown: () => panBy(0, -60), f: fit }[e.key];
+    if (k && e.target === root) { e.preventDefault(); k(); }
+  });
+  new ResizeObserver(() => { if (root.isConnected) layout(); }).observe(root);
+  return W;
+}
+
+// ---------------------------------------------------------------- graph
+// Nodes > Graph: who relays for whom, from the paths of heard ADVERTs
+// (/api/graph, see build_graph in homehub.py). One canvas; the layout
+// maths, bridges and link styling are in graph_logic.js.
+
+const GL = window.GraphLogic;
+const GRAPH_KEY = "homehub.graph", GRAPH_POS_KEY = "homehub.graphpos";
+// The defaults show the backbone: chat nodes folded into a count on
+// their repeater, the 30 busiest links plus each node's link towards a
+// home node, no uncertain links. With everything on, the graph of a
+// busy mesh is too dense to read.
+const GRAPH_DEFAULTS = { layout: "force", days: 7, chat: false, unknown: true, links: "auto", uncshow: false, unc: "opacity", ring: "" };
+const GRAPH_TOP_LINKS = 30, GRAPH_BUSIEST = 8, GRAPH_AUTO_NODES = 150;
+const graphPrefs = () => Object.assign({}, GRAPH_DEFAULTS, storedMap(GRAPH_KEY));
+function setGraphPref(k, v) { const m = storedMap(GRAPH_KEY); m[k] = v; storeMap(GRAPH_KEY, m); }
+// Marker colour and legend name per ADVERT role.
+const GRAPH_ROLES = [[2, "repeater", () => cssVar("--accent")], [3, "room server", () => "#ABA6FF"],
+  [1, "client", () => "#82C8FF"], [4, "sensor", () => "#C2E870"]];
+function graphNodeColor(n) {
+  if (n.kind === "home") return homeColor(n.name);
+  const r = GRAPH_ROLES.find((x) => x[0] === n.role);
+  return r ? r[2]() : cssVar("--muted");
+}
+// Link colour: SNR step 0..8 from red over amber to the accent, grey when no SNR is known.
+function graphSnrColor(step) {
+  if (step < 0) return cssVar("--muted");
+  const k = step / 8;
+  return k < 0.5 ? mix(cssVar("--red"), cssVar("--amber"), k * 2) : mix(cssVar("--amber"), cssVar("--accent"), (k - 0.5) * 2);
+}
+const graphName = (n) => (n.kind === "unknown" ? "unknown " + n.id.slice(1) : n.name || n.id.slice(0, 8));
+
+// Tooltip rows of a node. dist: hop distance per home node index.
+function graphNodeTip(g, i, dist) {
+  const n = g.nodes[i], out = [graphName(n)];
+  if (n.kind === "unknown") out.push(`path hash ${n.id.slice(1)}: no known repeater has a key that starts with it`);
+  else out.push(`${n.kind === "home" ? "home node" : ROLES[n.role] || "?"}${n.key || n.kind === "node" ? " | " + (n.key || n.id).slice(0, 8) : ""}`
+    + (n.last_seen ? ` | heard ${ago(n.last_seen)}` : ""));
+  const hops = g.homes.filter((h) => h !== i && dist[h] && dist[h][i] > 0).map((h) => `${dist[h][i]} to ${g.nodes[h].name}`);
+  if (hops.length) out.push("hops: " + hops.join(", "));
+  else if (n.kind !== "home") out.push("no path to a home node with these filters");
+  out.push(n.kind === "home" ? `${n.heard} adverts heard` + (n.adverts ? `, ${n.adverts} of its own heard by others` : "")
+    : `${n.adverts} adverts heard, on the path of ${fmtN(n.relayed)} packets`);
+  if (n.bridge) out.push(`bridge: ${n.bridge} node${n.bridge > 1 ? "s" : ""} reach${n.bridge > 1 ? "" : "es"} the homes only through it`);
+  if (n.folded) out.push(`${n.folded} chat node${n.folded > 1 ? "s" : ""} last heard through it: ${n.foldedNames.slice(0, 5).join(", ")}${n.folded > 5 ? ", ..." : ""}`);
+  return out;
+}
+function graphLinkTip(g, l) {
+  const out = [`${graphName(g.nodes[l.a])} <-> ${graphName(g.nodes[l.b])}`, `${l.packets} packet${l.packets > 1 ? "s" : ""}`
+    + (l.cert < 0.999 ? `, uncertain: share ${fmtN(l.weight)} (${Math.round(l.cert * 100)}% each)` : "")
+    + (l.show ? "" : " | not drawn with these filters")];
+  if (l.snr !== null && l.snr !== undefined) out.push(`SNR ${db(l.snr)} at the home node`);
+  if (l.last) out.push(`last ${ago(l.last)}`);
+  return out;
+}
+
+async function renderGraph(main) {
+  $("title").textContent = "Network graph";
+  const P = graphPrefs();
+  const j = await api("/api/graph?days=" + P.days);
+  const auto = P.links === "auto";
+  const g = GL.prepare(j, { fold: !P.chat, hideUnknown: !P.unknown, top: auto ? GRAPH_TOP_LINKS : 0, minPackets: auto ? 1 : +P.links || 1,
+    maxNodes: auto ? GRAPH_AUTO_NODES : 0, minNode: auto ? 1 : +P.links || 1, hideUncertain: !P.uncshow });
+  const nb = GL.bridges(g).length;
+  const dist = {};
+  for (const h of g.homes) dist[h] = GL.hopsFrom(g, [h]);
+  const set = (k, v) => { setGraphPref(k, v); renderMain(); };
+  const segs = (label, key, items) => el("span", { class: "segs", role: "group", "aria-label": label },
+    el("span", { class: "meta" }, label + " "),
+    items.map(([v, t, title]) => el("button", { type: "button", class: "seg" + (P[key] === v ? " on" : ""), title: title || null,
+      "aria-pressed": P[key] === v ? "true" : "false", onclick: () => set(key, v) }, t)));
+  const check = (label, key, title) => {
+    const inp = el("input", { type: "checkbox", checked: !!P[key], onchange: (e) => set(key, e.target.checked) });
+    return el("label", { class: "meta gcheck", title }, inp, " " + label);
+  };
+  const ringHome = g.homes.find((h) => g.nodes[h].name === P.ring) ?? g.homes[0];
+  const bar = el("div", { class: "toolbar" },
+    segs("Layout", "layout", [["force", "Force", "Force-directed: linked nodes pull together"],
+      ["map", "Map", "Nodes that advertise a location, on the map"], ["rings", "Hops", "Rings of 1, 2, 3 hops around one home node"]]),
+    el("select", { "aria-label": "Window", onchange: (e) => set("days", +e.target.value) },
+      [1, 7, 30].map((d) => el("option", { value: d, selected: P.days === d }, `${d} day${d > 1 ? "s" : ""}`))),
+    P.layout === "rings" && g.homes.length > 1 ? el("select", { "aria-label": "Rings around", onchange: (e) => set("ring", e.target.value) },
+      g.homes.map((h) => el("option", { value: g.nodes[h].name, selected: h === ringHome }, "around " + g.nodes[h].name))) : null,
+    check("Chat nodes", "chat", "Show clients and sensors as nodes of their own. Off: each is counted on the node it was last heard through"),
+    check("Unknown hops", "unknown", "Show path hashes that no known repeater matches"),
+    el("label", { class: "meta" }, "Links ",
+      el("select", { "aria-label": "Which links and nodes are drawn",
+        title: `n+ packets: links seen in at least n ADVERTs, and the nodes that have one. Busiest: the ${GRAPH_TOP_LINKS} links with the most packets, and at most about ${GRAPH_AUTO_NODES} nodes. Each node's link towards a home node is always drawn`,
+        onchange: (e) => set("links", e.target.value === "auto" ? "auto" : +e.target.value) },
+        [["auto", `busiest ${GRAPH_TOP_LINKS}`], [1, "all"], [2, "2+ packets"], [5, "5+ packets"], [10, "10+ packets"], [25, "25+ packets"], [100, "100+ packets"]]
+          .map(([v, t]) => el("option", { value: v, selected: P.links === v }, t)))),
+    check("Uncertain links", "uncshow", "Draw links through a hop that several repeaters match. Off: only for the node under the pointer or in focus"),
+    P.uncshow ? segs("as", "unc", [["opacity", "opacity", "A link through a hop with n candidates is drawn at 1/n opacity"],
+      ["thickness", "thickness", "Full opacity; the width alone shows the 1/n share"]]) : null,
+    P.layout === "force" ? el("button", { class: "btn ghost", title: "Forget stored positions and pins, lay the graph out again",
+      onclick: () => { storeMap(GRAPH_POS_KEY, {}); if (S.graphW) S.graphW.reset(); renderMain(); } }, "Reset layout") : null);
+  const m = j.meta;
+  const info = el("div", { class: "meta" }, `${g.nodes.length} nodes${g.folded ? ` (+${g.folded} chat nodes counted on them)` : ""}, ${g.shown.length} of ${g.links.length} links drawn, ${nb} bridge${nb === 1 ? "" : "s"} from ${m.packets} adverts in ${P.days} d. `
+    + (g.hidden ? `${g.hidden} nodes without a link of ${g.minNode}+ packets are left out (Links: all shows them). ` : "")
+    + (m.hops ? `${m.hops} hops on their paths: ${m.ambiguous} with several candidates, ${m.unknown} unknown.` : "No relayed adverts yet.")
+    + (m.truncated ? ` ${m.truncated} paths had more than ${j.max_combos} candidate pairs on a link; the least recently heard candidates are not drawn.` : ""));
+  const sw = (cls, color, text) => { const s = el("span", { class: "gsw " + cls }); if (color) s.style.setProperty("--c", color); return el("span", {}, s, text); };
+  const legend = el("div", { class: "legend meta glegend" },
+    g.homes.map((h) => sw("home", homeColor(g.nodes[h].name), g.nodes[h].name)),
+    GRAPH_ROLES.map(([, name, col]) => sw("", col(), name)), sw("unk", null, "unknown hop"), sw("bridge", null, "bridge: others reach the homes only through it (thin ring: one node)"),
+    el("span", {}, [0, 2, 4, 6, 8].map((s) => sw("snr", graphSnrColor(s), "")), "SNR -10..+10 dB"), sw("snr", graphSnrColor(-1), "no SNR"),
+    sw("dash", null, P.unc === "thickness" ? "uncertain hop: width = packets / candidates" : "uncertain hop: opacity = 1 / candidates"),
+    g.folded ? el("span", {}, el("span", { class: "gbadge" }, "+3"), "chat nodes last heard through it") : null,
+    el("span", {}, "width = packets, size = activity"),
+    P.layout !== "map" ? el("span", {}, "click: focus, double click: node page") : null);
+  const names = GL.labelSet(g, GRAPH_BUSIEST);
+  if (!g.links.length && !g.folded) {
+    main.append(bar, el("div", { class: "empty" }, j.links.length ? "No link passes these filters." : "No heard advert with a path in this window. Turn on `log nodes on` on a home node."));
+    return;
+  }
+  const styles = g.links.map((l) => GL.linkStyle(l, g.maxWeight, P.unc));
+  if (P.layout === "map") {
+    const located = g.nodes.filter((n) => ML.validPos(n.lat, n.lon));
+    if (!located.length) { main.append(bar, el("div", { class: "empty" }, "No node in this graph has sent a usable location.")); return; }
+    const mw = S.graphMap || (S.graphMap = mapWidget());
+    const sp = ML.splitOutliers(located, g.homes.map((h) => g.nodes[h].name));
+    const idx = new Map(g.nodes.map((n, i) => [n, i]));
+    mw.setData({ nodes: located, fitTo: sp.inView, cluster: false, color: graphNodeColor,
+      radius: (n) => GL.nodeRadius(n, g.maxAct), ring: (n) => (n.bridge > 1 ? cssVar("--red") : null),
+      label: (n) => (names.has(idx.get(n)) ? graphName(n) + (n.folded ? " +" + n.folded : "") : ""),
+      // 3 and up is a home node to the map widget (accent-coloured name).
+      prio: (n) => (n.kind === "home" ? 3 : n.bridge ? 2 : names.has(idx.get(n)) ? 1 : 0) + Math.min(0.9, n.act / (g.maxAct || 1)),
+      tip: (n) => graphNodeTip(g, idx.get(n), dist).join("\n"),
+      onClick: (n) => { if (n.kind !== "unknown" && (n.key || n.kind === "node")) { S.sel = { key: n.key || n.id }; markCurrent(); renderMain(); } },
+      links: g.links.map((l, i) => ({ a: g.nodes[l.a], b: g.nodes[l.b], s: styles[i], color: graphSnrColor(GL.snrStep(l.snr)), show: l.show }))
+        .filter((l) => l.show && ML.validPos(l.a.lat, l.a.lon) && ML.validPos(l.b.lat, l.b.lon)) });
+    info.append(` ${located.length} of ${g.nodes.length} nodes have a location; the others and their links are not on the map.`);
+    main.append(el("div", { class: "scroll gscroll" }, bar, info, mw.root, legend));
+    requestAnimationFrame(() => mw.layout());
+    return;
+  }
+  const w = S.graphW || (S.graphW = graphWidget());
+  w.setGraph(g, { layout: P.layout, home: ringHome, styles, dist, names, unc: P.unc });
+  main.append(el("div", { class: "scroll gscroll" }, bar, info, w.root, w.detail, legend));
+  requestAnimationFrame(() => w.layout());
+}
+
+// The canvas of the Force and Hops layouts. Kept in S.graphW across
+// refreshes, like the map widget, so pan, zoom and a running layout
+// survive them. Positions are world units; view maps them to the screen.
+function graphWidget() {
+  const root = el("div", { class: "mapwrap graphwrap", tabindex: "0",
+    "aria-label": "Network graph. Drag to pan, wheel or +/- to zoom, drag a node to pin it, click a node to focus on it, Escape to leave the focus, double click to open the node." });
+  const cv = el("canvas", { class: "map" });
+  const btn = (label, title, fn) => el("button", { class: "btn ghost mapbtn", title, "aria-label": title, onclick: fn }, label);
+  const note = el("div", { class: "mapattr meta" });
+  // Shown while a node is in focus: its name, a way to its page and a way out.
+  const fname = el("span", {});
+  const fbar = el("div", { class: "gfocus", hidden: true }, fname,
+    el("button", { class: "btn ghost", onclick: () => open(focus) }, "Open"),
+    el("button", { class: "btn ghost", title: "Leave the focus (Esc)", "aria-label": "Leave the focus", onclick: () => setFocus(-1) }, "x"));
+  const ctl = el("div", { class: "mapctl" }, btn("+", "Zoom in", () => zoomAt(1.4, w / 2, h / 2)),
+    btn("-", "Zoom out", () => zoomAt(1 / 1.4, w / 2, h / 2)), btn("Fit", "Fit to the graph", () => { view.touched = false; fit(); }));
+  root.append(cv, fbar, ctl, note);
+  const c = cv.getContext("2d");
+  let w = 0, h = 0, g = null, o = null, sim = null, pos = null, rings = null, batches = [], vis = [], raf = 0, hover = null, kind = "";
+  // focus: index of the node in focus (-1: none), fs: what it lights up.
+  let focus = -1, fs = null;
+  const view = { x: 0, y: 0, k: 1, touched: false };
+  // The details of the node in focus, shown below the canvas (a tooltip
+  // would cover the very thing a tap on a phone just brought out).
+  const detail = el("div", { class: "meta gdetail", hidden: true });
+  const W = { root, detail, setGraph, layout, draw, reset, setFocus, view, settled: true, ticks: 0 };
+
+  function reset() { sim = null; kind = ""; view.touched = false; }
+  const running = () => !!(sim && !sim.done);
+  function setGraph(graph, opts) {
+    g = W.graph = graph; o = opts; hover = null;
+    // The focus follows its node through a refresh or a filter change.
+    setFocus(W.focusId ? g.nodes.findIndex((nd) => nd.id === W.focusId) : -1, true);
+    let tree = null;
+    if (o.layout === "rings") {
+      const r = GL.ringLayout(g, o.home);
+      pos = r; rings = r.rings; sim = null; W.settled = true; tree = r.parent;
+    } else {
+      rings = null;
+      const st = storedMap(GRAPH_POS_KEY), sig = GL.signature(g);
+      // A layout that is still running goes on: untouched when the
+      // refresh brought the same nodes and links (so the result does
+      // not depend on when a refresh happened), else from where it is.
+      if (running() && sim.sig === sig) sim.g = g;
+      else sim = GL.layoutInit(g, running() ? GL.layoutStore(sim, Object.assign({}, st)) : st, running() ? { alpha: sim.alpha, ticks: sim.ticks } : null);
+      sim.sig = sig;
+      pos = sim; W.settled = sim.done;
+      if (!sim.done && !raf) raf = requestAnimationFrame(tick);
+    }
+    // Links that look the same are stroked as one path. In the Hops
+    // layout the links that are not part of the tree (parent to child)
+    // are faint, so the rings stay readable.
+    const by = new Map();
+    vis = [];
+    g.links.forEach((l, i) => {
+      const s = o.styles[i], step = GL.snrStep(l.snr), faint = tree && tree[l.a] !== l.b && tree[l.b] !== l.a;
+      l.s = s;
+      if (!l.show && (!tree || faint)) return;
+      vis.push(l);
+      const alpha = faint ? Math.round(s.alpha * 25) / 100 : s.alpha, key = `${step}|${s.width}|${alpha}|${s.dash}`;
+      let b = by.get(key);
+      if (!b) by.set(key, b = { color: graphSnrColor(step), s: faint ? Object.assign({}, s, { alpha }) : s, links: [] });
+      b.links.push(l);
+    });
+    // Faint links first, so the certain ones are drawn on top.
+    batches = [...by.values()].sort((p, q) => p.s.alpha - q.s.alpha || p.s.width - q.s.width);
+    if (kind !== o.layout + (o.layout === "rings" ? o.home : "")) { kind = o.layout + (o.layout === "rings" ? o.home : ""); view.touched = false; }
+    // Size and first paint follow in layout(), once the widget is on the page.
+    if (!root.isConnected) { W.shown = false; return; }
+    if (!view.touched) fit(running()); else draw(running());
+  }
+  // The layout runs in slices of a few milliseconds per frame, so the
+  // page stays responsive while it settles; then it stops.
+  function tick() {
+    raf = 0;
+    if (!sim || sim.done || !root.isConnected) return;
+    const t0 = performance.now();
+    do GL.layoutStep(sim, 2); while (!sim.done && performance.now() - t0 < 6);
+    W.ticks = sim.ticks;
+    if (sim.done) { savePos(); W.settled = true; }
+    if (!view.touched) fit(!sim.done); else draw(!sim.done);
+    if (!sim.done) raf = requestAnimationFrame(tick);
+  }
+  function savePos() { storeMap(GRAPH_POS_KEY, GL.layoutStore(sim, storedMap(GRAPH_POS_KEY))); }
+  function layout() {
+    const r = root.getBoundingClientRect();
+    const nw = Math.max(200, Math.round(r.width)), nh = Math.max(200, Math.round(r.height));
+    const dpr = window.devicePixelRatio || 1, resized = nw !== w || nh !== h || cv.width !== Math.round(nw * dpr);
+    if (resized) {
+      w = nw; h = nh; cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+      cv.style.width = w + "px"; cv.style.height = h + "px";
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    // Opening the view: the quick picture first, the full one right after.
+    const first = !W.shown; W.shown = true;
+    if (resized || first) measureOverlays();
+    if (resized || first) { if (!view.touched) fit(running() || first); else draw(running() || first); }
+    if (running() && !raf) raf = requestAnimationFrame(tick);
+  }
+  function fit(moving) {
+    if (!g || !pos || !w) return;
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (let i = 0; i < g.nodes.length; i++) { x0 = Math.min(x0, pos.x[i]); x1 = Math.max(x1, pos.x[i]); y0 = Math.min(y0, pos.y[i]); y1 = Math.max(y1, pos.y[i]); }
+    // 56 px on the right stay free for the zoom buttons.
+    view.k = Math.max(0.03, Math.min(2, (w - 116) / Math.max(1, x1 - x0), (h - 60) / Math.max(1, y1 - y0)));
+    view.x = (x0 + x1) / 2 + 28 / view.k; view.y = (y0 + y1) / 2;
+    draw(moving);
+  }
+  const sx = (x) => (x - view.x) * view.k + w / 2, sy = (y) => (y - view.y) * view.k + h / 2;
+  function zoomAt(f, px, py) {
+    const k = Math.max(0.03, Math.min(8, view.k * f)), wx = (px - w / 2) / view.k + view.x, wy = (py - h / 2) / view.k + view.y;
+    view.k = k; view.x = wx - (px - w / 2) / k; view.y = wy - (py - h / 2) / k; view.touched = true; draw("view");
+  }
+
+  // Drawing. The picture without the hover highlight is kept in `base`
+  // (an offscreen canvas): moving the pointer then only costs a copy
+  // plus the few links and nodes that are highlighted. While the view
+  // moves (pan, zoom, a running layout) the base is drawn "lite": no
+  // dashes, which are several times slower to stroke than solid lines,
+  // and fewer names; the full picture follows when it has been still
+  // for a moment. A pan or zoom does not even redraw the base: the copy
+  // is moved and scaled (bv is the view the base was drawn for), since
+  // rasterising a few thousand translucent lines per frame is what
+  // costs, not computing them.
+  const base = document.createElement("canvas"), bc = base.getContext("2d");
+  const widths = new Map(), basePos = new Map();
+  const bv = { x: 0, y: 0, k: 0 };
+  let liteTimer = 0, X = new Float32Array(0), Y = new Float32Array(0);
+  const textW = (ctx, t) => { let v = widths.get(t); if (v === undefined) widths.set(t, v = Math.ceil(ctx.measureText(t).width) + 4); return v; };
+  function marker(ctx, i) {
+    const nd = g.nodes[i], r = GL.nodeRadius(nd, g.maxAct, view.k), x = Math.round(X[i] - r), y = Math.round(Y[i] - r), d = Math.round(2 * r);
+    const ink = cssVar("--ink");
+    if (nd.kind === "unknown") { ctx.strokeStyle = cssVar("--muted"); ctx.lineWidth = 1; ctx.fillStyle = ink; ctx.fillRect(x, y, d, d); ctx.strokeRect(x + 0.5, y + 0.5, d - 1, d - 1); }
+    else { ctx.fillStyle = ink; ctx.fillRect(x - 1, y - 1, d + 2, d + 2); ctx.fillStyle = graphNodeColor(nd); ctx.fillRect(x, y, d, d); }
+    // Bridges: a thin ring when one node depends on it, a heavy one for more.
+    if (nd.bridge > 1) { ctx.strokeStyle = cssVar("--red"); ctx.lineWidth = 2; ctx.strokeRect(x - 3, y - 3, d + 6, d + 6); }
+    else if (nd.bridge) { ctx.strokeStyle = cssVar("--red"); ctx.lineWidth = 1; ctx.strokeRect(x - 2.5, y - 2.5, d + 5, d + 5); }
+    // A pinned node has a dot in the middle.
+    if (pos.fixed && pos.fixed[i] === 2) { ctx.fillStyle = ink; ctx.fillRect(x + d / 2 - 1, y + d / 2 - 1, 2, 2); }
+    return { x, y, d };
+  }
+  function nameTag(ctx, l) {
+    ctx.fillStyle = cssVar("--ink"); ctx.fillRect(l.x, l.y, l.w, l.h);
+    const nd = g.nodes[l.owner];
+    ctx.fillStyle = nd.kind === "home" ? cssVar("--accent") : nd.bridge ? cssVar("--red") : cssVar("--text");
+    ctx.fillText(l.name, l.x + 2, l.y + 1);
+  }
+  // The name tag of node i for its marker m. A node with folded chat
+  // nodes carries their count. The tag gets its place in placeTags().
+  function tagFor(ctx, i, m, prio) {
+    const nd = g.nodes[i], name = graphName(nd) + (nd.folded ? " +" + nd.folded : "");
+    return { x: 0, y: 0, w: textW(ctx, name), h: 14, prio, owner: i, name, m };
+  }
+  // Where a tag can go: right of its marker, left, above, below, then
+  // the four corners, then the same a little further out.
+  function tagSpots(l) {
+    const m = l.m, cy = m.y + m.d / 2 - 7, cx = m.x + m.d / 2 - l.w / 2, r = m.x + m.d + 4, le = m.x - 4 - l.w, up = m.y - 17, dn = m.y + m.d + 3;
+    // First where the tag already is in the picture underneath, so the
+    // focus does not show a name twice (bright, and faded next to it).
+    const was = basePos.get(l.owner);
+    return (was ? [was] : []).concat([[r, cy], [le, cy], [cx, up], [cx, dn], [r, up], [r, dn], [le, up], [le, dn],
+      [r + 12, cy], [le - 12, cy], [cx, up - 12], [cx, dn + 12], [r, up - 12], [r, dn + 12], [le, up - 12], [le, dn + 12]])
+      .filter(([x, y]) => x >= 1 && y >= 1 && x + l.w <= w - 1 && y + l.h <= h - 1);
+  }
+  // Draws the tags in order of priority, each at the first spot where
+  // it overlaps no marker and no tag drawn before it; a tag without
+  // such a spot is skipped. A home node's tag (prio 1e6 and up) is
+  // always drawn. fixed: tags that are drawn already.
+  function placeTags(ctx, labels, obstacles, fixed) {
+    const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    // The buttons and the focus bar lie over the canvas: no name under them.
+    const kept = (fixed || []).concat(overlays()), n0 = kept.length;
+    for (const l of labels.slice().sort((p, q) => q.prio - p.prio)) {
+      const spots = tagSpots(l);
+      const free = (soft) => spots.find(([x, y]) => { const b = { x, y, w: l.w, h: l.h };
+        return !kept.some((k) => hit(k, b)) && !obstacles.some((ob) => ob.owner !== l.owner && !(soft && g.nodes[ob.owner].kind === "unknown") && hit(ob, b)); });
+      // A name that is always shown may cover the small marker of an unknown hop.
+      let at = free(false) || (l.prio >= 1e3 ? free(true) : null);
+      // A home node's name is always drawn: over markers if it has to be, never over another name.
+      if (!at && l.prio >= 1e6) at = spots.find(([x, y]) => !kept.some((k) => hit(k, { x, y, w: l.w, h: l.h }))) || spots[0] || [l.m.x + l.m.d + 4, l.m.y + l.m.d / 2 - 7];
+      if (!at) continue;
+      l.x = Math.round(at[0]); l.y = Math.round(at[1]); l.placed = true;
+      kept.push(l);
+    }
+    const drawn = kept.slice(n0);
+    for (let k = drawn.length - 1; k >= 0; k--) nameTag(ctx, drawn[k]);
+    // The count of folded chat nodes on the corner of a marker without a name.
+    const named = new Set(kept.map((l) => l.owner));
+    ctx.font = "9px " + MONO_FONT;
+    for (const ob of obstacles) {
+      const nd = g.nodes[ob.owner];
+      // A single one only when zoomed in: it is the common case and adds little.
+      if (!nd || !nd.folded || named.has(ob.owner) || (nd.folded < 2 && view.k < 1)) continue;
+      const t = "+" + nd.folded, tw = t.length * 6 + 3, box = { x: ob.x + ob.w - 3, y: ob.y - 6, w: tw, h: 10 };
+      if (kept.some((k) => hit(k, box))) continue;
+      ctx.fillStyle = cssVar("--ink"); ctx.fillRect(box.x, box.y, tw, 10);
+      ctx.fillStyle = cssVar("--muted"); ctx.fillText(t, ob.x + ob.w - 1, ob.y - 5);
+    }
+    ctx.font = "11px " + MONO_FONT;
+  }
+  // Canvas areas covered by controls, as boxes in canvas coordinates.
+  // Measured when the widget is sized and when the focus bar comes or
+  // goes, not per draw: reading a box can force a page layout.
+  let ovl = [];
+  const overlays = () => ovl;
+  function measureOverlays() {
+    const r0 = cv.getBoundingClientRect();
+    ovl = [ctl, fbar].filter((e) => !e.hidden).map((e) => { const r = e.getBoundingClientRect(); return { x: r.left - r0.left - 2, y: r.top - r0.top - 2, w: r.width + 4, h: r.height + 4, owner: -1 }; });
+  }
+  function stroke(ctx, l, width, lite) {
+    ctx.lineWidth = width; ctx.setLineDash(l.s.dash && !lite ? [5, 4] : []);
+    ctx.beginPath(); ctx.moveTo(X[l.a], Y[l.a]); ctx.lineTo(X[l.b], Y[l.b]); ctx.stroke();
+  }
+  function drawBase(lite) {
+    const n = g.nodes.length, ctx = bc, dpr = cv.width / w;
+    if (base.width !== cv.width || base.height !== cv.height) { base.width = cv.width; base.height = cv.height; }
+    if (X.length !== n) { X = new Float32Array(n); Y = new Float32Array(n); }
+    for (let i = 0; i < n; i++) { X[i] = sx(pos.x[i]); Y[i] = sy(pos.y[i]); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+    ctx.fillStyle = cssVar("--s1"); ctx.fillRect(0, 0, w, h);
+    ctx.font = "11px " + MONO_FONT; ctx.textBaseline = "top";
+    if (rings) {
+      ctx.strokeStyle = cssVar("--line"); ctx.lineWidth = 1;
+      for (const r of rings) { ctx.beginPath(); ctx.arc(sx(0), sy(0), r.r * view.k, 0, 2 * Math.PI); ctx.stroke(); }
+    }
+    for (const b of batches) {
+      ctx.strokeStyle = b.color; ctx.lineWidth = b.s.width; ctx.globalAlpha = b.s.alpha;
+      ctx.setLineDash(b.s.dash && !lite ? [5, 4] : []);
+      ctx.beginPath();
+      for (const l of b.links) {
+        const ax = X[l.a], ay = Y[l.a], bx = X[l.b], by = Y[l.b];
+        // Links that are wholly off one side of the canvas are skipped.
+        if ((ax < 0 && bx < 0) || (ay < 0 && by < 0) || (ax > w && bx > w) || (ay > h && by > h)) continue;
+        ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+    const labels = [], obstacles = [];
+    // Unknown hops first, home nodes last, so what matters is on top.
+    for (const pass of ["unknown", "node", "home"]) for (let i = 0; i < n; i++) {
+      const nd = g.nodes[i];
+      if (nd.kind !== pass || X[i] < -20 || Y[i] < -20 || X[i] > w + 20 || Y[i] > h + 20) continue;
+      const m = marker(ctx, i);
+      obstacles.push({ x: m.x - 2, y: m.y - 2, w: m.d + 4, h: m.d + 4, owner: i });
+      if (o.names.has(i)) labels.push(tagFor(ctx, i, m, o.names.get(i)));
+    }
+    const ringTags = [];
+    if (rings) for (const r of rings) {
+      // Ring names at the top of each ring, over links and markers.
+      const tw = textW(ctx, r.label) + 2, lx = Math.round(sx(0) - tw / 2), ly = Math.round(sy(-r.r)) - 7;
+      ctx.fillStyle = cssVar("--s1"); ctx.fillRect(lx, ly, tw, 14); ctx.fillStyle = cssVar("--muted"); ctx.fillText(r.label, lx + 3, ly + 1);
+      ringTags.push({ x: lx, y: ly, w: tw, h: 14, owner: -1 });
+    }
+    basePos.clear();
+    placeTags(ctx, labels, obstacles, ringTags);
+    for (const l of labels) if (l.placed) basePos.set(l.owner, [l.x, l.y]);
+    W.X = X; W.Y = Y; bv.x = view.x; bv.y = view.y; bv.k = view.k;
+  }
+  // moving: true when the positions changed and will change again
+  // (running layout, node drag), "view" for a pan or zoom step, "hover"
+  // when only the highlight changed.
+  function draw(moving) {
+    if (!g || !pos || !w) return;
+    const s = bv.k ? view.k / bv.k : 0;
+    if (moving === "view" && s > 0.4 && s < 2.5 && !running()) {
+      clearTimeout(liteTimer);
+      liteTimer = setTimeout(() => { if (root.isConnected) draw(); }, 140);
+      const dpr = cv.width / w;
+      c.save(); c.setTransform(1, 0, 0, 1, 0, 0);
+      c.fillStyle = cssVar("--s1"); c.fillRect(0, 0, cv.width, cv.height);
+      c.drawImage(base, ((bv.x - view.x) * view.k + w / 2 * (1 - s)) * dpr, ((bv.y - view.y) * view.k + h / 2 * (1 - s)) * dpr, cv.width * s, cv.height * s);
+      c.restore();
+      return;
+    }
+    if (moving !== "hover") {
+      drawBase(!!moving);
+      clearTimeout(liteTimer);
+      liteTimer = moving ? setTimeout(() => { if (root.isConnected && !running()) draw(); }, 140) : 0;
+    }
+    const near = focus < 0 && hover && hover.node >= 0 ? hover.node : -1;
+    c.save(); c.setTransform(1, 0, 0, 1, 0, 0);
+    if (focus >= 0 || near >= 0 || (hover && hover.link)) { c.fillStyle = cssVar("--s1"); c.fillRect(0, 0, cv.width, cv.height); c.globalAlpha = focus >= 0 ? 0.15 : near >= 0 ? 0.4 : 0.75; }
+    c.drawImage(base, 0, 0);
+    c.restore();
+    c.globalAlpha = 1;
+    c.font = "11px " + MONO_FONT; c.textBaseline = "top";
+    if (focus >= 0 && fs) {
+      // The node in focus, its neighbours and its paths to the homes
+      // at full strength over the faded picture; every one is named.
+      for (const l of fs.links) {
+        c.globalAlpha = o.unc === "thickness" || fs.path.has(l) ? 1 : Math.max(0.35, l.s.alpha);
+        c.strokeStyle = graphSnrColor(GL.snrStep(l.snr)); stroke(c, l, l.s.width + (fs.path.has(l) ? 1.5 : 0.5), !!moving && moving !== "hover");
+      }
+      c.globalAlpha = 1; c.setLineDash([]);
+      const labels = [], obstacles = [];
+      for (const i of fs.nodes) {
+        if (i === focus) continue;
+        const m = marker(c, i);
+        obstacles.push({ x: m.x - 2, y: m.y - 2, w: m.d + 4, h: m.d + 4, owner: i });
+        if (g.nodes[i].kind !== "unknown") labels.push(tagFor(c, i, m, g.nodes[i].kind === "home" ? 1e6 : g.nodes[i].act));
+      }
+      const m = marker(c, focus);
+      c.strokeStyle = cssVar("--text"); c.lineWidth = 1; c.strokeRect(m.x - 5.5, m.y - 5.5, m.d + 11, m.d + 11);
+      obstacles.push({ x: m.x - 6, y: m.y - 6, w: m.d + 12, h: m.d + 12, owner: focus });
+      // The focused node's own tag is never skipped (prio above a home's).
+      labels.push(tagFor(c, focus, { x: m.x - 5, y: m.y - 5, d: m.d + 10 }, 2e6));
+      placeTags(c, labels, obstacles);
+      if (hover && hover.node >= 0 && !fs.nodes.has(hover.node)) { const hm = marker(c, hover.node); placeTags(c, [tagFor(c, hover.node, hm, 1e6)], []); }
+      else if (hover && hover.link && !fs.links.has(hover.link)) { c.strokeStyle = cssVar("--text"); stroke(c, hover.link, Math.max(2, hover.link.s.width)); c.setLineDash([]); }
+    } else if (near >= 0) {
+      // The node under the pointer with its links (also the ones that
+      // are not drawn otherwise) and neighbours, at full strength.
+      for (const [, l] of g.adj[near]) { c.strokeStyle = graphSnrColor(GL.snrStep(l.snr)); stroke(c, l, l.s.width + 0.5); }
+      c.setLineDash([]);
+      for (const [j] of g.adj[near]) marker(c, j);
+      const m = marker(c, near);
+      placeTags(c, [tagFor(c, near, m, 1e6)], []);
+    } else if (hover && hover.link) {
+      const l = hover.link;
+      c.strokeStyle = cssVar("--text"); stroke(c, l, Math.max(2, l.s.width));
+      c.setLineDash([]); marker(c, l.a); marker(c, l.b);
+    }
+    note.textContent = sim && !sim.done ? "laying out..." : "";
+  }
+
+  // Puts node i in focus (-1: none). quiet: no redraw (the caller draws).
+  function setFocus(i, quiet) {
+    focus = i;
+    fs = i >= 0 ? GL.focusSet(g, i, o.dist) : null;
+    W.focusId = i >= 0 ? g.nodes[i].id : null;
+    fbar.hidden = detail.hidden = i < 0;
+    detail.replaceChildren(...(i >= 0 ? graphNodeTip(g, i, o.dist).slice(1).map((t) => el("div", {}, t)) : []));
+    if (i >= 0) { const nd = g.nodes[i]; fname.textContent = graphName(nd); fbar.children[1].hidden = nd.kind === "unknown" || !(nd.key || nd.kind === "node"); }
+    if (root.isConnected) measureOverlays();
+    if (!quiet) draw("hover");
+  }
+  function nodeAt(x, y, slack) {
+    let best = -1, bd = 1e9;
+    if (!W.X) return best;
+    for (let i = 0; i < g.nodes.length; i++) {
+      const r = GL.nodeRadius(g.nodes[i], g.maxAct, view.k) + slack, d = Math.max(Math.abs(W.X[i] - x), Math.abs(W.Y[i] - y));
+      if (d <= r && d - r <= bd) { bd = d - r; best = i; }
+    }
+    return best;
+  }
+  function linkAt(x, y) {
+    let best = null, bd = 5;
+    // Only links that are on screen: the drawn ones and those of the node in focus.
+    for (const l of fs ? vis.concat([...fs.links].filter((k) => !vis.includes(k))) : vis) {
+      const ax = W.X[l.a], ay = W.Y[l.a], dx = W.X[l.b] - ax, dy = W.Y[l.b] - ay, len = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len)), d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
+      if (d < bd) { bd = d; best = l; }
+    }
+    return best;
+  }
+  function local(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  function showTip(e, x, y, slack) {
+    if (!W.X) return -1;
+    const i = nodeAt(x, y, slack), l = i < 0 ? linkAt(x, y) : null;
+    const was = hover;
+    hover = i >= 0 || l ? { node: i, link: l } : null;
+    // HOVER.cv: dropCharts() hides the tooltip when this canvas leaves the page.
+    HOVER.cv = hover ? cv : null;
+    if (!hover) tipAt(0, 0, null);
+    else tipAt(e.clientX, e.clientY, (i >= 0 ? graphNodeTip(g, i, o.dist) : graphLinkTip(g, l))
+      .map((t, k) => [k ? "transparent" : i >= 0 ? graphNodeColor(g.nodes[i]) : graphSnrColor(GL.snrStep(l.snr)), t]));
+    if ((was && was.node) !== (hover && hover.node) || (was && was.link) !== (hover && hover.link)) draw("hover");
+    return i;
+  }
+  function open(i) {
+    const nd = g.nodes[i];
+    if (nd.kind === "unknown" || !(nd.key || nd.kind === "node")) return;
+    tipAt(0, 0, null);
+    W.focusId = null;
+    S.sel = { key: nd.key || nd.id }; markCurrent(); renderMain();
+  }
+
+  // Pointer input: a press on a node drags it (and pins it), elsewhere
+  // it pans; two pointers pinch. A press that moved less than 4 px is a
+  // click: on a node it puts that node in focus (its details
+  // show below the canvas), on empty space it leaves the focus. A double click, or a
+  // second tap on the node in focus, opens the node's page.
+  const ptrs = new Map();
+  let moved = 0, pinch = null, grab = -1;
+  cv.addEventListener("pointerdown", (e) => {
+    cv.setPointerCapture(e.pointerId); const p = local(e); ptrs.set(e.pointerId, p); moved = 0; CH.busy = true;
+    grab = ptrs.size === 1 ? nodeAt(p[0], p[1], e.pointerType === "touch" ? 10 : 4) : -1;
+    if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); }
+  });
+  cv.addEventListener("pointermove", (e) => {
+    const cur = local(e);
+    if (!ptrs.has(e.pointerId)) { cv.style.cursor = showTip(e, cur[0], cur[1], 4) >= 0 ? "pointer" : ""; return; }
+    const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, cur);
+    if (ptrs.size === 1) {
+      moved += Math.abs(cur[0] - prev[0]) + Math.abs(cur[1] - prev[1]);
+      if (moved <= 4) return;
+      tipAt(0, 0, null);
+      if (grab >= 0 && sim) {
+        sim.x[grab] = (cur[0] - w / 2) / view.k + view.x; sim.y[grab] = (cur[1] - h / 2) / view.k + view.y;
+        sim.vx[grab] = sim.vy[grab] = 0; sim.fixed[grab] = sim.fixed[grab] === 1 ? 1 : 2; view.touched = true; W.pinned = grab;
+        draw(true);
+      } else { view.x -= (cur[0] - prev[0]) / view.k; view.y -= (cur[1] - prev[1]) / view.k; view.touched = true; draw("view"); }
+    } else if (ptrs.size === 2 && pinch) {
+      const [a, b] = [...ptrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      moved = 99;
+      if (d > 0) { zoomAt(d / pinch, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); pinch = d; }
+    }
+  });
+  const up = (e) => {
+    const was = ptrs.has(e.pointerId); ptrs.delete(e.pointerId);
+    if (ptrs.size < 2) pinch = null;
+    if (!ptrs.size) CH.busy = false;
+    if (!was) return;
+    if (moved > 4 || e.type === "pointercancel") {
+      // A dragged node stays where it was dropped: stored as pinned.
+      if (grab >= 0 && sim && moved > 4) {
+        const st = storedMap(GRAPH_POS_KEY), nd = g.nodes[grab];
+        st[GL.posKey(nd.id)] = [Math.round(sim.x[grab] * 10) / 10, Math.round(sim.y[grab] * 10) / 10, 1];
+        storeMap(GRAPH_POS_KEY, st);
+      }
+      grab = -1; return;
+    }
+    const [x, y] = local(e), touch = e.pointerType === "touch";
+    const i = nodeAt(x, y, touch ? 10 : 4);
+    grab = -1;
+    if (touch) { hover = null; tipAt(0, 0, null); }
+    if (i < 0) { if (focus >= 0) setFocus(-1); return; }
+    if (touch && focus === i) { open(i); return; }
+    if (focus !== i) setFocus(i);
+  };
+  cv.addEventListener("dblclick", (e) => { const [x, y] = local(e), i = nodeAt(x, y, 4); if (i >= 0) open(i); });
+  cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+  // A finger lifting also "leaves"; the tooltip of a tap stays until the next tap.
+  cv.addEventListener("pointerleave", (e) => { if (hover && e.pointerType !== "touch") { hover = null; tipAt(0, 0, null); draw("hover"); } });
+  cv.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const [x, y] = local(e);
+    zoomAt(Math.pow(1.3, Math.max(-1, Math.min(1, -e.deltaY / (e.deltaMode ? 3 : 120)))), x, y);
+  }, { passive: false });
+  root.addEventListener("keydown", (e) => {
+    const pan = (dx, dy) => { view.x -= dx / view.k; view.y -= dy / view.k; view.touched = true; draw("view"); };
+    const k = { "+": () => zoomAt(1.4, w / 2, h / 2), "=": () => zoomAt(1.4, w / 2, h / 2), "-": () => zoomAt(1 / 1.4, w / 2, h / 2),
+      ArrowLeft: () => pan(60, 0), ArrowRight: () => pan(-60, 0), ArrowUp: () => pan(0, 60), ArrowDown: () => pan(0, -60),
+      f: () => { view.touched = false; fit(); } }[e.key];
     if (k && e.target === root) { e.preventDefault(); k(); }
   });
   new ResizeObserver(() => { if (root.isConnected) layout(); }).observe(root);
@@ -2933,6 +3541,8 @@ document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (e.altKey && /^[1-8]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "mesh", "nodes", "stats", "search", "settings", "cov"][+e.key - 1]); return; }
   if (typing) { if (e.key === "Escape") document.activeElement.blur(); return; }
+  // Escape leaves the focus of the network graph, wherever the keyboard focus is.
+  if (e.key === "Escape" && S.graphW && S.graphW.root.isConnected && S.graphW.focusId) { e.preventDefault(); S.graphW.setFocus(-1); return; }
   if (e.key === "/") { e.preventDefault(); setView("search"); setTimeout(() => $("q") && $("q").focus(), 0); }
   else if (e.key === "c") { const c = $("compose"); if (c) { e.preventDefault(); c.focus(); } }
   else if (e.key === "j" || e.key === "k") {

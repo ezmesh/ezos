@@ -1537,6 +1537,177 @@ class HubTest(unittest.TestCase):
         self.assertIn("ev_chan_recv", plan)
 
 
+class GraphTest(unittest.TestCase):
+    """Network graph (Nodes > Graph): links from ADVERT paths, with a hop
+    whose hash several repeaters share spread over all of them."""
+
+    NOW = 1800000000
+
+    @staticmethod
+    def key(prefix, fill="0"):
+        return prefix + fill * (64 - len(prefix))
+
+    def known(self, *nodes):
+        return [{"key": k, "name": name, "role": role, "lat": None, "lon": None, "last_seen": self.NOW - age}
+                for k, name, role, age in nodes]
+
+    def obs(self, key, path="", hops=0, observer="home-a", adv_ts=1, snr=None):
+        return {"key": key, "observer": observer, "adv_ts": adv_ts, "hops": hops, "path": path, "snr": snr,
+                "received": self.NOW - 10}
+
+    def graph(self, obs, known, homes=None):
+        g = homehub.build_graph(obs, known, homes or {"home-a": None}, self.NOW - 86400)
+        ids = [n["id"] for n in g["nodes"]]
+        links = {(ids[l["a"]], ids[l["b"]]): l for l in g["links"]}
+        return g, {n["id"]: n for n in g["nodes"]}, links
+
+    def test_path_hops(self):
+        self.assertEqual(homehub.path_hops("a1b2c3", 3), ["a1", "b2", "c3"])
+        self.assertEqual(homehub.path_hops("a1b2c3d4", 2), ["a1b2", "c3d4"])
+        self.assertEqual(homehub.path_hops("a1b2c3a1b2c3", 2), ["a1b2c3", "a1b2c3"])
+        self.assertIsNone(homehub.path_hops("a1b2c3", 2))        # does not divide
+        self.assertIsNone(homehub.path_hops("a1b2c3d4" * 2, 2))  # 4-byte hashes are reserved
+        self.assertIsNone(homehub.path_hops("", 2))
+        self.assertIsNone(homehub.path_hops("a1b", 1))
+
+    def test_certain_path_and_direct_snr(self):
+        O, R1, R2 = self.key("0f"), self.key("a1"), self.key("b2")
+        known = self.known((O, "origin", 1, 60), (R1, "r1", 2, 60), (R2, "r2", 3, 60))
+        g, nodes, links = self.graph([self.obs(O, "a1b2", 2, snr=4.0), self.obs(R2, snr=-6.0, adv_ts=5)], known)
+        home = "home:home-a"
+        self.assertEqual(set(links), {(O, R1), (R1, R2), (R2, home)})
+        for l in links.values():
+            self.assertEqual(l["weight"], l["packets"])
+        # Both the relayed ADVERT and r2's own one used the last hop; its SNR is their mean.
+        self.assertEqual(links[(R2, home)]["packets"], 2)
+        self.assertEqual(links[(R2, home)]["snr"], -1.0)
+        self.assertIsNone(links[(O, R1)]["snr"])
+        self.assertEqual(nodes[home]["kind"], "home")
+        self.assertEqual(nodes[home]["heard"], 2)
+        self.assertEqual(nodes[O]["adverts"], 1)
+        self.assertEqual(nodes[R1]["relayed"], 1)
+        self.assertEqual(g["meta"]["hops"], 2)
+        self.assertEqual(g["meta"]["ambiguous"], 0)
+
+    def test_ambiguous_hop_spreads_one_over_n(self):
+        O = self.key("0f")
+        cands = [self.key("a1", f) for f in "123"]
+        known = self.known((O, "origin", 1, 60), *[(k, "r%d" % i, 2, 60) for i, k in enumerate(cands)],
+                           (self.key("a1", "9"), "client", 1, 60))      # a client never relays
+        g, nodes, links = self.graph([self.obs(O, "a1", 1, adv_ts=t) for t in (1, 2)], known)
+        home = "home:home-a"
+        self.assertEqual(len(links), 6)
+        for k in cands:
+            for pair in ((O, k), (k, home)):
+                self.assertEqual(links[pair]["packets"], 2)
+                self.assertAlmostEqual(links[pair]["weight"], 2 / 3, places=2)
+            self.assertAlmostEqual(nodes[k]["relayed"], 2 / 3, places=1)
+        self.assertNotIn(self.key("a1", "9"), nodes)
+        self.assertEqual(g["meta"]["ambiguous"], 2)
+
+    def test_two_ambiguous_hops_multiply(self):
+        O = self.key("0f")
+        A = [self.key("a1", f) for f in "12"]
+        B = [self.key("b2", f) for f in "123"]
+        known = self.known((O, "origin", 1, 60), *[(k, "", 2, 60) for k in A + B])
+        g, nodes, links = self.graph([self.obs(O, "a1b2", 2)], known)
+        home = "home:home-a"
+        self.assertEqual(len(links), 2 + 6 + 3)
+        for a in A:
+            self.assertAlmostEqual(links[(O, a)]["weight"], 1 / 2, places=3)
+            for b in B:
+                self.assertAlmostEqual(links[(a, b)]["weight"], 1 / 6, places=3)
+        for b in B:
+            self.assertAlmostEqual(links[(b, home)]["weight"], 1 / 3, places=3)
+        # Every cut through the path carries the whole packet.
+        self.assertAlmostEqual(sum(links[(a, b)]["weight"] for a in A for b in B), 1, places=2)
+        self.assertEqual(g["meta"]["truncated"], 0)
+
+    def test_combination_cap(self):
+        O = self.key("0f")
+        A = [self.key("a1", "%x" % f) for f in range(1, 6)]     # 5 candidates
+        B = [self.key("b2", "%x" % f) for f in range(1, 6)]     # 5 candidates: 25 pairs
+        # Lower age = heard more recently = kept first.
+        known = self.known((O, "origin", 1, 60), *[(k, "", 2, 100 + i) for i, k in enumerate(A + B)])
+        g, nodes, links = self.graph([self.obs(O, "a1b2", 2)], known)
+        mid = [k for k in links if k[0] in A and k[1] in B]
+        self.assertEqual(len(mid), homehub.GRAPH_MAX_COMBOS)
+        self.assertEqual(g["meta"]["truncated"], 1)
+        for k in mid:       # the kept pairs keep their true share
+            self.assertAlmostEqual(links[k]["weight"], 1 / 25, places=3)
+        self.assertNotIn(A[4], [k[0] for k in mid])      # least recently heard left out
+        self.assertEqual(len([k for k in links if k[0] == O]), 5)   # 1 x 5 pairs fit
+
+    def test_unknown_hop_is_a_placeholder(self):
+        O, R = self.key("0f"), self.key("a1")
+        known = self.known((O, "origin", 1, 60), (R, "r", 2, 60))
+        g, nodes, links = self.graph([self.obs(O, "a1ee", 2)], known)
+        self.assertEqual(nodes["?ee"]["kind"], "unknown")
+        self.assertEqual(set(links), {(O, R), ("?ee", R), ("?ee", "home:home-a")})
+        self.assertEqual(links[("?ee", R)]["weight"], 1)
+        self.assertEqual(g["meta"]["unknown"], 1)
+
+    def test_recent_candidates_win_and_origin_is_excluded(self):
+        O, R_new, R_old = self.key("a1", "1"), self.key("a1", "2"), self.key("a1", "3")
+        known = self.known((O, "origin", 2, 60), (R_new, "new", 2, 60), (R_old, "old", 2, 40 * 86400))
+        g, nodes, links = self.graph([self.obs(O, "a1", 1)], known)
+        # The origin shares the hash but cannot be its own first hop; the
+        # repeater last heard before the window loses to the current one.
+        self.assertEqual(set(links), {(O, R_new), (R_new, "home:home-a")})
+        # With nothing heard in the window the old one is still a candidate.
+        g, nodes, links = self.graph([self.obs(O, "a1", 1)], self.known((O, "origin", 2, 60), (R_old, "old", 2, 40 * 86400)))
+        self.assertEqual(set(links), {(O, R_old), (R_old, "home:home-a")})
+
+    def test_packet_heard_by_two_homes_counts_once(self):
+        O, R = self.key("0f"), self.key("a1")
+        HB = self.key("cc")
+        known = self.known((O, "origin", 1, 60), (R, "r", 2, 60), (HB, "home-b", 2, 60))
+        homes = {"home-a": None, "home-b": HB}
+        g, nodes, links = self.graph([self.obs(O, "a1", 1), self.obs(O, "a1", 1, observer="home-b"),
+                                      self.obs(O, "a1cc", 2, adv_ts=2)], known, homes)
+        self.assertEqual(links[(O, R)]["packets"], 2)
+        self.assertEqual(links[(R, "home:home-a")]["packets"], 1)
+        # home-b's own key in a path is the home node, not a second node.
+        self.assertNotIn(HB, nodes)
+        self.assertEqual(links[(R, "home:home-b")]["packets"], 2)
+        self.assertEqual(links[("home:home-a", "home:home-b")]["packets"], 1)
+        self.assertEqual(nodes["home:home-b"]["key"], HB)
+        self.assertEqual(g["meta"]["packets"], 2)
+        self.assertEqual(g["meta"]["observations"], 3)
+
+    def test_api_graph(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ini = os.path.join(tmp.name, "hub.ini")
+        with open(ini, "w") as f:
+            f.write("[server]\nbind=127.0.0.1\nport=0\ndb=hub.db\nsecrets_dir=sec\n"
+                    "[node:home-a]\nlat=52.1234567\nlon=5.1234567\n[node:home-b]\n")
+        homehub.cmd_init(ini, type("A", (), {"rotate_ui": False})())
+        cfg = homehub.Config(ini)
+        st = homehub.Store(cfg.db)
+        now = int(time.time())
+        O, R = self.key("0f"), self.key("a1")
+        st.ingest("home-a", [node_event(R, name="rpt", role=2, path="", hops=0, adv_ts=now - 50, ts=now - 50, id="00000001"),
+                             node_event(O, name="cli", role=1, path="a1", hops=1, adv_ts=now - 40, ts=now - 40, id="00000002"),
+                             # A LAN copy says nothing about home-a's radio links.
+                             node_event(O, name="cli", role=1, path="a1", hops=1, adv_ts=now - 30, ts=now - 30, id="00000003",
+                                        via_lan=True)])
+        st.ingest("home-b", [node_event(O, name="cli", role=1, path="", hops=0, adv_ts=now - 30, ts=now - 30, id="00000003",
+                                        node="home-b")])
+        g = homehub.rollup(st, cfg, "/api/graph", {"days": ["7"]})
+        ids = [n["id"] for n in g["nodes"]]
+        pairs = {(ids[l["a"]], ids[l["b"]]): l["packets"] for l in g["links"]}
+        self.assertEqual(pairs, {(O, R): 1, (R, "home:home-a"): 2, (O, "home:home-b"): 1})
+        self.assertEqual(g["homes"], ["home-a", "home-b"])
+        # The position from homehub.ini stays on the hub.
+        self.assertNotIn("52.12", json.dumps(g))
+        only = homehub.rollup(st, cfg, "/api/graph", {"days": ["7"], "homes": ["home-b"]})
+        self.assertEqual([n["id"] for n in only["nodes"]], [O, "home:home-b"])
+        self.assertEqual(homehub.rollup(st, cfg, "/api/graph", {"days": ["9"]})["days"], 7)
+        self.assertIn("/api/graph?days=7", homehub.WARM_PATHS)
+        self.assertIn("/api/graph", homehub.CACHED_GETS)
+
+
 class FakeDiscord(BaseHTTPRequestHandler):
     """Stands in for a Discord webhook: records bodies, can answer 429."""
     posts = []

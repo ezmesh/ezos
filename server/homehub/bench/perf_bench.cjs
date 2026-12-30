@@ -5,8 +5,9 @@
 // heap, DOM size, and the cost of chart interaction (hover, wheel zoom,
 // drag pan, legend toggle, window switch, scrolling, the periodic
 // refresh), the Homes page taking a new status answer in place, the
-// windowed Nodes table and the hover read-out of the heatmaps and
-// sparklines. Also times the API endpoints: the warmed rollup paths as
+// windowed Nodes table, the hover read-out of the heatmaps and
+// sparklines, and the network graph (opening it, a first layout until it
+// settles, hover, zoom and pan on its canvas). Also times the API endpoints: the warmed rollup paths as
 // the first thing after login, then each endpoint cold and from the
 // server's response cache.
 //
@@ -60,16 +61,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 //   scroll_fps     least frames per second while scrolling a page whose charts are drawn
 //   chart_nodes    DOM elements in one chart
 //   view_nodes     DOM elements of a view, also after scrolling through it
+//   graph_open     the network graph (30 days) until painted, nothing in the client cache
+//   graph_settle   a first force layout of that graph, no stored positions, until it stops
+//   graph_slice    longest main thread task while that layout runs (it works in slices)
 //   api_cold       an API request the server's response cache has not seen
 //   api_warm       the first request for a rollup path the server keeps warm
 //   api_small      round trip minus handler time of a request with an answer under 4 kB
 const BUDGETS = {
   x1: { open_warm: 300, nodes_open: 150, refresh_same: 100, refresh_changed: 200, refresh_status: 30, hover_p95_frame: 25, zoom_p95_frame: 25,
     pan_p95_frame: 25, scroll_p95_frame: 25, scroll_cold_p95_frame: 30, legend: 50, zoom_reset: 50, window_switch: 900, first_chart: 150,
-    chart_nodes: 20, view_nodes: 2000, scroll_fps: 57 },
+    chart_nodes: 20, view_nodes: 2000, scroll_fps: 57, graph_open: 200, graph_settle: 3000, graph_slice: 50 },
   x4: { open_warm: 900, nodes_open: 150, refresh_same: 300, refresh_changed: 700, refresh_status: 100, hover_p95_frame: 40, zoom_p95_frame: 40,
     pan_p95_frame: 40, scroll_p95_frame: 40, scroll_cold_p95_frame: 60, legend: 120, zoom_reset: 120, window_switch: 1800, first_chart: 300,
-    scroll_fps: 45 },
+    scroll_fps: 45, graph_open: 300, graph_settle: 8000, graph_slice: 100 },
   api_cold: 1500, api_warm: 150, api_small: 30,
 };
 
@@ -86,12 +90,15 @@ const VIEWS = [
   { name: "nodes", view: "mesh", sel: { mesh: "all" }, pre: { days: 7 }, table: true },
   { name: "node-signal", view: "mesh", sel: "FIRST_NODE", pre: { days: 7, sigDays: 30 }, interact: true },
   { name: "coverage", view: "cov", sel: { cov: "*" }, pre: {} },
+  // prefs: Nodes > Graph settings (localStorage), the widest window.
+  { name: "graph", view: "mesh", sel: { mesh: "graph" }, pre: { days: 7 }, graph: true,
+    prefs: { layout: "force", days: 30, chat: true, unknown: true, links: 1, uncshow: true, unc: "opacity" } },
 ];
 
 // What the hub recomputes on its own (WARM_PATHS in homehub.py).
-const WARM = ["/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7"];
+const WARM = ["/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7", "/api/graph?days=7"];
 const API = ["/api/homes", "/api/homes/stats?days=1", "/api/homes/stats?days=3", "/api/homes/stats?days=7", "/api/homes/stats?days=30",
-  "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7", "/api/changes", "/api/coverage", "/api/coverage/points",
+  "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7", "/api/graph?days=7", "/api/graph?days=30", "/api/changes", "/api/coverage", "/api/coverage/points",
   "/api/nodes", "/static/app.js", "/static/app.css"];
 
 function pctl(a, p) { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; }
@@ -273,6 +280,29 @@ async function main() {
       const v = Object.assign({}, v0, { sel: v0.sel === "FIRST_NODE" ? (firstNode ? { key: firstNode } : { mesh: "all" }) : v0.sel });
       const res = (run[v.name] = {});
       await blank();
+      if (v.prefs) await page.evaluate((p) => { for (const [k, x] of Object.entries(p)) setGraphPref(k, x); }, v.prefs);
+      if (v.graph) {
+        // First ever layout: no stored positions, timed until it stops.
+        // Opening it later (res.open below) starts from the stored ones.
+        // The server may not have this window cached yet; that wait is
+        // the API section's to report, not the layout's.
+        await page.evaluate((d) => fetch("/api/graph?days=" + d).then((r) => r.text()), v.prefs.days);
+        await page.evaluate(() => { storeMap(GRAPH_POS_KEY, {}); if (S.graphW) S.graphW.reset(); });
+        res.settle = await measure(async () => {
+          const o = await open(v, true);
+          const run = await page.evaluate(async () => {
+            const t0 = performance.now();
+            while (S.graphW && !S.graphW.settled) await new Promise((r) => requestAnimationFrame(r));
+            await new Promise((r) => setTimeout(r, 120));   // lets the long task observer deliver
+            // Long tasks of the layout itself, after the view was opened.
+            const lt = window.__perf.lt.filter((e) => e[0] >= t0).map((e) => e[1]);
+            return { ms: Math.round(performance.now() - t0 - 120), slice: Math.round(Math.max(0, ...lt)) };
+          });
+          return { painted: o.painted, ms: Math.round(o.painted + run.ms), slice: run.slice, ticks: await page.evaluate(() => (S.graphW ? S.graphW.ticks : 0)) };
+        });
+        res.graph = await page.evaluate(() => { const g = S.graphW && S.graphW.graph; return g ? { nodes: g.nodes.length, links: g.links.length, bridges: g.nodes.filter((n) => n.bridge).length } : null; });
+        await blank();
+      }
       if (flag("--trace")) await browser.startTracing(page, { categories: ["devtools.timeline", "disabled-by-default-devtools.timeline"] });
       // Cold: nothing in the client's API cache. Warm: every call a 304.
       res.open = await measure(() => open(v, true));
@@ -307,6 +337,31 @@ async function main() {
         }));
         res.after_scroll = await dom();
         Object.assign(res.table, await page.evaluate(() => { const t = document.querySelector("#main table.vt"); return { built_end: t._vt.rows.size, last: Math.max(...t._vt.rows.keys()) + 1 }; }));
+      }
+      if (v.graph) {
+        const b = await page.evaluate(() => { const c = document.querySelector("#main .graphwrap canvas"); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; });
+        if (b) {
+          const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+          let said = null;
+          res.hover = await withFrames(async () => {
+            for (let i = 0; i <= 80; i++) {
+              await page.mouse.move(b.x + 40 + (b.w - 80) * i / 80, cy + Math.sin(i / 6) * b.h / 4); await sleep(8);
+              said = said || await page.evaluate(() => { const t = document.querySelector(".ctip"); return t && !t.hidden ? t.textContent.slice(0, 80) : null; });
+            }
+          });
+          res.tooltip = said;
+          await page.mouse.move(cx, cy);
+          res.zoom = await withFrames(async () => { for (let i = 0; i < 30; i++) { await page.mouse.wheel(0, i < 20 ? -100 : 60); await sleep(16); } });
+          // From a corner of the canvas, where no node is to be picked up.
+          await page.mouse.move(b.x + 6, b.y + b.h - 6);
+          res.pan = await withFrames(async () => {
+            await page.mouse.down();
+            for (let i = 1; i <= 40; i++) { await page.mouse.move(b.x + 6 + (i <= 20 ? i : 40 - i) * 8, b.y + b.h - 6 - (i <= 20 ? i : 40 - i) * 4); await sleep(16); }
+            await page.mouse.up();
+          });
+          await page.mouse.move(2, 2);
+          await page.evaluate(() => { S.graphW.view.touched = false; S.graphW.layout(); });
+        }
       }
       if (v.pix) {
         // Heatmap / sparkline read-out: sweep the pointer over the first few and note what the tooltip said.
@@ -474,6 +529,7 @@ function report(out) {
       if (r.after_scroll) console.log(`    after scroll: ${r.after_scroll.main_nodes} nodes, ${r.after_scroll.charts_drawn}/${r.after_scroll.charts} charts drawn, max ${r.after_scroll.chart_nodes_max} nodes in a chart`);
       if (r.tooltip !== undefined) console.log(`    tooltip: ${r.tooltip ? JSON.stringify(r.tooltip) : "(native title only)"}`);
       if (r.pix_tooltip !== undefined) console.log(`    heatmap / sparkline tooltip: ${r.pix_tooltip ? JSON.stringify(r.pix_tooltip) : "(none)"}`);
+      if (r.settle) console.log(`    graph: ${r.graph ? `${r.graph.nodes} nodes, ${r.graph.links} links, ${r.graph.bridges} bridges; ` : ""}first layout painted ${r.settle.painted} ms, settled ${r.settle.ms} ms (${r.settle.ticks} ticks), longest layout task ${r.settle.slice} ms`);
       if (r.table) console.log(`    table: ${r.table.rows} rows, ${r.table.built} built at the top, ${r.table.built_end} at the end (up to row ${r.table.last})`);
       if (r.refresh_status) console.log(`    status-only refresh: ${r.refresh_status.task} ms main thread, page ${r.refresh_status.rebuilt ? "REBUILT" : "kept"}, status rows ${r.refresh_status.updated ? "updated" : "NOT updated"}`);
     }
@@ -509,6 +565,12 @@ function check(out) {
       miss(rate, `${name} DOM nodes in one chart`, (r.after_scroll || r).chart_nodes_max, b.chart_nodes);
       miss(rate, `${name} DOM nodes`, Math.max(r.main_nodes, (r.after_scroll || r).main_nodes), b.view_nodes);
       if (name === "nodes") miss(rate, "nodes open (cold) painted", r.open.painted, b.nodes_open);
+      if (r.settle) {
+        miss(rate, "graph open (cold) painted", r.open.painted, b.graph_open);
+        miss(rate, "graph first layout painted", r.settle.painted, b.graph_open);
+        miss(rate, "graph first layout settled", r.settle.ms, b.graph_settle);
+        miss(rate, "graph longest task while laying out", r.settle.slice, b.graph_slice);
+      }
       for (const k of ["hover", "zoom", "pan", "scroll", "scroll_cold"]) if (r[k]) miss(rate, `${name} ${k} p95 frame`, r[k].p95_frame, b[k + "_p95_frame"]);
       if (r.scroll && b.scroll_fps && r.scroll.fps < b.scroll_fps) { bad = true; console.error(`BUDGET ${rate} ${name} scroll: ${r.scroll.fps} fps < ${b.scroll_fps}`); }
       if (r.svg) { bad = true; console.error(`BUDGET ${rate} ${name}: ${r.svg} chart(s) still drawn as SVG`); }
