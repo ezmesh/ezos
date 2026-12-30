@@ -1373,6 +1373,64 @@ class HubTest(unittest.TestCase):
         c.items["e"]["t"] -= 61
         self.assertIsNone(c.get("e", 1, 60))          # max age
 
+    def test_stale_entry_served_while_recomputing(self):
+        """An expired ttl entry is answered at once (X-Stale) and replaced
+        by one background recomputation; a UI action still drops it."""
+        self.login()
+        hub = type(self).hub
+        hub.rcache.clear()
+        path = "/api/stats?days=7"
+        code, b1, h1 = self.get_raw(path)
+        self.assertEqual(code, 200)
+        self.assertNotIn("X-Stale", h1)
+        self.assertIn("desc=miss", h1["Server-Timing"])
+        self.assertIn("desc=hit", self.get_raw(path)[2]["Server-Timing"])
+        e1 = hub.rcache.items[path]
+        e1["t"] -= 31                                  # past the 30 s ttl
+        e1["v"] = -1                                   # and written since
+        code, b2, h2 = self.get_raw(path)
+        self.assertEqual((code, b2, h2.get("X-Stale")), (200, b1, "1"))
+        self.assertIn("desc=stale", h2["Server-Timing"])
+        for _ in range(100):                           # the background thread stores a new entry
+            if hub.rcache.items.get(path) is not e1 and path not in hub.rcache.busy:
+                break
+            time.sleep(0.05)
+        self.assertIsNot(hub.rcache.items[path], e1)
+        code, _, h3 = self.get_raw(path)
+        self.assertNotIn("X-Stale", h3)
+        # Too old to serve: computed inline again.
+        hub.rcache.items[path]["t"] -= homehub.CACHE_STALE_MAX + 1
+        hub.rcache.items[path]["v"] = -1
+        self.assertIn("desc=miss", self.get_raw(path)[2]["Server-Timing"])
+        # Endpoints without a ttl are never served stale.
+        mp = "/api/messages?limit=5&channel=%23t"
+        self.get_raw(mp)
+        hub.rcache.items[mp]["v"] = -1
+        self.assertNotIn("X-Stale", self.get_raw(mp)[2])
+        hub.rcache.clear()                             # the ttl entry would outlive this test
+
+    def test_stale_cache_rules(self):
+        c = homehub.ResponseCache()
+        c.put("a", 1, b"x")
+        self.assertEqual(c.lookup("a", 1, 60, 30, 900)[1], True)
+        c.items["a"]["t"] -= 31
+        e, fresh = c.lookup("a", 2, 60, 30, 900)
+        self.assertEqual((e["body"], fresh), (b"x", False))
+        self.assertIsNone(c.get("a", 2, 60, 30))        # get() only returns fresh entries
+        self.assertTrue(c.claim("a"))
+        self.assertFalse(c.claim("a"))                  # one recomputation per key
+        c.release("a")
+        self.assertTrue(c.claim("a"))
+        # A body computed before clear() is not stored.
+        gen = c.gen
+        c.clear()
+        c.put("a", 3, b"old", gen)
+        self.assertNotIn("a", c.items)
+        c.put("a", 3, b"new", c.gen)
+        self.assertEqual(c.items["a"]["body"], b"new")
+        c.items["a"]["t"] -= 901
+        self.assertEqual(c.lookup("a", 9, 60, 30, 900), (None, False))
+
     def test_static_cached_and_compressed(self):
         code, body, h = self.req("GET", "/static/app.js", headers={"Accept-Encoding": "gzip"})
         self.assertEqual((code, h["Content-Encoding"], h["Cache-Control"]), (200, "gzip", "no-cache"))
@@ -1704,6 +1762,51 @@ class ThreeHomesTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
+
+    def test_unique_packets_hourly_memo(self):
+        """homes_combined keeps the unique-packet sums of closed hours
+        (traffic_unique); a part that arrives late for such an hour, and
+        pruning, drop what was kept."""
+        st = homehub.Store(os.path.join(self.tmp.name, "memo.db"))
+        now = int(time.time()) // 3600 * 3600 + 900
+        old = now - 5 * 3600                             # a closed hour
+        names = ["home-a", "home-c"]
+
+        def brute():
+            best, per = {}, {n: 0 for n in names}
+            for r in st.q("SELECT node, hour, kind, ptype, hash, n FROM traffic_hourly"):
+                if r["node"] in per and r["hour"] >= now - 86400:
+                    per[r["node"]] += r["n"]
+                    k = (r["hour"], r["kind"], r["ptype"], r["hash"])
+                    best[k] = max(best.get(k, 0), r["n"])
+            return sum(best.values()), per
+
+        def got():
+            u = homehub.homes_combined(st, self.cfg, 1, now=now, homes=names)["unique"]
+            return sum(u["total"]), {n: sum(v) for n, v in u["per_home"].items()}
+
+        st.ingest("home-a", [traffic_event(up=3600, ts=old, rows=[[0x12, 0xaa, 3], [0x40, 0xbb, 4]], boot=1, node="home-a")])
+        st.ingest("home-c", [traffic_event(up=3600, ts=old, rows=[[0x12, 0xaa, 5]], boot=1, node="home-c")])
+        st.ingest("home-b", [traffic_event(up=3600, ts=old, rows=[[0x12, 0xaa, 50]], boot=1, node="home-b")])   # not selected
+        st.ingest("home-a", [traffic_event(up=7200, ts=now, rows=[[0x12, 0xaa, 2]], boot=1, node="home-a")])     # current hour
+        self.assertEqual(got(), (5 + 4 + 2, {"home-a": 9, "home-c": 5}))
+        self.assertEqual(got(), brute())
+        memo = st.uniq_memo[tuple(names)]
+        hour = (old - 150) // 3600 * 3600
+        self.assertEqual(memo[hour], (9, {"home-a": 7, "home-c": 5}))
+        self.assertNotIn(now // 3600 * 3600, memo)       # the running hour is always read
+        # A late part for the closed hour and more traffic in the current one.
+        st.ingest("home-c", [traffic_event(up=3900, ts=old + 60, rows=[[0x12, 0xaa, 4], [0x25, 0x3c, 1]], boot=1, node="home-c")])
+        self.assertNotIn(hour, memo)
+        st.ingest("home-a", [traffic_event(up=7500, ts=now + 60, rows=[[0x12, 0xaa, 1]], boot=1, node="home-a")])
+        self.assertEqual(got(), brute())
+        self.assertEqual(got()[0], 9 + 1 + 4 + 3)
+        # Other selections have their own sums.
+        u = homehub.homes_combined(st, self.cfg, 1, now=now, homes=["home-b"])["unique"]
+        self.assertEqual(sum(u["total"]), 50)
+        st.prune(30, traffic_days=0)
+        self.assertEqual(st.uniq_memo, {})
+        self.assertEqual(got()[0], 0)
 
     def test_parse_homes(self):
         names = ["home-a", "home-b", "home-c"]

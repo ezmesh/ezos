@@ -94,16 +94,27 @@ button.link:hover { color: var(--accent); }
 .col { padding: 6px 8px; }
 .drow { display: flex; flex-direction: column; padding: 2px 0; border-bottom: 1px solid var(--line); }
 canvas.map { max-width: 100%; height: auto; align-self: flex-start; }
-/* Stats charts: SVG drawn at its own pixel width by app.js (redrawn on
-   resize), so it is never scaled; max-width only guards a frame between
-   a resize and the redraw. */
+/* Stats charts: a canvas drawn at its own pixel size by app.js (redrawn
+   on resize), so it is never scaled; max-width only guards a frame
+   between a resize and the redraw. The fixed height keeps the page
+   layout the same before a chart further down is painted. */
 .panel { display: flex; flex-direction: column; gap: 4px; }
 .section.sub { margin: 8px 4px 2px; font-size: 11.5px; color: var(--muted); }
 details.raw > summary { cursor: pointer; }
 details.raw[open] { display: flex; flex-direction: column; gap: 12px; }
 .stack { display: flex; flex-direction: column; gap: 8px; }
 svg.chart { max-width: 100%; height: auto; display: block; }
+canvas.chart { display: block; width: 100%; max-width: 100%; height: 200px; background: var(--s1); }
 .ctext { font-size: 11px; }
+/* Hover read-out of a chart: one fixed tooltip, and a guide line inside
+   the chart at the time it describes. Both are moved with transforms. */
+.ctip { position: fixed; left: 0; top: 0; z-index: 30; pointer-events: none; max-width: min(520px, calc(50vw - 20px)); will-change: transform; contain: content;
+  padding: 4px 8px; background: var(--s2); border: 1px solid var(--line); color: var(--text);
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.ctip .sw { display: inline-block; width: 8px; height: 8px; margin-right: 6px; }
+.cguide { position: absolute; left: 0; top: 0; width: 1px; background: var(--muted); opacity: 0.7; pointer-events: none;}
+.ctip[hidden], .cguide[hidden], .chartwrap .zreset[hidden] { display: none; }
+@media (max-width: 639px) { .ctip { max-width: calc(100vw - 8px); } }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .legend .sw { display: inline-block; width: 10px; height: 10px; margin-right: 5px; vertical-align: -1px; }
 /* Legend items toggle their series; hidden ones are dimmed and struck. */
