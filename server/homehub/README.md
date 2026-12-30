@@ -131,7 +131,9 @@ series; the choice is remembered per chart. Charts zoom and pan on the
 time axis inside the loaded window: wheel or pinch zooms, drag pans
 (a sideways drag on touch), double-click or "Reset zoom" resets, and on
 a focused chart + / - zoom, the arrow keys pan and 0 resets. All charts
-of the page share one window. Windows up to 3 days use the 5-minute entries, up to 30 days
+of the page share one window. Hovering a chart shows the value of every
+series at that time, and the note of a change marker under the pointer;
+on a touch screen a tap shows it for a few seconds. Windows up to 3 days use the 5-minute entries, up to 30 days
 hourly sums, longer ones daily sums.
 
 The Radio section also has charts of the signal each home node
@@ -669,9 +671,10 @@ by `/box.svg` as 9-slice images, no rounded corners or shadows), the 2 px
 accent focus ring and the pixel icons from `tools/icons/pixel_icons.json`
 (drawn at their native 16 px). Text uses the system UI font for prose
 and the system monospace font for numbers, ids, times and keys, like the
-device's word and mono fonts; no web font is downloaded. Charts are SVG
-drawn by `app.js` at their real pixel width (redrawn on resize), with
-crisp 1 px axes and smooth data lines. Each chart has a lin / log switch
+device's word and mono fonts; no web font is downloaded. Charts are
+drawn by `app.js` on a canvas at the screen's real pixel size (redrawn on
+resize), with axes, bars and bands snapped to device pixels and smooth
+data lines; a chart is only painted once it scrolls into view. Each chart has a lin / log switch
 above it (or press `l` on a focused chart); counts that span decades
 (packets, relays, duplicates, LAN traffic, nodes and messages per day)
 start on log, percentages, voltages and dBm on linear. The log axis is
@@ -680,10 +683,52 @@ chart, like hidden legend series; nothing
 is loaded from the internet. Keys: Alt+1 to Alt+8 switch views, `/` search, `j`/`k` move in
 the list, `c` compose, Enter send.
 
+## Performance
+
+The hub is meant to feel quick on a phone while running on a Raspberry
+Pi, so the slow paths are kept off the user's wait:
+
+- API answers carry an ETag and the UI's 15 s refresh asks with
+  `If-None-Match`. It first asks only whether the answers the open view
+  was built from changed; when none did, nothing is rebuilt.
+- The rollup endpoints (`/api/homes/stats`, `/api/stats`,
+  `/api/stats/traffic`, ...) are cached for 30 s. After that the hub
+  still answers from the old entry for up to 15 minutes, marks the
+  response `X-Stale: 1` and recomputes it on a background thread; the UI
+  asks again a few seconds later. Only the first request for a window
+  waits for the computation.
+- Unique-packet sums are kept per closed hour, so a request reads only
+  the hours it has not seen.
+- Every API response has a `Server-Timing` header with the handler time
+  and the cache state (`hit`, `stale`, `miss`), visible in the browser's
+  network panel.
+
+`bench/perf_bench.cjs` measures all of this against a running hub in
+headless Chromium: per view the time until it is painted, main thread
+time, long tasks, heap and DOM size, the cost of a refresh, frame times
+while hovering, zooming, panning and scrolling charts, and the API
+endpoints cold and cached. It runs once unthrottled and once with 4x CPU
+throttling (about a mid-range phone). It needs Playwright
+(`npm i playwright` in any directory, then point `NODE_PATH` at it):
+
+```sh
+NODE_PATH=/path/to/node_modules HUB_URL=http://hub.lan:8080 \
+HUB_PASSWORD="$(sudo cat /var/lib/homehub/secrets/ui_password)" \
+node server/homehub/bench/perf_bench.cjs --check --out bench.json
+```
+
+`--check` compares the result with the budgets at the top of the script
+and exits 1 when one is exceeded. `--profile homes-3d` adds the hottest
+functions, `--trace` paint and raster time, `--only homes-3d,nodes`
+limits the views. The numbers depend on the hub's data and hardware;
+compare runs against the same hub.
+
 ## Tests
 
 ```sh
 python3 tools/tests/homehub_server.py
+node tools/tests/homehub_chart.cjs
+node tools/tests/homehub_map.cjs
 ```
 
-`tools/tests/run_all.sh` runs it with the other host tests.
+`tools/tests/run_all.sh` runs them with the other host tests.

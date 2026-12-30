@@ -94,17 +94,26 @@ function applyHomes(list) {
 const API_CACHE = new Map();
 const API_CACHE_MAX = 40;
 S.apiChanges = 0;
+// probe: only ask whether the answer changed. Resolves to false after a
+// 304; after a 200 the new body is kept and handed to the next api()
+// call for the path without another request, and it resolves to true.
+// S.deps collects the GET paths a view is built from (see refreshDue).
 async function api(path, opts) {
   const o = Object.assign({ headers: {} }, opts || {});
-  if (o.method !== "POST" && S.homes && path.startsWith("/api/"))
+  if (o.method !== "POST" && S.homes && path.startsWith("/api/") && !o.probe)
     path += (path.includes("?") ? "&" : "?") + "homes=" + encodeURIComponent(S.homes.join(","));
   if (o.method === "POST") { o.headers["X-CSRF"] = S.csrf; o.headers["Content-Type"] = "application/json"; }
   const get = o.method !== "POST" && path.startsWith("/api/");
   const old = get ? API_CACHE.get(path) : null;
+  if (get && S.deps) S.deps.add(path);
+  if (old && !o.probe && Date.now() - old.fresh < 10000) { old.fresh = 0; return JSON.parse(old.text); }
   if (old) o.headers["If-None-Match"] = old.etag;
+  const probe = o.probe; delete o.probe;
   const r = await fetch(path, o);
   if (r.status === 401 && path.startsWith("/api/")) { location.href = "/login"; throw new Error("login"); }
-  if (r.status === 304 && old) return JSON.parse(old.text);   // a fresh copy: callers sort and reverse in place
+  // The server answered from an expired cache entry and is recomputing it.
+  if (r.headers.get("X-Stale")) staleSoon();
+  if (r.status === 304 && old) return probe ? false : JSON.parse(old.text);   // a fresh copy: callers sort and reverse in place
   const text = await r.text();
   let j;
   try { j = JSON.parse(text); } catch (e) { j = {}; }
@@ -113,10 +122,25 @@ async function api(path, opts) {
   const etag = r.headers.get("ETag");
   if (get && etag) {
     API_CACHE.delete(path);
-    API_CACHE.set(path, { etag, text });
+    API_CACHE.set(path, { etag, text, fresh: probe ? Date.now() : 0 });
     if (API_CACHE.size > API_CACHE_MAX) API_CACHE.delete(API_CACHE.keys().next().value);
   }
-  return j;
+  return probe ? true : j;
+}
+
+// A periodic refresh first asks the server whether any of the API
+// answers the element was built from (live._deps) changed, with
+// conditional requests that mostly come back as bodiless 304s. False
+// when none did and the last redraw is under a minute old: the view is
+// then left alone instead of being rebuilt and thrown away.
+async function refreshDue(live) {
+  if (!live._deps || Date.now() - (live._drawn || 0) >= REDRAW_MAX_AGE) return true;
+  // Built from data the list fetched (the Nodes table): once a minute is enough.
+  if (!live._deps.size) return false;
+  try {
+    const changed = await Promise.all([...live._deps].map((p) => api(p, { probe: true })));
+    return changed.some(Boolean);
+  } catch (e) { return true; }
 }
 
 function when(t) {
@@ -240,6 +264,7 @@ function drawVisibleCharts(root) {
 // Stops watching the charts under root, which is leaving the page (the
 // observers would otherwise keep every replaced chart alive).
 function dropCharts(root) {
+  if (HOVER.wrap && root.contains(HOVER.wrap)) hoverOff();
   for (const w of root.querySelectorAll(".chartwrap")) {
     if (chartRO) chartRO.unobserve(w);
     if (chartIO) chartIO.unobserve(w);
@@ -254,9 +279,12 @@ function unchanged(live, mark) { return S.apiChanges === mark && Date.now() - (l
 
 async function renderList(refresh) {
   const live = $("list"), list = document.createElement("div"), mark = S.apiChanges;
+  if (refresh === true && !(await refreshDue(live))) return;
+  const deps = (S.deps = new Set());
   let ok = false;
   try { await buildList(list); ok = true; } finally {
-    if (!(refresh === true && ok && unchanged(live, mark))) swapIn(live, list); else dropCharts(list);
+    if (S.deps === deps) S.deps = null;
+    if (!(refresh === true && ok && unchanged(live, mark))) { swapIn(live, list); live._deps = ok ? deps : null; } else dropCharts(list);
   }
 }
 
@@ -407,10 +435,15 @@ function wrapTables(root) {
 async function renderMain(refresh) {
   const live = $("main"), main = document.createElement("div"), mark = S.apiChanges;
   // A view change starts at the top; a periodic refresh keeps the scroll.
-  if (S._mainView !== S.view + JSON.stringify(S.sel || null)) { dropCharts(live); live.replaceChildren(); S._mainView = S.view + JSON.stringify(S.sel || null); refresh = false; }
+  if (S._mainView !== S.view + JSON.stringify(S.sel || null)) { dropCharts(live); live.replaceChildren(); live._deps = null; S._mainView = S.view + JSON.stringify(S.sel || null); refresh = false; }
+  const view = S._mainView;
+  if (refresh === true && !(await refreshDue(live))) return;
+  if (S._mainView !== view) return;   // the user moved on while the server was asked
+  const deps = (S.deps = new Set());
   let ok = false;
   try { await buildMain(main); ok = true; } finally {
-    if (!(refresh === true && ok && unchanged(live, mark))) { wrapTables(main); swapIn(live, main); } else dropCharts(main);
+    if (S.deps === deps) S.deps = null;
+    if (!(refresh === true && ok && unchanged(live, mark))) { wrapTables(main); swapIn(live, main); live._deps = ok ? deps : null; } else dropCharts(main);
   }
 }
 
@@ -1349,6 +1382,7 @@ function mapWidget() {
 // stack, and data lines are smooth vector strokes.
 
 const NS = "http://www.w3.org/2000/svg";
+const CL = ChartLogic;
 // Same stack as --mono in app.css, for canvas text.
 const MONO_FONT = 'ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace';
 // app.css sets the colours once on :root and nothing changes them, so
@@ -1363,15 +1397,6 @@ function svg(tag, attrs, ...kids) {
   return e;
 }
 const tip = (t) => svg("title", {}, t);
-// Tooltip made on first hover: fn() returns the text. Long chart windows
-// have thousands of bars and hover targets, and a <title> plus its text
-// node for each of them made every chart redraw (zoom, pan, refresh)
-// several times slower.
-function lazyTip(e, fn) { e._tip = fn; return e; }
-document.addEventListener("pointerover", (e) => {
-  const t = e.target;
-  if (t && t._tip && !t.firstChild) t.append(tip(t._tip()));
-}, true);
 // Short number: 12.3, 4012, 15.2k. Four-digit values stay whole, so
 // close ticks such as 3950 and 4000 (battery mV) don't both read "4.0k".
 const fmtN = (v) => (v === null || v === undefined ? "-" : Math.abs(v) >= 10000 ? (v / 1000).toFixed(Math.abs(v) >= 100000 ? 0 : 1) + "k"
@@ -1395,15 +1420,6 @@ function chartW(wrap) {
 }
 const clampW = (w) => Math.max(240, Math.min(960, Math.floor(w)));
 
-// "Nice" linear ticks: about n steps of 1, 2 or 5 x 10^k covering [a, b].
-function niceTicks(a, b, n) {
-  const raw = (b - a) / Math.max(1, n), mag = Math.pow(10, Math.floor(Math.log10(raw || 1)));
-  const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw) || raw;
-  const out = [];
-  for (let v = Math.ceil(a / step - 1e-9) * step; v <= b + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
-  return out;
-}
-
 // Received-signal section of the Homes tab (homes_signal and
 // signal_model in homehub.py). Main charts: reception vs normal per home
 // (node-relative index, smoothed line, faint raw bucket points, 90 %
@@ -1425,9 +1441,9 @@ function signalPanels(sg, names, days, marks) {
   // Reception vs normal.
   const vsNormal = (k) => names.flatMap((n) => {
     const m = md.per_home[n][k], col = homeColor(n), faint = mix(col, cssVar("--s1"), 0.55);
-    const tips = m.est.map((v, i) => v === null ? null : `${n} ${xf(sg.x[i])}: ${sgn(v)} vs normal` +
+    const tips = (i) => { const v = m.est[i]; return v === null ? null : `${n} ${xf(sg.x[i])}: ${sgn(v)} vs normal` +
       (m.lo[i] !== null ? ` (90 % ${sgn(m.lo[i])}..${sgn(m.hi[i])})` : " (no band, too few nodes)") +
-      `, ${m.n[i]} node${m.n[i] === 1 ? "" : "s"}; smoothed ${sgn(m.smooth[i])}`);
+      `, ${m.n[i]} node${m.n[i] === 1 ? "" : "s"}; smoothed ${sgn(m.smooth[i])}`; };
     return [
       { name: `${n} 90 % band`, legend: n, color: mix(col, cssVar("--s1"), 0.75), kind: "band", tips,
         pts: sg.x.map((x, i) => [x, m.lo[i], m.hi[i]]) },
@@ -1457,8 +1473,8 @@ function signalPanels(sg, names, days, marks) {
     const ca = homeColor(p.a);
     const ser = (k) => {
       const m = p[k];
-      const tips = m.med.map((v, i) => v === null ? null : `${xf(sg.x[i])}: ${p.a} ${sgn(v)} vs ${p.b}` +
-        (m.lo[i] !== null ? ` (90 % ${sgn(m.lo[i])}..${sgn(m.hi[i])})` : "") + `, ${m.n[i]} packet${m.n[i] === 1 ? "" : "s"}`);
+      const tips = (i) => { const v = m.med[i]; return v === null ? null : `${xf(sg.x[i])}: ${p.a} ${sgn(v)} vs ${p.b}` +
+        (m.lo[i] !== null ? ` (90 % ${sgn(m.lo[i])}..${sgn(m.hi[i])})` : "") + `, ${m.n[i]} packet${m.n[i] === 1 ? "" : "s"}`; };
       return [{ name: "90 % band", legend: `${p.a} - ${p.b}`, color: mix(ca, cssVar("--s1"), 0.75), kind: "band", tips, pts: sg.x.map((x, i) => [x, m.lo[i], m.hi[i]]) },
         { name: `${p.a} - ${p.b}`, color: ca, kind: "line", tips, weak: m.n.map((c) => c > 0 && c < P.pair_min_n), pts: sg.x.map((x, i) => [x, m.med[i]]) }];
     };
@@ -1479,7 +1495,7 @@ function signalPanels(sg, names, days, marks) {
   const ser = (k) => names.flatMap((n) => {
     const b = sg.per_home[n][k], col = homeColor(n);
     const f = (v) => fmtN(v) + unit[k];
-    const tips = b.map((v, i) => v && `${n} ${xf(sg.x[i])}: median ${f(v.med)}, p10-p90 ${f(v.p10)}..${f(v.p90)}, ${v.n} sample${v.n === 1 ? "" : "s"}`);
+    const tips = (i) => { const v = b[i]; return v && `${n} ${xf(sg.x[i])}: median ${f(v.med)}, p10-p90 ${f(v.p10)}..${f(v.p90)}, ${v.n} sample${v.n === 1 ? "" : "s"}`; };
     const ok = (v) => v && v.n >= sg.min_n;
     return [
       { name: `${n} p10-p90`, legend: n, color: mix(col, cssVar("--s1"), 0.7), kind: "band", tips,
@@ -1500,178 +1516,286 @@ function signalPanels(sg, names, days, marks) {
   return out;
 }
 
-// Log scale for counts: t(v) = log10(1 + v), so 0 stays on the axis
-// (as the bottom "0" tick) and values >= 10 read like a plain log axis.
-const LOG = { t: (v) => Math.log10(1 + Math.max(0, v)), inv: (t) => Math.pow(10, t) - 1 };
-// Decade ticks 0, 1, 10, 100, ... up to vmax; with fewer than three
-// decades also 2 and 5 times each decade, so short ranges get labels.
-function logTicks(vmax) {
-  const out = [0];
-  const few = vmax < 100;
-  for (let d = 1; d <= vmax * 1.0001; d *= 10) {
-    out.push(d);
-    if (few) for (const m of [2, 5]) if (d * m <= vmax * 1.0001) out.push(d * m);
-  }
-  return out.sort((a, b) => a - b);
-}
-
 // opts: { series: [{ name, color, kind: "line"|"bar"|"band"|"dash"|"dots", pts: [[x, y]] | [[x, lo, hi]],
-//     tips: [text per point] (optional hover text), weak: [bool per point] (line: drawn dotted) }],
-//   x0, x1, xfmt, yfmt, ymin, ymax, hlines: [{ y, label, color }],
-//   vlines: [{ x, label, color }], h, stacked, log, W }
-function chartSvg(opts) {
-  const W = opts.W || chartW(), H = opts.h || 200, L = 52, R = 10, T = 10, B = 22;
-  const log = !!opts.log;
-  const tf = log ? LOG.t : (v) => v;
-  const all = [];
+//     tips: (i) => text (optional hover text of point i), weak: [bool per point] (line: drawn dotted) }],
+//   x0, x1, step, xfmt, yfmt, ymin, ymax, hlines: [{ y, label, color }],
+//   vlines: [{ x, label, color }], h, stacked, log, W, yx: [x0, x1] }
+// Draws the chart on the canvas cv at W x h CSS pixels and returns its
+// geometry (scales, the drawn series, marker positions) for zoom, pan
+// and hover.
+//
+// A canvas, not SVG: a 3-day window is 864 buckets per series, and as
+// SVG the packets-per-type chart alone had about 4000 elements and the
+// Homes page 12000, which made every redraw, scroll and refresh slow. The backing
+// store is sized for the device pixel ratio and every axis line, bar
+// and band is snapped to device pixels, so edges stay crisp; only the
+// data lines are antialiased.
+const CHART_H = 200;
+function chartPaint(cv, opts) {
+  const W = opts.W, H = opts.h || CHART_H, L = 52, R = 10, T = 10, B = 22;
+  const log = !!opts.log, tf = log ? CL.LOG.t : (v) => v;
   // Only points inside the shown window (opts.yx) set the y range.
-  const inX = (x) => !opts.yx || (x >= opts.yx[0] && x <= opts.yx[1]);
-  for (const s of opts.series) for (const p of s.pts) if (inX(p[0])) for (const v of p.slice(1)) if (v !== null && v !== undefined) all.push(v);
-  for (const h of opts.hlines || []) all.push(h.y);
-  let ymin = opts.ymin ?? Math.min(...all), ymax = opts.ymax ?? Math.max(...all);
-  if (!all.length) { ymin = opts.ymin ?? 0; ymax = opts.ymax ?? 1; }
-  if (opts.stacked) {
-    const sums = {};
-    for (const s of opts.series) for (const [x, y] of s.pts) if (inX(x)) sums[x] = (sums[x] || 0) + (y || 0);
-    ymax = Math.max(ymax, ...Object.values(sums), 1);
+  const yx0 = opts.yx ? opts.yx[0] : -Infinity, yx1 = opts.yx ? opts.yx[1] : Infinity;
+  const sums = opts.stacked ? new Map() : null;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of opts.series) {
+    if (s._sorted === undefined) s._sorted = CL.sorted(s.pts);
+    for (const p of s.pts) {
+      if (p[0] < yx0 || p[0] > yx1) continue;
+      for (let k = 1; k < p.length; k++) { const v = p[k]; if (v !== null && v !== undefined) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+      if (sums) sums.set(p[0], (sums.get(p[0]) || 0) + (p[1] || 0));
+    }
   }
+  for (const h of opts.hlines || []) { if (h.y < lo) lo = h.y; if (h.y > hi) hi = h.y; }
+  let ymin = opts.ymin ?? lo, ymax = opts.ymax ?? hi;
+  if (lo === Infinity) { ymin = opts.ymin ?? 0; ymax = opts.ymax ?? 1; }
+  if (sums) { ymax = Math.max(ymax, 1); for (const v of sums.values()) if (v > ymax) ymax = v; }
   let ticks;
   if (log) {
     ymin = 0; ymax = Math.max(1, ymax);
-    ticks = logTicks(ymax);
+    ticks = CL.logTicks(ymax);
   } else {
     if (ymax === ymin) { ymax += 1; ymin -= opts.ymin === 0 ? 0 : 1; }
     const pad = (ymax - ymin) * 0.06;
     if (opts.ymin === undefined) ymin -= pad;
     if (opts.ymax === undefined) ymax += pad;
-    ticks = niceTicks(ymin, ymax, Math.max(2, Math.floor((H - T - B) / 40)));
+    ticks = CL.niceTicks(ymin, ymax, Math.max(2, Math.floor((H - T - B) / 40)));
   }
   const t0 = tf(ymin), t1 = log ? tf(ymax) * 1.04 : tf(ymax);
-  const xs = opts.series.flatMap((s) => s.pts.map((p) => p[0]));
-  const x0 = opts.x0 ?? Math.min(...xs), x1 = opts.x1 ?? Math.max(...xs, x0 + 1);
+  const x0 = opts.x0, x1 = opts.x1;
   const PW = W - L - R, PH = H - T - B;
   const X = (x) => L + (x - x0) / (x1 - x0 || 1) * PW;
   const Y = (y) => T + (t1 - tf(y)) / (t1 - t0 || 1) * PH;
-  const px = (v) => Math.round(v) + 0.5;   // centre of a pixel, for 1 px crisp strokes
-  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "chart", role: "img",
-    "aria-label": (opts.label || "chart") + (log ? " (log scale)" : "") });
+
+  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  const cw = Math.round(W * dpr), chh = Math.round(H * dpr);
+  if (cv.width !== cw || cv.height !== chh) { cv.width = cw; cv.height = chh; }
+  cv.style.width = W + "px"; cv.style.height = H + "px";
+  cv.setAttribute("aria-label", (opts.label || "chart") + (log ? " (log scale)" : ""));
+  const c = cv.getContext("2d", { alpha: false });
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // sn: a coordinate moved onto the device pixel grid. hair: one CSS
+  // pixel as a whole number of device pixels.
+  const sn = (v) => Math.round(v * dpr) / dpr, hair = Math.max(1, Math.round(dpr)) / dpr;
+  const rect = (x, y, w, h) => { const xa = sn(x), ya = sn(y); c.fillRect(xa, ya, Math.max(hair, sn(x + w) - xa), Math.max(hair, sn(y + h) - ya)); };
+  const hline = (xa, xb, y, dash) => { const yy = sn(Math.round(y)); if (!dash) return c.fillRect(xa, yy, xb - xa, hair); for (let x = xa; x < xb; x += 8) c.fillRect(x, yy, Math.min(4, xb - x), hair); };
+  const vline = (x, ya, yb, dash) => { const xx = sn(Math.round(x)); if (!dash) return c.fillRect(xx, ya, hair, yb - ya); for (let y = ya; y < yb; y += 8) c.fillRect(xx, y, hair, Math.min(4, yb - y)); };
   const muted = cssVar("--muted"), line = cssVar("--line");
-  const axes = svg("g", { "shape-rendering": "crispEdges" });
-  root.append(svg("rect", { x: 0, y: 0, width: W, height: H, fill: cssVar("--s1") }), axes);
+  c.fillStyle = cssVar("--s1"); c.fillRect(0, 0, W, H);
+  c.font = `11px ${MONO_FONT}`; c.textBaseline = "alphabetic";
+  const texts = [];   // [text, x, y, align, color], drawn last
   const yf = opts.yfmt || fmtN;
   let lastTick = Infinity;
+  c.fillStyle = line;
   for (const v of ticks) {
-    const y = px(Y(v));
+    const y = Math.round(Y(v));
     if (y < T - 1 || y > H - B + 1) continue;
     // Skip a tick crowding the one below it (log1p squeezes 0, 1 and 2).
     if (lastTick - y < 14) continue;
     lastTick = y;
-    axes.append(svg("path", { d: `M${L} ${y}H${W - R}`, stroke: line, "stroke-width": 1, fill: "none" }));
-    root.append(svg("text", { x: L - 6, y: y + 4, "text-anchor": "end", class: "ctext", fill: muted }, yf(v)));
+    hline(L, W - R, y);
+    texts.push([yf(v), L - 6, y + 4.5, "right", muted]);
   }
   // Time ticks: one label per ~120 px, first and last pinned to the edges.
   const xf = opts.xfmt || hhmm, nx = Math.max(2, Math.floor(PW / 120));
   for (let i = 0; i <= nx; i++) {
-    const x = x0 + (x1 - x0) * i / nx, sx = px(X(x));
-    axes.append(svg("path", { d: `M${sx} ${H - B}v4`, stroke: line, "stroke-width": 1 }));
-    root.append(svg("text", { x: sx, y: H - 5, "text-anchor": i === 0 ? "start" : i === nx ? "end" : "middle", class: "ctext", fill: muted }, xf(x)));
+    const x = x0 + (x1 - x0) * i / nx;
+    vline(X(x), H - B, H - B + 4);
+    texts.push([xf(x), Math.round(X(x)), H - 5, i === 0 ? "left" : i === nx ? "right" : "center", muted]);
   }
-  axes.append(svg("path", { d: `M${L} ${px(H - B)}H${W - R}`, stroke: muted, "stroke-width": 1, "stroke-opacity": 0.6 }));
-  // Series are clipped to the plot area, so a zoomed window can draw
-  // every point and let the edges cut them.
-  const clip = `cc${++chartSvg.n}`;
-  root.append(svg("clipPath", { id: clip }, svg("rect", { x: L, y: 0, width: PW, height: H - B })));
-  const plot = svg("g", { "clip-path": `url(#${clip})` });
-  root.append(plot);
-  if (!opts.series.length) root.append(svg("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "ctext", fill: muted }, "All series hidden"));
-  const step = opts.step || (xs.length > 1 ? (x1 - x0) / Math.max(1, new Set(xs).size - 1) : 1);
-  const bw = Math.max(1, Math.floor(PW * step / (x1 - x0 || 1)) - (PW * step / (x1 - x0 || 1) > 3 ? 1 : 0));
-  const base = {};
-  const bars = svg("g", { "shape-rendering": "crispEdges" });
-  plot.append(bars);
-  for (const s of opts.lite ? [] : opts.series) {
-    if (s.kind === "bar") {
-      for (const [x, y] of s.pts) {
-        if (!y) continue;
-        const b0 = opts.stacked ? (base[x] || 0) : Math.max(0, ymin);
-        const top = b0 + y;
-        if (opts.stacked) base[x] = top;
-        const yt = Math.round(Y(top)), yb = Math.round(Y(b0));
-        bars.append(lazyTip(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, yb - yt), fill: s.color }),
-          () => `${s.name} ${xf(x)}: ${fmtN(y)}`));
+  c.fillStyle = muted; c.globalAlpha = 0.6; hline(L, W - R, H - B); c.globalAlpha = 1;
+  for (const h of opts.hlines || []) {
+    const y = Math.round(Y(h.y));
+    c.fillStyle = h.color; hline(L, W - R, y, true);
+    texts.push([h.label, W - R - 2, y - 4, "right", h.color]);
+  }
+  // Dashed vertical markers (recorded changes); outside the x range = skipped.
+  const vl = [];
+  for (const v of opts.vlines || []) {
+    if (v.x < x0 || v.x > x1) continue;
+    c.fillStyle = v.color; vline(X(v.x), T, H - B, true);
+    vl.push({ px: Math.round(X(v.x)), label: v.label, color: v.color });
+  }
+
+  // Series are clipped to the plot area; only the points the window can
+  // show are visited (binary search on the time-ordered points).
+  const step = opts.step || 1, perStep = PW * step / (x1 - x0 || 1);
+  const bw = Math.max(1, Math.floor(perStep) - (perStep > 3 ? 1 : 0));
+  const range = (s) => (s._sorted ? CL.visibleRange(s.pts, x0 - step, x1 + step) : [0, s.pts.length]);
+  const gap = step * 3.5;
+  c.save();
+  c.beginPath(); c.rect(L, 0, PW, H - B); c.clip();
+  const series = opts.lite ? [] : opts.series;
+  // Bars and bands first, lines and points over them. Buckets narrower
+  // than a pixel overdraw each other, which leaves the tallest bar and
+  // the widest band of each pixel column.
+  const base = new Map();
+  for (const s of series) {
+    if (s.kind !== "bar" && s.kind !== "band") continue;
+    const [i0, i1] = range(s);
+    c.fillStyle = s.color;
+    for (let i = i0; i < i1; i++) {
+      const p = s.pts[i], x = Math.round(X(p[0]) - bw / 2);
+      if (s.kind === "bar") {
+        if (!p[1]) continue;
+        const b0 = opts.stacked ? (base.get(p[0]) || 0) : Math.max(0, ymin), top = b0 + p[1];
+        if (opts.stacked) base.set(p[0], top);
+        const yt = Math.round(Y(top));
+        rect(x, yt, bw, Math.max(1, Math.round(Y(b0)) - yt));
+      } else {
+        if (p[1] === null || p[2] === null || p[1] === undefined || p[2] === undefined) continue;
+        const yt = Math.round(Y(p[2]));
+        rect(x, yt, bw, Math.max(1, Math.round(Y(p[1])) - yt));
       }
-    } else if (s.kind === "band") {
-      s.pts.forEach(([x, lo, hi], i) => {
-        if (lo === null || hi === null || lo === undefined || hi === undefined) return;
-        const yt = Math.round(Y(hi));
-        bars.append(lazyTip(svg("rect", { x: Math.round(X(x) - bw / 2), y: yt, width: bw, height: Math.max(1, Math.round(Y(lo)) - yt), fill: s.color }),
-          () => (s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(lo)}..${fmtN(hi)}`)));
-      });
-    } else if (s.kind === "dots") {
+    }
+  }
+  const dot = (x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.fill(); };
+  c.lineWidth = 1.5; c.lineJoin = "round"; c.lineCap = "round";
+  for (const s of series) {
+    if (s.kind === "bar" || s.kind === "band") continue;
+    c.fillStyle = c.strokeStyle = s.color;
+    if (s.kind === "dots") {
       // Unconnected points (raw bucket estimates under a smoothed line).
-      s.pts.forEach(([x, y], i) => {
-        if (y === null || y === undefined) return;
-        plot.append(lazyTip(svg("circle", { cx: X(x).toFixed(1), cy: Y(y).toFixed(1), r: 2, fill: s.color }),
-          () => (s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(y)}`)));
-      });
+      const [i0, i1] = range(s);
+      for (let i = i0; i < i1; i++) { const p = s.pts[i]; if (p[1] !== null && p[1] !== undefined) dot(X(p[0]), Y(p[1]), 2); }
     } else if (s.kind === "dash") {
       // Straight dashed segment from pts[0] to pts[1] (a projection).
       const [[ax, ay], [bx, by]] = s.pts;
-      plot.append(svg("path", { d: `M${X(ax).toFixed(1)} ${Y(ay).toFixed(1)}L${X(bx).toFixed(1)} ${Y(by).toFixed(1)}`, fill: "none", stroke: s.color,
-        "stroke-width": 1.5, "stroke-dasharray": "6 4", "vector-effect": "non-scaling-stroke" }, tip(`${s.name}: 0 % at ${xf(bx)}`)));
+      c.setLineDash([6, 4]);
+      c.beginPath(); c.moveTo(X(ax), Y(ay)); c.lineTo(X(bx), Y(by)); c.stroke();
+      c.setLineDash([]);
     } else {
       // Polyline; a gap (null or a jump of more than 3 steps) starts a new run.
-      // A segment touching a weak point (s.weak) goes to a dotted path;
-      // a weak point with no neighbours gets a small dot.
-      let d = "", dw = "", prev = null;
-      s.pts.forEach(([x, y], i) => {
-        if (y === null || y === undefined) { prev = null; return; }
-        const p = `${X(x).toFixed(1)} ${Y(y).toFixed(1)}`, wk = !!(s.weak && s.weak[i]);
-        if (prev && x - prev[0] <= step * 3.5) {
-          if (wk || prev[2]) { dw += `M${prev[3]}L${p}`; d += `M${p}`; } else d += `L${p}`;
+      // A segment touching a weak point (s.weak) is drawn dotted; a point
+      // with no neighbours gets a small dot. A window with many points
+      // per pixel draws each pixel column's first, lowest, highest and
+      // last point only (ChartLogic.thin), which looks the same.
+      const [i0, i1] = range(s);
+      const idx = s._sorted ? CL.thin(s.pts, i0, i1, X, PW) : null, n = idx ? idx.length : i1 - i0;
+      const solid = new Path2D(), weak = new Path2D(), lone = [];
+      let has = false, px = 0, py = 0, pxv = 0, pwk = false, run = 0, anyWeak = false;
+      const endRun = () => { if (run === 1) lone.push([px, py, pwk ? 1.5 : 0.75]); };
+      for (let k = 0; k < n; k++) {
+        const i = idx ? idx[k] : i0 + k, p = s.pts[i];
+        if (p[1] === null || p[1] === undefined) { if (has) endRun(); has = false; run = 0; continue; }
+        const qx = X(p[0]), qy = Y(p[1]), wk = !!(s.weak && s.weak[i]);
+        if (has && p[0] - pxv <= gap) {
+          if (wk || pwk) { weak.moveTo(px, py); weak.lineTo(qx, qy); solid.moveTo(qx, qy); anyWeak = true; } else solid.lineTo(qx, qy);
+          run++;
         } else {
-          d += `M${p}`;
-          const nx = s.pts[i + 1];
-          if (wk && !(nx && nx[1] !== null && nx[1] !== undefined && nx[0] - x <= step * 3.5))
-            plot.append(svg("circle", { cx: X(x).toFixed(1), cy: Y(y).toFixed(1), r: 1.5, fill: s.color }));
+          if (has) endRun();
+          solid.moveTo(qx, qy); run = 1;
         }
-        prev = [x, y, wk, p];
-      });
-      plot.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 1.5, "stroke-linejoin": "round",
-        "stroke-linecap": "round", "vector-effect": "non-scaling-stroke" }));
-      if (dw) plot.append(svg("path", { d: dw, fill: "none", stroke: s.color, "stroke-width": 1.5, "stroke-dasharray": "1 3",
-        "stroke-linecap": "round", "vector-effect": "non-scaling-stroke" }));
-      // Hover targets, at most one per 3 px so long windows stay light.
-      let lastX = -9;
-      s.pts.forEach(([x, y], i) => {
-        if (y === null || y === undefined) return;
-        const cx = X(x);
-        if (cx - lastX < 3) return;
-        lastX = cx;
-        plot.append(lazyTip(svg("circle", { cx: cx.toFixed(1), cy: Y(y).toFixed(1), r: 4, fill: "transparent" }),
-          () => (s.tips ? s.tips[i] : `${s.name} ${xf(x)}: ${fmtN(y)}`)));
-      });
+        has = true; px = qx; py = qy; pxv = p[0]; pwk = wk;
+      }
+      if (has) endRun();
+      c.stroke(solid);
+      if (anyWeak) { c.setLineDash([1, 3]); c.stroke(weak); c.setLineDash([]); }
+      for (const [x, y, r] of lone) dot(x, y, r);
     }
   }
-  for (const h of opts.hlines || []) {
-    const y = px(Y(h.y));
-    axes.append(svg("path", { d: `M${L} ${y}H${W - R}`, stroke: h.color, "stroke-width": 1, "stroke-dasharray": "4 4" }));
-    root.append(svg("text", { x: W - R - 2, y: y - 4, "text-anchor": "end", class: "ctext", fill: h.color }, h.label));
-  }
-  // Dashed vertical markers (recorded changes); outside the x range = skipped.
-  for (const v of opts.vlines || []) {
-    if (v.x < x0 || v.x > x1) continue;
-    const x = px(X(v.x));
-    axes.append(svg("path", { d: `M${x} ${T}V${H - B}`, stroke: v.color, "stroke-width": 1, "stroke-dasharray": "4 4" }));
-    root.append(svg("rect", { x: x - 4, y: T, width: 8, height: PH, fill: "transparent" }, tip(v.label)));
-  }
-  root._geo = { W, L, R, x0, x1 };
-  return root;
+  c.restore();
+  for (const [t, x, y, align, color] of texts) { c.fillStyle = color; c.textAlign = align; c.fillText(t, x, y); }
+  if (!opts.series.length) { c.fillStyle = muted; c.textAlign = "center"; c.fillText("All series hidden", W / 2, H / 2); }
+  return { W, H, L, R, T, B, x0, x1, X, Y, bw, xf, series, vl, dpr };
 }
-chartSvg.n = 0;
 
+// What the pointer at (mx, my) (CSS pixels inside the canvas) is over:
+// { px, lines: [[colour, text]] } with one line per series that has a
+// value at the nearest time, the label of a change marker under the
+// pointer and the projection's note, or null. Each series is searched
+// by binary search, so hovering costs the same for any window length.
+function chartHit(g, mx, my) {
+  if (mx < g.L - 6 || mx > g.W - g.R + 6 || my < 0 || my > g.H - g.B + 6) return null;
+  const xd = g.x0 + (mx - g.L) / (g.W - g.L - g.R) * (g.x1 - g.x0);
+  const cands = [], lines = new Map();
+  let best = Infinity, bestPx = mx;
+  for (const s of g.series) {
+    if (s.kind === "dash") {
+      const [[ax, ay], [bx, by]] = s.pts;
+      if (xd >= ax && xd <= bx && Math.abs(g.Y(ay + (by - ay) * (xd - ax) / (bx - ax || 1)) - my) <= 8)
+        lines.set(s.name, [s.color, `${s.name}: 0 % at ${g.xf(bx)}`]);
+      continue;
+    }
+    if (!s._sorted) continue;
+    const i = CL.nearest(s.pts, xd);
+    if (i < 0) continue;
+    const p = s.pts[i];
+    if (p[1] === null || p[1] === undefined || (s.kind === "bar" && !p[1]) || (s.kind === "band" && (p[2] === null || p[2] === undefined))) continue;
+    const px = g.X(p[0]), d = Math.abs(px - mx);
+    cands.push([s, i, d]);
+    if (d < best) { best = d; bestPx = px; }
+  }
+  const near = best <= Math.max(10, g.bw / 2 + 2);
+  if (near) for (const [s, i, d] of cands) {
+    if (d - best > 1) continue;
+    const p = s.pts[i];
+    const text = s.tips ? s.tips(i) : s.kind === "band" ? `${s.name} ${g.xf(p[0])}: ${fmtN(p[1])}..${fmtN(p[2])}` : `${s.name} ${g.xf(p[0])}: ${fmtN(p[1])}`;
+    // Band, points and line of one home share a text: one row, in the line's colour.
+    if (text && (!lines.has(text) || s.kind === "line")) lines.set(text, [s.color, text]);
+  }
+  for (const v of g.vl) if (Math.abs(v.px - mx) <= 5) lines.set(v.label, [v.color, v.label]);
+  if (!lines.size) return null;
+  return { px: near ? bestPx : mx, lines: [...lines.values()] };
+}
 
-// Interactive chart: chartSvg() redrawn for the shown time window and
+// Hover read-out: one tooltip element for all charts and a guide line
+// inside the hovered chart, updated once per animation frame. The native
+// title tooltips it replaces took a second to appear and never showed on
+// touch; a tap on a chart shows this one for a few seconds.
+const HOVER = { wrap: null, x: 0, y: 0, raf: 0, timer: 0, el: null, key: "", rect: null };
+function hoverAt(wrap, x, y, ms) {
+  if (HOVER.wrap !== wrap) { if (HOVER.wrap) HOVER.wrap._guide.hidden = true; HOVER.rect = null; HOVER.key = ""; }
+  HOVER.wrap = wrap; HOVER.x = x; HOVER.y = y;
+  clearTimeout(HOVER.timer);
+  if (ms) HOVER.timer = setTimeout(hoverOff, ms);
+  if (!HOVER.raf) HOVER.raf = requestAnimationFrame(() => { HOVER.raf = 0; hoverUpdate(); });
+}
+function hoverOff(wrap) {
+  if (wrap && wrap.nodeType && HOVER.wrap !== wrap) return;
+  if (HOVER.wrap) HOVER.wrap._guide.hidden = true;
+  HOVER.wrap = null; HOVER.key = ""; HOVER.rect = null;
+  if (HOVER.el) HOVER.el.hidden = true;
+}
+function hoverUpdate() {
+  const wrap = HOVER.wrap;
+  if (!wrap) return;
+  if (!wrap.isConnected || wrap._stale || !wrap._geo.X) return hoverOff();
+  const g = wrap._geo;
+  // The canvas position is read once per hover: it only moves on a
+  // scroll or a redraw, and both end the hover or clear this.
+  const r = HOVER.rect || (HOVER.rect = { box: wrap._cv.getBoundingClientRect(), top: wrap._cv.offsetTop });
+  const hit = chartHit(g, (HOVER.x - r.box.left) * g.W / r.box.width, (HOVER.y - r.box.top) * g.H / r.box.height);
+  const tipEl = HOVER.el || (HOVER.el = document.body.appendChild(el("div", { class: "ctip", "aria-hidden": "true", hidden: true })));
+  if (!hit) { wrap._guide.hidden = true; tipEl.hidden = true; HOVER.key = ""; return; }
+  const gd = wrap._guide;
+  gd.style.transform = `translate(${Math.round(hit.px)}px, ${r.top + g.T}px)`;
+  gd.style.height = (g.H - g.T - g.B) + "px";
+  gd.hidden = false;
+  const key = hit.lines.map((l) => l[1]).join("\n");
+  if (key !== HOVER.key) {
+    HOVER.key = key;
+    // Rows are reused: only the text (and colour) of each changes.
+    while (tipEl.childElementCount > hit.lines.length) tipEl.lastChild.remove();
+    hit.lines.forEach(([color, text], i) => {
+      const row = tipEl.children[i] || tipEl.appendChild(el("div", {}, el("span", { class: "sw" }), ""));
+      row.firstChild.style.background = color;
+      row.lastChild.nodeValue = text;
+    });
+    tipEl.hidden = false;
+  }
+  // Placed beside the pointer, on the side with more room (app.css
+  // limits its width to under half the window), or across the window on
+  // a narrow screen. The percent translations flip it by its own size,
+  // so its size is never read (reading it would force a layout on every
+  // pointer move).
+  const narrow = innerWidth < 640, left = !narrow && HOVER.x > innerWidth / 2, up = HOVER.y > innerHeight * 0.7;
+  tipEl.style.transform = `translate(${narrow ? 4 : Math.round(HOVER.x + (left ? -14 : 14))}px, ${Math.round(HOVER.y + (up ? -12 : 16))}px)` +
+    ` translate(${left ? "-100%" : "0"}, ${up ? "-100%" : "0"})`;
+}
+document.addEventListener("scroll", hoverOff, true);
+
+// Interactive chart: chartPaint() redrawn for the shown time window and
 // the series the legend leaves visible.
 //
 // Zoom and pan act on the time axis only and stay inside the loaded
@@ -1696,41 +1820,65 @@ chartSvg.n = 0;
 // slides along with new data; a window in the past stays put.
 // CH.busy: a drag or pinch is in progress; the periodic refresh waits.
 const CH = { zoom: null, page: null, follow: false, busy: false };
-const HIDDEN_KEY = "homehub.hidden";
-function hiddenMap() { try { return JSON.parse(localStorage.getItem(HIDDEN_KEY)) || {}; } catch (e) { return {}; } }
+// Both maps are read on every chart redraw, so the parsed value is kept
+// until it is written.
+const HIDDEN_KEY = "homehub.hidden", SCALE_KEY = "homehub.scale";
+const stored = {};
+function storedMap(key) {
+  if (!stored[key]) { try { stored[key] = JSON.parse(localStorage.getItem(key)) || {}; } catch (e) { stored[key] = {}; } }
+  return stored[key];
+}
+function storeMap(key, m) {
+  stored[key] = m;
+  try { localStorage.setItem(key, JSON.stringify(m)); } catch (e) { /* private mode */ }
+}
+function hiddenMap() { return storedMap(HIDDEN_KEY); }
 function hiddenFor(label) { return new Set(hiddenMap()[label] || []); }
 function setHidden(label, set) {
   const m = hiddenMap();
   if (set.size) m[label] = [...set]; else delete m[label];
-  try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(m)); } catch (e) { /* private mode */ }
+  storeMap(HIDDEN_KEY, m);
 }
 
-const SCALE_KEY = "homehub.scale";
-function scaleMap() { try { return JSON.parse(localStorage.getItem(SCALE_KEY)) || {}; } catch (e) { return {}; } }
+function scaleMap() { return storedMap(SCALE_KEY); }
 function isLog(wrap) { const v = scaleMap()[wrap._key]; return v ? v === "log" : !!wrap._opts.log; }
 function setLog(wrap, on) {
   const m = scaleMap();
   if (on === !!wrap._opts.log) delete m[wrap._key]; else m[wrap._key] = on ? "log" : "lin";
-  try { localStorage.setItem(SCALE_KEY, JSON.stringify(m)); } catch (e) { /* private mode */ }
+  storeMap(SCALE_KEY, m);
 }
 
-// Redraws a chart when its width changes (window resize, sidebar, first
-// attach), since the SVG is drawn at its pixel width.
+// Redraws a chart when its width or the device pixel ratio changes
+// (window resize, sidebar, browser zoom, first attach), since the canvas
+// is drawn at its pixel size.
 const chartRO = typeof ResizeObserver === "function" ? new ResizeObserver((es) => {
   for (const e of es) {
     const w = e.target;
     if (!w._geo || !w.isConnected || w._stale) continue;
     const W = clampW(e.contentRect.width);
-    if (W !== w._geo.W) drawChart(w, W);
+    if (W !== w._geo.W || Math.min(3, window.devicePixelRatio || 1) !== w._geo.dpr) drawChart(w, W);
   }
 }) : null;
 
+const CHART_HINT = "Wheel or pinch to zoom, drag to pan, double-click to reset";
 function chart(opts) {
-  const wrap = el("div", { class: "chartwrap", tabindex: 0, title: "Wheel or pinch to zoom, drag to pan, double-click to reset" });
+  const wrap = el("div", { class: "chartwrap", tabindex: 0, "aria-description": CHART_HINT });
   wrap._opts = opts;
   wrap._key = opts.label || "chart";
+  // The row above the chart is built once and updated in place, so a
+  // focused button keeps the focus across redraws.
+  const sc = (on, t) => el("button", { type: "button", class: "seg", title: on ? "Logarithmic y axis" : "Linear y axis",
+    onclick: (e) => { e.stopPropagation(); if (isLog(wrap) !== on) { setLog(wrap, on); drawChart(wrap); } } }, t);
+  wrap._lin = sc(false, "lin"); wrap._log = sc(true, "log");
+  wrap._reset = el("button", { type: "button", class: "btn ghost zreset", hidden: true, onclick: (e) => { e.stopPropagation(); setZoom(null); } }, "Reset zoom");
+  wrap._cv = el("canvas", { class: "chart", role: "img" });
+  wrap._guide = el("div", { class: "cguide", hidden: true });
+  wrap.append(el("div", { class: "cbar", title: CHART_HINT },
+    opts.linOnly ? null : el("span", { class: "segs", role: "group", "aria-label": "Y axis scale" }, wrap._lin, wrap._log), wrap._reset),
+    wrap._cv, wrap._guide);
   chartInput(wrap);
-  // Axes only until the chart is on screen (swapIn / chartIO draw it).
+  // Not painted until the chart is on screen (swapIn / chartIO draw it),
+  // so a chart further down the page costs no canvas memory or time.
   drawChart(wrap, 0, !!chartIO);
   if (chartRO) chartRO.observe(wrap);
   if (chartIO) chartIO.observe(wrap);
@@ -1742,15 +1890,16 @@ function chart(opts) {
 // Cached on the options object, which a chart never changes after chart().
 function chartRange(o) {
   if (o._range) return o._range;
-  const xs = o.series.flatMap((s) => s.pts.map((p) => p[0]));
-  const x0 = o.x0 ?? Math.min(...xs);
-  return (o._range = [x0, o.x1 ?? Math.max(...xs, x0 + 1)]);
+  let a = Infinity, b = -Infinity;
+  for (const s of o.series) for (const p of s.pts) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; }
+  const x0 = o.x0 ?? a;
+  return (o._range = [x0, o.x1 ?? Math.max(b, x0 + 1)]);
 }
 
 // W: width when the caller already knows it. Reading clientWidth right
-// after the previous chart was replaced forces a layout per chart.
-// lite: axes without the series, for a chart that is not on screen yet;
-// it stays _stale until it is drawn in full.
+// after another chart changed forces a layout per chart.
+// lite: only the size is set, for a chart that is not on screen yet;
+// it stays _stale until it is painted.
 function drawChart(wrap, W, lite) {
   wrap._stale = !!lite;
   const o = wrap._opts, page = S._mainView;
@@ -1762,17 +1911,19 @@ function drawChart(wrap, W, lite) {
     const a = Math.max(f0, CH.zoom[0]), b = Math.min(f1, CH.zoom[1]);
     if (b - a > 0 && (a > f0 || b < f1)) { v0 = a; v1 = b; }
   }
+  const zoomed = v0 > f0 || v1 < f1, log = !o.linOnly && isLog(wrap);
+  for (const [b, on] of [[wrap._lin, !log], [wrap._log, log]]) { b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
+  wrap._reset.hidden = !zoomed;
+  W = W || chartW(wrap);
+  if (lite) {
+    wrap._cv.style.width = W + "px";
+    wrap._geo = { W, H: o.h || CHART_H, L: 52, R: 10, x0: v0, x1: v1, f0, f1 };
+    return;
+  }
   const hidden = hiddenFor(wrap._key);
-  const log = !o.linOnly && isLog(wrap);
-  const root = chartSvg(Object.assign({}, o, { series: o.series.filter((s) => !hidden.has(s.name)), log, W: W || chartW(wrap),
-    x0: v0, x1: v1, yx: v0 > f0 || v1 < f1 ? [v0, v1] : null, lite, step: o.step || (f1 - f0) / 100 }));
-  wrap._geo = Object.assign(root._geo, { f0, f1 });
-  const sc = (on, t) => el("button", { type: "button", class: "seg" + (log === on ? " on" : ""), "aria-pressed": String(log === on),
-    title: on ? "Logarithmic y axis" : "Linear y axis",
-    onclick: (e) => { e.stopPropagation(); if (log !== on) { setLog(wrap, on); drawChart(wrap); } } }, t);
-  const bar = el("div", { class: "cbar" }, o.linOnly ? null : el("span", { class: "segs", role: "group", "aria-label": "Y axis scale" }, sc(false, "lin"), sc(true, "log")));
-  if (v0 > f0 || v1 < f1) bar.append(el("button", { type: "button", class: "btn ghost zreset", onclick: (e) => { e.stopPropagation(); setZoom(null); } }, "Reset zoom"));
-  wrap.replaceChildren(bar, root);
+  wrap._geo = Object.assign(chartPaint(wrap._cv, Object.assign({}, o, { series: o.series.filter((s) => !hidden.has(s.name)), log, W,
+    x0: v0, x1: v1, yx: zoomed ? [v0, v1] : null, step: o.step || (f1 - f0) / 100 })), { f0, f1 });
+  if (HOVER.wrap === wrap) { HOVER.rect = null; hoverUpdate(); }
 }
 
 // Charts on screen redraw once per animation frame however many wheel
@@ -1780,12 +1931,55 @@ function drawChart(wrap, W, lite) {
 // old drawing and are redrawn when they come into view (chartIO).
 // Redrawing every chart of the Homes page for each pointermove made a
 // 2 s drag take half a minute.
+//
+// Charts that scroll into view (or near it) are painted a few per
+// frame: one always, more while the frame has spent under 6 ms
+// on them. A fast scroll over a page of charts then never holds a frame
+// for all of them at once; on a slow phone that was a visible hitch.
+const paintQueue = new Set();
+let paintQueued = false;
+// Called while a frame is being prepared (observer or animation frame
+// callback): paints queued charts for this frame and leaves the rest to
+// the next one.
+function paintPump() {
+  const t0 = performance.now();
+  for (const w of paintQueue) {
+    paintQueue.delete(w);
+    if (w.isConnected && w._stale) drawChart(w);
+    if (performance.now() - t0 > 6) break;
+  }
+  if (paintQueue.size && !paintQueued) {
+    paintQueued = true;
+    requestAnimationFrame(() => { paintQueued = false; paintPump(); });
+  }
+}
 const chartIO = typeof IntersectionObserver === "function" ? new IntersectionObserver((es) => {
   for (const e of es) {
     e.target._vis = e.isIntersecting;
-    if (e.isIntersecting && e.target._stale) drawChart(e.target);
+    if (e.isIntersecting && e.target._stale) paintQueue.add(e.target);
   }
+  paintPump();
 }, { rootMargin: "200px 0px" }) : null;
+// The observer's margin does not reach into a scrolling element (the
+// page scrolls inside .scroll), so on its own it reports a chart only
+// when its first pixel is showing. While something scrolls, charts
+// within 300 px of the window are painted ahead, so they are ready when
+// they arrive.
+let aheadQueued = false;
+document.addEventListener("scroll", () => {
+  if (aheadQueued) return;
+  aheadQueued = true;
+  requestAnimationFrame(() => {
+    aheadQueued = false;
+    const vh = window.innerHeight;
+    for (const w of document.querySelectorAll(".chartwrap")) {
+      if (!w._stale) continue;
+      const r = w.getBoundingClientRect();
+      if (r.width && r.bottom >= -300 && r.top <= vh + 300) paintQueue.add(w);
+    }
+    paintPump();
+  });
+}, { capture: true, passive: true });
 let redrawQueued = false;
 function redrawCharts() {
   if (redrawQueued) return;
@@ -1822,7 +2016,7 @@ function setZoom(z, wrap) {
 
 // Data x under a client x coordinate.
 function chartX(wrap, clientX) {
-  const g = wrap._geo, r = wrap.querySelector("svg.chart").getBoundingClientRect();
+  const g = wrap._geo, r = wrap._cv.getBoundingClientRect();
   const px = (clientX - r.left) * g.W / r.width;
   return g.x0 + (px - g.L) / (g.W - g.L - g.R) * (g.x1 - g.x0);
 }
@@ -1861,13 +2055,18 @@ function chartInput(wrap) {
   const pts = new Map();
   let drag = null, pinch = null;
   const end = (e) => {
+    // A tap (touch or pen) shows the hover read-out for a few seconds.
+    const p0 = pts.get(e.pointerId);
+    if (e.type === "pointerup" && e.pointerType !== "mouse" && p0 && pts.size === 1 && !(drag && drag.cap) &&
+      Math.abs(e.clientX - p0.x0) < 10 && Math.abs(e.clientY - p0.y0) < 10) hoverAt(wrap, e.clientX, e.clientY, 5000);
+    if (e.type === "pointerleave" && e.pointerType === "mouse") hoverOff(wrap);
     pts.delete(e.pointerId);
     if (pts.size < 2) pinch = null;
     if (!pts.size) { drag = null; CH.busy = false; wrap.classList.remove("panning"); }
   };
   wrap.addEventListener("pointerdown", (e) => {
     if (e.button || e.target.closest("button")) return;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
     CH.busy = true;
     if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, z: [wrap._geo.x0, wrap._geo.x1], on: e.pointerType === "mouse", id: e.pointerId };
     else if (pts.size === 2) {
@@ -1877,8 +2076,8 @@ function chartInput(wrap) {
     }
   });
   wrap.addEventListener("pointermove", (e) => {
-    if (!pts.has(e.pointerId)) return;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!pts.has(e.pointerId)) { if (e.pointerType === "mouse" && !e.target.closest("button")) hoverAt(wrap, e.clientX, e.clientY); return; }
+    Object.assign(pts.get(e.pointerId), { x: e.clientX, y: e.clientY });
     if (pinch && pts.size === 2) {
       const [p, q] = [...pts.values()], f = pinch.d / (Math.abs(p.x - q.x) || 1), [a, b] = pinch.z;
       setZoom([pinch.c - (pinch.c - a) * f, pinch.c + (b - pinch.c) * f], wrap);
@@ -1892,8 +2091,8 @@ function chartInput(wrap) {
       if (Math.abs(dx) <= Math.abs(dy) * 1.5) { drag = null; return; }   // vertical: page scroll
       drag.on = true;
     }
-    if (!drag.cap) { drag.cap = true; try { wrap.setPointerCapture(e.pointerId); } catch (x) { /* gone */ } wrap.classList.add("panning"); }
-    const r = wrap.querySelector("svg.chart").getBoundingClientRect(), g = wrap._geo;
+    if (!drag.cap) { drag.cap = true; hoverOff(); try { wrap.setPointerCapture(e.pointerId); } catch (x) { /* gone */ } wrap.classList.add("panning"); }
+    const r = wrap._cv.getBoundingClientRect(), g = wrap._geo;
     const per = (drag.z[1] - drag.z[0]) / ((g.W - g.L - g.R) * r.width / g.W);
     const [a, b] = drag.z;
     if (a > g.f0 || b < g.f1) setZoom([a - dx * per, b - dx * per], wrap);
@@ -2434,6 +2633,25 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// One refresh of the open view, unless the user is typing or dragging a chart.
+function refreshView() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+  if (CH.busy) return;   // a chart drag / pinch is in progress
+  if (S.view === "settings") return;   // keep unsaved alert settings
+  renderList(true).then(() => renderMain(true)).catch(() => {});
+}
+
+// The server answered from an expired cache entry (X-Stale) and is
+// recomputing the rollup in the background: the view is refreshed again
+// shortly after, at most three times between two periodic refreshes.
+const STALE = { timer: 0, tries: 0 };
+function staleSoon() {
+  if (STALE.timer || STALE.tries >= 3) return;
+  STALE.tries++;
+  STALE.timer = setTimeout(() => { STALE.timer = 0; refreshView(); }, 2500);
+}
+
 async function boot() {
   S.icons = await fetch("/static/pixel_icons.json").then((r) => r.json()).catch(() => ({}));
   paintIcons(document);
@@ -2448,14 +2666,11 @@ async function boot() {
   // Refresh the open conversation unless the user is typing.
   setInterval(() => {
     $("clock").textContent = new Date().toTimeString().slice(0, 5);
-    const a = document.activeElement;
-    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
-    if (CH.busy) return;   // a chart drag / pinch is in progress
     // Stats change every 5 minutes; redraw the charts once a minute only.
     S.tick = (S.tick || 0) + 1;
     if ((S.view === "stats" || S.view === "nodes") && S.tick % 4) return;
-    if (S.view === "settings") return;   // keep unsaved alert settings
-    renderList(true).then(() => renderMain(true)).catch(() => {});
+    STALE.tries = 0;
+    refreshView();
   }, 15000);
 }
 boot();

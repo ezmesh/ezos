@@ -44,6 +44,7 @@ import argparse
 import bisect
 import collections
 import configparser
+import copy
 import gzip
 import hashlib
 import hmac
@@ -1059,6 +1060,8 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.lock = threading.Lock()
         self.backup_path = None
+        # traffic_unique() results per closed hour, see there.
+        self.uniq_memo, self.uniq_seq, self.memo_lock = {}, 0, threading.Lock()
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
@@ -1247,7 +1250,7 @@ class Store:
                         te = validate_traffic_event(raw)
                         if not te:
                             rejected += 1
-                        elif self._traffic(c, node, te, now):
+                        elif self._traffic_new(c, node, te, now):
                             stored += 1
                         else:
                             dup += 1
@@ -1375,9 +1378,20 @@ class Store:
              1 if e.get("batt_mv") else 0, e.get("batt_mv") or 0, e.get("batt_mv"), e.get("batt_pct") or 0))
         return True
 
+    def _traffic_new(self, c, node, e, now):
+        """_traffic(), and forgets what traffic_unique() kept for the hour it wrote to."""
+        hour = self._traffic(c, node, e, now)
+        if hour:
+            with self.memo_lock:
+                self.uniq_seq += 1
+                for m in self.uniq_memo.values():
+                    m.pop(hour, None)
+        return hour
+
     @staticmethod
     def _traffic(c, node, e, now):
-        """Adds one traffic part to traffic_hourly. False for a duplicate."""
+        """Adds one traffic part to traffic_hourly. Returns the hour it
+        was added to, or False for a duplicate."""
         t = e["ts"] if e["ts"] >= CLOCK_SET else now
         cur = c.execute("INSERT OR IGNORE INTO traffic_parts (node,boot,up,part,t,overflow,dur)"
                         " VALUES (?,?,?,?,?,?,?)", (node, e["boot"], e["up"], e["part"], t, e["overflow"], e["dur"]))
@@ -1391,7 +1405,7 @@ class Store:
         for h, name in e["chans"].items():
             c.execute("INSERT INTO chan_hashes (hash,name,last_seen) VALUES (?,?,?)"
                       " ON CONFLICT(hash,name) DO UPDATE SET last_seen=excluded.last_seen", (h, name, now))
-        return True
+        return hour
 
     @staticmethod
     def _anon(c, node, e, now):
@@ -1596,6 +1610,9 @@ class Store:
         with self.lock:
             tcut = now - traffic_days * 86400
             self.db.execute("DELETE FROM traffic_hourly WHERE hour < ?", (tcut,))
+            with self.memo_lock:
+                self.uniq_seq += 1
+                self.uniq_memo.clear()
             self.db.execute("DELETE FROM traffic_parts WHERE t < ?", (tcut,))
             self.db.execute("DELETE FROM anon_hourly WHERE hour < ?", (tcut,))
             self.db.execute("DELETE FROM chan_hashes WHERE last_seen < ?", (tcut,))
@@ -2722,42 +2739,74 @@ def body_etag(body):
 
 class ResponseCache:
     """Recent bodies of the read-heavy UI endpoints, keyed by path and
-    query. An entry is reused while the database has seen no write since
+    query. An entry is fresh while the database has seen no write since
     it was made (`version`, sqlite total_changes) and it is younger than
     max_age, or, for `ttl` endpoints, for ttl seconds whatever was
     written: those serve rollups that move every few minutes. The UI
     refreshes every 15 s, so most refreshes are answered from here and,
-    with the ETag, as a bodiless 304."""
+    with the ETag, as a bodiless 304.
+
+    lookup() can also hand out an entry that is no longer fresh but
+    younger than `stale` seconds: the caller answers with it at once and
+    recomputes in the background (claim / release keep that to one
+    thread per key), so only the first request for a key waits for the
+    slow rollups."""
 
     def __init__(self, size=64):
         self.size = size
         self.lock = threading.Lock()
         self.items = collections.OrderedDict()
+        self.busy = set()
+        self.gen = 0
 
-    def get(self, key, version, max_age, ttl=0):
+    def lookup(self, key, version, max_age, ttl=0, stale=0):
+        """(entry, fresh). (None, False) when there is nothing usable."""
         with self.lock:
             e = self.items.get(key)
             if not e:
-                return None
+                return None, False
             age = time.monotonic() - e["t"]
             if age < ttl or (e["v"] == version and age < max_age):
                 self.items.move_to_end(key)
-                return e
+                return e, True
+            if age < stale:
+                return e, False
             del self.items[key]
-            return None
+            return None, False
 
-    def put(self, key, version, body):
+    def get(self, key, version, max_age, ttl=0):
+        e, fresh = self.lookup(key, version, max_age, ttl)
+        return e if fresh else None
+
+    def put(self, key, version, body, gen=None):
+        """gen: the value of self.gen when the body's computation began;
+        a body computed before the last clear() is not stored."""
         e = {"v": version, "t": time.monotonic(), "body": body, "etag": body_etag(body), "gz": None}
         with self.lock:
+            if gen is not None and gen != self.gen:
+                return e
             self.items[key] = e
             self.items.move_to_end(key)
             while len(self.items) > self.size:
                 self.items.popitem(last=False)
         return e
 
+    def claim(self, key):
+        """True for the one caller that may recompute `key` now."""
+        with self.lock:
+            if key in self.busy:
+                return False
+            self.busy.add(key)
+            return True
+
+    def release(self, key):
+        with self.lock:
+            self.busy.discard(key)
+
     def clear(self):
         with self.lock:
             self.items.clear()
+            self.gen += 1
 
 
 # GET endpoints answered from ResponseCache: path -> ttl seconds (0 =
@@ -2766,8 +2815,15 @@ class ResponseCache:
 CACHED_GETS = {"/api/channels": 0, "/api/dms": 0, "/api/messages": 0, "/api/mesh": 0,
                "/api/mesh/node": 0, "/api/spam_names": 0, "/api/changes": 0,
                "/api/homes/stats": 30, "/api/stats": 30, "/api/stats/traffic": 30,
-               "/api/mesh/overlap": 30, "/api/stats/node": 30}
+               "/api/mesh/overlap": 30, "/api/stats/node": 30,
+               # Its "after" window ends at the current second, so
+               # uncached its body differs on every request.
+               "/api/changes/report": 30}
 CACHE_MAX_AGE = 60
+# A ttl endpoint's expired entry is still served this long while a
+# background thread recomputes it (see ResponseCache); the response then
+# carries "X-Stale: 1" and the UI asks again a few seconds later.
+CACHE_STALE_MAX = 900
 
 
 # ---------------------------------------------------------------------------
@@ -3653,6 +3709,46 @@ def homes_bucket(days):
     return 300 if days <= 3 else 3600 if days <= 30 else 86400
 
 
+def traffic_unique(store, names, since, now):
+    """Packets the home nodes `names` heard per hour from the hour
+    `since` on: {hour: (unique, {node: packets})}. unique counts a packet
+    hash several of them heard once, at the highest of their counts.
+
+    traffic_hourly has a row per (node, hour, kind, type, hash), tens of
+    thousands per week, and aggregating a whole window takes a second on
+    a Raspberry Pi. An hour's result is kept once the hour is over (the
+    current hour and the one before still receive parts) and dropped when
+    a late part is added to that hour (Store._traffic_new) or rows are
+    pruned, so a request only reads the hours not seen before."""
+    names = list(names)
+    live = now // 3600 * 3600 - 3600
+    closed = range(since // 3600 * 3600, live, 3600)
+    with store.memo_lock:
+        memo = store.uniq_memo.setdefault(tuple(names), {})
+        seq = store.uniq_seq
+        out = {h: memo[h] for h in closed if h in memo}
+    q0 = next((h for h in closed if h not in out), max(live, since))
+    w, wa = homes_sql("node", names)
+    cols = "".join(", SUM(CASE WHEN node = ? THEN n ELSE 0 END) a%d" % i for i in range(len(names)))
+    sums = "".join(", SUM(a%d) a%d" % (i, i) for i in range(len(names)))
+    got = {}
+    for r in store.q("SELECT hour, SUM(m) u" + sums + " FROM (SELECT hour, MAX(n) m" + cols +
+                     " FROM traffic_hourly WHERE hour >= ?" + w + " GROUP BY hour, kind, ptype, hash) GROUP BY hour",
+                     tuple(names) + (q0,) + wa):
+        got[r["hour"]] = (r["u"], {n: r["a%d" % i] for i, n in enumerate(names) if r["a%d" % i]})
+    with store.memo_lock:
+        keep = store.uniq_seq == seq       # nothing was written while we read
+        for h in closed:
+            if h >= q0:
+                out[h] = got.get(h, (0, {}))
+                if keep:
+                    memo[h] = out[h]
+    for h, v in got.items():
+        if h >= live:
+            out[h] = v
+    return out
+
+
 def homes_combined(store, cfg, days, now=None, homes=None):
     """Combined series for the Homes tab over the last `days` days: one
     series per selected home node (all when `homes` is None) on a shared
@@ -3743,16 +3839,14 @@ def homes_combined(store, cfg, days, now=None, homes=None):
     u0 = since // ustep * ustep
     ux = list(range(u0 + ustep, now // ustep * ustep + 2 * ustep, ustep))
     ui = {b - ustep: i for i, b in enumerate(ux)}
-    uniq, u_home, best = [0] * len(ux), {n: [0] * len(ux) for n in names}, {}
-    for r in store.q("SELECT node, hour, kind, ptype, hash, n FROM traffic_hourly WHERE hour >= ?" + w, (u0,) + wa):
-        i = ui.get(r["hour"] // ustep * ustep)
-        if i is None or r["node"] not in u_home:
+    uniq, u_home = [0] * len(ux), {n: [0] * len(ux) for n in names}
+    for h, (u, per_node) in traffic_unique(store, names, u0, now).items():
+        i = ui.get(h // ustep * ustep)
+        if i is None:
             continue
-        u_home[r["node"]][i] += r["n"]
-        k = (r["hour"], r["kind"], r["ptype"], r["hash"])
-        best[k] = max(best.get(k, 0), r["n"])
-    for (h, _, _, _), v in best.items():
-        uniq[ui[h // ustep * ustep]] += v
+        uniq[i] += u
+        for n, v in per_node.items():
+            u_home[n][i] += v
 
     alerts = {n: [0] * nb for n in names}
     mailbox = {n: [0] * nb for n in names}
@@ -4388,6 +4482,10 @@ def make_handler(hub):
         server_version = "homehub/" + VERSION
         sys_version = ""
         protocol_version = "HTTP/1.1"
+        # Headers and body are separate writes; with Nagle's algorithm
+        # the body of a small response waited for the client's delayed
+        # ACK of the headers, about 40 ms per request.
+        disable_nagle_algorithm = True
 
         def log_message(self, fmt, *args):
             sys.stderr.write("%s %s\n" % (self.client_address[0], fmt % args))
@@ -4430,6 +4528,12 @@ def make_handler(hub):
                              % ((" " + tile_origin(cfg.map_tiles)) if cfg.map_tiles else ""))
             for k, v in (headers or {}).items():
                 self.send_header(k, v)
+            t0 = getattr(self, "_t0", None)
+            if t0 is not None:
+                # Handler time (and cache state) for the browser's network panel and the benchmark.
+                self.send_header("Server-Timing", "app;dur=%.1f%s" % (
+                    (time.monotonic() - t0) * 1000, ";desc=" + self._cache if getattr(self, "_cache", None) else ""))
+                self._t0 = None
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
@@ -4492,6 +4596,7 @@ def make_handler(hub):
                 return self.send(404, {"error": "not found"})
             if not s:
                 return self.send(401, {"error": "login required"})
+            self._t0, self._cache = time.monotonic(), None
             try:
                 return self.api_get(p, qs, s)
             except (ValueError, KeyError) as e:
@@ -4739,21 +4844,43 @@ def make_handler(hub):
             ttl = CACHED_GETS.get(p)
             if ttl is None:
                 return self.api_get_live(p, qs, s)
-            e = rcache.get(self.path, store.version(), CACHE_MAX_AGE, ttl)
+            key = self.path
+            e, fresh = rcache.lookup(key, store.version(), CACHE_MAX_AGE, ttl, CACHE_STALE_MAX if ttl else 0)
+            self._cache = "hit" if fresh else "stale"
+            if e is not None and not fresh and rcache.claim(key):
+                threading.Thread(target=self.api_refresh, args=(key, p, qs, s), daemon=True).start()
             if e is None:
-                out = {}
-                real = self.send
-                self.send = lambda code, body, *a, **k: out.update(code=code, body=body, a=a, k=k)
-                try:
-                    self.api_get_live(p, qs, s)
-                finally:
-                    del self.send
+                self._cache = "miss"
+                out = self.api_capture(p, qs, s)
                 if out.get("code") != 200 or out.get("a") or out.get("k"):
-                    return real(out["code"], out["body"], *out["a"], **out["k"])
-                e = rcache.put(self.path, store.version(), json.dumps(out["body"]).encode())
+                    return self.send(out["code"], out["body"], *out["a"], **out["k"])
+                e = rcache.put(key, store.version(), json.dumps(out["body"]).encode())
             if e["gz"] is None and len(e["body"]) >= GZIP_MIN:
                 e["gz"] = gzip_body(e["body"])
-            return self.send(200, e["body"], etag=e["etag"], gz=e["gz"])
+            return self.send(200, e["body"], etag=e["etag"], gz=e["gz"], headers=None if fresh or self._cache == "miss" else {"X-Stale": "1"})
+
+        def api_capture(self, p, qs, s):
+            """What api_get_live would send, as {code, body, a, k}. Runs
+            on a copy of the handler, so it also works on a background
+            thread while this handler answers its next request."""
+            h, out = copy.copy(self), {}
+            h.send = lambda code, body, *a, **k: out.update(code=code, body=body, a=a, k=k)
+            h.api_get_live(p, qs, s)
+            return out
+
+        def api_refresh(self, key, p, qs, s):
+            """Background recomputation of an expired ttl entry."""
+            try:
+                gen, version = rcache.gen, store.version()
+                out = self.api_capture(p, qs, s)
+                if out.get("code") == 200 and not out.get("a") and not out.get("k"):
+                    e = rcache.put(key, version, json.dumps(out["body"]).encode(), gen)
+                    if len(e["body"]) >= GZIP_MIN:
+                        e["gz"] = gzip_body(e["body"])
+            except Exception as e:      # the stale entry ages out; the next request computes inline
+                sys.stderr.write("cache refresh %s: %r\n" % (p, e))
+            finally:
+                rcache.release(key)
 
         def api_get_live(self, p, qs, s):
             def one(k, d=None):
