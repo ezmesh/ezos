@@ -328,12 +328,44 @@ ones that went silent before it. Then:
 
 A link's packet count is the number of distinct ADVERTs that used it
 (an ADVERT heard by two home nodes over the same link counts once), its
-weight the sum of their shares. **Uncertain links: opacity | thickness**
-picks how the share is shown. With opacity (the default) an uncertain
-link is drawn at the opacity of its share, 1/n, never below 10 % so it
-stays visible. With thickness it is fully opaque and only its width,
-which follows packets / n in both modes, tells it from a certain link.
-It stays dashed either way. The choice is remembered in the browser.
+weight the sum of their shares.
+
+Uncertain links are not drawn unless you ask for them: they are guesses
+and there are many. They appear for the node under the pointer and for
+the node in focus, or all at once with **Uncertain links** ticked. Then
+**opacity | thickness** picks how the share is shown. With opacity (the
+default) an uncertain link is drawn at the opacity of its share, 1/n,
+never below 10 % so it stays visible. With thickness it is fully opaque
+and only its width, which follows packets / n in both modes, tells it
+from a certain link. It stays dashed either way.
+
+**What is drawn.** With every node and link the graph of a busy mesh is
+a hairball, so the view starts with the backbone:
+
+- *Chat nodes* (clients and sensors) are not drawn. Each is counted on
+  the node it was last heard through: a repeater, or the home node if
+  it was heard directly. The count is a small `+3` next to that node
+  (a `+1` only shows when zoomed in) and the tooltip lists the names.
+  Tick **Chat nodes** to draw them as nodes again.
+- *Links: busiest 30* draws the 30 links with the most packets, and for
+  every node its link towards the nearest home node (the one with the
+  most packets, a certain one if there is one), so no node floats
+  loose. When that still leaves more than about 150 nodes, the nodes
+  without a link of 2, 3, 5 or 10 packets are left out, with the lowest
+  of those thresholds that fits; nodes that others need on their way
+  to a home node always stay. The line above the graph says how many
+  nodes were left out. The other choices are fixed: *all*, or *n+
+  packets* (links seen in at least n ADVERTs, and the nodes that have
+  one).
+- Names are drawn for the home nodes, the bridges and the 8 busiest
+  nodes, and only where they do not cover a marker or another name;
+  a name moves to another side of its marker before it is skipped.
+  Every other name shows on hover or in focus. Unknown hops are never
+  named.
+
+Hop counts, bridges and the links of a hovered or focused node always
+use all links of the nodes on screen, drawn or not. All settings are
+remembered in the browser.
 
 **Reading it.** Marker colour is the role (the legend below the graph
 lists them), home nodes have their own colours, size grows with
@@ -341,10 +373,19 @@ activity (ADVERTs heard plus packets relayed). Link width grows with
 the packet count, link colour runs from red (-10 dB SNR) over amber to
 green (+10 dB), grey where no SNR is known. A red ring marks a
 **bridge**: a node whose loss would cut other nodes off from every home
-node, judged by the links on screen. The ring is thin when one node
-depends on it and heavy for more; the tooltip gives the number. Hover a
-node or link for the details (tap on a phone; a second tap opens the
-node), click a node for its page.
+node, judged by all links between the nodes on screen. The ring is thin when one node
+depends on it and heavy for more; the tooltip gives the number.
+
+Hover a node or link for the details. **Click a node to focus on it**
+(tap on a phone): the node, its direct neighbours and one shortest path
+to each home node stay bright with their names, everything else fades.
+A bar in the corner names the node, **Open** goes to its page and **x**
+leaves the focus, as do Esc and a click on empty space. The node's
+details (role, hops to each home node, packets, chat nodes behind it)
+are listed below the graph. A double click
+(on a phone: a second tap on the focused node) opens the node's page
+directly. The focus is for the Force and Hops layouts; on the map a
+click opens the node.
 
 **Layouts.**
 
@@ -362,16 +403,19 @@ node), click a node for its page.
   and their links are not shown. A home node is on the map only if its
   own ADVERT carries a position; the `lat` / `lon` from homehub.ini are
   never sent to the browser.
-- *Hops*: one home node in the middle, the nodes 1, 2 and 3 hops away
-  on rings around it, further ones and unconnected ones outside.
+- *Hops*: one home node in the middle and a ring per hop count around
+  it; nodes that do not reach that home node sit on an outer ring.
+  Each node hangs under the neighbour on the ring inside that it
+  shares the most packets with, and a branch keeps its own slice of
+  the circle. The links of that tree are drawn as usual, all other
+  links faintly.
 
 Drag the background to pan; zoom with the wheel, pinch or +/-; Fit
 shows everything again.
 
-**Filters.** The window is 1, 7 or 30 days. *Only repeaters* hides
-clients and sensors, *Unknown hops* shows or hides the placeholders,
-*Min packets* drops links seen in fewer ADVERTs (and the nodes left
-without a link). The home node filter in the header applies as on every
+**Filters.** The window is 1, 7 or 30 days. *Unknown hops* shows or
+hides the placeholders; *Chat nodes*, *Links* and *Uncertain links* are
+described above. The home node filter in the header applies as on every
 page: with one home node selected the graph is built from what that
 node heard.
 

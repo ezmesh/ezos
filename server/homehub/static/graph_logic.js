@@ -26,38 +26,145 @@
   const RELAY_ROLES = [2, 3];
 
   // The graph to draw from the /api/graph answer.
-  //   opts.relaysOnly   keep home nodes, repeaters, room servers and
-  //                     unknown hops; drop the other nodes
-  //   opts.hideUnknown  drop the "unknown <hash>" placeholders
-  //   opts.minPackets   drop links seen in fewer packets
-  // A node left without a link is dropped, home nodes excepted. Nodes
-  // are sorted by id, so everything computed from the result does not
-  // depend on the order the server sent. Returns { nodes, links, adj,
-  // homes, maxWeight, maxAct }: links have node indexes a / b, cert
-  // (weight / packets: 1 when every packet named both ends for
-  // certain, 1/n for a hop with n candidates); adj[i] lists [j, link].
+  //   opts.fold           chat nodes (clients, sensors: every node that
+  //                       is not a repeater or room server) are left
+  //                       out; each is counted on the node it was last
+  //                       heard through (node.folded, node.foldedNames)
+  //   opts.hideUnknown    drop the "unknown <hash>" placeholders
+  //   opts.top            draw only the `top` links with the most packets
+  //   opts.minPackets     draw only links seen in at least this many packets
+  //   opts.hideUncertain  do not draw links through a hop with several
+  //                       candidates (when they are drawn, `top` does
+  //                       not limit them)
+  // The last three only decide link.show. Every link stays in the
+  // graph (bridges, hop counts and the links of a hovered node use all
+  // of them), and a link is always drawn when it is link.tree: each
+  // node's link towards the nearest home node, the one with the most
+  // packets, a certain one if there is one. Without those a node would
+  // float loose once its weak links are hidden. Links between nodes
+  // that reach no home node are always drawn too.
+  //   opts.minNode        leave out nodes that have no link with at
+  //                       least this many packets
+  //   opts.maxNodes       pick minNode (2, 3, 5 or 10) so that about
+  //                       this many nodes are left
+  // A node that a kept node needs on its way to a home node (along the
+  // tree links) is kept whatever its links. The result has minNode
+  // (the threshold used) and hidden (how many nodes it left out).
+  // A node without any link is dropped, home nodes and nodes with
+  // folded chat nodes excepted. Nodes are sorted by id, so everything
+  // computed from the result does not depend on the order the server
+  // sent. Returns { nodes, links, shown, adj, homes, maxWeight, maxAct,
+  // folded }: links have node indexes a / b and cert (weight / packets:
+  // 1 when every packet named both ends for certain, 1/n for a hop
+  // with n candidates); shown are the links to draw; adj[i] lists
+  // [j, link] over all links; node.deg counts the drawn links.
   function prepare(data, opts) {
-    const o = opts || {}, min = o.minPackets || 1;
+    const o = opts || {};
+    const g = build(data, o, null);
+    g.minNode = 1; g.hidden = 0;
+    if (!o.maxNodes && !(o.minNode > 1)) return g;
+    const n = g.nodes.length, mx = new Int32Array(n);
+    for (const l of g.links) { mx[l.a] = Math.max(mx[l.a], l.packets); mx[l.b] = Math.max(mx[l.b], l.packets); }
+    const strong = (t) => g.nodes.filter((nd, i) => nd.kind === "home" || mx[i] >= t).length;
+    let t = o.minNode || 1;
+    if (o.maxNodes && n > o.maxNodes) for (const c of [2, 3, 5, 10]) { t = Math.max(t, c); if (strong(c) <= o.maxNodes) break; }
+    if (t <= 1) return g;
+    const ids = new Set();
+    for (let i = 0; i < n; i++) {
+      if (g.nodes[i].kind !== "home" && mx[i] < t) continue;
+      for (let v = i; v >= 0 && !ids.has(g.nodes[v].id); v = g.up[v]) ids.add(g.nodes[v].id);
+    }
+    const out = build(data, o, ids);
+    out.minNode = t; out.hidden = n - out.nodes.length;
+    return out;
+  }
+  // only: Set of node ids to keep (null: all).
+  function build(data, o, only) {
+    const chat = (n) => n.kind === "node" && !RELAY_ROLES.includes(n.role);
     const keep = data.nodes.map((n) => n.kind === "home"
-      || (n.kind === "unknown" ? !o.hideUnknown : !o.relaysOnly || RELAY_ROLES.includes(n.role)));
+      || ((!only || only.has(n.id)) && (n.kind === "unknown" ? !o.hideUnknown : !o.fold || !chat(n))));
+    // Folding: a chat node goes to the other end of its most recent link.
+    const via = new Map();
+    if (o.fold) for (const l of data.links) for (const [c, t] of [[l.a, l.b], [l.b, l.a]]) {
+      if (!chat(data.nodes[c]) || !keep[t]) continue;
+      const cur = via.get(c);
+      if (!cur || l.last > cur.last || (l.last === cur.last && (l.packets > cur.packets || (l.packets === cur.packets && data.nodes[t].id < data.nodes[cur.t].id)))) via.set(c, { t, last: l.last, packets: l.packets });
+    }
     const used = new Set();
-    const ls = data.links.filter((l) => keep[l.a] && keep[l.b] && l.packets >= min);
+    for (const v of via.values()) used.add(v.t);
+    const ls = data.links.filter((l) => keep[l.a] && keep[l.b]);
     for (const l of ls) { used.add(l.a); used.add(l.b); }
     const order = data.nodes.map((n, i) => i).filter((i) => data.nodes[i].kind === "home" || used.has(i))
       .sort((p, q) => (data.nodes[p].id < data.nodes[q].id ? -1 : data.nodes[p].id > data.nodes[q].id ? 1 : 0));
     const at = new Map(order.map((i, j) => [i, j]));
-    const nodes = order.map((i) => Object.assign({}, data.nodes[i], { act: 0, deg: 0, bridge: 0 }));
+    const nodes = order.map((i) => Object.assign({}, data.nodes[i], { act: 0, deg: 0, bridge: 0, folded: 0, foldedNames: [] }));
+    let folded = 0;
+    for (const [c, v] of [...via].sort((p, q) => q[1].last - p[1].last || p[0] - q[0])) {
+      const t = nodes[at.get(v.t)];
+      t.folded++; folded++;
+      t.foldedNames.push(data.nodes[c].name || data.nodes[c].id.slice(0, 8));
+    }
     const adj = nodes.map(() => []);
     const links = ls.map((l) => {
       const p = at.get(l.a), q = at.get(l.b), a = Math.min(p, q), b = Math.max(p, q);
-      return { a, b, packets: l.packets, weight: l.weight, cert: Math.min(1, l.weight / l.packets), snr: l.snr, last: l.last };
+      return { a, b, packets: l.packets, weight: l.weight, cert: Math.min(1, l.weight / l.packets), snr: l.snr, last: l.last, tree: false, show: false };
     }).sort((p, q) => p.a - q.a || p.b - q.b);
-    for (const k of links) { adj[k.a].push([k.b, k]); adj[k.b].push([k.a, k]); nodes[k.a].deg++; nodes[k.b].deg++; }
-    let maxWeight = 0, maxAct = 0;
-    for (const l of links) maxWeight = Math.max(maxWeight, l.weight);
-    for (const n of nodes) { n.act = (n.adverts || 0) + (n.relayed || 0) + (n.heard || 0); maxAct = Math.max(maxAct, n.act); }
+    for (const k of links) { adj[k.a].push([k.b, k]); adj[k.b].push([k.a, k]); }
     const homes = nodes.map((n, i) => (n.kind === "home" ? i : -1)).filter((i) => i >= 0);
-    return { nodes, links, adj, homes, maxWeight, maxAct };
+    const g = { nodes, links, adj, homes, folded };
+    const d = hopsFrom(g, homes), sure = (l) => l.cert >= 0.999;
+    // up[i]: the node at the other end of i's tree link (-1: none).
+    g.up = new Int32Array(nodes.length).fill(-1);
+    for (let i = 0; i < nodes.length; i++) {
+      if (d[i] <= 0) continue;
+      let best = null;
+      for (const [w, l] of adj[i]) if (d[w] === d[i] - 1 && (!best || sure(l) > sure(best) || (sure(l) === sure(best) && l.weight > best.weight))) { best = l; g.up[i] = w; }
+      best.tree = true;
+    }
+    const ok = links.filter((l) => !o.hideUncertain || sure(l));
+    const pick = new Set(o.top ? ok.slice().sort((p, q) => q.weight - p.weight || p.a - q.a || p.b - q.b).slice(0, o.top)
+      : ok.filter((l) => l.packets >= (o.minPackets || 1)));
+    // Asked for, the uncertain links are all drawn: few of them are among the busiest.
+    for (const l of links) l.show = l.tree || pick.has(l) || d[l.a] < 0 || (!!o.top && !o.hideUncertain && !sure(l));
+    g.shown = links.filter((l) => l.show);
+    for (const k of g.shown) { nodes[k.a].deg++; nodes[k.b].deg++; }
+    g.maxWeight = 0; g.maxAct = 0;
+    for (const l of g.shown) g.maxWeight = Math.max(g.maxWeight, l.weight);
+    for (const n of nodes) { n.act = (n.adverts || 0) + (n.relayed || 0) + (n.heard || 0); g.maxAct = Math.max(g.maxAct, n.act); }
+    return g;
+  }
+
+  // What a focused node lights up: itself, its direct neighbours (over
+  // every link, drawn or not) and, per home node, one shortest path to
+  // it (at each step the link with the most packets). dist: { home
+  // index: hopsFrom(g, [home]) }. Returns { nodes: Set of indexes,
+  // links: Set of links, path: Set of the links on the paths }.
+  function focusSet(g, i, dist) {
+    const ns = new Set([i]), ls = new Set(), path = new Set();
+    for (const [w, l] of g.adj[i]) { ns.add(w); ls.add(l); }
+    for (const h of g.homes) {
+      const d = dist[h];
+      if (!d || d[i] <= 0) continue;
+      for (let v = i; d[v] > 0;) {
+        let best = null, to = -1;
+        for (const [w, l] of g.adj[v]) if (d[w] === d[v] - 1 && (!best || l.weight > best.weight)) { best = l; to = w; }
+        ls.add(best); path.add(best); ns.add(to); v = to;
+      }
+    }
+    return { nodes: ns, links: ls, path };
+  }
+
+  // The names that are always drawn: home nodes, bridges and the
+  // `busiest` nodes with the most activity. Returns Map(index -> prio);
+  // a higher prio wins when two names would overlap.
+  function labelSet(g, busiest) {
+    const out = new Map();
+    const top = g.nodes.map((n, i) => i).filter((i) => g.nodes[i].kind === "node")
+      .sort((p, q) => g.nodes[q].act - g.nodes[p].act || p - q).slice(0, busiest);
+    top.forEach((i, k) => out.set(i, 1e3 - k));
+    // An unknown hop has no name worth a tag.
+    g.nodes.forEach((n, i) => { if (n.kind === "home") out.set(i, 1e6); else if (n.bridge && n.kind === "node") out.set(i, 1e4 + n.bridge); });
+    return out;
   }
 
   // Bridges: nodes whose removal cuts other nodes off from every home
@@ -110,7 +217,7 @@
 
   // ---- force-directed layout
 
-  const LINK_LEN = 60, REPEL = 3600, REPEL_R = 240, GRAVITY = 0.005, TICKS = 300, ALPHA_MIN = 0.005;
+  const LINK_LEN = 36, LINK_GROW = 22, LINK_MAX = 150, REPEL = 3600, REPEL_R = 240, GRAVITY = 0.005, TICKS = 300, ALPHA_MIN = 0.005;
   // Grid key offsets of the cells to the east, south-west, south and south-east.
   const NEIGHBOUR = [0, 8192, -8192 + 1, 1, 8192 + 1];
   const ALPHA_DECAY = 1 - Math.pow(ALPHA_MIN, 1 / TICKS);
@@ -169,12 +276,15 @@
     const { g, x, y, vx, vy, fixed } = s, n = g.nodes.length;
     for (let c = 0; c < count && !s.done; c++) {
       const al = s.alpha;
-      for (const l of g.links) {
+      for (const l of g.shown || g.links) {
         const a = l.a, b = l.b;
         let dx = x[b] - x[a], dy = y[b] - y[a];
         const d = Math.sqrt(dx * dx + dy * dy) || 1e-6;
-        const str = al * (0.25 + 0.75 * l.cert) / Math.min(g.nodes[a].deg, g.nodes[b].deg);
-        const f = (d - LINK_LEN) / d * str;
+        // A leaf sits close to its one neighbour; links between
+        // well-connected nodes are longer, which opens up the middle.
+        const md = Math.min(g.nodes[a].deg, g.nodes[b].deg);
+        const str = al * (0.25 + 0.75 * l.cert) / md;
+        const f = (d - Math.min(LINK_MAX, LINK_LEN + LINK_GROW * Math.log2(md))) / d * str;
         dx *= f; dy *= f;
         const ka = g.nodes[a].deg / (g.nodes[a].deg + g.nodes[b].deg);
         vx[b] -= dx * ka; vy[b] -= dy * ka; vx[a] += dx * (1 - ka); vy[a] += dy * (1 - ka);
@@ -220,6 +330,11 @@
     return s.done;
   }
 
+  // Identifies a graph's shape (nodes and drawn links, not their numbers).
+  function signature(g) {
+    return hashStr(g.nodes.map((n) => n.id).join("|")) + ":" + hashStr((g.shown || g.links).map((l) => l.a + "-" + l.b).join("|"));
+  }
+
   // Positions to remember: { posKey(id): [x, y] or [x, y, 1] (pinned) }.
   function layoutStore(s, into) {
     const out = into || {};
@@ -232,37 +347,47 @@
   }
 
   // Ring layout: `home` (node index) in the middle, nodes n hops away
-  // on ring n. Around a ring nodes follow the angle of their parents on
-  // the ring inside, so links mostly run outwards instead of across.
-  // Nodes further than maxRing share the last ring but one; nodes that
-  // do not reach the home sit on the outermost. Returns { x, y, hops,
-  // rings: [{ r, label }] }.
-  function ringLayout(g, home, maxRing) {
-    const n = g.nodes.length, max = maxRing || 3, STEP = 120;
-    const hops = hopsFrom(g, [home]), x = new Float64Array(n), y = new Float64Array(n), ang = new Float64Array(n);
-    const ringOf = (i) => (hops[i] < 0 ? max + 2 : Math.min(hops[i], max + 1));
-    const by = [];
-    for (let i = 0; i < n; i++) (by[ringOf(i)] = by[ringOf(i)] || []).push(i);
-    const rings = [];
-    for (let k = 1; k <= max + 2; k++) {
-      const m = by[k];
-      if (!m || !m.length) continue;
-      const want = m.map((i) => {
-        let sx = 0, sy = 0, c = 0;
-        for (const [w] of g.adj[i]) if (hops[w] >= 0 && hops[w] === hops[i] - 1 && w !== home) { sx += Math.cos(ang[w]); sy += Math.sin(ang[w]); c++; }
-        return c ? Math.atan2(sy, sx) : (hashStr(g.nodes[i].id) / 4294967296) * 2 * Math.PI - Math.PI;
-      });
-      const ord = m.map((i, j) => j).sort((p, q) => want[p] - want[q] || (g.nodes[m[p]].id < g.nodes[m[q]].id ? -1 : 1));
-      // A ring is as wide as its nodes need: 22 px of arc each.
-      const prev = rings.length ? rings[rings.length - 1].r : 0;
-      const r = Math.max(prev + STEP, m.length * 22 / (2 * Math.PI));
-      ord.forEach((j, pos) => {
-        const i = m[j], a = -Math.PI + 2 * Math.PI * (pos + 0.5) / m.length;
-        ang[i] = a; x[i] = r * Math.cos(a); y[i] = r * Math.sin(a);
-      });
-      rings.push({ r, n: m.length, label: k <= max ? `${k} hop${k > 1 ? "s" : ""}` : k === max + 1 ? `${max + 1}+ hops` : "not connected" });
+  // on ring n, nodes that do not reach it on an outer ring. Every node
+  // hangs under one parent on the ring inside (the neighbour it shares
+  // the most packets with) and gets a slice of its parent's angle in
+  // proportion to the leaves below it, so a branch stays together and
+  // the tree links run outwards instead of across the picture.
+  // Returns { x, y, hops, parent, rings: [{ r, n, label }] }.
+  function ringLayout(g, home) {
+    const n = g.nodes.length, hops = hopsFrom(g, [home]);
+    const x = new Float64Array(n), y = new Float64Array(n), parent = new Int32Array(n).fill(-1);
+    const kids = g.nodes.map(() => []), leaves = new Float64Array(n), from = new Float64Array(n), span = new Float64Array(n);
+    const order = [], count = [];
+    let far = 0;
+    for (let i = 0; i < n; i++) {
+      if (hops[i] < 0) continue;
+      order.push(i); far = Math.max(far, hops[i]); count[hops[i]] = (count[hops[i]] || 0) + 1;
+      let best = -1, bw = -1;
+      for (const [w, l] of g.adj[i]) if (hops[w] === hops[i] - 1 && (l.weight > bw || (l.weight === bw && w < best))) { best = w; bw = l.weight; }
+      parent[i] = best;
+      if (best >= 0) kids[best].push(i);
     }
-    return { x, y, hops, rings };
+    order.sort((p, q) => hops[p] - hops[q] || p - q);
+    for (let k = order.length - 1; k >= 0; k--) { const i = order[k]; if (!kids[i].length) leaves[i] = 1; if (parent[i] >= 0) leaves[parent[i]] += leaves[i]; }
+    // Rings are as far apart as the fullest one needs: 16 px of arc per node.
+    let step = 90;
+    for (let k = 1; k <= far; k++) step = Math.max(step, (count[k] || 0) * 16 / (2 * Math.PI * k));
+    from[home] = -Math.PI; span[home] = 2 * Math.PI;
+    for (const i of order) {
+      if (i !== home) { const a = from[i] + span[i] / 2; x[i] = hops[i] * step * Math.cos(a); y[i] = hops[i] * step * Math.sin(a); }
+      let at = from[i];
+      for (const c of kids[i].sort((p, q) => p - q)) { from[c] = at; span[c] = span[i] * leaves[c] / leaves[i]; at += span[c]; }
+    }
+    const rings = [];
+    for (let k = 1; k <= far; k++) rings.push({ r: k * step, n: count[k] || 0, label: `${k} hop${k > 1 ? "s" : ""}` });
+    const out = [];
+    for (let i = 0; i < n; i++) if (hops[i] < 0) out.push(i);
+    if (out.length) {
+      const r = Math.max((far + 1) * step, out.length * 16 / (2 * Math.PI));
+      out.forEach((i, k) => { const a = -Math.PI / 2 + 2 * Math.PI * (k + 0.5) / out.length; x[i] = r * Math.cos(a); y[i] = r * Math.sin(a); });
+      rings.push({ r, n: out.length, label: "not connected" });
+    }
+    return { x, y, hops, parent, rings };
   }
 
   // How a link is drawn. Width follows its share of packets (count / n,
@@ -270,7 +395,7 @@
   // dashed; mode "opacity" also fades it to its certainty, mode
   // "thickness" keeps it opaque so the width alone carries the share.
   function linkStyle(l, maxWeight, mode) {
-    const width = Math.round((0.6 + 4.9 * Math.sqrt(l.weight / (maxWeight || 1))) * 2) / 2;
+    const width = Math.round((0.6 + 4.9 * Math.sqrt(Math.min(1, l.weight / (maxWeight || 1)))) * 2) / 2;
     const unsure = l.cert < 0.999;
     const alpha = unsure && mode !== "thickness" ? Math.max(0.1, Math.round(l.cert * 10) / 10) : 1;
     return { width: Math.max(0.5, width), alpha, dash: unsure };
@@ -282,14 +407,17 @@
     return Math.max(0, Math.min(8, Math.round((snr + 10) / 2.5)));
   }
 
-  // Node marker half-size in pixels from its activity.
-  function nodeRadius(n, maxAct) {
-    if (n.kind === "home") return 7;
+  // Node marker half-size in pixels from its activity. zoom (the view
+  // scale, optional): markers shrink to 60% when the graph is zoomed
+  // far out, so a small screen does not show one solid blob.
+  function nodeRadius(n, maxAct, zoom) {
+    const k = zoom === undefined ? 1 : Math.max(0.6, Math.min(1, Math.sqrt(zoom) * 1.2));
+    if (n.kind === "home") return Math.round(7 * k * 2) / 2;
     if (n.kind === "unknown") return 2.5;
-    return Math.round((3 + 4 * Math.sqrt(n.act / (maxAct || 1))) * 2) / 2;
+    return Math.round((3 + 4 * Math.sqrt(n.act / (maxAct || 1))) * k * 2) / 2;
   }
 
-  const api = { rng, hashStr, prepare, bridges, hopsFrom, layoutInit, layoutStep, layoutStore, ringLayout, linkStyle, snrStep,
+  const api = { rng, hashStr, prepare, focusSet, labelSet, bridges, hopsFrom, layoutInit, layoutStep, layoutStore, signature, ringLayout, linkStyle, snrStep,
     nodeRadius, homeAnchor, posKey, TICKS, RELAY_ROLES };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.GraphLogic = api;

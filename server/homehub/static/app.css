@@ -285,3 +285,11 @@ button.link.red { color: var(--red); }
 .gsw.snr { width: 14px; height: 4px; vertical-align: 3px; margin-right: 2px; }
 .gsw.snr:last-child { margin-right: 5px; }
 .gsw.dash { width: 22px; height: 0; background: none; border-top: 2px dashed var(--muted); vertical-align: 3px; }
+.gfocus { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 16px);
+  background: var(--ink); border: 1px solid var(--line); padding: 3px 4px 3px 8px; font-family: var(--mono); font-size: 12px; }
+.gfocus[hidden] { display: none; }
+.gfocus span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gfocus .btn { padding: 2px 8px; min-height: 0; }
+.gbadge { font-family: var(--mono); font-size: 9px; background: var(--ink); border: 1px solid var(--line); padding: 0 3px; margin-right: 5px; }
+.gdetail { font-family: var(--mono); font-size: 12px; border-left: 2px solid var(--accent); padding-left: 8px; }
+.gdetail[hidden] { display: none; }

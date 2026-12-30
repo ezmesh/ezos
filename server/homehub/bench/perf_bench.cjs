@@ -92,7 +92,7 @@ const VIEWS = [
   { name: "coverage", view: "cov", sel: { cov: "*" }, pre: {} },
   // prefs: Nodes > Graph settings (localStorage), the widest window.
   { name: "graph", view: "mesh", sel: { mesh: "graph" }, pre: { days: 7 }, graph: true,
-    prefs: { layout: "force", days: 30, relays: false, unknown: true, minp: 1, unc: "opacity" } },
+    prefs: { layout: "force", days: 30, chat: true, unknown: true, links: 1, uncshow: true, unc: "opacity" } },
 ];
 
 // What the hub recomputes on its own (WARM_PATHS in homehub.py).

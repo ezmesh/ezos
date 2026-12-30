@@ -38,15 +38,95 @@ t("prepare sorts by id, drops unlinked nodes, keeps homes", () => {
   assert.deepStrictEqual(lone.nodes.map((x) => x.id), ["H"]);
 });
 
-t("prepare filters: only repeaters, hide unknown, min packets", () => {
-  let g = GL.prepare(D1, { relaysOnly: true });
-  assert.ok(!g.nodes.some((x) => x.id === "cl"));
-  assert.ok(g.nodes.some((x) => x.id === "?ee"));
-  g = GL.prepare(D1, { hideUnknown: true });
+t("prepare: hide unknown; thresholds hide links but keep each node's link towards a home", () => {
+  let g = GL.prepare(D1, { hideUnknown: true });
   assert.ok(!g.nodes.some((x) => x.id === "?ee"));
+  const name = (g, l) => g.nodes[l.a].id + "-" + g.nodes[l.b].id;
+  // Everything is drawn without options.
+  g = GL.prepare(D1, {});
+  assert.strictEqual(g.shown.length, 9);
+  // H - a - b - c - cl, b - ?ee (uncertain), a - d - e - H2, f - g apart.
+  // Tree links: a-H, b-a, c-b, cl-c, ?ee-b, e-H2, d (2 hops either way).
   g = GL.prepare(D1, { minPackets: 2 });
-  assert.deepStrictEqual(g.nodes.map((x) => x.id), ["?ee", "H", "H2", "b", "c", "cl"]);
+  assert.strictEqual(g.nodes.length, 11, "no node is dropped");
+  assert.strictEqual(g.links.length, 9, "hidden links stay in the graph");
+  const hidden = g.links.filter((l) => !l.show).map((l) => name(g, l));
+  assert.strictEqual(hidden.length, 1);
+  assert.ok(hidden[0] === "a-d" || hidden[0] === "d-e", "one of d's two ways home is not needed");
+  assert.ok(g.links.find((l) => name(g, l) === "f-g").show, "links that reach no home are drawn");
+  assert.strictEqual(g.nodes.find((x) => x.id === "d").deg, 1, "deg counts drawn links");
+  // top 1: the heaviest link (c - cl, 3 packets) plus the tree.
+  g = GL.prepare(D1, { top: 1 });
+  assert.ok(g.links.find((l) => name(g, l) === "c-cl").show);
+  assert.strictEqual(g.shown.length, 8);
+  // Uncertain links are hidden unless they are a node's only way home.
+  g = GL.prepare(data(["H:home", "a", "b"], ["H-a", "H-b", "a-b:4:2"]), { hideUncertain: true });
+  assert.deepStrictEqual(g.links.map((l) => l.show), [true, true, false]);
+  g = GL.prepare(D1, { hideUncertain: true });
+  assert.ok(g.links.find((l) => g.nodes[l.a].id === "?ee").show);
+  // A certain link is preferred as the way home over a heavier uncertain one.
+  g = GL.prepare(data(["H:home", "a", "b", "c"], ["H-a", "H-b", "a-c:2:2", "b-c:9:3"]), { hideUncertain: true });
+  assert.deepStrictEqual(g.links.filter((l) => !l.show).map((l) => name(g, l)), ["b-c"]);
+});
+
+t("prepare folds chat nodes into a count on the node they were last heard through", () => {
+  const d = data(["H:home", "r1", "r2", "c1:node:1", "c2:node:1", "c3:node:4", "c4:node:1"],
+    ["H-r1", "r1-r2", "r1-c1", "r2-c1", "r2-c2", "H-c3", "r1-c4", "c4-c2"]);
+  const last = { "r1-c1": 10, "r2-c1": 20, "r2-c2": 5, "H-c3": 7, "r1-c4": 3 };
+  for (const l of d.links) l.last = last[d.nodes[l.a].id + "-" + d.nodes[l.b].id] || 0;
+  const g = GL.prepare(d, { fold: true }), at = (id) => g.nodes.find((x) => x.id === id);
+  assert.deepStrictEqual(g.nodes.map((x) => x.id), ["H", "r1", "r2"]);
   assert.strictEqual(g.links.length, 2);
+  assert.strictEqual(g.folded, 4);
+  assert.strictEqual(at("r2").folded, 2); assert.deepStrictEqual(at("r2").foldedNames, ["c1", "c2"], "most recent first");
+  assert.strictEqual(at("r1").folded, 1); assert.strictEqual(at("H").folded, 1);
+  // A repeater that only has chat nodes behind it stays.
+  const g2 = GL.prepare(data(["H:home", "r", "c:node:1"], ["r-c"]), { fold: true });
+  assert.deepStrictEqual(g2.nodes.map((x) => x.id), ["H", "r"]);
+  assert.strictEqual(g2.nodes[1].folded, 1);
+  // Not folding keeps them as nodes.
+  assert.strictEqual(GL.prepare(d, {}).nodes.length, 7);
+});
+
+t("prepare leaves out weak nodes but keeps what the others need on their way home", () => {
+  // H - a - b - c: only b - c is strong, a is needed to reach H; w is weak.
+  const d = data(["H:home", "a", "b", "c", "w", "x:node:1"], ["H-a", "a-b", "b-c:3", "a-w", "w-x:5"]);
+  let g = GL.prepare(d, { minNode: 2 });
+  assert.deepStrictEqual(g.nodes.map((x) => x.id), ["H", "a", "b", "c", "w", "x"], "x - w is strong while x is a node");
+  g = GL.prepare(d, { minNode: 2, fold: true });
+  assert.deepStrictEqual(g.nodes.map((x) => x.id), ["H", "a", "b", "c"]);
+  assert.strictEqual(g.hidden, 1); assert.strictEqual(g.minNode, 2); assert.strictEqual(g.folded, 0);
+  assert.strictEqual(GL.prepare(d, { fold: true }).hidden, 0);
+  // maxNodes picks the lowest threshold that fits, and none when everything fits.
+  assert.strictEqual(GL.prepare(d, { maxNodes: 10 }).minNode, 1);
+  const big = data(["H:home"].concat(Array.from({ length: 30 }, (_, i) => "n" + i)), Array.from({ length: 30 }, (_, i) => `H-n${i}:${i < 5 ? 4 : i < 12 ? 2 : 1}`));
+  g = GL.prepare(big, { maxNodes: 20 });
+  assert.strictEqual(g.minNode, 2); assert.strictEqual(g.nodes.length, 13); assert.strictEqual(g.hidden, 18);
+  g = GL.prepare(big, { maxNodes: 8 });
+  assert.strictEqual(g.minNode, 3); assert.strictEqual(g.nodes.length, 6);
+});
+
+t("focus set: neighbours over all links and a path to every home", () => {
+  const g = GL.prepare(D1, { minPackets: 2 }), at = (id) => g.nodes.findIndex((x) => x.id === id);
+  const dist = {};
+  for (const h of g.homes) dist[h] = GL.hopsFrom(g, [h]);
+  const f = GL.focusSet(g, at("b"), dist);
+  assert.deepStrictEqual(ids(g, f.nodes), ["?ee", "H", "H2", "a", "b", "c", "d", "e"]);
+  const name = (l) => g.nodes[l.a].id + "-" + g.nodes[l.b].id;
+  assert.deepStrictEqual([...f.path].map(name).sort(), ["H-a", "H2-e", "a-b", "a-d", "d-e"]);
+  assert.strictEqual(f.links.size, 7);
+  const apart = GL.focusSet(g, at("f"), dist);
+  assert.deepStrictEqual(ids(g, apart.nodes), ["f", "g"]); assert.strictEqual(apart.path.size, 0);
+});
+
+t("label set: homes, bridges and the busiest nodes", () => {
+  const g = GL.prepare(D1, {}), at = (id) => g.nodes.findIndex((x) => x.id === id);
+  GL.bridges(g);
+  g.nodes[at("e")].act = 50; g.nodes[at("g")].act = 40; g.nodes[at("f")].act = 1;
+  const m = GL.labelSet(g, 2);
+  assert.deepStrictEqual(ids(g, m.keys()), ["H", "H2", "a", "b", "c", "e", "g"]);
+  assert.ok(!m.has(at("?ee")), "unknown hops are never named");
+  assert.ok(m.get(at("H")) > m.get(at("a")) && m.get(at("a")) > m.get(at("e")) && m.get(at("e")) > m.get(at("g")));
 });
 
 t("bridges: nodes whose removal cuts others off from every home", () => {
@@ -176,20 +256,36 @@ t("a running layout goes on from where it was", () => {
   assert.ok(s2.fixed.every((f, i) => (g.nodes[i].kind === "home" ? f === 1 : f === 0)));
 });
 
-t("ring layout puts nodes on the ring of their hop count", () => {
+t("ring layout puts nodes on the ring of their hop count, branches together", () => {
   const g = GL.prepare(D1, {}), at = (id) => g.nodes.findIndex((x) => x.id === id);
-  const r = GL.ringLayout(g, at("H"), 3);
+  const r = GL.ringLayout(g, at("H"));
   const rad = (id) => Math.round(Math.hypot(r.x[at(id)], r.y[at(id)]));
   assert.strictEqual(rad("H"), 0);
-  assert.deepStrictEqual(r.rings.map((x) => x.label), ["1 hop", "2 hops", "3 hops", "4+ hops", "not connected"]);
+  assert.deepStrictEqual(r.rings.map((x) => x.label), ["1 hop", "2 hops", "3 hops", "4 hops", "not connected"]);
+  assert.deepStrictEqual(r.rings.map((x) => x.n), [1, 2, 3, 2, 2]);
   assert.strictEqual(rad("a"), r.rings[0].r);
   assert.strictEqual(rad("b"), r.rings[1].r); assert.strictEqual(rad("d"), r.rings[1].r);
   assert.strictEqual(rad("c"), r.rings[2].r);
   assert.strictEqual(rad("cl"), r.rings[3].r); assert.strictEqual(rad("H2"), r.rings[3].r);
   assert.strictEqual(rad("f"), r.rings[4].r);
   assert.ok(r.rings.every((x, i) => !i || x.r > r.rings[i - 1].r));
-  const again = GL.ringLayout(GL.prepare(D1, {}), at("H"), 3);
+  assert.strictEqual(r.parent[at("c")], at("b")); assert.strictEqual(r.parent[at("H")], -1); assert.strictEqual(r.parent[at("f")], -1);
+  // b's branch (c, ?ee, cl) and d's branch (e, H2) take separate sides.
+  const ang = (id) => Math.atan2(r.y[at(id)], r.x[at(id)]);
+  const side = (id) => Math.sign(ang(id) - (ang("b") + ang("d")) / 2);
+  assert.ok(side("c") === side("b") && side("cl") === side("b") && side("?ee") === side("b"));
+  assert.ok(side("e") === side("d") && side("H2") === side("d") && side("d") !== side("b"));
+  // No two nodes on the same spot.
+  for (let i = 0; i < g.nodes.length; i++) for (let j = i + 1; j < g.nodes.length; j++) assert.ok(Math.hypot(r.x[i] - r.x[j], r.y[i] - r.y[j]) > 10);
+  const again = GL.ringLayout(GL.prepare(D1, {}), at("H"));
   assert.deepStrictEqual([...again.x], [...r.x]);
+});
+
+t("signature follows nodes and links, not their numbers", () => {
+  const a = GL.prepare(D1, {}), b = GL.prepare(D1, {});
+  b.links[0].packets = 99;
+  assert.strictEqual(GL.signature(a), GL.signature(b));
+  assert.notStrictEqual(GL.signature(a), GL.signature(GL.prepare(D1, { hideUnknown: true })));
 });
 
 t("link style: opacity or thickness carries the 1/n share", () => {

@@ -3820,11 +3820,14 @@ whose key starts with the hash; n candidates give n links with share
 1/n (1/(n1*n2) between two uncertain hops, at most `GRAPH_MAX_COMBOS`
 = 16 pairs per link), no candidate gives a `?<hash>` placeholder node.
 A packet heard by several homes counts once per link. Client side:
-`static/graph_logic.js` (pure: filters, bridges = articulation points
-towards the homes, seeded force layout, ring layout, link style; host
-test `tools/tests/homehub_graph.cjs`) and `graphWidget` in `app.js`
-(canvas; positions in localStorage `homehub.graphpos`, settings in
-`homehub.graph`). `lat` / `lon` of homehub.ini are not part of the
+`static/graph_logic.js` (pure: `prepare` folds chat nodes into counts,
+leaves out weak nodes and sets `link.show` (busiest links plus each
+node's `link.tree` towards a home; hidden links stay in `adj` for
+bridges, hops, hover and focus), bridges = articulation points towards
+the homes, `focusSet`, `labelSet`, seeded force layout, radial-tree
+ring layout, link style; host test `tools/tests/homehub_graph.cjs`) and
+`graphWidget` in `app.js` (canvas; positions in localStorage
+`homehub.graphpos`, settings in `homehub.graph`). `lat` / `lon` of homehub.ini are not part of the
 answer.
 Region tagging (`src/home/scope_tag.h`): logged node / channel / DM
 events carry `route`, `tcode` (transport code) and `scope` (matching

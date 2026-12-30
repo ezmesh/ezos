@@ -1494,7 +1494,9 @@ function mapWidget() {
         marks.push({ box, c }); obstacles.push({ ...box, owner: c });
         const name = data.label ? data.label(it.n) : it.n.name || it.n.key.slice(0, 6);
         if (!name) continue;
-        labels.push({ x: c.x + 6, y: c.y - 7, w: Math.ceil(g.measureText(name).width) + 4, h: 14, prio: it.prio, owner: c, name });
+        // Right of the marker, or left of it when that would leave the canvas.
+        const lw = Math.ceil(g.measureText(name).width) + 4, lx = c.x + r + 3;
+        labels.push({ x: lx + lw > w && c.x - r - 3 - lw > 0 ? c.x - r - 3 - lw : lx, y: c.y - 7, w: lw, h: 14, prio: it.prio, owner: c, name });
       }
     }
     for (const mk of marks) {
@@ -1596,7 +1598,12 @@ function mapWidget() {
 
 const GL = window.GraphLogic;
 const GRAPH_KEY = "homehub.graph", GRAPH_POS_KEY = "homehub.graphpos";
-const GRAPH_DEFAULTS = { layout: "force", days: 7, relays: false, unknown: true, minp: 1, unc: "opacity", ring: "" };
+// The defaults show the backbone: chat nodes folded into a count on
+// their repeater, the 30 busiest links plus each node's link towards a
+// home node, no uncertain links. With everything on, the graph of a
+// busy mesh is too dense to read.
+const GRAPH_DEFAULTS = { layout: "force", days: 7, chat: false, unknown: true, links: "auto", uncshow: false, unc: "opacity", ring: "" };
+const GRAPH_TOP_LINKS = 30, GRAPH_BUSIEST = 8, GRAPH_AUTO_NODES = 150;
 const graphPrefs = () => Object.assign({}, GRAPH_DEFAULTS, storedMap(GRAPH_KEY));
 function setGraphPref(k, v) { const m = storedMap(GRAPH_KEY); m[k] = v; storeMap(GRAPH_KEY, m); }
 // Marker colour and legend name per ADVERT role.
@@ -1627,11 +1634,13 @@ function graphNodeTip(g, i, dist) {
   out.push(n.kind === "home" ? `${n.heard} adverts heard` + (n.adverts ? `, ${n.adverts} of its own heard by others` : "")
     : `${n.adverts} adverts heard, on the path of ${fmtN(n.relayed)} packets`);
   if (n.bridge) out.push(`bridge: ${n.bridge} node${n.bridge > 1 ? "s" : ""} reach${n.bridge > 1 ? "" : "es"} the homes only through it`);
+  if (n.folded) out.push(`${n.folded} chat node${n.folded > 1 ? "s" : ""} last heard through it: ${n.foldedNames.slice(0, 5).join(", ")}${n.folded > 5 ? ", ..." : ""}`);
   return out;
 }
 function graphLinkTip(g, l) {
   const out = [`${graphName(g.nodes[l.a])} <-> ${graphName(g.nodes[l.b])}`, `${l.packets} packet${l.packets > 1 ? "s" : ""}`
-    + (l.cert < 0.999 ? `, uncertain: share ${fmtN(l.weight)} (${Math.round(l.cert * 100)}% each)` : "")];
+    + (l.cert < 0.999 ? `, uncertain: share ${fmtN(l.weight)} (${Math.round(l.cert * 100)}% each)` : "")
+    + (l.show ? "" : " | not drawn with these filters")];
   if (l.snr !== null && l.snr !== undefined) out.push(`SNR ${db(l.snr)} at the home node`);
   if (l.last) out.push(`last ${ago(l.last)}`);
   return out;
@@ -1641,7 +1650,9 @@ async function renderGraph(main) {
   $("title").textContent = "Network graph";
   const P = graphPrefs();
   const j = await api("/api/graph?days=" + P.days);
-  const g = GL.prepare(j, { relaysOnly: P.relays, hideUnknown: !P.unknown, minPackets: P.minp });
+  const auto = P.links === "auto";
+  const g = GL.prepare(j, { fold: !P.chat, hideUnknown: !P.unknown, top: auto ? GRAPH_TOP_LINKS : 0, minPackets: auto ? 1 : +P.links || 1,
+    maxNodes: auto ? GRAPH_AUTO_NODES : 0, minNode: auto ? 1 : +P.links || 1, hideUncertain: !P.uncshow });
   const nb = GL.bridges(g).length;
   const dist = {};
   for (const h of g.homes) dist[h] = GL.hopsFrom(g, [h]);
@@ -1662,17 +1673,22 @@ async function renderGraph(main) {
       [1, 7, 30].map((d) => el("option", { value: d, selected: P.days === d }, `${d} day${d > 1 ? "s" : ""}`))),
     P.layout === "rings" && g.homes.length > 1 ? el("select", { "aria-label": "Rings around", onchange: (e) => set("ring", e.target.value) },
       g.homes.map((h) => el("option", { value: g.nodes[h].name, selected: h === ringHome }, "around " + g.nodes[h].name))) : null,
-    check("Only repeaters", "relays", "Hide clients and sensors; keep home nodes, repeaters, room servers and unknown hops"),
+    check("Chat nodes", "chat", "Show clients and sensors as nodes of their own. Off: each is counted on the node it was last heard through"),
     check("Unknown hops", "unknown", "Show path hashes that no known repeater matches"),
-    el("label", { class: "meta" }, "Min packets ",
-      el("select", { "aria-label": "Minimum packets per link", onchange: (e) => set("minp", +e.target.value) },
-        [1, 2, 5, 10, 25, 100].map((v) => el("option", { value: v, selected: P.minp === v }, String(v))))),
-    segs("Uncertain links", "unc", [["opacity", "opacity", "A link through a hop with n candidates is drawn at 1/n opacity"],
-      ["thickness", "thickness", "Full opacity; the width alone shows the 1/n share"]]),
+    el("label", { class: "meta" }, "Links ",
+      el("select", { "aria-label": "Which links and nodes are drawn",
+        title: `n+ packets: links seen in at least n ADVERTs, and the nodes that have one. Busiest: the ${GRAPH_TOP_LINKS} links with the most packets, and at most about ${GRAPH_AUTO_NODES} nodes. Each node's link towards a home node is always drawn`,
+        onchange: (e) => set("links", e.target.value === "auto" ? "auto" : +e.target.value) },
+        [["auto", `busiest ${GRAPH_TOP_LINKS}`], [1, "all"], [2, "2+ packets"], [5, "5+ packets"], [10, "10+ packets"], [25, "25+ packets"], [100, "100+ packets"]]
+          .map(([v, t]) => el("option", { value: v, selected: P.links === v }, t)))),
+    check("Uncertain links", "uncshow", "Draw links through a hop that several repeaters match. Off: only for the node under the pointer or in focus"),
+    P.uncshow ? segs("as", "unc", [["opacity", "opacity", "A link through a hop with n candidates is drawn at 1/n opacity"],
+      ["thickness", "thickness", "Full opacity; the width alone shows the 1/n share"]]) : null,
     P.layout === "force" ? el("button", { class: "btn ghost", title: "Forget stored positions and pins, lay the graph out again",
       onclick: () => { storeMap(GRAPH_POS_KEY, {}); if (S.graphW) S.graphW.reset(); renderMain(); } }, "Reset layout") : null);
   const m = j.meta;
-  const info = el("div", { class: "meta" }, `${g.nodes.length} nodes, ${g.links.length} links, ${nb} bridge${nb === 1 ? "" : "s"} from ${m.packets} adverts in ${P.days} d. `
+  const info = el("div", { class: "meta" }, `${g.nodes.length} nodes${g.folded ? ` (+${g.folded} chat nodes counted on them)` : ""}, ${g.shown.length} of ${g.links.length} links drawn, ${nb} bridge${nb === 1 ? "" : "s"} from ${m.packets} adverts in ${P.days} d. `
+    + (g.hidden ? `${g.hidden} nodes without a link of ${g.minNode}+ packets are left out (Links: all shows them). ` : "")
     + (m.hops ? `${m.hops} hops on their paths: ${m.ambiguous} with several candidates, ${m.unknown} unknown.` : "No relayed adverts yet.")
     + (m.truncated ? ` ${m.truncated} paths had more than ${j.max_combos} candidate pairs on a link; the least recently heard candidates are not drawn.` : ""));
   const sw = (cls, color, text) => { const s = el("span", { class: "gsw " + cls }); if (color) s.style.setProperty("--c", color); return el("span", {}, s, text); };
@@ -1681,8 +1697,11 @@ async function renderGraph(main) {
     GRAPH_ROLES.map(([, name, col]) => sw("", col(), name)), sw("unk", null, "unknown hop"), sw("bridge", null, "bridge: others reach the homes only through it (thin ring: one node)"),
     el("span", {}, [0, 2, 4, 6, 8].map((s) => sw("snr", graphSnrColor(s), "")), "SNR -10..+10 dB"), sw("snr", graphSnrColor(-1), "no SNR"),
     sw("dash", null, P.unc === "thickness" ? "uncertain hop: width = packets / candidates" : "uncertain hop: opacity = 1 / candidates"),
-    el("span", {}, "width = packets, size = activity"));
-  if (!g.links.length) {
+    g.folded ? el("span", {}, el("span", { class: "gbadge" }, "+3"), "chat nodes last heard through it") : null,
+    el("span", {}, "width = packets, size = activity"),
+    P.layout !== "map" ? el("span", {}, "click: focus, double click: node page") : null);
+  const names = GL.labelSet(g, GRAPH_BUSIEST);
+  if (!g.links.length && !g.folded) {
     main.append(bar, el("div", { class: "empty" }, j.links.length ? "No link passes these filters." : "No heard advert with a path in this window. Turn on `log nodes on` on a home node."));
     return;
   }
@@ -1695,20 +1714,21 @@ async function renderGraph(main) {
     const idx = new Map(g.nodes.map((n, i) => [n, i]));
     mw.setData({ nodes: located, fitTo: sp.inView, cluster: false, color: graphNodeColor,
       radius: (n) => GL.nodeRadius(n, g.maxAct), ring: (n) => (n.bridge > 1 ? cssVar("--red") : null),
-      label: (n) => (n.kind === "home" || n.bridge > 1 || n.act > g.maxAct * 0.15 ? graphName(n) : ""),
-      prio: (n) => (n.kind === "home" ? 3 : n.bridge > 1 ? 2 : 1) + Math.min(0.9, n.act / (g.maxAct || 1)),
+      label: (n) => (names.has(idx.get(n)) ? graphName(n) + (n.folded ? " +" + n.folded : "") : ""),
+      // 3 and up is a home node to the map widget (accent-coloured name).
+      prio: (n) => (n.kind === "home" ? 3 : n.bridge ? 2 : names.has(idx.get(n)) ? 1 : 0) + Math.min(0.9, n.act / (g.maxAct || 1)),
       tip: (n) => graphNodeTip(g, idx.get(n), dist).join("\n"),
       onClick: (n) => { if (n.kind !== "unknown" && (n.key || n.kind === "node")) { S.sel = { key: n.key || n.id }; markCurrent(); renderMain(); } },
-      links: g.links.map((l, i) => ({ a: g.nodes[l.a], b: g.nodes[l.b], s: styles[i], color: graphSnrColor(GL.snrStep(l.snr)) }))
-        .filter((l) => ML.validPos(l.a.lat, l.a.lon) && ML.validPos(l.b.lat, l.b.lon)) });
+      links: g.links.map((l, i) => ({ a: g.nodes[l.a], b: g.nodes[l.b], s: styles[i], color: graphSnrColor(GL.snrStep(l.snr)), show: l.show }))
+        .filter((l) => l.show && ML.validPos(l.a.lat, l.a.lon) && ML.validPos(l.b.lat, l.b.lon)) });
     info.append(` ${located.length} of ${g.nodes.length} nodes have a location; the others and their links are not on the map.`);
     main.append(el("div", { class: "scroll gscroll" }, bar, info, mw.root, legend));
     requestAnimationFrame(() => mw.layout());
     return;
   }
   const w = S.graphW || (S.graphW = graphWidget());
-  w.setGraph(g, { layout: P.layout, home: ringHome, styles, dist });
-  main.append(el("div", { class: "scroll gscroll" }, bar, info, w.root, legend));
+  w.setGraph(g, { layout: P.layout, home: ringHome, styles, dist, names, unc: P.unc });
+  main.append(el("div", { class: "scroll gscroll" }, bar, info, w.root, w.detail, legend));
   requestAnimationFrame(() => w.layout());
 }
 
@@ -1717,42 +1737,67 @@ async function renderGraph(main) {
 // survive them. Positions are world units; view maps them to the screen.
 function graphWidget() {
   const root = el("div", { class: "mapwrap graphwrap", tabindex: "0",
-    "aria-label": "Network graph. Drag to pan, wheel or +/- to zoom, drag a node to pin it, click a node to open it." });
+    "aria-label": "Network graph. Drag to pan, wheel or +/- to zoom, drag a node to pin it, click a node to focus on it, Escape to leave the focus, double click to open the node." });
   const cv = el("canvas", { class: "map" });
   const btn = (label, title, fn) => el("button", { class: "btn ghost mapbtn", title, "aria-label": title, onclick: fn }, label);
   const note = el("div", { class: "mapattr meta" });
-  root.append(cv, el("div", { class: "mapctl" }, btn("+", "Zoom in", () => zoomAt(1.4, w / 2, h / 2)),
-    btn("-", "Zoom out", () => zoomAt(1 / 1.4, w / 2, h / 2)), btn("Fit", "Fit to the graph", () => { view.touched = false; fit(); })), note);
+  // Shown while a node is in focus: its name, a way to its page and a way out.
+  const fname = el("span", {});
+  const fbar = el("div", { class: "gfocus", hidden: true }, fname,
+    el("button", { class: "btn ghost", onclick: () => open(focus) }, "Open"),
+    el("button", { class: "btn ghost", title: "Leave the focus (Esc)", "aria-label": "Leave the focus", onclick: () => setFocus(-1) }, "x"));
+  const ctl = el("div", { class: "mapctl" }, btn("+", "Zoom in", () => zoomAt(1.4, w / 2, h / 2)),
+    btn("-", "Zoom out", () => zoomAt(1 / 1.4, w / 2, h / 2)), btn("Fit", "Fit to the graph", () => { view.touched = false; fit(); }));
+  root.append(cv, fbar, ctl, note);
   const c = cv.getContext("2d");
-  let w = 0, h = 0, g = null, o = null, sim = null, pos = null, rings = null, batches = [], raf = 0, hover = null, picked = -1, kind = "";
+  let w = 0, h = 0, g = null, o = null, sim = null, pos = null, rings = null, batches = [], vis = [], raf = 0, hover = null, kind = "";
+  // focus: index of the node in focus (-1: none), fs: what it lights up.
+  let focus = -1, fs = null;
   const view = { x: 0, y: 0, k: 1, touched: false };
-  const W = { root, setGraph, layout, draw, reset, view, settled: true, ticks: 0 };
+  // The details of the node in focus, shown below the canvas (a tooltip
+  // would cover the very thing a tap on a phone just brought out).
+  const detail = el("div", { class: "meta gdetail", hidden: true });
+  const W = { root, detail, setGraph, layout, draw, reset, setFocus, view, settled: true, ticks: 0 };
 
   function reset() { sim = null; kind = ""; view.touched = false; }
   const running = () => !!(sim && !sim.done);
   function setGraph(graph, opts) {
-    g = W.graph = graph; o = opts; hover = null; picked = -1;
-    // Links that look the same are stroked as one path.
-    const by = new Map();
-    g.links.forEach((l, i) => {
-      const s = o.styles[i], step = GL.snrStep(l.snr), key = `${step}|${s.width}|${s.alpha}|${s.dash}`;
-      let b = by.get(key);
-      if (!b) by.set(key, b = { color: graphSnrColor(step), s, links: [] });
-      b.links.push(l); l.s = s;
-    });
-    // Faint links first, so the certain ones are drawn on top.
-    batches = [...by.values()].sort((p, q) => p.s.alpha - q.s.alpha || p.s.width - q.s.width);
+    g = W.graph = graph; o = opts; hover = null;
+    // The focus follows its node through a refresh or a filter change.
+    setFocus(W.focusId ? g.nodes.findIndex((nd) => nd.id === W.focusId) : -1, true);
+    let tree = null;
     if (o.layout === "rings") {
-      const r = GL.ringLayout(g, o.home, 3);
-      pos = r; rings = r.rings; sim = null; W.settled = true;
+      const r = GL.ringLayout(g, o.home);
+      pos = r; rings = r.rings; sim = null; W.settled = true; tree = r.parent;
     } else {
       rings = null;
-      const st = storedMap(GRAPH_POS_KEY);
-      // A layout that is still running goes on from where it is.
-      sim = GL.layoutInit(g, running() ? GL.layoutStore(sim, Object.assign({}, st)) : st, running() ? { alpha: sim.alpha, ticks: sim.ticks } : null);
+      const st = storedMap(GRAPH_POS_KEY), sig = GL.signature(g);
+      // A layout that is still running goes on: untouched when the
+      // refresh brought the same nodes and links (so the result does
+      // not depend on when a refresh happened), else from where it is.
+      if (running() && sim.sig === sig) sim.g = g;
+      else sim = GL.layoutInit(g, running() ? GL.layoutStore(sim, Object.assign({}, st)) : st, running() ? { alpha: sim.alpha, ticks: sim.ticks } : null);
+      sim.sig = sig;
       pos = sim; W.settled = sim.done;
       if (!sim.done && !raf) raf = requestAnimationFrame(tick);
     }
+    // Links that look the same are stroked as one path. In the Hops
+    // layout the links that are not part of the tree (parent to child)
+    // are faint, so the rings stay readable.
+    const by = new Map();
+    vis = [];
+    g.links.forEach((l, i) => {
+      const s = o.styles[i], step = GL.snrStep(l.snr), faint = tree && tree[l.a] !== l.b && tree[l.b] !== l.a;
+      l.s = s;
+      if (!l.show && (!tree || faint)) return;
+      vis.push(l);
+      const alpha = faint ? Math.round(s.alpha * 25) / 100 : s.alpha, key = `${step}|${s.width}|${alpha}|${s.dash}`;
+      let b = by.get(key);
+      if (!b) by.set(key, b = { color: graphSnrColor(step), s: faint ? Object.assign({}, s, { alpha }) : s, links: [] });
+      b.links.push(l);
+    });
+    // Faint links first, so the certain ones are drawn on top.
+    batches = [...by.values()].sort((p, q) => p.s.alpha - q.s.alpha || p.s.width - q.s.width);
     if (kind !== o.layout + (o.layout === "rings" ? o.home : "")) { kind = o.layout + (o.layout === "rings" ? o.home : ""); view.touched = false; }
     // Size and first paint follow in layout(), once the widget is on the page.
     if (!root.isConnected) { W.shown = false; return; }
@@ -1782,6 +1827,7 @@ function graphWidget() {
     }
     // Opening the view: the quick picture first, the full one right after.
     const first = !W.shown; W.shown = true;
+    if (resized || first) measureOverlays();
     if (resized || first) { if (!view.touched) fit(running() || first); else draw(running() || first); }
     if (running() && !raf) raf = requestAnimationFrame(tick);
   }
@@ -1789,8 +1835,9 @@ function graphWidget() {
     if (!g || !pos || !w) return;
     let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
     for (let i = 0; i < g.nodes.length; i++) { x0 = Math.min(x0, pos.x[i]); x1 = Math.max(x1, pos.x[i]); y0 = Math.min(y0, pos.y[i]); y1 = Math.max(y1, pos.y[i]); }
-    view.x = (x0 + x1) / 2; view.y = (y0 + y1) / 2;
-    view.k = Math.max(0.03, Math.min(2, (w - 60) / Math.max(1, x1 - x0), (h - 60) / Math.max(1, y1 - y0)));
+    // 56 px on the right stay free for the zoom buttons.
+    view.k = Math.max(0.03, Math.min(2, (w - 116) / Math.max(1, x1 - x0), (h - 60) / Math.max(1, y1 - y0)));
+    view.x = (x0 + x1) / 2 + 28 / view.k; view.y = (y0 + y1) / 2;
     draw(moving);
   }
   const sx = (x) => (x - view.x) * view.k + w / 2, sy = (y) => (y - view.y) * view.k + h / 2;
@@ -1810,12 +1857,12 @@ function graphWidget() {
   // rasterising a few thousand translucent lines per frame is what
   // costs, not computing them.
   const base = document.createElement("canvas"), bc = base.getContext("2d");
-  const widths = new Map();
+  const widths = new Map(), basePos = new Map();
   const bv = { x: 0, y: 0, k: 0 };
   let liteTimer = 0, X = new Float32Array(0), Y = new Float32Array(0);
   const textW = (ctx, t) => { let v = widths.get(t); if (v === undefined) widths.set(t, v = Math.ceil(ctx.measureText(t).width) + 4); return v; };
   function marker(ctx, i) {
-    const nd = g.nodes[i], r = GL.nodeRadius(nd, g.maxAct), x = Math.round(X[i] - r), y = Math.round(Y[i] - r), d = Math.round(2 * r);
+    const nd = g.nodes[i], r = GL.nodeRadius(nd, g.maxAct, view.k), x = Math.round(X[i] - r), y = Math.round(Y[i] - r), d = Math.round(2 * r);
     const ink = cssVar("--ink");
     if (nd.kind === "unknown") { ctx.strokeStyle = cssVar("--muted"); ctx.lineWidth = 1; ctx.fillStyle = ink; ctx.fillRect(x, y, d, d); ctx.strokeRect(x + 0.5, y + 0.5, d - 1, d - 1); }
     else { ctx.fillStyle = ink; ctx.fillRect(x - 1, y - 1, d + 2, d + 2); ctx.fillStyle = graphNodeColor(nd); ctx.fillRect(x, y, d, d); }
@@ -1828,8 +1875,71 @@ function graphWidget() {
   }
   function nameTag(ctx, l) {
     ctx.fillStyle = cssVar("--ink"); ctx.fillRect(l.x, l.y, l.w, l.h);
-    ctx.fillStyle = l.prio >= 1e6 ? cssVar("--accent") : l.prio >= 1e4 && l.prio < 1e5 ? cssVar("--red") : cssVar("--text");
+    const nd = g.nodes[l.owner];
+    ctx.fillStyle = nd.kind === "home" ? cssVar("--accent") : nd.bridge ? cssVar("--red") : cssVar("--text");
     ctx.fillText(l.name, l.x + 2, l.y + 1);
+  }
+  // The name tag of node i for its marker m. A node with folded chat
+  // nodes carries their count. The tag gets its place in placeTags().
+  function tagFor(ctx, i, m, prio) {
+    const nd = g.nodes[i], name = graphName(nd) + (nd.folded ? " +" + nd.folded : "");
+    return { x: 0, y: 0, w: textW(ctx, name), h: 14, prio, owner: i, name, m };
+  }
+  // Where a tag can go: right of its marker, left, above, below, then
+  // the four corners, then the same a little further out.
+  function tagSpots(l) {
+    const m = l.m, cy = m.y + m.d / 2 - 7, cx = m.x + m.d / 2 - l.w / 2, r = m.x + m.d + 4, le = m.x - 4 - l.w, up = m.y - 17, dn = m.y + m.d + 3;
+    // First where the tag already is in the picture underneath, so the
+    // focus does not show a name twice (bright, and faded next to it).
+    const was = basePos.get(l.owner);
+    return (was ? [was] : []).concat([[r, cy], [le, cy], [cx, up], [cx, dn], [r, up], [r, dn], [le, up], [le, dn],
+      [r + 12, cy], [le - 12, cy], [cx, up - 12], [cx, dn + 12], [r, up - 12], [r, dn + 12], [le, up - 12], [le, dn + 12]])
+      .filter(([x, y]) => x >= 1 && y >= 1 && x + l.w <= w - 1 && y + l.h <= h - 1);
+  }
+  // Draws the tags in order of priority, each at the first spot where
+  // it overlaps no marker and no tag drawn before it; a tag without
+  // such a spot is skipped. A home node's tag (prio 1e6 and up) is
+  // always drawn. fixed: tags that are drawn already.
+  function placeTags(ctx, labels, obstacles, fixed) {
+    const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    // The buttons and the focus bar lie over the canvas: no name under them.
+    const kept = (fixed || []).concat(overlays()), n0 = kept.length;
+    for (const l of labels.slice().sort((p, q) => q.prio - p.prio)) {
+      const spots = tagSpots(l);
+      const free = (soft) => spots.find(([x, y]) => { const b = { x, y, w: l.w, h: l.h };
+        return !kept.some((k) => hit(k, b)) && !obstacles.some((ob) => ob.owner !== l.owner && !(soft && g.nodes[ob.owner].kind === "unknown") && hit(ob, b)); });
+      // A name that is always shown may cover the small marker of an unknown hop.
+      let at = free(false) || (l.prio >= 1e3 ? free(true) : null);
+      // A home node's name is always drawn: over markers if it has to be, never over another name.
+      if (!at && l.prio >= 1e6) at = spots.find(([x, y]) => !kept.some((k) => hit(k, { x, y, w: l.w, h: l.h }))) || spots[0] || [l.m.x + l.m.d + 4, l.m.y + l.m.d / 2 - 7];
+      if (!at) continue;
+      l.x = Math.round(at[0]); l.y = Math.round(at[1]); l.placed = true;
+      kept.push(l);
+    }
+    const drawn = kept.slice(n0);
+    for (let k = drawn.length - 1; k >= 0; k--) nameTag(ctx, drawn[k]);
+    // The count of folded chat nodes on the corner of a marker without a name.
+    const named = new Set(kept.map((l) => l.owner));
+    ctx.font = "9px " + MONO_FONT;
+    for (const ob of obstacles) {
+      const nd = g.nodes[ob.owner];
+      // A single one only when zoomed in: it is the common case and adds little.
+      if (!nd || !nd.folded || named.has(ob.owner) || (nd.folded < 2 && view.k < 1)) continue;
+      const t = "+" + nd.folded, tw = t.length * 6 + 3, box = { x: ob.x + ob.w - 3, y: ob.y - 6, w: tw, h: 10 };
+      if (kept.some((k) => hit(k, box))) continue;
+      ctx.fillStyle = cssVar("--ink"); ctx.fillRect(box.x, box.y, tw, 10);
+      ctx.fillStyle = cssVar("--muted"); ctx.fillText(t, ob.x + ob.w - 1, ob.y - 5);
+    }
+    ctx.font = "11px " + MONO_FONT;
+  }
+  // Canvas areas covered by controls, as boxes in canvas coordinates.
+  // Measured when the widget is sized and when the focus bar comes or
+  // goes, not per draw: reading a box can force a page layout.
+  let ovl = [];
+  const overlays = () => ovl;
+  function measureOverlays() {
+    const r0 = cv.getBoundingClientRect();
+    ovl = [ctl, fbar].filter((e) => !e.hidden).map((e) => { const r = e.getBoundingClientRect(); return { x: r.left - r0.left - 2, y: r.top - r0.top - 2, w: r.width + 4, h: r.height + 4, owner: -1 }; });
   }
   function stroke(ctx, l, width, lite) {
     ctx.lineWidth = width; ctx.setLineDash(l.s.dash && !lite ? [5, 4] : []);
@@ -1861,11 +1971,6 @@ function graphWidget() {
       ctx.stroke();
     }
     ctx.globalAlpha = 1; ctx.setLineDash([]);
-    if (rings) for (const r of rings) {
-      // Ring names on top of the links, at the top of each ring.
-      const tw = textW(ctx, r.label) + 2, lx = Math.round(sx(0) - tw / 2), ly = Math.round(sy(-r.r)) - 7;
-      ctx.fillStyle = cssVar("--s1"); ctx.fillRect(lx, ly, tw, 14); ctx.fillStyle = cssVar("--muted"); ctx.fillText(r.label, lx + 3, ly + 1);
-    }
     const labels = [], obstacles = [];
     // Unknown hops first, home nodes last, so what matters is on top.
     for (const pass of ["unknown", "node", "home"]) for (let i = 0; i < n; i++) {
@@ -1873,17 +1978,18 @@ function graphWidget() {
       if (nd.kind !== pass || X[i] < -20 || Y[i] < -20 || X[i] > w + 20 || Y[i] > h + 20) continue;
       const m = marker(ctx, i);
       obstacles.push({ x: m.x - 2, y: m.y - 2, w: m.d + 4, h: m.d + 4, owner: i });
-      const prio = nd.kind === "home" ? 1e6 : nd.kind === "unknown" ? -1 : nd.bridge > 1 ? 1e4 + nd.bridge : nd.act;
-      if (prio >= 0) labels.push({ x: m.x + m.d + 4, y: Math.round(Y[i]) - 7, h: 14, prio, owner: i, name: graphName(nd), w: 0 });
+      if (o.names.has(i)) labels.push(tagFor(ctx, i, m, o.names.get(i)));
     }
-    // Only the most important names are placed. Home nodes are always
-    // named; the other names give way to them and to the markers.
-    labels.sort((p, q) => q.prio - p.prio);
-    labels.length = Math.min(labels.length, lite ? 24 : view.k < 0.35 ? 40 : 140);
-    for (const l of labels) l.w = textW(ctx, l.name);
-    const forced = labels.filter((l) => l.prio >= 1e6);
-    const rest = ML.declutter(labels.filter((l) => l.prio < 1e6), obstacles.concat(forced.map((l) => Object.assign({}, l, { owner: -1 }))));
-    for (const l of forced.concat(rest)) nameTag(ctx, l);
+    const ringTags = [];
+    if (rings) for (const r of rings) {
+      // Ring names at the top of each ring, over links and markers.
+      const tw = textW(ctx, r.label) + 2, lx = Math.round(sx(0) - tw / 2), ly = Math.round(sy(-r.r)) - 7;
+      ctx.fillStyle = cssVar("--s1"); ctx.fillRect(lx, ly, tw, 14); ctx.fillStyle = cssVar("--muted"); ctx.fillText(r.label, lx + 3, ly + 1);
+      ringTags.push({ x: lx, y: ly, w: tw, h: 14, owner: -1 });
+    }
+    basePos.clear();
+    placeTags(ctx, labels, obstacles, ringTags);
+    for (const l of labels) if (l.placed) basePos.set(l.owner, [l.x, l.y]);
     W.X = X; W.Y = Y; bv.x = view.x; bv.y = view.y; bv.k = view.k;
   }
   // moving: true when the positions changed and will change again
@@ -1907,20 +2013,44 @@ function graphWidget() {
       clearTimeout(liteTimer);
       liteTimer = moving ? setTimeout(() => { if (root.isConnected && !running()) draw(); }, 140) : 0;
     }
-    const near = hover && hover.node >= 0 ? hover.node : picked;
+    const near = focus < 0 && hover && hover.node >= 0 ? hover.node : -1;
     c.save(); c.setTransform(1, 0, 0, 1, 0, 0);
-    if (near >= 0 || (hover && hover.link)) { c.fillStyle = cssVar("--s1"); c.fillRect(0, 0, cv.width, cv.height); c.globalAlpha = near >= 0 ? 0.4 : 0.75; }
+    if (focus >= 0 || near >= 0 || (hover && hover.link)) { c.fillStyle = cssVar("--s1"); c.fillRect(0, 0, cv.width, cv.height); c.globalAlpha = focus >= 0 ? 0.15 : near >= 0 ? 0.4 : 0.75; }
     c.drawImage(base, 0, 0);
     c.restore();
     c.globalAlpha = 1;
-    if (near >= 0) {
-      // The node under the pointer with its links and neighbours, at full strength.
-      c.font = "11px " + MONO_FONT; c.textBaseline = "top";
+    c.font = "11px " + MONO_FONT; c.textBaseline = "top";
+    if (focus >= 0 && fs) {
+      // The node in focus, its neighbours and its paths to the homes
+      // at full strength over the faded picture; every one is named.
+      for (const l of fs.links) {
+        c.globalAlpha = o.unc === "thickness" || fs.path.has(l) ? 1 : Math.max(0.35, l.s.alpha);
+        c.strokeStyle = graphSnrColor(GL.snrStep(l.snr)); stroke(c, l, l.s.width + (fs.path.has(l) ? 1.5 : 0.5), !!moving && moving !== "hover");
+      }
+      c.globalAlpha = 1; c.setLineDash([]);
+      const labels = [], obstacles = [];
+      for (const i of fs.nodes) {
+        if (i === focus) continue;
+        const m = marker(c, i);
+        obstacles.push({ x: m.x - 2, y: m.y - 2, w: m.d + 4, h: m.d + 4, owner: i });
+        if (g.nodes[i].kind !== "unknown") labels.push(tagFor(c, i, m, g.nodes[i].kind === "home" ? 1e6 : g.nodes[i].act));
+      }
+      const m = marker(c, focus);
+      c.strokeStyle = cssVar("--text"); c.lineWidth = 1; c.strokeRect(m.x - 5.5, m.y - 5.5, m.d + 11, m.d + 11);
+      obstacles.push({ x: m.x - 6, y: m.y - 6, w: m.d + 12, h: m.d + 12, owner: focus });
+      // The focused node's own tag is never skipped (prio above a home's).
+      labels.push(tagFor(c, focus, { x: m.x - 5, y: m.y - 5, d: m.d + 10 }, 2e6));
+      placeTags(c, labels, obstacles);
+      if (hover && hover.node >= 0 && !fs.nodes.has(hover.node)) { const hm = marker(c, hover.node); placeTags(c, [tagFor(c, hover.node, hm, 1e6)], []); }
+      else if (hover && hover.link && !fs.links.has(hover.link)) { c.strokeStyle = cssVar("--text"); stroke(c, hover.link, Math.max(2, hover.link.s.width)); c.setLineDash([]); }
+    } else if (near >= 0) {
+      // The node under the pointer with its links (also the ones that
+      // are not drawn otherwise) and neighbours, at full strength.
       for (const [, l] of g.adj[near]) { c.strokeStyle = graphSnrColor(GL.snrStep(l.snr)); stroke(c, l, l.s.width + 0.5); }
       c.setLineDash([]);
       for (const [j] of g.adj[near]) marker(c, j);
-      const m = marker(c, near), nd = g.nodes[near], name = graphName(nd);
-      nameTag(c, { x: m.x + m.d + 4, y: Math.round(Y[near]) - 7, w: textW(c, name), h: 14, name, prio: nd.kind === "home" ? 1e6 : nd.bridge ? 1e4 : 0 });
+      const m = marker(c, near);
+      placeTags(c, [tagFor(c, near, m, 1e6)], []);
     } else if (hover && hover.link) {
       const l = hover.link;
       c.strokeStyle = cssVar("--text"); stroke(c, l, Math.max(2, l.s.width));
@@ -1929,18 +2059,30 @@ function graphWidget() {
     note.textContent = sim && !sim.done ? "laying out..." : "";
   }
 
+  // Puts node i in focus (-1: none). quiet: no redraw (the caller draws).
+  function setFocus(i, quiet) {
+    focus = i;
+    fs = i >= 0 ? GL.focusSet(g, i, o.dist) : null;
+    W.focusId = i >= 0 ? g.nodes[i].id : null;
+    fbar.hidden = detail.hidden = i < 0;
+    detail.replaceChildren(...(i >= 0 ? graphNodeTip(g, i, o.dist).slice(1).map((t) => el("div", {}, t)) : []));
+    if (i >= 0) { const nd = g.nodes[i]; fname.textContent = graphName(nd); fbar.children[1].hidden = nd.kind === "unknown" || !(nd.key || nd.kind === "node"); }
+    if (root.isConnected) measureOverlays();
+    if (!quiet) draw("hover");
+  }
   function nodeAt(x, y, slack) {
     let best = -1, bd = 1e9;
     if (!W.X) return best;
     for (let i = 0; i < g.nodes.length; i++) {
-      const r = GL.nodeRadius(g.nodes[i], g.maxAct) + slack, d = Math.max(Math.abs(W.X[i] - x), Math.abs(W.Y[i] - y));
+      const r = GL.nodeRadius(g.nodes[i], g.maxAct, view.k) + slack, d = Math.max(Math.abs(W.X[i] - x), Math.abs(W.Y[i] - y));
       if (d <= r && d - r <= bd) { bd = d - r; best = i; }
     }
     return best;
   }
   function linkAt(x, y) {
     let best = null, bd = 5;
-    for (const l of g.links) {
+    // Only links that are on screen: the drawn ones and those of the node in focus.
+    for (const l of fs ? vis.concat([...fs.links].filter((k) => !vis.includes(k))) : vis) {
       const ax = W.X[l.a], ay = W.Y[l.a], dx = W.X[l.b] - ax, dy = W.Y[l.b] - ay, len = dx * dx + dy * dy || 1;
       const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len)), d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
       if (d < bd) { bd = d; best = l; }
@@ -1965,13 +2107,15 @@ function graphWidget() {
     const nd = g.nodes[i];
     if (nd.kind === "unknown" || !(nd.key || nd.kind === "node")) return;
     tipAt(0, 0, null);
+    W.focusId = null;
     S.sel = { key: nd.key || nd.id }; markCurrent(); renderMain();
   }
 
   // Pointer input: a press on a node drags it (and pins it), elsewhere
   // it pans; two pointers pinch. A press that moved less than 4 px is a
-  // click: with a mouse it opens the node, by touch the first tap shows
-  // the tooltip and a second tap on the same node opens it.
+  // click: on a node it puts that node in focus (its details
+  // show below the canvas), on empty space it leaves the focus. A double click, or a
+  // second tap on the node in focus, opens the node's page.
   const ptrs = new Map();
   let moved = 0, pinch = null, grab = -1;
   cv.addEventListener("pointerdown", (e) => {
@@ -2013,12 +2157,14 @@ function graphWidget() {
       grab = -1; return;
     }
     const [x, y] = local(e), touch = e.pointerType === "touch";
-    const i = touch ? showTip(e, x, y, 10) : nodeAt(x, y, 4);
+    const i = nodeAt(x, y, touch ? 10 : 4);
     grab = -1;
-    if (i < 0) { if (picked >= 0) { picked = -1; draw("hover"); } return; }
-    if (touch && picked !== i) { picked = i; draw("hover"); return; }
-    open(i);
+    if (touch) { hover = null; tipAt(0, 0, null); }
+    if (i < 0) { if (focus >= 0) setFocus(-1); return; }
+    if (touch && focus === i) { open(i); return; }
+    if (focus !== i) setFocus(i);
   };
+  cv.addEventListener("dblclick", (e) => { const [x, y] = local(e), i = nodeAt(x, y, 4); if (i >= 0) open(i); });
   cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
   // A finger lifting also "leaves"; the tooltip of a tap stays until the next tap.
   cv.addEventListener("pointerleave", (e) => { if (hover && e.pointerType !== "touch") { hover = null; tipAt(0, 0, null); draw("hover"); } });
@@ -3395,6 +3541,8 @@ document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (e.altKey && /^[1-8]$/.test(e.key)) { e.preventDefault(); setView(["chan", "dm", "mesh", "nodes", "stats", "search", "settings", "cov"][+e.key - 1]); return; }
   if (typing) { if (e.key === "Escape") document.activeElement.blur(); return; }
+  // Escape leaves the focus of the network graph, wherever the keyboard focus is.
+  if (e.key === "Escape" && S.graphW && S.graphW.root.isConnected && S.graphW.focusId) { e.preventDefault(); S.graphW.setFocus(-1); return; }
   if (e.key === "/") { e.preventDefault(); setView("search"); setTimeout(() => $("q") && $("q").focus(), 0); }
   else if (e.key === "c") { const c = $("compose"); if (c) { e.preventDefault(); c.focus(); } }
   else if (e.key === "j" || e.key === "k") {
