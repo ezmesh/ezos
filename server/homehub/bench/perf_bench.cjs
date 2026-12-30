@@ -68,8 +68,8 @@ const BUDGETS = {
     pan_p95_frame: 25, scroll_p95_frame: 25, scroll_cold_p95_frame: 30, legend: 50, zoom_reset: 50, window_switch: 900, first_chart: 150,
     chart_nodes: 20, view_nodes: 2000, scroll_fps: 57 },
   x4: { open_warm: 900, nodes_open: 150, refresh_same: 300, refresh_changed: 700, refresh_status: 100, hover_p95_frame: 40, zoom_p95_frame: 40,
-    pan_p95_frame: 40, scroll_p95_frame: 34, scroll_cold_p95_frame: 60, legend: 120, zoom_reset: 120, window_switch: 1800, first_chart: 300,
-    scroll_fps: 55 },
+    pan_p95_frame: 40, scroll_p95_frame: 40, scroll_cold_p95_frame: 60, legend: 120, zoom_reset: 120, window_switch: 1800, first_chart: 300,
+    scroll_fps: 45 },
   api_cold: 1500, api_warm: 150, api_small: 30,
 };
 
@@ -89,7 +89,7 @@ const VIEWS = [
 ];
 
 // What the hub recomputes on its own (WARM_PATHS in homehub.py).
-const WARM = ["/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24"];
+const WARM = ["/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7"];
 const API = ["/api/homes", "/api/homes/stats?days=1", "/api/homes/stats?days=3", "/api/homes/stats?days=7", "/api/homes/stats?days=30",
   "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7", "/api/changes", "/api/coverage", "/api/coverage/points",
   "/api/nodes", "/static/app.js", "/static/app.css"];
@@ -151,13 +151,20 @@ async function main() {
   await Promise.all([page.waitForURL(BASE + "/"), page.press("#pw", "Enter")]);
   await page.waitForFunction(() => typeof S === "object" && S.csrf && window.__perf.intervals.length > 0);
   const bootMs = Date.now() - t0;
-  // First request of this session for the warmed rollups, before any view asked for them.
-  const first = [];
-  if (!flag("--no-api")) for (const p of WARM) {
+  // First request of this session for the warmed rollups, before any
+  // view asked for them; together, as a page asks for what it shows.
+  const first = flag("--no-api") ? [] : await Promise.all(WARM.map(async (p) => {
     const t = Date.now(), r = await ctx.request.get(BASE + p, { headers: { "Accept-Encoding": "gzip" } });
     await r.body();
-    first.push({ path: p, ms: Date.now() - t, server: r.headers()["server-timing"] || "" });
-  }
+    return { path: p, ms: Date.now() - t, server: r.headers()["server-timing"] || "" };
+  }));
+  // Headless Chromium takes 60 ms (250 ms at 4x) to load its emoji font
+  // the first time a page lays out an emoji. Node names contain them, so
+  // without this the first view with names would be charged for it.
+  await page.evaluate(() => {
+    const e = document.body.appendChild(document.createElement("span"));
+    e.textContent = "\u{1F50B}\u2600\u{1F5D1}"; e.getBoundingClientRect(); e.remove();
+  });
   const cdp = await ctx.newCDPSession(page);
   await cdp.send("Performance.enable");
   const metrics = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));

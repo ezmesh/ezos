@@ -108,6 +108,13 @@ t("sizing rows: the widest cells of every column", () => {
   assert.strictEqual(CL.widestItems([[null, undefined]], (it) => it, width, 2).size, 1);
 });
 
+t("estimated text width ranks names without asking the browser", () => {
+  assert.ok(CL.roughWidth("WWWW") > CL.roughWidth("iiiiii"));
+  assert.ok(CL.roughWidth("NL-AMS-RP") > CL.roughWidth("nl-ams-rp"));
+  assert.ok(CL.roughWidth("ab\u{1F50B}") > CL.roughWidth("abc"));     // an emoji is about two letters wide
+  assert.strictEqual(CL.roughWidth(""), 0);
+});
+
 t("heatmap steps", () => {
   assert.strictEqual(CL.heatStep(0, 100), 0);
   assert.strictEqual(CL.heatStep(1, 100), 1);

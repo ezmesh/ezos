@@ -96,6 +96,11 @@ button.ghost { color: var(--text); border-image: url(/box.svg?f=S2&r=2) 5 fill /
   border-top-width: 0; border-bottom-width: 0; }
 .vt .vsize tr { visibility: collapse; }
 .vt .vpad td { padding: 0; border: 0; }
+/* The width of a proportional-font column is fixed from an estimate of
+   its widest cells; a cell that is wider after all is cut off instead
+   of running into the next. Only those cells: a clip on every cell of
+   the table cost a fifth of the frame rate while scrolling. */
+.vt td.vcut { overflow: hidden; text-overflow: ellipsis; }
 table[hidden], .empty[hidden] { display: none; }
 .toolbar .vfind { width: 14em; max-width: 100%; }
 /* The sidebar keeps every row as DOM (the browser's find-in-page and

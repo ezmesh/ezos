@@ -2848,6 +2848,11 @@ CACHED_GETS = {"/api/channels": 0, "/api/dms": 0, "/api/messages": 0, "/api/mesh
                "/api/mesh/overlap": 30, "/api/stats/node": 30,
                # Its "after" window moves with the clock.
                "/api/changes/report": 30}
+# Endpoints without a ttl whose answer for older data is still served
+# (marked X-Stale) while the new one is computed: the heard-node list is
+# 0.15 s of work on a Raspberry Pi and the data changes with every
+# packet a home node logs, so every opening of the Nodes tab waited.
+STALE_OK = {"/api/mesh"}
 CACHE_MAX_AGE = 60
 # A ttl endpoint's expired entry is still served this long while a
 # background thread recomputes it (see ResponseCache); the response then
@@ -3599,6 +3604,7 @@ class Hub:
         self.alerter = Alerter(cfg, store, poller)
         self.rcache = ResponseCache()
         self.warmer = None      # CacheWarmer, started by main()
+        self.compute_lock = threading.Lock()    # one background rollup computation at a time
 
     def check_password(self, pw):
         return hmac.compare_digest(hash_password(pw, self.pw_salt)[1], self.pw_hash)
@@ -4505,7 +4511,7 @@ def alert_subject_home(subject, names):
 
 # The slow rollup endpoints. They need nothing from the request but the
 # query, so CacheWarmer can also compute them from a cached path.
-ROLLUPS = ("/api/homes/stats", "/api/stats", "/api/stats/traffic")
+ROLLUPS = ("/api/homes/stats", "/api/stats", "/api/stats/traffic", "/api/mesh")
 
 
 def rollup(store, cfg, p, qs):
@@ -4524,12 +4530,16 @@ def rollup(store, cfg, p, qs):
     if p == "/api/stats/traffic":
         hours = int(one("hours", "24"))
         return traffic_stats(store, cfg, hours if hours in TRAFFIC_WINDOWS else 24, homes=H)
+    if p == "/api/mesh":
+        days = max(1, min(365, int(one("days", "7"))))
+        return {"observers": H or list(cfg.nodes), "all_observers": list(cfg.nodes), "nodes": store.mesh_nodes(days, H)}
     raise KeyError(p)
 
 
-# What the UI asks for when the Homes and Stats tabs are opened with
-# their default window and no home filter.
-WARM_PATHS = ("/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24")
+# What the UI asks for when the Homes, Stats and Nodes tabs are opened
+# with their default window and no home filter.
+WARM_PATHS = ("/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24", "/api/mesh?days=7")
+REFRESH_DELAY = 0.25        # seconds a background recomputation waits, see api_refresh
 WARM_EVERY = 300       # seconds between two rounds
 WARM_KEEP = 3600       # other rollup answers are kept warm this long after their last request
 WARM_MAX = 8           # ... the most recently asked ones, so a round stays a few seconds of CPU
@@ -4567,8 +4577,9 @@ class CacheWarmer(threading.Thread):
                 continue        # a request is recomputing it right now
             try:
                 u = urllib.parse.urlsplit(key)
-                gen, version = hub.rcache.gen, hub.store.version()
-                body = json.dumps(rollup(hub.store, hub.cfg, u.path, urllib.parse.parse_qs(u.query))).encode()
+                with hub.compute_lock:
+                    gen, version = hub.rcache.gen, hub.store.version()
+                    body = json.dumps(rollup(hub.store, hub.cfg, u.path, urllib.parse.parse_qs(u.query))).encode()
                 e = hub.rcache.put(key, version, body, gen, used=False)
                 if len(body) >= GZIP_MIN:
                     e["gz"] = gzip_body(body)
@@ -4960,7 +4971,7 @@ def make_handler(hub):
             if ttl is None:
                 return self.api_get_live(p, qs, s)
             key = self.path
-            e, fresh = rcache.lookup(key, store.version(), CACHE_MAX_AGE, ttl, CACHE_STALE_MAX if ttl else 0)
+            e, fresh = rcache.lookup(key, store.version(), CACHE_MAX_AGE, ttl, CACHE_STALE_MAX if ttl or p in STALE_OK else 0)
             self._cache = "hit" if fresh else "stale"
             if e is not None and not fresh and rcache.claim(key):
                 threading.Thread(target=self.api_refresh, args=(key, p, qs, s), daemon=True).start()
@@ -4984,10 +4995,17 @@ def make_handler(hub):
             return out
 
         def api_refresh(self, key, p, qs, s):
-            """Background recomputation of an expired ttl entry."""
+            """Background recomputation of an expired ttl entry. It
+            starts REFRESH_DELAY after the request, so the old answer
+            (and the others a page asks for with it) is on its way before
+            the computation takes the interpreter, and one runs at a
+            time: three at once took as long as three in a row, and every
+            request in between waited for all of them."""
             try:
-                gen, version = rcache.gen, store.version()
-                out = self.api_capture(p, qs, s)
+                time.sleep(REFRESH_DELAY)
+                with hub.compute_lock:
+                    gen, version = rcache.gen, store.version()
+                    out = self.api_capture(p, qs, s)
                 if out.get("code") == 200 and not out.get("a") and not out.get("k"):
                     e = rcache.put(key, version, json.dumps(out["body"]).encode(), gen)
                     if len(e["body"]) >= GZIP_MIN:
@@ -5138,10 +5156,6 @@ def make_handler(hub):
                         "feed": store.feed(n.name),
                         "battery": battery_status(store, n.name, cfg.batt_low_pct)})
                 return self.send(200, out)
-            if p == "/api/mesh":
-                days = max(1, min(365, int(one("days", "7"))))
-                return self.send(200, {"observers": H or list(cfg.nodes), "all_observers": list(cfg.nodes),
-                                       "nodes": store.mesh_nodes(days, H)})
             if p == "/api/mesh/overlap":
                 days = max(1, min(365, int(one("days", "7"))))
                 obs = H or list(cfg.nodes)

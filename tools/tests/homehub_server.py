@@ -1492,6 +1492,32 @@ class HubTest(unittest.TestCase):
         c.items["a"]["t"] -= 901
         self.assertEqual(c.lookup("a", 9, 60, 30, 900), (None, False))
 
+    def test_node_list_is_served_stale_while_recomputed(self):
+        """/api/mesh has no ttl: unchanged data is a plain hit. After a
+        write it answers from the old entry at once, marked X-Stale, and
+        the recomputed answer follows."""
+        self.login()
+        path = "/api/mesh?days=7&stale_test=1"
+        self.get_raw(path)
+        code, _, h = self.get_raw(path)
+        self.assertIn("desc=hit", h.get("Server-Timing", ""))
+        self.assertIsNone(h.get("X-Stale"))
+        self.assertEqual(self.log("home-a", [event(id="000b7a1e", text="a write between two requests")])[0], 200)
+        code, _, h = self.get_raw(path)
+        self.assertEqual((code, h.get("X-Stale")), (200, "1"))
+        self.assertIn("desc=stale", h.get("Server-Timing", ""))
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            time.sleep(homehub.REFRESH_DELAY)
+            code, _, h = self.get_raw(path)
+            if not h.get("X-Stale"):
+                break
+        self.assertIsNone(h.get("X-Stale"))
+        # Other endpoints without a ttl still compute on the request.
+        self.get_raw("/api/channels")
+        self.log("home-a", [event(id="000b7a1f", text="another write")])
+        self.assertIsNone(self.get_raw("/api/channels")[2].get("X-Stale"))
+
     def test_static_cached_and_compressed(self):
         code, body, h = self.req("GET", "/static/app.js", headers={"Accept-Encoding": "gzip"})
         self.assertEqual((code, h["Content-Encoding"], h["Cache-Control"]), (200, "gzip", "no-cache"))
