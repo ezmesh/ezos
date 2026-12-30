@@ -1409,6 +1409,67 @@ class HubTest(unittest.TestCase):
         self.assertNotIn("X-Stale", self.get_raw(mp)[2])
         hub.rcache.clear()                             # the ttl entry would outlive this test
 
+    def test_cache_warmer(self):
+        """A warmed rollup path is answered from the cache on its first
+        request, and paths a browser asked for recently are warmed too."""
+        self.login()
+        hub = type(self).hub
+        hub.rcache.clear()
+        w = homehub.CacheWarmer(hub)
+        self.assertEqual(w.warm_once(), len(homehub.WARM_PATHS))
+        for path in homehub.WARM_PATHS:
+            code, body, h = self.get_raw(path)
+            self.assertEqual(code, 200)
+            self.assertIn("desc=hit", h["Server-Timing"])
+            # Same shape as the answer computed for a request.
+            fresh = self.get_raw(path + "&nocache=1")
+            self.assertIn("desc=miss", fresh[2]["Server-Timing"])
+            self.assertEqual(sorted(json.loads(body)), sorted(json.loads(fresh[1])))
+        # Another window: warmed while it was asked for within WARM_KEEP.
+        other = "/api/stats?days=7&homes=home-a"
+        self.get_raw(other)
+        self.assertIn(other, w.paths())
+        e1 = hub.rcache.items[other]
+        w.warm_once()
+        e2 = hub.rcache.items[other]
+        self.assertIsNot(e2, e1)
+        self.assertEqual(e2["used"], e1["used"])       # warming is not a request
+        e2["used"] -= homehub.WARM_KEEP + 1
+        self.assertNotIn(other, w.paths())
+        # Non-rollup entries are left to their own rules.
+        self.get_raw("/api/channels")
+        self.assertNotIn("/api/channels", w.paths())
+        # An unknown window falls back like the handler does.
+        self.assertEqual(homehub.rollup(self.store, self.cfg, "/api/stats/traffic", {"hours": ["5"]})["hours"], 24)
+        hub.rcache.clear()
+
+    def test_rollups_do_not_change_with_the_clock(self):
+        """The same data a minute later gives the same answer (and so the
+        same ETag): the UI rebuilds a page only for new data."""
+        now = int(time.time()) // 3600 * 3600 + 600        # mid-bucket: both times fall in the same one
+        for fn in (lambda t: homehub.homes_combined(self.store, self.cfg, 3, t),
+                   lambda t: homehub.homes_combined(self.store, self.cfg, 30, t),
+                   lambda t: homehub.traffic_stats(self.store, self.cfg, 24, t)):
+            self.assertEqual(json.dumps(fn(now), sort_keys=True), json.dumps(fn(now + 60), sort_keys=True))
+        # /api/stats: only the observed span of a home node that sends no
+        # stats events may move (it runs up to the present).
+        a, b = (homehub.stats_overview(self.store, self.cfg, 30, t) for t in (now, now + 60))
+        for o in (a, b):
+            self.assertNotIn("now", o)
+            for n in o["adverts"]["nodes"]:
+                n.pop("span_s"), n.pop("per_hour"), n.pop("chatty")
+        self.assertEqual(json.dumps(a, sort_keys=True), json.dumps(b, sort_keys=True))
+        # The change report's "after" window moves in 5-minute steps.
+        self.login()
+        code, j = self.ui("POST", "/api/changes/save", {"home": "home-a", "t": int(time.time()) - 3600, "text": "clock"})
+        self.assertEqual(code, 200)
+        code, body, _ = self.get_raw("/api/changes/report?id=%d&hours=24" % j["id"])
+        self.assertEqual(code, 200)
+        rep = json.loads(body)
+        self.assertEqual(rep["now"] % 300, 0)
+        self.assertEqual(rep["after"]["t1"], rep["now"])
+        self.ui("POST", "/api/changes/delete", {"id": j["id"]})
+
     def test_stale_cache_rules(self):
         c = homehub.ResponseCache()
         c.put("a", 1, b"x")

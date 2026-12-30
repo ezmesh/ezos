@@ -1950,7 +1950,7 @@ def stats_overview(store, cfg, days, now=None, homes=None):
         new[k] = new.get(k, 0) + 1
 
     return {
-        "days": day_keys, "now": now,
+        "days": day_keys,
         "limit": eu_band(cfg.radio_mhz) or {"band": "outside EU 863-870 MHz", "duty_pct": None,
                                             "mhz": cfg.radio_mhz},
         "homes": [homes[k] for k in sorted(homes)],
@@ -2211,14 +2211,28 @@ def advert_rates(store, keys, since, now, homes=None):
     for r in store.q("SELECT key, observer, hour, adverts FROM mesh_hourly WHERE hour >= ? AND key IN (%s)"
                      % marks + ow, (since,) + tuple(keys) + oa):
         per.setdefault(r["key"], {}).setdefault(r["observer"], {})[r["hour"]] = r["adverts"]
-    out = {}
+    # The covered seconds depend only on which observers heard the key,
+    # so they are summed once per set of observers; the ADVERTs are
+    # looked up from the hours the key was heard in, not from every
+    # covered hour (this loop was half the time of /api/stats).
+    out, covered = {}, {}
     for key in keys:
-        hours = {}
-        for obs, counts in per.get(key, {}).items():
-            for h, dur in cover.get(obs, {}).items():
-                a, d = hours.get(h, (0, 0))
-                hours[h] = (max(a, counts.get(h, 0)), max(d, dur))
-        out[key] = (sum(a for a, _ in hours.values()), sum(d for _, d in hours.values()))
+        counts = {o: c for o, c in per.get(key, {}).items() if o in cover}
+        obs = frozenset(counts)
+        if obs not in covered:
+            secs = {}
+            for o in obs:
+                for h, dur in cover[o].items():
+                    if dur > secs.get(h, 0):
+                        secs[h] = dur
+            covered[obs] = sum(secs.values())
+        adv = {}
+        for o, c in counts.items():
+            cov = cover[o]
+            for h, a in c.items():
+                if h in cov and a > adv.get(h, 0):
+                    adv[h] = a
+        out[key] = (sum(adv.values()), covered[obs])
     return out
 
 
@@ -2765,11 +2779,14 @@ class ResponseCache:
             e = self.items.get(key)
             if not e:
                 return None, False
-            age = time.monotonic() - e["t"]
+            now = time.monotonic()
+            age = now - e["t"]
             if age < ttl or (e["v"] == version and age < max_age):
                 self.items.move_to_end(key)
+                e["used"] = now
                 return e, True
             if age < stale:
+                e["used"] = now
                 return e, False
             del self.items[key]
             return None, False
@@ -2778,13 +2795,19 @@ class ResponseCache:
         e, fresh = self.lookup(key, version, max_age, ttl)
         return e if fresh else None
 
-    def put(self, key, version, body, gen=None):
+    def put(self, key, version, body, gen=None, used=True):
         """gen: the value of self.gen when the body's computation began;
-        a body computed before the last clear() is not stored."""
-        e = {"v": version, "t": time.monotonic(), "body": body, "etag": body_etag(body), "gz": None}
+        a body computed before the last clear() is not stored.
+        used=False: not made for a request (CacheWarmer); the entry
+        keeps the time its key was last asked for."""
+        now = time.monotonic()
+        e = {"v": version, "t": now, "body": body, "etag": body_etag(body), "gz": None, "used": now}
         with self.lock:
             if gen is not None and gen != self.gen:
                 return e
+            old = self.items.get(key)
+            if not used:
+                e["used"] = old["used"] if old else 0
             self.items[key] = e
             self.items.move_to_end(key)
             while len(self.items) > self.size:
@@ -2803,6 +2826,13 @@ class ResponseCache:
         with self.lock:
             self.busy.discard(key)
 
+    def recent(self, secs):
+        """Keys a request asked for in the last `secs` seconds, latest first."""
+        t = time.monotonic() - secs
+        with self.lock:
+            keys = [k for k, e in self.items.items() if e["used"] >= t]
+            return sorted(keys, key=lambda k: -self.items[k]["used"])
+
     def clear(self):
         with self.lock:
             self.items.clear()
@@ -2816,8 +2846,7 @@ CACHED_GETS = {"/api/channels": 0, "/api/dms": 0, "/api/messages": 0, "/api/mesh
                "/api/mesh/node": 0, "/api/spam_names": 0, "/api/changes": 0,
                "/api/homes/stats": 30, "/api/stats": 30, "/api/stats/traffic": 30,
                "/api/mesh/overlap": 30, "/api/stats/node": 30,
-               # Its "after" window ends at the current second, so
-               # uncached its body differs on every request.
+               # Its "after" window moves with the clock.
                "/api/changes/report": 30}
 CACHE_MAX_AGE = 60
 # A ttl endpoint's expired entry is still served this long while a
@@ -3569,6 +3598,7 @@ class Hub:
         self.pw_salt, self.pw_hash = hash_password(pw)
         self.alerter = Alerter(cfg, store, poller)
         self.rcache = ResponseCache()
+        self.warmer = None      # CacheWarmer, started by main()
 
     def check_password(self, pw):
         return hmac.compare_digest(hash_password(pw, self.pw_salt)[1], self.pw_hash)
@@ -3861,7 +3891,7 @@ def homes_combined(store, cfg, days, now=None, homes=None):
         log.append(dict(r, home=n))
 
     return {
-        "days": days, "step": step, "now": now, "homes": names, "x": x,
+        "days": days, "step": step, "homes": names, "x": x,
         "limit": eu_band(cfg.radio_mhz),
         "per_home": per, "total": total,
         "unique": {"step": ustep, "x": ux, "total": uniq, "per_home": u_home},
@@ -4473,6 +4503,89 @@ def alert_subject_home(subject, names):
     return None
 
 
+# The slow rollup endpoints. They need nothing from the request but the
+# query, so CacheWarmer can also compute them from a cached path.
+ROLLUPS = ("/api/homes/stats", "/api/stats", "/api/stats/traffic")
+
+
+def rollup(store, cfg, p, qs):
+    """Body of the rollup endpoint p for the parsed query qs. The
+    answers carry no "computed at" time: they are recomputed every 30 s
+    while a page is open, and a field that differs each time would
+    change the ETag and make the UI rebuild the page for nothing."""
+    def one(k, d):
+        return qs.get(k, [d])[0]
+    H = parse_homes(qs.get("homes", [None])[0], cfg.nodes)
+    if p == "/api/homes/stats":
+        days = int(one("days", "3"))
+        return homes_combined(store, cfg, days if days in HOMES_WINDOWS else 3, homes=H)
+    if p == "/api/stats":
+        return stats_overview(store, cfg, max(1, min(365, int(one("days", "30")))), homes=H)
+    if p == "/api/stats/traffic":
+        hours = int(one("hours", "24"))
+        return traffic_stats(store, cfg, hours if hours in TRAFFIC_WINDOWS else 24, homes=H)
+    raise KeyError(p)
+
+
+# What the UI asks for when the Homes and Stats tabs are opened with
+# their default window and no home filter.
+WARM_PATHS = ("/api/homes/stats?days=3", "/api/stats?days=30", "/api/stats/traffic?hours=24")
+WARM_EVERY = 300       # seconds between two rounds
+WARM_KEEP = 3600       # other rollup answers are kept warm this long after their last request
+WARM_MAX = 8           # ... the most recently asked ones, so a round stays a few seconds of CPU
+
+
+class CacheWarmer(threading.Thread):
+    """Recomputes rollup answers before anybody asks for them.
+
+    A rollup takes up to a second on a Raspberry Pi. Its cache entry is
+    served for CACHE_STALE_MAX after it was made, so one round every
+    WARM_EVERY seconds means a request for a warmed path never waits for
+    the computation: it gets the entry from the last round and, when
+    that is older than the ttl, the usual background refresh. Warmed are
+    WARM_PATHS, from start-up on, and every rollup path a browser asked
+    for in the last WARM_KEEP seconds (another window, a home filter).
+    kick() starts a round at once, after the cache was cleared."""
+
+    def __init__(self, hub, every=WARM_EVERY):
+        super().__init__(daemon=True, name="cache-warmer")
+        self.hub, self.every, self.wake = hub, every, threading.Event()
+
+    def kick(self):
+        self.wake.set()
+
+    def paths(self):
+        recent = [k for k in self.hub.rcache.recent(WARM_KEEP)
+                  if k not in WARM_PATHS and urllib.parse.urlsplit(k).path in ROLLUPS]
+        return list(WARM_PATHS) + recent[:WARM_MAX]
+
+    def warm_once(self):
+        """One round; returns the number of entries stored."""
+        hub, done = self.hub, 0
+        for key in self.paths():
+            if not hub.rcache.claim(key):
+                continue        # a request is recomputing it right now
+            try:
+                u = urllib.parse.urlsplit(key)
+                gen, version = hub.rcache.gen, hub.store.version()
+                body = json.dumps(rollup(hub.store, hub.cfg, u.path, urllib.parse.parse_qs(u.query))).encode()
+                e = hub.rcache.put(key, version, body, gen, used=False)
+                if len(body) >= GZIP_MIN:
+                    e["gz"] = gzip_body(body)
+                done += 1
+            except Exception as e:      # the next round tries again
+                sys.stderr.write("cache warm %s: %r\n" % (key, e))
+            finally:
+                hub.rcache.release(key)
+        return done
+
+    def run(self):
+        while True:
+            self.warm_once()
+            self.wake.wait(self.every)
+            self.wake.clear()
+
+
 def make_handler(hub):
     cfg, store = hub.cfg, hub.store
     static_cache = {}
@@ -4620,6 +4733,8 @@ def make_handler(hub):
             # A UI action may change what the ttl-cached endpoints show
             # (hide rules, changes, alerts).
             rcache.clear()
+            if hub.warmer:
+                hub.warmer.kick()
             raw = self.body(MAX_UI_BODY)
             if raw is None:
                 return
@@ -4994,11 +5109,8 @@ def make_handler(hub):
             if p == "/api/homes":
                 ov = home_overview(store, cfg, hub.alerter, hub.poller.results if hub.poller else {})
                 return self.send(200, [h for h in ov if H is None or h["name"] in H])
-            if p == "/api/homes/stats":
-                days = int(one("days", "3"))
-                if days not in HOMES_WINDOWS:
-                    days = 3
-                return self.send(200, homes_combined(store, cfg, days, homes=H))
+            if p in ROLLUPS:
+                return self.send(200, rollup(store, cfg, p, qs))
             if p == "/api/changes":
                 return self.send(200, {"changes": list_changes(store, H), "windows": CHANGE_WINDOWS})
             if p == "/api/changes/report":
@@ -5009,7 +5121,11 @@ def make_handler(hub):
                 hours = int(one("hours", "24"))
                 if hours not in CHANGE_WINDOWS:
                     hours = 24
-                return self.send(200, change_report(store, cfg, rows[0], hours))
+                # The "after" window ends at the last full 5 minutes (the
+                # stats interval), not at the current second: the answer
+                # then only changes when there is something new, and an
+                # open Homes page is not rebuilt for it every minute.
+                return self.send(200, change_report(store, cfg, rows[0], hours, now=int(time.time()) // 300 * 300))
             if p == "/api/nodes":
                 stats = {r["node"]: r for r in store.q("SELECT * FROM node_stats")}
                 res = (hub.poller.results if hub.poller else {})
@@ -5057,14 +5173,6 @@ def make_handler(hub):
                         h["noise"] = round(nz, 1) if nz is not None else None
                         h["margin"] = round(h["rssi"] - nz, 1) if nz is not None and h["rssi"] is not None else None
                 return self.send(200, n)
-            if p == "/api/stats":
-                days = max(1, min(365, int(one("days", "30"))))
-                return self.send(200, stats_overview(store, cfg, days, homes=H))
-            if p == "/api/stats/traffic":
-                hours = int(one("hours", "24"))
-                if hours not in TRAFFIC_WINDOWS:
-                    hours = 24
-                return self.send(200, traffic_stats(store, cfg, hours, homes=H))
             if p == "/api/stats/home":
                 node = one("node", "")
                 if node not in cfg.nodes:
@@ -5181,6 +5289,9 @@ def main(argv=None):
                         cfg.traffic_days)
             time.sleep(3600)
     threading.Thread(target=janitor, daemon=True).start()
+
+    hub.warmer = CacheWarmer(hub)
+    hub.warmer.start()
 
     srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(hub))
     srv.daemon_threads = True

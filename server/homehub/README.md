@@ -261,7 +261,9 @@ keeps, for every node and every home node that heard it:
 The Nodes tab (Alt+3) shows:
 
 - **All nodes**: one row per node with each home node's best signal side
-  by side.
+  by side. The filter box narrows the table by name, key prefix or role.
+  The table only builds the rows on screen, so the browser's find-in-page
+  does not search it; use the filter. Arrow up / down move between rows.
 - **A node**: each home node's view of it side by side, then the history.
 - **Overlap**: for each home node, how many nodes it hears and how many
   only it hears; how many nodes are heard by 1, 2, ... of the N home
@@ -690,24 +692,42 @@ Pi, so the slow paths are kept off the user's wait:
 
 - API answers carry an ETag and the UI's 15 s refresh asks with
   `If-None-Match`. It first asks only whether the answers the open view
-  was built from changed; when none did, nothing is rebuilt.
+  was built from changed; when none did, nothing is rebuilt. The rollup
+  answers hold no "computed at" time, so they change only with the data.
+- The Homes page takes a new status answer (`/api/homes`, which moves
+  with every poll of the home nodes) by replacing the status rows; the
+  charts are rebuilt only when the statistics change, every 5 minutes.
 - The rollup endpoints (`/api/homes/stats`, `/api/stats`,
   `/api/stats/traffic`, ...) are cached for 30 s. After that the hub
   still answers from the old entry for up to 15 minutes, marks the
   response `X-Stale: 1` and recomputes it on a background thread; the UI
-  asks again a few seconds later. Only the first request for a window
-  waits for the computation.
+  asks again a few seconds later.
+- A warmer thread recomputes the three rollups the Homes and Stats tabs
+  open with (3 days, 30 days, 24 hours, no home filter) at start-up and
+  every 5 minutes, plus up to 8 other rollup paths a browser asked for
+  in the last hour. A request for one of those never waits for the
+  computation; only the first request for another window or filter
+  does. A round costs one to two seconds of CPU on a Raspberry Pi.
 - Unique-packet sums are kept per closed hour, so a request reads only
   the hours it has not seen.
+- Charts, heatmaps and sparklines are canvases drawn at device pixels.
+  A chart is painted when it is on screen; the ones further down are
+  painted while the browser is idle (up to 32 MB of canvas), so
+  scrolling finds them ready, and charts off screen are left out of
+  painting (`content-visibility`).
+- The Nodes table and a node's history build only the rows on screen.
 - Every API response has a `Server-Timing` header with the handler time
   and the cache state (`hit`, `stale`, `miss`), visible in the browser's
   network panel.
 
 `bench/perf_bench.cjs` measures all of this against a running hub in
 headless Chromium: per view the time until it is painted, main thread
-time, long tasks, heap and DOM size, the cost of a refresh, frame times
-while hovering, zooming, panning and scrolling charts, and the API
-endpoints cold and cached. It runs once unthrottled and once with 4x CPU
+time, long tasks, heap and DOM size, the cost of a refresh (also one
+where only the Homes status changed, which must not rebuild the page),
+frame times while hovering, zooming, panning and scrolling charts,
+scrolling through the windowed Nodes table, the hover read-out of the
+heatmaps and sparklines, and the API endpoints: the warmed rollups as
+the first request of the session, then each endpoint cold and cached. It runs once unthrottled and once with 4x CPU
 throttling (about a mid-range phone). It needs Playwright
 (`npm i playwright` in any directory, then point `NODE_PATH` at it):
 
