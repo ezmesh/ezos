@@ -3812,6 +3812,20 @@ the duty-cycle limit shown; `chatty_per_hour` (default 2) flags nodes.
 UI: Stats tab (Alt+5; search moved to Alt+6), SVG charts in `app.js`
 (no libraries), noise panel on a selected home node, signal panel on a
 mesh node.
+Network graph (Nodes > Graph): `/api/graph?days=1|7|30` (`graph_data` /
+`build_graph` in `homehub.py`, a warmed rollup) derives links from the
+`node_obs` ADVERT paths (push source, not `via_lan`; hash size = path
+bytes / hops). A hop is resolved to every known repeater / room server
+whose key starts with the hash; n candidates give n links with share
+1/n (1/(n1*n2) between two uncertain hops, at most `GRAPH_MAX_COMBOS`
+= 16 pairs per link), no candidate gives a `?<hash>` placeholder node.
+A packet heard by several homes counts once per link. Client side:
+`static/graph_logic.js` (pure: filters, bridges = articulation points
+towards the homes, seeded force layout, ring layout, link style; host
+test `tools/tests/homehub_graph.cjs`) and `graphWidget` in `app.js`
+(canvas; positions in localStorage `homehub.graphpos`, settings in
+`homehub.graph`). `lat` / `lon` of homehub.ini are not part of the
+answer.
 Region tagging (`src/home/scope_tag.h`): logged node / channel / DM
 events carry `route`, `tcode` (transport code) and `scope` (matching
 region from the forwarding table or the log-only watch list, NVS
