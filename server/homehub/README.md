@@ -702,12 +702,18 @@ Pi, so the slow paths are kept off the user's wait:
   still answers from the old entry for up to 15 minutes, marks the
   response `X-Stale: 1` and recomputes it on a background thread; the UI
   asks again a few seconds later.
-- A warmer thread recomputes the three rollups the Homes and Stats tabs
-  open with (3 days, 30 days, 24 hours, no home filter) at start-up and
-  every 5 minutes, plus up to 8 other rollup paths a browser asked for
+- A warmer thread recomputes what the Homes, Stats and Nodes tabs open
+  with (3 days, 30 days, 24 hours, 7 days, no home filter) at start-up
+  and every 5 minutes, plus up to 8 other such paths a browser asked for
   in the last hour. A request for one of those never waits for the
   computation; only the first request for another window or filter
   does. A round costs one to two seconds of CPU on a Raspberry Pi.
+- The heard-node list (`/api/mesh`) is exact while nothing was logged;
+  after that the old answer is sent at once, marked `X-Stale: 1`, and
+  recomputed in the background like the rollups.
+- Background recomputations start a quarter of a second after the
+  request and run one at a time, so they do not slow down the answers a
+  page is waiting for.
 - Unique-packet sums are kept per closed hour, so a request reads only
   the hours it has not seen.
 - Charts, heatmaps and sparklines are canvases drawn at device pixels.

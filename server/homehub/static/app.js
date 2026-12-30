@@ -471,7 +471,9 @@ function jumpToSender(name, msgEl) {
 //             then fixed (until the window is resized or the rows are
 //             replaced), so no column moves while scrolling.
 //   o.sans    indexes of the columns set in the proportional font;
-//             their texts are measured, the others compared by length
+//             their texts are ranked by an estimated width, the others
+//             by length. A cell wider than its column is cut off with
+//             an ellipsis.
 //
 // Screen readers get the real size through aria-rowcount / aria-rowindex.
 // The row holding the focus is never removed, so Tab and Shift+Tab walk
@@ -516,6 +518,7 @@ function vtable(o) {
       if (r) cur = r.nextSibling;
       else {
         r = o.row(vt.items[i], i); r._i = i; r.setAttribute("aria-rowindex", i + 2);
+        for (const c of o.sans || []) r.children[c].classList.add("vcut");
         vt.rows.set(i, r); body.insertBefore(r, cur);
       }
       prev = i;
@@ -552,13 +555,11 @@ function vtable(o) {
     vt.loosen();
     vt.items = items; vt.rows.clear(); body.replaceChildren();
     t.setAttribute("aria-rowcount", items.length + 1);
-    // Per column the two items with the widest text, built as rows of no height.
+    // Per column the five items with the widest text, built as rows of no height.
     let wide = [];
     if (o.texts && items.length > VT_FIRST) {
       const sans = new Set(o.sans || []);
-      const c2 = (VT_H.cv || (VT_H.cv = document.createElement("canvas"))).getContext("2d");
-      c2.font = `15px ${cssVar("--sans")}`;
-      wide = CL.widestItems(items, o.texts, (txt, c) => (sans.has(c) ? c2.measureText(txt).width : txt.length), 2);
+      wide = CL.widestItems(items, o.texts, (txt, c) => (sans.has(c) ? CL.roughWidth(txt) : txt.length), 5);
     }
     sizer.replaceChildren(...[...wide].map((it) => o.row(it, -1)));
     vt.sync(true);

@@ -111,6 +111,7 @@
   // each cell and width(text, column) its width in any unit.
   function widestItems(items, texts, width, keep) {
     const best = [];
+    if (keep < 1) return new Set();
     for (const it of items) {
       texts(it).forEach((tx, c) => {
         const w = width(String(tx ?? ""), c), b = best[c] || (best[c] = []);
@@ -125,13 +126,33 @@
     return out;
   }
 
+  // Rough width of a text in a proportional font, in units of one
+  // average lower-case letter. Only used to rank texts by width, where
+  // asking the browser (canvas measureText) cost 300 ms for 370 node
+  // names on a phone: names with emoji made it load fallback fonts.
+  // The classes are the glyph widths of a common sans-serif UI font.
+  const GLYPH_W = [[0.47, "'ijl .,:;!J"], [0.65, "-Ift/r\"()[]"], [0.9, "zscvyFLxk?_"],
+    [1.1, "oPbpdgqhKnuRCAB#"], [1.33, "UDGHNOQ&w"], [1.65, "MWm@"]];
+  const GLYPH = new Map();
+  for (const [w, chars] of GLYPH_W) for (const ch of chars) GLYPH.set(ch, w);
+  function roughWidth(text) {
+    let w = 0;
+    for (const ch of text) {
+      const c = ch.codePointAt(0);
+      if (c > 0x2e7f || (c >= 0x2600 && c <= 0x27bf)) w += 2.3;      // emoji, CJK, pictographs
+      else if (c > 0x7e) w += 1.6;
+      else w += GLYPH.get(ch) || 1.03;
+    }
+    return w;
+  }
+
   // Heatmap step 0..4 of a count against the busiest cell: 0 only for
   // an empty cell, 4 only near the maximum.
   function heatStep(v, max) {
     return v ? Math.min(4, 1 + Math.floor(3.999 * v / Math.max(1, max))) : 0;
   }
 
-  const api = { niceTicks, LOG, logTicks, sorted, lowerBound, visibleRange, nearest, thin, rowWindow, windowCovers, widestItems, heatStep };
+  const api = { niceTicks, LOG, logTicks, sorted, lowerBound, visibleRange, nearest, thin, rowWindow, windowCovers, widestItems, roughWidth, heatStep };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.ChartLogic = api;
 })(typeof self !== "undefined" ? self : this);
