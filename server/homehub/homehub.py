@@ -4603,15 +4603,21 @@ def build_graph(obs, known, homes, cutoff):
     info = {r["key"]: r for r in known}
     relays = [(key_home.get(r["key"], r["key"]), r["key"], r["last_seen"] or 0)
               for r in known if r["role"] in GRAPH_RELAY_ROLES or r["key"] in key_home]
-    by_prefix = {}
+    # Relays by key prefix of each hash size, and the ranked candidates
+    # per hash: path hashes repeat all the time, and with a year of
+    # history a scan of every relay per hop would dominate.
+    by_prefix, ranked = {}, {}
+    for r in relays:
+        for size in (2, 4, 6):
+            by_prefix.setdefault(r[1][:size], []).append(r)
 
     def candidates(h, exclude):
-        # Path hashes repeat all the time; the matching relays per hash
-        # are looked up once.
-        m = by_prefix.get(h)
-        if m is None:
-            m = by_prefix[h] = [r for r in relays if r[1].startswith(h)]
-        return graph_candidates(m, h, cutoff, exclude)
+        c = ranked.get(h)
+        if c is None:
+            c = ranked[h] = graph_candidates(by_prefix.get(h, ()), h, cutoff)
+        if exclude[0] in c or exclude[1] in c:
+            return graph_candidates(by_prefix.get(h, ()), h, cutoff, exclude)
+        return c
 
     meta = {"observations": 0, "packets": 0, "no_path": 0, "hops": 0, "ambiguous": 0, "unknown": 0,
             "truncated": 0}
