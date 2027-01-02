@@ -4752,7 +4752,39 @@ def graph_data(store, cfg, days, now=None, homes=None):
         own[name] = by_name.get(name.lower()) or by_name.get((reported.get(name) or name).lower())
     g = build_graph(obs, known, own, cutoff)
     g.update(days=days, homes=names, max_combos=GRAPH_MAX_COMBOS)
+    g.update(hash_paths(obs, known))
     return g
+
+
+def hash_paths(obs, known):
+    """Data of the Hashes layout: the relayed paths as heard, without
+    resolving hashes to nodes.
+
+    Returns {"hpaths": [{"h": home, "p": hex, "n": count}], "hnames":
+    {byte: [[name, role], ...]}}. p is the first byte of every hop hash,
+    nearest the home node first (stored paths are origin first), so
+    p[0:2] is the last repeater before the home. Identical (home, p)
+    pairs are merged and counted. hnames lists, for every first byte
+    that occurs in a path, all known nodes whose key starts with it,
+    repeaters first, then room servers, each most recently heard first."""
+    count = {}
+    for r in obs:
+        hops = path_hops(r["path"], r["hops"])
+        if not hops:
+            continue
+        p = "".join(h[:2] for h in reversed(hops)).lower()
+        k = (r["observer"], p)
+        count[k] = count.get(k, 0) + 1
+    used = {k[1][i:i + 2] for k in count for i in range(0, len(k[1]), 2)}
+    names = {}
+    for m in known:
+        b = (m["key"] or "")[:2].lower()
+        if b in used:
+            names.setdefault(b, []).append(m)
+    relay = lambda m: {2: 0, 3: 1}.get(m["role"], 2)
+    hnames = {b: [[m["name"] or m["key"][:8], m["role"]] for m in sorted(v, key=lambda m: (relay(m), -(m["last_seen"] or 0)))]
+              for b, v in sorted(names.items())}
+    return {"hpaths": [{"h": h, "p": p, "n": n} for (h, p), n in sorted(count.items())], "hnames": hnames}
 
 
 # The slow rollup endpoints. They need nothing from the request but the

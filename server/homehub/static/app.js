@@ -1668,7 +1668,8 @@ async function renderGraph(main) {
   const ringHome = g.homes.find((h) => g.nodes[h].name === P.ring) ?? g.homes[0];
   const bar = el("div", { class: "toolbar" },
     segs("Layout", "layout", [["force", "Force", "Force-directed: linked nodes pull together"],
-      ["map", "Map", "Nodes that advertise a location, on the map"], ["rings", "Hops", "Rings of 1, 2, 3 hops around one home node"]]),
+      ["map", "Map", "Nodes that advertise a location, on the map"], ["rings", "Hops", "Rings of 1, 2, 3 hops around one home node"],
+      ["hashes", "Hashes", "Rings of path hashes: ring 1 is the last hop before the home nodes, 256 slots per ring"]]),
     el("select", { "aria-label": "Window", onchange: (e) => set("days", +e.target.value) },
       [1, 7, 30].map((d) => el("option", { value: d, selected: P.days === d }, `${d} day${d > 1 ? "s" : ""}`))),
     P.layout === "rings" && g.homes.length > 1 ? el("select", { "aria-label": "Rings around", onchange: (e) => set("ring", e.target.value) },
@@ -1701,6 +1702,21 @@ async function renderGraph(main) {
     P.layout === "rings" ? el("span", {}, el("span", { class: "gbadge" }, "+14"), "leaves of one relay, click to expand") : null,
     el("span", {}, "width = packets, size = activity"),
     P.layout !== "map" ? el("span", {}, "click: focus, double click: node page") : null);
+  if (P.layout === "hashes") {
+    const agg = GL.hashAggregate(j.hpaths, null);
+    const [lay, win] = [bar.children[0], bar.children[1]], hbar = el("div", { class: "toolbar" }, lay, win);
+    if (!agg.paths.length) { main.append(hbar, el("div", { class: "empty" }, "No heard advert with a relayed path in this window.")); return; }
+    const hw = S.graphHash || (S.graphHash = hashWidget());
+    hw.setData(agg, j.hnames || {}, j.homes);
+    const obs = agg.paths.reduce((a, p) => a + p.n, 0);
+    const hinfo = el("div", { class: "meta" }, `${agg.paths.length} distinct paths from ${obs} relayed adverts in ${P.days} d, up to ${agg.rings} hops. `
+      + "Ring 1 is the repeater the home node heard the advert from, ring 2 the one before it, and so on. A slot is the first byte of the hop hash, so one slot can stand for several repeaters.");
+    const hleg = el("div", { class: "legend meta glegend" }, el("span", {}, "line width and opacity = adverts on that path (log scale), dot size = adverts through the slot"),
+      el("span", {}, "hover, tap or arrow keys: the names a slot can stand for, and its paths"));
+    main.append(el("div", { class: "scroll gscroll" }, hbar, hinfo, hw.root, hleg));
+    requestAnimationFrame(() => hw.layout());
+    return;
+  }
   const names = GL.labelSet(g, GRAPH_BUSIEST);
   if (!g.links.length && !g.folded) {
     main.append(bar, el("div", { class: "empty" }, j.links.length ? "No link passes these filters." : "No heard advert with a path in this window. Turn on `log nodes on` on a home node."));
@@ -2241,6 +2257,164 @@ function graphWidget() {
       f: () => { view.touched = false; fit(); } }[e.key];
     if (k && e.target === root) { e.preventDefault(); k(); }
   });
+  new ResizeObserver(() => { if (root.isConnected) layout(); }).observe(root);
+  return W;
+}
+
+// The canvas of the Hashes layout: one ring per hop position around the
+// home nodes, 256 slots per ring (the first byte of the hop hash), the
+// heard paths as polylines from the centre outward. Kept in S.graphHash
+// so pan and zoom survive a refresh.
+function hashWidget() {
+  const root = el("div", { class: "mapwrap graphwrap", tabindex: "0",
+    "aria-label": "Path hash rings. Arrow keys move between occupied slots, drag to pan, wheel or +/- to zoom, f to fit." });
+  const cv = el("canvas", { class: "map" });
+  const btn = (label, title, fn) => el("button", { class: "btn ghost mapbtn", title, "aria-label": title, onclick: fn }, label);
+  const zoom = (f) => { view.k = Math.max(0.5, Math.min(12, view.k * f)); draw(); };
+  root.append(cv, el("div", { class: "mapctl" }, btn("+", "Zoom in", () => zoom(1.4)), btn("-", "Zoom out", () => zoom(1 / 1.4)),
+    btn("Fit", "Fit to the rings", () => { view.k = 1; view.x = 0; view.y = 0; draw(); })));
+  const c = cv.getContext("2d");
+  let w = 0, h = 0, agg = null, hnames = {}, homes = [], hover = null, order = [];
+  const view = { x: 0, y: 0, k: 1 };
+  const W = { root, setData, layout, draw };
+  function setData(a, names, hs) {
+    agg = a; hnames = names; homes = hs || [];
+    order = [...agg.slots.values()].sort((p, q) => p.r - q.r || p.b - q.b);
+    if (hover) hover = agg.slots.get(hover.r + ":" + hover.b) || null;
+    if (w) draw();
+  }
+  function layout() {
+    const r = root.getBoundingClientRect();
+    const nw = Math.max(200, Math.round(r.width)), nh = Math.max(200, Math.round(r.height)), dpr = window.devicePixelRatio || 1;
+    if (nw !== w || nh !== h || cv.width !== Math.round(nw * dpr)) {
+      w = nw; h = nh; cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+      cv.style.width = w + "px"; cv.style.height = h + "px"; c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    draw();
+  }
+  // Pixels between two rings; the outer ring keeps 30 px for its labels.
+  const step = () => view.k * Math.max(20, (Math.min(w, h) / 2 - 30) / ((agg ? agg.rings : 1) + GL.HASH_HOLE + 0.3));
+  const cx = () => w / 2 + view.x, cy = () => h / 2 + view.y;
+  const hex = (b) => b.toString(16).padStart(2, "0");
+  function draw() {
+    if (!w || !agg) return;
+    const st = step(), X = cx(), Y = cy(), line = cssVar("--line") || "#444", muted = cssVar("--muted"), accent = cssVar("--accent");
+    c.clearRect(0, 0, w, h);
+    // Rings and their 256 ticks, a longer tick on every 16th slot.
+    c.strokeStyle = line; c.lineWidth = 1; c.globalAlpha = 0.5; c.beginPath();
+    for (let r = 1; r <= agg.rings; r++) { const R = GL.hashRadius(r, st); c.moveTo(X + R, Y); c.arc(X, Y, R, 0, 2 * Math.PI); }
+    c.stroke(); c.globalAlpha = 0.35; c.beginPath();
+    for (let r = 1; r <= agg.rings; r++) {
+      for (let b = 0; b < 256; b++) {
+        const a = GL.hashAngle(b), t = b % 16 ? 2 : 5, co = Math.cos(a), si = Math.sin(a);
+        const R = GL.hashRadius(r, st);
+        c.moveTo(X + co * (R - t), Y + si * (R - t)); c.lineTo(X + co * (R + t), Y + si * (R + t));
+      }
+    }
+    c.stroke(); c.globalAlpha = 1;
+    c.font = "11px ui-monospace, monospace"; c.fillStyle = muted; c.textAlign = "center"; c.textBaseline = "middle";
+    for (let b = 0; b < 256; b += 16) {
+      const a = GL.hashAngle(b), R = GL.hashRadius(agg.rings, st) + 16;
+      c.fillText(hex(b), X + Math.cos(a) * R, Y + Math.sin(a) * R);
+    }
+    c.textAlign = "left";
+    for (let r = 1; r <= agg.rings; r++) c.fillText(String(r), X + 3, Y - GL.hashRadius(r, st) + 8);
+    // Paths, quietest first so the main routes end up on top.
+    const lit = hover ? new Set(hover.paths) : null;
+    const stroke = (p, color, width, alpha) => {
+      c.strokeStyle = color; c.lineWidth = width; c.globalAlpha = alpha; c.beginPath(); c.moveTo(X, Y);
+      p.b.forEach((b, j) => { const [x, y] = GL.hashSlotXY(j + 1, b, st); c.lineTo(X + x, Y + y); });
+      c.stroke();
+    };
+    c.lineJoin = "round"; c.lineCap = "round";
+    for (let i = agg.paths.length - 1; i >= 0; i--) {
+      const p = agg.paths[i], s = GL.hashPathStyle(p.n, agg.maxN);
+      stroke(p, accent, s.width, lit ? s.alpha * 0.25 : s.alpha);
+    }
+    if (lit) for (const i of [...lit].reverse()) { const s = GL.hashPathStyle(agg.paths[i].n, agg.maxN); stroke(agg.paths[i], cssVar("--amber"), Math.max(1.2, s.width), 0.3 + 0.7 * s.alpha); }
+    c.globalAlpha = 1;
+    // Occupied slots.
+    for (const s of agg.slots.values()) {
+      const [x, y] = GL.hashSlotXY(s.r, s.b, st), rad = GL.hashSlotRadius(s.n, agg.maxSlot);
+      c.fillStyle = s === hover ? cssVar("--amber") : (hnames[hex(s.b)] || []).some((n) => GL.RELAY_ROLES.includes(n[1])) ? cssVar("--text") : muted;
+      c.beginPath(); c.arc(X + x, Y + y, rad, 0, 2 * Math.PI); c.fill();
+    }
+    // The home nodes in the centre.
+    c.fillStyle = homes.length === 1 ? homeColor(homes[0]) : cssVar("--text");
+    c.beginPath(); c.arc(X, Y, 7, 0, 2 * Math.PI); c.fill();
+    c.fillStyle = cssVar("--text"); c.textAlign = "center"; c.font = "12px sans-serif";
+    c.fillText(homes.join(", "), X, Y + 18);
+  }
+  function tipLines(s) {
+    const names = hnames[hex(s.b)] || [], ord = (n) => (n === 1 ? "1st" : n === 2 ? "2nd" : n === 3 ? "3rd" : n + "th");
+    const out = [[cssVar("--amber"), `hash ${hex(s.b)} on ring ${s.r} (${ord(s.r)} hop before the home)`],
+      ["transparent", `${s.n} advert${s.n === 1 ? "" : "s"} through this slot, on ${s.paths.length} distinct path${s.paths.length === 1 ? "" : "s"}`]];
+    if (!names.length) out.push(["transparent", "no known node has a key that starts with " + hex(s.b)]);
+    else out.push(["transparent", `${names.length} known node${names.length === 1 ? "" : "s"} can be this hop:`]);
+    for (const [n, role] of names) {
+      const r = GRAPH_ROLES.find((x) => x[0] === role);
+      out.push([r ? r[2]() : cssVar("--muted"), `${n} (${ROLES[role] || "?"})`]);
+    }
+    return out;
+  }
+  function setHover(s, px, py) {
+    const was = hover; hover = s; HOVER.cv = s ? cv : null;
+    if (!s) tipAt(0, 0, null);
+    else {
+      const r = cv.getBoundingClientRect(), [x, y] = GL.hashSlotXY(s.r, s.b, step());
+      tipAt(px ?? r.left + cx() + x, py ?? r.top + cy() + y, tipLines(s));
+    }
+    if (was !== s) draw();
+  }
+  const local = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left - cx(), e.clientY - r.top - cy()]; };
+  let drag = null;
+  cv.addEventListener("pointerdown", (e) => { cv.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: 0 }; });
+  cv.addEventListener("pointermove", (e) => {
+    if (drag) {
+      drag.moved = Math.max(drag.moved, Math.hypot(e.clientX - drag.x, e.clientY - drag.y));
+      if (drag.moved > 4) { view.x = drag.vx + e.clientX - drag.x; view.y = drag.vy + e.clientY - drag.y; tipAt(0, 0, null); hover = null; draw(); }
+      return;
+    }
+    if (e.pointerType === "touch" || !agg) return;
+    const [x, y] = local(e), s = GL.hashSlotAt(agg, x, y, step(), 8);
+    if (s !== hover) setHover(s, e.clientX, e.clientY); else if (s) tipAt(e.clientX, e.clientY, tipLines(s));
+    cv.style.cursor = s ? "pointer" : "";
+  });
+  const up = (e) => {
+    const d = drag; drag = null;
+    if (!d || d.moved > 4 || e.type === "pointercancel" || !agg) return;
+    const [x, y] = local(e), s = GL.hashSlotAt(agg, x, y, step(), e.pointerType === "touch" ? 14 : 8);
+    setHover(s, e.clientX, e.clientY);
+  };
+  cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+  cv.addEventListener("pointerleave", (e) => { if (hover && e.pointerType !== "touch" && !drag) setHover(null); });
+  cv.addEventListener("wheel", (e) => { e.preventDefault(); zoom(Math.pow(1.3, Math.max(-1, Math.min(1, -e.deltaY / (e.deltaMode ? 3 : 120))))); }, { passive: false });
+  // Arrow keys: left / right to the previous / next occupied slot on the
+  // ring, up / down to the nearest occupied slot one ring out / in.
+  function move(key) {
+    if (!order.length) return;
+    if (!hover) return setHover(order[0]);
+    const ring = (r) => order.filter((s) => s.r === r);
+    if (key === "ArrowLeft" || key === "ArrowRight") {
+      const on = ring(hover.r), i = on.indexOf(hover);
+      return setHover(on[(i + (key === "ArrowRight" ? 1 : on.length - 1)) % on.length]);
+    }
+    for (let r = hover.r + (key === "ArrowUp" ? 1 : -1); r >= 1 && r <= agg.rings; r += key === "ArrowUp" ? 1 : -1) {
+      const on = ring(r);
+      if (!on.length) continue;
+      const d = (s) => { const x = Math.abs(s.b - hover.b); return Math.min(x, 256 - x); };
+      return setHover(on.reduce((a, s) => (d(s) < d(a) ? s : a)));
+    }
+  }
+  root.addEventListener("keydown", (e) => {
+    if (e.target !== root) return;
+    if (e.key.startsWith("Arrow")) { e.preventDefault(); move(e.key); }
+    else if (e.key === "+" || e.key === "=") zoom(1.4);
+    else if (e.key === "-") zoom(1 / 1.4);
+    else if (e.key === "f") { view.k = 1; view.x = 0; view.y = 0; draw(); }
+    else if (e.key === "Escape") setHover(null);
+  });
+  root.addEventListener("blur", () => { if (hover) setHover(null); });
   new ResizeObserver(() => { if (root.isConnected) layout(); }).observe(root);
   return W;
 }

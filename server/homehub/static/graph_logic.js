@@ -457,8 +457,80 @@
     return Math.round((3 + 4 * Math.sqrt(n.act / (maxAct || 1))) * k * 2) / 2;
   }
 
+  // Hashes layout: rings of path-hash slots around the home nodes.
+  // Ring r (1 = the last repeater before a home node) has 256 slots,
+  // one per first byte of a hop hash. Angle in radians, 0 at the top,
+  // clockwise: byte / 256 of a full turn.
+  function hashAngle(b) { return (b / 256) * 2 * Math.PI - Math.PI / 2; }
+  // Radius of ring r, step = pixels between rings. Ring 1 sits
+  // HASH_HOLE steps further out than one step, so the inner rings, where
+  // most paths pass, have room for their 256 slots.
+  const HASH_HOLE = 1.5;
+  function hashRadius(r, step) { return (r + HASH_HOLE) * step; }
+  // Screen offset of slot b on ring r from the centre.
+  function hashSlotXY(r, b, step) { const a = hashAngle(b), R = hashRadius(r, step); return [Math.cos(a) * R, Math.sin(a) * R]; }
+  // The server's hpaths ([{h, p, n}], p = hex of the first byte of every
+  // hop, nearest the home first) merged into distinct paths and slots.
+  //   homes: names of the home nodes to count (falsy: all)
+  // Returns { paths: [{ b: [bytes], n }] busiest first, slots: Map of
+  // "ring:byte" -> { r, b, n, paths: [path index] }, rings, maxN,
+  // maxSlot }. A path counts for every slot on it; a path that passes
+  // the same slot twice counts once there.
+  function hashAggregate(hpaths, homes) {
+    const keep = homes && homes.length ? new Set(homes) : null, by = new Map();
+    for (const x of hpaths || []) {
+      if (keep && !keep.has(x.h)) continue;
+      if (!x.p || x.p.length % 2) continue;
+      const k = x.p.toLowerCase();
+      by.set(k, (by.get(k) || 0) + x.n);
+    }
+    const paths = [...by].map(([k, n]) => {
+      const b = [];
+      for (let i = 0; i < k.length; i += 2) b.push(parseInt(k.slice(i, i + 2), 16));
+      return { b, n, k };
+    }).sort((a, c) => c.n - a.n || (a.k < c.k ? -1 : 1));
+    const slots = new Map();
+    let rings = 0, maxN = 0, maxSlot = 0;
+    paths.forEach((p, i) => {
+      rings = Math.max(rings, p.b.length); maxN = Math.max(maxN, p.n);
+      p.b.forEach((b, j) => {
+        const key = (j + 1) + ":" + b;
+        let s = slots.get(key);
+        if (!s) slots.set(key, s = { r: j + 1, b, n: 0, paths: [] });
+        s.n += p.n; s.paths.push(i);
+        maxSlot = Math.max(maxSlot, s.n);
+      });
+    });
+    return { paths, slots, rings, maxN, maxSlot };
+  }
+  // Line width and opacity of a path seen n times, log scale against
+  // the busiest (maxN): 1 time = thin and faint, the busiest = 5 px at 80%.
+  function hashPathStyle(n, maxN) {
+    const k = maxN > 1 ? Math.log(n) / Math.log(maxN) : 1;
+    return { width: 0.6 + 4.4 * k, alpha: 0.05 + 0.75 * k };
+  }
+  // Slot dot radius from its traffic, square-root scale.
+  function hashSlotRadius(n, maxSlot) { return 2 + 5 * Math.sqrt(n / (maxSlot || 1)); }
+  // The slot nearest to (x, y) (offsets from the centre), within tol
+  // pixels, or null. step: pixels between rings.
+  function hashSlotAt(agg, x, y, step, tol) {
+    const d = Math.hypot(x, y), r = Math.round(d / step - HASH_HOLE);
+    if (r < 1 || r > agg.rings || Math.abs(d - hashRadius(r, step)) > tol) return null;
+    let a = Math.atan2(y, x) + Math.PI / 2;
+    if (a < 0) a += 2 * Math.PI;
+    const b0 = Math.round(a / (2 * Math.PI) * 256) & 255;
+    let best = null, bd = tol;
+    for (let db = -3; db <= 3; db++) {
+      const s = agg.slots.get(r + ":" + ((b0 + db) & 255));
+      if (!s) continue;
+      const [sx, sy] = hashSlotXY(r, s.b, step), e = Math.hypot(sx - x, sy - y);
+      if (e <= bd) { bd = e; best = s; }
+    }
+    return best;
+  }
+
   const api = { rng, hashStr, prepare, focusSet, labelSet, bridges, hopsFrom, layoutInit, layoutStep, layoutStore, signature, ringLayout, linkStyle, snrStep,
-    nodeRadius, homeAnchor, posKey, TICKS, RELAY_ROLES, CLUSTER_MIN };
+    nodeRadius, homeAnchor, hashAngle, hashRadius, hashSlotXY, HASH_HOLE, hashAggregate, hashPathStyle, hashSlotRadius, hashSlotAt, posKey, TICKS, RELAY_ROLES, CLUSTER_MIN };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.GraphLogic = api;
 })(typeof self !== "undefined" ? self : this);

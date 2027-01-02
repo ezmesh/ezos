@@ -1561,6 +1561,17 @@ class GraphTest(unittest.TestCase):
         links = {(ids[l["a"]], ids[l["b"]]): l for l in g["links"]}
         return g, {n["id"]: n for n in g["nodes"]}, links
 
+    def test_hash_paths(self):
+        obs = [{"observer": "home-a", "path": "a1b2c3", "hops": 3}, {"observer": "home-a", "path": "A1B2C3", "hops": 3},
+               {"observer": "home-b", "path": "a1ffb2eec3dd", "hops": 3}, {"observer": "home-a", "path": "", "hops": 0},
+               {"observer": "home-a", "path": "a1b", "hops": 1}]
+        known = [{"key": "c3" + "0" * 62, "name": "cli", "role": 1, "last_seen": 9},
+                 {"key": "c3" + "1" * 62, "name": "rep", "role": 2, "last_seen": 1},
+                 {"key": "77" + "0" * 62, "name": "unused", "role": 2, "last_seen": 1}]
+        r = homehub.hash_paths(obs, known)
+        self.assertEqual(r["hpaths"], [{"h": "home-a", "p": "c3b2a1", "n": 2}, {"h": "home-b", "p": "c3b2a1", "n": 1}])
+        self.assertEqual(r["hnames"], {"c3": [["rep", 2], ["cli", 1]]})
+
     def test_path_hops(self):
         self.assertEqual(homehub.path_hops("a1b2c3", 3), ["a1", "b2", "c3"])
         self.assertEqual(homehub.path_hops("a1b2c3d4", 2), ["a1b2", "c3d4"])
