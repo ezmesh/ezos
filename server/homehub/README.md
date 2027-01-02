@@ -344,8 +344,11 @@ a hairball, so the view starts with the backbone:
 
 - *Chat nodes* (clients and sensors) are not drawn. Each is counted on
   the node it was last heard through: a repeater, or the home node if
-  it was heard directly. The count is a small `+3` next to that node
-  (a `+1` only shows when zoomed in) and the tooltip lists the names.
+  it was heard directly. The count is a small, muted `x3` on the corner
+  of that node's marker (not for a single one), and it follows the name
+  when the node is under the pointer or in focus; the tooltip lists
+  the names. It is written `x3`, not `+3`, so it does not read as a
+  hop count.
   Tick **Chat nodes** to draw them as nodes again.
 - *Links: busiest 30* draws the 30 links with the most packets, and for
   every node its link towards the nearest home node (the one with the
@@ -406,9 +409,17 @@ click opens the node.
 - *Hops*: one home node in the middle and a ring per hop count around
   it; nodes that do not reach that home node sit on an outer ring.
   Each node hangs under the neighbour on the ring inside that it
-  shares the most packets with, and a branch keeps its own slice of
-  the circle. The links of that tree are drawn as usual, all other
-  links faintly.
+  shares the most packets with (a certain link before an uncertain
+  one), and a branch keeps its own slice of the circle. The links of
+  that tree are drawn as usual, all other links faintly; uncertain
+  links follow the rule above. A ring's distance from the one inside
+  grows with the square root of the nodes on it, so a sparse 1-hop
+  ring stays small and the crowded outer rings get the room.
+  When three or more nodes hang off one relay and have no other drawn
+  link, they are drawn as one box with their count (`+14`) and a thin
+  line to the relay; hover it for the relay's name, click it to lay
+  those nodes out one by one. Opened clusters stay open until you
+  switch layout or home node.
 
 Drag the background to pan; zoom with the wheel, pinch or +/-; Fit
 shows everything again.

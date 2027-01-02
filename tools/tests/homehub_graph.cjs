@@ -281,6 +281,40 @@ t("ring layout puts nodes on the ring of their hop count, branches together", ()
   assert.deepStrictEqual([...again.x], [...r.x]);
 });
 
+t("ring layout folds the leaves of a relay into one cluster until expanded", () => {
+  // H - r, r has leaves l1..l4 (one also uncertainly linked to x), and x - y.
+  const D = data(["H:home", "r", "l1", "l2", "l3", "l4", "x", "y"],
+    ["H-r:9", "r-l1", "r-l2", "r-l3", "r-l4", "r-x", "x-y", "l4-x:4:2"]);
+  const g = GL.prepare(D, { hideUncertain: true }), at = (id) => g.nodes.findIndex((n) => n.id === id);
+  const r = GL.ringLayout(g, at("H"));
+  assert.strictEqual(r.clusters.length, 1);
+  assert.deepStrictEqual(r.clusters[0].members.map((i) => g.nodes[i].id), ["l1", "l2", "l3", "l4"]);
+  assert.strictEqual(r.clusters[0].parent, at("r"));
+  for (const id of ["l1", "l2", "l3", "l4"]) { assert.strictEqual(r.member[at(id)], 0); assert.strictEqual(r.x[at(id)], r.clusters[0].x); }
+  assert.strictEqual(r.member[at("x")], -1);
+  // The cluster counts as one node on its ring.
+  assert.strictEqual(r.rings[1].n, 2);
+  // A drawn certain link to another node keeps a leaf out of the cluster.
+  const g2 = GL.prepare(data(["H:home", "r", "l1", "l2", "l3", "l4", "x"], ["H-r:9", "r-l1", "r-l2", "r-l3", "r-l4", "r-x", "l4-x"]), {});
+  assert.deepStrictEqual(GL.ringLayout(g2, 0).clusters[0].members.map((i) => g2.nodes[i].id), ["l1", "l2", "l3"]);
+  // Fewer than CLUSTER_MIN leaves: no cluster. Expanded: none either.
+  assert.strictEqual(GL.ringLayout(GL.prepare(data(["H:home", "r", "l1", "l2"], ["H-r", "r-l1", "r-l2"]), {}), 0).clusters.length, 0);
+  const e = GL.ringLayout(g, at("H"), new Set(["r"]));
+  assert.strictEqual(e.clusters.length, 0);
+  assert.ok(e.member.every((m) => m === -1));
+});
+
+t("ring gaps grow with the square root of the nodes on the ring", () => {
+  // One node on ring 1, 36 on ring 2.
+  const ns = ["H:home", "a"], ls = ["H-a"];
+  for (let i = 0; i < 36; i++) { ns.push("b" + i); ls.push("a-b" + i); ls.push("b" + i + "-c" + i); ns.push("c" + i); }
+  const g = GL.prepare(data(ns, ls), {}), r = GL.ringLayout(g, 0);
+  const gap = r.rings.map((x, i) => x.r - (i ? r.rings[i - 1].r : 0));
+  assert.deepStrictEqual(r.rings.map((x) => x.n), [1, 36, 36]);
+  assert.ok(gap[1] > 1.8 * gap[0], `sparse ring 1 gap ${gap[0]} vs ring 2 gap ${gap[1]}`);
+  assert.ok(r.rings[2].r * 2 * Math.PI >= 36 * 16);
+});
+
 t("signature follows nodes and links, not their numbers", () => {
   const a = GL.prepare(D1, {}), b = GL.prepare(D1, {});
   b.links[0].packets = 99;

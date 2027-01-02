@@ -349,46 +349,86 @@
   // Ring layout: `home` (node index) in the middle, nodes n hops away
   // on ring n, nodes that do not reach it on an outer ring. Every node
   // hangs under one parent on the ring inside (the neighbour it shares
-  // the most packets with) and gets a slice of its parent's angle in
-  // proportion to the leaves below it, so a branch stays together and
-  // the tree links run outwards instead of across the picture.
-  // Returns { x, y, hops, parent, rings: [{ r, n, label }] }.
-  function ringLayout(g, home) {
-    const n = g.nodes.length, hops = hopsFrom(g, [home]);
-    const x = new Float64Array(n), y = new Float64Array(n), parent = new Int32Array(n).fill(-1);
+  // the most packets with, a certain link before an uncertain one) and
+  // gets a slice of its parent's angle in proportion to the leaves
+  // below it, so a branch stays together and the tree links run
+  // outwards instead of across the picture.
+  // Leaves (nodes whose only drawn, certain link is the one to their
+  // parent: they hang off it and nothing else) of a parent with
+  // at least CLUSTER_MIN of them are drawn as one cluster dot, placed
+  // like a single node, unless the parent's id is in `expanded` (a Set).
+  // Ring k is further from ring k-1 the more nodes (a cluster counts as
+  // one) it holds: RING_GAP + RING_GROW * sqrt(count), and at least
+  // 16 px of arc per node, so a sparse inner ring takes little room.
+  // Returns { x, y, hops, parent, member, clusters, rings: [{ r, n, label }] }:
+  // member[i] is the index in clusters of the cluster node i is folded
+  // into (-1: drawn itself); a cluster is { parent, members, x, y } and
+  // its members sit on its spot.
+  function ringLayout(g, home, expanded) {
+    const n = g.nodes.length, hops = hopsFrom(g, [home]), sure = (l) => l.cert >= 0.999;
+    const x = new Float64Array(n), y = new Float64Array(n), parent = new Int32Array(n).fill(-1), member = new Int32Array(n).fill(-1);
     const kids = g.nodes.map(() => []), leaves = new Float64Array(n), from = new Float64Array(n), span = new Float64Array(n);
     const order = [], count = [];
     let far = 0;
     for (let i = 0; i < n; i++) {
       if (hops[i] < 0) continue;
-      order.push(i); far = Math.max(far, hops[i]); count[hops[i]] = (count[hops[i]] || 0) + 1;
-      let best = -1, bw = -1;
-      for (const [w, l] of g.adj[i]) if (hops[w] === hops[i] - 1 && (l.weight > bw || (l.weight === bw && w < best))) { best = w; bw = l.weight; }
+      order.push(i); far = Math.max(far, hops[i]);
+      let best = -1, bl = null;
+      for (const [w, l] of g.adj[i]) {
+        if (hops[w] !== hops[i] - 1) continue;
+        if (!bl || sure(l) > sure(bl) || (sure(l) === sure(bl) && (l.weight > bl.weight || (l.weight === bl.weight && w < best)))) { best = w; bl = l; }
+      }
       parent[i] = best;
       if (best >= 0) kids[best].push(i);
     }
     order.sort((p, q) => hops[p] - hops[q] || p - q);
-    for (let k = order.length - 1; k >= 0; k--) { const i = order[k]; if (!kids[i].length) leaves[i] = 1; if (parent[i] >= 0) leaves[parent[i]] += leaves[i]; }
-    // Rings are as far apart as the fullest one needs: 16 px of arc per node.
-    let step = 90;
-    for (let k = 1; k <= far; k++) step = Math.max(step, (count[k] || 0) * 16 / (2 * Math.PI * k));
+    // Clusters, in the order of their parents.
+    const clusters = [];
+    for (const p of order) {
+      if (expanded && expanded.has(g.nodes[p].id)) continue;
+      const ls = kids[p].filter((i) => !kids[i].length && g.nodes[i].kind !== "home"
+        && g.adj[i].every(([w, l]) => w === p || !l.show || !sure(l))).sort((a, b) => a - b);
+      if (ls.length < CLUSTER_MIN) continue;
+      for (const i of ls) member[i] = clusters.length;
+      clusters.push({ parent: p, members: ls, x: 0, y: 0 });
+    }
+    // The first member of a cluster stands in for all of them.
+    const shown = (i) => member[i] < 0 || clusters[member[i]].members[0] === i;
+    for (const i of order) if (shown(i)) count[hops[i]] = (count[hops[i]] || 0) + 1;
+    for (let k = order.length - 1; k >= 0; k--) {
+      const i = order[k];
+      if (!shown(i)) continue;
+      if (!kids[i].length) leaves[i] = 1;
+      if (parent[i] >= 0) leaves[parent[i]] += leaves[i];
+    }
+    const radius = [0];
+    for (let k = 1; k <= far; k++) {
+      const c = count[k] || 0;
+      radius[k] = Math.round(Math.max(radius[k - 1] + RING_GAP + RING_GROW * Math.sqrt(c), c * 16 / (2 * Math.PI)));
+    }
     from[home] = -Math.PI; span[home] = 2 * Math.PI;
     for (const i of order) {
-      if (i !== home) { const a = from[i] + span[i] / 2; x[i] = hops[i] * step * Math.cos(a); y[i] = hops[i] * step * Math.sin(a); }
+      if (!shown(i)) continue;
+      if (i !== home) { const a = from[i] + span[i] / 2; x[i] = radius[hops[i]] * Math.cos(a); y[i] = radius[hops[i]] * Math.sin(a); }
       let at = from[i];
-      for (const c of kids[i].sort((p, q) => p - q)) { from[c] = at; span[c] = span[i] * leaves[c] / leaves[i]; at += span[c]; }
+      for (const c of kids[i].sort((p, q) => p - q)) { if (!shown(c)) continue; from[c] = at; span[c] = span[i] * leaves[c] / leaves[i]; at += span[c]; }
+    }
+    for (const cl of clusters) {
+      cl.x = x[cl.members[0]]; cl.y = y[cl.members[0]];
+      for (const i of cl.members) { x[i] = cl.x; y[i] = cl.y; }
     }
     const rings = [];
-    for (let k = 1; k <= far; k++) rings.push({ r: k * step, n: count[k] || 0, label: `${k} hop${k > 1 ? "s" : ""}` });
+    for (let k = 1; k <= far; k++) rings.push({ r: radius[k], n: count[k] || 0, label: `${k} hop${k > 1 ? "s" : ""}` });
     const out = [];
     for (let i = 0; i < n; i++) if (hops[i] < 0) out.push(i);
     if (out.length) {
-      const r = Math.max((far + 1) * step, out.length * 16 / (2 * Math.PI));
+      const r = Math.round(Math.max(radius[far] + RING_GAP + RING_GROW * Math.sqrt(out.length), out.length * 16 / (2 * Math.PI)));
       out.forEach((i, k) => { const a = -Math.PI / 2 + 2 * Math.PI * (k + 0.5) / out.length; x[i] = r * Math.cos(a); y[i] = r * Math.sin(a); });
       rings.push({ r, n: out.length, label: "not connected" });
     }
-    return { x, y, hops, parent, rings };
+    return { x, y, hops, parent, member, clusters, rings };
   }
+  const CLUSTER_MIN = 3, RING_GAP = 40, RING_GROW = 14;
 
   // How a link is drawn. Width follows its share of packets (count / n,
   // square-root scale up to maxWeight). An uncertain link (cert < 1) is
@@ -418,7 +458,7 @@
   }
 
   const api = { rng, hashStr, prepare, focusSet, labelSet, bridges, hopsFrom, layoutInit, layoutStep, layoutStore, signature, ringLayout, linkStyle, snrStep,
-    nodeRadius, homeAnchor, posKey, TICKS, RELAY_ROLES };
+    nodeRadius, homeAnchor, posKey, TICKS, RELAY_ROLES, CLUSTER_MIN };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.GraphLogic = api;
 })(typeof self !== "undefined" ? self : this);
