@@ -1697,7 +1697,8 @@ async function renderGraph(main) {
     GRAPH_ROLES.map(([, name, col]) => sw("", col(), name)), sw("unk", null, "unknown hop"), sw("bridge", null, "bridge: others reach the homes only through it (thin ring: one node)"),
     el("span", {}, [0, 2, 4, 6, 8].map((s) => sw("snr", graphSnrColor(s), "")), "SNR -10..+10 dB"), sw("snr", graphSnrColor(-1), "no SNR"),
     sw("dash", null, P.unc === "thickness" ? "uncertain hop: width = packets / candidates" : "uncertain hop: opacity = 1 / candidates"),
-    g.folded ? el("span", {}, el("span", { class: "gbadge" }, "+3"), "chat nodes last heard through it") : null,
+    g.folded ? el("span", {}, el("span", { class: "gbadge" }, "x3"), "chat nodes last heard through it") : null,
+    P.layout === "rings" ? el("span", {}, el("span", { class: "gbadge" }, "+14"), "leaves of one relay, click to expand") : null,
     el("span", {}, "width = packets, size = activity"),
     P.layout !== "map" ? el("span", {}, "click: focus, double click: node page") : null);
   const names = GL.labelSet(g, GRAPH_BUSIEST);
@@ -1714,7 +1715,7 @@ async function renderGraph(main) {
     const idx = new Map(g.nodes.map((n, i) => [n, i]));
     mw.setData({ nodes: located, fitTo: sp.inView, cluster: false, color: graphNodeColor,
       radius: (n) => GL.nodeRadius(n, g.maxAct), ring: (n) => (n.bridge > 1 ? cssVar("--red") : null),
-      label: (n) => (names.has(idx.get(n)) ? graphName(n) + (n.folded ? " +" + n.folded : "") : ""),
+      label: (n) => (names.has(idx.get(n)) ? graphName(n) + (n.folded ? " x" + n.folded : "") : ""),
       // 3 and up is a home node to the map widget (accent-coloured name).
       prio: (n) => (n.kind === "home" ? 3 : n.bridge ? 2 : names.has(idx.get(n)) ? 1 : 0) + Math.min(0.9, n.act / (g.maxAct || 1)),
       tip: (n) => graphNodeTip(g, idx.get(n), dist).join("\n"),
@@ -1727,7 +1728,7 @@ async function renderGraph(main) {
     return;
   }
   const w = S.graphW || (S.graphW = graphWidget());
-  w.setGraph(g, { layout: P.layout, home: ringHome, styles, dist, names, unc: P.unc });
+  w.setGraph(g, { layout: P.layout, home: ringHome, styles, dist, names, unc: P.unc, uncAll: P.uncshow });
   main.append(el("div", { class: "scroll gscroll" }, bar, info, w.root, w.detail, legend));
   requestAnimationFrame(() => w.layout());
 }
@@ -1751,6 +1752,11 @@ function graphWidget() {
   root.append(cv, fbar, ctl, note);
   const c = cv.getContext("2d");
   let w = 0, h = 0, g = null, o = null, sim = null, pos = null, rings = null, batches = [], vis = [], raf = 0, hover = null, kind = "";
+  // Hops layout: clusters of leaves (see GL.ringLayout), hidden[i] set
+  // for a node folded into one, and the ids of the relays whose cluster
+  // was clicked open (kept until the layout or its home node changes).
+  let clusters = [], hidden = new Uint8Array(0);
+  const expanded = new Set();
   // focus: index of the node in focus (-1: none), fs: what it lights up.
   let focus = -1, fs = null;
   const view = { x: 0, y: 0, k: 1, touched: false };
@@ -1759,18 +1765,23 @@ function graphWidget() {
   const detail = el("div", { class: "meta gdetail", hidden: true });
   const W = { root, detail, setGraph, layout, draw, reset, setFocus, view, settled: true, ticks: 0 };
 
-  function reset() { sim = null; kind = ""; view.touched = false; }
+  function reset() { sim = null; kind = ""; view.touched = false; expanded.clear(); }
   const running = () => !!(sim && !sim.done);
   function setGraph(graph, opts) {
     g = W.graph = graph; o = opts; hover = null;
     // The focus follows its node through a refresh or a filter change.
     setFocus(W.focusId ? g.nodes.findIndex((nd) => nd.id === W.focusId) : -1, true);
     let tree = null;
+    const kindNow = o.layout + (o.layout === "rings" ? o.home : "");
+    if (kind !== kindNow) expanded.clear();
+    hidden = new Uint8Array(g.nodes.length);
     if (o.layout === "rings") {
-      const r = GL.ringLayout(g, o.home);
+      const r = GL.ringLayout(g, o.home, expanded);
       pos = r; rings = r.rings; sim = null; W.settled = true; tree = r.parent;
+      clusters = r.clusters;
+      r.member.forEach((m, i) => { if (m >= 0) hidden[i] = 1; });
     } else {
-      rings = null;
+      rings = null; clusters = [];
       const st = storedMap(GRAPH_POS_KEY), sig = GL.signature(g);
       // A layout that is still running goes on: untouched when the
       // refresh brought the same nodes and links (so the result does
@@ -1783,13 +1794,17 @@ function graphWidget() {
     }
     // Links that look the same are stroked as one path. In the Hops
     // layout the links that are not part of the tree (parent to child)
-    // are faint, so the rings stay readable.
+    // are faint, so the rings stay readable. Uncertain links (a hop with
+    // several candidates) are only drawn when asked for ("Uncertain
+    // links"); otherwise only those of the node in focus or under the
+    // pointer are. Links of nodes folded into a cluster are not drawn.
     const by = new Map();
     vis = [];
     g.links.forEach((l, i) => {
       const s = o.styles[i], step = GL.snrStep(l.snr), faint = tree && tree[l.a] !== l.b && tree[l.b] !== l.a;
       l.s = s;
       if (!l.show && (!tree || faint)) return;
+      if (hidden[l.a] || hidden[l.b] || (s.dash && !o.uncAll)) return;
       vis.push(l);
       const alpha = faint ? Math.round(s.alpha * 25) / 100 : s.alpha, key = `${step}|${s.width}|${alpha}|${s.dash}`;
       let b = by.get(key);
@@ -1798,7 +1813,7 @@ function graphWidget() {
     });
     // Faint links first, so the certain ones are drawn on top.
     batches = [...by.values()].sort((p, q) => p.s.alpha - q.s.alpha || p.s.width - q.s.width);
-    if (kind !== o.layout + (o.layout === "rings" ? o.home : "")) { kind = o.layout + (o.layout === "rings" ? o.home : ""); view.touched = false; }
+    if (kind !== kindNow) { kind = kindNow; view.touched = false; }
     // Size and first paint follow in layout(), once the widget is on the page.
     if (!root.isConnected) { W.shown = false; return; }
     if (!view.touched) fit(running()); else draw(running());
@@ -1873,16 +1888,34 @@ function graphWidget() {
     if (pos.fixed && pos.fixed[i] === 2) { ctx.fillStyle = ink; ctx.fillRect(x + d / 2 - 1, y + d / 2 - 1, 2, 2); }
     return { x, y, d };
   }
+  // A cluster of leaves: a box with "+n" on the spot where the leaves
+  // would be. Its box is in canvas coordinates.
+  function clusterBox(ctx, cl) {
+    const t = "+" + cl.members.length, tw = textW(ctx, t) + 2, i = cl.members[0];
+    return { x: Math.round(X[i] - tw / 2), y: Math.round(Y[i] - 7), w: tw, h: 14, t };
+  }
+  function drawCluster(ctx, cl, b) {
+    ctx.fillStyle = cssVar("--s2"); ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeStyle = cssVar("--muted"); ctx.lineWidth = 1; ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+    ctx.fillStyle = cssVar("--text"); ctx.fillText(b.t, b.x + 3, b.y + 1);
+  }
+  function clusterAt(x, y) {
+    if (!W.X) return null;
+    bc.font = "11px " + MONO_FONT;
+    return clusters.find((cl) => { const b = clusterBox(bc, cl); return x >= b.x - 3 && x <= b.x + b.w + 3 && y >= b.y - 3 && y <= b.y + b.h + 3; }) || null;
+  }
   function nameTag(ctx, l) {
     ctx.fillStyle = cssVar("--ink"); ctx.fillRect(l.x, l.y, l.w, l.h);
     const nd = g.nodes[l.owner];
     ctx.fillStyle = nd.kind === "home" ? cssVar("--accent") : nd.bridge ? cssVar("--red") : cssVar("--text");
     ctx.fillText(l.name, l.x + 2, l.y + 1);
   }
-  // The name tag of node i for its marker m. A node with folded chat
-  // nodes carries their count. The tag gets its place in placeTags().
-  function tagFor(ctx, i, m, prio) {
-    const nd = g.nodes[i], name = graphName(nd) + (nd.folded ? " +" + nd.folded : "");
+  // The name tag of node i for its marker m. With `count` (the node in
+  // focus or under the pointer) a node with folded chat nodes carries
+  // their count as "x3", which does not read as a hop count. The tag
+  // gets its place in placeTags().
+  function tagFor(ctx, i, m, prio, count) {
+    const nd = g.nodes[i], name = graphName(nd) + (count && nd.folded ? " x" + nd.folded : "");
     return { x: 0, y: 0, w: textW(ctx, name), h: 14, prio, owner: i, name, m };
   }
   // Where a tag can go: right of its marker, left, above, below, then
@@ -1918,14 +1951,16 @@ function graphWidget() {
     }
     const drawn = kept.slice(n0);
     for (let k = drawn.length - 1; k >= 0; k--) nameTag(ctx, drawn[k]);
-    // The count of folded chat nodes on the corner of a marker without a name.
+    // The count of folded chat nodes on the corner of a marker without a
+    // name, small and muted. Obstacles are markers, and clusters (owner -2).
     const named = new Set(kept.map((l) => l.owner));
     ctx.font = "9px " + MONO_FONT;
     for (const ob of obstacles) {
-      const nd = g.nodes[ob.owner];
-      // A single one only when zoomed in: it is the common case and adds little.
-      if (!nd || !nd.folded || named.has(ob.owner) || (nd.folded < 2 && view.k < 1)) continue;
-      const t = "+" + nd.folded, tw = t.length * 6 + 3, box = { x: ob.x + ob.w - 3, y: ob.y - 6, w: tw, h: 10 };
+      const nd = ob.owner >= 0 ? g.nodes[ob.owner] : null;
+      // Not for a single one: it is the common case and adds little (the
+      // tooltip and the focus still tell).
+      if (!nd || nd.folded < 2 || named.has(ob.owner)) continue;
+      const t = "x" + nd.folded, tw = t.length * 6 + 3, box = { x: ob.x + ob.w - 3, y: ob.y - 6, w: tw, h: 10 };
       if (kept.some((k) => hit(k, box))) continue;
       ctx.fillStyle = cssVar("--ink"); ctx.fillRect(box.x, box.y, tw, 10);
       ctx.fillStyle = cssVar("--muted"); ctx.fillText(t, ob.x + ob.w - 1, ob.y - 5);
@@ -1971,14 +2006,26 @@ function graphWidget() {
       ctx.stroke();
     }
     ctx.globalAlpha = 1; ctx.setLineDash([]);
+    // A cluster hangs from its relay by one thin line.
+    if (clusters.length) {
+      ctx.strokeStyle = cssVar("--muted"); ctx.lineWidth = 1; ctx.beginPath();
+      for (const cl of clusters) { ctx.moveTo(X[cl.parent], Y[cl.parent]); ctx.lineTo(X[cl.members[0]], Y[cl.members[0]]); }
+      ctx.stroke();
+    }
     const labels = [], obstacles = [];
     // Unknown hops first, home nodes last, so what matters is on top.
     for (const pass of ["unknown", "node", "home"]) for (let i = 0; i < n; i++) {
       const nd = g.nodes[i];
-      if (nd.kind !== pass || X[i] < -20 || Y[i] < -20 || X[i] > w + 20 || Y[i] > h + 20) continue;
+      if (nd.kind !== pass || hidden[i] || X[i] < -20 || Y[i] < -20 || X[i] > w + 20 || Y[i] > h + 20) continue;
       const m = marker(ctx, i);
       obstacles.push({ x: m.x - 2, y: m.y - 2, w: m.d + 4, h: m.d + 4, owner: i });
       if (o.names.has(i)) labels.push(tagFor(ctx, i, m, o.names.get(i)));
+    }
+    for (const cl of clusters) {
+      const b = clusterBox(ctx, cl);
+      if (b.x + b.w < 0 || b.y + b.h < 0 || b.x > w || b.y > h) continue;
+      drawCluster(ctx, cl, b);
+      obstacles.push({ x: b.x, y: b.y, w: b.w, h: b.h, owner: -2 });
     }
     const ringTags = [];
     if (rings) for (const r of rings) {
@@ -2024,13 +2071,14 @@ function graphWidget() {
       // The node in focus, its neighbours and its paths to the homes
       // at full strength over the faded picture; every one is named.
       for (const l of fs.links) {
+        if (hidden[l.a] || hidden[l.b]) continue;
         c.globalAlpha = o.unc === "thickness" || fs.path.has(l) ? 1 : Math.max(0.35, l.s.alpha);
         c.strokeStyle = graphSnrColor(GL.snrStep(l.snr)); stroke(c, l, l.s.width + (fs.path.has(l) ? 1.5 : 0.5), !!moving && moving !== "hover");
       }
       c.globalAlpha = 1; c.setLineDash([]);
       const labels = [], obstacles = [];
       for (const i of fs.nodes) {
-        if (i === focus) continue;
+        if (i === focus || hidden[i]) continue;
         const m = marker(c, i);
         obstacles.push({ x: m.x - 2, y: m.y - 2, w: m.d + 4, h: m.d + 4, owner: i });
         if (g.nodes[i].kind !== "unknown") labels.push(tagFor(c, i, m, g.nodes[i].kind === "home" ? 1e6 : g.nodes[i].act));
@@ -2039,18 +2087,18 @@ function graphWidget() {
       c.strokeStyle = cssVar("--text"); c.lineWidth = 1; c.strokeRect(m.x - 5.5, m.y - 5.5, m.d + 11, m.d + 11);
       obstacles.push({ x: m.x - 6, y: m.y - 6, w: m.d + 12, h: m.d + 12, owner: focus });
       // The focused node's own tag is never skipped (prio above a home's).
-      labels.push(tagFor(c, focus, { x: m.x - 5, y: m.y - 5, d: m.d + 10 }, 2e6));
+      labels.push(tagFor(c, focus, { x: m.x - 5, y: m.y - 5, d: m.d + 10 }, 2e6, true));
       placeTags(c, labels, obstacles);
-      if (hover && hover.node >= 0 && !fs.nodes.has(hover.node)) { const hm = marker(c, hover.node); placeTags(c, [tagFor(c, hover.node, hm, 1e6)], []); }
+      if (hover && hover.node >= 0 && !fs.nodes.has(hover.node)) { const hm = marker(c, hover.node); placeTags(c, [tagFor(c, hover.node, hm, 1e6, true)], []); }
       else if (hover && hover.link && !fs.links.has(hover.link)) { c.strokeStyle = cssVar("--text"); stroke(c, hover.link, Math.max(2, hover.link.s.width)); c.setLineDash([]); }
     } else if (near >= 0) {
       // The node under the pointer with its links (also the ones that
       // are not drawn otherwise) and neighbours, at full strength.
-      for (const [, l] of g.adj[near]) { c.strokeStyle = graphSnrColor(GL.snrStep(l.snr)); stroke(c, l, l.s.width + 0.5); }
+      for (const [, l] of g.adj[near]) { if (hidden[l.a] || hidden[l.b]) continue; c.strokeStyle = graphSnrColor(GL.snrStep(l.snr)); stroke(c, l, l.s.width + 0.5); }
       c.setLineDash([]);
-      for (const [j] of g.adj[near]) marker(c, j);
+      for (const [j] of g.adj[near]) if (!hidden[j]) marker(c, j);
       const m = marker(c, near);
-      placeTags(c, [tagFor(c, near, m, 1e6)], []);
+      placeTags(c, [tagFor(c, near, m, 1e6, true)], []);
     } else if (hover && hover.link) {
       const l = hover.link;
       c.strokeStyle = cssVar("--text"); stroke(c, l, Math.max(2, l.s.width));
@@ -2074,6 +2122,7 @@ function graphWidget() {
     let best = -1, bd = 1e9;
     if (!W.X) return best;
     for (let i = 0; i < g.nodes.length; i++) {
+      if (hidden[i]) continue;
       const r = GL.nodeRadius(g.nodes[i], g.maxAct, view.k) + slack, d = Math.max(Math.abs(W.X[i] - x), Math.abs(W.Y[i] - y));
       if (d <= r && d - r <= bd) { bd = d - r; best = i; }
     }
@@ -2103,6 +2152,11 @@ function graphWidget() {
     if ((was && was.node) !== (hover && hover.node) || (was && was.link) !== (hover && hover.link)) draw("hover");
     return i;
   }
+  // Opens a cluster: its leaves are laid out as nodes of their own.
+  function expandCluster(cl) {
+    expanded.add(g.nodes[cl.parent].id); tipAt(0, 0, null);
+    setGraph(g, o);
+  }
   function open(i) {
     const nd = g.nodes[i];
     if (nd.kind === "unknown" || !(nd.key || nd.kind === "node")) return;
@@ -2125,7 +2179,12 @@ function graphWidget() {
   });
   cv.addEventListener("pointermove", (e) => {
     const cur = local(e);
-    if (!ptrs.has(e.pointerId)) { cv.style.cursor = showTip(e, cur[0], cur[1], 4) >= 0 ? "pointer" : ""; return; }
+    if (!ptrs.has(e.pointerId)) {
+      const on = showTip(e, cur[0], cur[1], 4) >= 0, cl = !on && !hover ? clusterAt(cur[0], cur[1]) : null;
+      if (cl) tipAt(e.clientX, e.clientY, [[cssVar("--muted"), `${cl.members.length} nodes heard only through ${graphName(g.nodes[cl.parent])}`], ["transparent", "click to show them"]]);
+      cv.style.cursor = on || cl ? "pointer" : "";
+      return;
+    }
     const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, cur);
     if (ptrs.size === 1) {
       moved += Math.abs(cur[0] - prev[0]) + Math.abs(cur[1] - prev[1]);
@@ -2160,6 +2219,8 @@ function graphWidget() {
     const i = nodeAt(x, y, touch ? 10 : 4);
     grab = -1;
     if (touch) { hover = null; tipAt(0, 0, null); }
+    const cl = i < 0 ? clusterAt(x, y) : null;
+    if (cl) { expandCluster(cl); return; }
     if (i < 0) { if (focus >= 0) setFocus(-1); return; }
     if (touch && focus === i) { open(i); return; }
     if (focus !== i) setFocus(i);
