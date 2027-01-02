@@ -341,4 +341,43 @@ t("snr steps and node sizes", () => {
   assert.ok(GL.nodeRadius({ kind: "node", act: 10 }, 10) > GL.nodeRadius({ kind: "node", act: 1 }, 10));
 });
 
+t("hashes: slot angles and positions", () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+  near(GL.hashAngle(0), -Math.PI / 2);          // 00 at the top
+  near(GL.hashAngle(0x40), 0);                  // 40 at 3 o'clock
+  near(GL.hashAngle(0x80), Math.PI / 2);        // 80 at the bottom
+  near(GL.hashAngle(0xc0), Math.PI);
+  const [x, y] = GL.hashSlotXY(2, 0x40, 50);
+  near(x, 175); near(y, 0);
+  near(GL.hashRadius(1, 10), 25);
+});
+
+t("hashes: paths merged, slots counted per ring", () => {
+  const agg = GL.hashAggregate([{ h: "A", p: "c3b2a1", n: 2 }, { h: "B", p: "C3B2A1", n: 1 }, { h: "A", p: "c3", n: 5 },
+    { h: "B", p: "10b2", n: 1 }, { h: "A", p: "abc", n: 9 }], null);
+  assert.deepStrictEqual(agg.paths.map((p) => [p.b, p.n]), [[[0xc3], 5], [[0xc3, 0xb2, 0xa1], 3], [[0x10, 0xb2], 1]]);
+  assert.strictEqual(agg.rings, 3);
+  assert.strictEqual(agg.maxN, 5);
+  assert.strictEqual(agg.slots.get("1:195").n, 8);
+  assert.deepStrictEqual(agg.slots.get("1:195").paths, [0, 1]);
+  assert.strictEqual(agg.slots.get("2:178").n, 4);   // b2 on ring 2, two paths
+  assert.strictEqual(agg.slots.get("1:178"), undefined);
+  assert.strictEqual(agg.maxSlot, 8);
+  const onlyB = GL.hashAggregate([{ h: "A", p: "c3", n: 5 }, { h: "B", p: "10", n: 1 }], ["B"]);
+  assert.deepStrictEqual(onlyB.paths.map((p) => p.b), [[0x10]]);
+});
+
+t("hashes: styles and slot hit test", () => {
+  const top = GL.hashPathStyle(1, 1);
+  assert.ok(top.width === 5 && Math.abs(top.alpha - 0.8) < 1e-9);
+  const lo = GL.hashPathStyle(1, 100), mid = GL.hashPathStyle(10, 100), hi = GL.hashPathStyle(100, 100);
+  assert.ok(lo.width < mid.width && mid.width < hi.width && Math.abs(mid.width - (0.6 + 2.2)) < 1e-9);
+  const agg = GL.hashAggregate([{ h: "A", p: "4010", n: 1 }], null);
+  assert.strictEqual(GL.hashSlotAt(agg, 125, 1, 50, 6).b, 0x40);
+  assert.strictEqual(GL.hashSlotAt(agg, 0, -125, 50, 6), null);     // ring 1, slot 00 empty
+  const [x, y] = GL.hashSlotXY(2, 0x10, 50);
+  assert.strictEqual(GL.hashSlotAt(agg, x + 2, y, 50, 6).r, 2);
+  assert.strictEqual(GL.hashSlotAt(agg, 0, 0, 50, 6), null);
+});
+
 console.log(`homehub_graph: ${n} tests passed`);

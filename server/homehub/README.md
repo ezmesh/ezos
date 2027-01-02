@@ -421,6 +421,23 @@ click opens the node.
   those nodes out one by one. Opened clusters stay open until you
   switch layout or home node.
 
+- *Hashes*: the paths as heard, without guessing which repeater a
+  hash stands for. The home nodes sit in the centre; ring 1 is the last
+  hop before a home node (the last hash of the path, since MeshCore
+  lists hashes from the origin outward), ring 2 the hop before that,
+  and so on. Every ring has 256 slots, one per first byte of the hop
+  hash (`00` at the top, clockwise, a label every 16th); for 2- and
+  3-byte hashes only the first byte counts. Each distinct path is one
+  line from the centre through its slots; its width and opacity grow
+  with the log of the adverts that took it, so the main routes stand
+  out. A dot marks an occupied slot, sized by the adverts through it.
+  Hover or tap a slot (or move between slots with the arrow keys once
+  the canvas has focus: left / right along a ring, up / down a ring out
+  or in) for the hash, the adverts and paths through it at that ring,
+  and every known node whose key starts with that byte, repeaters
+  first. The paths through it are drawn in amber. The window and the
+  home node filter apply; the other filters do not.
+
 Drag the background to pan; zoom with the wheel, pinch or +/-; Fit
 shows everything again.
 
@@ -430,7 +447,10 @@ described above. The home node filter in the header applies as on every
 page: with one home node selected the graph is built from what that
 node heard.
 
-`GET /api/graph?days=1|7|30` returns the nodes, links and counters; it
+`GET /api/graph?days=1|7|30` returns the nodes, links and counters,
+and for the Hashes layout `hpaths` (distinct first-byte paths per home
+node with their count, nearest hop first) and `hnames` (the known nodes
+per first byte that occurs in them); it
 is cached and kept warm like the other rollups.
 
 ### Missed events
